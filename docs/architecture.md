@@ -43,7 +43,7 @@ Preflight: `scripts/run-development-stack.ts`; ownership: `scripts/dev-stack-loc
 Turn post-provision timing uses the existing startup events/metrics through
 `apps/worker/src/activities/agent-turn/sandbox-startup-phase.ts`. Lazy credential
 mint/join, client publication and credential materialization settle concurrently
-before owned setup; see [run lifecycle](run-lifecycle.md#agent-loop-request-lifecycle-observability).
+before owned setup; see [run lifecycle](run-lifecycle/observability.md#agent-loop-request-lifecycle-observability).
 
 Worker pre-dispatch timing, nested phase boundaries and the real-PostgreSQL
 comparison harness: [startup round trips](design/turn-predispatch-round-trips.md).
@@ -1096,7 +1096,7 @@ or proved provider loss (`packages/db/src/sandbox/`): the quiescent group restor
 verified checkpoint, else continues empty, warning every member; never replays.
 See migrations 0495/0526/0548, [run lifecycle](run-lifecycle.md).
 Operator reauthorization supersedes verified public recovery;
-[provenance and gaps persist](run-lifecycle.md#explicit-same-session-historical-checkpoint-consent).
+[provenance and gaps persist](run-lifecycle/sandbox-recovery.md#explicit-same-session-historical-checkpoint-consent).
 Current portable archives are revalidated on a new attempt even after a prior
 non-retryable restore verdict; cold replacement election adopts the accepted
 backend without rewriting archive provenance. Human recovery uses the same
@@ -1105,8 +1105,8 @@ continuation. Empty continuation preserves group identity, requires control of
 every quiescent member (or operator authority), retains archives and records a
 permanent notice/warning for every member. The supported operator entry point is
 `scripts/operator/sandbox-recovery.ts`; see
-[current workspace recovery](run-lifecycle.md#current-workspace-retry-and-deliberate-empty-continuation).
-For [an independent concurrent tar](run-lifecycle.md#operator-recovery-from-an-independent-portable-copy),
+[current workspace recovery](run-lifecycle/sandbox-recovery.md#current-workspace-retry-and-deliberate-empty-continuation).
+For [an independent concurrent tar](run-lifecycle/sandbox-recovery.md#operator-recovery-from-an-independent-portable-copy),
 an operator may bind an audited one-use hydration source to a specific lost
 Modal lineage. Only the selected session's normal worker can restore it to a
 new box. The copy never becomes a managed checkpoint; verified publication
@@ -2159,7 +2159,7 @@ See `docs/session-attachments.md`. Generated media follows paid-operation and re
 
 For pasted text the worker records the first display choice per attachment on
 the history row, separately from the canonical item. The choice survives
-replay and retention, not changes to file access. See [attachment replay](run-lifecycle.md#operational-notice-and-attachment-replay-stability).
+replay and retention, not changes to file access. See [attachment replay](run-lifecycle/history.md#operational-notice-and-attachment-replay-stability).
 
 An app-shot is an image upload whose `files.app_shot` column records the captured
 window (app, title, capture time, accessibility text up to 32,000 characters, and the
@@ -2720,7 +2720,7 @@ marker; a pre-creation `codemode_catalog_stale` allows one safe client refresh,
 never a retry of an existing or ambiguous operation. Submission conflicts never
 reconcile to an existing row; ambiguous failures adopt one only after exact
 scope, catalog, identity and argument comparison. Recovery never replays the
-tool ([run lifecycle](run-lifecycle.md#codemode-recovery)). The current-human
+tool ([run lifecycle](run-lifecycle/tool-calls.md#codemode-recovery)). The current-human
 gateway rebuilds live authority per request. Known-tool HTTP requests use the
 additive `tools/resolve` and `tools/invoke` adapters in
 `apps/api/src/workspace-tool-target.ts`: select one authorized registry/account
@@ -3766,7 +3766,7 @@ Topics: [`README.md`](README.md). Rules for each area, short and required readin
 | Session workflow, wake delivery, or `continueAsNew` | `apps/worker/src/workflows/session.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Postgres orchestrator (session coordinator, turn dispatch, jobs, schedules, cutover between engines) | `packages/orchestrator/` (engine), `apps/worker/src/orchestrator/` and `apps/api/src/orchestrator/` (workflows and wiring) | [`postgres-orchestrator.md`](postgres-orchestrator.md), [`deployment.md`](deployment.md) |
 | Turn claim, execution, settlement, or recovery | `apps/worker/src/activities/agent-turn/`, `packages/runtime/src/provider-quota.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
-| Session Debug model-visible context | `packages/runtime/src/model-request-capture.ts`, `packages/runtime/src/model-provider-client.ts`, `packages/runtime/src/model-context-inspector.ts`, `packages/react/src/app/components/session/model-context-inspector.tsx`, `packages/react/src/app/components/session/context-text-reader.tsx` | [`run-lifecycle.md`](run-lifecycle.md#debug-context-capture) |
+| Session Debug model-visible context | `packages/runtime/src/model-request-capture.ts`, `packages/runtime/src/model-provider-client.ts`, `packages/runtime/src/model-context-inspector.ts`, `packages/react/src/app/components/session/model-context-inspector.tsx`, `packages/react/src/app/components/session/context-text-reader.tsx` | [`run-lifecycle.md`](run-lifecycle/observability.md#debug-context-capture) |
 | Goals and continuations | `apps/worker/src/activities/goals.ts`, `packages/db/src/` | [`goals.md`](goals.md) |
 | Approval or structured human input | `apps/worker/src/activities/agent-turn/stream-attempt/open-waits.ts`, `apps/api/src/routes/sessions/` | [`human-input.md`](human-input.md) |
 | Schedules | `packages/core/src/domain/scheduled-tasks/`, `apps/api/src/temporal-schedule-sync.ts`, `apps/worker/src/activities/scheduled-tasks/` | [`reliability-fixes.md`](reliability-fixes.md), [`scheduled-task-access.md`](scheduled-task-access.md), [`slack-bot.md`](slack-bot.md) |
@@ -3776,7 +3776,7 @@ Topics: [`README.md`](README.md). Rules for each area, short and required readin
 | Agents (Slack agents and bot templates merged; expand/contract, legacy drop) | `packages/db/src/agents-schema.ts`, `packages/db/src/agents.ts`, `packages/db/drizzle/1243_agents.sql`, `packages/db/drizzle/1244_session_agents.sql`, `packages/db/drizzle/1380_agent_slack_install_workspace.sql` (contract), `packages/db/drizzle/1445_slack_agents_drop.sql` (legacy drop) | [`agents.md`](agents.md) |
 | Agents in the app: Agents page, agent page and form, composer agent chip, chat header chip, Slack availability | `packages/react/src/app/components/agents/`, `packages/react/src/app/lib/agents.tsx`, `packages/react/src/app/lib/composer-agent.tsx`, `packages/react/src/app/lib/session-agent.ts`, `apps/web/src/routes/agents.tsx`, `apps/web/src/components/agents/` | [`agents.md`](agents.md) |
 | Console agents (organization agents): data layer, management API, tool servers and end users' tool logins | `packages/contracts/src/organization-agents.ts`, `packages/db/src/organization-agents.ts`, `packages/db/drizzle/1505_organization_agents.sql`, `packages/core/src/domain/org-tool-servers.ts`, `apps/api/src/routes/organization-agents.ts` | [`agents.md`](agents.md#console-agents) |
-| Console agents at runtime: create, worker chats, claim gate, tool logins, publish moves | `packages/core/src/domain/org-agents.ts`, `packages/core/src/domain/org-agent-moves.ts`, `packages/db/src/organization-agent-runtime.ts`, `apps/worker/src/activities/agent-turn/org-agent-tool-logins.ts`, `apps/worker/src/activities/org-agent-publish-move.ts` | [`run-lifecycle.md`](run-lifecycle.md#organization-agents) |
+| Console agents at runtime: create, worker chats, claim gate, tool logins, publish moves | `packages/core/src/domain/org-agents.ts`, `packages/core/src/domain/org-agent-moves.ts`, `packages/db/src/organization-agent-runtime.ts`, `apps/worker/src/activities/agent-turn/org-agent-tool-logins.ts`, `apps/worker/src/activities/org-agent-publish-move.ts` | [`run-lifecycle.md`](run-lifecycle/agents.md#organization-agents) |
 | Automatic or human session titles | `packages/contracts/src/session-titles.ts`, `apps/api/src/mcp/server.ts`, `packages/core/src/domain/sessions/`, `apps/worker/src/activities/agent-turn/session-title.ts`, `packages/db/src/` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Realtime browser conversation | `packages/sdk/src/realtime.ts`, `packages/react/src/realtime/`, `apps/api/src/session-realtime-context.ts` | [`run-lifecycle.md`](run-lifecycle.md), package READMEs |
 | Conversation target context / cross-session receipt reads | `packages/contracts/src/session-target.ts`, `packages/db/src/session-target.ts`, `apps/api/src/mcp/server.ts` | [`session-monitoring-mcp.md`](session-monitoring-mcp.md); non-authoritative context, existing Send/Steer delivery |

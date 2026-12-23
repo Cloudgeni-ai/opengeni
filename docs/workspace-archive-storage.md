@@ -39,7 +39,7 @@ direction (`source_read` from the box, `storage_write`, `storage_read`) with
 `operation` `drain` or `checkpoint`, and a drain logs the same counts as
 `sandbox reaper: workspace capture transfer`. An unchanged box shows zeros.
 
-An [operator-selected independent copy](run-lifecycle.md#operator-recovery-from-an-independent-portable-copy)
+An [operator-selected independent copy](run-lifecycle/sandbox-recovery.md#operator-recovery-from-an-independent-portable-copy)
 also binds the first HEAD to the SHA-256 of the version token recorded during
 independent readback. The worker then uses the same pinned ranges, length,
 digest and final HEAD checks before provider creation. Its private download

@@ -171,3 +171,16 @@ test("required integration consumers still link to the canonical guide", async (
     expect(result.stderr).toContain("product-integration.md");
   });
 });
+
+test("the root agent guide has a byte limit", async () => {
+  await withFixture(async (fixture) => {
+    // Two bytes each, so a count of characters would let this through.
+    await fixture.write("AGENTS.md", "é".repeat(6_000));
+    expect(await fixture.inspect()).toEqual({ exitCode: 0, stderr: "" });
+    await fixture.write("AGENTS.md", `${"é".repeat(6_000)}\n`);
+    const result = await fixture.inspect();
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("AGENTS.md:1 — 12001 bytes");
+    expect(result.stderr).toContain("docs/rules/");
+  });
+});

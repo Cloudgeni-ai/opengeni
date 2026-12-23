@@ -20,6 +20,12 @@ const sourceRoots = [
 
 const recordMarker = "<!-- docs-refs: record -->";
 const ignoreMarker = "<!-- docs-refs: ignore -->";
+/**
+ * Every agent run reads the root AGENTS.md, so it holds only what applies to
+ * every change and the index of `docs/rules/`. Area rules belong there.
+ */
+const agentGuidePath = "AGENTS.md";
+const agentGuideMaxBytes = 12_000;
 const architecturePath = "docs/architecture.md";
 const architectureMaxLineLength = 500;
 const architectureWorkspaceMapHeadings = [
@@ -94,6 +100,7 @@ const architectureText = await Bun.file(architecturePath)
   .catch(() => "");
 checkArchitectureMap(architectureText, workspaceManifests, findings);
 await checkProductIntegrationFreshness(findings);
+await checkAgentGuideSize(findings);
 
 if (findings.length > 0) {
   for (const finding of findings) {
@@ -103,6 +110,17 @@ if (findings.length > 0) {
 }
 
 console.log("Docs reference freshness and architecture map guards passed.");
+
+async function checkAgentGuideSize(out: Finding[]): Promise<void> {
+  const guide = Bun.file(agentGuidePath);
+  if (!(await guide.exists()) || guide.size <= agentGuideMaxBytes) return;
+  out.push({
+    file: agentGuidePath,
+    line: 1,
+    token: `${guide.size} bytes`,
+    reason: `the limit is ${agentGuideMaxBytes} bytes: put a rule for one area in its docs/rules/ file and keep only what applies to every change here`,
+  });
+}
 
 async function checkProductIntegrationFreshness(out: Finding[]): Promise<void> {
   const canonicalText = await Bun.file(productIntegrationPath)

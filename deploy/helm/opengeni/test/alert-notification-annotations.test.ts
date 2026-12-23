@@ -130,7 +130,7 @@ describe("alert notification annotations", () => {
     for (const [name, rule] of await canonicalAlerts()) {
       if (rule.labels?.severity !== "critical") continue;
       expect(rule.annotations?.runbook_url, `${name} missing runbook_url`).toMatch(
-        /^https:\/\/github\.com\/Cloudgeni-ai\/opengeni\/blob\/main\/docs\/[a-z0-9-]+\.md(#[a-z0-9-]+)?$/,
+        /^https:\/\/github\.com\/Cloudgeni-ai\/opengeni\/blob\/main\/docs\/[a-z0-9/-]+\.md(#[a-z0-9-]+)?$/,
       );
     }
   });
