@@ -69,6 +69,8 @@ const NO_FULL_ACCESS =
   "Session tools reach only chats in this workspace: this session has no full access, which is what reaches chats in other workspaces. The person who started this session can give it full access from the session's menu in the app, if their organization allows it.";
 const ENDED =
   "This session no longer has full access, so session tools reach only chats in this workspace. The person who started it can give it again from the session's menu in the app.";
+const NOT_THIS_TURN =
+  "This session still has full access, but this turn can't use it, so session tools reach only chats in this workspace right now: the message that started this turn wasn't sent by the person who gave that access, signed in. A message they send in this chat can use it; nothing needs to be turned on.";
 
 function refusal(message: string): CallToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
@@ -153,7 +155,9 @@ export async function reachSessionInOtherWorkspace(input: {
   if (input.toolName === "session_get" && input.arguments["sessionId"] === undefined)
     return refusal("Pass sessionId with workspaceId: it names a chat in that workspace.");
   const actingPerson = await input.reach.fullAccessPerson();
-  if (!actingPerson) return refusal(ENDED);
+  if (!actingPerson) {
+    return refusal((await input.reach.sessionHasFullAccess()) ? NOT_THIS_TURN : ENDED);
+  }
   const contentFlow = {
     here: input.here,
     thereWorkspaceId: input.workspaceId,

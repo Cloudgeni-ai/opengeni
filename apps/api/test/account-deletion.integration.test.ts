@@ -432,6 +432,113 @@ test("cookie and native preview; admission is idempotent, revokes all sessions a
   expect(retriedStorage).toBe(true);
 }, 90_000);
 
+test("closing an organization erases every stored object, and none another organization still uses", async () => {
+  const rt = runtime();
+  const person = await human(rt);
+  const other = await human(rt);
+  // Its Personal workspaces go the way of the retention deletion instead.
+  const { workspace } = await ensureWorkspaceByExternalIdentity(client.db, {
+    accountId: person.organizationId,
+    name: "Shared",
+    externalSource: "test:account-closure",
+    externalId: crypto.randomUUID(),
+  });
+  const scope = { accountId: person.organizationId, workspaceId: workspace.id };
+  const otherScope = { accountId: other.organizationId, workspaceId: other.personalWorkspaceId };
+  const prefix = `workspaces/${scope.workspaceId}`;
+  const [asset, server] = ["b".repeat(64), "c".repeat(64)];
+  const feedbackKey = `feedback/${scope.accountId}/${scope.workspaceId}/${crypto.randomUUID()}`;
+  const stateHash = `sha256:${"a".repeat(64)}`;
+  // Named by content alone, so two organizations can read one stored object.
+  const editable = (key: string, on: typeof scope) =>
+    shared.admin.begin(async (tx) => {
+      const id = randomBytes(16).toString("hex");
+      await tx`set local session_replication_role = replica`;
+      await tx`insert into editable_artifacts (account_id,workspace_id,id,modality,title,authorization_revision,state_hash,created_by_subject_id)
+        values (${on.accountId},${on.workspaceId},${id},'document','Draft',1,${stateHash},'test')`;
+      await tx`insert into editable_artifact_sequence_checkpoints (account_id,workspace_id,artifact_id,modality,head_sequence,native_revision,state_hash)
+        values (${on.accountId},${on.workspaceId},${id},'document',0,0,${stateHash})`;
+      await tx`insert into editable_artifact_blob_refs (account_id,workspace_id,artifact_id,id,kind,object_reference,byte_size,content_hash,mime_type)
+        values (${on.accountId},${on.workspaceId},${id},${randomBytes(16).toString("hex")},'snapshot',${key},1,${stateHash},'application/json')`;
+    });
+  await editable("editable-own", scope);
+  await editable("editable-shared", scope);
+  await editable("editable-shared", otherScope);
+  await editable("editable-again", scope);
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    const app = crypto.randomUUID();
+    await tx`insert into workspace_artifacts (id,account_id,workspace_id,slug,title,created_by_subject_id)
+      values (${app},${scope.accountId},${scope.workspaceId},'app','App','test')`;
+    await tx`insert into workspace_artifact_versions (account_id,workspace_id,artifact_id,revision,content_key,size_bytes,source_key,source_size_bytes,operation_key,created_by_subject_id,asset_manifest,server_manifest)
+      values (${scope.accountId},${scope.workspaceId},${app},1,'app-page',1,'app-source',1,${crypto.randomUUID()},'test',${tx.json({ files: [{ path: "a.js", sha256: asset }] })},${tx.json({ files: [{ path: "s.js", sha256: server }] })})`;
+  });
+  const chat = await createSession(client.db, {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    initialMessage: "Private work",
+    resources: [],
+    model: "test-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set visibility='user_private', owner_subject_id=${`user:${person.userId}`},
+      owner_organization_membership_id=(select id from organization_memberships where account_id=${scope.accountId} and subject_id=${`user:${person.userId}`}) where id=${chat.id}`;
+    await tx`insert into workspace_captures (account_id,workspace_id,session_id,revision,lease_epoch,manifest_key,tree_index_key,blob_keys)
+      values (${scope.accountId},${scope.workspaceId},${chat.id},1,1,'private-manifest','private-tree',${tx.json(["private-blob"])})`;
+    await tx`insert into feedback_submissions (account_id,workspace_id,subject_id,idempotency_key,session_id,sentiment,screenshots)
+      values (${scope.accountId},${scope.workspaceId},'user:somebody-else',${crypto.randomUUID()},${chat.id},'negative',${tx.json([{ objectKey: feedbackKey }])})`;
+  });
+  const started = await request(rt, { cookie: person.cookie }, crypto.randomUUID());
+  expect(started.status).toBe(202);
+  const { request: receipt } = StartAccountDeletionResponse.parse(await started.json());
+  const ticket = await accountDeletionWork(
+    client.db,
+    "ticket",
+    { requestId: receipt.id },
+    z.uuid(),
+  );
+  let storedAgain = false;
+  for (let index = 0; index < 24; index++) {
+    const [state] =
+      await shared.admin`select status, workspace_cleanup::text as cleanup from account_deletion_requests where id=${receipt.id}`;
+    if (state?.status === "completed") break;
+    // The other organization stores the same document between the moment the
+    // list was frozen and the moment its objects are deleted.
+    if (!storedAgain && state?.cleanup.includes("editable-again")) {
+      storedAgain = true;
+      expect(state.cleanup).not.toContain("editable-shared");
+      await editable("editable-again", otherScope);
+    }
+    const step = await rt.app.request(`/_og/internal/account-deletion/${receipt.id}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ticket}` },
+    });
+    expect(step.status).toBe(200);
+  }
+  expect(storedAgain).toBe(true);
+  expect(
+    (await shared.admin`select status from account_deletion_requests where id=${receipt.id}`)[0]
+      ?.status,
+  ).toBe("completed");
+  expect(rt.deletedKeys.sort()).toEqual(
+    [
+      "app-page",
+      "app-source",
+      "editable-own",
+      feedbackKey,
+      "private-blob",
+      "private-manifest",
+      "private-tree",
+      `${prefix}/app-server-files/${server}`,
+      `${prefix}/workspace-artifacts/assets/${asset}`,
+    ].sort(),
+  );
+}, 90_000);
+
 test("linked Apple credentials stay intact if revocation cannot run", async () => {
   const rt = runtime();
   const person = await human(rt, { apple: true, relay: true });
@@ -794,22 +901,29 @@ test("both erasers cover every workspace-owned external object column", async ()
     { table_name: string; column_name: string }[]
   >`select table_name,column_name
     from information_schema.columns keys where keys.table_schema = ${shared.schema}
-    and keys.column_name in ('object_key','object_reference','storage_key','manifest_key','tree_index_key','staging_object_key','content_key','blob_keys')
+    and keys.column_name in ('object_key','object_reference','storage_key','manifest_key','tree_index_key','staging_object_key','prepared_object_key','content_key','asset_manifest','server_manifest','blob_keys')
     and exists (select from information_schema.columns workspace where workspace.table_schema = keys.table_schema
       and workspace.table_name = keys.table_name and workspace.column_name = 'workspace_id')`;
   expect(sources.length).toBeGreaterThan(10);
-  const [functions] =
-    await shared.admin`select pg_get_functiondef('opengeni_private.account_deletion_work_v1(text,jsonb)'::regprocedure) as closure,
-    pg_get_functiondef('opengeni_private.organization_retention_object_candidates(uuid,uuid)'::regprocedure) ||
-    pg_get_functiondef('opengeni_private.organization_retention_file_candidates(uuid,uuid)'::regprocedure) as retention`;
+  const [functions] = await shared.admin`select
+      pg_get_functiondef('opengeni_private.workspace_stored_objects_v1(uuid,uuid)'::regprocedure) as stored,
+      pg_get_functiondef('opengeni_private.organization_retention_file_candidates(uuid,uuid)'::regprocedure) as files,
+      pg_get_functiondef('opengeni_private.account_deletion_work_v1(text,jsonb)'::regprocedure) as closure,
+      pg_get_functiondef('opengeni_private.organization_retention_object_candidates(uuid,uuid)'::regprocedure) as retention`;
   for (const storage of sources) {
-    for (const definition of [functions?.closure, functions?.retention]) {
-      expect(definition).toContain(storage.table_name);
-      expect(definition).toContain(storage.column_name);
-    }
+    const definition = storage.table_name === "files" ? functions?.files : functions?.stored;
+    expect(definition).toContain(storage.table_name);
+    expect(definition).toContain(storage.column_name);
   }
-  expect(functions?.closure).toContain("site_sql_databases");
-  expect(functions?.retention).toContain("site_sql_databases");
+  // Files have rows of their own to choose from; everything else is one list.
+  expect(functions?.closure).toContain("FROM files WHERE workspace_id = workspace_value");
+  expect(functions?.retention).toContain("organization_retention_file_candidates(");
+  // `source_key` is no object key in other tables, so it is named here.
+  expect(functions?.stored).toContain("version.source_key");
+  expect(functions?.stored).toContain("site_sql_databases");
+  for (const eraser of [functions?.closure, functions?.retention]) {
+    expect(eraser).toContain("workspace_stored_objects_v1(");
+  }
 });
 
 test("account deletion records that Site SQL cannot be erased without a gateway", async () => {

@@ -12,14 +12,13 @@ import {
   withRlsContext,
   withWorkspaceSubjectRls,
 } from "../database";
-import { nestedPostgresSqlState } from "../persistence-errors";
+import { readPrivateSubject } from "../private-subject";
 import { managedPersonalWorkspacePermissions } from "../personal-workspace-permissions";
 import { resolveSessionAppActionAuthority } from "../session-admin-access";
 import { namedSubjectPersonalWorkspaceId } from "../slack-routing-personal-workspace";
 import {
   rlsSubjectIdOrEmpty,
   subjectHasLiveWorkspaceAuthorityInScope,
-  subjectWorkspaceAuthorityInScope,
 } from "../workspace-authority";
 import { getWorkspaceGrant } from "./people";
 
@@ -186,20 +185,7 @@ export async function namedSubjectLeftWorkspace(
   db: Database,
   input: { accountId: string; workspaceId: string; subjectId: string },
 ): Promise<boolean> {
-  try {
-    return (
-      (await asNamedSubject(db, input, (scopedDb) =>
-        subjectWorkspaceAuthorityInScope(scopedDb, input),
-      )) === "ended"
-    );
-  } catch (error) {
-    // An `external_user:` subject exists only through a provisioned identity
-    // and membership; the database refuses to list the memberships of one that
-    // is no longer active.
-    if (input.subjectId.startsWith("external_user:") && nestedPostgresSqlState(error) === "42501")
-      return true;
-    throw error;
-  }
+  return (await readPrivateSubject(db, input)) === null;
 }
 
 /** Runs `read` scoped to the named subject, in its own savepoint. */

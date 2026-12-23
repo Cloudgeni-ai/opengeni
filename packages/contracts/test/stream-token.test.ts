@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import {
   Permission,
   RelayTokenPayload,
@@ -12,6 +13,17 @@ import {
 } from "../src/index";
 
 const SECRET = "test-stream-token-secret";
+
+/** Signs exactly `claims`, with no `kind` added: the format before kinds. */
+function signRaw(prefix: string, claims: Record<string, unknown>): string {
+  const encoded = Buffer.from(JSON.stringify(claims)).toString("base64url");
+  return `${prefix}${encoded}.${createHmac("sha256", SECRET).update(encoded).digest("base64url")}`;
+}
+
+/** The same signed payload under another prefix. */
+function withPrefix(prefix: string, token: string): string {
+  return `${prefix}${token.slice(prefix.length)}`;
+}
 
 // Valid v4 UUIDs (version nibble 4, variant nibble 8/9/a/b) — Zod v4 enforces the
 // RFC 4122 version+variant bits, so all-1s/2s placeholders are rejected.
@@ -139,6 +151,40 @@ describe("RelayTokenPayload sign/verify (the agent producer token, M8b)", () => 
     const nowSeconds = Math.floor(Date.now() / 1000);
     const expired = await signRelayToken(SECRET, relayPayload({ exp: nowSeconds - 1 }));
     expect(await verifyRelayToken(SECRET, expired, nowSeconds)).toBeNull();
+  });
+});
+
+describe("signed token kind", () => {
+  test("a token verifies only as the kind it was signed as", async () => {
+    const viewer = await signStreamToken(SECRET, payload());
+    const producer = await signRelayToken(SECRET, relayPayload());
+    expect(await verifyRelayToken(SECRET, withPrefix("ogr_", viewer))).toBeNull();
+    expect(await verifyStreamToken(SECRET, withPrefix("ogs_", producer))).toBeNull();
+    // Also when the payload satisfies both claim schemas.
+    const both = { ...payload(), ...relayPayload() };
+    const verifiesAs = async (kind: string) => ({
+      viewer: (await verifyStreamToken(SECRET, signRaw("ogs_", { ...both, kind }))) !== null,
+      producer: (await verifyRelayToken(SECRET, signRaw("ogr_", { ...both, kind }))) !== null,
+    });
+    expect(await verifiesAs("stream-viewer")).toEqual({ viewer: true, producer: false });
+    expect(await verifiesAs("relay-producer")).toEqual({ viewer: false, producer: true });
+    expect(await verifiesAs("other")).toEqual({ viewer: false, producer: false });
+  });
+
+  test("tokens signed before kinds were added keep verifying as what their claims are", async () => {
+    const viewerClaims = payload({
+      agentId: "55555555-5555-4555-8555-555555555555",
+      channelId: "channel",
+    });
+    const producerClaims = relayPayload();
+    expect(await verifyStreamToken(SECRET, signRaw("ogs_", viewerClaims))).toEqual(viewerClaims);
+    expect(await verifyRelayToken(SECRET, signRaw("ogr_", producerClaims))).toEqual(producerClaims);
+    expect(await verifyRelayToken(SECRET, signRaw("ogr_", viewerClaims))).toBeNull();
+    expect(await verifyStreamToken(SECRET, signRaw("ogs_", producerClaims))).toBeNull();
+    // An unlabelled producer token has exactly its own claims, nothing more.
+    expect(
+      await verifyRelayToken(SECRET, signRaw("ogr_", { ...producerClaims, subjectId: "user:a" })),
+    ).toBeNull();
   });
 });
 

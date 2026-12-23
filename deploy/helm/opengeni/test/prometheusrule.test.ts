@@ -416,9 +416,10 @@ describe("turn-capacity Prometheus alerts", () => {
       [
         "OpenGeniHandoffAttachRefused",
         [
-          "opengeni_http_requests_total",
-          '(browser|computer)-sessions/:[A-Za-z]+/attachments"',
-          'status=~"4.."',
+          "opengeni_interaction_operations_total",
+          'operation="attach",mode="human"',
+          'outcome=~"failed|denied"',
+          'outcome!="stale"',
         ],
       ],
       [
@@ -426,7 +427,7 @@ describe("turn-capacity Prometheus alerts", () => {
         [
           "opengeni_interaction_operations_total",
           'outcome=~"failed|denied|outcome_unknown"',
-          'reason!~"destination_.+|locator_.+|invalid_action"',
+          'reason!~"destination_.+|locator_.+|invalid_action",mode!="automated"',
         ],
       ],
       [

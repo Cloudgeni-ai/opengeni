@@ -206,22 +206,25 @@ export function createVaultInteractionSecretsPort(deps: {
     return deps.providersFor(principal.workspaceId, meta.subjectId, principal);
   }
 
-  /** The connected vault's provider and the item's provider refs. */
-  async function providerItem(
+  /** A connected vault and its provider. */
+  async function providerVault(
     principal: AttemptSecretPrincipal,
-    row: VaultItemRow,
+    vaultId: string,
     registry: VaultProviderRegistry,
   ) {
-    const target = await getProviderVaultSyncTarget(deps.db, context(principal), row.vaultId);
-    const ref = await getProviderVaultItemRef(deps.db, context(principal), {
-      vaultId: row.vaultId,
-      itemId: row.id,
-    });
+    const target = await getProviderVaultSyncTarget(deps.db, context(principal), vaultId);
     const provider = await registry.forVault({
       source: target.source,
       providerConnectionId: target.providerConnectionId,
     });
-    return { target, ref, provider };
+    return { target, provider };
+  }
+
+  async function providerItemRef(principal: AttemptSecretPrincipal, row: VaultItemRow) {
+    return await getProviderVaultItemRef(deps.db, context(principal), {
+      vaultId: row.vaultId,
+      itemId: row.id,
+    });
   }
 
   /**
@@ -232,11 +235,11 @@ export function createVaultInteractionSecretsPort(deps: {
   async function providerCredentials(
     principal: AttemptSecretPrincipal,
     row: VaultItemRow,
-    registry: VaultProviderRegistry,
+    { target, provider }: Awaited<ReturnType<typeof providerVault>>,
     budget: ReturnType<typeof createProviderCallBudget>,
   ): Promise<BrowserPasskeyCredential[] | "provider_cannot_read_passkeys"> {
-    const { target, ref, provider } = await providerItem(principal, row, registry);
     if (!provider.readPasskeys) return "provider_cannot_read_passkeys";
+    const ref = await providerItemRef(principal, row);
     const passkeys: ProviderPasskey[] = await provider.readPasskeys(
       {
         connectionId: target.providerConnectionId,
@@ -315,6 +318,9 @@ export function createVaultInteractionSecretsPort(deps: {
       const skip = (itemId: string, reason: PasskeyLeaseSkipReason) =>
         skipped.push({ itemId, reason });
       let registry: VaultProviderRegistry | null | undefined;
+      // One provider per vault for this lease: its connection is loaded and
+      // its account opened once, however many of its items hold a passkey.
+      const providerVaults = new Map<string, ReturnType<typeof providerVault>>();
       const budget = createProviderCallBudget(PROVIDER_PASSKEY_READS_PER_LEASE);
       for (const itemId of itemIds) {
         const row = await getVaultItem(deps.db, context(principal), { itemId });
@@ -336,7 +342,14 @@ export function createVaultInteractionSecretsPort(deps: {
               skip(itemId, "provider_unavailable");
               continue;
             }
-            const read = await providerCredentials(principal, row, registry, budget);
+            let vault = providerVaults.get(row.vaultId);
+            if (!vault) {
+              vault = providerVault(principal, row.vaultId, registry);
+              providerVaults.set(row.vaultId, vault);
+              // A failure is this item's alone: the next one opens it again.
+              vault.catch(() => providerVaults.delete(row.vaultId));
+            }
+            const read = await providerCredentials(principal, row, await vault, budget);
             if (typeof read === "string") skip(itemId, read);
             else if (read.length === 0) skip(itemId, "provider_returned_no_passkeys");
             else credentials.push(...read);
@@ -412,8 +425,9 @@ export function createVaultInteractionSecretsPort(deps: {
         if (!isConnectedPasskeyItem(row)) return;
         const registry = await providerRegistry(principal);
         if (!registry) return;
-        const { target, ref, provider } = await providerItem(principal, row, registry);
+        const { target, provider } = await providerVault(principal, row.vaultId, registry);
         if (target.mode !== "read_write" || !provider.updatePasskeySignCount) return;
+        const ref = await providerItemRef(principal, row);
         await provider.updatePasskeySignCount(
           {
             connectionId: target.providerConnectionId,

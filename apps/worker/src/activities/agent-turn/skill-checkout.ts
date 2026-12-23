@@ -24,9 +24,13 @@ export type SkillCheckoutObservation = Readonly<{
   totalSeconds: number;
 }>;
 
-export function createSkillCheckoutAttemptToolDefinition(input: {
-  authorize: () => Promise<void>;
-  load: (skill: string) => Promise<{
+export function createSkillCheckoutAttemptToolDefinition<Reader>(input: {
+  /** Proves the live attempt for this one call; what it answers is whose private Skills the call may read. */
+  authorize: () => Promise<Reader>;
+  load: (
+    skill: string,
+    reader: Reader,
+  ) => Promise<{
     skillId: string;
     revisionId: string | null;
     scopeVersion: number | null;
@@ -96,10 +100,9 @@ export function createSkillCheckoutAttemptToolDefinition(input: {
       let copied: Awaited<ReturnType<typeof checkoutSkillDirectory>> | undefined;
       let outcome: SkillCheckoutOutcome = "refused";
       try {
-        const skill = await timed("resolve", async () => {
-          await input.authorize();
-          return input.load(args.skill as string);
-        });
+        const skill = await timed("resolve", async () =>
+          input.load(args.skill as string, await input.authorize()),
+        );
         outcome = "failed";
         const filesystem = await timed("sandbox", input.filesystem);
         copied = await timed("write", () =>
@@ -150,10 +153,11 @@ export function createSkillCheckoutAttemptToolDefinition(input: {
   };
 }
 
-export function createSkillPublishAttemptToolDefinition(input: {
-  authorize: () => Promise<void>;
+export function createSkillPublishAttemptToolDefinition<Reader>(input: {
+  /** Proves the live attempt for this one call; what it answers is whose private Skills the call may read. */
+  authorize: () => Promise<Reader>;
   filesystem: () => Promise<Pick<SkillFileSystem, "fsList" | "fsRead">>;
-  save: (request: SkillSaveRequest) => Promise<SkillSaveReceipt>;
+  save: (request: SkillSaveRequest, reader: Reader) => Promise<SkillSaveReceipt>;
 }): AttemptToolDefinition {
   return {
     identity: { serverId: "opengeni", toolName: "skill_publish" },
@@ -197,17 +201,20 @@ export function createSkillPublishAttemptToolDefinition(input: {
     source: "opengeni",
     approval: "none",
     execute: async (args) => {
-      await input.authorize();
+      const reader = await input.authorize();
       const artifact = await readSkillDirectory(await input.filesystem(), args.directory as string);
-      const output = await input.save({
-        operationId: args.operationId as string,
-        skillId: args.skillId as string,
-        expectedRevisionId: args.expectedRevisionId as string | null,
-        expectedScopeVersion: args.expectedScopeVersion as number,
-        files: artifact.files,
-        ...(args.scope === "personal" || args.scope === "workspace" ? { scope: args.scope } : {}),
-        reason: args.reason as string,
-      });
+      const output = await input.save(
+        {
+          operationId: args.operationId as string,
+          skillId: args.skillId as string,
+          expectedRevisionId: args.expectedRevisionId as string | null,
+          expectedScopeVersion: args.expectedScopeVersion as number,
+          files: artifact.files,
+          ...(args.scope === "personal" || args.scope === "workspace" ? { scope: args.scope } : {}),
+          reason: args.reason as string,
+        },
+        reader,
+      );
       return {
         isError: false,
         content: [{ type: "text", text: JSON.stringify(output) }],
