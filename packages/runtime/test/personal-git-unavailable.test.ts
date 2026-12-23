@@ -390,7 +390,7 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
 
   test("a later turn without the person's access sets up in one command", async () => {
     await withBox(async (box) => {
-      const kits = join(box.workspace, "../home/.opengeni/bin");
+      const kits = join(box.workspace, "..", "home", ".opengeni", "bin");
       for (const turn of [1, 2]) {
         const commands: string[] = [];
         const session = {
