@@ -263,7 +263,7 @@ function pixelsToExcelWidth(pixels: number): number {
 }
 
 function pointsToPixels(points: number): number {
-  return points * (96 / 72);
+  return Math.max(1, Math.round(points * (96 / 72)));
 }
 
 function pixelsToPoints(pixels: number): number {

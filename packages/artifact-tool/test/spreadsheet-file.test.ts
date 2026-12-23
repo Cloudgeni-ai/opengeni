@@ -93,6 +93,25 @@ describe("XLSX codec", () => {
     ]);
   });
 
+  test("rounds row heights to whole pixels", async () => {
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    for (const [index, points] of [14.4, 15.6, 18.75, 28.8, 0.2].entries()) {
+      sheet.getRow(index + 1).height = points;
+      sheet.getCell(index + 1, 1).value = index;
+    }
+    const bytes = new Uint8Array(await source.xlsx.writeBuffer());
+
+    const imported = await SpreadsheetFile.importXlsx(new Blob([bytes]));
+    expect([...imported.worksheets.getItem("S").rowHeightEntries()]).toEqual([
+      [0, 19],
+      [1, 21],
+      [2, 25],
+      [3, 38],
+      [4, 1],
+    ]);
+  });
+
   test("round-trips formulas, styles, structure, tables, validation, and images", async () => {
     const workbook = Workbook.create();
     const sheet = workbook.worksheets.add("Summary");
