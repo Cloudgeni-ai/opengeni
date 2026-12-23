@@ -81,6 +81,9 @@ describe.skipIf(!realDatabase)("1213 one session archive", () => {
 
     const owner = postgres(owned!.ownerUrl, { max: 1, onnotice: () => {} });
     try {
+      // 1213 ran long before 2141 added this trigger. Replayed as the owner, whose
+      // row-level security hides the cursors, its update would stop the trigger.
+      await admin`alter table sessions disable trigger sessions_mirror_project_list_key_to_event_cursor`;
       const statements = await readFile(join(import.meta.dir, "../drizzle", migration), "utf8");
       await owner.begin(async (tx) => await tx.unsafe(statements));
     } finally {
