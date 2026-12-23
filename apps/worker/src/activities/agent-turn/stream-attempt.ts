@@ -152,7 +152,7 @@ async function runStreamAttempt(
         if (
           iterator !== sdkIterator ||
           !(error instanceof ToolCallError) ||
-          error.state !== eventing.stream.state ||
+          (error.state as unknown) !== eventing.stream.state ||
           error !== eventing.stream.error
         ) {
           throw error;

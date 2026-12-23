@@ -2,10 +2,10 @@ import {
   type Agent,
   type FunctionTool,
   type MCPServer,
-  type ResolveMissingFunctionTool,
   RunContext,
   tool as agentTool,
 } from "@openai/agents";
+import type { ResolveMissingFunctionTool } from "../agent-loop/modelOutputs";
 import { agentToolViewResolver } from "../agent-tool-view";
 import { createResolveMissingFunctionTool, lazyToolRuntimeForAgent } from "../lazy-tool-transport";
 import { restoreDirectDeferredCallArgumentTypes } from "../lazy-tool-transport/dispatch-history";

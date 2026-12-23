@@ -10,6 +10,7 @@ import type {
   Span,
   Tool,
   TurnSpanData,
+  Usage,
   protocol,
 } from "@openai/agents-core";
 import { getToolSearchOutputReplacementKey } from "@openai/agents-core/utils";
@@ -53,6 +54,11 @@ export class RunState {
   /** The items the run started with and what it produced, as the next request's input. */
   get history(): AgentInputItem[] {
     return getTurnInput(this._originalInput, this._generatedItems);
+  }
+
+  /** What the run's model calls used together, as far as the provider reported it. */
+  get usage(): Usage {
+    return this._context.usage;
   }
 
   getInterruptions(): RunToolApprovalItem[] {
