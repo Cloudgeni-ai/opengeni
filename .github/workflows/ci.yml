@@ -371,7 +371,11 @@ jobs:
           # side. Bound each attempt and try again a few times.
           fetched=false
           for attempt in 1 2 3; do
-            fetch_args=(--filter=blob:none)
+            fetch_args=()
+            # A production hotfix PR may run a head older than git-blobs.ts.
+            if [ -f scripts/ci/git-blobs.ts ]; then
+              fetch_args+=(--filter=blob:none)
+            fi
             if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
               fetch_args+=(--unshallow)
             fi
@@ -608,7 +612,11 @@ jobs:
           # side. Bound each attempt and try again a few times.
           fetched=false
           for attempt in 1 2 3; do
-            fetch_args=(--filter=blob:none)
+            fetch_args=()
+            # A production hotfix PR may run a head older than git-blobs.ts.
+            if [ -f scripts/ci/git-blobs.ts ]; then
+              fetch_args+=(--filter=blob:none)
+            fi
             if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
               fetch_args+=(--unshallow)
             fi
@@ -841,7 +849,11 @@ jobs:
           # side. Bound each attempt and try again a few times.
           fetched=false
           for attempt in 1 2 3; do
-            fetch_args=(--filter=blob:none)
+            fetch_args=()
+            # A production hotfix PR may run a head older than git-blobs.ts.
+            if [ -f scripts/ci/git-blobs.ts ]; then
+              fetch_args+=(--filter=blob:none)
+            fi
             if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
               fetch_args+=(--unshallow)
             fi
@@ -1103,7 +1115,11 @@ jobs:
           # side. Bound each attempt and try again a few times.
           fetched=false
           for attempt in 1 2 3; do
-            fetch_args=(--filter=blob:none)
+            fetch_args=()
+            # A production hotfix PR may run a head older than git-blobs.ts.
+            if [ -f scripts/ci/git-blobs.ts ]; then
+              fetch_args+=(--filter=blob:none)
+            fi
             if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
               fetch_args+=(--unshallow)
             fi
@@ -1238,7 +1254,11 @@ jobs:
           # side. Bound each attempt and try again a few times.
           fetched=false
           for attempt in 1 2 3; do
-            fetch_args=(--filter=blob:none)
+            fetch_args=()
+            # A production hotfix PR may run a head older than git-blobs.ts.
+            if [ -f scripts/ci/git-blobs.ts ]; then
+              fetch_args+=(--filter=blob:none)
+            fi
             if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
               fetch_args+=(--unshallow)
             fi

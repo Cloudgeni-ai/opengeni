@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "101a4cc28591d7fbaf396e80e4d47c176e07d5e31901b739fd57284e7ebfd54a"
+      "sha256": "67f8c6a061fbf48c56b88035ee14f04d56c8d7f511e2fc0f19485e5f413b4dc6"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
