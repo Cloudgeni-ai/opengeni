@@ -80,7 +80,6 @@ export {
   assertGoalReactivationAllowed,
   WAIT_FOR_INPUT_DESCRIPTION,
 } from "./goal-tools";
-export * from "./memory-slack-publication-actor";
 export * from "./policy-server";
 export { repositoryWithScheduledTaskResource } from "./scheduled-task-tool-inputs";
 export * from "./server-options";
