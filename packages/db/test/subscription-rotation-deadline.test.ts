@@ -6,7 +6,11 @@ import { CLAUDE_OAUTH_PROFILE_URL } from "@opengeni/config";
 import { fetchWithinRotation, type RotationCall } from "@opengeni/subscriptions";
 import { exchangeCodexTokens } from "../src/codex-token-resolver";
 import { refreshCodexToken } from "@opengeni/codex";
-import { REFRESH_EXCHANGE_DEADLINE_MS, runRefreshLease } from "../src/refresh-lease";
+import {
+  REFRESH_EXCHANGE_DEADLINE_MS,
+  REFRESH_LEASE_MS,
+  runRefreshLease,
+} from "../src/refresh-lease";
 import { subscriptionCoreAntigravityProvider } from "../src/subscription-core-antigravity-adapter";
 import { subscriptionCoreClaudeProvider } from "../src/subscription-core-claude-adapter";
 import { subscriptionCoreCodexProvider } from "../src/subscription-core-codex-adapter";
@@ -157,4 +161,43 @@ describe("a token refresh keeps to its lease's deadline", () => {
     own.abort();
     expect(signal.aborted).toBe(true);
   });
+});
+
+test("an answer that can't be stored is tried again until shortly before the lease ends", async () => {
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  // Each pause between two attempts passes at once and moves the clock.
+  const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+    done: () => void,
+    ms: number,
+  ) => {
+    now += ms;
+    queueMicrotask(done);
+  }) as unknown as typeof setTimeout);
+  const attempts: number[] = [];
+  let asked = 0;
+  let failure: unknown;
+  try {
+    await runRefreshLease<string, never, string>({
+      claim: async () => ({ status: "claimed", lease: "mine" }),
+      renew: async () => true,
+      exchange: async () => {
+        asked += 1;
+        return "new token";
+      },
+      record: async () => {
+        attempts.push(now);
+        throw new Error("database away");
+      },
+      release: async () => undefined,
+    }).catch((error: unknown) => (failure = error));
+  } finally {
+    timers.mockRestore();
+    clock.mockRestore();
+  }
+  expect(failure).toEqual(new Error("database away"));
+  expect(asked).toBe(1);
+  // Nobody else can claim while the holder still tries, and it doesn't give up early.
+  expect(attempts.at(-1)!).toBeLessThan(REFRESH_LEASE_MS - 5_000);
+  expect(attempts.at(-1)!).toBeGreaterThan(REFRESH_LEASE_MS - 10_000);
 });
