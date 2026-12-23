@@ -386,9 +386,11 @@ describe("the stack of decision cards on a phone", () => {
     await actRun(() => typed!("Merge it, but tell support first"));
     // A swipe must not send a plain yes over the words.
     expect(await drag(120)).toBe(false);
-    expect(text()).not.toContain("Swipe right");
+    // The hint is for the eyes only, so text() leaves it out.
+    const hinted = () => mounted.container.textContent!.includes("Swipe right for");
+    expect(hinted()).toBe(false);
     await tap("Close");
-    expect(text()).toContain("Swipe right");
+    expect(hinted()).toBe(true);
     await tap("Say what you want");
     expect(field().value).toBe("Merge it, but tell support first");
     await tap("Send");
