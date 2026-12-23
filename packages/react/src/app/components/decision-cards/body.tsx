@@ -36,9 +36,7 @@ export function DecisionCardWho({ card }: { card: DecisionCard }) {
       )}
     >
       <DecisionCardAvatar card={card} asker={asker} />
-      {asker.name ? (
-        <span className="shrink-0 font-medium text-og-fg">{asker.name}</span>
-      ) : null}
+      {asker.name ? <span className="shrink-0 font-medium text-og-fg">{asker.name}</span> : null}
       {asker.chat ? <span className="truncate text-og-fg-muted">{asker.chat}</span> : null}
       <ChevronRightIcon
         aria-hidden="true"
@@ -263,7 +261,9 @@ function ChoiceRow(props: {
 }
 
 const columns = (count: number, children: ReactNode, className?: string) => (
-  <div className={cn("grid content-start gap-x-3.5 gap-y-4", count > 1 && "grid-cols-2", className)}>
+  <div
+    className={cn("grid content-start gap-x-3.5 gap-y-4", count > 1 && "grid-cols-2", className)}
+  >
     {children}
   </div>
 );

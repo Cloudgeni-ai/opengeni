@@ -35,8 +35,16 @@ export function useDecisionCardVoice(input: {
   text: string;
   onText: (text: string) => void;
   /** The words are written down: send them. */
-  onSpoken: (card: DecisionCard, words: string, recordingIds: string[]) => void;
-}): { voice: DecisionCardVoice | null; recordingsOf: (cardId: string) => string[] } {
+  onSpoken: (card: DecisionCard, words: string) => void;
+}): {
+  voice: DecisionCardVoice | null;
+  /** Recordings behind the words on a card, which go out with them. */
+  recordingsOf: (cardId: string) => string[];
+  /** The words were sent or erased. */
+  dropRecordings: (cardId: string) => void;
+  /** The words are back on the card. */
+  putRecordings: (cardId: string, recordingIds: string[]) => void;
+} {
   const t = useOpenGeniText();
   const context = useAppContext();
   const showPurchasePrompts = useShowPurchasePrompts();
@@ -49,6 +57,11 @@ export function useDecisionCardVoice(input: {
   /** Recordings whose words are on a card and not sent. */
   const taken = useRef(new Map<string, string[]>());
   const recordingsOf = useCallback((cardId: string) => taken.current.get(cardId) ?? [], []);
+  const dropRecordings = useCallback((cardId: string) => void taken.current.delete(cardId), []);
+  const putRecordings = useCallback(
+    (cardId: string, recordingIds: string[]) => void taken.current.set(cardId, recordingIds),
+    [],
+  );
   /** The card whose words go out once they are written down. */
   const sending = useRef<string | null>(null);
 
@@ -67,7 +80,7 @@ export function useDecisionCardVoice(input: {
       if (!spokenOn || sending.current !== spokenOn.id || !words) return;
       sending.current = null;
       // The recording it came from is named right after its words.
-      queueMicrotask(() => latest.current.onSpoken(spokenOn, words, recordingsOf(spokenOn.id)));
+      queueMicrotask(() => latest.current.onSpoken(spokenOn, words));
     },
     onTaken: (recordingId) => {
       const id = latest.current.card?.id;
@@ -139,5 +152,5 @@ export function useDecisionCardVoice(input: {
           },
         }
       : null;
-  return { voice, recordingsOf };
+  return { voice, recordingsOf, dropRecordings, putRecordings };
 }

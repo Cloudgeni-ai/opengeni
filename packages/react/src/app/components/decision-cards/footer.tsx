@@ -285,8 +285,7 @@ function Calendar({ from, onPick }: { from: Date; onPick: (day: Date) => void })
   };
   const arrow =
     "grid size-11 cursor-pointer place-items-center rounded-[10px] text-og-fg outline-none transition-colors duration-[120ms] hover:bg-og-hover focus-visible:ring-2 focus-visible:ring-og-accent/70 focus-visible:ring-inset disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent";
-  const atFirst =
-    day.getFullYear() === first.getFullYear() && day.getMonth() === first.getMonth();
+  const atFirst = day.getFullYear() === first.getFullYear() && day.getMonth() === first.getMonth();
   return (
     <div className="mx-auto w-full max-w-[400px]">
       <div className="-mx-2 flex items-center">
@@ -463,10 +462,7 @@ function Levels({ level }: { level: () => number | null }) {
   );
 }
 
-function SpeakPanel({
-  onPanel,
-  voice,
-}: DecisionCardFooterProps & { voice: DecisionCardVoice }) {
+function SpeakPanel({ onPanel, voice }: DecisionCardFooterProps & { voice: DecisionCardVoice }) {
   const t = useOpenGeniText();
   const act = useAct();
   const send = useFocusFirst<HTMLButtonElement>();
