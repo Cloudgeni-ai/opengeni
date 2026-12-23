@@ -19,6 +19,7 @@ import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import {
+  externalActorContinuationForAuthorization,
   requireAccessGrant,
   requireAccessGrantAuthorization,
   requireWorkspaceSettingsGrant,
@@ -31,6 +32,10 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import { boundedLimit } from "../http/common";
 import { completeSocialOAuthCallback, startSocialOAuth } from "../integrations/social-oauth";
+import {
+  oauthBrowserBindingForStart,
+  oauthCallbackBrowser,
+} from "../integrations/oauth-browser-binding";
 import { parseRequestBody, parseRequestJson } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -141,6 +146,9 @@ export function registerSocialRoutes(app: Hono, deps: ApiRouteDeps): void {
         personalOwnershipAllowed,
         requestUrl: c.req.url,
         payload: withDesktopAppReturnPath(c, payload),
+        browserBinding: oauthBrowserBindingForStart(c, settings, access, {
+          externalContinuation: externalActorContinuationForAuthorization(access),
+        }),
       },
     );
     return c.json(OAuthStartResponse.parse(result));
@@ -153,6 +161,7 @@ export function registerSocialRoutes(app: Hono, deps: ApiRouteDeps): void {
         code: c.req.query("code"),
         state: c.req.query("state"),
         error: c.req.query("error"),
+        browser: await oauthCallbackBrowser(c, deps),
         requestUrl: c.req.url,
       },
     );

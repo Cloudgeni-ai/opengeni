@@ -41,7 +41,8 @@ healthy sibling accounts do not disappear behind a singleton projection.
 `POST /v1/workspaces/:id/social/oauth/start` with
 `{"provider": "x", "ownership": "workspace"}` or
 `{"provider": "reddit", "ownership": "personal"}` returns an `authorizationUrl`;
-open it in a browser and approve. The callback upserts a `social_connections`
+open it in the same browser, or one signed in as the same person, and approve.
+A start with an API key can be approved in any browser. The callback upserts a `social_connections`
 row. Repeated consent for the same provider principal updates that account;
 consent for a different principal creates another account. Workspace ownership
 requires `workspace:admin`; personal ownership requires workspace membership

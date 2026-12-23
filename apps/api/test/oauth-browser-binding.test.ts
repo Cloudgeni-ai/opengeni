@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION } from "@opengeni/capabilities";
 import {
   OPENGENI_DESKTOP_APP_HEADER,
+  OPENGENI_SLACK_BOT_REQUESTED_SCOPES,
   oauthSignInToFinishTarget,
   type AccessContext,
 } from "@opengeni/contracts";
@@ -12,12 +13,15 @@ import {
 } from "@opengeni/contracts/personal-github";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import {
+  createApiKey,
   createDb,
   ensureManagedAccessForUserWithOrganizationMemberships,
   listConnectionsMetadata,
+  listGitHubInstallationAccessForWorkspace,
   type DbClient,
 } from "@opengeni/db";
 import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-human-identities";
+import { createSignedState, readSignedState } from "@opengeni/github";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
@@ -28,7 +32,12 @@ import { createApp } from "../src/app";
 import {
   OAUTH_BROWSER_BINDING_COOKIE,
   OAUTH_BROWSER_BINDING_SECURE_COOKIE,
+  oauthBrowserBindingDigest,
 } from "../src/integrations/oauth-browser-binding";
+import {
+  completeSocialOAuthCallback,
+  type SocialProviderFetch,
+} from "../src/integrations/social-oauth";
 
 // CASA 3.2.2: an integration OAuth state is bound to the browser, or the
 // signed-in person, that started it. These cases start from a real managed
@@ -64,6 +73,17 @@ const settings = testSettings({
   githubPersonalOauthEnabled: true,
   githubPersonalOauthClientId: "personal-github-binding-client",
   githubPersonalOauthClientSecret: "personal-github-binding-secret",
+  fikenClientId: "fiken-client-id",
+  fikenClientSecret: "fiken-client-secret",
+  slackClientId: "slack-client-id",
+  slackClientSecret: "slack-client-secret",
+  slackSigningSecret: "slack-signing-secret",
+  socialOauthClientsJson: JSON.stringify({ x: { clientId: "x-client", clientSecret: "x-secret" } }),
+  githubAppId: "12345",
+  githubClientId: "github-app-client",
+  githubClientSecret: "github-app-secret",
+  githubAppSlug: "binding-app",
+  githubAppPrivateKey: "github-app-private-key",
 });
 
 function microsoftFixture() {
@@ -96,6 +116,7 @@ function microsoftFixture() {
 function buildApp(
   fetchImpl?: typeof globalThis.fetch,
   githubPersonalFetch?: typeof globalThis.fetch,
+  providers: Partial<Pick<ApiRouteDeps, "fikenFetch" | "slackFetch" | "githubAppApi">> = {},
 ): Hono {
   const noop = async () => undefined;
   return createApp({
@@ -137,6 +158,7 @@ function buildApp(
       ? { apiIntegrationOAuthFetch: fetchImpl, apiIntegrationSourceFetch: fetchImpl }
       : {}),
     ...(githubPersonalFetch ? { githubPersonalFetch } : {}),
+    ...providers,
   } as unknown as ApiRouteDeps);
 }
 
@@ -777,5 +799,586 @@ describe("connect return URLs stay on this deployment for signed-in people", () 
     const human = await provisionManagedHuman();
     const response = await begin(human, `${PUBLIC_BASE_URL}/workspaces/x/capabilities?tab=1#a`);
     expect(response.status, await response.clone().text()).toBe(200);
+  });
+});
+
+/** The provider side of one consent flow, recording every call it receives. */
+type ConsentFixture = {
+  app: Hono;
+  providerCalls: string[];
+};
+
+type ConsentFlow = {
+  name: string;
+  providerId: string;
+  /** The start route that predates Connect attempts. */
+  startPath: string;
+  callbackPath: string;
+  statusParam: string;
+  fixture: () => ConsentFixture;
+};
+
+const FIKEN_FLOW: ConsentFlow = {
+  name: "Fiken",
+  providerId: "fiken-oauth",
+  startPath: "connections/fiken/oauth/start",
+  callbackPath: "/v1/integrations/fiken/callback",
+  statusParam: "fiken",
+  fixture: () => {
+    const providerCalls: string[] = [];
+    const fikenFetch = (async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      providerCalls.push(url.href);
+      if (url.pathname === "/oauth/token")
+        return Response.json({
+          access_token: "fixture-oauth-access-token",
+          refresh_token: "fixture-oauth-refresh-token",
+          token_type: "bearer",
+          expires_in: 86_400,
+        });
+      if (url.pathname.endsWith("/companies"))
+        return Response.json([
+          { slug: "demo-as", name: "Demo AS", organizationNumber: "999999999" },
+        ]);
+      return Response.json({ message: "unexpected fixture route" }, { status: 500 });
+    }) as typeof globalThis.fetch;
+    return { app: buildApp(undefined, undefined, { fikenFetch }), providerCalls };
+  },
+};
+
+const SLACK_FLOW: ConsentFlow = {
+  name: "Slack bot",
+  providerId: "slack-bot",
+  startPath: "connections/slack-bot/install",
+  callbackPath: "/v1/integrations/slack/callback",
+  statusParam: "slack",
+  fixture: () => {
+    const providerCalls: string[] = [];
+    // One Slack team binds to one workspace, so each fixture gets its own.
+    const teamId = `T_${crypto.randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`;
+    const slackFetch = (async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      providerCalls.push(url.href);
+      const method = url.pathname.replace(/^\/api\//u, "");
+      if (method === "oauth.v2.access")
+        return Response.json({
+          ok: true,
+          access_token: ["xoxb", "fixture", "not-a-real-credential"].join("-"),
+          app_id: "A_OPEN_GENI",
+        });
+      if (method === "auth.test")
+        return Response.json(
+          {
+            ok: true,
+            team_id: teamId,
+            team: "Binding Test",
+            user_id: "U_OPEN_GENI",
+            bot_id: "B_OPEN_GENI",
+          },
+          { headers: { "x-oauth-scopes": OPENGENI_SLACK_BOT_REQUESTED_SCOPES.join(",") } },
+        );
+      if (method === "users.info")
+        return Response.json({
+          ok: true,
+          user: {
+            id: "U_OPEN_GENI",
+            is_bot: true,
+            deleted: false,
+            profile: { display_name: "Opengeni", real_name: "Opengeni", api_app_id: "A_OPEN_GENI" },
+          },
+        });
+      return Response.json({ ok: false, error: "unexpected_fixture_method" });
+    }) as typeof globalThis.fetch;
+    return { app: buildApp(undefined, undefined, { slackFetch }), providerCalls };
+  },
+};
+
+const DESKTOP_HEADERS = { [OPENGENI_DESKTOP_APP_HEADER]: "macos" };
+
+async function postAs(
+  app: Hono,
+  human: ManagedHuman,
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+) {
+  const response = await app.request(
+    `${PUBLIC_BASE_URL}/v1/workspaces/${human.personalWorkspaceId}/${path}`,
+    {
+      method: "POST",
+      headers: { cookie: human.cookie, "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    },
+  );
+  expect(response.status, await response.clone().text()).toBe(200);
+  return response;
+}
+
+type StartedConsent = { state: string; setCookie: string | null; attemptId?: string };
+
+const attemptReturnUrl = `${PUBLIC_BASE_URL}/workspaces/x/capabilities?tab=1`;
+
+async function startAttempt(
+  app: Hono,
+  human: ManagedHuman,
+  providerId: string,
+  headers: Record<string, string> = {},
+): Promise<StartedConsent & { attemptId: string }> {
+  const response = await postAs(
+    app,
+    human,
+    "connect/attempts",
+    {
+      providerId,
+      ownership: "workspace",
+      returnUrl: attemptReturnUrl,
+      idempotencyKey: crypto.randomUUID(),
+    },
+    headers,
+  );
+  const attempt = (await response.json()) as { id: string; nextAction: { url: string } };
+  return {
+    state: new URL(attempt.nextAction.url).searchParams.get("state")!,
+    setCookie: response.headers.get("set-cookie"),
+    attemptId: attempt.id,
+  };
+}
+
+async function startConsent(
+  flow: ConsentFlow,
+  through: "start route" | "Connect attempt",
+  app: Hono,
+  human: ManagedHuman,
+  headers: Record<string, string> = {},
+): Promise<StartedConsent> {
+  if (through === "Connect attempt")
+    return await startAttempt(app, human, flow.providerId, headers);
+  const response = await postAs(app, human, flow.startPath, {}, headers);
+  const body = (await response.json()) as { authorizationUrl: string };
+  return {
+    state: new URL(body.authorizationUrl).searchParams.get("state")!,
+    setCookie: response.headers.get("set-cookie"),
+  };
+}
+
+async function readAttempt(app: Hono, human: ManagedHuman, attemptId: string) {
+  const response = await app.request(
+    `${PUBLIC_BASE_URL}/v1/workspaces/${human.personalWorkspaceId}/connect/attempts/${attemptId}`,
+    { headers: { cookie: human.cookie } },
+  );
+  expect(response.status).toBe(200);
+  return (await response.json()) as { state: string; revision: number };
+}
+
+async function callBack(app: Hono, path: string, state: string, cookie?: string) {
+  return await app.request(
+    `${PUBLIC_BASE_URL}${path}?${new URLSearchParams({ code: "fixture-code", state })}`,
+    cookie ? { headers: { cookie } } : {},
+  );
+}
+
+async function redirectOf(response: Response | Promise<Response>): Promise<URL> {
+  const settled = await response;
+  expect(settled.status).toBe(302);
+  return new URL(settled.headers.get("location")!, PUBLIC_BASE_URL);
+}
+
+for (const flow of [FIKEN_FLOW, SLACK_FLOW])
+  for (const through of ["start route", "Connect attempt"] as const)
+    describe(`${flow.name} through the ${through} is bound to the person who started it`, () => {
+      test("another browser connects nothing and leaves the setup for its starter", async () => {
+        if (!shared) return;
+        const human = await provisionManagedHuman();
+        const someoneElse = await provisionManagedHuman();
+        const { app, providerCalls } = flow.fixture();
+        const started = await startConsent(flow, through, app, human);
+        const binding = bindingValue(started.setCookie);
+        const before = started.attemptId
+          ? await readAttempt(app, human, started.attemptId)
+          : undefined;
+        for (const cookie of [
+          undefined,
+          someoneElse.cookie,
+          `${OAUTH_BROWSER_BINDING_SECURE_COOKIE}=${"A".repeat(43)}`,
+        ]) {
+          const refused = await redirectOf(callBack(app, flow.callbackPath, started.state, cookie));
+          expect(refused.origin).toBe(PUBLIC_BASE_URL);
+          expect(refused.searchParams.get(flow.statusParam)).toBe("error");
+          expect(refused.searchParams.get("reason")).toBe("browser_mismatch");
+        }
+        expect(providerCalls).toEqual([]);
+        expect(await connectionCount(human)).toBe(0);
+        if (started.attemptId)
+          expect(await readAttempt(app, human, started.attemptId)).toEqual(before!);
+
+        const owner = await redirectOf(
+          callBack(
+            app,
+            flow.callbackPath,
+            started.state,
+            `${OAUTH_BROWSER_BINDING_SECURE_COOKIE}=${binding}`,
+          ),
+        );
+        if (started.attemptId) {
+          expect(owner.toString()).toBe(attemptReturnUrl);
+          expect((await readAttempt(app, human, started.attemptId)).state).toBe("complete");
+        } else {
+          expect(owner.searchParams.get(flow.statusParam)).toBe("connected");
+        }
+        expect(await connectionCount(human)).toBe(1);
+      });
+
+      test("started in the desktop app, a signed-out browser signs in and then finishes", async () => {
+        if (!shared) return;
+        const human = await provisionManagedHuman();
+        const someoneElse = await provisionManagedHuman();
+        const { app, providerCalls } = flow.fixture();
+        const started = await startConsent(flow, through, app, human, DESKTOP_HEADERS);
+        expect(started.setCookie ?? "").not.toContain(OAUTH_BROWSER_BINDING_COOKIE);
+        const signIn = await redirectOf(callBack(app, flow.callbackPath, started.state));
+        expect(signIn.pathname).toBe("/connect-continue");
+        const resume = oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL);
+        expect(resume).not.toBeNull();
+        const refused = await redirectOf(
+          app.request(resume!, { headers: { cookie: someoneElse.cookie } }),
+        );
+        expect(refused.searchParams.get("reason")).toBe("browser_mismatch");
+        expect(providerCalls).toEqual([]);
+        expect(await connectionCount(human)).toBe(0);
+        await redirectOf(app.request(resume!, { headers: { cookie: human.cookie } }));
+        expect(await connectionCount(human)).toBe(1);
+      });
+
+      test("a cancelled consent in a signed-out browser is not sent to sign in", async () => {
+        if (!shared) return;
+        const human = await provisionManagedHuman();
+        const { app } = flow.fixture();
+        const started = await startConsent(flow, through, app, human, DESKTOP_HEADERS);
+        const response = await redirectOf(
+          app.request(
+            `${PUBLIC_BASE_URL}${flow.callbackPath}?${new URLSearchParams({ error: "access_denied", state: started.state })}`,
+          ),
+        );
+        expect(response.pathname).not.toBe("/connect-continue");
+      });
+    });
+
+describe("a consent an API key started finishes in its customer's browser", () => {
+  /** A host's server starts the consent; its own user finishes it signed in to nothing here. */
+  async function apiKeyStarter() {
+    const human = await provisionManagedHuman();
+    const me = await buildApp().request(`${PUBLIC_BASE_URL}/v1/access/me`, {
+      headers: { cookie: human.cookie },
+    });
+    const { defaultAccountId } = (await me.json()) as AccessContext;
+    const [workspace] = await shared!.admin<Array<{ id: string }>>`
+      insert into workspaces (account_id, name)
+      values (${defaultAccountId!}, 'API key consent') returning id`;
+    const token = `ogk_${crypto.randomUUID().replaceAll("-", "")}`;
+    await createApiKey(client!.db, {
+      accountId: defaultAccountId!,
+      workspaceId: workspace!.id,
+      name: "host server",
+      prefix: token.slice(0, 14),
+      keyHash: new Bun.CryptoHasher("sha256").update(token).digest("hex"),
+      permissions: [
+        "workspace:read",
+        "workspace:admin",
+        "connections:write",
+        "capabilities:manage",
+      ],
+    });
+    const start = async (app: Hono, path: string, body: unknown) => {
+      const response = await app.request(
+        `${PUBLIC_BASE_URL}/v1/workspaces/${workspace!.id}/${path}`,
+        {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(response.headers.get("set-cookie")).toBeNull();
+      const { authorizationUrl } = (await response.json()) as { authorizationUrl: string };
+      return new URL(authorizationUrl).searchParams.get("state")!;
+    };
+    return { start };
+  }
+
+  for (const flow of [FIKEN_FLOW, SLACK_FLOW])
+    test(flow.name, async () => {
+      if (!shared) return;
+      const { start } = await apiKeyStarter();
+      const { app, providerCalls } = flow.fixture();
+      const state = await start(app, flow.startPath, {});
+      const finished = await redirectOf(callBack(app, flow.callbackPath, state));
+      expect(finished.searchParams.get("reason")).toBeNull();
+      expect(finished.searchParams.get(flow.statusParam)).toBe("connected");
+      expect(providerCalls.length).toBeGreaterThan(0);
+    });
+
+  test("X", async () => {
+    if (!shared) return;
+    const { start } = await apiKeyStarter();
+    const app = buildApp();
+    const state = await start(app, "social/oauth/start", {
+      provider: "x",
+      ownership: "workspace",
+    });
+    // The route takes no provider double; a cancelled consent shows its browser was accepted.
+    const cancelled = await redirectOf(
+      app.request(
+        `${PUBLIC_BASE_URL}/v1/social/oauth/callback?${new URLSearchParams({ error: "access_denied", state })}`,
+      ),
+    );
+    expect(cancelled.searchParams.get("reason")).not.toBeNull();
+    expect(cancelled.searchParams.get("reason")).not.toBe("browser_mismatch");
+  });
+});
+
+describe("X is bound to the person who started it", () => {
+  const callbackPath = "/v1/social/oauth/callback";
+  const savedAccounts = async (human: ManagedHuman) => {
+    const [row] = await shared!.admin<Array<{ count: number }>>`
+      select count(*)::int as count from social_connections
+      where workspace_id = ${human.personalWorkspaceId}`;
+    return row!.count;
+  };
+  /** The callback route takes no provider double, so an accepted callback drives its handler. */
+  const finishAsHandler = async (
+    state: string,
+    browser: Parameters<typeof completeSocialOAuthCallback>[1]["browser"],
+  ) => {
+    const calls: string[] = [];
+    const providerFetch: SocialProviderFetch = async (url) => {
+      calls.push(url);
+      return url.endsWith("/oauth2/token")
+        ? Response.json({
+            access_token: "x-access",
+            refresh_token: "x-refresh",
+            token_type: "bearer",
+            expires_in: 7200,
+            scope: "tweet.read tweet.write users.read offline.access",
+          })
+        : Response.json({ data: { id: "u-777", username: "binding", name: "Binding" } });
+    };
+    const result = await completeSocialOAuthCallback(
+      { db: client!.db, settings, providerFetch },
+      { code: "fixture-code", state, browser, requestUrl: `${PUBLIC_BASE_URL}${callbackPath}` },
+    );
+    return { location: new URL(result.redirectTo, PUBLIC_BASE_URL), calls };
+  };
+
+  for (const through of ["start route", "Connect attempt"] as const)
+    test(`through the ${through}: another browser saves no account; the starter's does`, async () => {
+      if (!shared) return;
+      const human = await provisionManagedHuman();
+      const app = buildApp();
+      const start = async (headers: Record<string, string> = {}) => {
+        if (through === "Connect attempt") return await startAttempt(app, human, "x", headers);
+        const response = await postAs(
+          app,
+          human,
+          "social/oauth/start",
+          { provider: "x", ownership: "workspace" },
+          headers,
+        );
+        const body = (await response.json()) as { authorizationUrl: string };
+        return {
+          state: new URL(body.authorizationUrl).searchParams.get("state")!,
+          setCookie: response.headers.get("set-cookie"),
+        };
+      };
+      const started = await start();
+      const binding = bindingValue(started.setCookie);
+      const refused = await redirectOf(callBack(app, callbackPath, started.state));
+      expect(refused.searchParams.get("reason")).toBe("browser_mismatch");
+      const handled = await finishAsHandler(started.state, {
+        bindingDigests: [],
+        signedInSubjectId: null,
+      });
+      expect(handled.location.searchParams.get("reason")).toBe("browser_mismatch");
+      expect(handled.calls).toEqual([]);
+      expect(await savedAccounts(human)).toBe(0);
+
+      const owner = await finishAsHandler(started.state, {
+        bindingDigests: [oauthBrowserBindingDigest(binding)],
+        signedInSubjectId: null,
+      });
+      expect(owner.location.searchParams.get("reason")).toBeNull();
+      expect(await savedAccounts(human)).toBe(1);
+
+      const desktop = await start(DESKTOP_HEADERS);
+      const signIn = await redirectOf(callBack(app, callbackPath, desktop.state));
+      expect(signIn.pathname).toBe("/connect-continue");
+      expect(oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL)).not.toBeNull();
+    });
+});
+
+describe("the GitHub App connection is bound to the person who started it", () => {
+  const callbackPath = "/v1/github/oauth/callback";
+  function githubFixture() {
+    const installationId = Math.floor(Math.random() * 100_000_000) + 1;
+    const installation = {
+      installationId,
+      accountId: installationId + 1,
+      accountLogin: "binding-owner",
+      accountType: "User",
+      suspended: false,
+    };
+    const providerCalls: string[] = [];
+    const githubAppApi = {
+      discoverInstallationBindingCandidates: async () => {
+        providerCalls.push("discover");
+        return [{ installation, authorityKind: "personal_owner" }];
+      },
+      authorizeInstallationBinding: async () => {
+        providerCalls.push("bind");
+        return {
+          installation,
+          authorityKind: "personal_owner",
+          actorId: installation.accountId,
+          actorLogin: installation.accountLogin,
+          repositories: [
+            {
+              id: installationId + 2,
+              installationId,
+              name: "repo",
+              fullName: "binding-owner/repo",
+              private: true,
+              htmlUrl: "https://github.com/binding-owner/repo",
+              cloneUrl: "https://github.com/binding-owner/repo.git",
+              defaultBranch: "main",
+              accountLogin: installation.accountLogin,
+              accountType: "User",
+            },
+          ],
+        };
+      },
+    } as unknown as ApiRouteDeps["githubAppApi"];
+    return {
+      app: buildApp(undefined, undefined, { githubAppApi }),
+      installationId,
+      providerCalls,
+    };
+  }
+  const linkedInstallations = async (human: ManagedHuman) =>
+    (await listGitHubInstallationAccessForWorkspace(client!.db, human.personalWorkspaceId)).length;
+  const expectRefusalPage = async (response: Response) => {
+    expect(response.status).toBe(400);
+    expect(response.headers.get("location")).toBeNull();
+    expect(await response.text()).toContain("This connection was started by someone else");
+  };
+
+  test("another browser neither lists nor links its installations, at either stage", async () => {
+    if (!shared) return;
+    const human = await provisionManagedHuman();
+    const someoneElse = await provisionManagedHuman();
+    const { app, installationId, providerCalls } = githubFixture();
+    const started = await startAttempt(app, human, "github-app");
+    const starter = `${OAUTH_BROWSER_BINDING_SECURE_COOKIE}=${bindingValue(started.setCookie)}`;
+    const before = await readAttempt(app, human, started.attemptId);
+    await expectRefusalPage(await callBack(app, callbackPath, started.state));
+    await expectRefusalPage(await callBack(app, callbackPath, started.state, someoneElse.cookie));
+    expect(providerCalls).toEqual([]);
+    expect(await readAttempt(app, human, started.attemptId)).toEqual(before);
+
+    const discovered = await redirectOf(callBack(app, callbackPath, started.state, starter));
+    expect(discovered.toString()).toBe(attemptReturnUrl);
+    const selecting = await readAttempt(app, human, started.attemptId);
+    expect(selecting.state).toBe("account_selection");
+
+    // Choosing the account starts the second consent from the same browser.
+    const advanced = await postAs(app, human, `connect/attempts/${started.attemptId}/advance`, {
+      expectedRevision: selecting.revision,
+      idempotencyKey: crypto.randomUUID(),
+      action: { type: "account", accountId: String(installationId) },
+    });
+    const next = (await advanced.json()) as { nextAction: { url: string } };
+    const bindState = new URL(next.nextAction.url).searchParams.get("state")!;
+    const chooser = `${OAUTH_BROWSER_BINDING_SECURE_COOKIE}=${bindingValue(advanced.headers.get("set-cookie"))}`;
+    await expectRefusalPage(await callBack(app, callbackPath, bindState));
+    expect(providerCalls).toEqual(["discover"]);
+    expect(await linkedInstallations(human)).toBe(0);
+
+    await redirectOf(callBack(app, callbackPath, bindState, chooser));
+    expect(providerCalls).toEqual(["discover", "bind"]);
+    expect(await linkedInstallations(human)).toBe(1);
+  });
+
+  test("a new installation carries its starter's binding into the owner stage", async () => {
+    if (!shared) return;
+    const human = await provisionManagedHuman();
+    const { app, installationId, providerCalls } = githubFixture();
+    const started = await startAttempt(app, human, "github-app");
+    const starter = `${OAUTH_BROWSER_BINDING_SECURE_COOKIE}=${bindingValue(started.setCookie)}`;
+    await redirectOf(callBack(app, callbackPath, started.state, starter));
+    const selecting = await readAttempt(app, human, started.attemptId);
+    const advanced = await postAs(
+      app,
+      human,
+      `connect/attempts/${started.attemptId}/advance`,
+      {
+        expectedRevision: selecting.revision,
+        idempotencyKey: crypto.randomUUID(),
+        action: { type: "account", accountId: "new" },
+      },
+      { cookie: `${human.cookie}; ${starter}` },
+    );
+    const install = (await advanced.json()) as { nextAction: { url: string } };
+    const installState = new URL(install.nextAction.url).searchParams.get("state")!;
+    // GitHub can return here from an organization owner's approval, in any browser.
+    const installed = await redirectOf(
+      app.request(
+        `${PUBLIC_BASE_URL}/v1/github/install/callback?${new URLSearchParams({
+          state: installState,
+          installation_id: String(installationId),
+          setup_action: "install",
+        })}`,
+      ),
+    );
+    const ownerState = installed.searchParams.get("state")!;
+    await expectRefusalPage(await callBack(app, callbackPath, ownerState));
+    expect(await linkedInstallations(human)).toBe(0);
+    await redirectOf(callBack(app, callbackPath, ownerState, starter));
+    expect(providerCalls).toEqual(["discover", "bind"]);
+    expect(await linkedInstallations(human)).toBe(1);
+  });
+
+  test("started in the desktop app, a signed-out browser signs in and then finishes", async () => {
+    if (!shared) return;
+    const human = await provisionManagedHuman();
+    const someoneElse = await provisionManagedHuman();
+    const { app, providerCalls } = githubFixture();
+    const started = await startAttempt(app, human, "github-app", DESKTOP_HEADERS);
+    const signIn = await redirectOf(callBack(app, callbackPath, started.state));
+    expect(signIn.pathname).toBe("/connect-continue");
+    const resume = oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL);
+    await expectRefusalPage(
+      await app.request(resume!, { headers: { cookie: someoneElse.cookie } }),
+    );
+    expect(providerCalls).toEqual([]);
+    await redirectOf(app.request(resume!, { headers: { cookie: human.cookie } }));
+    expect(providerCalls).toEqual(["discover"]);
+  });
+
+  test("a consent started before this check existed still finishes", async () => {
+    if (!shared) return;
+    const human = await provisionManagedHuman();
+    const { app, providerCalls } = githubFixture();
+    const started = await startAttempt(app, human, "github-app");
+    const {
+      browserProof: _proof,
+      browserBinding: _binding,
+      ...earlier
+    } = readSignedState(started.state, "test") as Record<string, unknown>;
+    const state = createSignedState("test", earlier);
+    // The attempt only accepts the state it stored, so store the earlier one.
+    await shared.admin`
+      update connect_attempts
+      set projection = replace(projection::text, ${started.state}, ${state})::jsonb
+      where id = ${started.attemptId}`;
+    await redirectOf(callBack(app, callbackPath, state));
+    expect(providerCalls).toEqual(["discover"]);
   });
 });

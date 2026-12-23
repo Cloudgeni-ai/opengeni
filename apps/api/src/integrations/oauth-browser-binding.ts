@@ -190,3 +190,17 @@ export function oauthCallbackNeedsSignIn(
     state.browserProof === "session" && browser !== undefined && browser.signedInSubjectId === null
   );
 }
+
+/**
+ * What a callback does about its browser, decided before it claims an attempt
+ * or consumes the state: finish, sign this browser in and run again (only when
+ * the provider actually returned an authorization), or refuse.
+ */
+export function oauthCallbackBrowserOutcome(
+  state: { subjectId: string } & Partial<OAuthStateBrowserBinding>,
+  browser: OAuthCallbackBrowser | undefined,
+  authorized: boolean,
+): "accepted" | "sign_in" | "browser_mismatch" {
+  if (oauthCallbackBrowserAccepted(state, browser)) return "accepted";
+  return authorized && oauthCallbackNeedsSignIn(state, browser) ? "sign_in" : "browser_mismatch";
+}

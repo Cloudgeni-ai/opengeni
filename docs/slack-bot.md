@@ -212,7 +212,7 @@ personal Slack connection is neither required nor substituted for this bot grant
 1. In the intended Opengeni workspace, open **Capabilities → Integrations → Slack**.
 2. Use the Slack sheet's **Set up** action (or **Reconnect** for a repair reinstall). The button calls Opengeni's authenticated OAuth-start API; it is not a static provider link.
 3. Opengeni creates high-entropy, signed, single-use state bound to the exact account, workspace, subject, and install or reinstall action, then redirects to Slack workspace selection and consent.
-4. Slack returns the browser to `/v1/integrations/slack/callback`. Opengeni consumes the state once and exchanges the temporary code server-side.
+4. Slack returns the browser to `/v1/integrations/slack/callback`. Opengeni first checks that this is the browser that started the install, or one signed in as the same person (`docs/integrations-design.md`), then consumes the state once and exchanges the temporary code server-side.
 5. Opengeni verifies the exact Slack workspace, bot ID, bot user ID, token type, display name, and scope set before storing the bot token in the encrypted connection credential column.
 
 The sheet's **Connection** block shows the secret-free installation binding: exact Slack team ID/name, bot ID, bot-user ID, Opengeni account name/ID, workspace name/ID, binding state, and binding version. Configuration actions still require the existing `connections:write` or workspace-admin authority. Tokens, OAuth codes, authorization headers, and raw state are never projected.
