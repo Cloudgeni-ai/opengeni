@@ -35,8 +35,8 @@ import {
 import {
   stripeBillingPortalSessionCreateParams,
   stripeCheckoutSessionCreateParams,
-  stripeCustomerProvider,
 } from "../src/routes/billing";
+import { stripeCustomerProvider } from "../src/routes/billing-stripe";
 import {
   applyCapabilityEnablement,
   createCatalogItem,

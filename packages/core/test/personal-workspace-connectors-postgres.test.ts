@@ -23,9 +23,9 @@ import {
 import { mcpAccountRouteId } from "../src/domain/mcp-account-bindings";
 import {
   freezeConnectionAccounts,
-  listOwnConnectionMetadata,
   personalWorkspaceOwnerOriginConnections,
 } from "../src/domain/personal-connection-delegations";
+import { listOwnConnectionMetadata } from "../src/domain/own-connection-metadata";
 import {
   listApiIntegrationsWithPersonalExtension,
   personalWorkspaceExtensionMcpServers,

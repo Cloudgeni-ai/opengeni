@@ -75,7 +75,6 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { buildDocumentsMcpServer } from "../mcp/documents";
 import { buildFilesMcpServer } from "../mcp/files";
-import { buildOpenGeniMcpServer } from "../mcp/server";
 import { resolveSlackBotToolAvailability } from "../mcp/slack-bot-tools";
 import {
   PERSONAL_GITHUB_TOOLS_SERVER_ID,
@@ -102,6 +101,7 @@ import {
 } from "./authorization";
 import { ToolReviewAuthNeededError, toolServerUnreachableError } from "./errors";
 import type { PreparedWorkspaceToolGateway, WorkspaceToolGatewayAuthorization } from "./types";
+import { allGatewayToolRefs } from "./tool-refs";
 
 export async function prepareWorkspaceToolGateway(
   routeDeps: ApiRouteDeps,
@@ -689,7 +689,12 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
     ...(gatewayServerIds.has("opengeni")
       ? [
           // Read alongside the other first-party servers, not before them.
-          resolveSlackBotToolAvailability(routeDeps.db, grant).then((slackBotAvailable) =>
+          // Loaded here because the server's own tools (Apps, app sync, files)
+          // call other tools through this gateway.
+          Promise.all([
+            import("../mcp/server"),
+            resolveSlackBotToolAvailability(routeDeps.db, grant),
+          ]).then(([{ buildOpenGeniMcpServer }, slackBotAvailable]) =>
             inMemoryMcpRegistration(
               "opengeni",
               buildOpenGeniMcpServer(deps, grant, {
@@ -1109,14 +1114,6 @@ export function workspaceToolGatewayDefinitionFilter(
 
 function workspaceToolGatewayIdentityKey(identity: ToolGatewayIdentity): string {
   return JSON.stringify([identity.serverId, identity.toolName]);
-}
-
-export function allGatewayToolRefs(settings: Settings): ToolRef[] {
-  return settings.mcpServers.map((server) => ({
-    kind: "mcp" as const,
-    id: server.id,
-    ...(server.connectionRef ? { optional: true } : {}),
-  }));
 }
 
 const FIRST_PARTY_GATEWAY_SERVER_IDS: ReadonlySet<string> = new Set(["opengeni", "files", "docs"]);
