@@ -218,7 +218,9 @@ marks the still-pending `child_requires_action` of that boundary `superseded`
 (one accepted response advances the boundary; a later re-freeze is a new
 generation and a new notice), a newer `child_progress` supersedes the older
 pending one, and the parent timeline records `system.update.cancelled` with
-`reason: superseded_by_resolution | superseded_by_newer_progress`. Supersession
+`reason: superseded_by_resolution | superseded_by_newer_progress`. (A schedule's
+older occurrences withdrawn from a chat that waits for capacity record
+`superseded_by_newer_occurrence`.) Supersession
 and the parent's claim order both follow delivery order, so the reaper claims a
 backlog oldest first (`created_at`, `id`) and delivers it in exactly that order;
 the claim returns its rows sorted instead of in heap order (migration 0528). Like
@@ -468,7 +470,7 @@ human to acknowledge for and writes nothing.
 
 Read state is per viewer, so this only ever changes the rail for that one
 human; another member still sees the child unread. It only ever removes noise:
-`unread` is nothing but `sessions.last_sequence > acknowledged_sequence`, so a
+`unread` is nothing but the event cursor's `last_sequence > acknowledged_sequence`, so a
 child that emits one more event goes unread again with no special handling.
 `requires_action` remains a live lifecycle indicator until the input is
 resolved. A failed lifecycle remains visible inside the session, while the

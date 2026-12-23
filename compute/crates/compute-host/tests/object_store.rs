@@ -14,8 +14,8 @@ use std::time::Instant;
 use compute_engine::CancellationToken;
 use compute_host::protocol::Id;
 use compute_host::{
-    CHUNK_BYTES, Chunked, FetchInto, FetchedMemory, JailedFile, OwnerEpoch, SavedFiles, SavedImage,
-    Stamp, Store,
+    CHUNK_BYTES, Chunked, FetchInto, FetchedMemory, JailedFile, NoSeed, OwnerEpoch, SavedFiles,
+    SavedImage, Stamp, Store,
 };
 use compute_storage::manifest::{DiskManifest, ExtentSource};
 use compute_storage::store::ChunkStore;
@@ -133,7 +133,7 @@ async fn a_sandbox_survives_a_round_trip_through_object_storage() {
         scratch: restored.path().join("scratch"),
         profile: restored.path().join("profile"),
         memory: true,
-        seed: None,
+        seed: Err(NoSeed::Missing),
     };
     let started = Instant::now();
     let fetched = store.fetch(id, &into).await.unwrap();

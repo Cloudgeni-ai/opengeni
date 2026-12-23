@@ -33,6 +33,11 @@ import {
   type SessionDiscoveryControl,
   evaluateSessionDiscoveryControls,
 } from "../session-control/discovery-control";
+import {
+  projectSessionTextPrefix,
+  sessionMcpProgressScalarIsEncodedSql,
+  sessionTextStoragePrefixChars,
+} from "../session-mcp-progress";
 import { excludeUnclaimedHumanPromptEventFilter } from "../session-prompt-visibility";
 import { normalizeSessionActivityRevision } from "./list-cursors";
 import {
@@ -96,6 +101,8 @@ export type SessionDiscoverySummary = {
     type: SessionEventType;
     preview: string | null;
     previewOriginalChars: number | null;
+    /** The stored text was longer than what was read, by an unknown amount. */
+    previewTruncated?: true;
   } | null;
   workDiscovery: WorkDiscoveryProjection;
   createdAt: string;
@@ -1127,6 +1134,13 @@ export async function listSessionDiscoverySummaries(
     const queueBySession = new Map(
       queueCounts.map((entry) => [entry.sessionId, Number(entry.count)]),
     );
+    // Read enough stored characters to decode the preview: a string PostgreSQL
+    // cannot hold literally is stored encoded, and cutting it would show base64.
+    const latestText = sql`coalesce(
+      ${schema.sessionEvents.payload}->>'text',
+      ${schema.sessionEvents.payload}->>'message',
+      ${schema.sessionEvents.payload}->>'content'
+    )`;
     const latestMessages = options.includeLastMessage
       ? await scopedDb
           .selectDistinctOn([schema.sessionEvents.sessionId], {
@@ -1135,16 +1149,17 @@ export async function listSessionDiscoverySummaries(
             // Extract only the bounded textual preview in PostgreSQL. Selecting
             // the JSON payload here would re-materialize the exact multi-MB
             // event bodies this compact discovery path exists to avoid.
-            preview: sql<string | null>`left(coalesce(
-              ${schema.sessionEvents.payload}->>'text',
-              ${schema.sessionEvents.payload}->>'message',
-              ${schema.sessionEvents.payload}->>'content'
-            ), ${SESSION_DISCOVERY_MESSAGE_MAX_CHARS})`,
-            previewOriginalChars: sql<number | null>`char_length(coalesce(
-              ${schema.sessionEvents.payload}->>'text',
-              ${schema.sessionEvents.payload}->>'message',
-              ${schema.sessionEvents.payload}->>'content'
-            ))::integer`,
+            codecVersion: schema.sessionEvents.payloadCodecVersion,
+            storedPrefix: sql<string | null>`left(${latestText}, case
+              when ${schema.sessionEvents.payloadCodecVersion} is null
+                then ${SESSION_DISCOVERY_MESSAGE_MAX_CHARS}::integer
+              else ${sessionTextStoragePrefixChars(SESSION_DISCOVERY_MESSAGE_MAX_CHARS)}::integer
+            end)`,
+            storedChars: sql<number | null>`char_length(${latestText})::integer`,
+            encoded: sessionMcpProgressScalarIsEncodedSql(
+              latestText,
+              schema.sessionEvents.payloadCodecVersion,
+            ),
           })
           .from(schema.sessionEvents)
           .where(
@@ -1165,6 +1180,15 @@ export async function listSessionDiscoverySummaries(
       const relatedAccess = rootRelatedIds.has(sessionId) ? "root" : "target";
       const goal = goalsBySession.get(sessionId);
       const latest = latestBySession.get(sessionId);
+      const latestPreview = latest
+        ? projectSessionTextPrefix(
+            latest.storedPrefix,
+            latest.storedChars === null ? null : Number(latest.storedChars),
+            latest.codecVersion,
+            latest.encoded,
+            SESSION_DISCOVERY_MESSAGE_MAX_CHARS,
+          )
+        : null;
       const claims = workClaims.get(sessionId) ?? {
         claims: [],
         truncated: false,
@@ -1210,14 +1234,15 @@ export async function listSessionDiscoverySummaries(
           relatedAccess === "root"
             ? (treeStats.get(sessionId) ?? EMPTY_SESSION_TREE_STATS)
             : EMPTY_SESSION_TREE_STATS,
-        latestMessage: latest
-          ? {
-              type: latest.type as SessionEventType,
-              preview: latest.preview,
-              previewOriginalChars:
-                latest.previewOriginalChars === null ? null : Number(latest.previewOriginalChars),
-            }
-          : null,
+        latestMessage:
+          latest && latestPreview
+            ? {
+                type: latest.type as SessionEventType,
+                preview: latestPreview.text,
+                previewOriginalChars: latestPreview.originalChars,
+                ...(latestPreview.textTruncated ? { previewTruncated: true as const } : {}),
+              }
+            : null,
         workDiscovery: {
           claims: claims.claims,
           claimsTruncated: claims.truncated,

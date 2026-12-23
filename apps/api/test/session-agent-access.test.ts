@@ -14,7 +14,6 @@ import {
   createSession as createDbSession,
   getSession,
   initializeSessionStartAtomically,
-  resolveSessionMemoryAgentScope,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -230,15 +229,8 @@ async function agentBearer(f: Fixture, attempt: Attempt): Promise<string> {
 }
 
 async function agentServer(f: Fixture, attempt: Attempt) {
-  const sessionMemory = await resolveSessionMemoryAgentScope(
-    client.db,
-    f.workspaceId,
-    attempt.sessionId,
-    attempt,
-  );
   return buildOpenGeniMcpServer(f.deps, agentGrant(f, attempt), {
     workspaceMemoryEnabled: true,
-    sessionMemory,
   });
 }
 

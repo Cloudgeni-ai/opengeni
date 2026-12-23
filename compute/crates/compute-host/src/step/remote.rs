@@ -226,12 +226,25 @@ impl<E: Engine, S: Store> Job<E, S> {
         {
             return io_failure(OP, error);
         }
+        // The disk probably still mostly matches the image it started as,
+        // held until the fetch ends so nothing removes it meanwhile.
+        let held = match self.record.config.image {
+            Some(image) => Some(self.rootfs.hold_now(image).await),
+            None => None,
+        };
+        let seed = match &held {
+            Some(held) => held
+                .as_ref()
+                .map(|held| held.path.clone())
+                .map_err(|why| *why),
+            None => Ok(self.base_image.clone()),
+        };
         let into = FetchInto {
             disk: paths.disk.clone(),
             scratch: scratch.clone(),
             profile: wake_profile(&paths),
             memory: self.record.image,
-            seed: Some(self.disk_image.clone()),
+            seed,
         };
         let fetched = match self.store.fetch(self.id, &into).await {
             Ok(fetched) => fetched,
@@ -240,6 +253,7 @@ impl<E: Engine, S: Store> Job<E, S> {
                 return failure(&error);
             }
         };
+        drop(held);
         let images = images_of(&paths);
         let memory_len = self.spec.memory_bytes();
         // The disk comes back as long as it was saved, which is how long

@@ -216,6 +216,10 @@ export type OrchestratorMigrationSweepCursor = {
   temporalPageToken?: Uint8Array;
   /** Per workspace moving to Postgres: the scan of its sessions (§3.1). */
   workspaceScans?: Map<string, WorkspaceScan>;
+  /** The last session asked to hand over whose Temporal run was checked. */
+  afterHandoverSessionId?: string;
+  /** When each session still on Temporal was last signalled to hand over. */
+  handoverSignals?: Map<string, number>;
 };
 
 type WorkspaceScan = {
@@ -242,6 +246,11 @@ type WorkspaceScan = {
  * moving workspaces for at most this long in all.
  */
 const WORKSPACE_SCAN_BUDGET_MS = 10_000;
+/**
+ * A run asked to hand over that is still open is signalled again after this
+ * long: the first signal may never have reached it.
+ */
+const HANDOVER_SIGNAL_REPEAT_MS = 5 * 60_000;
 /** Sessions handled at once while paging (database and Temporal calls in flight). */
 const WORKSPACE_SCAN_CONCURRENCY = 8;
 
@@ -305,7 +314,12 @@ export async function runOrchestratorMigrationSweep(input: {
   const cursor = input.cursor ?? {};
   if (input.primary === "postgres") {
     await handOverTemporalLoops(input, cursor, report);
-    await flipClosedTemporalHandovers(input, report);
+    await flipClosedTemporalHandovers(
+      input,
+      cursor,
+      report,
+      performance.now() + WORKSPACE_SCAN_BUDGET_MS,
+    );
     return report;
   }
   // Temporal primary: repair owed Temporal starts first, then move Postgres loops.
@@ -335,10 +349,10 @@ export async function runOrchestratorMigrationSweep(input: {
     if (scan?.requestedAtMs !== row.requestedAtMs) {
       scans.set(row.workspaceId, (scan = { requestedAtMs: row.requestedAtMs }));
     }
-    await handOverWorkspaceLoops(input, row, scan, report, budgetEndsAt);
+    await handOverWorkspaceLoops(input, row, scan, cursor, report, budgetEndsAt);
   }
   for (const workspaceId of scans.keys()) if (!moving.has(workspaceId)) scans.delete(workspaceId);
-  if (moving.size > 0) await flipClosedTemporalHandovers(input, report);
+  if (moving.size > 0) await flipClosedTemporalHandovers(input, cursor, report, budgetEndsAt);
   report.workspacesSettled = await settleWorkspaceMoves(input, workspaces, scans, report);
   return report;
 }
@@ -422,6 +436,7 @@ async function handOverWorkspaceLoops(
   },
   workspace: { workspaceId: string; effectiveAtMs: number },
   scan: WorkspaceScan,
+  cursor: OrchestratorMigrationSweepCursor,
   report: OrchestratorMigrationSweepReport,
   budgetEndsAt: number,
 ): Promise<void> {
@@ -464,6 +479,7 @@ async function handOverWorkspaceLoops(
     if (await requestOrchestratorSessionHandover(db, { ...target, backend: "temporal" })) {
       report.handoversRequested += 1;
       await port.signal(target, { kind: "sessionControl" });
+      (cursor.handoverSignals ??= new Map()).set(target.sessionId, performance.now());
     }
   };
   do {
@@ -518,6 +534,7 @@ async function handOverTemporalLoops(
     if (await requestOrchestratorSessionHandover(db, { ...target, backend: "temporal" })) {
       report.handoversRequested += 1;
       await port.signal(target, { kind: "sessionControl" });
+      (cursor.handoverSignals ??= new Map()).set(target.sessionId, performance.now());
     }
   }
   // Start over from the first page once the listing ran out.
@@ -528,19 +545,29 @@ async function handOverTemporalLoops(
   }
 }
 
-/** Flip sessions whose Temporal run closed after being asked to hand over. */
+/**
+ * Sessions asked to hand over, in id order, page after page until the end of
+ * the pass or the beat's budget (the cursor carries the place to the next
+ * beat): flip those whose Temporal run closed, and signal again a run that is
+ * still open. One session that fails is reported and leaves the others alone.
+ */
 async function flipClosedTemporalHandovers(
-  input: { db: Database; temporal: TemporalClient; taskQueue: string; limit: number },
+  input: {
+    db: Database;
+    temporal: TemporalClient;
+    port: TemporalSessionSignalPort;
+    taskQueue: string;
+    limit: number;
+  },
+  cursor: OrchestratorMigrationSweepCursor,
   report: OrchestratorMigrationSweepReport,
+  budgetEndsAt: number,
 ): Promise<void> {
-  const { db, temporal } = input;
-  for (const row of await listOrchestratorHandovers(db, {
-    backend: "temporal",
-    taskQueue: input.taskQueue,
-    limit: input.limit,
-  })) {
+  const { db, temporal, port } = input;
+  const signals = (cursor.handoverSignals ??= new Map());
+  const visit = async (row: OrchestratorSessionRow) => {
     const target = identityOf(row);
-    if (!target) continue;
+    if (!target) return;
     const checkedAtMs = await orchestratorDatabaseNowMs(db);
     let open = false;
     try {
@@ -549,13 +576,53 @@ async function flipClosedTemporalHandovers(
     } catch (error) {
       if (!(error instanceof WorkflowNotFoundError)) throw error;
     }
-    if (open) continue;
+    if (open) {
+      const signalledAtMs = signals.get(row.sessionId);
+      if (
+        signalledAtMs === undefined ||
+        performance.now() - signalledAtMs >= HANDOVER_SIGNAL_REPEAT_MS
+      ) {
+        await port.signal(target, { kind: "sessionControl" });
+        signals.set(row.sessionId, performance.now());
+      }
+      return;
+    }
+    signals.delete(row.sessionId);
     if (
       await flipOrchestratorSessionToPostgres(db, { ...target, temporalCheckedAtMs: checkedAtMs })
     ) {
       report.flipped += 1;
     }
-  }
+  };
+  do {
+    const rows = await listOrchestratorHandovers(db, {
+      backend: "temporal",
+      taskQueue: input.taskQueue,
+      limit: input.limit,
+      ...(cursor.afterHandoverSessionId ? { afterSessionId: cursor.afterHandoverSessionId } : {}),
+    });
+    await visitBounded(rows, async (row) => {
+      try {
+        await visit(row);
+      } catch (error) {
+        (report.failures ??= []).push(
+          `handing over session ${row.sessionId}: ${describeOrchestratorError(error)}`,
+        );
+      }
+    });
+    const last = rows.length === input.limit ? rows.at(-1)?.sessionId : undefined;
+    if (!last) {
+      // End of the pass: the next beat starts over. A session whose signal is
+      // long due again left the list another way (deleted, or no longer asked).
+      delete cursor.afterHandoverSessionId;
+      const forgetBeforeMs = performance.now() - 2 * HANDOVER_SIGNAL_REPEAT_MS;
+      for (const [sessionId, signalledAtMs] of signals) {
+        if (signalledAtMs < forgetBeforeMs) signals.delete(sessionId);
+      }
+      return;
+    }
+    cursor.afterHandoverSessionId = last;
+  } while (performance.now() < budgetEndsAt);
 }
 
 /**

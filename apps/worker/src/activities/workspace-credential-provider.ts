@@ -29,6 +29,8 @@ export class CredentialProviderError extends Error {
 
 export type WorkspaceRunCredentialResolver = (
   input: RunCredentialsRequest,
+  /** The turn's person left the workspace: ask for nobody. */
+  personLeft?: boolean,
 ) => Promise<RunCredentialsResolution>;
 
 type ProviderOk = Extract<CredentialProviderResponse, { status: "ok" }>;
@@ -217,7 +219,8 @@ export async function workspaceCredentialProviderResolver(
         : ("organization" as const),
     mcpServers: (deps.mcpServers ?? []).map(({ id, url }) => ({ id, url })),
   };
-  return async (input) => {
+  return async (input, personLeft = false) => {
+    const person = personLeft ? null : initiatingHumanSubjectId;
     const echo = {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
@@ -233,11 +236,11 @@ export async function workspaceCredentialProviderResolver(
     const initiatingHuman = await (deps.resolveHuman ?? resolveInitiatingHuman)(
       db,
       scope,
-      initiatingHumanSubjectId,
+      person,
       input.turnId,
     );
     const body = JSON.stringify(
-      credentialProviderRequestBody(input, initiatingHumanSubjectId, initiatingHuman, selection),
+      credentialProviderRequestBody(input, person, initiatingHuman, selection),
     );
     let status: number;
     let text: string;

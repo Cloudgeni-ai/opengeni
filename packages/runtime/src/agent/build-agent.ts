@@ -54,6 +54,7 @@ import {
 } from "../tools/lazy-transport-install";
 import { applyMcpApprovalPolicy } from "../tools/mcp-approval-policy";
 import { installModelArgumentAdmission } from "../tools/model-argument-admission";
+import { onDemandMcpTool } from "../tools/on-demand-tool";
 import {
   installToolPreflightContainment,
   installUnattendedApprovalRefusal,
@@ -465,7 +466,8 @@ export function buildOpenGeniAgent(
     // tool-not-found) settles the timeline tool to "failed" rather than rendering
     // as success. Applies to every MCP server on this agent (session, first-party,
     // capability, codex_apps) since none set a server-level errorFunction.
-    mcpConfig: { errorFunction: mcpToolErrorFunction },
+    // A listed MCP tool becomes a runnable tool only when it is first needed.
+    mcpConfig: { errorFunction: mcpToolErrorFunction, functionToolFactory: onDemandMcpTool },
   } as const;
 
   if (settings.sandboxBackend === "none") {

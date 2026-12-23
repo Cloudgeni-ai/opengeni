@@ -210,15 +210,18 @@ The [activity protocol](session-activity-xid.md) covers rollout compatibility,
 decimal token namespaces, relevance ceilings and the later gate-object contract.
 
 `session_event_cursors` transactionally verifies appends/monotonic sequencing/public
-`lastSequence`; `sessions.last_sequence` is compatibility-only. Semantic writers
-lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
+`lastSequence`, and carries the session's activity (`activity_at`,
+`activity_xid`); `sessions` has no sequence column (migration 2113). Semantic
+writers lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
 hold session `FOR KEY SHARE`, serialize cursors, never update sessions. Legacy
 SQL rebases at the DB boundary; late raw events roll back/retry semantic admission
 before rejected audit persistence.
-The cursor trigger projects semantic sequence and activity together in one
-session-row update. Plain appends do not repeat that write; real lifecycle
-mutations still update their own fields. Activity uses PostgreSQL statement time
-without moving an existing session timestamp backwards.
+The cursor trigger advances the sequence and, for semantic events, the activity
+in the cursor row it already locks; an event append never writes the wide
+`sessions` row. Real lifecycle mutations still update their own fields, and a
+session write that moves `updated_at` is copied to the cursor. Session-list
+hints for activity come from the cursor's `activity_at`. Activity uses
+PostgreSQL statement time without moving an existing timestamp backwards.
 Receipt and operation checkpoints explicitly request the same narrow fence
 projection as plain event appends; they do not fetch frozen prompts or catalogs
 they never read. Plain mutation callbacks retain their full-row contract. Both
@@ -1865,6 +1868,20 @@ defaults at admission. Permission ceilings remain unchanged. Generated reusable
 chats retain that intent; an accepted occurrence retains its exact catalog.
 Ordinary `notify_user` notifications reach the calling turn's initiating human,
 not the destination chat's creator. A turn with no human has no default recipient.
+
+An inbox item posted again under the same key follows one rule for every kind
+(`opengeni_private.inbox_item_reopens_v1`, migration 2144): a settled or
+withdrawn item opens again; one the person dismissed opens again, unread and
+with its alert, exactly when there is something new to read or it became
+time-sensitive; an unchanged repeat stays dismissed; an open item changes in
+place without an alert. The database decides under the item's row lock and
+leaves the outcome of a posted notification in the transaction-local setting
+`opengeni_inbox.notice_outcome`, which `notify_user` reads before the post
+commits, so an agent is never told that a hidden post was delivered; a schedule's late
+note, filed at once under a newer run's, counts as not delivered. Each reply is
+a new message, even in the same words. The notice of a chat waiting for
+capacity compares the facts it was built from: a dismissed one comes back for a
+new reason, never for another expected time.
 
 A schedule's notes to that person form one thread (`schedule:<task id>`,
 migrations 1954-1957): the thread is the posting turn's timed, manual or first

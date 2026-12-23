@@ -2,7 +2,7 @@
 
 #[cfg(doc)]
 use super::{Failure, Input};
-use super::{Host, Squeeze};
+use super::{Host, KnownCommands, Squeeze};
 use crate::ids::SandboxId;
 use crate::level::{Level, State, Step};
 use crate::sandbox::{Health, Sandbox};
@@ -21,6 +21,9 @@ pub struct SandboxView {
     pub holds: usize,
     /// Its last activity.
     pub last_activity: At,
+    /// What its guest last said of the commands it runs, kept while it
+    /// sleeps; see [`Input::Commands`].
+    pub commands: KnownCommands,
     /// The depth memory pressure demands; [`Level::Running`] means none.
     pub floor: Level,
     /// The depth asked for by [`Input::Sleep`]; [`Level::Running`] means
@@ -78,6 +81,7 @@ impl Host {
             wants_awake: sandbox.wants_awake(),
             holds: sandbox.holds.len(),
             last_activity: sandbox.last_activity,
+            commands: sandbox.commands,
             floor: sandbox.floor,
             requested: sandbox.requested,
             unsavable: sandbox.health == Health::Unsavable,

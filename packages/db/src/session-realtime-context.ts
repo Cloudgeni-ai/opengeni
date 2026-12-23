@@ -9,6 +9,11 @@ import {
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database, SessionActivityDatabase } from "./database";
+import {
+  readTurnAppActionGrant,
+  recordTurnAppActionGrant,
+  type TurnAppActionGrant,
+} from "./session-admin-access";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "./lossless-json";
 import * as schema from "./schema";
 import { callConnectionAccounts } from "./sessions/own-messages";
@@ -233,6 +238,13 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     ownerSubjectId: string;
     /** The owner's own label (their email) when a request carries it. */
     ownerSubjectLabel?: string | null | undefined;
+    /** The owner's own app-action access when their request ends the call. */
+    appActionGrant?: TurnAppActionGrant | null | undefined;
+    /**
+     * Without a request (the call ran out), use what the owner's last
+     * delegation in this same call was accepted with.
+     */
+    inheritAppActionGrant?: boolean | undefined;
     now?: Date;
   },
 ): Promise<SessionRealtimeContextProjection | null> {
@@ -264,6 +276,7 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     .select({
       sequence: schema.sessionRealtimeEntries.sequence,
       delegationItemId: schema.sessionRealtimeEntries.delegationItemId,
+      turnId: schema.sessionRealtimeEntries.turnId,
     })
     .from(schema.sessionRealtimeEntries)
     .where(
@@ -354,6 +367,15 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
       connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
     },
   );
+  const appActionGrant =
+    input.appActionGrant ??
+    (input.inheritAppActionGrant && latestDelegation?.turnId
+      ? await readTurnAppActionGrant(db, {
+          workspaceId: input.workspaceId,
+          turnId: latestDelegation.turnId,
+          subjectId: input.ownerSubjectId,
+        })
+      : null);
   const admitted = await submitHumanPromptInTransaction(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -392,6 +414,17 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     source: "api",
     surface: "voice",
     ...accounts,
+    ...(appActionGrant
+      ? {
+          captureTurnAuthority: (tx: Database, turnId: string) =>
+            recordTurnAppActionGrant(tx, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              turnId,
+              grant: appActionGrant,
+            }),
+        }
+      : {}),
   });
   const now = input.now ?? new Date();
   const [projection] = await db

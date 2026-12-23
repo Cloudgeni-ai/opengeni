@@ -1,18 +1,19 @@
 import type { Agent, MCPServer } from "@openai/agents";
 import type { Settings } from "@opengeni/config";
 import {
+  type ToolDisplayMetadata,
   mcpToolRecommendsApproval,
   toolPolicyActionName,
   toolReviewContextFromSchema,
 } from "@opengeni/contracts";
 import { isOfficialGmailMcpConfig } from "../gmail-rest-mcp/tools";
-import type { McpAccountParameterChoiceError } from "../mcp-account-parameters";
 import {
   type McpInputExchange,
   awaitingMcpInput,
   resumedMcpInputAnswer,
 } from "../mcp-input-requests";
 import { prefixedMcpToolName } from "../mcp-model-tool-name";
+import type { RuntimeMcpTool } from "../mcp/connection-credentials";
 import { PrefixedMcpServer } from "../mcp/prefixed-mcp-server";
 import { resolvedMcpConnectionId, sessionMcpApprovalConnectionId } from "../mcp/server-identity";
 import { DeferredPreparedMcpServer } from "../mcp/server-lifecycle";
@@ -30,6 +31,7 @@ import type {
   ConnectorReadCall,
   ToolReviewReader,
 } from "./connector-action-hooks";
+import { installMcpToolWrapper } from "./mcp-tool-wrappers";
 import { type ModelToolInvocation, runWithModelToolInvocation } from "./tool-invocation";
 import { warnMcpModelNameCollision } from "./tool-name-resolution";
 
@@ -63,208 +65,252 @@ type McpApprovalPolicy = {
   connectionId: () => string | null;
 };
 
+/** One listed MCP tool as its server knows it, frozen with the server's list. */
+type ListedToolIdentity = {
+  server: PrefixedMcpServer | DeferredPreparedMcpServer;
+  toolName: string;
+  descriptor: RuntimeMcpTool;
+};
+
+/**
+ * The identity behind each listed model name. Servers freeze their list for
+ * the attempt, so the index is rebuilt only when a server returns another one
+ * (a deferred server that has become ready).
+ */
+function toolIdentityIndex(agent: ApprovalCapableAgent) {
+  let lists: RuntimeMcpTool[][] = [];
+  let identities = new Map<string, ListedToolIdentity>();
+  return async (): Promise<ReadonlyMap<string, ListedToolIdentity>> => {
+    const servers = (agent.mcpServers ?? []).filter(
+      (server) =>
+        server instanceof PrefixedMcpServer || server instanceof DeferredPreparedMcpServer,
+    );
+    const current: RuntimeMcpTool[][] = [];
+    for (const server of servers) current.push(await server.listTools());
+    if (current.length === lists.length && current.every((list, index) => list === lists[index]))
+      return identities;
+    const next = new Map<string, ListedToolIdentity>();
+    for (const [index, server] of servers.entries()) {
+      for (const descriptor of current[index]!) {
+        const taken = next.get(descriptor.name);
+        if (taken) {
+          warnMcpModelNameCollision(descriptor.name, taken.server.registryId, server.registryId);
+          continue;
+        }
+        const toolName = await server.unprefixedToolName(descriptor.name);
+        next.set(descriptor.name, { server, toolName, descriptor });
+      }
+    }
+    lists = current;
+    identities = next;
+    return next;
+  };
+}
+
+/** The connector and account a person knows this tool's server by. */
+function accountLabelOf(display: ToolDisplayMetadata | undefined): string | undefined {
+  if (!display?.connector) return display?.accountLabel;
+  return display.accountLabel
+    ? `${display.connector} · ${display.accountLabel}`
+    : display.connector;
+}
+
 function installMcpApprovalPolicy(
-  agent: ApprovalCapableAgent,
+  target: ApprovalCapableAgent,
   policies: McpApprovalPolicy[],
   connectorActionPolicy?: ConnectorActionPolicyHooks,
   approvedToolCallIds: ReadonlySet<string> = NO_APPROVED_TOOL_CALLS,
 ): void {
-  const approvalRequiredCallIds = new Set<string>();
-  const preparations = new Map<string, ConnectorActionPolicyPreparation>();
-  const listMcpTools = agent.getMcpTools.bind(agent);
-  agent.getMcpTools = async (resolutionContext: unknown) => {
-    const tools = await listMcpTools(resolutionContext);
-    // How a direct call of each tool is checked, by server and tool name, so
-    // an update's paired read is checked exactly as a call of it would be.
-    const directCalls = new Map<string, Map<string, ConnectorReadCall>>();
-    const identities = new Map<
-      string,
-      {
-        serverId: string;
-        toolName: string;
-        inputSchema: unknown;
-        title?: string;
-        accountLabel?: string | undefined;
-        connector?: string;
-        recommendsApproval: boolean;
-        onlyReads: boolean;
-        readReview: ToolReviewReader;
-        accountChoice: (
-          toolName: string,
-          args: unknown,
-        ) => Promise<McpAccountParameterChoiceError | undefined>;
-      }
-    >();
-    for (const server of agent.mcpServers ?? []) {
-      if (!(server instanceof PrefixedMcpServer || server instanceof DeferredPreparedMcpServer))
-        continue;
-      for (const descriptor of await server.listTools()) {
-        if (identities.has(descriptor.name)) {
-          warnMcpModelNameCollision(
-            descriptor.name,
-            identities.get(descriptor.name)!.serverId,
-            server.registryId,
-          );
-          continue;
-        }
-        const display = server.toolDisplayMetadata(descriptor.name);
-        const accountLabel = display?.connector
-          ? display.accountLabel
-            ? `${display.connector} · ${display.accountLabel}`
-            : display.connector
-          : display?.accountLabel;
-        const toolName = await server.unprefixedToolName(descriptor.name);
-        identities.set(descriptor.name, {
-          serverId: server.registryId,
-          toolName,
-          inputSchema: descriptor.inputSchema,
-          recommendsApproval: mcpToolRecommendsApproval(descriptor),
-          onlyReads: server.bridgeListsOnlyReads(toolName),
-          readReview: (name, args, options) => server.reviewContext(name, args, options),
-          accountChoice: (name, args) => server.accountParameterChoice(name, args),
-          ...(descriptor.title ? { title: descriptor.title } : {}),
-          ...(display?.connector ? { connector: display.connector } : {}),
-          ...(accountLabel ? { accountLabel } : {}),
-        });
-      }
-    }
-    return tools.map((tool) => {
-      if (tool.type !== "function") {
-        return tool;
-      }
-      const identity = identities.get(tool.name);
-      const policy = identity
-        ? policies.find((entry) => entry.serverId === identity.serverId)
-        : policies.find((entry) => tool.name.startsWith(entry.prefix));
-      if (!policy) {
-        return tool;
-      }
-      const unprefixed = identity?.toolName ?? tool.name.slice(policy.prefix.length);
-      const originalNeedsApproval = tool.needsApproval.bind(tool);
-      const originalInvoke = tool.invoke.bind(tool);
-      // The recommendation: the session's requireApproval or the tool's own
-      // tools/list `_meta`. Either one asking makes Ask the default.
-      const recommendsApproval =
-        mcpToolRequiresApproval(policy.requireApproval, unprefixed) ||
-        identity?.recommendsApproval === true;
-      const legacyApproval = !policy.connectorBacked && recommendsApproval;
-      const serverCalls = directCalls.get(policy.serverId) ?? new Map<string, ConnectorReadCall>();
-      directCalls.set(policy.serverId, serverCalls);
-      if (!policy.connectorBacked && !legacyApproval && !connectorActionPolicy) {
-        serverCalls.set(unprefixed, () => "runs");
-        return tool;
-      }
-      // Opengeni's own servers have no workspace connector policy: only a tool
-      // they ask approval for goes through the ledger, as on the gateway path.
-      if (!policy.connectorBacked && !legacyApproval && !connectorPolicyGoverns(policy.serverId)) {
-        serverCalls.set(unprefixed, () => "runs");
-        return tool;
-      }
-      const connectorCall = (approvalId: string, args: unknown): ConnectorActionToolCall => {
-        const connectionId = policy.connectionId();
-        if (!connectionId) {
-          throw new Error("Connector action is missing its resolved connection identity");
-        }
+  installMcpToolWrapper(target, (agent) => {
+    const approvalRequiredCallIds = new Set<string>();
+    const preparations = new Map<string, ConnectorActionPolicyPreparation>();
+    const currentIdentities = toolIdentityIndex(agent);
+    return async (tools) => {
+      const identities = await currentIdentities();
+      /** The policy of one listed tool, or undefined when none governs its server. */
+      const governed = (modelName: string) => {
+        const identity = identities.get(modelName);
+        const policy = identity
+          ? policies.find((entry) => entry.serverId === identity.server.registryId)
+          : policies.find((entry) => modelName.startsWith(entry.prefix));
+        if (!policy) return undefined;
         return {
-          approvalId,
-          connectionId,
-          serverId: policy.serverId,
-          toolName: unprefixed,
-          arguments: args,
-          reviewContext: toolReviewContextFromSchema(identity?.inputSchema, {
-            kind: policy.reviewKind,
-            ...(identity?.title ? { title: identity.title } : {}),
-            ...(identity?.accountLabel ? { accountLabel: identity.accountLabel } : {}),
-          }),
-          actionName: toolPolicyActionName(unprefixed, identity?.inputSchema, args),
-          ...(legacyApproval ? { approvalMode: "session_mcp" as const } : {}),
-          defaultDecision: recommendsApproval ? "ask" : "allow",
-          ...(identity?.onlyReads ? { onlyReads: true as const } : {}),
+          identity,
+          policy,
+          unprefixed: identity?.toolName ?? modelName.slice(policy.prefix.length),
         };
       };
-      serverCalls.set(unprefixed, connectorCall);
-      // A third-party server may ask the person mid-call (MCP elicitation)
-      // only where a durable approval can carry the question across a pause.
-      const invokeAnswering = async (
-        invocation: Omit<ModelToolInvocation, "mcpInput">,
-        execute: () => Promise<string>,
-      ): Promise<string> => {
-        if (!connectorActionPolicy || attemptToolSource(policy.serverId) !== "mcp") {
-          return await runWithModelToolInvocation(invocation, execute);
-        }
-        const answered = resumedMcpInputAnswer(invocation.operationId);
-        const mcpInput: McpInputExchange = {
-          server: identity?.connector ?? policy.label,
-          ...(answered ? { answered } : {}),
+      /** How the policy checks one governed tool; without `connectorCall` its calls just run. */
+      const review = ({
+        identity,
+        policy,
+        unprefixed,
+      }: NonNullable<ReturnType<typeof governed>>) => {
+        const display = identity?.server.toolDisplayMetadata(identity.descriptor.name);
+        // The recommendation: the session's requireApproval or the tool's own
+        // tools/list `_meta`. Either one asking makes Ask the default.
+        const recommendsApproval =
+          mcpToolRequiresApproval(policy.requireApproval, unprefixed) ||
+          (identity !== undefined && mcpToolRecommendsApproval(identity.descriptor));
+        const legacyApproval = !policy.connectorBacked && recommendsApproval;
+        // Opengeni's own servers have no workspace connector policy: only a tool
+        // they ask approval for goes through the ledger, as on the gateway path.
+        const reviewed =
+          policy.connectorBacked ||
+          legacyApproval ||
+          (connectorActionPolicy !== undefined && connectorPolicyGoverns(policy.serverId));
+        const accountLabel = accountLabelOf(display);
+        const connectorCall = (approvalId: string, args: unknown): ConnectorActionToolCall => {
+          const connectionId = policy.connectionId();
+          if (!connectionId) {
+            throw new Error("Connector action is missing its resolved connection identity");
+          }
+          return {
+            approvalId,
+            connectionId,
+            serverId: policy.serverId,
+            toolName: unprefixed,
+            arguments: args,
+            reviewContext: toolReviewContextFromSchema(identity?.descriptor.inputSchema, {
+              kind: policy.reviewKind,
+              ...(identity?.descriptor.title ? { title: identity.descriptor.title } : {}),
+              ...(accountLabel ? { accountLabel } : {}),
+            }),
+            actionName: toolPolicyActionName(unprefixed, identity?.descriptor.inputSchema, args),
+            ...(legacyApproval ? { approvalMode: "session_mcp" as const } : {}),
+            defaultDecision: recommendsApproval ? "ask" : "allow",
+            ...(identity?.server.bridgeListsOnlyReads(unprefixed)
+              ? { onlyReads: true as const }
+              : {}),
+          };
         };
-        // The SDK pauses the call on this marker and keeps it on the approval.
-        // The stand-in result a question leaves behind never reaches the model.
-        const paused = () => awaitingMcpInput(mcpInput.requested!) as unknown as string;
-        try {
-          const output = await runWithModelToolInvocation({ ...invocation, mcpInput }, execute);
-          return mcpInput.requested ? paused() : output;
-        } catch (error) {
-          if (mcpInput.requested) return paused();
-          throw error;
-        }
+        return {
+          connector: display?.connector,
+          recommendsApproval,
+          connectorCall: reviewed ? connectorCall : undefined,
+        };
       };
-      return {
-        ...tool,
-        needsApproval: opengeniApprovalHook(
-          async (
-            runContext: Parameters<typeof originalNeedsApproval>[0],
-            parsedInput: Parameters<typeof originalNeedsApproval>[1],
-            callId: Parameters<typeof originalNeedsApproval>[2],
-          ) => {
-            // A call the account's values must first be chosen for is never
-            // sent; containment returns the choice for this call id instead of
-            // asking anyone. Without an id the call itself returns it.
-            const choice = callId
-              ? await identity?.accountChoice(unprefixed, parsedInput)
-              : undefined;
-            if (choice) throw choice;
-            if (!connectorActionPolicy) {
-              return (
-                recommendsApproval || (await originalNeedsApproval(runContext, parsedInput, callId))
+      // How a direct call of a listed tool is checked, by server and tool name,
+      // so an update's paired read is checked exactly as a call of it would be.
+      const directCall = (serverId: string, toolName: string): ConnectorReadCall | undefined => {
+        const listed = tools.find((tool) => {
+          const found = tool.type === "function" ? governed(tool.name) : undefined;
+          return found?.policy.serverId === serverId && found.unprefixed === toolName;
+        });
+        const found = listed?.type === "function" ? governed(listed.name) : undefined;
+        return found && (review(found).connectorCall ?? (() => "runs"));
+      };
+      return (tool) => {
+        const found = governed(tool.name);
+        if (!found) return tool;
+        const { identity, policy, unprefixed } = found;
+        const { connector, recommendsApproval, connectorCall } = review(found);
+        if (!connectorCall) return tool;
+        const originalNeedsApproval = tool.needsApproval.bind(tool);
+        const originalInvoke = tool.invoke.bind(tool);
+        const readReview: ToolReviewReader | undefined = identity
+          ? (name, args, options) => identity.server.reviewContext(name, args, options)
+          : undefined;
+        // A third-party server may ask the person mid-call (MCP elicitation)
+        // only where a durable approval can carry the question across a pause.
+        const invokeAnswering = async (
+          invocation: Omit<ModelToolInvocation, "mcpInput">,
+          execute: () => Promise<string>,
+        ): Promise<string> => {
+          if (!connectorActionPolicy || attemptToolSource(policy.serverId) !== "mcp") {
+            return await runWithModelToolInvocation(invocation, execute);
+          }
+          const answered = resumedMcpInputAnswer(invocation.operationId);
+          const mcpInput: McpInputExchange = {
+            server: connector ?? policy.label,
+            ...(answered ? { answered } : {}),
+          };
+          // The SDK pauses the call on this marker and keeps it on the approval.
+          // The stand-in result a question leaves behind never reaches the model.
+          const paused = () => awaitingMcpInput(mcpInput.requested!) as unknown as string;
+          try {
+            const output = await runWithModelToolInvocation({ ...invocation, mcpInput }, execute);
+            return mcpInput.requested ? paused() : output;
+          } catch (error) {
+            if (mcpInput.requested) return paused();
+            throw error;
+          }
+        };
+        return {
+          ...tool,
+          needsApproval: opengeniApprovalHook(
+            async (
+              runContext: Parameters<typeof originalNeedsApproval>[0],
+              parsedInput: Parameters<typeof originalNeedsApproval>[1],
+              callId: Parameters<typeof originalNeedsApproval>[2],
+            ) => {
+              // A call the account's values must first be chosen for is never
+              // sent; containment returns the choice for this call id instead of
+              // asking anyone. Without an id the call itself returns it.
+              const choice = callId
+                ? await identity?.server.accountParameterChoice(unprefixed, parsedInput)
+                : undefined;
+              if (choice) throw choice;
+              if (!connectorActionPolicy) {
+                return (
+                  recommendsApproval ||
+                  (await originalNeedsApproval(runContext, parsedInput, callId))
+                );
+              }
+              if (!callId) {
+                throw new Error("Connector action is missing its durable approval identity");
+              }
+              const preparation = await prepareConnectorReview(
+                connectorCall(callId, parsedInput),
+                connectorActionPolicy,
+                readReview,
+                (approvalId, name, args) => directCall(policy.serverId, name)?.(approvalId, args),
+              );
+              preparations.set(callId, preparation);
+              if (preparation.managed && preparation.decision === "block") {
+                approvalRequiredCallIds.delete(callId);
+                return false;
+              }
+              // An explicit Allow is a decision, not an exemption from one of several floors.
+              const requiresApproval = preparation.managed
+                ? preparation.decision === "ask"
+                : recommendsApproval;
+              if (requiresApproval) approvalRequiredCallIds.add(callId);
+              else approvalRequiredCallIds.delete(callId);
+              return requiresApproval;
+            },
+          ),
+          invoke: async (runContext, input, details) => {
+            if (!connectorActionPolicy && !policy.connectorBacked) {
+              throw new Error(
+                "Approval-gated MCP action was not executed: durable execution policy is unavailable",
               );
             }
+            const callId = details?.toolCall?.callId;
             if (!callId) {
-              throw new Error("Connector action is missing its durable approval identity");
+              throw new Error("Connector action was not executed: missing durable call identity");
             }
-            const preparation = await prepareConnectorReview(
-              connectorCall(callId, parsedInput),
-              connectorActionPolicy,
-              identity?.readReview,
-              (approvalId, name, args) =>
-                directCalls.get(policy.serverId)?.get(name)?.(approvalId, args),
-            );
-            preparations.set(callId, preparation);
-            if (preparation.managed && preparation.decision === "block") {
-              approvalRequiredCallIds.delete(callId);
-              return false;
+            if (policy.connectorBacked) {
+              const approvalConfirmed =
+                approvalRequiredCallIds.delete(callId) || approvedToolCallIds.has(callId);
+              const preparation =
+                preparations.get(callId) ??
+                (approvedToolCallIds.has(callId)
+                  ? ({ managed: true, decision: "ask" } as const)
+                  : undefined);
+              preparations.delete(callId);
+              return await invokeAnswering(
+                {
+                  modelName: tool.name,
+                  operationId: callId,
+                  approvalConfirmed,
+                  ...(preparation ? { preparation } : {}),
+                },
+                async () => await originalInvoke(runContext, input, details),
+              );
             }
-            // An explicit Allow is a decision, not an exemption from one of several floors.
-            const requiresApproval = preparation.managed
-              ? preparation.decision === "ask"
-              : recommendsApproval;
-            if (requiresApproval) approvalRequiredCallIds.add(callId);
-            else approvalRequiredCallIds.delete(callId);
-            return requiresApproval;
-          },
-        ),
-        invoke: async (runContext, input, details) => {
-          if (!connectorActionPolicy && !policy.connectorBacked) {
-            throw new Error(
-              "Approval-gated MCP action was not executed: durable execution policy is unavailable",
-            );
-          }
-          const callId = details?.toolCall?.callId;
-          if (!callId) {
-            throw new Error("Connector action was not executed: missing durable call identity");
-          }
-          if (policy.connectorBacked) {
             const approvalConfirmed =
-              approvalRequiredCallIds.delete(callId) || approvedToolCallIds.has(callId);
+              approvalRequiredCallIds.has(callId) || approvedToolCallIds.has(callId);
             const preparation =
               preparations.get(callId) ??
               (approvedToolCallIds.has(callId)
@@ -280,36 +326,11 @@ function installMcpApprovalPolicy(
               },
               async () => await originalInvoke(runContext, input, details),
             );
-          }
-          const approvalConfirmed =
-            approvalRequiredCallIds.has(callId) || approvedToolCallIds.has(callId);
-          const preparation =
-            preparations.get(callId) ??
-            (approvedToolCallIds.has(callId)
-              ? ({ managed: true, decision: "ask" } as const)
-              : undefined);
-          preparations.delete(callId);
-          return await invokeAnswering(
-            {
-              modelName: tool.name,
-              operationId: callId,
-              approvalConfirmed,
-              ...(preparation ? { preparation } : {}),
-            },
-            async () => await originalInvoke(runContext, input, details),
-          );
-        },
+          },
+        };
       };
-    });
-  };
-  const originalClone = agent.clone?.bind(agent);
-  if (originalClone) {
-    agent.clone = (config: unknown) => {
-      const cloned = originalClone(config);
-      installMcpApprovalPolicy(cloned, policies, connectorActionPolicy, approvedToolCallIds);
-      return cloned;
     };
-  }
+  });
 }
 
 /**

@@ -40,12 +40,9 @@ Canonical implementation:
   `0201_company_profile_authority.sql`;
 - HTTP/SDK administration: `apps/api/src/routes/company-profile.ts` and
   `packages/sdk/src/company-profile.ts`;
-- concrete durable-learning adapter:
-  `packages/core/src/domain/company-profile-durable-learning-adapter.ts`;
-- policy-governed owner agent administration:
-  `packages/db/src/company-profile-agent-admin.ts`,
-  `packages/db/src/company-profile-agent-policy.ts`, and migration
-  `0324_human_confirmed_company_profile_agent_admin.sql` plus
+- policy-governed agent administration:
+  `packages/db/src/company-profile-agent-policy.ts` and the routines of migrations
+  `0324_human_confirmed_company_profile_agent_admin.sql` and
   `0380_autonomous_company_profile_agent_policy.sql`;
 - the only prompt composer: `packages/runtime/src/workspace-governance.ts`,
   resolved by `apps/worker/src/activities/agent-turn/governance-model.ts`;
@@ -152,7 +149,6 @@ instead controlled by the separate organization-level company-profile policy.
 The direct profile administration route remains direct-human-only, as do the
 policy read/update routes.
 
-The historical durable-learning adapter remains readable for compatibility.
 New products, customers, goals, constraints, strategy, and other changing facts
 must go to organization-scoped Documents/knowledge rather than this authority.
 Automatic derivation of explorable organization knowledge from sessions and
@@ -179,15 +175,7 @@ profile replacement. Richer material belongs in organization-authority
 Documents/RAG and is retrieved as evidence.
 
 Those numbers are compatibility ceilings, not targets. Only identity and
-mission are always-on prompt context. An **agent** author is bounded more tightly
-through `AgentAuthoredCompanyProfileContent`, and the first-party proposal tool
-accepts only the two scalar fields:
-
-| Field                                 | Agent bound                      | Human bound           |
-| ------------------------------------- | -------------------------------- | --------------------- |
-| `identity`, `mission`                 | 400 characters each              | 2,048 characters each |
-| legacy list entry                     | not accepted by the current tool | 1,024 characters      |
-| whole canonical compatibility profile | 4,096 UTF-8 bytes                | 28,672 UTF-8 bytes    |
+mission are always-on prompt context.
 
 Entry counts and total byte bounds remain unchanged so historical payloads keep
 validating under the same hash contract. The human `account:admin` API keeps
@@ -244,87 +232,32 @@ The API below `/v1/workspaces/:workspaceId/company-profile` exposes current and
 historical revisions, one revision, deterministic JSON diff, direct-admin
 update-and-activate, proposal activation, rollback, and owner-only
 `agent-policy` read/update. Purpose-built governance clients may use this API
-directly; the simplified organization settings entry uses the policy-governed
-agent administration path below. List responses contain a separate bounded `activeRevision`
+directly. List responses contain a separate bounded `activeRevision`
 lookup in addition to the bounded newest-revision page, so more than 50 newer
 proposals cannot hide the effective profile or initialize the editor from an
 empty value.
 
-## Durable-learning adapter compatibility contract
-
-The authority-native adapter retains the original organization-scope subjects
-so historical receipts, rollbacks, and rolling clients remain valid:
-
-| Router subject       | Authority operation                                                                                                                                  |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `company_identity`   | replace `identity`                                                                                                                                   |
-| `company_mission`    | replace `mission`                                                                                                                                    |
-| `company_product`    | legacy stable-key upsert in `products`; a nonempty active historical value remains labeled compatibility prompt context until profile replacement    |
-| `company_customer`   | legacy stable-key upsert in `customers`; a nonempty active historical value remains labeled compatibility prompt context until profile replacement   |
-| `company_goal`       | legacy stable-key upsert in `goals`; a nonempty active historical value remains labeled compatibility prompt context until profile replacement       |
-| `company_constraint` | legacy stable-key upsert in `constraints`; a nonempty active historical value remains labeled compatibility prompt context until profile replacement |
-
-Repeatable list subjects require a valid stable key and fail closed without one.
-New learning decisions must route those facts to organization-scoped knowledge;
-this adapter compatibility is not permission to create new standing fields.
-`createCompanyProfileDurableLearningAdapter` is the concrete structural adapter
-installed under canonical durable-learning router's `authorities.company_profile` port. It accepts the
-router's attempt/request/decision envelope, requires the resolved organization
-scope and company-profile destination, maps the router attempt id to the
-authority operation id, and delegates only to `writeCompanyProfileLearning` or
-`rollbackCompanyProfileLearning`. It neither imports nor implements the router,
-attempt ledger, or workspace learning-policy resolver.
-
-`authority=proposal` appends an inactive proposal revision and never changes the
-head. `authority=active` appends and activates one compatibility-profile revision, returns
-`effectiveBoundary=next_accepted_attempt`, and returns an opaque rollback token.
-The operation identity is the router attempt id, so exact router retry converges
-without duplicate profile state. The router remains responsible for attempt-ledger
-receipts and public `AUTHORITY_WRITE_FAILED` translation.
-
 ## Agent proposals, review, and automatic activation
 
-The first-party `company_profile_propose` and `company_profile_confirm` tools
-(now removed) were the agent-facing path the
-Organization settings → Organization identity "Create with Opengeni" prompt directs a session to. They register
-only for exact worker-signed agent attempts with `workspace:read` plus
-`sessions:control`. Proposal input contains only identity and mission; the
-canonical compatibility lists are written empty before the exact profile is
-hashed. The result depends on the organization policy frozen at proposal time:
-`off` creates nothing, `suggest` appends one inactive revision and returns the
-exact structured-human-input payload, and `automatic` appends the proposal and
-activates it through the existing lifecycle before returning `status=activated`.
+No agent tool proposes or confirms a profile today: `company_profile_propose`,
+`company_profile_confirm` and the durable-learning adapter behind them are
+removed. What they wrote stays valid history, and the database side stays in
+place: `propose_company_profile_for_attempt_v2`,
+`confirm_company_profile_for_attempt`, their receipt tables and the
+organization policy. A caller of those routines gets these rules:
 
-Proposal input is validated against `AgentAuthoredCompanyProfileContent` rather
-than `CompanyProfileContent`, so the agent bounds in "Bounded structured content"
-above apply here and not on the manual `account:admin` route. The tool
-description states those scalar bounds and the authoring style, because a model
-left to itself writes an essay into a field that is then prepended to every root
-prompt in the organization: one concise descriptive statement per field, no
-numbered procedure and no marketing copy. The style clause used for workspace
-rules is deliberately not reused here; a profile is descriptive, not an
-instruction, so "write one imperative rule" would be the wrong shape.
-
-For `suggest`, the returned question's `helpText` binds the revision number and
-content SHA-256 and renders a readable summary of the proposed identity and
-mission (bounded to the human-input contract), never raw JSON. Migration `0360`
-narrows new confirmation copy while preserving immutable prompts on older
-proposals; during a rolling deploy it still discloses any nonempty legacy lists
-submitted by an older API instance before the human can activate them.
-
-In `suggest`, only `company_profile_confirm`, after the initiating owner
-answered the bound question with `activate`, can move the head. It revalidates
-the live attempt, current organization role, proposal receipt/hash, human-input
-request, and active-head compare-and-swap baseline. In `automatic`, `propose`
-returns the completed mutation and the agent must report the applied change
-without asking for another confirmation. The simplified organization Knowledge
-section exposes the three organization-wide modes to owners but intentionally
-does not expose revision lists or proposal lifecycle controls; those remain
-available through the canonical API for authorized governance clients. The
-earlier proposal-only `company_profile_propose` tool
-(`durable_learning` provenance, `agent-attempt:<attemptId>` source id) and its
-`proposeCompanyProfile` helper are retired; this propose/confirm path fully
-supersedes them.
+- The result depends on the organization policy frozen at proposal time: `off`
+  creates nothing, `suggest` appends one inactive revision and returns the exact
+  structured-human-input payload, and `automatic` appends the proposal and
+  activates it through the existing lifecycle.
+- For `suggest`, the returned question's `helpText` binds the revision number and
+  content SHA-256 and renders a readable summary of the proposed identity and
+  mission, never raw JSON. It also discloses any nonempty legacy lists before a
+  human can activate them.
+- Only a confirmation after the initiating owner answered the bound question with
+  `activate` can then move the head. It revalidates the live attempt, current
+  organization role, proposal receipt and hash, human-input request, and the
+  active-head compare-and-swap baseline.
 
 ## Exact-attempt prompt delivery and precedence
 
