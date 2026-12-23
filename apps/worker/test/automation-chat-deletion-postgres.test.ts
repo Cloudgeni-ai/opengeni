@@ -277,12 +277,12 @@ test("a deletion while the run is finishing is refused, or finds it finished", a
   const ctx = await fixture();
   const { runId, sessionId } = await fire(ctx);
   const seen = new Set<string>();
-  let working = true;
+  const turn = { working: true };
   const finishing = work(ctx, sessionId).finally(() => {
-    working = false;
+    turn.working = false;
   });
   let deleted = false;
-  while (working && !deleted) {
+  while (turn.working && !deleted) {
     const { status } = await remove(ctx, sessionId);
     seen.add(status);
     deleted = status === "deleted";

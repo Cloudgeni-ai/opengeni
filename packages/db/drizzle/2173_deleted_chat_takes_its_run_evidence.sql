@@ -39,15 +39,16 @@ SET LOCAL lock_timeout = '5s';
 
 DO $migration$
 DECLARE
-  definition text := pg_catalog.pg_get_functiondef(pg_catalog.format(
-    '%I.fence_scheduled_occurrence_evidence_delete()',
-    pg_catalog.current_schema())::regprocedure);
+  definition text;
   anchor constant text := $old$  IF OLD.scheduled_task_run_id IS NOT NULL
     AND EXISTS (
       SELECT 1 FROM workspaces workspace_value WHERE workspace_value.id = OLD.workspace_id
     )
 $old$;
 BEGIN
+  definition := pg_catalog.pg_get_functiondef(pg_catalog.format(
+    '%I.fence_scheduled_occurrence_evidence_delete()',
+    pg_catalog.current_schema())::regprocedure);
   IF pg_catalog.strpos(definition, '-- 2173: a deleted chat') > 0 THEN
     RETURN;
   END IF;
@@ -57,7 +58,7 @@ BEGIN
     RAISE EXCEPTION 'deleted chat evidence migration: evidence fence definition drift'
       USING ERRCODE = '55000';
   END IF;
-  EXECUTE pg_catalog.replace(definition, anchor, $new$  -- 2173: a deleted chat takes the evidence of its finished runs with it.
+  definition := pg_catalog.replace(definition, anchor, $new$  -- 2173: a deleted chat takes the evidence of its finished runs with it.
   IF OLD.scheduled_task_run_id IS NOT NULL
     AND (
       pg_catalog.pg_trigger_depth() < 2
@@ -74,20 +75,22 @@ BEGIN
       SELECT 1 FROM workspaces workspace_value WHERE workspace_value.id = OLD.workspace_id
     )
 $new$);
+  EXECUTE definition;
 END
 $migration$;
 
 DO $migration$
 DECLARE
-  definition text := pg_catalog.pg_get_functiondef(pg_catalog.format(
-    '%I.fence_scheduled_task_run_connection_session_identity()',
-    pg_catalog.current_schema())::regprocedure);
+  definition text;
   anchor constant text := $old$            WHERE workspace_value.id = OLD.workspace_id
           ))
       THEN
         RETURN NEW;
 $old$;
 BEGIN
+  definition := pg_catalog.pg_get_functiondef(pg_catalog.format(
+    '%I.fence_scheduled_task_run_connection_session_identity()',
+    pg_catalog.current_schema())::regprocedure);
   IF pg_catalog.strpos(definition, '-- 2173: a deleted chat') > 0 THEN
     RETURN;
   END IF;
@@ -97,7 +100,7 @@ BEGIN
     RAISE EXCEPTION 'deleted chat evidence migration: run fence definition drift'
       USING ERRCODE = '55000';
   END IF;
-  EXECUTE pg_catalog.replace(definition, anchor, $new$            WHERE workspace_value.id = OLD.workspace_id
+  definition := pg_catalog.replace(definition, anchor, $new$            WHERE workspace_value.id = OLD.workspace_id
           ))
       THEN
         -- 2173: a deleted chat takes the receipt that bound later runs to it.
@@ -105,5 +108,6 @@ BEGIN
         WHERE receipt.run_id = OLD.id AND receipt.session_id = OLD.session_id;
         RETURN NEW;
 $new$);
+  EXECUTE definition;
 END
 $migration$;

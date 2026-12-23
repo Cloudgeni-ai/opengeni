@@ -288,10 +288,7 @@ export function LastRunValue({ state }: { state: LastRunState }) {
   if (state.kind === "never") return <span className="text-fg-subtle">Never run</span>;
   const { run } = state;
   // A failure says why on hover; the run's page has the rest.
-  const reason =
-    run.status === "failed" && run.error
-      ? scheduledRunErrorText(run.error, { chatDeleted: run.sessionDeleted })
-      : null;
+  const reason = run.status === "failed" && run.error ? scheduledRunErrorText(run.error) : null;
   return (
     <span className="inline-flex max-w-full min-w-0 items-center gap-1" title={reason ?? undefined}>
       <RunStatusBadge run={run} />
