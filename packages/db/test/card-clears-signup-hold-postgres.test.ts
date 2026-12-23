@@ -351,10 +351,17 @@ test("farm signals hold an organization that still waits for a card, also in the
       decision: "held",
       policy_version: "farm-signals-v1",
     });
-    // Looked at just now without a signal, so not due again for six hours.
     await freePlanCreditEligible(client!.db, second.accountId);
     expect(await decision(second)).toMatchObject(ASKED);
+    const [lookedAt] = await shared.admin<{ data_schema: string; evaluated_at: Date }[]>`
+      select data_schema, evaluated_at from opengeni_private.farm_signal_evaluations
+      where account_id = ${second.accountId}`;
     await keepalive(second);
+    // A new schedule makes the organization due at once. Put the time it was
+    // looked at back, so that only adding a card can look again within six hours.
+    await shared.admin`
+      insert into opengeni_private.farm_signal_evaluations (account_id, data_schema, evaluated_at)
+      values (${second.accountId}, ${lookedAt!.data_schema}, ${lookedAt!.evaluated_at})`;
     await card(second);
     expect((await history(second)).map((row) => row.policy_version)).toEqual([
       "ip-velocity-v1",
