@@ -50,6 +50,8 @@ export const OPT_IN_TESTS: Readonly<Record<string, string>> = {
     "requires a verified native runtime and real PostgreSQL and is owned by the required package-contracts gate",
   "test/integration/workspace-capture.integration.ts":
     "requires an already-running real dev stack and is owned by the live workspace-capture gate",
+  "test/e2e/agent-credential-replacement.e2e.ts":
+    "needs a built agent and a NATS server, and takes about ten minutes",
   "test/e2e/secrets-gate.e2e.ts":
     "requires an already-running localstack (and Gateway credits for real-model scenarios) and is owned by the secrets full-stack gate",
   "test/e2e/artifact-spreadsheet-canvas.browser.e2e.ts":
