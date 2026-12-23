@@ -257,7 +257,7 @@ describe("scheduledRunErrorText", () => {
       "Turn execution policy model is retired from new selection",
     ]) {
       expect(scheduledRunErrorText(error)).toBe(
-        "Its model is no longer available. Edit the automation and choose another model.",
+        "Its model isn't available to it. Edit the automation and choose another model.",
       );
     }
   });

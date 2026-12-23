@@ -239,10 +239,14 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   that names none follows the same rule: its owner's personal account counts
   only when the task's frozen authority names its provider, so a run never
   defaults to a model that only an account it may not use can serve.
+  A model a person chose for the schedule is never swapped: saving one that
+  only such an account serves is refused, and a schedule already saved with one
+  is refused before its run starts, pauses itself and tells its owner once.
   Verification:
   `packages/db/test/helpers/subscription-core-conformance.ts`,
   `packages/db/test/subscription-shared-personal-choice-postgres.test.ts`,
   `apps/api/test/antigravity-routes.test.ts`,
+  `apps/worker/test/scheduled-task-model-catalog.test.ts`,
   `apps/worker/test/meeting-summary-postgres.test.ts`.
 - **SUB-ELIG-06** Unknown or stale quota stays unknown. Missing metadata never
   manufactures exhaustion: an account with unknown quota is eligible and

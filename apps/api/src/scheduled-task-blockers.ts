@@ -74,7 +74,7 @@ const NON_RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
   machine_target_unavailable: `The machine it runs on is no longer available. Choose another machine or reconnect this one, ${RESUME}`,
   machine_enrollment_inactive: `The machine it runs on is disconnected. Reconnect the machine, ${RESUME}`,
   rig_version_unavailable: `Its rig has no usable version. Publish a rig version or edit the schedule, ${RESUME}`,
-  scheduled_model_unavailable: `Its model is no longer available. Edit the schedule to choose another model, ${RESUME}`,
+  scheduled_model_unavailable: `Its model isn't available to it: the model was removed, or only a personal account its runs can't use serves it. Edit the schedule to choose another model, ${RESUME}`,
 };
 
 const RETRYABLE_REFUSAL_TEXT: Record<string, string> = {

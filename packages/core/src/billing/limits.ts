@@ -26,6 +26,7 @@ import type {
   LimitAction,
   LimitDecision,
   SessionTurnSource,
+  SubscriptionPersonalAuthorityV2,
   TurnInitiator,
   TurnInitiatorContext,
 } from "@opengeni/contracts";
@@ -168,6 +169,8 @@ export async function coreRoutedSubscriptionFunding(
     model: string | null | undefined;
     subjectId: string | null;
     acceptedTurn?: { sessionId: string; turnId: string };
+    /** The authority frozen for the work, when it runs on one (a schedule's run). */
+    acceptedPersonalAuthority?: SubscriptionPersonalAuthorityV2;
   },
 ): Promise<boolean | undefined> {
   if (!input.model) return undefined;
@@ -186,6 +189,9 @@ export async function coreRoutedSubscriptionFunding(
     subjectId: input.subjectId,
     productModelId: input.model,
     ...(input.acceptedTurn ? { acceptedTurn: input.acceptedTurn } : {}),
+    ...(input.acceptedPersonalAuthority
+      ? { acceptedPersonalAuthority: input.acceptedPersonalAuthority }
+      : {}),
   });
 }
 

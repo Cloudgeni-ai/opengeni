@@ -1,0 +1,85 @@
+import type { Settings } from "@opengeni/config";
+import {
+  EMPTY_SUBSCRIPTION_PERSONAL_AUTHORITY_V2,
+  type SessionAuthorizationSurface,
+  type SubscriptionPersonalAuthorityV2,
+} from "@opengeni/contracts";
+import {
+  type Database,
+  getScheduledTaskSubscriptionAuthority,
+  requireWorkspace,
+} from "@opengeni/db";
+import { HTTPException } from "hono/http-exception";
+import { coreRoutedSubscriptionFunding } from "../../billing/limits";
+
+/**
+ * Whether the only account that serves this model is the person's own, which
+ * the run may not use: a scheduled or event run uses a personal account only
+ * when its frozen authority names it, and in a shared workspace it never does
+ * (SUB-ELIG-05). True only on that positive evidence. A model nothing serves
+ * now, or one on credits or a key, is false and keeps its usual checks.
+ */
+export async function scheduledModelNeedsPersonalAccount(
+  db: Database,
+  settings: Settings,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    model: string;
+    /** The schedule's owner. */
+    subjectId: string | null;
+    acceptedPersonalAuthority: SubscriptionPersonalAuthorityV2;
+  },
+): Promise<boolean> {
+  if (!input.subjectId) return false;
+  const { acceptedPersonalAuthority, ...work } = input;
+  // One read for the usual schedule, whose model the run may use.
+  return (
+    (await coreRoutedSubscriptionFunding(db, settings, { ...work, acceptedPersonalAuthority })) ===
+      false && (await coreRoutedSubscriptionFunding(db, settings, work)) === true
+  );
+}
+
+/**
+ * Refuse saving a schedule whose own model every run would be refused on, so
+ * the person choosing it is told at once. `task` is the saved schedule being
+ * edited; a new one in a Personal workspace freezes its owner's accounts as it
+ * is saved, so only a shared workspace is checked then.
+ */
+export async function assertScheduledModelServesRuns(input: {
+  db: Database;
+  settings: Settings;
+  accountId: string;
+  workspaceId: string;
+  model: string | null | undefined;
+  subjectId: string | null;
+  authorizationSurface: SessionAuthorizationSurface | undefined;
+  task?: { id: string; authorityRevision: number };
+}): Promise<void> {
+  // An agent's save is not told yet: that text is read by a model.
+  if (!input.model || input.authorizationSurface === "first_party_mcp") return;
+  if (!input.task && (await requireWorkspace(input.db, input.workspaceId)).kind !== "shared")
+    return;
+  const acceptedPersonalAuthority =
+    (input.task
+      ? await getScheduledTaskSubscriptionAuthority(input.db, {
+          workspaceId: input.workspaceId,
+          taskId: input.task.id,
+          taskAuthorityRevision: input.task.authorityRevision,
+          revisionAuthorizerSubjectId: input.subjectId,
+        })
+      : null) ?? EMPTY_SUBSCRIPTION_PERSONAL_AUTHORITY_V2;
+  if (
+    await scheduledModelNeedsPersonalAccount(input.db, input.settings, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      model: input.model,
+      subjectId: input.subjectId,
+      acceptedPersonalAuthority,
+    })
+  )
+    throw new HTTPException(422, {
+      message:
+        "Only a personal account serves this model here, and this automation's runs can't use it. Choose another model.",
+    });
+}

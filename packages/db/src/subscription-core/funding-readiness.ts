@@ -23,6 +23,8 @@ type Scope = {
   workspaceId: string;
   /** The acting person (or a scheduled task's owner); null sees shared capacity only. */
   subjectId: string | null;
+  /** The authority frozen for new work that runs on one; see the catalog. */
+  acceptedPersonalAuthority?: SubscriptionCoreServingScope["acceptedPersonalAuthority"];
 };
 
 /** Whether the provider's subscription funds this work. */

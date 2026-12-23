@@ -370,6 +370,91 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
     expect(runs[0]!.sessionId).toBeTruthy();
   }, 60_000);
 
+  test("SUB-ELIG-05: refuses a fresh occurrence whose model only a personal account it may not use serves", async () => {
+    if (!available) return;
+    const suffix = crypto.randomUUID();
+    const access = await bootstrapWorkspace(client.db, {
+      accountExternalSource: "test",
+      accountExternalId: `scheduled-personal-account-${suffix}`,
+      accountName: "Scheduled personal account",
+      workspaceExternalSource: "test",
+      workspaceExternalId: `scheduled-personal-workspace-${suffix}`,
+      workspaceName: "Scheduled personal workspace",
+      subjectId: `user:scheduled-personal-owner-${suffix}`,
+    });
+    const grant = access.workspaceGrants[0]!;
+    const [membership] = await shared!.admin<Array<{ id: string }>>`
+      insert into organization_memberships
+        (account_id, subject_id, role, status, personal_workspace_id)
+      values (${grant.accountId}, ${grant.subjectId}, 'owner', 'active', ${grant.workspaceId})
+      returning id`;
+    const save = (name: string) =>
+      createScheduledTask(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        createdBy: { kind: "subject", subjectId: grant.subjectId },
+        ownerSubjectId: grant.subjectId,
+        name,
+        status: "active",
+        schedule: { type: "manual" },
+        temporalScheduleId: `scheduled-personal-${crypto.randomUUID()}`,
+        runMode: "new_session_per_run",
+        overlapPolicy: "allow_concurrent",
+        agentConfig: {
+          prompt: "Reply OK",
+          model: "antigravity/gemini-3-pro",
+          resources: [],
+          tools: [],
+          metadata: {},
+        },
+        metadata: {},
+      });
+    // Saved before the owner connected their account, so it froze none.
+    const before = await save("Saved before connecting");
+    const authorityId = crypto.randomUUID();
+    const connectionId = crypto.randomUUID();
+    const label = `scheduled-personal-${suffix}`;
+    await shared!.admin`insert into organization_user_resource_authorities
+      (id, account_id, organization_membership_id, resource_kind, resource_id, generation, status)
+      values (${authorityId}, ${grant.accountId}, ${membership!.id}, 'subscription_connection',
+        ${connectionId}, 1, 'active')`;
+    await shared!.admin`insert into subscription_connections
+      (id, account_id, provider, kind, ownership, scope_kind, owner_organization_membership_id,
+        owner_subject_id, authority_id, authority_resource_kind, authority_generation,
+        credential_encrypted, provider_account_id, provider_subject_id, label, status,
+        provider_state)
+      values (${connectionId}, ${grant.accountId}, 'antigravity', 'subscription', 'personal', 'people',
+        ${membership!.id}, ${grant.subjectId}, ${authorityId}, 'subscription_connection', 1,
+        ${encryptEnvironmentValue(Buffer.alloc(32, 41), "scheduled-personal-credential")},
+        ${label}, ${label}, ${label}, 'active',
+        ${shared!.admin.json({ modelIds: ["antigravity/gemini-3-pro"], signedInAt: new Date().toISOString() })})`;
+    const after = await save("Saved after connecting");
+    const dispatch = async (taskId: string) => {
+      await activities({
+        antigravitySubscriptionEnabled: true,
+        antigravitySubscriptionModels: ["gemini-3-pro"],
+        antigravityClientVersion: "1.2.3",
+        antigravityClientBuild: "1000000001",
+      }).dispatchScheduledTaskRun({
+        workspaceId: grant.workspaceId,
+        taskId,
+        triggerType: "scheduled",
+        producerKey: `scheduled-personal-${taskId}`,
+      });
+      return (await listScheduledTaskRuns(client.db, grant.workspaceId, taskId, 10))[0]!;
+    };
+
+    expect(await dispatch(before.id)).toMatchObject({
+      status: "failed",
+      sessionId: null,
+      error: "scheduled_model_unavailable",
+      admissionRefusal: { reason: "scheduled_model_unavailable", retryable: false },
+    });
+    const run = await dispatch(after.id);
+    expect(run.admissionRefusal ?? null).toBeNull();
+    expect(run.sessionId).toBeTruthy();
+  }, 60_000);
+
   test("orders fresh occurrence admission before the task row behind a queued retirement", async () => {
     if (!available) return;
     const access = await bootstrapWorkspace(client.db, {
