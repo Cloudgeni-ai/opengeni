@@ -176,7 +176,6 @@ export const RUNTIME_PAGES = [
     to: "/workspaces/$workspaceId/this-computer" as const,
     label: "This computer",
     icon: MonitorIcon,
-    /** Only inside the desktop app, about the computer it runs on. Listed under You. */
   },
 ] as const;
 

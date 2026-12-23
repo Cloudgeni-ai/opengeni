@@ -18302,3 +18302,45 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   height: 41px;
   border-radius: 10px;
 }
+:where(.og-root).session-capability-card__form form,:where(.og-root) .session-capability-card__form form {
+  display: flex;
+  flex-direction: column;
+}
+:where(.og-root).session-capability-card__form form > button,:where(.og-root) .session-capability-card__form form > button {
+  margin-left: auto;
+  width: auto;
+}
+:where(.og-root).session-capability-card__form [data-slot="button"],:where(.og-root) .session-capability-card__form [data-slot="button"] {
+  font-size: 12px;
+}
+:where(.og-root).session-capability-card__fine,:where(.og-root) .session-capability-card__fine {
+  font-size: 11px;
+}
+:where(.og-root).session-capability-card__lede,:where(.og-root) .session-capability-card__lede {
+  font-size: 12px;
+  line-height: 1.8;
+}
+:where(.og-root).session-capability-card__install,:where(.og-root) .session-capability-card__install {
+  display: inline-flex;
+  border-radius: 6px;
+  padding: 7px 9px;
+  font-size: 11px;
+}
+:where(.og-root).session-capability-card__choice,:where(.og-root) .session-capability-card__choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+:where(.og-root).session-capability-card__choice-label,:where(.og-root) .session-capability-card__choice-label {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  border-radius: 6px;
+  padding: 7px 9px;
+  font-size: 11px;
+}
+@media (pointer:coarse) {
+  :where(.og-root).session-capability-card__form [data-slot="button"],:where(.og-root) .session-capability-card__form [data-slot="button"],:where(.og-root) .session-capability-card__choice-label,:where(.og-root)  .session-capability-card__choice-label {
+    min-height: 44px;
+  }
+}
