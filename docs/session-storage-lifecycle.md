@@ -240,15 +240,15 @@ stored in, and the rows of the session's snapshots and catalogs it read. Only
 when there are candidates does it take the lock, exclusively and only if it is
 free (otherwise it returns 0 and tries again on a later pass), and then it
 deletes the candidates that no other snapshot or catalog row names (migration
-2121). A writer that found a blob present and referred to it after the
+2134). A writer that found a blob present and referred to it after the
 candidates were chosen has committed a new row version by the time the lock is
 free, so its references are read and those blobs stay: a row the choice read
 keeps its place until the pass ends, so the new version is stored elsewhere.
 Each candidate is deleted in one statement, only from the row it was chosen
 from and only while that row still holds it. Under the lock the pass reads the
-rows written since the choice and the candidates' rows, at most the session's
-blobs once, whatever the table statistics say or how long another transaction
-has been open. A session with nothing to collect never takes the lock. A reader
+rows written since the choice and the candidates' rows (or the blob table once,
+where that is estimated to cost less), whatever the table statistics say or how
+long another transaction has been open. A session with nothing to collect never takes the lock. A reader
 never sees a snapshot whose blobs were deleted between two statements. Archived
 and archiving sessions are skipped; their blobs leave with the archive purge.
 

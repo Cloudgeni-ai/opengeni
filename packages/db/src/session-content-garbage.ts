@@ -15,7 +15,7 @@ import { rawRows, withRlsContext, type Database } from "./database";
  * are chosen without the lock; under it the collector only reads the rows the
  * choice did not and deletes each remaining candidate from the row it was
  * chosen from, so writers wait at most for one batch's delete (migration
- * 2121). A pass reads what was written since an
+ * 2134). A pass reads what was written since an
  * earlier one, and the whole session only when no earlier pass can stand in
  * for it (migration 2117).
  *

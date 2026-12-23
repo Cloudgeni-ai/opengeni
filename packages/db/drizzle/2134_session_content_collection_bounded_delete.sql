@@ -30,9 +30,11 @@
 -- costs its index entry and header. An unrelated open transaction writes no
 -- row of the session, so it adds nothing. Then one statement deletes the
 -- remaining candidates by their stored rows, checking workspace, session, age
--- and that the row still holds the digest chosen there. Planned with the
--- candidates known, that reads the candidates' rows, or at most the session's
--- blobs once, whatever the statistics say; never once per candidate.
+-- and that the row still holds the digest chosen there. It is written so that
+-- no index applies: it reads the candidates' rows by place, or the table once
+-- where the planner prices that lower. It prices both from the table's real
+-- size and the number of candidates, not from statistics, so the work follows
+-- the candidates and never the session's blobs per candidate.
 --
 -- What is deleted does not change: the candidates are the same, a candidate is
 -- deleted only when its row still has the digest, session, workspace and age
@@ -216,14 +218,14 @@ BEGIN
         RETURN 0;
       END IF;
       -- A row is deleted only while it is the blob chosen there: same digest,
-      -- session, workspace and age. Planned with the rows known, so they are
-      -- hashed: the statement reads the candidates' rows, or the session's
-      -- blobs once, and checks each against them in constant time.
+      -- session, workspace and age. Planned with the rows known. The ids are
+      -- compared as text so that no index applies: with stale statistics the
+      -- planner would otherwise read all the session's blobs through one.
       EXECUTE $delete$
       DELETE FROM session_content_blobs blob
       WHERE blob.ctid = ANY($1)
-        AND blob.workspace_id = $2
-        AND blob.session_id = $3
+        AND blob.workspace_id::text = $2::text
+        AND blob.session_id::text = $3::text
         AND blob.created_at < $4
         AND $5->>blob.digest = blob.ctid::text
       $delete$ USING v_rows, p_workspace_id, p_session_id, p_before, v_chosen;

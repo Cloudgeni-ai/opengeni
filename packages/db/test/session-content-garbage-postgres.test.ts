@@ -238,7 +238,7 @@ async function candidatesAndCatalogReadsIn(
 /**
  * Step one of a pass, as the collector runs it without the content lock: the
  * candidates, the row each was read from, and the rows of the session's
- * snapshots and catalogs it read (migration 2121).
+ * snapshots and catalogs it read (migration 2134).
  */
 type Chosen = { candidates: string[]; rows: string; snapshotRows: string; catalogRows: string };
 
@@ -1506,7 +1506,7 @@ describe("session content garbage since an earlier pass", () => {
 /**
  * Under the content lock a pass reads the rows written since it chose its
  * candidates and the candidates' own rows, and deletes a candidate only from
- * the row it was chosen from (migration 2121). Neither the planner's
+ * the row it was chosen from (migration 2134). Neither the planner's
  * statistics nor a transaction left open elsewhere multiplies that work.
  */
 describe("session content garbage under the content lock", () => {
@@ -1582,11 +1582,70 @@ describe("session content garbage under the content lock", () => {
       expect(deleted).toBe(unnamed);
       expect(await blobDigests(scope)).toEqual(referenced);
       // Choosing reads the session's blobs once; deleting, the candidates'
-      // rows or the session's blobs once more. A lookup per candidate through
+      // rows. A lookup per candidate through
       // session_content_blobs_session_created_idx read about 300,000.
       expect(blocks).toBeLessThan(4 * blobs);
     } finally {
       await shared.admin`delete from session_content_blobs where value = '"statistics"'`;
+      await shared.admin`alter table session_content_blobs reset (autovacuum_enabled)`;
+      await shared.admin`analyze session_content_blobs`;
+    }
+  });
+
+  test("without statistics, deleting a few candidates doesn't read all of a large session's blobs", async () => {
+    if (!shared) return;
+    const blobs = 20_000;
+    const unnamed = 100;
+    await shared.admin`alter table session_content_blobs set (autovacuum_enabled = false)`;
+    try {
+      const scope = await fixture();
+      await persistModelContextSnapshot(client.db, {
+        ...scope,
+        snapshot: snapshotFixture(1, conversation(10, 10, "large")),
+      });
+      const digest = (i: number) =>
+        new Bun.CryptoHasher("sha256").update(`${scope.sessionId}:${i}`).digest("hex");
+      await shared.admin`
+        insert into session_content_blobs (account_id, workspace_id, session_id, digest, value, created_at)
+        select ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, d, to_jsonb(repeat('x', 200)),
+          now() - interval '1 hour'
+        from unnest(${shared.admin.array(Array.from({ length: blobs }, (_, i) => digest(i)))}::text[]) d`;
+      await shared.admin`
+        update session_attempt_model_context_snapshots
+        set content_refs = content_refs || jsonb_build_object('body',
+          (content_refs->'body')
+            || ${JSON.stringify(Array.from({ length: blobs - unnamed }, (_, i) => digest(unnamed + i)))}::text::jsonb)
+        where attempt_id = ${scope.attemptId}`;
+      const referenced = await referencedDigests(scope);
+      await shared.admin`analyze session_content_blobs`;
+      const found = await choose(shared.admin, scope);
+      expect(found.candidates).toHaveLength(unnamed);
+
+      // As on a table never analyzed.
+      await shared.admin`
+        delete from pg_statistic where starelid = 'session_content_blobs'::regclass`;
+      await shared.admin`
+        update pg_class set reltuples = -1, relpages = 0
+        where oid = 'session_content_blobs'::regclass`;
+      // Its own connection, whose counters start at zero.
+      const own = postgres(shared.adminUrl, { max: 1 });
+      try {
+        const { deleted, blocks } = await own.begin(async (tx) => {
+          const count = await deleteChosen(tx, scope, found);
+          const [read] = await tx<{ blocks: string }[]>`
+            select coalesce(sum(pg_stat_get_xact_blocks_fetched(oid)), 0)::text as blocks
+            from (${tx.unsafe(blobRelations)}) relation`;
+          return { deleted: count, blocks: Number(read!.blocks) };
+        });
+        expect(deleted).toBe(unnamed);
+        // A few blocks per candidate. Reading the session's blobs through an
+        // index read more than one block for each of them.
+        expect(blocks).toBeLessThan(10 * unnamed);
+      } finally {
+        await own.end();
+      }
+      expect(await blobDigests(scope)).toEqual(referenced);
+    } finally {
       await shared.admin`alter table session_content_blobs reset (autovacuum_enabled)`;
       await shared.admin`analyze session_content_blobs`;
     }
@@ -1766,7 +1825,7 @@ describe("session content garbage under the content lock", () => {
     }
   });
 
-  test("the collector of 2117 can be restored, and 2121 applied again", async () => {
+  test("the collector of 2117 can be restored, and 2134 applied again", async () => {
     if (!shared) return;
     const read = async (file: string) =>
       await readFile(resolvePath(import.meta.dir, `../drizzle/${file}`), "utf8");
@@ -1800,7 +1859,7 @@ describe("session content garbage under the content lock", () => {
       expect(await blobDigests(scope)).toEqual(await referencedDigests(scope));
     } finally {
       await shared.admin
-        .unsafe(await read("2121_session_content_collection_bounded_delete.sql"))
+        .unsafe(await read("2134_session_content_collection_bounded_delete.sql"))
         .simple();
     }
     expect(await collector()).toContain("delete_session_content_garbage_v3(");
