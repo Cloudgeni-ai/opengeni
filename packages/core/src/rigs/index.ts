@@ -41,9 +41,6 @@ import { rigProviderImagesFromVerification } from "./provider-images";
 export * from "./provider-images";
 
 export const MAX_RIGS_PER_WORKSPACE = 50;
-export const MAX_CHECKS_PER_RIG = 100;
-export const MAX_CREDENTIAL_HOOKS_PER_RIG = 50;
-
 export type RigServices = {
   db: Database;
 };

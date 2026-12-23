@@ -108,17 +108,6 @@ export function buildApiKeyPermissionGroups(): PermissionGroup[] {
   return groups.sort((a, b) => rank(a.label) - rank(b.label));
 }
 
-// Lazy on purpose: this module lands in a shared chunk, and an eager
-// module-scope `Permission.options` read crashes the whole chunk with a TDZ
-// error whenever the bundler's chunk graph puts the contracts enum later in
-// the evaluation order (adding a new lazy route re-clusters chunks and did
-// exactly that). Computing on first use is immune to chunk-order changes.
-let cachedApiKeyPermissionGroups: PermissionGroup[] | null = null;
-export function apiKeyPermissionGroups(): PermissionGroup[] {
-  cachedApiKeyPermissionGroups ??= buildApiKeyPermissionGroups();
-  return cachedApiKeyPermissionGroups;
-}
-
 // The API's ensureDelegablePermissions rule (shared through contracts):
 // workspace:admin delegates most workspace scopes, but high-trust scopes require
 // literal grants in the right authority (workspace or organization). Other

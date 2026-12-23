@@ -9,7 +9,6 @@ import {
   slackAgentCallText,
   slackAgentNameProblem,
   slackAgentNameProblemText,
-  type SlackAgentNameProblem,
 } from "@opengeni/contracts";
 import type { Agent, AgentSlackInstall } from "@opengeni/sdk";
 import { useState } from "react";
@@ -20,7 +19,7 @@ import {
   type NativeConnectRequest,
 } from "@opengeni/react/app/components/capabilities/native-connect-setup";
 import { workspacePeopleLabel } from "@opengeni/react/app/components/agents/agent-page";
-import { agentErrorCode, useAgentSlackInstalls } from "@opengeni/react/app/lib/agents";
+import { useAgentSlackInstalls } from "@opengeni/react/app/lib/agents";
 import { useNavigate } from "@opengeni/react/app/lib/navigation";
 import { apiErrorDetails, userErrorText } from "@opengeni/react/ui/api-error";
 import { Button } from "@opengeni/react/ui/button";
@@ -44,31 +43,6 @@ import {
 export function agentSlackCall(name: string, botDisplayName?: string): string {
   const bot = botDisplayName?.trim();
   return bot ? slackAgentCallText(name, `@${bot}`) : slackAgentCallText(name);
-}
-
-/** Why Slack refused, in words; falls back to the server's own message. */
-export function agentSlackErrorText(error: unknown, agentName: string): string {
-  switch (agentErrorCode(error)) {
-    case "agent_slack_name_taken":
-      return `Another agent in this Slack workspace is called “${agentName}”. Rename this one first.`;
-    case "agent_slack_name_invalid": {
-      const details = (error as { details?: { problem?: unknown } }).details;
-      const problem = typeof details?.problem === "string" ? details.problem : null;
-      return problem
-        ? `${slackAgentNameProblemText(agentName, problem as SlackAgentNameProblem)} Rename it first.`
-        : "Slack can't use this name. Rename it first.";
-    }
-    case "agent_slack_requires_workspace_visibility":
-      return "Only agents everyone in the workspace can use can be in Slack. Change Who can use it first.";
-    case "slack_bot_unavailable":
-      return "The Opengeni Slack app isn't on for this workspace. An organization admin can turn it on from the Slack page.";
-    case "agent_slack_personal_workspace":
-      return "Agents in a personal workspace stay in the app.";
-    case "agent_version_conflict":
-      return "Someone else changed this. Reload to see their change, then try again.";
-    default:
-      return userErrorText(error);
-  }
 }
 
 /** Why the agent isn't available in one linked Slack workspace, in words. */

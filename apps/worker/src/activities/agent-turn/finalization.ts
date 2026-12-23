@@ -13,7 +13,7 @@ import {
 } from "@opengeni/runtime";
 import type { Settings } from "@opengeni/config";
 
-import { startActivityHeartbeat, type currentActivityContext } from "../streaming";
+import type { currentActivityContext } from "../streaming";
 import { turnFailureOriginMetricFields } from "./failure-attribution";
 import { startTurnFinalizationMonitor } from "./finalization-monitor";
 import type { CodemodeTokenRenewalController } from "../codemode-token-renewal";
@@ -135,8 +135,7 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
   deps.eventing.heartbeatDetails = details;
   // Keep one heartbeat owner through all physical cleanup, with the same op
   // acknowledgements used during execution. It must no longer say "running".
-  if (deps.eventing.heartbeatTimer) clearInterval(deps.eventing.heartbeatTimer);
-  deps.eventing.heartbeatTimer = startActivityHeartbeat(deps.activityContext, details);
+  deps.eventing.heartbeat.run(details);
   const monitor = startTurnFinalizationMonitor({
     observability: deps.observability,
     ...(deps.turnFinalizationTimeoutMs === undefined
@@ -151,11 +150,8 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
       }
     },
     requestWorkerDrain: deps.requestWorkerDrain,
-    releaseAttempt: () => {
-      deps.eventing.heartbeatsReleased = true;
-      if (deps.eventing.heartbeatTimer) clearInterval(deps.eventing.heartbeatTimer);
-      deps.eventing.heartbeatTimer = undefined;
-    },
+    // Nothing heartbeats again, so the engine recovers the attempt.
+    releaseAttempt: () => deps.eventing.heartbeat.close(),
     snapshotProgress: () => deps.sandboxState.snapshotInFlight?.tarProgress,
     outstandingWriters: () =>
       deps.eventing.toolCancellationFenceRef.current?.outstandingWriters?.() ?? [],
@@ -173,8 +169,7 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
     await finalizeTurnAttemptSteps(deps, monitor);
   } finally {
     monitor.stop();
-    if (deps.eventing.heartbeatTimer) clearInterval(deps.eventing.heartbeatTimer);
-    deps.eventing.heartbeatTimer = undefined;
+    deps.eventing.heartbeat.close();
   }
 }
 

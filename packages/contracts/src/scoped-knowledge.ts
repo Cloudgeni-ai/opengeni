@@ -2,12 +2,6 @@ import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 
-/** Tenant scope for normalized knowledge and source provenance. */
-export const ScopedKnowledgeScopeKind = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["organization", "workspace", "personal"]),
-);
-export type ScopedKnowledgeScopeKind = z.infer<typeof ScopedKnowledgeScopeKind>;
-
 export const ScopedKnowledgeScope = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("kind", [
     z.object({

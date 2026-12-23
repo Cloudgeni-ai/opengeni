@@ -218,15 +218,6 @@ export const IndexedDocumentSummary = /* @__PURE__ */ defineSchema(() =>
 
 export type IndexedDocumentSummary = z.infer<typeof IndexedDocumentSummary>;
 
-export const ListIndexedDocumentsRequest = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    checkpoint: z.string().min(1).max(1_024).optional(),
-    limit: z.number().int().positive().max(100).default(50),
-  }),
-);
-
-export type ListIndexedDocumentsRequest = z.infer<typeof ListIndexedDocumentsRequest>;
-
 export const ListIndexedDocumentsResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     documents: z.array(IndexedDocumentSummary),

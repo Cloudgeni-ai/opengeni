@@ -10,7 +10,6 @@ import {
   activateSessionRealtimeConnectionInTransaction,
   appendSessionEvents,
   appendSessionEventsForTurnAttempt,
-  appendSessionRealtimeOutboundInTransaction,
   applySessionTurnSettlement,
   beginSessionRealtimeInTransaction,
   bootstrapWorkspace,
@@ -46,6 +45,7 @@ import {
 } from "../src/index";
 import * as schema from "../src/schema";
 import { realtimeConnectionFixture } from "./realtime-connection-fixture";
+import { appendSessionRealtimeOutboundInTransaction } from "./helpers/session-rows";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;

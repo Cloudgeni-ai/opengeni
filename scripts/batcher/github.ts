@@ -96,6 +96,11 @@ export interface GitHub {
   check(headSha: string, name: string): Promise<CheckSummary | null>;
   /** Null when the PR changes too many files to list. */
   pullFiles(number: number): Promise<PullFile[] | null>;
+  /**
+   * "Name <email>" of everyone with a GitHub account who wrote a commit of
+   * the PR, other than whoever opened it, bots and merge commits left out.
+   */
+  coAuthors(number: number): Promise<string[]>;
   /** Paths of the files directly in a directory at a commit. */
   listDirectory(path: string, ref: string): Promise<string[]>;
   /** These files at a commit, keyed by path; a path that is not a file there is absent. */
@@ -383,6 +388,31 @@ export class RestGitHub implements GitHub {
       if (batch.length < 100) return files;
     }
     return null;
+  }
+
+  async coAuthors(number: number) {
+    type Account = { login: string; type: string } | null;
+    const opener = (await this.get<{ user: Account }>(`pulls/${number}`)).user?.login;
+    const authors = new Map<string, string>();
+    // GitHub lists at most 250 commits of a PR.
+    for (let page = 1; page <= 3; page++) {
+      const commits = await this.get<
+        {
+          author: Account;
+          commit: { author: { name: string; email: string } | null };
+          parents: unknown[];
+        }[]
+      >(`pulls/${number}/commits?per_page=100&page=${page}`);
+      for (const { author, commit, parents } of commits) {
+        if (!commit.author || author?.type !== "User" || author.login === opener) continue;
+        if (parents.length > 1 || authors.has(author.login)) continue;
+        // Never let a name or address add a line of its own to the message.
+        const clean = (text: string) => text.replace(/[<>\s]+/g, " ").trim();
+        authors.set(author.login, `${clean(commit.author.name)} <${clean(commit.author.email)}>`);
+      }
+      if (commits.length < 100) break;
+    }
+    return [...authors.values()];
   }
 
   async listDirectory(path: string, ref: string) {

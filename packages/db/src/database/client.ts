@@ -617,37 +617,67 @@ function retryingAuthentication<T extends postgres.Row[]>(
   return first;
 }
 
-/** Only used on a reserved transaction connection. Join the protocol cancel
- * before allowing rollback/release, so it cannot reach a later pool borrower.
- * The postgres patch exposes the driver's existing cancellation completion.
+/** One transaction or savepoint callback, as the statements it runs see it. */
+type TransactionScope = {
+  /** Its cancellable statements and savepoints that have not settled yet. */
+  running: Set<Promise<unknown>>;
+  /** Its callback and everything in `running` settled: nothing more is sent. */
+  ended: boolean;
+};
+
+function keepUntilSettled(running: Set<Promise<unknown>>, work: Promise<unknown>): void {
+  running.add(work);
+  const settled = () => running.delete(work);
+  void work.then(settled, settled);
+}
+
+/** The driver patch refuses a statement of an ended scope with the same code. */
+function transactionEnded(): Error {
+  return Object.assign(
+    new Error("TRANSACTION_ENDED: The transaction has ended, so this statement was not sent"),
+    { code: "TRANSACTION_ENDED" },
+  );
+}
+
+/** Only used on a reserved transaction connection, never on the pool: a pool
+ * connection pipelines statements of different callers, so a cancel there could
+ * stop whoever's statement runs when it arrives. Join the protocol cancel before
+ * allowing rollback/release, so it cannot reach a later pool borrower. The
+ * postgres patch exposes the driver's existing cancellation completion.
+ * Its scope keeps it until it settled, so the transaction ends only after.
  */
 function abortableQuery<T extends postgres.Row[]>(
   query: postgres.PendingQuery<T>,
   signal: AbortSignal,
+  scope: TransactionScope | undefined,
 ): postgres.PendingQuery<T> {
   const observe = query.then.bind(query);
   let result: Promise<unknown> | undefined;
   Object.defineProperty(query, "then", {
     value: (...args: Parameters<Promise<unknown>["then"]>) => {
-      result ??= (async () => {
-        signal.throwIfAborted();
-        let cancellation: Promise<void> | undefined;
-        const abort = () => {
-          cancellation = query.cancel();
-          // Observe a failed cancel immediately; the query still must settle.
-          void cancellation.catch(() => {});
-        };
-        signal.addEventListener("abort", abort, { once: true });
-        try {
-          return await new Promise<unknown>((resolve, reject) => observe(resolve, reject));
-        } finally {
-          signal.removeEventListener("abort", abort);
-          // A cancel that could not be delivered is not the caller's error: the
-          // query settled, and the driver replaces the connection if need be.
-          await cancellation?.catch(() => {});
+      if (!result) {
+        const settling = (async () => {
           signal.throwIfAborted();
-        }
-      })();
+          let cancellation: Promise<void> | undefined;
+          const abort = () => {
+            cancellation = query.cancel();
+            // Observe a failed cancel immediately; the query still must settle.
+            void cancellation.catch(() => {});
+          };
+          signal.addEventListener("abort", abort, { once: true });
+          try {
+            return await new Promise<unknown>((resolve, reject) => observe(resolve, reject));
+          } finally {
+            signal.removeEventListener("abort", abort);
+            // A cancel that could not be delivered is not the caller's error: the
+            // query settled, and the driver replaces the connection if need be.
+            await cancellation?.catch(() => {});
+            signal.throwIfAborted();
+          }
+        })();
+        result = settling;
+        if (scope) keepUntilSettled(scope.running, settling);
+      }
       return result.then(...args);
     },
   });
@@ -772,15 +802,30 @@ function preparingUnsafe<T extends PostgresSql>(
   credential?: RotatingDatabasePassword,
   staleResultAttempts = 1,
   staleRefusals?: StaleResultRefusals,
+  scope?: TransactionScope,
 ): T {
-  const wrapScoped = (args: unknown[], refusals: StaleResultRefusals | undefined) =>
+  const wrapScoped = (
+    args: unknown[],
+    refusals: StaleResultRefusals | undefined,
+    inner: TransactionScope,
+  ) =>
     args.map((arg) =>
       typeof arg === "function"
         ? async (scoped: postgres.TransactionSql) => {
             databaseQuerySignal.getStore()?.throwIfAborted();
-            const result = await (arg as (scoped: postgres.TransactionSql) => unknown)(
-              preparingUnsafe(scoped, prepare, true, undefined, 1, refusals),
-            );
+            let result: unknown;
+            try {
+              result = await (arg as (scoped: postgres.TransactionSql) => unknown)(
+                preparingUnsafe(scoped, prepare, true, undefined, 1, refusals, inner),
+              );
+            } finally {
+              // A callback can end while a cancellable statement or savepoint it
+              // started still runs (Promise.all, race). The driver would send
+              // ROLLBACK or COMMIT right behind it, where its cancel could still
+              // arrive. Wait for them, then refuse anything started later.
+              while (inner.running.size) await Promise.allSettled(inner.running);
+              inner.ended = true;
+            }
             databaseQuerySignal.getStore()?.throwIfAborted();
             return result;
           }
@@ -790,6 +835,8 @@ function preparingUnsafe<T extends PostgresSql>(
     get(base, property) {
       if (property === "unsafe") {
         return (query: string, parameters?: unknown[], options?: postgres.UnsafeQueryOptions) => {
+          // Only a transaction's own connection is ever cancelled (see abortableQuery).
+          if (scope?.ended) throw transactionEnded();
           const signal = reserved ? databaseQuerySignal.getStore() : undefined;
           signal?.throwIfAborted();
           const send = () =>
@@ -797,7 +844,7 @@ function preparingUnsafe<T extends PostgresSql>(
           const pending =
             credential && !reserved ? retryingAuthentication(send(), send, credential) : send();
           const observed = staleRefusals ? observingStaleRefusal(pending, staleRefusals) : pending;
-          return signal ? abortableQuery(observed, signal) : observed;
+          return signal ? abortableQuery(observed, signal, scope) : observed;
         };
       }
       if (property === "begin" || property === "savepoint") {
@@ -805,8 +852,15 @@ function preparingUnsafe<T extends PostgresSql>(
         if (typeof method !== "function") return method;
         const opening = property === "begin" && !reserved ? transactionBeingOpened() : undefined;
         const call = (args: unknown[], refusals: StaleResultRefusals | undefined) => {
-          const scopedArgs = wrapScoped(args, refusals);
-          if (!opening) return method.apply(base, scopedArgs) as Promise<unknown>;
+          if (scope?.ended) return Promise.reject(transactionEnded());
+          const inner: TransactionScope = { running: new Set(), ended: false };
+          const scopedArgs = wrapScoped(args, refusals, inner);
+          if (!opening) {
+            const opened = method.apply(base, scopedArgs) as Promise<unknown>;
+            // A cancellable savepoint ends before the transaction around it.
+            if (scope && databaseQuerySignal.getStore()) keepUntilSettled(scope.running, opened);
+            return opened;
+          }
           // Drizzle passes the callback alone; the rest comes from the opening.
           const { modes, planFamily, first } = opening;
           return method.call(base, modes, scopedArgs[0], {
@@ -816,7 +870,7 @@ function preparingUnsafe<T extends PostgresSql>(
             opening:
               first &&
               AsyncLocalStorage.bind((driver: postgres.Sql) =>
-                first(preparingUnsafe(driver, prepare, true, undefined, 1, refusals)),
+                first(preparingUnsafe(driver, prepare, true, undefined, 1, refusals, inner)),
               ),
           }) as Promise<unknown>;
         };

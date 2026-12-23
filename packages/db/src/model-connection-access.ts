@@ -238,7 +238,7 @@ export async function updateSubscriptionCoreCodexModelConnectionAccess(
   return await updateSubscriptionCoreProviderModelConnectionAccess(db, target, policy, options);
 }
 
-export async function updateModelConnectionAccess(
+export async function writeModelConnectionAccess(
   db: Database,
   target: ModelConnectionTarget,
   policy: ModelConnectionAccess,

@@ -87,13 +87,6 @@ export const SetAgentCallHostPhonesRequest = /* @__PURE__ */ defineSchema(() =>
 
 export type SetAgentCallHostPhonesRequest = z.infer<typeof SetAgentCallHostPhonesRequest>;
 
-/** The phones the product rings for this person; null when none. */
-export const AgentCallHostPhonesResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({ hostPhones: AgentCallHostPhones.nullable() }).strict(),
-);
-
-export type AgentCallHostPhonesResponse = z.infer<typeof AgentCallHostPhonesResponse>;
-
 /**
  * `session.agentCall.ringing`: the agent is ringing a person. Products that
  * deliver their own pushes ring their app from this event.

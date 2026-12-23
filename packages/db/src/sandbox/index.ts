@@ -79,7 +79,7 @@ export {
   resolveSandboxComputeStanding,
   resetSandboxPersonStandingCache,
 } from "./compute-standing";
-export { reArmDrainingLease, confirmDrainCold } from "./drain";
+export { confirmDrainCold } from "./drain";
 export {
   type EndedEpochBlockerTuple,
   listEndedEpochWorkspaceBlockers,
@@ -127,7 +127,6 @@ export {
   type LeaseHolderHeartbeatRenewal,
   heartbeatLeaseHolderStatus,
   heartbeatSessionViewerHolderStatus,
-  heartbeatLeaseHolder,
   type ReinstateTurnLeaseHolderResult,
   reinstateTurnLeaseHolder,
   touchLeaseHolder,

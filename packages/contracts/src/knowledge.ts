@@ -3,7 +3,6 @@ import { defineSchema } from "./define-schema";
 import { z } from "zod";
 
 export const KNOWLEDGE_BROWSE_CURSOR_MAX_CHARS = 1_024;
-export const KNOWLEDGE_BROWSE_DEFAULT_LIMIT = 20;
 export const KNOWLEDGE_BROWSE_MAX_LIMIT = 50;
 export const KNOWLEDGE_BROWSE_MAX_RESPONSE_BYTES = 64 * 1_024;
 export const KNOWLEDGE_TITLE_MAX_BYTES = 1_024;
@@ -25,8 +24,6 @@ export const KNOWLEDGE_SEARCH_MAX_FLOOR_OMISSIONS = 200;
 // non-matches in SQL, but a small normalized floor removes incidental hits.
 export const KNOWLEDGE_SEARCH_MIN_VECTOR_SCORE = 0.52;
 export const KNOWLEDGE_SEARCH_MIN_KEYWORD_SCORE = 0.01;
-export const KNOWLEDGE_QUERY_MAX_BYTES = 4 * 1_024;
-
 const utf8Bytes = (value: string): number => new TextEncoder().encode(value).byteLength;
 const boundedUtf8 = (maxBytes: number) =>
   primitives.string.superRefine((value, ctx) => {
@@ -120,47 +117,6 @@ export const KnowledgeSource = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type KnowledgeSource = z.infer<typeof KnowledgeSource>;
-
-export const KnowledgeSearchRequest = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      query: boundedUtf8(KNOWLEDGE_QUERY_MAX_BYTES).pipe(primitives.nonEmptyString),
-      baseIds: z.array(primitives.uuid).max(50).optional(),
-      mode: z.enum(["hybrid", "vector", "keyword"]).optional(),
-      sourceKinds: z.array(KnowledgeSource.shape.kind).max(8).optional(),
-      authorityKinds: z.array(KnowledgeAuthority.shape.kind).max(3).optional(),
-      aclTags: z
-        .array(boundedUtf8(KNOWLEDGE_TOPIC_MAX_BYTES).pipe(primitives.nonEmptyString))
-        .max(64)
-        .optional(),
-      limit: primitives.positiveInteger.max(KNOWLEDGE_SEARCH_MAX_RESULTS).default(5),
-    })
-    .strict(),
-);
-export type KnowledgeSearchRequest = z.input<typeof KnowledgeSearchRequest>;
-
-export const KnowledgeBrowseRequest = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      parentId: KnowledgeRecordId.optional(),
-      topic: boundedUtf8(KNOWLEDGE_TOPIC_MAX_BYTES).pipe(primitives.nonEmptyString).optional(),
-      sourceKinds: z.array(KnowledgeSource.shape.kind).max(8).optional(),
-      cursor: primitives.nonEmptyString.max(KNOWLEDGE_BROWSE_CURSOR_MAX_CHARS).optional(),
-      limit: primitives.positiveInteger
-        .max(KNOWLEDGE_BROWSE_MAX_LIMIT)
-        .default(KNOWLEDGE_BROWSE_DEFAULT_LIMIT),
-    })
-    .strict()
-    .superRefine((value, context) => {
-      if (value.parentId && (value.topic || (value.sourceKinds?.length ?? 0) > 0)) {
-        context.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "document contents do not accept topic or source filters",
-        });
-      }
-    }),
-);
-export type KnowledgeBrowseRequest = z.input<typeof KnowledgeBrowseRequest>;
 
 export const KnowledgeProviderCitation = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -328,13 +284,6 @@ export const KnowledgeSearchResponse = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type KnowledgeSearchResponse = z.infer<typeof KnowledgeSearchResponse>;
-
-export const KnowledgeGetResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    record: KnowledgeRecord,
-  }),
-);
-export type KnowledgeGetResponse = z.infer<typeof KnowledgeGetResponse>;
 
 export const KnowledgeBrowseResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({

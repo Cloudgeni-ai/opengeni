@@ -138,7 +138,9 @@ beforeAll(async () => {
   // the pre-1899 schema.
   await owned.admin`alter table sessions add column if not exists scheduled_task_id text`;
   await owned.admin`alter table sessions add column if not exists sandbox_size text`;
-  await owned.admin`alter table session_event_cursors add column if not exists scheduled_task_id text`;
+  await owned.admin`alter table session_event_cursors
+    add column if not exists scheduled_task_id text,
+    add column if not exists usage_settled_sequence integer not null default 0`;
   await owned.admin`alter table session_history_items add column if not exists tool_call_id text`;
   await owned.admin`alter table session_history_items add column if not exists pasted_text_projection jsonb`;
   // Today's session code counts only visible background commands, which

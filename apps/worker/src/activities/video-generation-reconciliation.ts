@@ -39,6 +39,7 @@ import {
 } from "./video-output-retention";
 import { decryptVideoGenerationCredential } from "./video-generation-credential";
 import {
+  XaiSubscriptionClientOutdatedError,
   XaiSubscriptionError,
   type XaiFetch,
   type XaiSubscriptionRequestContext,
@@ -784,6 +785,9 @@ function withCreditsNote(
  * until someone fixes it, or this request, where rewording may help.
  */
 export function refusedVideoStartReason(error: unknown, fundingSource: string): string {
+  if (error instanceof XaiSubscriptionClientOutdatedError) {
+    return `SuperGrok needs a newer version of Opengeni to make videos, so no video was made. ${NOTHING_CHARGED} Trying again won't help until Opengeni is updated.`;
+  }
   const status =
     error instanceof GatewayVideoApiError || error instanceof XaiSubscriptionError
       ? (error.status ?? null)

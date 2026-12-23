@@ -197,23 +197,6 @@ export function resolveWorkspaceCodexCompactionDefault(settings: unknown): Codex
   return parsed.data.codexCompactionDefault ?? "remote_v2";
 }
 
-/**
- * @deprecated The `earlierTurnToolOutput` setting no longer has any effect;
- * nothing reads it. Kept so existing imports keep compiling.
- */
-export function resolveWorkspaceEarlierTurnToolOutput(
-  settings: unknown,
-  fallback: EarlierTurnToolOutputMode,
-): EarlierTurnToolOutputMode {
-  // Read only this field, so an unreadable unrelated setting never changes it.
-  const value =
-    settings && typeof settings === "object" && !Array.isArray(settings)
-      ? (settings as Record<string, unknown>).earlierTurnToolOutput
-      : undefined;
-  const parsed = EarlierTurnToolOutputMode.safeParse(value);
-  return parsed.success ? parsed.data : fallback;
-}
-
 /** Whether agents may request structured human input (enabled when unset). */
 export function resolveWorkspaceAgentHumanInputEnabled(settings: unknown): boolean {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});

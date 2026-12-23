@@ -85,11 +85,6 @@ function rememberRefusal(connectorId: string, subjectId: string, now: number): v
   turnRefusals.set(refusalKey(connectorId, subjectId), now);
 }
 
-/** Tests only. */
-export function resetAutoConnectTurnRefusals(): void {
-  turnRefusals.clear();
-}
-
 export type AutoConnectFetch = typeof fetch;
 
 /** Stored on the connector as `config.autoConnect`. Nothing in it is secret. */

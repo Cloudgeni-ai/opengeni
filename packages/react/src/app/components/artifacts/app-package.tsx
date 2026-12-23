@@ -15,7 +15,6 @@ import { toast } from "../../lib/toast";
 import { invalidateAppPackageStatus } from "../../lib/use-app-package-status";
 import { invalidateArtifactCatalog } from "../../lib/use-artifact-catalog";
 import { userErrorText } from "../../../ui/api-error";
-import { Button } from "../../../ui/button";
 import { DropdownMenuItem } from "../../../ui/dropdown-menu";
 import { MoreMenu } from "../../../ui/page-actions";
 import { FormDialog } from "../../../ui/form-dialog";
@@ -589,40 +588,6 @@ export function InstallAppMenu({
       </DropdownMenuItem>
       {children}
     </MoreMenu>
-  );
-}
-
-/**
- * The Apps page's "Install from file": choose a package file, then install it
- * as a new app here and open it. Shown to people who can publish.
- */
-export function InstallAppButton({
-  workspaceId,
-  inMenu = false,
-}: {
-  workspaceId: string;
-  /** Offer it behind the header's ⋯ instead of as its own button. */
-  inMenu?: boolean | undefined;
-}) {
-  const install = useInstallAppFromFile(workspaceId);
-  if (!install) return null;
-  return (
-    <>
-      {install.element}
-      {inMenu ? (
-        <InstallAppMenu onChoose={install.choose} />
-      ) : (
-        <Button
-          type="button"
-          variant="outline"
-          className="pointer-coarse:h-11"
-          onClick={install.choose}
-        >
-          <UploadIcon aria-hidden="true" />
-          Install from file
-        </Button>
-      )}
-    </>
   );
 }
 

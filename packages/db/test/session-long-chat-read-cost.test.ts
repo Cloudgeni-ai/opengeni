@@ -6,7 +6,7 @@ import {
   createDb,
   createSession,
   isSessionStoppedSinceLastTurn,
-  listOwedModelUsageSettlements,
+  listModelUsageOwedSinceSettled,
   listSessionEventPage,
   recordModelCallFact,
 } from "../src/index";
@@ -231,12 +231,14 @@ test("pages of common and rare types merge in sequence order and continue exactl
 test("owed settlements check the row policy for usage events only", async () => {
   if (!shared) return;
   const cost = await costPerRun("session_events", async () => {
-    const owed = await listOwedModelUsageSettlements(client.db, chat.workspaceId, {
+    const { owed } = await listModelUsageOwedSinceSettled(client.db, chat.workspaceId, {
       sessionId: chat.sessionId,
       since: new Date(Date.now() - 24 * 60 * 60 * 1000),
     });
     expect(owed).toEqual([]);
   });
+  // The window holds thousands of events; the read passes none of the others.
+  expect(cost.rows).toBeLessThan(20);
   expect(cost.policyProbes).toBeLessThan(20);
 });
 

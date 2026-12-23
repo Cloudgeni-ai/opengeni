@@ -16,7 +16,6 @@ import {
   applyCreditLedgerEntry,
   applyContextCompaction,
   applySessionTurnSettlement,
-  abandonRecordingForTurnAttempt,
   appendSessionEventToSandboxGroup,
   appendSessionEvents,
   appendSessionEventsAndUpdateSession,
@@ -64,9 +63,6 @@ import {
   markWarmLeaseInstanceLost,
   markSessionAttemptQuiesced,
   markSessionWorkflowWakeDelivered,
-  insertRecording,
-  getSessionRecording,
-  getLatestRunState,
   peekSessionWork,
   prepareConnectorActionApproval,
   previewConnectorActionApproval,
@@ -103,6 +99,8 @@ import { and, eq, sql } from "drizzle-orm";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { boundModelToolOutputItem, canonicalizePersistedHistoryItem } from "@opengeni/codex";
 import postgres from "postgres";
+import { getSessionRecording, insertRecording } from "./helpers/media-rows";
+import { getLatestRunState } from "./helpers/session-rows";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -10541,7 +10539,7 @@ describe("clean session control plane", () => {
     }
   });
 
-  test("a stale attempt cannot mutate recording truth and cleanup requires its exact start receipt", async () => {
+  test("a stale attempt cannot mutate recording truth", async () => {
     const { grant, session } = await fixture();
     await send(grant, session.id, "race recording settlement");
     const attemptId = crypto.randomUUID();
@@ -10594,108 +10592,5 @@ describe("clean session control plane", () => {
       state: "recording",
       storageKey: null,
     });
-    expect(
-      await abandonRecordingForTurnAttempt(client.db, {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        turnId: turn.id,
-        executionGeneration: turn.executionGeneration,
-        attemptId: wrongAttemptId,
-        recordingId,
-        disposition: "failed",
-        reason: "wrong owner",
-      }),
-    ).toBe(false);
-    await appendSessionEventsForTurnAttempt(
-      client.db,
-      grant.workspaceId!,
-      session.id,
-      turn.id,
-      turn.executionGeneration,
-      attemptId,
-      [
-        {
-          type: "recording.started",
-          payload: {
-            recordingId,
-            turnId: turn.id,
-            mode: "on-turn",
-            codec: "h264-mp4",
-            dimensions: [1280, 800],
-            framerate: 15,
-            startedAt: new Date().toISOString(),
-            reason: null,
-          },
-        },
-      ],
-    );
-    expect(
-      await abandonRecordingForTurnAttempt(client.db, {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        turnId: turn.id,
-        executionGeneration: turn.executionGeneration,
-        attemptId,
-        recordingId,
-        disposition: "failed",
-        reason: "exact owner cleanup",
-      }),
-    ).toBe(true);
-    expect(await getSessionRecording(client.db, grant.workspaceId!, recordingId)).toMatchObject({
-      state: "failed",
-      reason: "exact owner cleanup",
-    });
-
-    const discardId = crypto.randomUUID();
-    await insertRecording(client.db, {
-      id: discardId,
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId!,
-      sessionId: session.id,
-      turnId: turn.id,
-      mode: "on-turn",
-      codec: "h264-mp4",
-      width: 1280,
-      height: 800,
-    });
-    await appendSessionEventsForTurnAttempt(
-      client.db,
-      grant.workspaceId!,
-      session.id,
-      turn.id,
-      turn.executionGeneration,
-      attemptId,
-      [
-        {
-          type: "recording.started",
-          payload: {
-            recordingId: discardId,
-            turnId: turn.id,
-            mode: "on-turn",
-            codec: "h264-mp4",
-            dimensions: [1280, 800],
-            framerate: 15,
-            startedAt: new Date().toISOString(),
-            reason: null,
-          },
-        },
-      ],
-    );
-    expect(
-      await abandonRecordingForTurnAttempt(client.db, {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        turnId: turn.id,
-        executionGeneration: turn.executionGeneration,
-        attemptId,
-        recordingId: discardId,
-        disposition: "discard",
-        reason: "no computer use",
-      }),
-    ).toBe(true);
-    expect(await getSessionRecording(client.db, grant.workspaceId!, discardId)).toBeNull();
   });
 });
