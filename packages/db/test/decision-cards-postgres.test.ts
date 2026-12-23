@@ -375,9 +375,11 @@ describe("a card that no longer reaches its person", () => {
     expect(next.first).toEqual([bea]);
 
     expect((await stack(ada)).entries).toHaveLength(1);
+    expect(await stands(ada)).toBe(true);
     await shared!.admin`
       update workspaces set settings = '{}'::jsonb where id = ${scope.workspaceId}`;
     expect(await stack(ada)).toEqual({ entries: [], hidden: new Set([cardId]) });
+    expect(await stands(ada)).toBe(false);
   });
 
   test("a deleted chat leaves no alert standing", async () => {

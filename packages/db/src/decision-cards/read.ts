@@ -361,6 +361,8 @@ export async function readPlacedDecisionCards(
   });
 }
 
+const cardsTurnedOn = sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`;
+
 /** The account's workspaces that have decision cards turned on. */
 export async function listWorkspacesWithDecisionCards(
   db: Database,
@@ -370,12 +372,7 @@ export async function listWorkspacesWithDecisionCards(
     const rows = await tx
       .select({ id: workspaces.id })
       .from(workspaces)
-      .where(
-        and(
-          eq(workspaces.accountId, accountId),
-          sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`,
-        ),
-      );
+      .where(and(eq(workspaces.accountId, accountId), cardsTurnedOn));
     return rows.map((row) => row.id);
   });
 }
@@ -449,8 +446,9 @@ export async function readDecisionStack(
 
 /**
  * Whether a queued phone alert about a card may still go out: the alert is
- * there, and its person can still open the chat. Deleting a chat takes its
- * alerts along, not what was queued from them.
+ * there, the workspace still has cards turned on, and its person can still open
+ * the chat. Deleting a chat takes its alerts along, not what was queued from
+ * them.
  */
 export async function decisionCardAlertStands(
   db: Database,
@@ -464,12 +462,14 @@ export async function decisionCardAlertStands(
       tx
         .select({ accountId: decisionCardAlerts.accountId })
         .from(decisionCardAlerts)
+        .innerJoin(workspaces, eq(workspaces.id, decisionCardAlerts.workspaceId))
         .where(
           and(
             eq(decisionCardAlerts.workspaceId, input.workspaceId),
             eq(decisionCardAlerts.cardId, input.cardId),
             eq(decisionCardAlerts.subjectId, input.subjectId),
             eq(decisionCardAlerts.alertKey, input.alertKey),
+            cardsTurnedOn,
           ),
         ),
     undefined,
