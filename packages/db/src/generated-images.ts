@@ -3,6 +3,7 @@ import { storedBillingOrigin } from "@opengeni/contracts";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Database } from "./database";
 import { rawRows, withRlsContext, withWorkspaceRls } from "./database";
+import { privateFileReadable } from "./file-read-authority";
 import * as schema from "./schema";
 import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { checkWorkspaceAllowance } from "./usage-allowances";
@@ -658,6 +659,7 @@ export async function getGeneratedImageArtifacts(
         and(
           eq(schema.generatedImageArtifacts.workspaceId, workspaceId),
           inArray(schema.generatedImageArtifacts.artifactId, ids),
+          privateFileReadable(),
         ),
       );
     return rows.map((row) => mapGeneratedImageArtifact(row.artifact, row.file, row.uploadStatus));
@@ -892,6 +894,7 @@ async function generatedImageArtifactByIdTx(
       and(
         eq(schema.generatedImageArtifacts.workspaceId, workspaceId),
         eq(schema.generatedImageArtifacts.artifactId, artifactId),
+        privateFileReadable(),
       ),
     )
     .limit(1);

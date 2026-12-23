@@ -57,6 +57,7 @@ import {
   previewConnectorActionApproval,
   readLatestSessionPromptEpoch,
   readPreparedBotMessage,
+  type PrivateSubjectId,
   readRecordingMediaIndex,
   recordNangoUsageEvent,
   recordUsageEvent,
@@ -234,7 +235,8 @@ export type PrepareTurnToolRuntimeDeps = {
   toolResultStore: ToolResultStore;
   turn: ClaimTurnOk["turn"];
   session: ClaimTurnOk["session"];
-  fileAuthoritySubjectId: ClaimTurnOk["fileAuthoritySubjectId"];
+  /** Whose personal Skills the turn's Skill index may list; null once that person left. */
+  privateSubject: PrivateSubjectId | null;
   capabilitySettings: ClaimTurnOk["capabilitySettings"];
   installedApiIntegrations: ClaimTurnOk["installedApiIntegrations"];
   capabilityServerCategories?: ClaimTurnOk["capabilityServerCategories"];
@@ -624,7 +626,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           {
             accountId: input.accountId,
             workspaceId: input.workspaceId,
-            ...(deps.fileAuthoritySubjectId ? { subjectId: deps.fileAuthoritySubjectId } : {}),
+            ...(deps.privateSubject ? { subjectId: deps.privateSubject } : {}),
           },
           { personalSkillMarkdownMaxBytes: PERSONAL_SKILL_MARKDOWN_MAX_BYTES },
         ),
@@ -919,7 +921,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     settings: runSettings,
     accountId: input.accountId,
     workspaceId: input.workspaceId,
-    ...(deps.fileAuthoritySubjectId ? { subjectId: deps.fileAuthoritySubjectId } : {}),
     actor: {
       kind: "agent",
       sessionId: input.sessionId,

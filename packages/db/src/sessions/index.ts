@@ -34,6 +34,7 @@ export {
   type SessionAuthorityProjection,
   getSessionAuthorityProjection,
   getSessionAuthorityProjections,
+  getTurnAuthorityProjection,
   getSessionAccessProjection,
   type SessionAuthorizationCallerFacts,
   type SessionAuthorizationFacts,

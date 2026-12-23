@@ -214,3 +214,29 @@ Canonical implementation: `packages/runtime/src/operational-instructions.ts`
 `packages/core/src/session-authorization.ts`,
 `packages/db/src/session-control.ts`, `packages/db/src/sessions/list-filters.ts`,
 `apps/api/src/routes/sessions/`, and `apps/api/src/mcp/`.
+
+## When the person a turn works for has left
+
+A chat can go on after the person it works for was removed from the workspace,
+suspended, or revoked from the organization: a goal continues, or a child
+reports. The turn keeps naming that person for history, billing and
+subscriptions, but it reads none of their private things:
+
+- Their personal Skills are not in the Skill index, and `skill_read`,
+  `skill_search` and `skill_checkout` don't find them.
+- Their [personal instructions](workspace-instruction-policies.md) are left out.
+- In a chat that learns for them, every Knowledge read and write is refused.
+  Chats that learn for the workspace go on with its shared Knowledge.
+- Their Only me files are neither listed nor opened by id. Files already in the
+  chat stay readable there, and files the chat still makes stay private to them.
+
+What the workspace shares stays available, nothing already sent to the model
+changes, nothing is deleted, and everything applies again once the person is
+back.
+
+One rule decides this, in `packages/db/src/private-subject.ts`. It answers with
+the person whose private things may be read, or null, inside the statement that
+already proves the live attempt, so it costs no extra round trip and access lost
+during a turn counts from the next tool call or API request. Readers of private
+things take that answer as a `PrivateSubjectId`; the raw person id of a turn
+does not type-check there. A new reader of private things should do the same.

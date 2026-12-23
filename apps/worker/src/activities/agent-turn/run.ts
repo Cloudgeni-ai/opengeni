@@ -7,7 +7,7 @@ import { promptEpochModelKey } from "@opengeni/contracts";
 import { agentPrivateFileOwnerSubjectId, unboundGitHubRepositoryResources } from "@opengeni/core";
 import {
   freezeAgentLearningPolicy,
-  getSessionAuthorityProjection,
+  getTurnAuthorityProjection,
   getSessionResourcesForAuthority,
   getSlackPrivateSessionOwnerSubjectId,
   getWorkspaceCredentialProvider,
@@ -560,7 +560,12 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           },
           () =>
             Promise.all([
-              getSessionAuthorityProjection(db, input.workspaceId, input.sessionId),
+              getTurnAuthorityProjection(db, {
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                sessionId: input.sessionId,
+                initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
+              }),
               getSlackPrivateSessionOwnerSubjectId(db, input.workspaceId, input.sessionId),
             ]),
         ),
@@ -570,8 +575,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       if (learningResult.status === "rejected") throw learningResult.reason;
       if (attachmentResult.status === "rejected") throw attachmentResult.reason;
       const learning = learningResult.value;
-      const [attachmentAuthority, slackPrivateOwnerSubjectId] = attachmentResult.value;
-      if (!attachmentAuthority) throw new Error("Session attachment authority unavailable");
+      const [turnAuthority, slackPrivateOwnerSubjectId] = attachmentResult.value;
+      if (!turnAuthority) throw new Error("Session attachment authority unavailable");
+      const { authority: attachmentAuthority, privateSubject } = turnAuthority;
       return await withSessionRlsActorContext(
         {
           sessionAttachmentReadAccess: {
@@ -700,6 +706,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             session,
             capabilitySettings: selectedCapabilitySettings,
             fileAuthoritySubjectId,
+            privateSubject,
             humanInputResume,
             turnExecutionPolicy,
             chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
@@ -1295,7 +1302,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             toolResultStore,
             turn,
             session,
-            fileAuthoritySubjectId,
+            privateSubject,
             capabilitySettings,
             installedApiIntegrations,
             ...(capabilityServerCategories ? { capabilityServerCategories } : {}),

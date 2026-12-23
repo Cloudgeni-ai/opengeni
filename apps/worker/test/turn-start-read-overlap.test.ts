@@ -49,6 +49,7 @@ function governanceStage(ports: Record<string, (...args: unknown[]) => unknown>)
     ${transpiler.transformSync(startedEarly!)}
     const db = {}, observability = {}, governanceClaims = {}, rigVersion = null;
     const capabilitySettings = {}, workspace = { settings: {} };
+    const deps = { privateSubject: "user:person" };
     const input = { workspaceId: "workspace", sessionId: "session", attemptId: "attempt" };
     const turn = { id: "turn", sandboxBackend: "none", initiatingHumanSubjectId: "user:person" };
     const turnExecutionPolicy = { providerId: "azure", productModelId: "m", reasoningEffort: "low" };

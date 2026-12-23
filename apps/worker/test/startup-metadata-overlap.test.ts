@@ -50,7 +50,7 @@ const stage = new Function(
   const input = { accountId: "account", workspaceId: "workspace", sessionId: "session" };
   const turn = { id: "turn", initiatingHumanSubjectId: "human" };
   const deps = {
-    fileAuthoritySubjectId: "human",
+    privateSubject: "human",
     connectionScope: { accountId: "account", workspaceId: "workspace" },
   };
   const session = {

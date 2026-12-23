@@ -8,21 +8,21 @@ const source = readFileSync(
   "utf8",
 );
 const start = source.indexOf("const [learningResult, attachmentResult] =");
-const end = source.indexOf("if (!attachmentAuthority)", start);
+const end = source.indexOf("return await withSessionRlsActorContext(", start);
 if (start < 0 || end < 0) throw new Error("Missing independent startup reads");
 const stage = new Function(
   "ports",
   `
-  const { freezeAgentLearningPolicy, getSessionAuthorityProjection } = ports;
+  const { freezeAgentLearningPolicy, getTurnAuthorityProjection } = ports;
   const getSlackPrivateSessionOwnerSubjectId =
     ports.getSlackPrivateSessionOwnerSubjectId ?? (async () => null);
   const observability = {}, db = {}, input = {}, learningActor = {}, turnExecutionPolicy = {}, turn = {};
   const measureTurnStartupPhase = (_observability, _phase, run) => run();
-  return (async () => { ${source.slice(start, end)} return { learning, attachmentAuthority, slackPrivateOwnerSubjectId }; })();
+  return (async () => { ${source.slice(start, end)} return { learning, attachmentAuthority, privateSubject, slackPrivateOwnerSubjectId }; })();
 `,
 ) as (ports: {
   freezeAgentLearningPolicy: () => Promise<unknown>;
-  getSessionAuthorityProjection: () => Promise<unknown>;
+  getTurnAuthorityProjection: () => Promise<unknown>;
   getSlackPrivateSessionOwnerSubjectId?: () => Promise<string | null>;
 }) => Promise<unknown>;
 const flush = async () => {
@@ -38,7 +38,7 @@ test("authority failure waits for the parallel policy write to settle", async ()
       new Promise((resolve) => {
         finish = resolve;
       }),
-    getSessionAuthorityProjection: async () => {
+    getTurnAuthorityProjection: async () => {
       throw error;
     },
   }).catch((reason) => {
@@ -58,7 +58,7 @@ test("the old policy-error precedence and successful values are preserved", asyn
       freezeAgentLearningPolicy: async () => {
         throw policyError;
       },
-      getSessionAuthorityProjection: async () => {
+      getTurnAuthorityProjection: async () => {
         throw new Error("authority failed");
       },
     }),
@@ -68,9 +68,17 @@ test("the old policy-error precedence and successful values are preserved", asyn
   expect(
     await stage({
       freezeAgentLearningPolicy: async () => learning,
-      getSessionAuthorityProjection: async () => attachmentAuthority,
+      getTurnAuthorityProjection: async () => ({
+        authority: attachmentAuthority,
+        privateSubject: "person",
+      }),
     }),
-  ).toEqual({ learning, attachmentAuthority, slackPrivateOwnerSubjectId: null });
+  ).toEqual({
+    learning,
+    attachmentAuthority,
+    privateSubject: "person",
+    slackPrivateOwnerSubjectId: null,
+  });
 });
 
 test("the private Slack owner is read alongside the session authority", async () => {
@@ -79,15 +87,26 @@ test("the private Slack owner is read alongside the session authority", async ()
   expect(
     await stage({
       freezeAgentLearningPolicy: async () => learning,
-      getSessionAuthorityProjection: async () => attachmentAuthority,
+      getTurnAuthorityProjection: async () => ({
+        authority: attachmentAuthority,
+        privateSubject: "person",
+      }),
       getSlackPrivateSessionOwnerSubjectId: async () => "owner",
     }),
-  ).toEqual({ learning, attachmentAuthority, slackPrivateOwnerSubjectId: "owner" });
+  ).toEqual({
+    learning,
+    attachmentAuthority,
+    privateSubject: "person",
+    slackPrivateOwnerSubjectId: "owner",
+  });
   const error = new Error("slack ownership failed");
   await expect(
     stage({
       freezeAgentLearningPolicy: async () => learning,
-      getSessionAuthorityProjection: async () => attachmentAuthority,
+      getTurnAuthorityProjection: async () => ({
+        authority: attachmentAuthority,
+        privateSubject: "person",
+      }),
       getSlackPrivateSessionOwnerSubjectId: async () => {
         throw error;
       },
