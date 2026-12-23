@@ -9,8 +9,10 @@ import {
   getPersonalInstructionChange,
   getPersonalInstructions,
   listPersonalInstructionHistory,
+  ownPrivateSubject,
   PersonalInstructionsConflictError,
   readPersonalInstructionsForPrompt,
+  readPrivateSubject,
   savePersonalInstructions,
   undoPersonalInstructionChange,
   withWorkspaceRls,
@@ -61,7 +63,7 @@ describe("Personal instructions (real PostgreSQL + FORCE RLS)", () => {
   test("are one person's own: nobody else, and no workspace-wide read, sees them", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await workspace();
-    const ada = { accountId, workspaceId, subjectId: "user:ada" };
+    const ada = { accountId, workspaceId, subjectId: ownPrivateSubject("user:ada") };
     await savePersonalInstructions(db, {
       ...ada,
       content: "Keep replies short.",
@@ -70,7 +72,7 @@ describe("Personal instructions (real PostgreSQL + FORCE RLS)", () => {
       status: "applied",
     });
     expect(await readPersonalInstructionsForPrompt(db, ada)).toBe("Keep replies short.");
-    const bob = { workspaceId, subjectId: "user:bob" };
+    const bob = { workspaceId, subjectId: ownPrivateSubject("user:bob") };
     expect((await getPersonalInstructions(db, bob)).content).toBe("");
     expect((await listPersonalInstructionHistory(db, bob)).revisions).toEqual([]);
     // Row-level security hides them from another subject and from a
@@ -102,7 +104,11 @@ describe("Personal instructions (real PostgreSQL + FORCE RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId } = await workspace();
     const save = async (subjectId: string, inWorkspace = workspaceId) => {
-      const person = { accountId, workspaceId: inWorkspace, subjectId };
+      const person = {
+        accountId,
+        workspaceId: inWorkspace,
+        subjectId: ownPrivateSubject(subjectId),
+      };
       await savePersonalInstructions(db, {
         ...person,
         content: "Keep replies short.",
@@ -129,24 +135,34 @@ describe("Personal instructions (real PostgreSQL + FORCE RLS)", () => {
           where account_id = ${accountId} and subject_id = ${subjectId}`;
       });
 
+    // What a turn that works for this person reads.
+    const forTurn = async (person: {
+      accountId: string;
+      workspaceId: string;
+      subjectId: string;
+    }) => {
+      const subjectId = await readPrivateSubject(db, person);
+      return subjectId && (await readPersonalInstructionsForPrompt(db, { ...person, subjectId }));
+    };
+
     const suspended = await join("user:suspended");
-    expect(await readPersonalInstructionsForPrompt(db, suspended)).toBe("Keep replies short.");
+    expect(await forTurn(suspended)).toBe("Keep replies short.");
     await setStatus(suspended.subjectId, "suspended");
-    expect(await readPersonalInstructionsForPrompt(db, suspended)).toBeNull();
+    expect(await forTurn(suspended)).toBeNull();
     // Nothing is deleted: the text applies again when the person is back.
     expect((await getPersonalInstructions(db, suspended)).content).toBe("Keep replies short.");
     await setStatus(suspended.subjectId, "active");
-    expect(await readPersonalInstructionsForPrompt(db, suspended)).toBe("Keep replies short.");
+    expect(await forTurn(suspended)).toBe("Keep replies short.");
 
     const removed = await join("user:removed");
     await admin`delete from workspace_memberships
       where workspace_id = ${workspaceId} and subject_id = ${removed.subjectId}`;
-    expect(await readPersonalInstructionsForPrompt(db, removed)).toBeNull();
+    expect(await forTurn(removed)).toBeNull();
 
     // Someone known only from a host's signed token has no membership record,
     // so nothing says that person lost access.
     const unrecorded = await save("user:known-from-token");
-    expect(await readPersonalInstructionsForPrompt(db, unrecorded)).toBe("Keep replies short.");
+    expect(await forTurn(unrecorded)).toBe("Keep replies short.");
 
     // A product's own user, in the workspace that is theirs.
     const external = await ensureExternalIdentity(db, {
@@ -158,15 +174,15 @@ describe("Personal instructions (real PostgreSQL + FORCE RLS)", () => {
       select personal_workspace_id as id from organization_memberships
       where account_id = ${accountId} and subject_id = ${external.subjectId}`;
     const embedded = await save(external.subjectId, home!.id);
-    expect(await readPersonalInstructionsForPrompt(db, embedded)).toBe("Keep replies short.");
+    expect(await forTurn(embedded)).toBe("Keep replies short.");
     await setStatus(external.subjectId, "suspended");
-    expect(await readPersonalInstructionsForPrompt(db, embedded)).toBeNull();
+    expect(await forTurn(embedded)).toBeNull();
   });
 
   test("save is compare-and-set; Undo restores the replaced text while the change is current", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await workspace();
-    const ada = { accountId, workspaceId, subjectId: "user:ada" };
+    const ada = { accountId, workspaceId, subjectId: ownPrivateSubject("user:ada") };
     await savePersonalInstructions(db, {
       ...ada,
       content: "A",
@@ -222,7 +238,7 @@ describe("Personal instructions (real PostgreSQL + FORCE RLS)", () => {
   test("a Review-first suggestion waits, then applies or is dismissed", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await workspace();
-    const ada = { accountId, workspaceId, subjectId: "user:ada" };
+    const ada = { accountId, workspaceId, subjectId: ownPrivateSubject("user:ada") };
     const pending = await savePersonalInstructions(db, {
       ...ada,
       content: "Skip time estimates.",
@@ -262,7 +278,7 @@ describe("Personal instructions (real PostgreSQL + FORCE RLS)", () => {
   test("a suggestion made against text that changed since is superseded, not pending", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await workspace();
-    const ada = { accountId, workspaceId, subjectId: "user:ada" };
+    const ada = { accountId, workspaceId, subjectId: ownPrivateSubject("user:ada") };
     const suggestion = await savePersonalInstructions(db, {
       ...ada,
       content: "Suggested.",
@@ -292,7 +308,7 @@ describe("Personal instructions (real PostgreSQL + FORCE RLS)", () => {
   test("two first saves at once: one wins, the other conflicts instead of overwriting it", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await workspace();
-    const ada = { accountId, workspaceId, subjectId: "user:ada" };
+    const ada = { accountId, workspaceId, subjectId: ownPrivateSubject("user:ada") };
     const results = await Promise.allSettled(
       ["First.", "Second."].map((content) =>
         savePersonalInstructions(db, {

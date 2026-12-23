@@ -356,12 +356,16 @@ export function registerGoalTools(
     async ({ reason, timeoutSeconds, idempotencyKey }) => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.control");
       const context = exactAgentCommandContext(grant, sessionId);
-      const operationKey =
-        idempotencyKey ??
-        `wait-for-input:${context.callerTurnId}:${createHash("sha256")
-          .update(JSON.stringify({ reason, timeoutSeconds }))
-          .digest("hex")
-          .slice(0, 32)}`;
+      // A key identifies one wait of the calling turn. Agents reuse keys, and an
+      // earlier turn's receipt would answer for a wait that has already ended.
+      const operationKey = `wait-for-input:${context.callerTurnId}:${
+        idempotencyKey
+          ? `key:${idempotencyKey}`
+          : createHash("sha256")
+              .update(JSON.stringify({ reason, timeoutSeconds }))
+              .digest("hex")
+              .slice(0, 32)
+      }`;
       const { events, operationId, replay, deadlineAt } = await waitForSessionInputWithEvent(
         deps.db,
         grant.workspaceId,

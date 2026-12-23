@@ -129,6 +129,8 @@ export function nativeBitwardenFetch(
         ...pinned,
         label: "Bitwarden server",
         requireHttpsOutsideLocalTest: true,
+        // Every use of a secret reads its item live, a few KB at a time.
+        reuseConnections: true,
       });
     } catch (error) {
       if (error instanceof DestinationPolicyError)

@@ -18,10 +18,18 @@
 //! with prefix `P` and a JSON claims object `C`:
 //!
 //! ```text
+//!   C            = { ...claims, "kind": K }
 //!   token        = "P" || encodedPayload || "." || signature
 //!   encodedPayload = base64url_nopad( utf8( JSON.stringify(C) ) )
 //!   signature      = base64url_nopad( HMAC_SHA256( secret_utf8, utf8(encodedPayload) ) )
 //! ```
+//!
+//! `K` is the token's kind ([`STREAM_TOKEN_KIND`] or [`RELAY_TOKEN_KIND`]). The
+//! prefix is outside the signature and only selects the verifier; the signed kind
+//! proves which token it is. A token signed before kinds were added carries none
+//! and is accepted only when its signed claims identify it: a viewer token by its
+//! required viewer claims, a producer token by having exactly
+//! [`UNLABELLED_RELAY_TOKEN_CLAIMS`].
 //!
 //! Notes that make TS-mint and Rust-verify provably agree:
 //!
@@ -37,7 +45,7 @@
 //!   against the same field set + `exp >= now` the TS `verify*` does.
 //!
 //! The JSON field NAMES must match the TS schema exactly (camelCase: `workspaceId`,
-//! `sessionId`, `viewerId`, `leaseEpoch`, `mode`, `port`, `exp`; `agentId`); the
+//! `sessionId`, `viewerId`, `leaseEpoch`, `mode`, `port`, `exp`; `agentId`; `kind`); the
 //! cross-stack fixture (`tests/cross_stack_token.rs`) reads tokens the TS mint
 //! produced and asserts this Rust verify accepts them, locking the agreement.
 
@@ -51,6 +59,15 @@ use subtle::ConstantTimeEq;
 pub const STREAM_TOKEN_PREFIX: &str = "ogs_";
 /// The prefix of an agent relay producer token.
 pub const RELAY_TOKEN_PREFIX: &str = "ogr_";
+
+/// The signed `kind` of a viewer stream token.
+pub const STREAM_TOKEN_KIND: &str = "stream-viewer";
+/// The signed `kind` of an agent relay producer token.
+pub const RELAY_TOKEN_KIND: &str = "relay-producer";
+/// The exact claims of a producer token signed before kinds were added. Those
+/// tokens stay valid until they expire (up to 30 days), and no other token has
+/// exactly this set.
+const UNLABELLED_RELAY_TOKEN_CLAIMS: [&str; 3] = ["workspaceId", "agentId", "exp"];
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -123,6 +140,8 @@ pub enum TokenError {
     BadSignature,
     /// The base64url payload did not decode, or the claims were schema-invalid.
     BadClaims,
+    /// The signed payload is not a token of the expected kind.
+    WrongKind,
     /// The token's `exp` is in the past.
     Expired,
 }
@@ -134,6 +153,7 @@ impl std::fmt::Display for TokenError {
             Self::Malformed => "token is malformed",
             Self::BadSignature => "token signature is invalid",
             Self::BadClaims => "token claims are invalid",
+            Self::WrongKind => "token is of another kind",
             Self::Expired => "token is expired",
         };
         f.write_str(s)
@@ -158,7 +178,15 @@ pub fn verify_stream_token(
     now_seconds: i64,
 ) -> Result<StreamTokenClaims, TokenError> {
     let encoded_payload = verify_envelope(secret, token, STREAM_TOKEN_PREFIX)?;
-    let claims: StreamTokenClaims = decode_claims(encoded_payload)?;
+    let payload = decode_payload(encoded_payload)?;
+    // Unlabelled: the required viewer claims below identify the token.
+    if payload
+        .get("kind")
+        .is_some_and(|kind| kind != STREAM_TOKEN_KIND)
+    {
+        return Err(TokenError::WrongKind);
+    }
+    let claims: StreamTokenClaims = parse_claims(payload)?;
     if claims.exp < now_seconds {
         return Err(TokenError::Expired);
     }
@@ -178,7 +206,20 @@ pub fn verify_relay_token(
     now_seconds: i64,
 ) -> Result<RelayTokenClaims, TokenError> {
     let encoded_payload = verify_envelope(secret, token, RELAY_TOKEN_PREFIX)?;
-    let claims: RelayTokenClaims = decode_claims(encoded_payload)?;
+    let payload = decode_payload(encoded_payload)?;
+    let is_producer = match payload.get("kind") {
+        Some(kind) => kind == RELAY_TOKEN_KIND,
+        None => {
+            payload.len() == UNLABELLED_RELAY_TOKEN_CLAIMS.len()
+                && UNLABELLED_RELAY_TOKEN_CLAIMS
+                    .iter()
+                    .all(|name| payload.contains_key(*name))
+        }
+    };
+    if !is_producer {
+        return Err(TokenError::WrongKind);
+    }
+    let claims: RelayTokenClaims = parse_claims(payload)?;
     if claims.exp < now_seconds {
         return Err(TokenError::Expired);
     }
@@ -210,10 +251,18 @@ fn verify_envelope<'t>(secret: &str, token: &'t str, prefix: &str) -> Result<&'t
     Ok(encoded_payload)
 }
 
-/// Decode the base64url(no-pad) JSON claims into `T`.
-fn decode_claims<T: for<'de> Deserialize<'de>>(encoded_payload: &str) -> Result<T, TokenError> {
+/// A token's signed JSON payload.
+type Payload = serde_json::Map<String, serde_json::Value>;
+
+/// Decode the base64url(no-pad) JSON payload object.
+fn decode_payload(encoded_payload: &str) -> Result<Payload, TokenError> {
     let json = base64_url_decode(encoded_payload).ok_or(TokenError::BadClaims)?;
     serde_json::from_slice(&json).map_err(|_| TokenError::BadClaims)
+}
+
+/// Parse the payload's claims into `T`.
+fn parse_claims<T: serde::de::DeserializeOwned>(payload: Payload) -> Result<T, TokenError> {
+    serde_json::from_value(serde_json::Value::Object(payload)).map_err(|_| TokenError::BadClaims)
 }
 
 /// `base64url_nopad( HMAC_SHA256(secret_utf8, message) )` — the TS
@@ -365,5 +414,68 @@ mod tests {
         let claims = verify_relay_token("relaysecret", &token, 1_000).expect("verify");
         assert_eq!(claims.workspace_id, "ws-1");
         assert_eq!(claims.agent_id, "ag-1");
+    }
+
+    const FAR: i64 = 9_999_999_999;
+
+    fn viewer_claims(extra: &str) -> String {
+        format!(
+            r#"{{"workspaceId":"ws-1","sessionId":"sess-1","viewerId":"v-1","leaseEpoch":3,"mode":"view","port":7681,"exp":{FAR},"agentId":"ag-1","channelId":"ch-1"{extra}}}"#
+        )
+    }
+
+    fn producer_claims(extra: &str) -> String {
+        format!(r#"{{"workspaceId":"ws-1","agentId":"ag-1","exp":{FAR}{extra}}}"#)
+    }
+
+    #[test]
+    fn labelled_tokens_verify_as_their_own_kind() {
+        let viewer = viewer_claims(r#","kind":"stream-viewer""#);
+        let producer = producer_claims(r#","kind":"relay-producer""#);
+        verify_stream_token("s", &mint(STREAM_TOKEN_PREFIX, "s", &viewer), 1).expect("viewer");
+        verify_relay_token("s", &mint(RELAY_TOKEN_PREFIX, "s", &producer), 1).expect("producer");
+    }
+
+    #[test]
+    fn the_signed_kind_decides_whatever_the_prefix_says() {
+        for viewer in [
+            viewer_claims(r#","kind":"stream-viewer""#),
+            viewer_claims(""),
+        ] {
+            assert_eq!(
+                verify_relay_token("s", &mint(RELAY_TOKEN_PREFIX, "s", &viewer), 1).unwrap_err(),
+                TokenError::WrongKind
+            );
+        }
+        let producer = producer_claims(r#","kind":"relay-producer""#);
+        assert_eq!(
+            verify_stream_token("s", &mint(STREAM_TOKEN_PREFIX, "s", &producer), 1).unwrap_err(),
+            TokenError::WrongKind
+        );
+    }
+
+    #[test]
+    fn unlabelled_producer_tokens_need_exactly_their_own_claims() {
+        let verify =
+            |claims: &str| verify_relay_token("s", &mint(RELAY_TOKEN_PREFIX, "s", claims), 1);
+        verify(&producer_claims("")).expect("a token signed before kinds were added");
+        for extra in [
+            r#","port":7681"#,
+            r#","subjectId":"user:a""#,
+            r#","kind":null"#,
+            r#","kind":"other""#,
+        ] {
+            assert_eq!(
+                verify(&producer_claims(extra)).unwrap_err(),
+                TokenError::WrongKind,
+                "{extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn unlabelled_viewer_tokens_still_verify() {
+        let token = mint(STREAM_TOKEN_PREFIX, "s", &viewer_claims(""));
+        verify_stream_token("s", &token, 1).expect("a token signed before kinds were added");
     }
 }

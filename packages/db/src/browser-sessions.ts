@@ -25,6 +25,7 @@ export * from "./browser-sessions/end";
 export {
   listBrowserCapacitySuspendCandidates,
   listBrowserSessions,
+  listFinishedMachineBrowserSessions,
   connectedMachineBrowserUse,
   getBrowserSession,
   getBrowserSessionControlRecord,
