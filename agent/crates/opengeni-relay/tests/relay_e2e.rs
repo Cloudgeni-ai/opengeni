@@ -1908,10 +1908,14 @@ async fn a_desktop_nobody_watches_ends_also_when_the_relay_was_away() {
     assert_eq!(screen.captures_in(Duration::from_secs(2)).await, 0);
 }
 
+#[cfg(target_os = "linux")]
 const WAITING_INPUTS: usize = 128;
 
 /// The machine learns that its desktop was closed even when it was still sending: the
 /// relay reads on until the machine hangs up, so the connection isn't reset.
+// The input has to fit in the socket buffers without being read, and their size differs
+// between platforms: where they are smaller, the relay ends the connection as stalled.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_machine_that_is_still_sending_receives_the_close() {
     let (base, _shutdown, metrics) = start_relay(|c| {
