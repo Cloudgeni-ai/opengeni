@@ -42,6 +42,8 @@ export type CardMode = "current" | "behind" | "leaving";
 
 /** Drags from the screen's edge belong to the app's own menu. */
 const SCREEN_EDGE = 24;
+/** How far a finger moves before it counts as a swipe rather than a press. */
+const SWIPE_SLOP = 10;
 /** How far a card gives when there is nothing to answer that way. */
 const RESISTANCE = 0.18;
 
@@ -74,7 +76,7 @@ export function startsSwipe(gesture: {
   return (
     numberActiveTouches === 1 &&
     moveX - dx >= SCREEN_EDGE &&
-    Math.abs(dx) > 10 &&
+    Math.abs(dx) > SWIPE_SLOP &&
     Math.abs(dx) > Math.abs(dy) * 1.2
   );
 }
@@ -211,6 +213,12 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   latest.current = props;
   const responder = useMemo(() => {
     let isReady = false;
+    /**
+     * How far the finger had gone past the slop when the swipe was claimed.
+     * React Native counts from there, and a quick finger is well on its way by
+     * then: without it the card trails behind the finger.
+     */
+    let ahead = 0;
     const follow = (dx: number) => {
       const side = dx > 0 ? latest.current.yes : latest.current.no;
       x.value = side ? dx : dx * RESISTANCE;
@@ -227,13 +235,18 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       x.value = withTiming(0, { duration: 280, easing: SETTLE });
     };
     return PanResponder.create({
-      onMoveShouldSetPanResponderCapture: (_event, gesture) =>
-        latest.current.mode === "current" && latest.current.swipes && startsSwipe(gesture),
+      onMoveShouldSetPanResponderCapture: (_event, gesture) => {
+        ahead = gesture.dx - Math.sign(gesture.dx) * SWIPE_SLOP;
+        return latest.current.mode === "current" && latest.current.swipes && startsSwipe(gesture);
+      },
       onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: () => setDragging(true),
-      onPanResponderMove: (_event, gesture) => follow(gesture.dx),
+      onPanResponderGrant: () => {
+        setDragging(true);
+        follow(ahead);
+      },
+      onPanResponderMove: (_event, gesture) => follow(gesture.dx + ahead),
       onPanResponderRelease: (_event, gesture) => {
-        const to = decisionCardSwipeAnswer(gesture.dx, gesture.vx);
+        const to = decisionCardSwipeAnswer(gesture.dx + ahead, gesture.vx);
         const side = to === "right" ? latest.current.yes : to === "left" ? latest.current.no : null;
         if (!side) return back();
         isReady = false;
