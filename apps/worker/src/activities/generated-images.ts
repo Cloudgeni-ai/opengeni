@@ -461,6 +461,20 @@ export function collectGeneratedImageReceipts(
   return target;
 }
 
+export function collectGeneratedImageArtifactReceipts(
+  history: ReadonlyArray<Record<string, unknown>>,
+  target: Map<string, GeneratedImageReceipt> = new Map(),
+): Map<string, GeneratedImageReceipt> {
+  for (const item of history) {
+    const candidates = Array.isArray(item.output) ? item.output : [item.output];
+    for (const candidate of candidates) {
+      const receipt = generatedImageReceiptFromUnknown(candidate);
+      if (receipt) target.set(receipt.artifact.artifactId, receipt);
+    }
+  }
+  return target;
+}
+
 /**
  * Project native image calls to one provider-neutral, cache-stable model fact.
  * The canonical hosted-tool item remains available to the UI, but its provider
@@ -482,9 +496,56 @@ export function projectGeneratedImageHistoryForModel(
       continue;
     }
     changed = true;
-    projected.push(generatedImageModelMessage(receipt));
+    projected.push(generatedImageModelMessage(receipt, "history"));
   }
   return changed ? projected : history;
+}
+
+/**
+ * Build the attempt-local RunState view consumed by the Agents SDK on resume.
+ *
+ * OpenAI serializes a hosted image call from `providerData.result`, not from
+ * the SDK item's generic `output`. Our durable state deliberately replaces
+ * those bytes with a compact receipt, so replaying the hosted item would send
+ * a counterfeit `result: null`. Convert it to the same provider-neutral fact
+ * used for ordinary history instead. Durable state is never modified.
+ */
+export function projectGeneratedImageRunStateForModel(serialized: string): string {
+  const parsed = parseRunState(serialized);
+  if (!parsed) return serialized;
+  let changed = false;
+
+  visitRunStateProtocolItems(parsed, (items) => {
+    const projected = projectGeneratedImageRunStateItemsForModel(items);
+    if (projected !== items) {
+      items.splice(0, items.length, ...projected);
+      changed = true;
+    }
+  });
+  visitRunStateItemWrappers(parsed, (wrappers) => {
+    for (let index = 0; index < wrappers.length; index += 1) {
+      const projected = projectGeneratedImageRunItemWrapper(wrappers[index]!);
+      if (projected !== wrappers[index]) {
+        wrappers[index] = projected;
+        changed = true;
+      }
+    }
+  });
+
+  return changed ? JSON.stringify(parsed) : serialized;
+}
+
+function projectGeneratedImageRunStateItemsForModel(
+  items: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  let changed = false;
+  const projected = items.map((item) => {
+    const receipt = generatedImageReceiptFromHostedItem(item);
+    if (!receipt) return item;
+    changed = true;
+    return generatedImageModelMessage(receipt, "run_state");
+  });
+  return changed ? projected : items;
 }
 
 export function compactGeneratedImageRunState(
@@ -596,6 +657,30 @@ function visitRunStateItemWrappers(
   }
 }
 
+function projectGeneratedImageRunItemWrapper(
+  value: Record<string, unknown>,
+): Record<string, unknown> {
+  if (value.type !== "tool_call_item" || !isRecord(value.rawItem) || !isRecord(value.agent)) {
+    return value;
+  }
+  const receipt = generatedImageReceiptFromHostedItem(value.rawItem);
+  if (!receipt) return value;
+  return {
+    type: "message_output_item",
+    rawItem: generatedImageModelMessage(receipt, "run_state"),
+    agent: value.agent,
+  };
+}
+
+function generatedImageReceiptFromHostedItem(
+  item: Record<string, unknown>,
+): GeneratedImageReceipt | null {
+  if (item.type !== "hosted_tool_call" || item.name !== "image_generation_call") {
+    return null;
+  }
+  return generatedImageReceiptFromUnknown(item.output);
+}
+
 function generatedImageModelFact(receipt: GeneratedImageReceipt): string {
   return [
     "Generated image artifact:",
@@ -606,8 +691,28 @@ function generatedImageModelFact(receipt: GeneratedImageReceipt): string {
   ].join("\n");
 }
 
-function generatedImageModelMessage(receipt: GeneratedImageReceipt): Record<string, unknown> {
-  return { type: "message", role: "assistant", content: generatedImageModelFact(receipt) };
+function generatedImageModelMessage(
+  receipt: GeneratedImageReceipt,
+  shape: "history" | "run_state",
+): Record<string, unknown> {
+  const text = generatedImageModelFact(receipt);
+  return shape === "history"
+    ? { type: "message", role: "assistant", content: text }
+    : {
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text }],
+      };
+}
+
+function parseRunState(serialized: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(serialized);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 export function retainedGeneratedImageFromArtifact(
