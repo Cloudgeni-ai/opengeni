@@ -783,8 +783,7 @@ async function retryingStalePreparedResults<T>(
 const LOST_CONNECTION_CODES = new Set(["CONNECTION_CLOSED", "ECONNRESET", "EPIPE"]);
 /** PgBouncer's last words to a client it moves to another pooler (pooler-agent.ts). */
 const POOLER_GOODBYES = new Set(["client_idle_timeout", "query_wait_timeout"]);
-const REOPEN_ATTEMPTS = 3;
-/** A longer wait means an overloaded or absent server, which another try would not help. */
+/** After this long the server is overloaded or absent, which another try would not help. */
 const REOPEN_WITHIN_MS = 5_000;
 
 /** Whether `error` says that the server or a pooler closed this connection. */
@@ -804,11 +803,18 @@ function lostConnection(error: unknown): boolean {
  * from the next statement. The caller's work starts after BEGIN's answer and
  * what travels with BEGIN leaves nothing behind (see `TransactionOpening`), so
  * nothing has happened yet and the next connection can start from the top.
+ *
+ * Whatever closed one connection usually closed all of the pool's, and each may
+ * be handed out before the pool notices. So `attempts` is one per connection of
+ * the pool plus one, which then opens a new connection.
  */
-async function reopeningLostTransaction<T>(open: (entered: () => void) => Promise<T>): Promise<T> {
+async function reopeningLostTransaction<T>(
+  attempts: number,
+  open: (entered: () => void) => Promise<T>,
+): Promise<T> {
+  const started = performance.now();
   for (let attempt = 1; ; attempt += 1) {
     let entered = false;
-    const started = performance.now();
     try {
       return await open(() => {
         entered = true;
@@ -816,7 +822,7 @@ async function reopeningLostTransaction<T>(open: (entered: () => void) => Promis
     } catch (error) {
       if (
         entered ||
-        attempt >= REOPEN_ATTEMPTS ||
+        attempt >= attempts ||
         performance.now() - started > REOPEN_WITHIN_MS ||
         !lostConnection(error)
       ) {
@@ -848,7 +854,7 @@ function preparingUnsafe<T extends PostgresSql>(
   prepare = true,
   reserved = false,
   credential?: RotatingDatabasePassword,
-  staleResultAttempts = 1,
+  poolAttempts = 1,
   staleRefusals?: StaleResultRefusals,
   scope?: TransactionScope,
 ): T {
@@ -901,7 +907,7 @@ function preparingUnsafe<T extends PostgresSql>(
         const opening = property === "begin" && !reserved ? transactionBeingOpened() : undefined;
         const call = (args: unknown[], refusals: StaleResultRefusals | undefined) =>
           property === "begin" && !reserved
-            ? reopeningLostTransaction((entered) =>
+            ? reopeningLostTransaction(poolAttempts, (entered) =>
                 open(
                   args.map((arg) =>
                     typeof arg === "function"
@@ -943,8 +949,8 @@ function preparingUnsafe<T extends PostgresSql>(
         const repeatable = (
           run: (refusals: StaleResultRefusals | undefined) => Promise<unknown>,
         ) =>
-          property === "begin" && !reserved && staleResultAttempts > 1
-            ? retryingStalePreparedResults(staleResultAttempts, run)
+          property === "begin" && !reserved && poolAttempts > 1
+            ? retryingStalePreparedResults(poolAttempts, run)
             : run(staleRefusals);
         if (property === "begin" && credential && !reserved) {
           return (...args: unknown[]) =>
@@ -1068,7 +1074,8 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
   });
   // Registering the full schema eagerly allocates one relational query builder
   // per table on every transaction/savepoint, even for a single raw SQL query.
-  // One attempt per pool connection plus one: see retryingStalePreparedResults.
+  // One attempt per pool connection plus one: see retryingStalePreparedResults
+  // and reopeningLostTransaction.
   const db = drizzle(
     preparingUnsafe(
       poolObserver ? observingPoolAdmission(client, poolObserver) : client,

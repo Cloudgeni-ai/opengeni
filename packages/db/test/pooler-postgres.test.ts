@@ -13,6 +13,7 @@ import { join } from "node:path";
 import {
   createDb,
   rawRows,
+  withDatabaseQueryCancellation,
   withWorkspaceRls,
   withWorkspaceSubjectRls,
   type Database,
@@ -205,10 +206,10 @@ async function probeTable(name: string) {
 function traffic(clients: Array<ReturnType<typeof createDb>>, table: string, perClient = 4) {
   const [acknowledged, failures] = [new Set<string>(), [] as string[]];
   const latencies: number[] = [];
-  let running = true;
+  const state = { running: true };
   const loops = clients.flatMap((client) =>
     Array.from({ length: perClient }, async () => {
-      while (running) {
+      while (state.running) {
         const id = crypto.randomUUID();
         const started = performance.now();
         try {
@@ -230,7 +231,7 @@ function traffic(clients: Array<ReturnType<typeof createDb>>, table: string, per
     failures,
     latencies,
     stop: async () => {
-      running = false;
+      state.running = false;
       await Promise.all(loops);
     },
   };
@@ -304,6 +305,39 @@ describe("the pooler restarts while clients work", () => {
   }, 120_000);
 });
 
+describe("a caller leaves while its query runs", () => {
+  test("only that query is cancelled, on a server connection others use too", async () => {
+    // One server connection: a cancel that arrives late or at the wrong place
+    // would hit somebody else's transaction.
+    const pooler = await startTestPooler(shared.appUrl, { OPENGENI_POOLER_POOL_SIZE: "1" });
+    const clients = [0, 1].map(() => openClient(through(shared.appUrl, pooler.port), 3));
+    await probeTable("pooler_cancel_probe");
+    try {
+      const work = traffic([clients[1]!], "pooler_cancel_probe", 3);
+      for (let round = 0; round < 20; round += 1) {
+        const started = performance.now();
+        const error = await withDatabaseQueryCancellation(
+          clients[0]!.db,
+          AbortSignal.timeout(20 + round * 5),
+          () => clients[0]!.db.transaction((tx) => rawRows(tx, sql`select pg_sleep(20)`)),
+        ).then(
+          () => undefined,
+          (failure: unknown) => failure,
+        );
+        expect(error).toBeDefined();
+        expect(performance.now() - started).toBeLessThan(5_000);
+      }
+      await work.stop();
+      expect([...new Set(work.failures)]).toEqual([]);
+      expect(work.acknowledged.size).toBeGreaterThan(20);
+      expect(await storedIds("pooler_cancel_probe")).toEqual(work.acknowledged);
+    } finally {
+      await Promise.all(clients.map((client) => client.close()));
+      await pooler.close();
+    }
+  }, 60_000);
+});
+
 describe("the login's password rotates", () => {
   test("clients keep working while the role, the pooler and the applications switch", async () => {
     const role = `opengeni_bypass_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -333,14 +367,15 @@ describe("the login's password rotates", () => {
       maxLifetimeSeconds: 1,
     });
     const failures: string[] = [];
-    let [running, completed, width] = [true, 0, 2];
+    const state = { running: true };
+    let [completed, width] = [0, 2];
     const servers = async () =>
       (await shared.admin`select pid from pg_stat_activity where usename = ${role}`).map(
         (row) => row.pid as number,
       );
     try {
       const loops = Array.from({ length: 12 }, async (_, index) => {
-        while (running) {
+        while (state.running) {
           if (index < width) {
             await rawRows(client.db, sql`select pg_sleep(${0.1})`).then(
               () => (completed += 1),
@@ -371,7 +406,7 @@ describe("the login's password rotates", () => {
       expect(after.some((pid) => !before.includes(pid))).toBe(true);
       const count = completed;
       await Bun.sleep(2_500);
-      running = false;
+      state.running = false;
       await Promise.all(loops);
       expect([...new Set(failures)]).toEqual([]);
       expect(completed).toBeGreaterThan(count);
@@ -379,7 +414,7 @@ describe("the login's password rotates", () => {
       expect(pooler.agentLog()).not.toContain(previous);
       expect(pooler.agentLog()).not.toContain(next);
     } finally {
-      running = false;
+      state.running = false;
       await client.close();
       await pooler.close();
       await rm(directory, { recursive: true, force: true });

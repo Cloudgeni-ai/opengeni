@@ -411,19 +411,16 @@ export async function runPoolerAgent(environment: NodeJS.ProcessEnv = process.en
     },
   });
 
-  let stopping = false;
+  const stopping = new AbortController();
   const stopped = new Promise<void>((resolve) => {
-    const stop = () => {
-      stopping = true;
-      resolve();
-    };
-    process.once("SIGTERM", stop);
-    process.once("SIGINT", stop);
+    stopping.signal.addEventListener("abort", () => resolve(), { once: true });
   });
+  process.once("SIGTERM", () => stopping.abort());
+  process.once("SIGINT", () => stopping.abort());
   const following = (async () => {
-    while (!stopping) {
+    while (!stopping.signal.aborted) {
       await Promise.race([Bun.sleep(checkMs), stopped]);
-      if (stopping) return;
+      if (stopping.signal.aborted) return;
       await followPassword().catch((error) =>
         log("could not follow the password; trying again", {
           code: (error as { code?: string }).code ?? "unknown",

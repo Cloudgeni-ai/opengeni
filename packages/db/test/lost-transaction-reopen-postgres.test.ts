@@ -106,7 +106,14 @@ test("a transaction moves to another connection only before it has begun", async
     expect(entered).toBe(1);
     expect(await ids()).toEqual([1]);
 
-    // A server that keeps dropping connections fails the caller after three.
+    // Every connection of the pool can be dead, and the one after them works.
+    entered = 0;
+    cutter.cut("begin", 2);
+    await insert(5);
+    expect(cutter.made()).toBe(2);
+    expect(entered).toBe(1);
+
+    // A server that keeps dropping connections fails the caller.
     entered = 0;
     cutter.cut("begin", 100);
     await expect(insert(4)).rejects.toThrow();
