@@ -111,7 +111,7 @@ export const scheduledTasks = pgTable(
     // Mutation authority, not execution configuration: excluded from the digest.
     creatorLocked: boolean("creator_locked").notNull().default(false),
     // With overlap_policy 'steer': runs reach the chat at its next model step
-    // whoever started its turn (migration 2175). Excluded from the digest.
+    // whoever started its turn (migration 2184). Excluded from the digest.
     steersAnyTurn: boolean("steers_any_turn").notNull().default(false),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -336,7 +336,7 @@ export const scheduledTaskRuns = pgTable(
     // the turn settles the run (2074). Null for other runs and for runs
     // settled before 2074; `error` stays the generic `scheduled_turn_failed`.
     turnFailure: jsonb("turn_failure").$type<unknown>(),
-    // Decided once at dispatch for a task that steers any turn (2175); see
+    // Decided once at dispatch for a task that steers any turn (2184); see
     // `ScheduledTaskRunSteerOutcome`. Null for every other run.
     steerOutcome: text("steer_outcome"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

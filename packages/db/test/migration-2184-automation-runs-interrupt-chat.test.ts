@@ -59,12 +59,12 @@ async function execution() {
 }
 
 beforeAll(async () => {
-  owned = await acquireOwnerMigratedTestDatabase("migration-2175-interrupt-chat");
+  owned = await acquireOwnerMigratedTestDatabase("migration-2184-interrupt-chat");
   if (!owned) {
     if (requireRealDatabase) throw new Error("PostgreSQL fixture is unavailable");
     return;
   }
-  directory = await mkdtemp(join(tmpdir(), "og-migration-2175-"));
+  directory = await mkdtemp(join(tmpdir(), "og-migration-2184-"));
   const files = (await readdir(SHIPPED)).filter((file) => file.endsWith(".sql")).sort();
   ours = files.find((file) => file.endsWith("_automation_runs_interrupt_chat.sql")) ?? "";
   if (!ours) throw new Error("the migration is missing");
@@ -136,16 +136,16 @@ test("a stored task keeps its digest, and turning the option on or off doesn't c
   }
 });
 
-test("a release without the option reads such a task as plain steer, and its edits keep the flag", async () => {
+test("a release without the option reads such a task as plain steer, and the flag it leaves behind counts only with steer", async () => {
   if (!owned || !client) return;
   const suffix = crypto.randomUUID();
   const access = await bootstrapWorkspace(client.db, {
-    accountExternalSource: "migration-2175",
+    accountExternalSource: "migration-2184",
     accountExternalId: suffix,
-    accountName: "Migration 2175",
-    workspaceExternalSource: "migration-2175",
+    accountName: "Migration 2184",
+    workspaceExternalSource: "migration-2184",
     workspaceExternalId: suffix,
-    workspaceName: "Migration 2175",
+    workspaceName: "Migration 2184",
     subjectId: `subject-${suffix}`,
   });
   const grant = access.workspaceGrants[0]!;
@@ -175,8 +175,7 @@ test("a release without the option reads such a task as plain steer, and its edi
   await owned.admin`update scheduled_tasks
     set agent_config = agent_config || '{"prompt":"Check again"}'::jsonb, overlap_policy = 'skip'
     where id = ${task.id}::uuid`;
-  expect(await getScheduledTask(client.db, grant.workspaceId!, task.id)).toMatchObject({
-    overlapPolicy: "skip",
-    steersAnyTurn: true,
-  });
+  const edited = await getScheduledTask(client.db, grant.workspaceId!, task.id);
+  expect(edited?.overlapPolicy).toBe("skip");
+  expect(edited?.steersAnyTurn ?? false).toBe(false);
 });

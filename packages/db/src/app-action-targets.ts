@@ -685,7 +685,7 @@ const scheduledTaskLookup = workspaceRow(
         visibility: row.visibility === "private" ? "private" : "workspace",
         runMode: row.runMode,
         overlapPolicy: row.overlapPolicy,
-        steersAnyTurn: row.steersAnyTurn,
+        steersAnyTurn: row.steersAnyTurn && row.overlapPolicy === "steer",
         status: row.status,
         ...scheduledTaskAgentValues(row.agentConfig),
       },

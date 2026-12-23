@@ -11,7 +11,14 @@ import {
   updateScheduledTaskForApi,
   validatedScheduledTaskUpdate,
 } from "@opengeni/core";
-import { bootstrapWorkspace, createDb, createSession, getScheduledTask } from "@opengeni/db";
+import {
+  bootstrapWorkspace,
+  createApiKey,
+  createDb,
+  createOrganizationApiKey,
+  createSession,
+  getScheduledTask,
+} from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 
@@ -181,4 +188,49 @@ test("it ends by itself when the automation no longer steers a chat", async () =
   expect((await edit(grant, task, { overlapPolicy: "skip" })).steersAnyTurn).toBeUndefined();
   const again = (await getScheduledTask(client.db, grant.workspaceId!, task.id))!;
   expect((await edit(grant, again, { overlapPolicy: "steer" })).steersAnyTurn).toBeUndefined();
+});
+
+for (const kind of ["workspace", "organization"] as const)
+  test(`an automation of ${kind === "workspace" ? "a" : "an"} ${kind} key gets it only when the key may control chats`, async () => {
+    const { grant, sessionId } = await fixture();
+    const keyGrant = async (permissions: Permission[]): Promise<AccessGrant> => {
+      const input = {
+        accountId: grant.accountId,
+        name: "Integration",
+        prefix: crypto.randomUUID().slice(0, 12),
+        keyHash: crypto.randomUUID(),
+        permissions,
+      };
+      const key =
+        kind === "workspace"
+          ? await createApiKey(client.db, { ...input, workspaceId: grant.workspaceId! })
+          : await createOrganizationApiKey(client.db, input);
+      return { ...grant, subjectId: `api_key:${key.id}`, permissions };
+    };
+    const may = await keyGrant([...WITHOUT_CONTROL, "sessions:control"]);
+    const task = await create(may, { sessionId, steersAnyTurn: true });
+    expect(task.steersAnyTurn).toBe(true);
+    const plain = await create(may, { sessionId });
+    expect((await edit(may, plain, { steersAnyTurn: true })).steersAnyTurn).toBe(true);
+    // The stored key decides, whatever the request claims.
+    const mayNot = { ...(await keyGrant(WITHOUT_CONTROL)), permissions: may.permissions };
+    await expect(create(mayNot, { sessionId, steersAnyTurn: true })).rejects.toMatchObject({
+      status: 403,
+    });
+    const other = await create(mayNot, { sessionId });
+    await expect(edit(mayNot, other, { steersAnyTurn: true })).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(edit(grant, other, { steersAnyTurn: true })).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+
+test("a flag an older release left on without steer reads as off, and stays off", async () => {
+  const { grant, sessionId } = await fixture();
+  const task = await create(grant, { sessionId, steersAnyTurn: true });
+  await shared.admin`update scheduled_tasks set overlap_policy = 'skip' where id = ${task.id}`;
+  const stored = (await getScheduledTask(client.db, grant.workspaceId!, task.id))!;
+  expect(stored.steersAnyTurn).toBeUndefined();
+  expect((await edit(grant, stored, { overlapPolicy: "steer" })).steersAnyTurn).toBeUndefined();
 });

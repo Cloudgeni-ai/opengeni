@@ -46,7 +46,7 @@ BEGIN
     END IF;
     IF (length(definition) - length(replace(definition, anchor, ''))) / length(anchor) <> expected
     THEN
-      RAISE EXCEPTION '2175 scheduled task execution exclusion drift in %', routine
+      RAISE EXCEPTION '2184 scheduled task execution exclusion drift in %', routine
         USING ERRCODE = '55000';
     END IF;
     EXECUTE replace(definition, anchor, anchor || $a$, 'steers_any_turn'$a$);

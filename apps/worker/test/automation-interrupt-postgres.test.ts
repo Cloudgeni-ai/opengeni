@@ -10,6 +10,8 @@ import {
 import { CreateScheduledTaskRequest, type AccessGrant } from "@opengeni/contracts";
 import { createValidatedScheduledTask, eventMatchesTrigger } from "@opengeni/core";
 import {
+  acceptSessionApprovalDecision,
+  acceptSessionHumanInputResponse,
   bootstrapWorkspace,
   claimEventTriggerDispatch,
   claimSessionWorkForAttempt,
@@ -24,9 +26,11 @@ import {
   listSessionEvents,
   markEventOccurrenceStarted,
   mutateSessionControlInTransaction,
+  peekSessionWork,
   recordEventDelivery,
   sendAgentMessageInTransaction,
   setScheduledTaskEvents,
+  steerAgentSessionInTransaction,
   submitHumanPromptInTransaction,
   withWorkspaceSessionActivityRls,
   withWorkspaceSubjectSessionActivityRls,
@@ -46,6 +50,7 @@ import {
   preemptedResponseDone,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
+import { waitingSteer } from "../../../packages/db/src/sessions/pending-steer";
 import { createActivityTestHarness } from "../src/activities";
 import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
@@ -286,7 +291,7 @@ class GeneratingModel implements Model {
   }
 }
 
-async function runTurn(ctx: Ctx, runtime: OpenGeniRuntime) {
+async function runTurn(ctx: Ctx, runtime: OpenGeniRuntime, answerEventId?: string) {
   const result = await createActivityTestHarness({
     settings: settings(),
     db: app.db,
@@ -299,7 +304,7 @@ async function runTurn(ctx: Ctx, runtime: OpenGeniRuntime) {
     workflowId: `session-${ctx.sessionId}`,
     workflowRunId: crypto.randomUUID(),
     attemptId: crypto.randomUUID(),
-    trigger: { kind: "next" },
+    trigger: answerEventId ? { kind: "approval", triggerEventId: answerEventId } : { kind: "next" },
   });
   const failure = callbackFailures.shift();
   if (failure) throw failure;
@@ -326,8 +331,8 @@ async function send(ctx: Ctx, text: string, delivery: "send" | "steer" = "send")
   );
 }
 
-/** Another agent, working in its own chat, messages this one. */
-async function messageFromAnotherAgent(ctx: Ctx) {
+/** Another agent, working in its own chat, messages this one, or steers it. */
+async function messageFromAnotherAgent(ctx: Ctx, delivery: "send" | "steer" = "send") {
   const sessionId = await startChat(ctx, "Help the other agent");
   const attemptId = crypto.randomUUID();
   const claim = await claimSessionWorkForAttempt(app.db, ctx.workspaceId, {
@@ -347,16 +352,19 @@ async function messageFromAnotherAgent(ctx: Ctx) {
     executionGeneration: claim.turn.executionGeneration,
   };
   await withWorkspaceSessionActivityRls(app.db, ctx.workspaceId, (db) =>
-    db.transaction((tx) =>
-      sendAgentMessageInTransaction(tx as unknown as Database, {
+    db.transaction(async (tx) => {
+      const input = {
         accountId: ctx.accountId,
         workspaceId: ctx.workspaceId,
         targetSessionId: ctx.sessionId,
         actor,
         operationKey: crypto.randomUUID(),
-        text: "Please check the report",
-      }),
-    ),
+      };
+      const text = "Please check the report";
+      if (delivery === "steer")
+        await steerAgentSessionInTransaction(tx as never, { ...input, instruction: text });
+      else await sendAgentMessageInTransaction(tx as unknown as Database, { ...input, text });
+    }),
   );
 }
 
@@ -410,6 +418,70 @@ const step = (id: string, name = "local_fixture") => ({
   id: crypto.randomUUID(),
   output: [functionCall(name, {}, id)],
 });
+
+const askColour = () =>
+  functionCall(
+    "request_human_input",
+    {
+      questions: [
+        {
+          id: "colour",
+          kind: "text",
+          prompt: "Which colour?",
+          label: null,
+          helpText: null,
+          skillReview: null,
+          options: [],
+          secret: null,
+          required: true,
+          confirm: null,
+          validation: null,
+        },
+      ],
+      allowSkip: true,
+      expiresInSeconds: null,
+    },
+    "call-question",
+  );
+
+/** What the person answers the chat's open question or approval with. */
+async function answer(ctx: Ctx, waitingFor: "a question" | "an approval") {
+  const scope = {
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    sessionId: ctx.sessionId,
+    clientEventId: crypto.randomUUID(),
+  };
+  if (waitingFor === "an approval")
+    return (
+      await acceptSessionApprovalDecision(app.db, {
+        ...scope,
+        subjectId: ctx.subjectId,
+        payload: { approvalId: "call-approval", decision: "approve" },
+      })
+    ).action;
+  const [question] = await shared.admin<Array<{ id: string }>>`
+    select id from session_human_input_requests where session_id = ${ctx.sessionId}`;
+  const result = await acceptSessionHumanInputResponse(app.db, {
+    ...scope,
+    requestId: question!.id,
+    respondedBy: ctx.subjectId,
+    response: { outcome: "answered", answers: [{ questionId: "colour", values: ["teal"] }] },
+  });
+  // A question that was closed first says so, and doesn't use the answer.
+  return result.action === "completed" ? result.settledBy : result.action;
+}
+
+/** Runs the chat the way its workflow does until nothing is left to start. */
+async function drain(ctx: Ctx, runtime: OpenGeniRuntime) {
+  for (let turn = 0; turn < 6; turn += 1) {
+    const work = await peekSessionWork(app.db, ctx.workspaceId, ctx.sessionId);
+    if (work.kind === "approval-pending") await runTurn(ctx, runtime, work.triggerEventId);
+    else if (work.kind === "runnable") await runTurn(ctx, runtime);
+    else return;
+  }
+  throw new Error("the chat never came to rest");
+}
 
 for (const startedBy of ["a person", "another automation", "an agent"] as const)
   test(`a run takes over at the next model step from a turn started by ${startedBy}, and the tool finishes`, async () => {
@@ -643,31 +715,7 @@ test("a run closes a question to a person, like session_steer, and is read next"
   const model = new ScriptedModel([
     {
       id: crypto.randomUUID(),
-      output: [
-        functionCall(
-          "request_human_input",
-          {
-            questions: [
-              {
-                id: "colour",
-                kind: "text",
-                prompt: "Which colour?",
-                label: null,
-                helpText: null,
-                skillReview: null,
-                options: [],
-                secret: null,
-                required: true,
-                confirm: null,
-                validation: null,
-              },
-            ],
-            allowSkip: true,
-            expiresInSeconds: null,
-          },
-          "call-question",
-        ),
-      ],
+      output: [askColour()],
     },
     say("Messages answered."),
   ]);
@@ -687,6 +735,63 @@ test("a run closes a question to a person, like session_steer, and is read next"
   });
   expect((await historyShape(ctx)).slice(-2)).toEqual(["user:automation", "assistant"]);
 });
+
+for (const waitingFor of ["a question", "an approval"] as const)
+  test(`an accepted answer to ${waitingFor} is applied before a run, an agent or a person takes over`, async () => {
+    const applied = waitingFor === "a question" ? "teal" : "approved step done";
+    for (const steeredBy of ["run", "agent", "person"] as const)
+      for (const order of ["answer first", "steer first", "at once", "at once"] as const) {
+        const ctx = await fixture();
+        const task = await automation(ctx);
+        const steer = {
+          run: { text: PROMPT, give: async () => void (await fire(ctx, task.id)) },
+          agent: {
+            text: "Please check the report",
+            give: async () => await messageFromAnotherAgent(ctx, "steer"),
+          },
+          person: {
+            text: "What is the status?",
+            give: async () => await send(ctx, "What is the status?", "steer"),
+          },
+        }[steeredBy];
+        const model = new ScriptedModel([
+          {
+            id: crypto.randomUUID(),
+            output: [
+              waitingFor === "a question"
+                ? askColour()
+                : functionCall("needs_approval", {}, "call-approval"),
+            ],
+          },
+          say("Done."),
+        ]);
+        const runtime = scriptedRuntime(model);
+        expect((await runTurn(ctx, runtime)).status).toBe("requires_action");
+        let accepted: string;
+        if (order === "at once")
+          [accepted] = await Promise.all([answer(ctx, waitingFor), steer.give()]);
+        else if (order === "answer first") {
+          accepted = await answer(ctx, waitingFor);
+          await steer.give();
+        } else {
+          await steer.give();
+          accepted = await answer(ctx, waitingFor);
+        }
+        const closed = waitingFor === "a question" ? "earlier_response" : "conflict";
+        if (order === "at once") expect(["accepted", closed]).toContain(accepted);
+        else expect(accepted).toBe(order === "answer first" ? "accepted" : closed);
+        await drain(ctx, runtime);
+        // One request reads both: the steer took over before the resumed turn's next one.
+        expect(model.calls).toBe(2);
+        const read = JSON.stringify(model.requests.at(-1)!.input);
+        expect(read).toContain(steer.text);
+        if (accepted === "accepted") {
+          expect(read).not.toContain("outcome is unknown");
+          expect(read.indexOf(applied)).toBeGreaterThan(-1);
+          expect(read.indexOf(applied)).toBeLessThan(read.lastIndexOf(steer.text));
+        } else expect(read).not.toContain(applied);
+      }
+  });
 
 test("a repeated dispatch of one run never interrupts twice", async () => {
   const ctx = await fixture();
@@ -770,22 +875,84 @@ test("a paused chat stays paused: the run is refused as without the option", asy
   expect(await occurrenceStates(ctx)).toEqual([]);
 });
 
-test("ordinary messages queued in the chat follow the run", async () => {
+test("a run's turn reads the messages queued in the chat too, in the order given", async () => {
   const ctx = await fixture();
   const task = await automation(ctx);
-  const model = new ScriptedModel([step("call-1"), say("Messages answered."), say("Noted.")]);
+  const model = new ScriptedModel([step("call-1"), say("All answered.")]);
   const runtime = scriptedRuntime(model, async () => {
     await send(ctx, "Also keep notes");
     await fire(ctx, task.id);
+    await send(ctx, "And save them");
   });
-  for (let turn = 0; turn < 3; turn += 1) expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  await drain(ctx, runtime);
+  expect(model.calls).toBe(2);
   expect((await historyShape(ctx)).slice(2)).toEqual([
     "result",
+    "user:other",
     "user:automation",
-    "assistant",
     "user:other",
     "assistant",
   ]);
+  const read = JSON.stringify(model.requests.at(-1)!.input);
+  expect(read.indexOf("Also keep notes")).toBeLessThan(read.indexOf(PROMPT));
+  expect(read.indexOf("And save them")).toBeGreaterThan(read.indexOf(PROMPT));
+});
+
+test("a queued message is read in the next turn, however many runs arrive", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const model = new ScriptedModel([
+    ...Array.from({ length: 6 }, (_, index) => step(`call-${index + 1}`)),
+    say("All answered."),
+  ]);
+  // A new run arrives during every turn, and a person writes in two of them.
+  const messages = new Map([
+    [1, "Also keep notes"],
+    [4, "And save them"],
+  ]);
+  let turn = 0;
+  const runtime = scriptedRuntime(model, async () => {
+    turn += 1;
+    const text = messages.get(turn);
+    if (text) await send(ctx, text);
+    await fire(ctx, task.id);
+  });
+  for (let index = 0; index < 7; index += 1)
+    expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  // Every run took over at once, so each request is a turn of its own.
+  expect(model.calls).toBe(7);
+  for (const [sentIn, text] of messages) {
+    const readIn = model.requests.findIndex((request) =>
+      JSON.stringify(request.input).includes(text),
+    );
+    expect(readIn).toBe(sentIn);
+  }
+  expect((await turns(ctx)).filter((row) => row.status === "queued")).toEqual([]);
+});
+
+test("the check before a model request only reads until a run waits", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const model = new ScriptedModel([step("call-1"), say("Messages answered.")]);
+  const seen: unknown[] = [];
+  const runtime = scriptedRuntime(model, async () => {
+    const turnId = (await turns(ctx)).at(-1)!.id;
+    const look = async () =>
+      await withWorkspaceSessionActivityRls(app.db, ctx.workspaceId, async (db) => {
+        await db.execute("set transaction read only");
+        return await waitingSteer(
+          db as unknown as Database,
+          ctx.workspaceId,
+          ctx.sessionId,
+          turnId,
+        );
+      });
+    seen.push(await look());
+    await fire(ctx, task.id);
+    seen.push(await look());
+  });
+  await drain(ctx, runtime);
+  expect(seen).toEqual([null, "interrupting_run"]);
 });
 
 /** Any change of the chat's tools after the dispatch makes the claim refuse the run. */

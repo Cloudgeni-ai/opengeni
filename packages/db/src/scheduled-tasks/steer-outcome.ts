@@ -56,6 +56,14 @@ async function livePersonPermissions(
 
 /** What a live API key may do in the workspace, or null when it no longer works there. */
 async function liveApiKeyPermissions(
+  caller: Database,
+  input: { accountId: string; workspaceId: string; keyId: string },
+): Promise<Permission[] | null> {
+  // Saving comes without a tenant scope, and row security then hides the key.
+  return await withRlsContext(caller, input, (db) => apiKeyPermissionsInScope(db, input));
+}
+
+async function apiKeyPermissionsInScope(
   db: Database,
   input: { accountId: string; workspaceId: string; keyId: string },
 ): Promise<Permission[] | null> {

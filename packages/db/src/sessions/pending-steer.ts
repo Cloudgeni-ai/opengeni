@@ -357,12 +357,27 @@ export async function pendingSteerExists(
   sessionId: string,
   turnId: string,
 ): Promise<boolean> {
-  if ((await pendingSteerPromptId(db, workspaceId, sessionId, turnId)) !== null) return true;
-  if ((await pendingAgentSteerId(db, workspaceId, sessionId, turnId)) !== null) return true;
-  const automation = await waitingAutomationRun(db, workspaceId, sessionId, turnId);
-  if (automation.own) return true;
-  if (!automation.interrupts) return false;
+  const waiting = await waitingSteer(db, workspaceId, sessionId, turnId);
+  if (waiting !== "interrupting_run") return waiting !== null;
   return (await pendingInterruptingRunUpdateId(db, workspaceId, sessionId, turnId)) !== null;
+}
+
+/**
+ * The part of `pendingSteerExists` that takes no lock, since it runs before
+ * every model request. `interrupting_run` is a run that may take over: only
+ * `pendingInterruptingRunUpdateId`, which locks the run as its claim does, says
+ * whether it does.
+ */
+export async function waitingSteer(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<"steer" | "interrupting_run" | null> {
+  if ((await pendingSteerPromptId(db, workspaceId, sessionId, turnId)) !== null) return "steer";
+  if ((await pendingAgentSteerId(db, workspaceId, sessionId, turnId)) !== null) return "steer";
+  const automation = await waitingAutomationRun(db, workspaceId, sessionId, turnId);
+  return automation.own ? "steer" : automation.interrupts ? "interrupting_run" : null;
 }
 
 /**

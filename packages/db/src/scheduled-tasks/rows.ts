@@ -50,7 +50,10 @@ export function mapScheduledTask(row: typeof schema.scheduledTasks.$inferSelect)
     metadata: row.metadata,
     // Projected only when set, so unlocked tasks keep their exact shape.
     ...(row.creatorLocked ? { creatorLocked: true as const } : {}),
-    ...(row.steersAnyTurn ? { steersAnyTurn: true as const } : {}),
+    // An older release may change the policy and leave the flag on.
+    ...(row.steersAnyTurn && row.overlapPolicy === "steer" && row.runMode !== "new_session_per_run"
+      ? { steersAnyTurn: true as const }
+      : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };

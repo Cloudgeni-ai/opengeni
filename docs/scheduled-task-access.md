@@ -80,6 +80,11 @@ no longer may, the run waits for the turn and its `steerOutcome` says
 a chat, for example when it moves to a new chat per run. In the agent schedule
 tools the choice is `overlapPolicy: "interrupt"`, which stands for both fields.
 
+Only workspace events name the chat they happened in. A chat that writes to
+GitHub or Slack as a person can therefore wake and interrupt itself through the
+event its own message causes there, until loop protection or the hourly limit
+stops it. Filter such an automation on who wrote the message.
+
 With `overlapPolicy: "skip"`, a `new_session_per_run` occurrence is skipped
 (`scheduled_session_not_idle`) while the chat of the task's previous run is
 still working, so a slow run is never doubled up. When that chat is paused

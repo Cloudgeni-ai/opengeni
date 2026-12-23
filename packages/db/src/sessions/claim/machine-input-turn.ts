@@ -1003,13 +1003,14 @@ export async function claimMachineInputTurn(
   scope: ClaimScope,
   claimed: {
     earlierMessages: QueuedSessionClaim["before"];
+    laterMessages: QueuedSessionClaim["after"];
     withdrawnMessages: QueuedSessionClaim["withdrawn"];
     interruptingRunUpdateId: QueuedSessionClaim["interruptingRunUpdateId"];
   },
 ): Promise<ClaimSessionWorkForAttemptResult> {
   const { tx, workspaceId, input, session, effectiveControl } = scope;
   const { sessionId, workflowId } = input;
-  const { earlierMessages, withdrawnMessages } = claimed;
+  const { earlierMessages, laterMessages, withdrawnMessages } = claimed;
   // Machine updates that were already pending at a terminal compaction
   // failure must not turn it into an autonomous retry loop: they stay
   // held and attach to the next human/API, Steer, explicitly requested
@@ -1342,10 +1343,11 @@ export async function claimMachineInputTurn(
     internalTurn,
     frozenGoalSnapshot,
   });
-  // Refused Steers given before this Agent Steer are read before it.
+  // Refused Steers given before this Agent Steer are read before it, and
+  // messages that waited are read around the run that interrupts the chat.
   await insertPromptHistory(tx, session, await earlierPromptHistory(tx, earlierMessages));
   const retiredEvents = await retireEarlierMessages(tx, session, {
-    read: earlierMessages.map(({ turn }) => turn),
+    read: [...earlierMessages, ...laterMessages].map(({ turn }) => turn),
     withdrawn: withdrawnMessages,
     targetTurnId: internalTurn.id,
     firstSequence: delivered.lastSequence + 1,
@@ -1359,6 +1361,7 @@ export async function claimMachineInputTurn(
     frozenGoalSnapshot,
     goalContinuationHistoryItem ?? scheduledOccurrenceHistoryItem,
   );
+  await insertPromptHistory(tx, session, await earlierPromptHistory(tx, laterMessages));
   await copyExternalLinkAuthority({
     tx,
     workspaceId,

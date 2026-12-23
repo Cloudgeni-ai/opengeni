@@ -7,6 +7,7 @@ import {
   withWorkspaceSessionActivityRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
+import { pauseResponseTrigger } from "../pause-response-trigger";
 import { type SequencedSessionRow, lockSessionEventWriteRows } from "../session-control/write-lock";
 import { type SessionCommandActor } from "../session-control/types";
 import { SessionControlInvariantError } from "../session-control/errors";
@@ -119,13 +120,37 @@ async function turnAttemptIsCompacting(
 }
 
 /**
+ * Whether a person's answer or approval was accepted for this wait and no
+ * attempt has resumed with it yet. The accepting command holds the session and
+ * turn locks, as the caller does here, so one of the two always sees the other.
+ */
+async function waitHasAcceptedAnswer(
+  db: Database,
+  turn: Pick<
+    typeof schema.sessionTurns.$inferSelect,
+    "id" | "workspaceId" | "sessionId" | "status" | "triggerEventId"
+  >,
+): Promise<boolean> {
+  if (turn.status !== "requires_action") return false;
+  return (
+    (await pauseResponseTrigger(db, {
+      workspaceId: turn.workspaceId,
+      sessionId: turn.sessionId,
+      turnId: turn.id,
+      triggerEventId: turn.triggerEventId,
+    })) !== null
+  );
+}
+
+/**
  * One canonical replacement transition shared by human row/new-prompt Steer
  * and Agent Steer. A live owner keeps running and hands over at its next
  * model-step boundary (the worker's model-call admission reads the pending
  * Steer, so the current step's tool calls finish and nothing is cut off). With
  * `interrupt`, the live owner is interrupted now and remains current until
  * exact settlement. An ownerless approval/recovery/capacity turn is superseded
- * now either way.
+ * now either way, except a wait whose answer was already accepted: that turn
+ * resumes and applies the answer first, then hands over at its next model step.
  */
 export async function supersedeSessionCurrentDirectionInTransaction(
   db: Database,
@@ -253,6 +278,17 @@ export async function supersedeSessionCurrentDirectionInTransaction(
       lastSequence: input.lastSequence,
     };
   }
+
+  if (await waitHasAcceptedAnswer(db, current))
+    return {
+      interruptionCount: 0,
+      steerTargetTurn: current,
+      replacedTurn: current,
+      liveCurrentTurnId: current.id,
+      deferredUntilCompaction: false,
+      deferredUntilModelStep: true,
+      lastSequence: input.lastSequence,
+    };
 
   const now = new Date();
   await cancelTurnInteractionInterventionsInTransaction(db, {
@@ -403,8 +439,9 @@ export type WaitingSteerResolution = {
  * Steer replaces the wait now, exactly as a Steer accepted after the wait began
  * would: unexecuted approvals and questions are closed and the Steer runs next.
  * The worker calls this right after it settles such a wait. Returns null when
- * no Steer is waiting, the turn moved on, or the session is paused (the Steer
- * then stays first in line).
+ * no Steer is waiting, the turn moved on, the session is paused (the Steer
+ * then stays first in line), or the wait's answer was accepted (the turn then
+ * resumes with it and hands over at its next model step).
  */
 export async function resolveWaitingSteerInTransaction(
   db: SessionActivityDatabase,
@@ -431,10 +468,7 @@ export async function resolveWaitingSteerInTransaction(
   });
   if (control.state !== "active") return null;
   const [current] = await db
-    .select({
-      status: schema.sessionTurns.status,
-      activeAttemptId: schema.sessionTurns.activeAttemptId,
-    })
+    .select()
     .from(schema.sessionTurns)
     .where(
       and(
@@ -451,6 +485,7 @@ export async function resolveWaitingSteerInTransaction(
   ) {
     return null;
   }
+  if (await waitHasAcceptedAnswer(db, current)) return null;
   const rows = await loadQueuedTurns(db, input.workspaceId, input.sessionId, true);
   const waitingId = await pendingSteerPromptId(
     db,
