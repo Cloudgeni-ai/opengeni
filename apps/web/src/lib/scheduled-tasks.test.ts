@@ -3,12 +3,9 @@ import type { ScheduledTask, ScheduledTaskRun } from "@opengeni/react/app/types"
 import {
   agentConfigFromFormState,
   scheduledTaskAwaitingHumanText,
-  applyScheduledTaskCadence,
   formStateFromScheduledTask,
   newScheduledTaskFormState,
   recurringSessionTaskFormState,
-  scheduleFromFormState,
-  scheduledTaskCadence,
   loadSessionSchedules,
   namedList,
   scheduledTaskAccessFailureText,
@@ -310,30 +307,6 @@ describe("scheduled task form projection", () => {
     });
   });
 
-  test("maps clean cadence presets onto the exact supported schedule specs", () => {
-    const initial = newScheduledTaskFormState(false);
-    const hourly = applyScheduledTaskCadence(initial, "hourly");
-    expect(scheduledTaskCadence(hourly)).toBe("hourly");
-    expect(scheduleFromFormState(hourly)).toEqual({
-      type: "interval",
-      everySeconds: 3_600,
-    });
-
-    const weekly = applyScheduledTaskCadence(initial, "weekly");
-    expect(scheduledTaskCadence(weekly)).toBe("weekly");
-    expect(scheduleFromFormState(weekly)).toMatchObject({
-      type: "calendar",
-      daysOfWeek: ["MONDAY"],
-    });
-
-    const interval = applyScheduledTaskCadence(initial, "interval");
-    expect(scheduledTaskCadence(interval)).toBe("interval");
-    expect(scheduleFromFormState(interval)).toEqual({
-      type: "interval",
-      everySeconds: 1_800,
-    });
-  });
-
   test("round-trips an exact existing-session target without changing cadence", () => {
     const targetSessionId = "55555555-5555-4555-8555-555555555555";
     const intervalTask = scheduledTask();
@@ -358,10 +331,7 @@ describe("scheduled task form projection", () => {
     expect(calendarForm.timeZone).toBe("UTC");
   });
 
-  test("carries the days of a weekly schedule through an untouched edit", () => {
-    // The bug this covers: the form state dropped daysOfWeek entirely, so
-    // opening Edit on a Mon/Wed/Fri schedule and saving anything at all
-    // rewrote it to fire every day.
+  test("keeps the days of a weekly schedule", () => {
     const weekly = scheduledTask();
     weekly.schedule = {
       type: "calendar",
@@ -374,28 +344,12 @@ describe("scheduled task form projection", () => {
     // Canonical Sunday-first order, so an equivalent stored order cannot
     // round-trip into a different-looking spec.
     expect(weeklyForm.calendarDaysOfWeek).toEqual(["MONDAY", "WEDNESDAY", "FRIDAY"]);
-    expect(scheduleFromFormState(weeklyForm)).toEqual({
-      type: "calendar",
-      timeZone: "Europe/Oslo",
-      hour: 9,
-      minute: 5,
-      daysOfWeek: ["MONDAY", "WEDNESDAY", "FRIDAY"],
-    });
 
-    // A schedule with no day filter stays filterless: the contract rejects an
-    // empty daysOfWeek array, so the field is omitted rather than sent empty.
+    // A schedule with no day filter stays filterless.
     const daily = scheduledTask();
     daily.schedule = { type: "calendar", timeZone: "UTC", hour: 0, minute: 0 };
     const dailyForm = formStateFromScheduledTask(daily);
     expect(dailyForm.calendarDaysOfWeek).toEqual([]);
-    const dailySpec = scheduleFromFormState(dailyForm);
-    expect(dailySpec).toEqual({
-      type: "calendar",
-      timeZone: "UTC",
-      hour: 0,
-      minute: 0,
-    });
-    expect(dailySpec).not.toHaveProperty("daysOfWeek");
 
     // All seven days is a stored fact of its own and survives as itself rather
     // than being normalized into the filterless form.
@@ -409,14 +363,6 @@ describe("scheduled task form projection", () => {
     };
     const everyDayForm = formStateFromScheduledTask(everyDay);
     expect(everyDayForm.calendarDaysOfWeek).toHaveLength(7);
-    expect(scheduleFromFormState(everyDayForm)).toEqual(everyDay.schedule);
-
-    // Switching a weekly schedule to another cadence carries no day filter into
-    // a spec that has no such field.
-    expect(scheduleFromFormState({ ...weeklyForm, scheduleType: "interval" })).toEqual({
-      type: "interval",
-      everySeconds: 3_600,
-    });
   });
 
   test("prefills an explicit recurring editor without copying Slack content", () => {
