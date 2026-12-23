@@ -136,6 +136,11 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
       "meeting recordings reach agents through the meetings_search, meeting_read, meeting_notes_save and meeting_update tools",
   },
   {
+    pattern: /^\/v1\/(workspaces\/:workspaceId\/)?decision-cards(\/|$)/,
+    reason:
+      "the person's own stack of decision cards; agents use the decision_card tool, which records an answer an agent gave for the person as the agent's",
+  },
+  {
     pattern:
       /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/realtime\/:realtimeId\/recording$/,
     reason:

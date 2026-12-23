@@ -824,6 +824,15 @@ export function decisionCardLastWords(
     : t("decisionCards.personWhat", { name: last.by.label, what: last.said });
 }
 
+/** What still has to go out once there is a connection; null when all of it did. */
+export function decisionCardsUnsentWords(
+  stack: Pick<DecisionStackSnapshot, "unsent">,
+  t: OpenGeniText,
+): string | null {
+  const count = [...stack.unsent.values()].filter((move) => move.delayed).length;
+  return count > 0 ? t("decisionCards.unsentCount", { count }) : null;
+}
+
 /** What to tell the person about a card that changed, left or refused their answer. */
 export function decisionCardNoticeWords(notice: DecisionCardNotice, t: OpenGeniText): string {
   switch (notice.kind) {

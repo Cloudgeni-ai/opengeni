@@ -967,6 +967,13 @@ function AnswerDialog({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // The inbox behind the dialog refreshes while someone answers, with a new
+  // callback each time. That must not load the question again: it would take
+  // the form away mid-answer and start over at the first question.
+  const latestOnAnswered = useRef(onAnswered);
+  useEffect(() => {
+    latestOnAnswered.current = onAnswered;
+  }, [onAnswered]);
 
   useEffect(() => {
     setRequest(null);
@@ -980,7 +987,7 @@ function AnswerDialog({
         if (!current) return;
         if (loaded.status !== "pending") {
           setLoadError("This question was already answered or is no longer open.");
-          onAnswered(item);
+          latestOnAnswered.current(item);
           return;
         }
         setRequest(loaded);
@@ -991,7 +998,7 @@ function AnswerDialog({
     return () => {
       current = false;
     };
-  }, [item, context.client, onAnswered]);
+  }, [item, context.client]);
 
   const submit = async (response: SubmitHumanInputResponseRequest) => {
     if (!item) return;

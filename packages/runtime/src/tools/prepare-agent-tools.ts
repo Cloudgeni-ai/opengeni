@@ -628,6 +628,7 @@ export async function prepareAgentTools(
     if (entry.server instanceof PrefixedMcpServer) {
       entry.server.unavailableSink = unavailableMcpServers;
       entry.server.unreachableSink = unreachableMcpServers;
+      entry.server.onToolListFailure = options.onMcpToolListFailure;
       entry.server.setupAuthNeededReasons = setupAuthNeededReasons;
       entry.server.setupCancelled = setupCancelled;
     }

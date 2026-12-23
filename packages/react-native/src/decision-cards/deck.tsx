@@ -6,6 +6,7 @@ import {
   decisionCardNoticeWords,
   decisionCardPictures,
   decisionCardSwipeHint,
+  decisionCardsUnsentWords,
   decisionCardWay,
   decisionCardYes,
   type DecisionCardMove,
@@ -31,7 +32,13 @@ import {
   Text,
   View,
 } from "react-native";
-import Animated, { FadeIn } from "react-native-reanimated";
+import Animated, {
+  FadeIn,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import { useOpenGeniReactNativeEnvironment } from "../environment";
 import { Icon } from "../timeline/icon";
 import { NativeImageViewer } from "../timeline/image-viewer";
@@ -265,14 +272,26 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
       .map((each) => ({ card: each.card, mode: "leaving" as const, way: each.way, from: each })),
   ];
   const under = waiting.length - 1;
+  // What hasn't gone out matters more than how to swipe.
+  const unsent = decisionCardsUnsentWords(stack, t);
   const hint =
-    current && decisionCardSwipeHint(current, picks[current.id] ?? current.suggestedChoiceId, t);
+    unsent ??
+    (current && !swiped
+      ? decisionCardSwipeHint(current, picks[current.id] ?? current.suggestedChoiceId, t)
+      : null);
 
   const undoCard =
     undoable &&
     (stack.withAgents.find((card) => card.id === undoable.cardId) ??
       stack.away.find((card) => card.id === undoable.cardId));
   const busy = Boolean(undoCard || notice);
+  // Out at once and in again softly, so the title and the row that takes its
+  // place are never seen through each other.
+  const titled = useSharedValue(busy ? 0 : 1);
+  useEffect(() => {
+    titled.value = busy ? 0 : withTiming(1, { duration: 160, reduceMotion: ReduceMotion.Never });
+  }, [busy, titled]);
+  const titleShown = useAnimatedStyle(() => ({ opacity: titled.value }));
 
   return (
     <DecisionCardHostProvider value={host}>
@@ -283,18 +302,20 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         style={{ flex: 1, paddingHorizontal: 12, paddingBottom: 4 }}
       >
         <View style={{ height: 54, marginBottom: 8 }}>
-          <View
+          <Animated.View
             accessibilityElementsHidden={busy}
             importantForAccessibility={busy ? "no-hide-descendants" : "auto"}
             pointerEvents={busy ? "none" : "auto"}
-            style={{
-              flex: 1,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 4,
-              opacity: busy ? 0 : 1,
-            }}
+            style={[
+              {
+                flex: 1,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingHorizontal: 4,
+              },
+              titleShown,
+            ]}
           >
             {props.leading}
             <Text
@@ -347,7 +368,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                 </Text>
               </Pressable>
             )}
-          </View>
+          </Animated.View>
           {undoable && undoCard ? (
             <UndoBar key={undoable.id} card={undoCard} unsent={undoable} onUndo={undo} />
           ) : notice ? (
@@ -448,14 +469,16 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             );
           })}
         </View>
-        <View style={{ height: hint && !swiped ? 40 : 18, justifyContent: "flex-end" }}>
+        {/* Always as high, so the buttons never move under a finger. */}
+        <View style={{ height: 40, justifyContent: "flex-end" }}>
           {/* A card doesn't swipe while you write, speak or pick a date. */}
-          {hint && !swiped && panel === "none" ? (
+          {hint && panel === "none" ? (
             <Text
               numberOfLines={1}
               maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
-              accessibilityElementsHidden
-              importantForAccessibility="no"
+              // VoiceOver answers with the card's own buttons, not with a swipe.
+              accessibilityElementsHidden={unsent === null}
+              importantForAccessibility={unsent === null ? "no" : "auto"}
               style={{
                 ...fontStyle(theme),
                 textAlign: "center",

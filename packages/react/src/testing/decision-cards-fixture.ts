@@ -41,10 +41,10 @@ let sequence = 0;
 
 /** Tomorrow at this hour, as the texts say it. */
 function tomorrowAt(hour: number): Date {
-  const day = new Date();
-  day.setDate(day.getDate() + 1);
-  day.setHours(hour, 0, 0, 0);
-  return day;
+  const date = new Date();
+  date.setDate(date.getDate() + 1);
+  date.setHours(hour, 0, 0, 0);
+  return date;
 }
 
 function sample(over: Sample): DecisionCard {

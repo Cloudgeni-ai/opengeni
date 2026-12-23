@@ -335,6 +335,17 @@ test("a fenced-out attempt writes no epoch and reads the stored one", async () =
   expect((await f.epoch(first, { instructions: "Late" }))?.instructions).toBe("Live");
 });
 
+test("a stored epoch is answered while another write holds the chat's row", async () => {
+  const f = await fixture();
+  const first = await f.claim();
+  await f.epoch(first, { instructions: "Prompt v1" });
+  await shared.admin.begin(async (tx) => {
+    await tx`select 1 from sessions where id = ${first.sessionId} for update`;
+    expect((await f.epoch(first, { instructions: "Prompt v2" }))?.instructions).toBe("Prompt v1");
+  });
+  await f.settle(first);
+});
+
 test("an epoch's tools grow only from its expected list, on the live history, by the live attempt", async () => {
   const f = await fixture();
   const first = await f.claim();

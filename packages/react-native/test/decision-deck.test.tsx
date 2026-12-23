@@ -455,7 +455,10 @@ describe("the stack of decision cards on a phone", () => {
   test("an answer given without a connection is kept and sent once it is back", async () => {
     await open("offline");
     await tap("Merge");
+    // The five seconds to undo are not a missing connection.
+    expect(text()).not.toContain("not sent yet");
     await flush(20_000);
+    expect(text()).toContain("1\u00a0not sent yet. It goes out when you're online.");
     expect(fixture.answers).toEqual([]);
     expect([...storage.values()].join()).toContain('"yes"');
     await close();
@@ -466,6 +469,7 @@ describe("the stack of decision cards on a phone", () => {
     await flush(10_000);
     expect(fixture.answers).toMatchObject([{ answer: "yes" }]);
     expect(text()).toContain(USAGE);
+    expect(text()).not.toContain("not sent yet");
   });
 
   test("someone else's answer is shown, not overwritten", async () => {
