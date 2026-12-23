@@ -80,6 +80,7 @@ const databaseCommands = [
   "lifecycle-fact-backfill",
   "connection-oauth-client-backfill",
   "session-content-compaction",
+  "pooler-agent",
 ] as const;
 
 /**
