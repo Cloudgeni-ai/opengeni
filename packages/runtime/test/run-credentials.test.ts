@@ -432,6 +432,43 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     }
   });
 
+  test("a credential folder that isn't the user's own refuses the write and says why", async () => {
+    const session = await makeBox();
+    const parent = mkdtempSync(join(tmpdir(), "opengeni-credential-refusal-"));
+    try {
+      const sessionId = crypto.randomUUID();
+      const directory = dirname(runCredentialRoot(sessionId));
+      mkdirSync(join(parent, "own"));
+      const link = join(parent, "link");
+      symlinkSync(join(parent, "own"), link);
+      const refused = materializeRunCredentials(
+        session as never,
+        normalizeRunCredentialsResolution(resolution(), expected),
+        {
+          sessionId,
+          attemptId: crypto.randomUUID(),
+          executionGeneration: 1,
+          // The check runs against the link; its message keeps the real path.
+          commandRunner: (async (
+            box: { exec: (args: { cmd: string }) => Promise<unknown> },
+            args: { cmd: string },
+          ) =>
+            await box.exec({
+              ...args,
+              cmd: args.cmd
+                .replaceAll(directory, link)
+                .replaceAll(`${link} belongs`, `${directory} belongs`),
+            })) as never,
+        },
+      );
+      await expect(refused).rejects.toThrow(
+        `${directory} belongs to another user of this computer. Remove it, or run Opengeni as the user who owns it`,
+      );
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
   test("renewable files keep their path and name each other; other files keep their bytes", async () => {
     const session = await makeBox();
     const sessionId = crypto.randomUUID();

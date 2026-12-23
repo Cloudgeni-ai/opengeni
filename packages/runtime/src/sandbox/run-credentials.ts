@@ -427,6 +427,7 @@ const RUN_CREDENTIALS_DIRECTORY = "/tmp/opengeni-run-credentials";
  * what the other user wrote.
  */
 const RUN_CREDENTIALS_DIRECTORY_IS_TRUSTED = `[ ! -L ${RUN_CREDENTIALS_DIRECTORY} ] && [ -O ${RUN_CREDENTIALS_DIRECTORY} ]`;
+const RUN_CREDENTIALS_DIRECTORY_REFUSAL = `${RUN_CREDENTIALS_DIRECTORY} belongs to another user of this computer`;
 
 export function runCredentialRoot(sessionId: string): string {
   return `${RUN_CREDENTIALS_DIRECTORY}/${assertPathIdentity(sessionId, "sessionId")}`;
@@ -543,9 +544,14 @@ async function runCredentialCommand(
         : undefined;
   const output = outputOf(result);
   if (!output.includes(COMMAND_OK_MARKER)) {
-    // The output can hold credential text, so only a known disk failure
-    // phrase is kept: setup can then tell a full box (which the model can
-    // fix) from other failures.
+    // The output can hold credential text, so only known phrases are kept:
+    // the refusal below, or a disk failure, so setup can tell a full box
+    // (which the model can fix) from other failures.
+    if (output.split(/\r?\n/u).includes(RUN_CREDENTIALS_DIRECTORY_REFUSAL)) {
+      throw new Error(
+        `run credentials were not written: ${RUN_CREDENTIALS_DIRECTORY_REFUSAL}. Remove it, or run Opengeni as the user who owns it`,
+      );
+    }
     const disk = BOX_DISK_FAILURE.exec(output);
     throw new Error(
       "run credential materialization command failed",
@@ -849,7 +855,7 @@ async function materializeRunCredentialsUnscoped(
     [
       "umask 077",
       `mkdir -p -- ${RUN_CREDENTIALS_DIRECTORY}`,
-      `if ${RUN_CREDENTIALS_DIRECTORY_IS_TRUSTED}; then :; else echo "${RUN_CREDENTIALS_DIRECTORY} belongs to another user of this computer" >&2; exit 77; fi`,
+      `if ${RUN_CREDENTIALS_DIRECTORY_IS_TRUSTED}; then :; else echo "${RUN_CREDENTIALS_DIRECTORY_REFUSAL}" >&2; exit 77; fi`,
       `mkdir -p -- ${shellQuote(`${root}/versions`)}`,
       `chmod -- 0700 ${shellQuote(root)} ${shellQuote(`${root}/versions`)}`,
       `rm -rf -- ${shellQuote(stage)}`,
