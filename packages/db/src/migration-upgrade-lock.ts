@@ -78,7 +78,8 @@ export async function assertUpgradeLockHeld(sql: postgres.Sql): Promise<void> {
   if (!row?.held) {
     throw new Error(
       "The upgrade no longer holds the database upgrade lock, so it stopped before the next " +
-        "migration. Upgrades need a direct connection to PostgreSQL, not a transaction-mode pooler.",
+        "migration. Upgrades cannot run through a transaction-mode pooler. " +
+        "Set OPENGENI_MIGRATIONS_DATABASE_URL to a direct connection.",
     );
   }
 }

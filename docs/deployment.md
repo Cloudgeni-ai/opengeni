@@ -1596,6 +1596,12 @@ when the first ends. After 30 minutes it fails without changing anything, and
 the migration Job's retries try again. A wait does not block the running
 application.
 
+Helm usually times out before that. The Job keeps waiting and may still upgrade
+the database later, even after `--atomic` has rolled the release back. Check
+`kubectl logs job/opengeni-migrate` (`job/<release>-opengeni-migrate` when the
+release name does not contain `opengeni`), or run `helm upgrade` again to
+replace the Job.
+
 An upgrade from a release without this message can still deadlock while it waits
 behind a newer one, and one of the two fails with `deadlock detected` (40P01).
 When upgrading an existing database that is usually the older release's job; on
@@ -1607,18 +1613,23 @@ transaction-mode pooler such as PgBouncer. Such a pooler can move the upgrade to
 a server session without the lock, which stops it, and can keep the lock on a
 pooled session after the upgrade has ended.
 
+If the upgrade fails with `CONNECTION_ENDED` or `CONNECTION_CLOSED`, it lost its
+database connection. Check the database, then run the upgrade again.
+
 If an upgrade waits while no other one is running, find the session that holds
 the lock with this query, run in that database:
 
 ```sql
-SELECT a.pid, a.application_name, a.client_addr, a.state, a.query_start, a.query
+SELECT a.pid, a.usename, a.application_name, a.client_addr, a.state, a.query_start, a.query
 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
-WHERE l.locktype = 'advisory' AND l.classid = 0 AND l.objid = 727458 AND l.granted
+WHERE l.locktype = 'advisory' AND l.classid = 0 AND l.objid = 727458
+  AND l.objsubid = 1 AND l.granted
   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
 ```
 
 A Job that was killed keeps the lock until its last statement ends. If the
 session is left over, end it with `SELECT pg_terminate_backend(<pid>);`.
+Ending another role's session may need a database administrator.
 
 ### Database identities and runtime posture
 
