@@ -64,13 +64,13 @@ async function fixture(child = false) {
     });
   const parent = await create();
   const session = child ? await create(parent.id) : parent;
-  const own = async (session: typeof parent) => {
+  const own = async (owner: typeof parent) => {
     await withWorkspaceSubjectSessionActivityRls(client.db, workspaceId, grant.subjectId, (db) =>
       db.transaction((tx) =>
         submitHumanPromptInTransaction(tx as unknown as typeof db, {
           accountId: grant.accountId,
           workspaceId,
-          sessionId: session.id,
+          sessionId: owner.id,
           subjectId: grant.subjectId,
           actor: { type: "human", subjectId: grant.subjectId },
           operationKey: crypto.randomUUID(),
@@ -85,18 +85,18 @@ async function fixture(child = false) {
     const proof: ReconcileSettledSessionAttemptInput = {
       accountId: grant.accountId,
       workspaceId,
-      sessionId: session.id,
+      sessionId: owner.id,
       turnId: "",
       attemptId: crypto.randomUUID(),
       executionGeneration: 1,
-      temporalWorkflowId: `session-${session.id}`,
+      temporalWorkflowId: `session-${owner.id}`,
       temporalWorkflowRunId: crypto.randomUUID(),
       temporalActivityId: crypto.randomUUID(),
       activitySettled: true,
       maxRedispatches: 3,
     };
     const claim = await claimSessionWorkForAttempt(client.db, workspaceId, {
-      sessionId: session.id,
+      sessionId: owner.id,
       workflowId: proof.temporalWorkflowId,
       workflowRunId: proof.temporalWorkflowRunId,
       dispatchId: proof.temporalActivityId,
