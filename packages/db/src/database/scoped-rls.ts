@@ -2,7 +2,13 @@ import { sql } from "drizzle-orm";
 import type { RlsTransactionConfig } from "../plan-affinity";
 import type { Database } from "./client";
 import { rawRows } from "./raw-rows";
-import { sessionTenancyLock, withRlsContext, withRlsScope } from "./rls-context";
+import {
+  type RlsContext,
+  sessionTenancyLock,
+  withRlsContext,
+  withRlsScope,
+  withWorkspaceRls,
+} from "./rls-context";
 
 /**
  * Personal workspace data needs both tenant and authenticated-principal GUCs.
@@ -75,4 +81,23 @@ export async function withAccountRls<T>(
   fn: (db: Database) => Promise<T>,
 ): Promise<T> {
   return await withRlsContext(db, { accountId, workspaceId: null }, fn);
+}
+
+/** `withRlsContext` for a read of a few rows by their keys, which may share its
+ * transaction with other such reads (see `RlsTransactionConfig.sharedRead`). */
+export async function readInRlsContext<T>(
+  db: Database,
+  context: RlsContext,
+  read: (db: Database) => Promise<T>,
+): Promise<T> {
+  return await withRlsContext(db, context, read, { sharedRead: true });
+}
+
+/** `withWorkspaceRls` for such a read. */
+export async function readInWorkspace<T>(
+  db: Database,
+  workspaceId: string,
+  read: (db: Database) => Promise<T>,
+): Promise<T> {
+  return await withWorkspaceRls(db, workspaceId, read, { sharedRead: true });
 }

@@ -21,6 +21,9 @@ spec:
   strategy:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+  {{- if not (kindIs "invalid" .Values.worker.turns.minReadySeconds) }}
+  minReadySeconds: {{ int .Values.worker.turns.minReadySeconds }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "opengeni.selectorLabels" . | nindent 6 }}

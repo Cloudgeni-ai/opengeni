@@ -968,7 +968,7 @@ fail-closed reading of this plan and the contract where they were silent.
   personal access follows the stored turn human, which stays NULL, so a
   service turn never leases, reads or refreshes a personal connection. PR 1
   adds no v2 writer, so post-cutover turns run on shared capacity only.
-- **Placement.** `withSubscriptionCorePlacementWorld` + `decidePlacement` over
+- **Placement.** `withSubscriptionCoreProviderPlacementWorld` + `decidePlacement` over
   the turn's accepted product model only (provider `codex`), with
   cross-provider failover and fallback order forced off. Explicit choices run
   on their account or wait (D-24); stickiness uses the binding's
@@ -4965,7 +4965,8 @@ disabled) answers the typed 503 `subscription_core_cutover_disabled`.
 - **Status (EP-S15) and media** stay with X2a; SDK, React and event names
   and shapes (EP-S26..S31) are unchanged.
 
-Generalizations (old name, new name; the old names remain as aliases):
+Generalizations (old name, new name; old names nothing calls any more are
+removed):
 `receiverCodexSubscriptionAuthorityV2InTransaction` to
 `receiverSubscriptionAuthorityV2InTransaction`; the
 `codexSubscriptionAuthorityV2*` call sites to the merged

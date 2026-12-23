@@ -6,8 +6,17 @@ import {
   managedAuthPasswordBreached,
   type PasswordBreachLookup,
 } from "./password-breach";
-import { heedeoSignupAdmission, recordHeedeoSignupAfterCreate } from "./heedeo-signup";
-import { requireSignupChallenge } from "./signup-challenge";
+import {
+  heedeoSignupAdmission,
+  heedeoSignupAdmissionBeforeAnswer,
+  heedeoSignupContinuation,
+  recordHeedeoSignupAfterCreate,
+} from "./heedeo-signup";
+import {
+  currentSignupChallengeVerified,
+  requireSignupChallenge,
+  runWithSignupChallenge,
+} from "./signup-challenge";
 import {
   createDatabaseFirstAccountSetupGate,
   firstAccountSetupCodeMatches,
@@ -61,7 +70,7 @@ import {
   synchronizeCanonicalHumanLoginBindings,
 } from "@opengeni/db/canonical-human-identities";
 import type { Observability } from "@opengeni/observability";
-import { betterAuth } from "better-auth";
+import { BASE_ERROR_CODES, betterAuth } from "better-auth";
 import { APIError, createEmailVerificationToken } from "better-auth/api";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { sql } from "drizzle-orm";
@@ -83,7 +92,9 @@ import {
 import {
   deferSignedOutManagedAuthEmail,
   handleManagedAuthRequest,
+  MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN,
   managedAuthDeferredEmailStandInActive,
+  managedAuthDeferredSignUpEmail,
 } from "./managed-auth-deferred-email";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
 import { managedAuthSecretOptions } from "./managed-auth-secret-rotation";
@@ -440,6 +451,24 @@ type ManagedAuthObservability = Pick<Observability, "warn" | "incrementCounter" 
 
 /** Better Auth 1.7's warning when a password reset names no account. */
 export const BETTER_AUTH_RESET_USER_NOT_FOUND = "Reset Password: User not found";
+
+/** Password length limits (Better Auth's defaults, stated so hooks can read them). */
+const MANAGED_AUTH_MIN_PASSWORD_LENGTH = 8;
+const MANAGED_AUTH_MAX_PASSWORD_LENGTH = 128;
+
+/**
+ * Re-enters the email sign-up's own contexts (its signup challenge proof and
+ * Heedeo request and verdict), which the user-create hook reads, for a replay
+ * that runs outside the request.
+ */
+function managedSignUpContexts(): <T>(operation: () => Promise<T>) => Promise<T> {
+  const challenge = currentSignupChallengeVerified();
+  const heedeo = heedeoSignupContinuation();
+  return <T>(operation: () => Promise<T>): Promise<T> => {
+    const withHeedeo = heedeo ? () => heedeo(operation) : operation;
+    return challenge === undefined ? withHeedeo() : runWithSignupChallenge(challenge, withHeedeo);
+  };
+}
 
 /**
  * Better Auth's console output with every argument projected through
@@ -801,6 +830,41 @@ export function createManagedAuth(
           if (refusal === "microsoft_only") throw new ManagedAuthSignupMicrosoftOnlyError();
           if (refusal === "email_not_allowed") throw new ManagedAuthSignupEmailNotAllowedError();
           if (!(await newSignupsGate.signupsOpen())) throw new ManagedAuthNewSignupsPausedError();
+          // Every refusal above is decided before the address is looked up.
+          // What follows differs by account (managed-auth-deferred-email.ts),
+          // so it runs after the answer. Without required verification a
+          // sign-up signs the person in, and an existing address is refused
+          // openly, so nothing is hidden there.
+          if (requireEmailVerification) {
+            const deferred = await deferSignedOutManagedAuthEmail(ctx, {
+              runIn: managedSignUpContexts(),
+            });
+            // Heedeo scores a deferred sign-up here, before the answer and
+            // whatever the address, so its refusal keeps its answer (the
+            // generic one the user-create hook gives) without showing
+            // whether the address has an account. The hook keeps this verdict.
+            // A password the endpoint refuses is left to that refusal, as
+            // before, without scoring.
+            const password = (body as { password?: unknown } | undefined)?.password;
+            if (
+              deferred &&
+              typeof email === "string" &&
+              typeof password === "string" &&
+              password.length >= MANAGED_AUTH_MIN_PASSWORD_LENGTH &&
+              password.length <= MANAGED_AUTH_MAX_PASSWORD_LENGTH &&
+              (await heedeoSignupAdmissionBeforeAnswer({
+                settings,
+                db,
+                user: { email: email.toLowerCase(), emailVerified: false },
+                providerId: "credential",
+                ...(options.heedeoFetcher ? { fetcher: options.heedeoFetcher } : {}),
+                warn: (message, attributes) => options.observability?.warn(message, attributes),
+              })) === "refuse"
+            ) {
+              throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.FAILED_TO_CREATE_USER);
+            }
+            return deferred;
+          }
         },
       ),
     },
@@ -993,6 +1057,8 @@ export function createManagedAuth(
       storeIdentifier: "hashed",
     },
     emailAndPassword: {
+      minPasswordLength: MANAGED_AUTH_MIN_PASSWORD_LENGTH,
+      maxPasswordLength: MANAGED_AUTH_MAX_PASSWORD_LENGTH,
       enabled: true,
       // Sign-in, password reset, and verification stay enabled; only new
       // account creation is refused while sign-ups are paused.
@@ -1002,6 +1068,12 @@ export function createManagedAuth(
       // Non-local deployments require verification unless explicitly overridden.
       requireEmailVerification,
       revokeSessionsOnPasswordReset: true,
+      // A deferred sign-up is answered for the stand-in address; its answer
+      // names the address the person signed up with, like every sign-up's.
+      customSyntheticUser: ({ coreFields, additionalFields, id }) => {
+        const email = managedAuthDeferredSignUpEmail();
+        return { ...coreFields, ...(email ? { email } : {}), ...additionalFields, id };
+      },
       onExistingUserSignUp: async ({ user }, request) => {
         if (requireEmailVerification && !user.emailVerified) {
           // The newest sign-up for an unverified address replaces its
@@ -1314,6 +1386,15 @@ export function createManagedAuth(
       user: {
         create: {
           before: async (user, context) => {
+            // The stand-in of a deferred sign-up (managed-auth-deferred-email.ts)
+            // never becomes an account: Better Auth answers this refusal
+            // with its generic sign-up success, before any other check.
+            if (
+              user.email === MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN &&
+              managedAuthDeferredEmailStandInActive()
+            ) {
+              throw new APIError("FORBIDDEN", { code: "DEFERRED_SIGN_UP" });
+            }
             try {
               const providerId = currentManagedAuthProviderId();
               const firstAccountSetup = await firstAccountSetupGate.required();
@@ -1401,6 +1482,44 @@ export function createManagedAuth(
       request,
       handleRequest,
       async (deferred) => {
+        if (deferred.path === "/sign-up/email") {
+          // The endpoint reads the request (the password and callback of a
+          // repeated sign-up, the links' host); keep it as it arrived, as JSON.
+          const headers = new Headers(deferred.headers);
+          headers.set("content-type", "application/json");
+          const body = deferred.body as { name: string; email: string; password: string };
+          const signUp = () =>
+            auth.api.signUpEmail({
+              body,
+              headers,
+              ...(deferred.url
+                ? {
+                    request: new Request(deferred.url, {
+                      method: "POST",
+                      headers,
+                      body: JSON.stringify(body),
+                    }),
+                  }
+                : {}),
+              asResponse: false,
+            });
+          try {
+            return await signUp();
+          } catch (error) {
+            // Two sign-ups for one new address at once: the one whose account
+            // creation lost the race goes again as a repeated sign-up, so the
+            // newest password and link still win, as when it was told to retry.
+            if (
+              error instanceof APIError &&
+              error.statusCode === 422 &&
+              (error.body as { code?: unknown } | undefined)?.code ===
+                BASE_ERROR_CODES.FAILED_TO_CREATE_USER.code
+            ) {
+              return await signUp();
+            }
+            throw error;
+          }
+        }
         if (deferred.path === "/request-password-reset") {
           return await auth.api.requestPasswordReset({
             body: deferred.body as { email: string; redirectTo?: string },

@@ -481,11 +481,13 @@ export const DEFAULT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS = 30;
 
 /**
  * The pool reuses the most recently idle connection first, so a busy
- * connection never reaches the idle timeout. Its memory keeps growing with
- * every new statement text, every generic plan, and every IN-list or multi-row
- * VALUES arity it prepares. Recycling at most every ten minutes bounds that
- * growth; a new backend pays its warmup again (well under a second for every
- * statement the app runs), about 0.05% of the lifetime.
+ * connection never reaches the idle timeout. Its memory grows with every new
+ * statement text and generic plan until it has met every statement its process
+ * runs. For a pool that runs all of the app's statements that is over 200 MB, so
+ * a connection is replaced after at most ten minutes. The replacement is not
+ * free: it plans each statement again, up to six times before PostgreSQL keeps
+ * the plan. A longer lifetime saves that where the server has the memory for it
+ * (docs/deployment.md, "Budget PostgreSQL memory per connection").
  */
 export const DEFAULT_DATABASE_POOL_MAX_LIFETIME_SECONDS = 600;
 
@@ -738,6 +740,9 @@ function observingStaleRefusal<T extends postgres.Row[]>(
   return query;
 }
 
+/** The schema changes one pooled server connection may have lived through. */
+const POOLED_SCHEMA_CHANGE_ATTEMPTS = 10;
+
 /**
  * Run a pool transaction again when it failed only because a statement in it
  * was prepared against an older row type (see {@link isStalePreparedResultError}).
@@ -760,6 +765,12 @@ function observingStaleRefusal<T extends postgres.Row[]>(
  * plus one is therefore enough for any transaction to reach a refreshed
  * connection; another schema change in the meantime can only add a refusal,
  * which surfaces unchanged once the attempts are spent.
+ *
+ * Behind a transaction pooler the refusals come from the pooler's server
+ * connections, which outlive this pool and its statements. The driver then
+ * moves the whole pool to a new version of every text, so each refusal gets
+ * past one of the schema changes a server connection has lived through:
+ * {@link POOLED_SCHEMA_CHANGE_ATTEMPTS} covers that many.
  */
 async function retryingStalePreparedResults<T>(
   attempts: number,
@@ -950,7 +961,10 @@ function preparingUnsafe<T extends PostgresSql>(
           run: (refusals: StaleResultRefusals | undefined) => Promise<unknown>,
         ) =>
           property === "begin" && !reserved && poolAttempts > 1
-            ? retryingStalePreparedResults(poolAttempts, run)
+            ? retryingStalePreparedResults(
+                Math.max(poolAttempts, POOLED_SCHEMA_CHANGE_ATTEMPTS),
+                run,
+              )
             : run(staleRefusals);
         if (property === "begin" && credential && !reserved) {
           return (...args: unknown[]) =>

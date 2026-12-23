@@ -670,6 +670,15 @@ worker:
       rollingUpdate:
         maxSurge: 1
         maxUnavailable: 0
+    # How long a new turn pod must stay ready before the rollout stops the next
+    # old one. maxSurge does not count pods that are shutting down, so with null
+    # (Kubernetes default 0) a rollout can start every new pod while every old
+    # one still drains, with both sets holding memory and database connections.
+    # At or above the drain time (forceSeconds + 10) at most two extra pods
+    # exist at once, or one with maxSurge: 0 and maxUnavailable: 1. The rollout
+    # then takes about replicas x this many seconds, so raise the Helm --timeout
+    # to match.
+    minReadySeconds: null
     # Kubernetes grace for turn pods; null uses worker.terminationGracePeriodSeconds.
     # A draining turn worker stops polling at once, lets in-flight turns finish
     # naturally for shutdown.graceSeconds, then cancels the rest with

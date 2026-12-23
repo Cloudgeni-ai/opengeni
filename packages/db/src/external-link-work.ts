@@ -2,7 +2,13 @@ import { permissionSetCovers } from "@opengeni/contracts/personal-integration-se
 import { sql } from "drizzle-orm";
 import { stableJson, type ScheduledTask } from "@opengeni/contracts";
 import { ExternalLinkWorkSnapshot } from "@opengeni/contracts/external-identities";
-import { rawRows, withWorkspaceRls, withWorkspaceSubjectRls, type Database } from "./database";
+import {
+  rawRows,
+  withWorkspaceRls,
+  withWorkspaceSubjectRls,
+  type Database,
+  readInWorkspace,
+} from "./database";
 import { readLiveExternalIdentity, type MembershipFenceMode } from "./external-identities";
 import { resolveExternalIdentityLink } from "./external-identity-links";
 import { nestedPostgresSqlState } from "./persistence-errors";
@@ -65,7 +71,7 @@ export async function getExternalLinkTurnSnapshot(
   scope: Scope,
   turnId: string,
 ): Promise<ExternalLinkWorkSnapshot | null> {
-  return withWorkspaceRls(db, scope.workspaceId, (tx) =>
+  return readInWorkspace(db, scope.workspaceId, (tx) =>
     getExternalLinkTurnSnapshotInTransaction(tx, scope, turnId),
   );
 }
@@ -102,7 +108,9 @@ export async function getExternalLinkTurnAuthorizationInTransaction(
   return authorizeExternalLinkTurnSnapshot(tx, snapshot);
 }
 
-async function authorizeExternalLinkTurnSnapshot(
+/** Whether a turn's frozen link snapshot is still live, read now. For a caller
+ * that already has the snapshot, which never changes once the turn exists. */
+export async function authorizeExternalLinkTurnSnapshot(
   db: Database,
   snapshot: ExternalLinkWorkSnapshot | null,
 ) {

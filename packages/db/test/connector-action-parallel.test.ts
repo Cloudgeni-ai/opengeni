@@ -433,6 +433,70 @@ describe("a provider that asks the person mid-call", () => {
     expect(audit[2]?.metadata).toContain("decline_delivery");
   });
 
+  test("a call that carries the person's answer is recorded and runs once without a saved rule", async () => {
+    const { identity, serverId } = await claimedAttempt();
+    const call = {
+      approvalId: "answered-default-allow",
+      // No rule was saved for this connection, so its default Allow applies.
+      connectionId: `connection-${crypto.randomUUID()}`,
+      serverId,
+      toolName: "send_message",
+      arguments: { chat: "team" },
+      defaultDecision: "allow" as const,
+    };
+    expect(await beginConnectorActionExecution(client.db, identity, call)).toEqual({
+      allowed: true,
+      managed: false,
+    });
+    const answered = await beginConnectorActionExecution(client.db, identity, {
+      ...call,
+      answersInputRound: 1,
+    });
+    if (!answered.allowed || !answered.managed) throw new Error("answered call was not recorded");
+    const row = async () => {
+      const [found] = await shared.admin<Array<{ status: string; input_round: number }>>`
+        select status, input_round from connector_action_requests where id = ${answered.requestId}`;
+      return found;
+    };
+    expect(await row()).toMatchObject({ status: "executing", input_round: 1 });
+    // The server asks again: the next question is the next round.
+    await completeConnectorActionExecution(client.db, {
+      accountId: identity.accountId,
+      workspaceId: identity.workspaceId,
+      requestId: answered.requestId,
+      attemptId: identity.attemptId,
+      outcome: "input_required",
+    });
+    expect(await row()).toMatchObject({ status: "pending", input_round: 2 });
+
+    // The answer was sent, and its result was lost: it is not sent again.
+    const lost = { ...call, approvalId: "answered-result-lost", answersInputRound: 1 };
+    expect(await beginConnectorActionExecution(client.db, identity, lost)).toMatchObject({
+      allowed: true,
+      managed: true,
+    });
+    expect(await beginConnectorActionExecution(client.db, identity, lost)).toMatchObject({
+      allowed: false,
+      reason: "uncertain_retry",
+    });
+
+    // A decline is delivered to the server once too.
+    const declined = {
+      ...call,
+      approvalId: "declined-default-allow",
+      answersInputRound: 1,
+      deliversDecline: true as const,
+    };
+    expect(await beginConnectorActionExecution(client.db, identity, declined)).toMatchObject({
+      allowed: true,
+      managed: true,
+    });
+    expect(await beginConnectorActionExecution(client.db, identity, declined)).toMatchObject({
+      allowed: false,
+      reason: "uncertain_retry",
+    });
+  });
+
   test("a round only advances from an executing call to an undecided question", async () => {
     const { identity, connectionId, serverId } = await claimedAttempt();
     const admission = await beginConnectorActionExecution(client.db, identity, {

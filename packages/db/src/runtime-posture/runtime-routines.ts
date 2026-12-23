@@ -90,6 +90,7 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  */
 export const RUNTIME_DEFINER_ROUTINES = [
   "list_due_event_trigger_tasks_v1(integer)",
+  "list_due_event_trigger_tasks_v2(integer)",
   "prune_event_intake_v1(integer, integer, integer)",
   "list_stalled_recording_work_v1(integer)",
   "list_due_mcp_event_subscriptions_v1(integer)",
@@ -224,6 +225,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * them (retirement itself stays off by default).
  * 2111 withholds the check of which subscription pools may run out and the
  * notice about one; until both are granted, nobody is told.
+ * 2127 withholds the due list that also names automations with a held event;
+ * until it is granted, the dispatcher uses the first version.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -241,6 +244,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+  "list_due_event_trigger_tasks_v2(integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -254,6 +258,10 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "account_deletion_user_v1(text, jsonb)": ["account_deletion_requests"],
   "account_deletion_work_v1(text, jsonb)": ["account_deletion_requests"],
   "list_due_event_trigger_tasks_v1(integer)": ["scheduled_task_event_settings"],
+  "list_due_event_trigger_tasks_v2(integer)": [
+    "scheduled_task_event_inbox",
+    "scheduled_task_event_settings",
+  ],
   "prune_event_intake_v1(integer, integer, integer)": ["event_deliveries", "inbound_events"],
   "list_stalled_recording_work_v1(integer)": ["recording_transcript_versions", "recordings"],
   "list_due_mcp_event_subscriptions_v1(integer)": ["mcp_event_subscriptions"],

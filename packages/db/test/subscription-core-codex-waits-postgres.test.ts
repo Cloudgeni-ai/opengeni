@@ -21,7 +21,7 @@ import {
   ensureManagedAccessForUser,
   evaluateSubscriptionCoreCodexPlacement,
   fenceCodexResetRedemptionSend,
-  getSubscriptionCoreCodexCapacityWaitForSession,
+  getSubscriptionCoreCapacityWaitForSession,
   getSubscriptionCoreCodexCapacityWaitById,
   markSubscriptionCapacityWakeDelivered,
   mutateSessionControlInTransaction,
@@ -478,7 +478,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     // the other account then serves.
     expect(await choose(null)).toMatchObject({ outcome: "changed", appliedTo: "waiting_turn" });
     expect(await evaluate(turn)).toMatchObject({ kind: "run", connectionId: other });
-    const current = await getSubscriptionCoreCodexCapacityWaitForSession(
+    const current = await getSubscriptionCoreCapacityWaitForSession(
       client!.db,
       org.sharedWorkspaceId,
       turn.identity.sessionId,
@@ -668,7 +668,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
       await peekSessionWork(client!.db, org.sharedWorkspaceId, turn.identity.sessionId),
     ).toEqual({ kind: "capacity-wait", ref });
     expect(
-      await getSubscriptionCoreCodexCapacityWaitForSession(
+      await getSubscriptionCoreCapacityWaitForSession(
         client!.db,
         org.sharedWorkspaceId,
         turn.identity.sessionId,
@@ -1767,7 +1767,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
       where id = ${orphaned.identity.turnId}::uuid`;
     await shared!.admin`update sessions set status = 'idle', active_turn_id = null
       where id = ${orphaned.identity.sessionId}::uuid`;
-    const stale = await getSubscriptionCoreCodexCapacityWaitForSession(
+    const stale = await getSubscriptionCoreCapacityWaitForSession(
       client!.db,
       org.sharedWorkspaceId,
       orphaned.identity.sessionId,
@@ -2621,9 +2621,9 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     });
     // The durable compaction event after the last model call is the marker.
     await shared!.admin`with bumped as (
-        update sessions set last_sequence = last_sequence + 1
-        where id = ${turn.identity.sessionId}::uuid
-        returning account_id, workspace_id, id, last_sequence
+        select account_id, workspace_id, session_id as id, last_sequence + 1 as last_sequence
+        from session_event_cursors
+        where session_id = ${turn.identity.sessionId}::uuid
       )
       insert into session_events (account_id, workspace_id, session_id, sequence, type, payload,
         occurred_at)

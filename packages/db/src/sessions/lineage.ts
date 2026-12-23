@@ -7,7 +7,7 @@ import {
 } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withWorkspaceRls } from "../database";
+import { type Database, rawRows, withWorkspaceRls, readInWorkspace } from "../database";
 import { anyOf } from "../sql-arrays";
 import { withRequiresActionSince } from "./list-filters";
 import { sessionMcpServerMetadataForSessions } from "./mcp-servers";
@@ -187,7 +187,7 @@ export async function getSessionRootId(
   workspaceId: string,
   sessionId: string,
 ): Promise<string | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const rows = await scopedDb.execute<{
       id: string;
       parentSessionId: string | null;

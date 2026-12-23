@@ -18,12 +18,12 @@ import {
   ensureManagedAccessForUser,
   getOrCreateSessionSystemUpdateOutbox,
   getScheduledTaskSubscriptionAuthority,
-  receiverCodexSubscriptionAuthorityV2InTransaction,
   withRlsContext,
   withSessionRlsActorContext,
   updateScheduledTask,
   type DbClient,
 } from "../src";
+import { receiverSubscriptionAuthorityV2InTransaction } from "../src/accepted-subscription-authority";
 import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { encryptEnvironmentValue } from "../src/environment-crypto";
@@ -234,7 +234,7 @@ async function acceptedTurn(
 
 function receiver(org: Org, workspaceId: string, sessionId: string, causal: string | null) {
   return withRlsContext(client!.db, { accountId: org.accountId, workspaceId }, (tx) =>
-    receiverCodexSubscriptionAuthorityV2InTransaction(tx, {
+    receiverSubscriptionAuthorityV2InTransaction(tx, {
       accountId: org.accountId,
       workspaceId,
       sessionId,
