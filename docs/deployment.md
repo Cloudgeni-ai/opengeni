@@ -1596,8 +1596,10 @@ when the first ends. After 30 minutes it fails without changing anything, and
 the migration Job's retries try again. A wait does not block the running
 application.
 
-A release without this message can still make one of two parallel upgrades fail
-with `deadlock detected` (40P01) while it waits. Run the failed one again: it
+An upgrade from a release without this message can still deadlock while it waits
+behind a newer one, and one of the two fails with `deadlock detected` (40P01).
+When upgrading an existing database that is usually the older release's job; on
+a fresh install it is usually the newer one. Run the failed one again: it
 continues where it stopped and rebuilds an index left invalid.
 
 Point `OPENGENI_MIGRATIONS_DATABASE_URL` directly at PostgreSQL, not at a

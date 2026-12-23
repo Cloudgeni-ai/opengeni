@@ -332,6 +332,28 @@ function isRetryableLockFailure(error: unknown): boolean {
   return typeof code === "string" && RETRYABLE_LOCK_FAILURES.has(code);
 }
 
+/**
+ * Run `work`, then undo its session settings, also after a statement error.
+ * After a lost connection there is no session to restore: another statement
+ * would make the driver open a new one, and hide the original error.
+ */
+async function withSessionSettings(
+  work: () => Promise<void>,
+  restore: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await work();
+  } catch (error) {
+    const sessionAlive =
+      error instanceof postgres.PostgresError &&
+      error.severity !== "FATAL" &&
+      error.severity !== "PANIC";
+    if (sessionAlive) await restore();
+    throw error;
+  }
+  await restore();
+}
+
 export async function executeMigrationFile(
   sql: postgres.Sql,
   file: string,
@@ -358,7 +380,7 @@ export async function executeMigrationFile(
       select current_setting('lock_timeout') as lock_timeout,
         current_setting('statement_timeout') as statement_timeout
     `;
-    try {
+    const work = async (): Promise<void> => {
       await sql`select set_config('lock_timeout', ${batchedBackfill.lockTimeout}, false),
         set_config('statement_timeout', ${batchedBackfill.statementTimeout}, false)`;
       for (;;) {
@@ -377,12 +399,14 @@ export async function executeMigrationFile(
         });
         if (result.length === 0) break;
       }
-    } finally {
-      // These overrides belong only to this backfill. Preserve the operator's
-      // inherited deadline for later files, including concurrent index builds.
-      await sql`select set_config('statement_timeout', ${priorSettings!.statement_timeout}, false),
-        set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`;
-    }
+    };
+    // These overrides belong only to this backfill. Preserve the operator's
+    // inherited deadline for later files, including concurrent index builds.
+    await withSessionSettings(
+      work,
+      () => sql`select set_config('statement_timeout', ${priorSettings!.statement_timeout}, false),
+        set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`,
+    );
     return;
   }
   const concurrentIndex = parseConcurrentIndexMigration(file, sqlText);
@@ -463,8 +487,8 @@ export async function executeMigrationFile(
   // CONCURRENTLY is the online lock strategy. Its virtual-xid waits are part
   // of completing a valid index, not failure to acquire an exclusive DDL lock.
   // Aborting those waits rebuilds the same index on every deploy retry.
-  await sql`select set_config('lock_timeout', '0', false)`;
-  try {
+  const work = async (): Promise<void> => {
+    await sql`select set_config('lock_timeout', '0', false)`;
     // A failed build leaves an invalid index in its table's schema, which is
     // not always the current one (opengeni_private's tables).
     const [existing] = await sql<Array<{ valid: boolean; ready: boolean }>>`
@@ -484,9 +508,11 @@ export async function executeMigrationFile(
       await sql.unsafe(`DROP INDEX CONCURRENTLY ${quotedSchema}${quotedIndexName}`);
     }
     await sql.unsafe(concurrentIndex.statement);
-  } finally {
-    await sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`;
-  }
+  };
+  await withSessionSettings(
+    work,
+    () => sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`,
+  );
 }
 
 const baselineVectorStatement = "\nCREATE EXTENSION IF NOT EXISTS vector;\n";

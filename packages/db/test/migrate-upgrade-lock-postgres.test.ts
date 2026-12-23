@@ -62,6 +62,35 @@ const upgrade = (): Promise<void> => {
   return run;
 };
 
+/** A TCP proxy to the test database that passes on data `forward` accepts. */
+async function startProxy(forward: (data: string | Buffer, client: net.Socket) => boolean) {
+  const target = new URL(blank.databaseUrl);
+  const sockets: net.Socket[] = [];
+  let connections = 0;
+  const proxy = net.createServer((client) => {
+    connections += 1;
+    const server = net.connect(Number(target.port || 5432), target.hostname);
+    sockets.push(client, server);
+    client.on("data", (data) => forward(data, client) && server.write(data));
+    server.on("data", (data) => forward(data, client) && client.write(data));
+    client.on("close", () => server.destroy());
+    server.on("close", () => client.destroy());
+    for (const socket of [client, server]) socket.on("error", () => undefined);
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  const url = new URL(blank.databaseUrl);
+  url.hostname = "127.0.0.1";
+  url.port = String((proxy.address() as net.AddressInfo).port);
+  return {
+    url: url.toString(),
+    connections: () => connections,
+    close: () => {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+    },
+  };
+}
+
 /** Poll until `probe` returns a value. */
 async function eventually<T>(what: string, probe: () => Promise<T | undefined>): Promise<T> {
   const deadline = Date.now() + 20_000;
@@ -114,6 +143,52 @@ describe("parallel upgrades", () => {
     }
   }, 60_000);
 
+  test("a backfill that loses its connection leaves no session behind", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opengeni-upgrade-lock-"));
+    let lost = false;
+    const proxy = await startProxy((data, client) => {
+      if (lost || !data.includes("commit")) return true;
+      lost = true;
+      client.resetAndDestroy();
+      return false;
+    });
+    try {
+      await writeFile(
+        join(directory, "9001_table.sql"),
+        `-- deployment-mode: rolling
+CREATE TABLE upgrade_lock_probe (id integer PRIMARY KEY, filled boolean);
+INSERT INTO upgrade_lock_probe SELECT generate_series(1, 20);
+`,
+      );
+      await writeFile(
+        join(directory, "9002_backfill.sql"),
+        `-- deployment-mode: rolling
+-- opengeni:batched-backfill batch-size=10 lock-timeout=5s statement-timeout=30s
+WITH target AS (SELECT id FROM upgrade_lock_probe WHERE filled IS NULL ORDER BY id LIMIT 10)
+UPDATE upgrade_lock_probe SET filled = true FROM target
+WHERE upgrade_lock_probe.id = target.id RETURNING upgrade_lock_probe.id
+`,
+      );
+      await expect(
+        migrate(proxy.url, undefined, { migrationsDirectory: directory }),
+      ).rejects.toMatchObject({ code: "ECONNRESET" });
+      expect(lost).toBe(true);
+      // A replacement session would appear shortly after the failure.
+      await Bun.sleep(500);
+      expect(proxy.connections()).toBe(1);
+      const left = await eventually("the lost session to end", async () => {
+        const rows = await observer`
+          select pid from pg_stat_activity
+          where datname = current_database() and application_name like '%migrate%'`;
+        return rows.length === 0 ? rows : undefined;
+      });
+      expect(left).toHaveLength(0);
+    } finally {
+      proxy.close();
+      await rm(directory, { recursive: true });
+    }
+  }, 30_000);
+
   test("an upgrade that loses its connection stops instead of reconnecting", async () => {
     const holder = postgres(blank.databaseUrl, { max: 1 });
     try {
@@ -135,6 +210,29 @@ describe("parallel upgrades", () => {
 });
 
 describe("upgrade lock", () => {
+  test("an upgrade whose session lost the lock refuses the next migration", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opengeni-upgrade-lock-"));
+    try {
+      await writeFile(
+        join(directory, "9001_release.sql"),
+        `-- deployment-mode: rolling\nSELECT pg_advisory_unlock(${UPGRADE_LOCK_KEY});\n`,
+      );
+      await writeFile(
+        join(directory, "9002_table.sql"),
+        "-- deployment-mode: rolling\nCREATE TABLE upgrade_lock_probe (id integer);\n",
+      );
+      await expect(
+        migrate(blank.databaseUrl, undefined, { migrationsDirectory: directory }),
+      ).rejects.toThrow(/no longer holds the database upgrade lock/);
+      const rows = await observer`select name from schema_migrations order by name`;
+      expect(rows.map((row) => row.name)).toEqual(["9001_release.sql"]);
+      const [table] = await observer`select to_regclass('upgrade_lock_probe') as name`;
+      expect(table?.name).toBeNull();
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  }, 30_000);
+
   test("gives up at the limit while another upgrade holds the lock", async () => {
     const holder = postgres(blank.databaseUrl, { max: 1 });
     const waiter = postgres(blank.databaseUrl, { max: 1 });
@@ -151,29 +249,15 @@ describe("upgrade lock", () => {
   }, 30_000);
 
   test("gives up at the limit when the database stops answering", async () => {
-    const target = new URL(blank.databaseUrl);
-    const sockets: net.Socket[] = [];
     let frozen = false;
-    const proxy = net.createServer((client) => {
-      const server = net.connect(Number(target.port || 5432), target.hostname);
-      sockets.push(client, server);
-      client.on("data", (data) => frozen || server.write(data));
-      server.on("data", (data) => frozen || client.write(data));
-      for (const socket of [client, server]) socket.on("error", () => undefined);
-    });
-    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-    const address = proxy.address() as net.AddressInfo;
-    const url = new URL(blank.databaseUrl);
-    url.hostname = "127.0.0.1";
-    url.port = String(address.port);
-    const sql = postgres(url.toString(), { max: 1 });
+    const proxy = await startProxy(() => !frozen);
+    const sql = postgres(proxy.url, { max: 1 });
     try {
       await sql`select 1`;
       frozen = true;
       await expect(acquireUpgradeLock(sql, 200)).rejects.toThrow(/stopped answering/);
       await sql.end({ timeout: 0.2 });
     } finally {
-      for (const socket of sockets) socket.destroy();
       proxy.close();
     }
   }, 30_000);
