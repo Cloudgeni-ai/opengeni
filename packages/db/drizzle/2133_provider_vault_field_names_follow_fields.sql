@@ -278,14 +278,21 @@ BEGIN
         in_bases[i] := pg_catalog.left(in_bases[i], -(pg_catalog.length(number_text) + 3));
       END LOOP;
     END LOOP;
-    -- Earlier syncs cut a long name at 112 characters, maybe through a number,
-    -- and could add another after that.
-    ex_stems := ARRAY(SELECT CASE WHEN pg_catalog.length(existing.stem) BETWEEN 111 AND 112
-        THEN pg_catalog.regexp_replace(existing.stem, '( \([0-9]+\))* \([0-9]*$', '')
-        ELSE existing.stem END
-      FROM (SELECT pg_catalog.regexp_replace(mirrored.key, '( \([0-9]+\))+$', '') AS stem, mirrored.ordinal
-        FROM pg_catalog.unnest(ex_keys) WITH ORDINALITY AS mirrored(key, ordinal)) existing
-      ORDER BY existing.ordinal);
+    ex_stems := ARRAY(SELECT pg_catalog.regexp_replace(mirrored.key, '( \([0-9]+\))+$', '')
+      FROM pg_catalog.unnest(ex_keys) WITH ORDINALITY AS mirrored(key, ordinal)
+      ORDER BY mirrored.ordinal);
+    -- A long name can be cut through a number of its own, here or by an
+    -- earlier sync, with another number after that: what is left of it goes.
+    FOR i IN 1 .. field_count LOOP
+      IF pg_catalog.length(in_stems[i]) >= 111 THEN
+        in_stems[i] := pg_catalog.regexp_replace(in_stems[i], '( \([0-9]+\))* \([0-9]*$', '');
+      END IF;
+    END LOOP;
+    FOR j IN 1 .. pg_catalog.cardinality(ex_stems) LOOP
+      IF pg_catalog.length(ex_stems[j]) >= 111 THEN
+        ex_stems[j] := pg_catalog.regexp_replace(ex_stems[j], '( \([0-9]+\))* \([0-9]*$', '');
+      END IF;
+    END LOOP;
     ex_taken := pg_catalog.array_fill(false, ARRAY[pg_catalog.cardinality(ex_ids)]);
     bound_ids := pg_catalog.array_fill(NULL::uuid, ARRAY[field_count]);
     final_names := pg_catalog.array_fill(NULL::text, ARRAY[field_count]);

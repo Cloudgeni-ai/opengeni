@@ -387,6 +387,47 @@ test("same-named fields with names around and over the length limit follow their
   }
 });
 
+test("long titles cut through their own number keep their names as fields are added, reordered and deleted", async () => {
+  if (!client) return;
+  const namesOf = (rows: (string | undefined)[][]): Record<string, string> =>
+    Object.fromEntries(rows.map(([name, ref]) => [ref!, name!]));
+  for (const number of [" (2024)", " (12)", " (12) (2024)"]) {
+    for (const length of [106, 108, 110, 111, 112, 113, 114, 116]) {
+      const { sync, names } = await linkedVault();
+      const label = ("x".repeat(length) + number).slice(0, 120);
+      // As the adapters number them: by position, cut before the number.
+      const list = (...ids: string[]) =>
+        sync([
+          item(
+            "door",
+            "Door",
+            ids.map((id, index) =>
+              field(id, index === 0 ? label : `${label.slice(0, 116)} (${index + 1})`),
+            ),
+          ),
+        ]);
+      await list("fa", "fb");
+      await list("fc", "fa", "fb");
+      const three = namesOf((await names()).door!);
+      expect(new Set(Object.values(three)).size).toBe(3);
+      await list("fd", "fb", "fc", "fa");
+      const four = namesOf((await names()).door!);
+      expect(four, label).toEqual({ ...three, fd: four.fd! });
+      await list("fc", "fd", "fb");
+      const { fa: _deleted, ...rest } = four;
+      expect(namesOf((await names()).door!), label).toEqual(rest);
+    }
+  }
+  // Different titles that the cut makes the same.
+  const { sync, names } = await linkedVault();
+  const one = field("f1", `${"x".repeat(112)}a (2024)`);
+  const two = field("f2", `${"x".repeat(112)}b (2024)`);
+  await sync([item("door", "Door", [one, two])]);
+  const before = namesOf((await names()).door!);
+  await sync([item("door", "Door", [two, one])]);
+  expect(namesOf((await names()).door!)).toEqual(before);
+});
+
 test("the item's own value and its one-time code stay on their field after a reorder", async () => {
   if (!client) return;
   const { sync, primary, oneTimeCode } = await linkedVault();

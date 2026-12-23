@@ -336,8 +336,8 @@ to another field:
 - A field whose title changes only in a number at the end, such as `Key (1)`
   to `Key (2)`, keeps its mirrored name.
 - A reference to an item without a field, and its one-time code
-  (`Item/otp`), stay on their field after a reorder. When that field is
-  deleted, they follow the item's next one.
+  (`Item/otp`), stay on their field when same-named fields of one kind are
+  reordered. When that field is deleted, they follow the item's next one.
 
 This is as good as the provider's field ids:
 
