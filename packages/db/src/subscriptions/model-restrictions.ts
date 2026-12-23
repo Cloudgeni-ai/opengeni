@@ -1,6 +1,7 @@
 import type {
   ClaudeProviderAccountAuthoritySnapshotV1,
   ConnectionMetadata,
+  SubscriptionPersonalAuthorityV2,
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, rlsContextForWorkspace, setSubjectRlsContext } from "../database";
@@ -85,13 +86,14 @@ export async function getWorkspaceConnectionModelRestrictions(
   claudeAuthoritySnapshot?: ClaudeProviderAccountAuthoritySnapshotV1,
   claudeCoreRestrictions?: ClaudeCoreModelRestrictions,
   workspaceConnections?: Promise<readonly ConnectionMetadata[] | undefined>,
+  acceptedPersonalAuthority?: SubscriptionPersonalAuthorityV2,
 ) {
   const sharedMetadata = workspaceConnections?.catch(() => undefined);
   return await resolveWorkspaceConnectionModelRestrictions(
     db,
     workspaceId,
     subjectId,
-    await codexAccountsForModelRestrictions(db, workspaceId, subjectId),
+    await codexAccountsForModelRestrictions(db, workspaceId, subjectId, acceptedPersonalAuthority),
     claudeAuthoritySnapshot,
     claudeCoreRestrictions,
     sharedMetadata,
@@ -106,6 +108,7 @@ async function codexAccountsForModelRestrictions(
   db: Database,
   workspaceId: string,
   subjectId: string,
+  acceptedPersonalAuthority: SubscriptionPersonalAuthorityV2 | undefined,
 ): Promise<
   Array<{ status: string; allocatorEnabled: boolean; allowedModelIds?: string[] | null }>
 > {
@@ -114,6 +117,7 @@ async function codexAccountsForModelRestrictions(
     accountId,
     workspaceId,
     subjectId,
+    acceptedPersonalAuthority,
   });
   return serving.map((connection) => ({
     status: "active",

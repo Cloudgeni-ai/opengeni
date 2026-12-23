@@ -5,6 +5,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import {
   createDb,
+  createScheduledTask,
   createSession,
   ensureManagedAccessForUser,
   withSessionRlsActorContext,
@@ -15,6 +16,9 @@ import {
   checkLimit,
   coreRoutedSubscriptionFunding,
   loadAntigravityModelIds,
+  resolveDefaultSessionModel,
+  resolveScheduledTaskDefaultModel,
+  resolveScheduledTaskPreflightModel,
   resolveWorkspaceModelSelection,
 } from "@opengeni/core";
 import { projectWorkspaceModelCatalog } from "../src/model-catalog";
@@ -348,6 +352,28 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
       });
       return (await result.json()).outcome as string;
     };
+    // A task of the owner that names no model, saved as a person saves one.
+    const scheduledTask = (workspace: string, taskModel?: string) =>
+      createScheduledTask(client!.db, {
+        accountId,
+        workspaceId: workspace,
+        name: "Model default",
+        status: "active",
+        schedule: { type: "interval", everySeconds: 3_600 },
+        temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+        runMode: "new_session_per_run",
+        overlapPolicy: "allow_concurrent",
+        agentConfig: {
+          prompt: "Check in",
+          resources: [],
+          tools: [],
+          metadata: {},
+          ...(taskModel ? { model: taskModel } : {}),
+        },
+        createdBy: { kind: "subject", subjectId },
+        metadata: {},
+      });
+    const savedBeforeConnecting = await scheduledTask(workspaceId);
     const auth = await start(sharedWorkspaceId);
     // The person may paste the code or the whole callback address.
     expect(
@@ -412,6 +438,43 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
     expect(await funded("antigravity/gemini-3-flash")).toBe(false);
     expect(await funded(model, null)).toBe(false);
     expect(await funded(model, "user:someone-else")).toBe(false);
+    // The owner's own new chat in the shared workspace may use the account they
+    // turned on there. A scheduled run there never may, so its default is a
+    // model the run can use.
+    expect(
+      await resolveDefaultSessionModel(client!.db, settings, {
+        ...context,
+        workspaceId: sharedWorkspaceId,
+      }),
+    ).toMatchObject({ model, source: "subscription" });
+    const sharedTask = await scheduledTask(sharedWorkspaceId);
+    expect(await resolveScheduledTaskDefaultModel(client!.db, settings, sharedTask)).toMatchObject({
+      model: settings.openaiModel,
+      source: "deployment",
+    });
+    expect(await resolveScheduledTaskPreflightModel(client!.db, settings, sharedTask)).toBe(
+      settings.openaiModel,
+    );
+    // A model the person chose is never swapped.
+    expect(
+      await resolveScheduledTaskPreflightModel(
+        client!.db,
+        settings,
+        await scheduledTask(sharedWorkspaceId, model),
+      ),
+    ).toBe(model);
+    // In the owner's Personal workspace a task uses the account it froze when
+    // it was saved; one saved before the account was connected froze none.
+    expect(
+      await resolveScheduledTaskDefaultModel(
+        client!.db,
+        settings,
+        await scheduledTask(workspaceId),
+      ),
+    ).toMatchObject({ model, source: "subscription" });
+    expect(
+      await resolveScheduledTaskDefaultModel(client!.db, settings, savedBeforeConnecting),
+    ).toMatchObject({ model: settings.openaiModel, source: "deployment" });
     const listed = await request(`/v1/workspaces/${workspaceId}/own-resources`);
     expect(listed.status).toBe(200);
     expect(await listed.text()).toContain(activeAccountId);
