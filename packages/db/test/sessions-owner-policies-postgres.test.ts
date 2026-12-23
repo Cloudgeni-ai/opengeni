@@ -15,7 +15,7 @@ import { bootstrapWorkspace, createDb, createSession, type DbClient } from "../s
 
 const SCHEMA = "session_policy_data";
 const MIGRATION = readFileSync(
-  join(import.meta.dir, "../drizzle/2131_sessions_owner_policies_to_owner.sql"),
+  join(import.meta.dir, "../drizzle/2150_sessions_owner_policies_to_owner.sql"),
   "utf8",
 );
 const POLICIES = [
