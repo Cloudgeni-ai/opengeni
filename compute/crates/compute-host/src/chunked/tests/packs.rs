@@ -307,7 +307,7 @@ async fn a_fetch_reads_the_chunks_of_a_pack_with_one_request() {
 }
 
 /// Incompressible bytes, the same for the same `seed`.
-fn noise(seed: u64, length: u64) -> Vec<u8> {
+pub(super) fn noise(seed: u64, length: u64) -> Vec<u8> {
     let mut bytes = vec![0; usize::try_from(length).unwrap()];
     blake3::Hasher::new()
         .update(&seed.to_le_bytes())

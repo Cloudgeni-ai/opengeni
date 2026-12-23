@@ -260,6 +260,9 @@ export function providerPrimaryFieldId(
  * Deterministic mirror projection. Items are ordered by provider name then
  * external id before de-duplication, so the same provider state always yields
  * the same Opengeni names; field names are de-duplicated within each item.
+ * These are the names new items and fields get: the mirror keeps an already
+ * mirrored item's or field's name while it stays in the same family, matched
+ * by its external id (`upsert_provider_vault_items`, migration 2133).
  * More than `VAULT_LIMITS.itemsPerVault` items, or any item beyond the field
  * or website limits, is refused with `provider_inventory_incomplete`: a
  * partial mirror would present the first items (or fields, or websites) of a

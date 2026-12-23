@@ -87,6 +87,7 @@ function governanceStage(session: { rigId?: string; rigVersionId?: string } = {}
     ${transpiler.transformSync(startedEarly!)}
     const db = {}, observability = {}, capabilitySettings = {};
     const fileAuthoritySubjectId = "user:person";
+    const deps = { privateSubject: "user:person" };
     const input = { accountId: "account", workspaceId: "workspace", sessionId: "session",
       attemptId: "attempt" };
     const turn = { id: "turn", sandboxBackend: "none", initiatingHumanSubjectId: "user:person" };

@@ -221,7 +221,7 @@ export class PrefixedMcpServer implements MCPServer {
   private readonly eagerToolNames: ReadonlySet<string>;
   private readonly firstRequestModelNames = new Set<string>();
   private frozenTools: Promise<RuntimeMcpTool[]> | null = null;
-  private rawToolList: Promise<unknown[]> | null = null;
+  private rawToolList: Promise<readonly unknown[]> | null = null;
   private readonly originalToolNames = new Map<string, string>();
   private readonly displayMetadata = new Map<string, ToolDisplayMetadata>();
   /**
@@ -561,7 +561,7 @@ export class PrefixedMcpServer implements MCPServer {
     );
   }
 
-  private rawTools(): Promise<unknown[]> {
+  private rawTools(): Promise<readonly unknown[]> {
     if (!this.rawToolList) {
       if (this.listSizeRefusal) this.listSizeRefusal.refused = false;
       const setup = this.destinationPolicyFailure;
@@ -613,7 +613,7 @@ export class PrefixedMcpServer implements MCPServer {
    * turn's own setup used. A due entry is refreshed in the background over
    * this turn's connection; this turn keeps the list it was served.
    */
-  private cachedRawTools(): unknown[] | null {
+  private cachedRawTools(): readonly unknown[] | null {
     const binding = this.toolListCache;
     const setupCredential = binding?.recorder.setupCredentialDigest;
     if (!binding || !setupCredential) return null;
@@ -801,6 +801,12 @@ export class PrefixedMcpServer implements MCPServer {
     } catch {
       return undefined;
     }
+  }
+
+  /** Whether the listed tool the model calls `modelName` says it only reads. */
+  modelToolOnlyReads(modelName: string): boolean {
+    const toolName = this.originalToolNames.get(modelName);
+    return toolName !== undefined && this.readOnlyTools.has(toolName);
   }
 
   /**
