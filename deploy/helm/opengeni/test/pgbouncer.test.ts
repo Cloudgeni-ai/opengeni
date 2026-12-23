@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { parseAllDocuments } from "yaml";
-import { resolve } from "node:path";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 const chart = resolve(import.meta.dir, "..");
 const helm = Bun.which("helm");
@@ -32,10 +34,10 @@ type Manifest = {
   };
 };
 
-async function render(values: Record<string, unknown> = {}) {
+async function render(values: Record<string, unknown> = {}, from = chart) {
   if (!helm) throw new Error("helm is required for chart render tests");
   const child = Bun.spawn(
-    [helm, "template", "pool-test", chart, "--api-versions", "monitoring.coreos.com/v1", "-f", "-"],
+    [helm, "template", "pool-test", from, "--api-versions", "monitoring.coreos.com/v1", "-f", "-"],
     { stdin: new Blob([JSON.stringify(values)]), stdout: "pipe", stderr: "pipe" },
   );
   const [stdout, stderr, exitCode] = await Promise.all([
@@ -136,6 +138,29 @@ describe("connection pooler", () => {
     expect(short.stderr).toContain("terminationGracePeriodSeconds must be at least 60");
   });
 
+  test.skipIf(!helm)("refuses a bundled database without room for a rollout", async () => {
+    const room = (postgres: object, pgbouncer: object = {}) =>
+      render({
+        postgres: { enabled: true, ...postgres },
+        pgbouncer: { enabled: true, ...pgbouncer },
+      });
+    // PostgreSQL's own default of 100, against twice a pool of 96 and its reserve of 12.
+    const refused = await room({});
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr).toContain("needs up to 216 PostgreSQL connections");
+    for (const [postgres, pgbouncer, exitCode] of [
+      [{ parameters: { max_connections: 215 } }, {}, 1],
+      [{ parameters: { max_connections: "216" } }, {}, 0],
+      [{ args: ["-c", "max_connections=400"] }, {}, 0],
+      [{ args: ["-c", "max_connections=200"] }, {}, 1],
+      [{}, { poolSize: 40 }, 0],
+      // Another server's limit is not known here.
+      [{ enabled: false }, {}, 0],
+    ] as const) {
+      expect((await room(postgres, pgbouncer)).exitCode).toBe(exitCode);
+    }
+  });
+
   test.skipIf(!helm)("gives both containers the certificates they need", async () => {
     const pod = pooler(
       await manifests({
@@ -170,5 +195,55 @@ describe("connection pooler", () => {
     expect(JSON.stringify(clients.from)).toContain('"app.kubernetes.io/component":"api"');
     expect(JSON.stringify(clients.from)).toContain("opengeni.ai/worker-role");
     expect(clients.from).toHaveLength(2);
+  });
+
+  test.skipIf(!helm)("keeps serving old pods while new ones connect directly", async () => {
+    const all = await manifests({ pgbouncer: { enabled: true, connect: false } });
+    expect(pooler(all).containers).toHaveLength(2);
+    expect(JSON.stringify(all)).not.toContain("OPENGENI_DATABASE_POOLER_URL");
+  });
+
+  test.skipIf(!helm)("is not removed while a pod still connects through it", async () => {
+    // `helm template` has no cluster, so a copy of the chart reads the live pods from its values.
+    const copy = await mkdtemp(join(tmpdir(), "pooler-chart-"));
+    try {
+      await cp(chart, copy, { recursive: true });
+      const file = join(copy, "templates/_pgbouncer.tpl");
+      const substituted = (await readFile(file, "utf8"))
+        .replace(/lookup "apps\/v1" "Deployment" .*(?= -}})/, ".Values.testPooler")
+        .replace(/\(lookup "v1" "Pod" [^)]*\)\.items/, ".Values.testPods");
+      expect(substituted).not.toContain("(lookup");
+      await writeFile(file, substituted);
+      const pod = (name: string, pooled: boolean, phase = "Running", release = "pool-test") => ({
+        metadata: { name, labels: { "app.kubernetes.io/instance": release } },
+        spec: {
+          containers: [
+            {
+              env: pooled ? [{ name: "OPENGENI_DATABASE_POOLER_URL", value: "postgres://p" }] : [],
+            },
+          ],
+        },
+        status: { phase },
+      });
+      const remove = (testPods: object[], more: object = {}) =>
+        render({ testPooler: true, testPods, ...more }, copy);
+
+      const old = pod("turns-old", true);
+      const refused = await remove([pod("api-new", false), old]);
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr).toContain("would fail the turns they run: turns-old.");
+      const gone = await remove([
+        pod("api-new", false),
+        pod("turns-old", true, "Succeeded"),
+        pod("another-release", true, "Running", "other"),
+      ]);
+      expect(gone.exitCode).toBe(0);
+      const forced = await remove([old], { upgradeGuard: { allowRemoval: ["pgbouncer"] } });
+      expect(forced.exitCode).toBe(0);
+      const kept = await remove([old], { pgbouncer: { enabled: true, connect: false } });
+      expect(kept.exitCode).toBe(0);
+    } finally {
+      await rm(copy, { recursive: true, force: true });
+    }
   });
 });

@@ -1843,10 +1843,12 @@ gets one of a small reserve, an eighth of `poolSize` on top of it: some
 transactions need a second connection before they end, and without a reserve
 they could block each other when they hold the whole pool. During a rollout the
 old and the new pooler both hold connections, so `max_connections` needs room
-for twice `poolSize` and its reserve, plus the direct connections. Keep `maxClientConnections` above
-the sum of all application pools. PgBouncer has one thread: watch its container
-CPU, and don't enable the pooler where it would come near one core (a
-statement costs it roughly 50 to 100 us). Keep its CPU
+for twice `poolSize` and its reserve, plus the direct connections (Temporal
+alone holds about 45). Without it the new pooler gets none and transactions fail
+until the old one has gone. The chart checks this only for its own PostgreSQL.
+Keep `maxClientConnections` above the sum of all application pools. PgBouncer
+has one thread: watch its container CPU, and don't enable the pooler where it
+would come near one core (a statement costs it roughly 50 to 100 us). Keep its CPU
 request (`pgbouncer.resources`, 500m by default): it uses less on average, but
 every transaction waits for it when the node has no CPU to spare.
 
@@ -1874,9 +1876,14 @@ PostgreSQL. For `verify-ca` and `verify-full`, name a Secret with the CA in
 `pgbouncer.serverCaSecret`. `pgbouncer.clientTlsSecret` makes TLS mandatory
 between the pods and the pooler.
 
-**Turning it off** (`pgbouncer.enabled=false`) removes the address and returns
-every pool to a direct connection with the next rollout. Nothing is stored in
-the pooler.
+**Turning it off** takes two upgrades, because replaced turn workers finish the
+turns they run and still need the pooler for that. First set
+`pgbouncer.connect=false`: with that rollout every new pod connects directly,
+and the pooler stays for the old ones. When those are gone, set
+`pgbouncer.enabled=false`. `helm upgrade` refuses the second step while a pod
+still connects through the pooler and names it. Offline renders (`helm template`,
+Argo CD) and `helm rollback` to a release without the pooler can't check this, so
+keep to the order there. Nothing is stored in the pooler.
 
 ### Rotating the runtime database password
 

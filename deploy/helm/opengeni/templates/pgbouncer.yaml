@@ -1,9 +1,22 @@
-{{- if .Values.pgbouncer.enabled }}
+{{- if not .Values.pgbouncer.enabled }}
+{{- include "opengeni.pgbouncer.removalGuard" . }}
+{{- else }}
 {{- $values := .Values.pgbouncer }}
 {{- $directory := "/run/pgbouncer" }}
 {{- $priorityClassName := include "opengeni.priorityClassName" (dict "root" . "explicit" $values.priorityClassName "tier" "durable") }}
 {{- if lt (int $values.terminationGracePeriodSeconds) 60 }}
 {{- fail "pgbouncer.terminationGracePeriodSeconds must be at least 60: clients need that long to move to the next pod" }}
+{{- end }}
+{{- /* Two pods exist during a rollout. When PostgreSQL has no connection left for
+the next one, its clients' transactions fail, so refuse the setup here. */}}
+{{- if .Values.postgres.enabled }}
+{{- $given := regexFind "max_connections=[0-9]+" (join " " .Values.postgres.args) | trimPrefix "max_connections=" }}
+{{- $available := int (.Values.postgres.parameters.max_connections | default $given | default 100) }}
+{{- $reserve := max 2 (div (add (int $values.poolSize) 7) 8) }}
+{{- $needed := mul 2 (add (int $values.poolSize) $reserve) }}
+{{- if lt $available (int $needed) }}
+{{- fail (printf "pgbouncer.poolSize=%d needs up to %d PostgreSQL connections during a rollout, before Temporal and other direct connections, but postgres allows %d: raise postgres.parameters.max_connections (which restarts PostgreSQL) or lower the pool size" (int $values.poolSize) (int $needed) $available) }}
+{{- end }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
