@@ -75,7 +75,7 @@ function productionReads() {
       getInteractionInterventionResumeForEvent = async () => null,
       loadModelProviderExecutionInputs = async () => ({}),
       readCodexCapacityRecovery = () => ({}),
-      environmentsEncryptionKeyBytes = () => null,
+      environmentsEncryptionKeyring = () => null,
       settingsForAcceptedSubscriptionTurn = (settings) => settings,
       assertTurnExecutionPolicyMatchesConfigV1 = (_settings, policy) => ({ policy }),
       turnFunding = () => ({}),
