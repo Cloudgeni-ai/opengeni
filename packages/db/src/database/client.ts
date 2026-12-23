@@ -812,7 +812,7 @@ async function reopeningLostTransaction<T>(
   attempts: number,
   open: (entered: () => void) => Promise<T>,
 ): Promise<T> {
-  const started = performance.now();
+  const started = Date.now();
   for (let attempt = 1; ; attempt += 1) {
     let entered = false;
     try {
@@ -823,7 +823,7 @@ async function reopeningLostTransaction<T>(
       if (
         entered ||
         attempt >= attempts ||
-        performance.now() - started > REOPEN_WITHIN_MS ||
+        Date.now() - started > REOPEN_WITHIN_MS ||
         !lostConnection(error)
       ) {
         throw error;
