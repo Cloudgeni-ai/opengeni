@@ -4,7 +4,7 @@
  *
  * Appends `events` events one statement at a time through the real writers
  * (a generic semantic append, a turn attempt's semantic append, and a raw
- * delta for reference) and reports, per event: WAL bytes, updates of the
+ * delta for reference) and reports, per event: time, WAL bytes, updates of the
  * `sessions` row and how many of them were HOT, updates of the event cursor,
  * and the index tuples written (every insert and every non-HOT update writes
  * one entry into each index of its table). Run it on a checkout before and
@@ -175,7 +175,12 @@ try {
     const measuredAppend = await entry.run(measured);
     const before = await settled();
     const walBefore = await walPosition();
-    for (let index = 0; index < events; index += 1) await measuredAppend(index);
+    const took: number[] = [];
+    for (let index = 0; index < events; index += 1) {
+      const startedAt = performance.now();
+      await measuredAppend(index);
+      took.push(performance.now() - startedAt);
+    }
     const walAfter = await walPosition();
     await measured.client.close();
     const after = await settled();
@@ -194,6 +199,7 @@ try {
       JSON.stringify({
         case: entry.name,
         events,
+        medianMs: took.toSorted((a, b) => a - b)[Math.floor(events / 2)]!.toFixed(2),
         walBytesPerEvent: perEvent(walAfter - walBefore),
         sessionsUpdatesPerEvent: perEvent(sessions.upd),
         sessionsHotRatio: sessions.upd ? (sessions.hot / sessions.upd).toFixed(3) : null,

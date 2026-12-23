@@ -41,7 +41,7 @@
 -- allocates from the cursor and never names sessions.last_sequence; list
 -- readers take activity from the cursor since 1878, Console session counts
 -- since #9179, and the list hint payload is unchanged.
-SET LOCAL lock_timeout = '5s';
+-- No lock_timeout of its own, so the runner retries the short lock wait.
 SET LOCAL statement_timeout = '5min';
 
 LOCK TABLE sessions, session_event_cursors IN ACCESS EXCLUSIVE MODE;

@@ -51,7 +51,7 @@ const REVIEWED_ROUTINE_SOURCE_PATCH_SHA256 = new Set([
   // 1867 statement 1: qualify type and table names in owner routine bodies
   // read from pg_get_functiondef; the table names are replacement text.
   "628a3c7206bbd3e2be610eb5f7f9bb82083f003df021bad6a101afd1afe5944a",
-  // 2113 statement 4: replace anchored text in the event-sequence routines read
+  // 2113 statement 3: replace anchored text in the event-sequence routines read
   // from pg_get_functiondef; each anchor quotes the routine's old writes.
   "56bf626eefc3b2f2c5adf1a90c157adcc3e124bcbea89cfff8e319642ba34a47",
 ]);
