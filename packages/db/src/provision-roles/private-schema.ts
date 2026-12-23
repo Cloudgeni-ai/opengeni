@@ -49,6 +49,13 @@ export function privateRoutineGrants({ role, schema }: AppRoleTarget): string {
           routine_signature, ${literal(role)});
       END IF;
     END LOOP;
+    -- Only the owner's encryption key replacement may write past the credential
+    -- triggers (migration 2160).
+    IF to_regprocedure('opengeni_private.encryption_key_replacement_write(oid,jsonb,jsonb,text[])') IS NOT NULL THEN
+      EXECUTE format(
+        'REVOKE EXECUTE ON FUNCTION opengeni_private.encryption_key_replacement_write(oid,jsonb,jsonb,text[]) FROM PUBLIC, %I',
+        ${literal(role)});
+    END IF;
     -- Deferred definers stay withheld until the previous release knows them
     -- (DEFERRED_RUNTIME_PRIVATE_ROUTINES; empty when none is withheld).
     FOREACH routine_signature IN ARRAY ARRAY[${DEFERRED_RUNTIME_PRIVATE_ROUTINES.map(literal).join(",")} ]::text[] LOOP

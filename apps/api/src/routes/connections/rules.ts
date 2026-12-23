@@ -1,4 +1,6 @@
 import {
+  currentEncryptionKey,
+  type EnvironmentsEncryptionKey,
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
   VERCEL_AI_GATEWAY_CONNECTION_ROLE,
   WORKSPACE_ELEVENLABS_CONNECTION_DOMAIN,
@@ -287,7 +289,7 @@ export function writableSubjectId(
 }
 
 export function encryptCredentialBundle(
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
   credential: Record<string, unknown>,
 ): string {
   return encryptEnvironmentValue(key, JSON.stringify(credential));
@@ -324,6 +326,11 @@ export function workspaceProviderCredentialMetadata(
   };
 }
 
-export function workspaceProviderCredentialRequestDigest(key: Uint8Array, value: unknown): string {
-  return createHmac("sha256", key).update(stableJson(value), "utf8").digest("hex");
+export function workspaceProviderCredentialRequestDigest(
+  key: EnvironmentsEncryptionKey,
+  value: unknown,
+): string {
+  return createHmac("sha256", currentEncryptionKey(key))
+    .update(stableJson(value), "utf8")
+    .digest("hex");
 }

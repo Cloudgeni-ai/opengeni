@@ -1,3 +1,4 @@
+import { type EnvironmentsEncryptionKey, currentEncryptionKey } from "@opengeni/config";
 import {
   type EventSourceKind,
   type EventSourceStatus,
@@ -145,7 +146,7 @@ export type CreateEventSourceInput = {
   mcpServerUrl?: string | null;
   connectionId?: string | null;
   /** A GitHub source's routes are keyed with this (see githubInstallationRouteKey). */
-  routeSecret?: Uint8Array | null;
+  routeSecret?: EnvironmentsEncryptionKey | null;
   /**
    * A webhook only: a create with the same key by the same creator returns
    * the source it made (`created: false`) while that source isn't disabled;
@@ -361,6 +362,13 @@ export async function wakeEventSourceFeeds(
     );
 }
 
+/** The route secret derived from one encryption key. */
+export function githubEventRouteSecret(encryptionKey: Uint8Array): Uint8Array {
+  return new Uint8Array(
+    createHmac("sha256", encryptionKey).update("opengeni event ingress routes").digest(),
+  );
+}
+
 /**
  * The route key of one GitHub App installation's deliveries.
  * event_ingress_routes has no tenant RLS (intake finds the workspace through
@@ -389,7 +397,7 @@ export function githubInstallationRouteKey(
 export async function syncGitHubEventRoutes(
   scoped: Database,
   workspaceId: string,
-  routeSecret: Uint8Array | null,
+  routeSecret: EnvironmentsEncryptionKey | null,
 ): Promise<void> {
   const sources = await scoped
     .select({ id: schema.eventSources.id, accountId: schema.eventSources.accountId })
@@ -405,7 +413,9 @@ export async function syncGitHubEventRoutes(
         .where(eq(schema.githubInstallations.workspaceId, workspaceId))
     : [];
   const wanted = new Set(
-    installations.map((row) => githubInstallationRouteKey(routeSecret!, row.installationId)),
+    installations.map((row) =>
+      githubInstallationRouteKey(currentEncryptionKey(routeSecret!), row.installationId),
+    ),
   );
   for (const source of sources) {
     const routes = await scoped

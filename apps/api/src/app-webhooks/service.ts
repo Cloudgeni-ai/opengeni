@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring } from "@opengeni/config";
 import {
   APP_WEBHOOK_DELIVERIES_PER_MINUTE,
   APP_WEBHOOK_MAX_RECORDS,
@@ -75,8 +75,8 @@ function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-function encryptionKey(deps: SiteDataDeps): Uint8Array {
-  const key = environmentsEncryptionKeyBytes(deps.settings);
+function encryptionKey(deps: SiteDataDeps): EnvironmentsEncryptionKey {
+  const key = environmentsEncryptionKeyring(deps.settings);
   if (!key)
     throw forbidden(
       "App webhooks need OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY on this deployment to keep their secrets.",

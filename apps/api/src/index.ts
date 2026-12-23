@@ -567,13 +567,15 @@ export async function startApi(options: StartApiOptions = {}) {
       "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS",
       settings.githubAppManifestStateSecretPrevious,
     ],
+    ["OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY_PREVIOUS", settings.environmentsEncryptionKeyPrevious],
   ]
     .filter(([, value]) => value?.trim())
     .map(([name]) => name);
   if (rotatingSecrets.length > 0) {
     // The retired value is still trusted; unset it once the rotation's wait
-    // is over (docs/deployment.md, "Rotating signing secrets").
-    observability.warn("a retired signing secret is still accepted", {
+    // is over (docs/deployment.md, "Rotating signing secrets" and "Replacing the
+    // encryption key").
+    observability.warn("a retired secret is still accepted", {
       settings: rotatingSecrets.join(","),
     });
   }

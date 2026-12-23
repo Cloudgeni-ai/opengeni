@@ -8,6 +8,7 @@
  * as the adapter's stored credential. Nothing here reads or writes a legacy
  * Claude table or returns credential material.
  */
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import type { ClaudeSubscriptionUsage } from "@opengeni/contracts";
 import type { SubscriptionCorePoolAccount } from "./subscription-core/account-projection";
 import { withRlsContext, type Database } from "./database";
@@ -255,7 +256,7 @@ function reconnectRefusal(
 export async function connectSubscriptionCoreClaudeConnection(
   db: Database,
   input: SubscriptionCoreConnectScope & {
-    encryptionKey: Uint8Array;
+    encryptionKey: EnvironmentsEncryptionKey;
     credential: SubscriptionCoreClaudeCredential;
     /** The legacy provider account id this sign-in computes. */
     providerAccountId: string;

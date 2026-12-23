@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { environmentsEncryptionKeyring } from "@opengeni/config";
 import {
   hasOpenGeniSlackBotSearchScopes,
   hasOpenGeniSlackReactionScope,
@@ -106,7 +106,7 @@ export class SlackBotHistory extends SlackBotFiles {
     checkpointBinding: SlackReactionContextCheckpointBinding;
   }) {
     return await this.withAudit("thread_replies.read", async (headers) => {
-      const checkpointKey = environmentsEncryptionKeyBytes(this.settings);
+      const checkpointKey = environmentsEncryptionKeyring(this.settings);
       if (!checkpointKey) throw new Error("connection encryption is not configured");
       assertSlackReactionCheckpointBinding(
         input.checkpointBinding,

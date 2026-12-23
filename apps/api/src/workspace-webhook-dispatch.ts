@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 import {
   OPENGENI_DELIVERY_ID_HEADER,
   OPENGENI_EVENT_ID_HEADER,
@@ -70,7 +74,7 @@ function errorText(error: unknown): string {
 
 async function deliverOne(
   deps: WorkspaceWebhookDispatchDeps,
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
   claimId: string,
   delivery: ClaimedWorkspaceWebhookDelivery,
   organization = false,
@@ -159,7 +163,7 @@ export async function drainWorkspaceWebhookDeliveries(
   // Allowance rollover/expiry does not depend on webhook secrets, usage
   // readers, inference or having any pending delivery.
   const maintained = imported + (await maintainWorkspaceAllowances(deps.db));
-  const key = environmentsEncryptionKeyBytes(deps.settings);
+  const key = environmentsEncryptionKeyring(deps.settings);
   if (!key) return { claimed: 0, delivered: 0, failed: 0, maintained };
   const claimId = randomUUID();
   const claims = await claimWorkspaceWebhookDeliveries(deps.db, {

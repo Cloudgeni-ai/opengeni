@@ -1,5 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { environmentsEncryptionKeyBytes, sandboxImageAllowlist } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  sandboxImageAllowlist,
+} from "@opengeni/config";
 import {
   CreateWorkspaceWebhookRequest,
   CreateWorkspaceWebhookResponse,
@@ -144,8 +148,8 @@ export function integrationRouteConfiguration(
   scope: "workspace" | "organization",
 ) {
   return {
-    requireKey(): Uint8Array {
-      const key = environmentsEncryptionKeyBytes(deps.settings);
+    requireKey(): EnvironmentsEncryptionKey {
+      const key = environmentsEncryptionKeyring(deps.settings);
       if (!key) {
         throw new HTTPException(503, {
           message: `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is required for ${scope} integrations`,

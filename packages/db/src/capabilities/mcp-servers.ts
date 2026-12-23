@@ -1,3 +1,4 @@
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import type {
   CapabilityCatalogItem,
   McpServerConnectionRef,
@@ -738,7 +739,7 @@ async function organizationConnectorServerIdRows(
  */
 export function decryptedCapabilityHeaders(
   server: EnabledMcpCapabilityServer,
-  encryptionKey: Uint8Array | null,
+  encryptionKey: EnvironmentsEncryptionKey | null,
 ): Record<string, string> | null | "unavailable" {
   if (!server.headersEncrypted || Object.keys(server.headersEncrypted).length === 0) {
     return null;

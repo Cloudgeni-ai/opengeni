@@ -8,6 +8,7 @@
  * as the adapter's stored credential. Nothing here reads or writes a legacy
  * SuperGrok table or returns credential material.
  */
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import type { Database } from "./database";
 import { encryptEnvironmentValue } from "./environment-crypto";
 import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
@@ -156,7 +157,7 @@ export async function getSubscriptionCoreXaiOrganizationProjection(
 export async function connectSubscriptionCoreXaiConnection(
   db: Database,
   input: SubscriptionCoreConnectScope & {
-    encryptionKey: Uint8Array;
+    encryptionKey: EnvironmentsEncryptionKey;
     tokens: SubscriptionCoreXaiTokens;
     identitySubject: string;
     accountEmail: string | null;

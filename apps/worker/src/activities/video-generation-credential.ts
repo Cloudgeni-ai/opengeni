@@ -1,3 +1,4 @@
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "@opengeni/db";
 
 export type VideoGenerationProviderCredential =
@@ -13,13 +14,16 @@ export type VideoGenerationProviderCredential =
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** One frozen, provider-neutral credential envelope for every video funding route. */
-export function encryptVideoGenerationApiKey(key: Uint8Array, apiKey: string): string {
+export function encryptVideoGenerationApiKey(
+  key: EnvironmentsEncryptionKey,
+  apiKey: string,
+): string {
   if (!apiKey.trim()) throw new Error("Video provider credential is empty");
   return encryptEnvironmentValue(key, JSON.stringify({ kind: "api-key", apiKey }));
 }
 
 export function encryptVideoGenerationConnectionReference(
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
   reference: { provider: string; connectionId: string },
 ): string {
   if (!reference.provider.trim() || !UUID.test(reference.connectionId)) {
@@ -40,7 +44,7 @@ export function encryptVideoGenerationConnectionReference(
  * may quote plaintext and must not enter Temporal failure payloads or logs.
  */
 export function decryptVideoGenerationCredential(
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
   stored: string,
 ): VideoGenerationProviderCredential {
   let plaintext: string;
@@ -85,7 +89,10 @@ export function decryptVideoGenerationCredential(
   throw new Error("Video provider credential lease is malformed");
 }
 
-export function decryptVideoGenerationApiKey(key: Uint8Array, stored: string): string {
+export function decryptVideoGenerationApiKey(
+  key: EnvironmentsEncryptionKey,
+  stored: string,
+): string {
   const credential = decryptVideoGenerationCredential(key, stored);
   if (credential.kind !== "api-key") {
     throw new Error("Video provider credential is not an API key");

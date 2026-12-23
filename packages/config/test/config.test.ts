@@ -2946,6 +2946,30 @@ describe("workspace environments encryption key", () => {
     ).toThrow("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY must be base64 for exactly 32 bytes");
   });
 
+  test("a second key is accepted only beside a different current one", async () => {
+    const { acceptedEncryptionKeys, currentEncryptionKey, environmentsEncryptionKeyring } =
+      await import("../src/index");
+    const otherKey = Buffer.alloc(32, 8).toString("base64");
+    const name = "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY";
+    const both = environmentsEncryptionKeyring(
+      withEnv({ [name]: validKey, [`${name}_PREVIOUS`]: otherKey }, () => getSettings()),
+    )!;
+    // Written with the current key, read with the current one first.
+    expect([...currentEncryptionKey(both)]).toEqual([...Buffer.alloc(32, 7)]);
+    expect(acceptedEncryptionKeys(both).map((key) => key[0])).toEqual([7, 8]);
+    const alone = environmentsEncryptionKeyring(
+      withEnv({ [name]: validKey }, () => getSettings()),
+    )!;
+    expect(acceptedEncryptionKeys(alone).map((key) => key[0])).toEqual([7]);
+
+    for (const [env, message] of [
+      [{ [`${name}_PREVIOUS`]: otherKey }, `${name}_PREVIOUS requires ${name}`],
+      [{ [name]: validKey, [`${name}_PREVIOUS`]: validKey }, `${name}_PREVIOUS must differ`],
+      [{ [name]: validKey, [`${name}_PREVIOUS`]: "c2hvcnQ=" }, `${name}_PREVIOUS must be base64`],
+    ] as const)
+      expect(() => withEnv(env, () => getSettings())).toThrow(message);
+  });
+
   test("requires the key for managed mode outside local/test", () => {
     const managedEnv = {
       OPENGENI_ENVIRONMENT: "production",

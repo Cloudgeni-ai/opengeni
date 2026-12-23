@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
 import {
   CLAUDE_DEFAULT_CONNECTION_MODEL_IDS,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   type AzureEntraProviderCredential,
   type Settings,
 } from "@opengeni/config";
@@ -627,7 +627,7 @@ export async function loadOrganizationModelProviderApiKey(
     organizationAuthMethods: Partial<Record<"azure_openai", OrganizationModelProviderAuthMethod>>;
   },
 ): Promise<string | null> {
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   if (prepared && prepared.loadOrganizationCredentials !== (key !== null)) {
     throw new Error("Prepared provider credentials do not match encryption settings");
   }
@@ -704,7 +704,7 @@ export async function loadOrganizationModelProviderCredential(
     organizationAuthMethods: Partial<Record<"azure_openai", OrganizationModelProviderAuthMethod>>;
   },
 ): Promise<OrganizationDirectProviderCredential | null> {
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   if (prepared && prepared.loadOrganizationCredentials !== (key !== null)) {
     throw new Error("Prepared provider credentials do not match encryption settings");
   }
@@ -759,7 +759,7 @@ export async function loadOrganizationModelProviderCredentialForAdministrator(
     providerKind: OrganizationModelProviderKind;
   },
 ): Promise<OrganizationDirectProviderCredential | null> {
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) return null;
   return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
     const [row] = await scopedDb

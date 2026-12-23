@@ -43,7 +43,7 @@ import {
 import { pinnedFetch } from "@opengeni/network";
 import { recordOrgAgentResolve, type Observability } from "@opengeni/observability";
 import { HTTPException } from "hono/http-exception";
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { environmentsEncryptionKeyring } from "@opengeni/config";
 import { legacyMcpClientError, withMcpStreamableHttpClient } from "./mcp-streamable-http-client";
 import {
   effectiveOrgToolServerConfig,
@@ -814,7 +814,7 @@ async function liveListHeaders(
   chatHeaders: Record<string, string> | undefined,
 ): Promise<Record<string, string> | null> {
   if (server.authMode === "none") return {};
-  const key = environmentsEncryptionKeyBytes(deps.settings);
+  const key = environmentsEncryptionKeyring(deps.settings);
   if (server.authMode === "shared_key") {
     if (!server.sharedHeadersEncrypted || !key) return null;
     try {

@@ -5,7 +5,11 @@
  * The prepared answers go to `acceptSessionHumanInputResponse`, which writes
  * them in the accept transaction; nothing here is stored or logged.
  */
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 import {
   generatePassword,
   VAULT_LIMITS,
@@ -81,7 +85,7 @@ export async function projectSecretAnswerTargets(
   );
 }
 
-function encrypted(key: Uint8Array, plaintext: string): PreparedSecretValue {
+function encrypted(key: EnvironmentsEncryptionKey, plaintext: string): PreparedSecretValue {
   const valueSize = Buffer.byteLength(plaintext, "utf8");
   if (valueSize > VAULT_LIMITS.textValueMaxBytes) {
     throw new VaultError(
@@ -109,7 +113,7 @@ export function prepareSecretAnswers(
       "An agent answers a secret question with a {{secret:...}} reference or a generate spec, never a value.",
     );
   }
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) {
     throw new VaultError(
       "encryption_key_missing",

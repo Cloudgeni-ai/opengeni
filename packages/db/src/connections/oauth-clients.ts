@@ -1,4 +1,4 @@
-import { type Settings, environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { type Settings, environmentsEncryptionKeyring } from "@opengeni/config";
 import { and, eq, lt } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext } from "../database";
@@ -67,7 +67,7 @@ export async function loadIntegrationOAuthClient(
   }
   let clientSecret: string | null = null;
   if (row.clientSecretEncrypted) {
-    const key = environmentsEncryptionKeyBytes(settings);
+    const key = environmentsEncryptionKeyring(settings);
     if (!key) {
       throw new Error(
         "OAuth client secret present but OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured",

@@ -11,7 +11,7 @@ type Server = {
   headers: Record<string, string>;
 };
 type Ports = {
-  environmentsEncryptionKeyBytes: () => Uint8Array | null;
+  environmentsEncryptionKeyring: () => Uint8Array | null;
   getSessionAttemptMcpApprovalPolicies: (...args: unknown[]) => Promise<Policies>;
   listSessionMcpServerMetadata: (...args: unknown[]) => Promise<Array<{ headerNames: string[] }>>;
   listSessionMcpServersForRun: (...args: unknown[]) => Promise<Server[]>;
@@ -44,7 +44,7 @@ function loader(ports: Ports) {
   );
   return new Function(
     "ports",
-    `const { environmentsEncryptionKeyBytes, getSessionAttemptMcpApprovalPolicies,
+    `const { environmentsEncryptionKeyring, getSessionAttemptMcpApprovalPolicies,
       listSessionMcpServerMetadata, listSessionMcpServersForRun } = ports;
       ${code}
       return settingsWithSessionMcpServersForRun;`,
@@ -83,7 +83,7 @@ function fixtures(key: Uint8Array | null = new Uint8Array(32)) {
   });
   const db = {};
   const ports: Ports = {
-    environmentsEncryptionKeyBytes: () => key,
+    environmentsEncryptionKeyring: () => key,
     getSessionAttemptMcpApprovalPolicies: async (...args) => {
       calls.push({ name: "policy", args });
       return policies;

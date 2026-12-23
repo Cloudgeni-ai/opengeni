@@ -14,7 +14,11 @@ import { subscriptionModelListNames, subscriptionTurnCatalogEntries } from "./kn
 import { recordSubscriptionUsageReading, withSubscriptionUsageReading } from "./usage-reading";
 import type { SubscriptionCoreOperationLeaseRef } from "./operations";
 
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 
 import {
   readTurnExecutionPolicyV1,
@@ -1373,12 +1377,12 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     return access.status === "not_visible" ? access : access.value;
   }
 
-  function decodeCredential(key: Uint8Array, encrypted: string): unknown {
+  function decodeCredential(key: EnvironmentsEncryptionKey, encrypted: string): unknown {
     return decodeSubscriptionCoreCredential(provider, key, encrypted);
   }
 
-  function encryptionKey(settings: Settings): Uint8Array {
-    const key = environmentsEncryptionKeyBytes(settings);
+  function encryptionKey(settings: Settings): EnvironmentsEncryptionKey {
+    const key = environmentsEncryptionKeyring(settings);
     if (!key) {
       throw new Error(
         `core ${provider.adapter.displayName} credential present but OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured`,

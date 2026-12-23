@@ -40,7 +40,7 @@
  * When Console agents are off for the organization
  * (OPENGENI_ORG_AGENTS_ACCOUNT_IDS), every route answers 404.
  */
-import { environmentsEncryptionKeyBytes, orgAgentsEnabledForAccount } from "@opengeni/config";
+import { environmentsEncryptionKeyring, orgAgentsEnabledForAccount } from "@opengeni/config";
 import {
   ApplyOrgAgentRequest,
   ApplyOrgAgentResponse,
@@ -634,7 +634,7 @@ async function endUserSubjectId(
 
 export function registerOrganizationAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
   const base = "/v1/organizations/:organizationId/agents";
-  const encryptionKey = () => environmentsEncryptionKeyBytes(deps.settings);
+  const encryptionKey = () => environmentsEncryptionKeyring(deps.settings);
 
   // ---------------------------------------------------------------- tool servers
 

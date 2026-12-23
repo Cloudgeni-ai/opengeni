@@ -1,7 +1,7 @@
 import {
   type Settings,
   TurnExecutionPolicyModelUnavailableError,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
 } from "@opengeni/config";
 import {
   type ConnectionKind,
@@ -54,7 +54,7 @@ export async function loadConnectionCredentialForBroker(
   if (input.allowSubjectOwned && !input.subjectId) {
     return null;
   }
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) {
     throw new Error(
       "connection credential present but OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured",
@@ -318,7 +318,7 @@ function connectionBrokerDeps(): ConnectionBrokerDeps {
     refresh: refreshOAuthConnectionCredentialCore,
     findGrantReauthSiblings: oauthGrantReauthSiblings,
     encrypt: encryptEnvironmentValue,
-    keyBytes: environmentsEncryptionKeyBytes,
+    keyBytes: environmentsEncryptionKeyring,
     now: () => new Date(),
     authorizeAcceptedUse: resolveAcceptedConnectionUse,
   };

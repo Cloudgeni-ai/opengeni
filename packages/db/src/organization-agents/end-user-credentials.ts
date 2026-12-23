@@ -1,3 +1,4 @@
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import type { EndUserToolCredential, PutEndUserToolCredentialRequest } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, withRlsContext } from "../database";
@@ -14,14 +15,14 @@ import {
 } from "./tool-servers";
 
 export function encodeEndUserToolCredentialMaterial(
-  key: Uint8Array | null,
+  key: EnvironmentsEncryptionKey | null,
   material: EndUserToolCredentialMaterial,
 ): string {
   return encryptEnvironmentValue(requireKey(key), JSON.stringify(material));
 }
 
 export function decodeEndUserToolCredentialMaterial(
-  key: Uint8Array | null,
+  key: EnvironmentsEncryptionKey | null,
   stored: string,
 ): EndUserToolCredentialMaterial {
   return JSON.parse(
@@ -91,7 +92,7 @@ export async function putEndUserToolCredential(
   input: CredentialTarget & {
     actor: OrgAgentActor;
     credential: PutEndUserToolCredentialRequest;
-    encryptionKey: Uint8Array | null;
+    encryptionKey: EnvironmentsEncryptionKey | null;
   },
 ): Promise<EndUserToolCredential> {
   const credential = input.credential;

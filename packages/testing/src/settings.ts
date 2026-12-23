@@ -228,6 +228,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     streamTokenSecret: undefined,
     streamControlEnabled: false,
     environmentsEncryptionKey: undefined,
+    environmentsEncryptionKeyPrevious: undefined,
     onePasswordFakeTokens: false,
     googleConnectorSetupEnabled: true,
     googleDriveMcpEnabled: false,

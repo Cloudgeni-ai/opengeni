@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { currentEncryptionKey, environmentsEncryptionKeyring } from "@opengeni/config";
 import { hasOpenGeniSlackBotIdentityScope } from "@opengeni/contracts";
 import {
   claimSlackBotDeleteOperation,
@@ -675,9 +675,9 @@ export class OpenGeniSlackBotClient extends SlackBotHistory {
     text: string;
     blocks?: SlackMessageBlock[];
   }): string {
-    const key = environmentsEncryptionKeyBytes(this.settings);
+    const key = environmentsEncryptionKeyring(this.settings);
     if (!key) throw new Error("connection encryption is not configured");
-    return createHmac("sha256", key)
+    return createHmac("sha256", currentEncryptionKey(key))
       .update(
         JSON.stringify({
           operationId: input.operationId,
@@ -699,9 +699,9 @@ export class OpenGeniSlackBotClient extends SlackBotHistory {
     text: string;
     blocks?: SlackMessageBlock[];
   }): string {
-    const key = environmentsEncryptionKeyBytes(this.settings);
+    const key = environmentsEncryptionKeyring(this.settings);
     if (!key) throw new Error("connection encryption is not configured");
-    return createHmac("sha256", key)
+    return createHmac("sha256", currentEncryptionKey(key))
       .update(
         JSON.stringify({
           operationId: input.operationId,
@@ -720,9 +720,9 @@ export class OpenGeniSlackBotClient extends SlackBotHistory {
     channelId: string;
     timestamp: string;
   }): string {
-    const key = environmentsEncryptionKeyBytes(this.settings);
+    const key = environmentsEncryptionKeyring(this.settings);
     if (!key) throw new Error("connection encryption is not configured");
-    return createHmac("sha256", key)
+    return createHmac("sha256", currentEncryptionKey(key))
       .update(
         JSON.stringify({
           operationId: input.operationId,

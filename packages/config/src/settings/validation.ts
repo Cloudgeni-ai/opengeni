@@ -46,7 +46,7 @@ import { parseConnectResultPageTextJson } from "./connect-pages";
 import { DEFAULT_MANAGED_EMAIL_FROM } from "./default-values";
 import { SMTP_DELIVERY_ENV_NAMES, resolveSmtpDeliverySettings } from "./email";
 import { optionalEnvironmentValue, splitCsv } from "./env-values";
-import { environmentsEncryptionKeyBytes } from "./environment-access";
+import { environmentsEncryptionKeyring } from "./environment-access";
 import { parseIntegrationsOauthClientsJson, parseSocialOauthClientsJson } from "./oauth-clients";
 import { validateObjectStorageSettings } from "./object-storage";
 import {
@@ -415,7 +415,7 @@ export function validateSettings(
       );
     }
   }
-  environmentsEncryptionKeyBytes(settings);
+  environmentsEncryptionKeyring(settings);
   if (settings.integrationsEnabled) {
     if (settings.productAccessMode === "managed" && !settings.publicBaseUrl) {
       throw new Error(

@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { environmentsEncryptionKeyring } from "@opengeni/config";
 import {
   parseSecretReference,
   SecretRedactionRequest,
@@ -133,7 +133,7 @@ async function matchersFor(
   const resolver = createSecretResolver(
     {
       db: deps.db,
-      encryptionKey: environmentsEncryptionKeyBytes(deps.settings) ?? null,
+      encryptionKey: environmentsEncryptionKeyring(deps.settings) ?? null,
       providers: vaultProviderRegistryFor(deps, {
         workspaceId: grant.workspaceId,
         subjectId: grant.subjectId,

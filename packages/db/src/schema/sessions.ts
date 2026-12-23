@@ -859,6 +859,17 @@ export const sessionSecretRedactions = pgTable(
   }),
 );
 
+/**
+ * The derived key of each replaced encryption key (migration 2160), encrypted
+ * with the current one: fingerprints made before the replacement still hide
+ * the secrets they stand for. Written by the replacement command only.
+ */
+export const retiredSecretRedactionKeys = pgTable("retired_secret_redaction_keys", {
+  keyId: text("key_id").primaryKey(),
+  keyEncrypted: text("key_encrypted").notNull(),
+  retiredAt: timestamp("retired_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 // A denied session create is durable evidence, not a mutable session/resource
 // artifact. It has its own workspace-scoped idempotency key so retries replay
 // the same denial without creating a session or billing/run rows.

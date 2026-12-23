@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   CODEX_CLIENT_VERSION,
   CODEX_WHAM_BASE,
@@ -339,7 +339,7 @@ function organizationCodexCredentialAccess(
     refreshKeyScope: `organization-usage:${input.organizationId}`,
     refresh,
     encrypt: encryptEnvironmentValue,
-    keyBytes: environmentsEncryptionKeyBytes,
+    keyBytes: environmentsEncryptionKeyring,
     loadCredential: (targetDb) =>
       scoped(targetDb, async (tx) => {
         const rows = await rawRows<Record<string, unknown>>(
@@ -354,7 +354,7 @@ function organizationCodexCredentialAccess(
         );
         const row = rows[0];
         if (!row || row.status !== "active") return null;
-        const key = environmentsEncryptionKeyBytes(settings);
+        const key = environmentsEncryptionKeyring(settings);
         if (!key) throw new Error("Codex credential encryption is not configured");
         let tokens;
         try {

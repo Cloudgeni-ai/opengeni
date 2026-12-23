@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { createPinnedIntegrationTransport } from "@opengeni/capabilities";
 import { bindMcpTelemetry, recordToolCatalogLimit } from "@opengeni/observability";
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   ORG_AGENT_TOOL_NAMES_MAX,
   type OrgAgentDefinition,
@@ -160,7 +160,7 @@ export async function listOrgToolServerToolsByKey(input: {
     server = await getOrgToolServerWithSecrets(input.db, {
       accountId: input.accountId,
       key: input.key,
-      encryptionKey: environmentsEncryptionKeyBytes(input.settings),
+      encryptionKey: environmentsEncryptionKeyring(input.settings),
     });
   } catch (error) {
     if (error instanceof Error && error.name === "OrgAgentEncryptionUnavailableError") {
@@ -197,7 +197,7 @@ export async function captureOrgAgentToolCatalog(input: {
       readOrgToolServersWithSecrets(tx, {
         accountId: input.accountId,
         keys,
-        encryptionKey: environmentsEncryptionKeyBytes(input.settings),
+        encryptionKey: environmentsEncryptionKeyring(input.settings),
       }),
     );
   } catch {

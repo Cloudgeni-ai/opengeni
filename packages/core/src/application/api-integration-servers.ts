@@ -9,7 +9,7 @@ import {
   type IntegrationInvocationAuthority,
   type IntegrationTransport,
 } from "@opengeni/capabilities";
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import type { ToolAuthNeededPayload } from "@opengeni/contracts";
 import type {
   ApiIntegrationRuntime,
@@ -241,7 +241,7 @@ function organizationKeyCredentialResolver(
           false,
         );
       }
-      const key = environmentsEncryptionKeyBytes(input.settings);
+      const key = environmentsEncryptionKeyring(input.settings);
       if (!key) {
         throw new IntegrationInvocationError(
           "credential_unavailable",

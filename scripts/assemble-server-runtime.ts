@@ -79,6 +79,7 @@ const databaseCommands = [
   "runtime-posture-cli",
   "lifecycle-fact-backfill",
   "connection-oauth-client-backfill",
+  "encryption-key-replacement",
   "session-content-compaction",
 ] as const;
 
@@ -92,6 +93,7 @@ export const DATABASE_COMMAND_RUNNERS: Readonly<Record<string, string>> = {
   "provision-roles": "runProvisionRolesCli",
   "lifecycle-fact-backfill": "runLifecycleFactBackfillCli",
   "connection-oauth-client-backfill": "runConnectionOAuthClientBackfillCli",
+  "encryption-key-replacement": "runEncryptionKeyReplacementCli",
   "session-content-compaction": "runSessionContentCompactionCli",
 };
 

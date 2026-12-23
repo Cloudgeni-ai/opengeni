@@ -1,4 +1,8 @@
-import { type Settings, environmentsEncryptionKeyBytes } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  type Settings,
+  environmentsEncryptionKeyring,
+} from "@opengeni/config";
 import type {
   AccessGrant,
   CapabilityCatalogItem,
@@ -346,8 +350,8 @@ export function requiredCapabilityHeaders(metadata: Record<string, unknown>): st
     .map((name) => name.trim());
 }
 
-export function requireCapabilityHeaderEncryption(settings: Settings): Uint8Array {
-  const key = environmentsEncryptionKeyBytes(settings);
+export function requireCapabilityHeaderEncryption(settings: Settings): EnvironmentsEncryptionKey {
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) {
     throw new HTTPException(503, {
       message: "MCP credential headers require OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",

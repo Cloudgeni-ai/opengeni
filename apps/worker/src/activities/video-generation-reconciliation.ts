@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring } from "@opengeni/config";
 import type { MediaGenerationResult } from "@opengeni/contracts";
 import { type CanonicalVideoGenerationRequest, videoGenerationRequestDigest } from "@opengeni/core";
 import {
@@ -87,7 +87,7 @@ export async function reconcileVideoGenerationOperation(
     await deliverTerminalResult(service, operation);
     return { action: "terminal", status: operation.status };
   }
-  const key = environmentsEncryptionKeyBytes(service.settings);
+  const key = environmentsEncryptionKeyring(service.settings);
   if (!key) throw new Error("Video generation recovery encryption key is unavailable");
   if (!operation.credentialEncrypted) {
     throw new Error("Video provider credential lease was erased too early");
@@ -203,7 +203,7 @@ async function reconcileWithProviderCredential(
   service: TurnActivityServices,
   input: { accountId: string; workspaceId: string; operationId: string },
   storage: ObjectStorage,
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
   start: VideoGenerationOperationWithReferences,
   credential: { apiKey: string | null; xai: XaiVideoAuth | null },
 ): Promise<VideoGenerationReconcileResult> {
@@ -653,7 +653,7 @@ async function requireOperation(
 
 function decryptCanonicalRequest(
   operation: VideoGenerationOperationWithReferences,
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
 ): CanonicalVideoGenerationRequest {
   if (!operation.requestEncrypted) throw new Error("Video generation request was erased too early");
   const parsed = JSON.parse(decryptEnvironmentValue(key, operation.requestEncrypted)) as unknown;
@@ -702,7 +702,7 @@ function validateCanonicalRequest(value: unknown): CanonicalVideoGenerationReque
 
 function decryptProviderBody(
   operation: VideoGenerationOperationWithReferences,
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
 ): Record<string, unknown> {
   if (!operation.providerRequestEncrypted) throw new Error("Frozen provider request is missing");
   const body = record(JSON.parse(decryptEnvironmentValue(key, operation.providerRequestEncrypted)));

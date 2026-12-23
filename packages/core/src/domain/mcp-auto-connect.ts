@@ -24,7 +24,7 @@ import {
   type Database,
   type OrganizationConnectorRow,
 } from "@opengeni/db";
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { environmentsEncryptionKeyring } from "@opengeni/config";
 import {
   identityIssuerServedLive,
   publishOrganizationIdentityIssuerQuietly,
@@ -363,7 +363,7 @@ export async function connectMemberAutomatically(input: {
   }
   const attempt = await tryAutoConnect({ ...input, autoConnect });
   if (attempt.status === "refused") return attempt;
-  const key = environmentsEncryptionKeyBytes(input.settings);
+  const key = environmentsEncryptionKeyring(input.settings);
   if (!key)
     return {
       status: "refused",

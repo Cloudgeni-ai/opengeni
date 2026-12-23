@@ -1,5 +1,6 @@
 import { createPinnedIntegrationTransport } from "@opengeni/capabilities";
 import {
+  currentEncryptionKey,
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
   WORKSPACE_OPENROUTER_CONNECTION_DOMAIN,
   WORKSPACE_OPPER_CONNECTION_DOMAIN,
@@ -312,7 +313,10 @@ export function registerAdvanceConnectAttemptRoute(app: Hono, deps: ApiRouteDeps
           attemptId: before.id,
           expectedRevision: input.expectedRevision,
           operationId: input.idempotencyKey,
-          inputDigest: createHmac("sha256", requireEnvironmentEncryption(deps.settings))
+          inputDigest: createHmac(
+            "sha256",
+            currentEncryptionKey(requireEnvironmentEncryption(deps.settings)),
+          )
             .update(stableJson(input))
             .digest("hex"),
           authorize: (tx, _attempt, origin) =>
@@ -507,7 +511,9 @@ export function registerAdvanceConnectAttemptRoute(app: Hono, deps: ApiRouteDeps
           attemptId: before.id,
           expectedRevision: input.expectedRevision,
           operationId: input.idempotencyKey,
-          inputDigest: createHmac("sha256", encryptionKey).update(stableJson(input)).digest("hex"),
+          inputDigest: createHmac("sha256", currentEncryptionKey(encryptionKey))
+            .update(stableJson(input))
+            .digest("hex"),
           beforeOperation: actor.beforeOperation,
           authorize: async (tx, attempt, origin) => {
             // Finishing an agent-prepared key setup is member work: it saves a

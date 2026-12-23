@@ -1,13 +1,18 @@
 import { and, asc, desc, eq, sql } from "drizzle-orm";
+import type { EnvironmentsEncryptionKeyring } from "@opengeni/config";
 import {
+  configureSecretRedactionKey,
   isValidSecretRedactionEntry,
   type SealedSecretRedactionEntry,
   SecretOutputRedactor,
   secretRedactionKeyConfigured,
   secretRedactionKeyForWorkspace,
+  secretRedactionWorkspaceScope,
   type SecretRedactionEntry,
+  SecretRedactionKey,
 } from "@opengeni/vaults";
 import { withRlsContext, type Database } from "./database";
+import { decryptEnvironmentValue } from "./environment-crypto";
 import * as schema from "./schema";
 
 /**
@@ -42,6 +47,48 @@ export function configureStoredCommandOutputRedaction(input: { enabled: boolean 
 export function storedCommandOutputRedactionEnabled(): boolean {
   return storedCommandOutputRedaction;
 }
+
+let configuredKeyring: EnvironmentsEncryptionKeyring | null = null;
+/** Derived keys of replaced encryption keys, by ID (migration 2160). */
+let retiredKeys = new Map<string, SecretRedactionKey>();
+let retiredKeysReadAt = Number.NEGATIVE_INFINITY;
+/** Rows of a key nobody saved must not read the table for every tool result. */
+const RETIRED_KEYS_REREAD_MS = 60_000;
+
+/**
+ * Set the keys session entries are made and read with, once at process start.
+ * New ones use the current encryption key. Those from before a replacement
+ * are read with the previous key, or, once that is gone, with the derived key
+ * the replacement command saved.
+ */
+export function configureSessionSecretRedactionKeys(
+  keyring: EnvironmentsEncryptionKeyring | null,
+): void {
+  configuredKeyring = keyring;
+  retiredKeys = new Map();
+  retiredKeysReadAt = Number.NEGATIVE_INFINITY;
+  configureSecretRedactionKey(keyring?.current, keyring?.previous ? [keyring.previous] : []);
+}
+
+async function readRetiredKeys(tx: Database): Promise<void> {
+  if (!configuredKeyring || Date.now() - retiredKeysReadAt < RETIRED_KEYS_REREAD_MS) return;
+  const rows = await tx.select().from(schema.retiredSecretRedactionKeys);
+  retiredKeysReadAt = Date.now();
+  const next = new Map<string, SecretRedactionKey>();
+  for (const row of rows) {
+    try {
+      const root = Buffer.from(
+        decryptEnvironmentValue(configuredKeyring, row.keyEncrypted),
+        "base64",
+      );
+      next.set(row.keyId, new SecretRedactionKey({ root }));
+    } catch {
+      // Not under a key this process has: its entries stay unreadable here.
+    }
+  }
+  retiredKeys = next;
+}
+
 /** Entries a session keeps: a bound, far above what any session resolves. */
 export const SESSION_SECRET_REDACTION_ENTRY_LIMIT = 20_000;
 
@@ -60,7 +107,7 @@ export async function recordSessionSecretRedactions(
         .insert(schema.sessionSecretRedactions)
         .values(
           valid.slice(start, start + INSERT_ROWS_PER_STATEMENT).map((entry) => {
-            const sealed = key.seal({ ...entry, label: entry.label.slice(0, 512) });
+            const sealed = (entry.key ?? key).seal({ ...entry, label: entry.label.slice(0, 512) });
             return {
               accountId: scope.accountId,
               workspaceId: scope.workspaceId,
@@ -79,8 +126,9 @@ export async function recordSessionSecretRedactions(
 
 /**
  * A session's entries. Always the whole set: rows committed out of
- * `created_at` order would slip past an incremental read. Rows sealed with
- * another key (before a key rotation) or altered are skipped.
+ * `created_at` order would slip past an incremental read. Rows from
+ * before a key replacement name the key they were made with; altered rows, and
+ * those of a key that is gone, are skipped.
  */
 export async function listSessionSecretRedactions(
   db: Database,
@@ -116,9 +164,16 @@ async function listInTransaction(
     .limit(SESSION_SECRET_REDACTION_ENTRY_LIMIT);
   if (rows.length === 0) return [];
   const key = secretRedactionKeyForWorkspace(scope.workspaceId);
+  if (rows.some((row) => !key.knows(row.keyId))) await readRetiredKeys(tx);
+  const scoped = [...retiredKeys.values()].map((each) =>
+    each.scoped(secretRedactionWorkspaceScope(scope.workspaceId)),
+  );
+  const saved = new Map(scoped.map((each) => [each.keyId, each]));
   const entries: SecretRedactionEntry[] = [];
   for (const row of rows) {
-    const entry = key.unseal(row);
+    const retired = key.knows(row.keyId) ? undefined : saved.get(row.keyId);
+    const unsealed = (retired ?? key).unseal(row);
+    const entry = unsealed && retired ? { ...unsealed, key: retired } : unsealed;
     if (entry && isValidSecretRedactionEntry(entry)) entries.push(entry);
   }
   return entries;

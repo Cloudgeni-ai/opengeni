@@ -5,6 +5,7 @@
  * logins in connected password managers that hold a passkey (read live from
  * the provider, never stored here).
  */
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import {
   createProviderCallBudget,
   type ProviderPasskey,
@@ -109,7 +110,7 @@ function clampSignCount(value: number): number {
 export function createVaultInteractionSecretsPort(deps: {
   db: Database;
   /** The variable-set envelope key; null fails value reads like the vault API. */
-  encryptionKey: Uint8Array | null;
+  encryptionKey: EnvironmentsEncryptionKey | null;
   /** Defaults to a service over the same database and key. */
   vaultService?: VaultService;
   /** Connected vaults (1Password, host) for a workspace's acting subject. */
@@ -147,7 +148,7 @@ export function createVaultInteractionSecretsPort(deps: {
     return { kind: "principal" as const, principal };
   }
 
-  function requireKey(): Uint8Array {
+  function requireKey(): EnvironmentsEncryptionKey {
     if (!encryptionKey) throw new Error("vault encryption key is not configured");
     return encryptionKey;
   }

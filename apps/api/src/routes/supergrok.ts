@@ -20,8 +20,9 @@ import {
   type XaiSubscriptionAccountMetadata,
 } from "@opengeni/db";
 import {
+  type EnvironmentsEncryptionKey,
   configuredModels,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   withXaiSubscriptionCatalogProvider,
 } from "@opengeni/config";
 import { SubscriptionConnectPollRequest, SupergrokConnectStartRequest } from "@opengeni/contracts";
@@ -162,7 +163,7 @@ async function coreSuperGrokConnected(
     personal?: boolean;
     /** The shared workspace the person added their own subscription from (D-53). */
     addedFrom?: string | undefined;
-    encryptionKey: Uint8Array;
+    encryptionKey: EnvironmentsEncryptionKey;
     tokens: { accessToken: string; refreshToken?: string | null; expiresInSeconds: number };
     identity: ReturnType<typeof xaiIdentityFromDeviceTokens>;
   },
@@ -274,7 +275,7 @@ export function registerSuperGrokRoutes(app: Hono, deps: ApiRouteDeps): void {
       );
       if (poll.status !== "authorized") return c.json(poll);
       const identity = xaiIdentityFromDeviceTokens(poll.tokens);
-      const encryptionKey = environmentsEncryptionKeyBytes(deps.settings);
+      const encryptionKey = environmentsEncryptionKeyring(deps.settings);
       if (!encryptionKey)
         throw new HTTPException(500, { message: "Connection encryption is not configured" });
       const id = await coreSuperGrokConnected(c, deps, {
@@ -322,7 +323,7 @@ export function registerSuperGrokRoutes(app: Hono, deps: ApiRouteDeps): void {
       parsed.scope === "workspace" ? "workspace:admin" : "connections:write",
     );
     const continuation = externalActorContinuationForAuthorization(authorization);
-    const encryptionKey = environmentsEncryptionKeyBytes(deps.settings);
+    const encryptionKey = environmentsEncryptionKeyring(deps.settings);
     if (continuation && !encryptionKey)
       throw new HTTPException(503, { message: "Credential encryption is unavailable" });
     try {
@@ -394,7 +395,7 @@ export function registerSuperGrokRoutes(app: Hono, deps: ApiRouteDeps): void {
         message: "SuperGrok connect identity changed",
       });
     }
-    const originKey = environmentsEncryptionKeyBytes(deps.settings);
+    const originKey = environmentsEncryptionKeyring(deps.settings);
     const origin =
       state.externalContinuationEncrypted && originKey
         ? ExternalActorContinuation.parse(
@@ -445,7 +446,7 @@ export function registerSuperGrokRoutes(app: Hono, deps: ApiRouteDeps): void {
         liveAuthority.workspaceId !== authority.workspaceId
       )
         throw new HTTPException(403, { message: "SuperGrok connection identity changed" });
-      const encryptionKey = environmentsEncryptionKeyBytes(deps.settings);
+      const encryptionKey = environmentsEncryptionKeyring(deps.settings);
       if (!encryptionKey) {
         throw new HTTPException(500, {
           message: "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured",

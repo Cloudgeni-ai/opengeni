@@ -21,7 +21,7 @@ import {
 } from "@opengeni/db";
 import {
   calculateVideoGenerationCreditCostMicros,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   type Settings,
 } from "@opengeni/config";
 import type { ObjectStorage } from "@opengeni/storage";
@@ -69,7 +69,7 @@ export function managedVideoGenerationCredentialLease(
   settings: Settings,
 ): VideoGenerationCredentialLease | null {
   if (!settings.vercelAiGatewayApiKey) return null;
-  const encryptionKey = environmentsEncryptionKeyBytes(settings);
+  const encryptionKey = environmentsEncryptionKeyring(settings);
   if (!encryptionKey) {
     throw new Error("Managed video generation requires OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY");
   }
@@ -143,7 +143,7 @@ export async function admitVideoGenerationRequest(input: {
     operationId: candidateOperationId,
     requestDigest,
   });
-  const encryptionKey = environmentsEncryptionKeyBytes(input.settings);
+  const encryptionKey = environmentsEncryptionKeyring(input.settings);
   if (!encryptionKey) {
     throw new Error("Video generation requires OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY");
   }

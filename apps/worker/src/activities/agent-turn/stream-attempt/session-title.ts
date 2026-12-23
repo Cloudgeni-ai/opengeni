@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes, serviceTierForLatencyMode } from "@opengeni/config";
+import { environmentsEncryptionKeyring, serviceTierForLatencyMode } from "@opengeni/config";
 import { type TurnExecutionPolicyV1, modelCallProcessingResidency } from "@opengeni/contracts";
 import { updateSessionTitleWithEvent } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
@@ -173,7 +173,7 @@ export function startSessionTitle(run: TurnStream): void {
   const titleRunsIndependently = Boolean(
     startSessionTitleWorkflow &&
     turnTitleRoute.resolvedModel &&
-    environmentsEncryptionKeyBytes(runSettings),
+    environmentsEncryptionKeyring(runSettings),
   );
   const independentTitleRoute = async (): Promise<{
     route: typeof turnTitleRoute;

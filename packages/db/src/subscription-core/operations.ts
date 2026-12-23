@@ -26,7 +26,11 @@
 import { sql } from "drizzle-orm";
 import { recordSubscriptionUsageReading, withSubscriptionUsageReading } from "./usage-reading";
 
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 
 import {
   applyQuotaObservation,
@@ -551,8 +555,8 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
     return access?.value === true;
   }
 
-  function encryptionKey(settings: Settings): Uint8Array {
-    const key = environmentsEncryptionKeyBytes(settings);
+  function encryptionKey(settings: Settings): EnvironmentsEncryptionKey {
+    const key = environmentsEncryptionKeyring(settings);
     if (!key) {
       throw new Error(
         `core ${provider.adapter.displayName} credential present but OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured`,
@@ -561,7 +565,7 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
     return key;
   }
 
-  function decodeCredential(key: Uint8Array, encrypted: string): unknown {
+  function decodeCredential(key: EnvironmentsEncryptionKey, encrypted: string): unknown {
     return decodeSubscriptionCoreCredential(provider, key, encrypted);
   }
 
@@ -617,7 +621,7 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
 
   /** A credential read's row as a credential load (decrypts and decodes the secret). */
   function connectionCredentialLoad(
-    key: Uint8Array,
+    key: EnvironmentsEncryptionKey,
     connectionId: string,
     row: SubscriptionCoreConnectionCredentialRow | null,
   ): SubscriptionCoreConnectionCredentialLoad {

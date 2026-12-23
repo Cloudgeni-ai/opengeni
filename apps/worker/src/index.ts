@@ -1,6 +1,6 @@
 import {
   dbSearchPath,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   getSettings,
   resolveNatsComponentAuth,
   retryStartupDependency,
@@ -9,7 +9,6 @@ import {
   type Settings,
 } from "@opengeni/config";
 import { startBedrockModelDiscovery } from "@opengeni/runtime/bedrock";
-import { configureSecretRedactionKey } from "@opengeni/vaults";
 import {
   assertRuntimeDatabaseReadiness,
   isRetryableRuntimeDatabaseStartupError,
@@ -18,6 +17,7 @@ import {
   databasePoolOptions,
   observeDatabaseCredentialEvents,
   reportRuntimeDatabaseDegraded,
+  configureSessionSecretRedactionKeys,
   getContextCompactionPendingSummary,
   markSessionWorkflowWakeDelivered,
   summarizeSessionRecoveryBacklog,
@@ -273,8 +273,8 @@ export async function createDefaultWorkerActivities(
   configureBillingLegacyAccounts((dependencies.settings ?? getSettings()).billingLegacyAccountIds);
   // Saved secret values in tool output are fingerprinted with this key, the
   // same in every API and worker process (docs/secrets.md).
-  configureSecretRedactionKey(
-    environmentsEncryptionKeyBytes(dependencies.settings ?? getSettings()),
+  configureSessionSecretRedactionKeys(
+    environmentsEncryptionKeyring(dependencies.settings ?? getSettings()),
   );
   return role === "control"
     ? (await import("./activities-control")).createControlActivities(dependencies)

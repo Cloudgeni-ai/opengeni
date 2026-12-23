@@ -1,9 +1,11 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
+  type EnvironmentsEncryptionKey,
+  currentEncryptionKey,
   antigravityAllowedSlugs,
   antigravityModelFamilies,
   antigravitySubscriptionOffersModel,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
 } from "@opengeni/config";
 import {
   AntigravityAccount,
@@ -63,15 +65,15 @@ function requireEnabled(deps: ApiRouteDeps) {
 }
 
 function encryptionKey(deps: ApiRouteDeps) {
-  const key = environmentsEncryptionKeyBytes(deps.settings);
+  const key = environmentsEncryptionKeyring(deps.settings);
   if (!key) throw new HTTPException(503, { message: "Subscription encryption is not configured" });
   return key;
 }
 
 // The signed token's random nonce makes each S256 verifier unique. Only the
 // server can derive it; neither the token nor the browser stores a verifier.
-function verifier(key: Uint8Array, connectToken: string) {
-  return createHmac("sha256", key)
+function verifier(key: EnvironmentsEncryptionKey, connectToken: string) {
+  return createHmac("sha256", currentEncryptionKey(key))
     .update("antigravity-pkce-v1:")
     .update(connectToken)
     .digest("base64url");

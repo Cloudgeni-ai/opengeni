@@ -1,3 +1,8 @@
+import {
+  type EnvironmentsEncryptionKey,
+  acceptedEncryptionKeys,
+  currentEncryptionKey,
+} from "@opengeni/config";
 import sharp from "sharp";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
@@ -32,7 +37,7 @@ export const SLACK_REACTION_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg
 
 export type SlackFilesCursorContext = {
   connectionId: string;
-  key: Uint8Array;
+  key: EnvironmentsEncryptionKey;
 };
 
 /** Only Slack's one-time HTTPS upload endpoint may receive retained bytes. */
@@ -406,12 +411,15 @@ export function resolveSlackFilesListPage(
   ) {
     throw new SlackBotProviderError("invalid_files_cursor");
   }
-  const expectedSignature = createHmac("sha256", context.key).update(encoded).digest();
   const receivedSignature = Buffer.from(signature, "base64url");
   if (
     receivedSignature.toString("base64url") !== signature ||
-    receivedSignature.length !== expectedSignature.length ||
-    !timingSafeEqual(receivedSignature, expectedSignature)
+    !acceptedEncryptionKeys(context.key).some((key) => {
+      const expected = createHmac("sha256", key).update(encoded).digest();
+      return (
+        receivedSignature.length === expected.length && timingSafeEqual(receivedSignature, expected)
+      );
+    })
   ) {
     throw new SlackBotProviderError("invalid_files_cursor");
   }
@@ -453,7 +461,9 @@ export function createSlackFilesListCursor(
       page: input.page,
     }),
   ).toString("base64url");
-  const signature = createHmac("sha256", context.key).update(encoded).digest("base64url");
+  const signature = createHmac("sha256", currentEncryptionKey(context.key))
+    .update(encoded)
+    .digest("base64url");
   return `${SLACK_FILE_CURSOR_VERSION}.${encoded}.${signature}`;
 }
 

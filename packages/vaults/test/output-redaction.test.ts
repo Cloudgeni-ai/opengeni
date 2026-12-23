@@ -6,6 +6,7 @@ import {
   SecretOutputRedactor,
   SecretRedactionKey,
   secretRedactionEntriesFor,
+  secretRedactionRoot,
   secretRedactionKeyForWorkspace,
   secretRedactionLabel,
   isSecretRedactionOf,
@@ -253,6 +254,34 @@ describe("secret output redaction", () => {
       new SecretRedactionKey("configured-secret").scoped("workspace\0w1").mac("x"),
     );
     configureSecretRedactionKey(null);
+  });
+
+  test("entries of a replaced key still match, by that key or by its derived one", () => {
+    const before = new SecretRedactionKey("old-secret");
+    const stored = secretRedactionEntriesFor(before.scoped("workspace"), [resolved(SECRET)]).map(
+      (entry) => before.scoped("workspace").seal(entry),
+    );
+    const other = "sk-other-1a2b3c4d5e6f7a8b-fixture";
+    for (const retired of [before, new SecretRedactionKey(secretRedactionRoot("old-secret"))]) {
+      const key = new SecretRedactionKey("new-secret", [retired]).scoped("workspace");
+      expect(stored.every((row) => key.knows(row.keyId))).toBe(true);
+      const entries = stored.map((row) => key.unseal(row)!);
+      const redactor = new SecretOutputRedactor(key, [
+        ...entries,
+        // The same value recorded again, and a new one, under the new key.
+        ...secretRedactionEntriesFor(key, [resolved(SECRET), resolved(other)]),
+      ]);
+      expect(redactor.redactText(`a=${SECRET} b=${other} c=${SECRET}`)).toBe(
+        `a=${MARKER} b=${MARKER} c=${MARKER}`,
+      );
+      // What is recorded now carries the new key.
+      expect(key.seal(secretRedactionEntriesFor(key, [resolved(SECRET)])[0]!).keyId).not.toBe(
+        stored[0]!.keyId,
+      );
+    }
+    const alone = new SecretRedactionKey("new-secret").scoped("workspace");
+    expect(alone.knows(stored[0]!.keyId)).toBe(false);
+    expect(alone.unseal(stored[0]!)).toBeNull();
   });
 
   test("redacts nested values, keeps identity when unchanged and leaves binary parts", () => {

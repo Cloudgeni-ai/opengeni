@@ -40,6 +40,11 @@ export {
 export {
   configuredAllowedReasoningEfforts,
   environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
+  currentEncryptionKey,
+  acceptedEncryptionKeys,
+  type EnvironmentsEncryptionKey,
+  type EnvironmentsEncryptionKeyring,
   dbSearchPath,
   collectGitIdentityEnvironment,
 } from "./environment-access";

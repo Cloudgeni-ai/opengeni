@@ -5,6 +5,7 @@
  * rotation decides what is persisted, so every path stores the same facts,
  * including the plan the new token reports.
  */
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import { subscriptionCoreCredentialRefresher } from "@opengeni/subscriptions";
 
 import type { Database } from "../database";
@@ -55,7 +56,7 @@ export type SubscriptionCoreCredentialRotationOutcome =
 /** Decrypt and decode a stored credential with the provider's codec. */
 export function decodeSubscriptionCoreCredential(
   provider: SubscriptionCoreProvider,
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
   encrypted: string,
 ): unknown {
   let plaintext: string;
@@ -80,7 +81,7 @@ export function decodeSubscriptionCoreCredential(
 export async function rotateSubscriptionCoreCredential(
   tx: Database,
   provider: SubscriptionCoreProvider,
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
   writer: SubscriptionCoreCredentialRefreshWriter,
   observedRefreshGeneration: number,
   now: () => Date,

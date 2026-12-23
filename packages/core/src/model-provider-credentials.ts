@@ -1,6 +1,6 @@
 import {
   CLAUDE_CONNECTION_KINDS,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   claudeProviderId,
   withClaudeConnectionCatalog,
   withClaudeConnectionCredential,
@@ -396,7 +396,7 @@ export async function settingsWithOrganizationProviderCredentials(
         (await listOrganizationCompatibleEndpointsForWorkspace(db, {
           accountId,
           workspaceId,
-          includeCredentials: environmentsEncryptionKeyBytes(settings) !== null,
+          includeCredentials: environmentsEncryptionKeyring(settings) !== null,
         })),
     ),
   );
@@ -551,7 +551,7 @@ export async function settingsWithModelProviderCredentials(
     : codexSettings;
   const inputs = {
     claudeSubscriptionEnabled: xaiSettings.claudeSubscriptionEnabled,
-    loadOrganizationCredentials: environmentsEncryptionKeyBytes(xaiSettings) !== null,
+    loadOrganizationCredentials: environmentsEncryptionKeyring(xaiSettings) !== null,
     ...(input.recheckExhaustedAnthropicKeys ? { recheckExhaustedAnthropicKeys: true } : {}),
   };
   const early = input.preparedInputs

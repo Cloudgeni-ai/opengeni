@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   settingsWithCodexCredential as coreSettingsWithCodexCredential,
   settingsWithEnabledCapabilityMcpServers,
@@ -29,7 +29,7 @@ export async function settingsWithSessionMcpServersForRun(
     onResolvedServers?: (servers: readonly SessionMcpServerForRun[]) => void;
   },
 ): Promise<Settings> {
-  const encryptionKey = environmentsEncryptionKeyBytes(settings);
+  const encryptionKey = environmentsEncryptionKeyring(settings);
   let policies: Awaited<ReturnType<typeof getSessionAttemptMcpApprovalPolicies>>;
   let resolvedServers: SessionMcpServerForRun[] | undefined;
   let metadata: Awaited<ReturnType<typeof listSessionMcpServerMetadata>> | undefined;

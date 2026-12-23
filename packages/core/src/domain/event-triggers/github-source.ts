@@ -1,9 +1,14 @@
-import { createHmac } from "node:crypto";
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKeyring,
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 import type { EventTypeDescriptor } from "@opengeni/contracts";
 import {
   areGitHubRepositoriesAllowedForWorkspace,
   createEventSource,
+  githubEventRouteSecret,
   getEventSource,
   hasEventDelivery,
   listGitHubInstallationIdsForWorkspace,
@@ -43,12 +48,16 @@ import { errorMessage } from "@opengeni/contracts/values";
  * The secret GitHub event routes are keyed with, derived from the deployment's
  * encryption key, or null when the deployment has none. Every writer of a
  * workspace's GitHub bindings passes it so the routes follow the bindings.
+ * While the encryption key is replaced it also carries the secret derived from
+ * the previous one: routes are written with the current and found by either.
  */
-export function eventRouteSecret(settings: Settings): Uint8Array | null {
-  const key = environmentsEncryptionKeyBytes(settings);
-  return key
-    ? new Uint8Array(createHmac("sha256", key).update("opengeni event ingress routes").digest())
-    : null;
+export function eventRouteSecret(settings: Settings): EnvironmentsEncryptionKeyring | null {
+  const keys = environmentsEncryptionKeyring(settings);
+  if (!keys) return null;
+  return {
+    current: githubEventRouteSecret(keys.current),
+    previous: keys.previous ? githubEventRouteSecret(keys.previous) : null,
+  };
 }
 
 export const GITHUB_WEBHOOK_PATH = "/v1/webhooks/github";
@@ -339,7 +348,7 @@ export async function recordGitHubWebhook(input: {
  */
 async function deliverToGitHubEventSources(
   input: { db: Database; settings: Settings; headers: Headers; body: Uint8Array },
-  routeSecret: Uint8Array,
+  routeSecret: EnvironmentsEncryptionKey,
   payload: Record<string, unknown>,
   installationId: number | null,
   receivedAt: Date,

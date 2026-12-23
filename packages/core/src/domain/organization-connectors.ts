@@ -3,7 +3,7 @@ import {
   isIntegrationDefinitionEnabled,
   validateCredentialPlacements,
 } from "@opengeni/capabilities";
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   CreateOrganizationConnectorRequest,
   PreviewOrganizationApiIntegrationRequest,
@@ -687,7 +687,7 @@ async function prepareAutoConnect(
 ): Promise<StoredAutoConnect> {
   if (!input.settings.publicBaseUrl)
     throw new HTTPException(422, { message: "Auto-connect needs Opengeni's public URL" });
-  if (!environmentsEncryptionKeyBytes(input.settings))
+  if (!environmentsEncryptionKeyring(input.settings))
     throw new HTTPException(422, {
       message: "Auto-connect needs credential encryption, which this deployment doesn't have",
     });

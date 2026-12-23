@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { environmentsEncryptionKeyring } from "@opengeni/config";
 import type { ConnectionMetadata } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
@@ -154,7 +154,7 @@ export async function prepareOAuthGrantDisconnect(
   connection: DisconnectingConnection,
 ): Promise<OAuthGrantDisconnect | undefined> {
   if (connection.kind !== "oauth2" || connection.status === "revoked") return undefined;
-  const key = environmentsEncryptionKeyBytes(deps.settings);
+  const key = environmentsEncryptionKeyring(deps.settings);
   if (!key) return undefined;
   let loaded: Awaited<ReturnType<typeof storedCredential>>;
   try {
