@@ -21042,6 +21042,7 @@
       ],
       "shape": {
         "$": "object",
+        "$.agentId": "string! null",
         "$.answers": "array!",
         "$.answers[]": "ref(DecisionCardAnswer)",
         "$.awayUntil": "string! null",
@@ -21071,6 +21072,7 @@
         "$.pictures": "array?",
         "$.pictures[]": "ref(DecisionCardPicture)",
         "$.revision": "integer!",
+        "$.sessionAvatar": "ref(SessionAvatar)! null",
         "$.sessionId": "string!",
         "$.sessionTitle": "string! null",
         "$.state": "ref(DecisionCardState)!",

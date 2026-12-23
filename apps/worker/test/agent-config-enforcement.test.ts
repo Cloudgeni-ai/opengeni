@@ -1228,6 +1228,7 @@ describe("agent configuration reaches the production model request", () => {
         [],
         {
           settings: captured.settings,
+          workspaceSettings: { decisionCardsEnabled: true },
           humanInputEnabled: true,
           hasWorkspaceSkills: true,
           objectStorageAvailable: true,
@@ -1542,6 +1543,7 @@ describe("effective-tools projection agrees with actual model preparation", () =
       captured.turnTools,
       {
         settings: captured.settings,
+        workspaceSettings: { decisionCardsEnabled: true },
         humanInputEnabled: true,
         hasWorkspaceSkills: true,
         objectStorageAvailable: true,

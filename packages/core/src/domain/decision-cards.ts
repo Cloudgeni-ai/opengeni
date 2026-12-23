@@ -61,6 +61,8 @@ export function presentDecisionCard(
     workspaceId: card.workspaceId,
     sessionId: card.sessionId,
     sessionTitle: card.sessionTitle,
+    sessionAvatar: card.sessionAvatar,
+    agentId: card.agentId,
     kind: card.kind,
     title: card.title,
     decideBy: card.decideBy,

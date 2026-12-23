@@ -1,5 +1,6 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
+import { SessionAvatar } from "../bots";
 import { defineSchema } from "../define-schema";
 
 // Decision cards (docs/decision-cards.md): what agents need a person for, as
@@ -198,6 +199,9 @@ export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
     workspaceId: primitives.uuid,
     sessionId: primitives.uuid,
     sessionTitle: primitives.nullableString,
+    /** The chat's own avatar, and the agent it was started with, to show who asks. */
+    sessionAvatar: SessionAvatar.nullable(),
+    agentId: primitives.nullableUuid,
     kind: DecisionCardKind,
     title: primitives.string,
     decideBy: primitives.nullableString,

@@ -1,6 +1,8 @@
 // A person's decision cards: what agents need them for, as one ordered stack
 // across their workspaces. Answering a card sends its chat an ordinary message.
 
+import type { SessionAvatar } from "@opengeni/contracts";
+
 export type DecisionCardKind = "decision" | "fyi";
 /**
  * `waiting` needs the person, `away` returns at `awayUntil`, `with_agent` is
@@ -39,6 +41,9 @@ export type DecisionCard = {
   workspaceId: string;
   sessionId: string;
   sessionTitle: string | null;
+  /** The chat's own avatar, and the agent it was started with, to show who asks. */
+  sessionAvatar: SessionAvatar | null;
+  agentId: string | null;
   kind: DecisionCardKind;
   title: string;
   /** What the person must know to decide (short Markdown). */

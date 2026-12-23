@@ -1,4 +1,4 @@
-import type { DecisionCardAnswerKind, DecisionCardKind } from "@opengeni/contracts";
+import type { DecisionCardAnswerKind, DecisionCardKind, SessionAvatar } from "@opengeni/contracts";
 import { DECISION_CARD_SETTLED_HOURS } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import {
@@ -31,6 +31,8 @@ export type DecisionCardRow = {
   workspaceId: string;
   sessionId: string;
   sessionTitle: string | null;
+  sessionAvatar: SessionAvatar | null;
+  agentId: string | null;
   /** Whether only its owner can see the card's chat. */
   sessionPrivate: boolean;
   key: string;
@@ -58,6 +60,8 @@ type CardRecord = {
   workspace_id: string;
   session_id: string;
   session_title: string | null;
+  session_avatar: SessionAvatar | null;
+  agent_id: string | null;
   session_private: boolean;
   card_key: string;
   kind: DecisionCardKind;
@@ -87,6 +91,8 @@ function mapCard(row: CardRecord): DecisionCardRow {
     workspaceId: row.workspace_id,
     sessionId: row.session_id,
     sessionTitle: row.session_title,
+    sessionAvatar: row.session_avatar,
+    agentId: row.agent_id,
     sessionPrivate: row.session_private,
     key: row.card_key,
     kind: row.kind,
@@ -122,7 +128,8 @@ async function readCards(
   const rows = await rawRows<CardRecord>(
     tx,
     sql`select card.id, card.account_id, card.workspace_id, card.session_id,
-        session.title as session_title, session.visibility = 'user_private' as session_private,
+        session.title as session_title, session.avatar as session_avatar, session.agent_id,
+        session.visibility = 'user_private' as session_private,
         card.card_key, card.kind, card.title, card.content, card.decide_by, card.revision,
         card.state, card.event_sequence, card.created_at, card.updated_at,
         coalesce(joined.status, turn.status) as turn_status,
