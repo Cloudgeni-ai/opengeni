@@ -419,6 +419,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     workspaceId: SCOPE.workspaceId,
     activeSandboxId: null,
     rootSessionId: SCOPE.sessionId,
+    parentSessionId: null,
     title: "Configured test session",
     titleSource: "human",
     metadata:
