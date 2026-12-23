@@ -1,6 +1,7 @@
 import { and, eq, lt, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import type { Database } from "../database";
+import { type Database, rawRows } from "../database";
+import { sent } from "../sent-together";
 import { sessionEventPayloadRecord } from "./turn-metadata";
 
 export type CanonicalTurnStartupMilestoneReceipt = {
@@ -26,10 +27,7 @@ function startupCheckpointKey(
 }
 
 function startupMilestoneForEvent(
-  event: Pick<
-    typeof schema.sessionEvents.$inferSelect,
-    "type" | "payload" | "payloadCodecVersion" | "turnAssociation"
-  >,
+  event: Pick<StartupEvent, "type" | "payload" | "payloadCodecVersion" | "turnAssociation">,
 ): Pick<CanonicalTurnStartupMilestoneReceipt, "milestone" | "outcome"> | null {
   if (event.turnAssociation !== "current") return null;
   if (event.type === "turn.started") return { milestone: "queue", outcome: "completed" };
@@ -42,6 +40,11 @@ function startupMilestoneForEvent(
   }
   return null;
 }
+
+export type StartupEvent = Pick<
+  typeof schema.sessionEvents.$inferSelect,
+  "id" | "sequence" | "type" | "payload" | "payloadCodecVersion" | "turnAssociation" | "occurredAt"
+>;
 
 type TurnStartupCheckpoint = Pick<CanonicalTurnStartupMilestoneReceipt, "milestone" | "outcome">;
 
@@ -90,7 +93,9 @@ async function claimTurnStartupMilestone(
             and ${ledger.outcome} = 'completed'
         )`
       : sql`true`;
-  const claimed = await tx.execute<{ event_id: string }>(sql`
+  const claimed = await rawRows<{ event_id: string }>(
+    tx,
+    sql`
     insert into ${ledger} (
       ${sql.identifier("account_id")}, ${sql.identifier("workspace_id")},
       ${sql.identifier("session_id")}, ${sql.identifier("turn_id")},
@@ -105,7 +110,8 @@ async function claimTurnStartupMilestone(
     where ${terminalFailedFence}
     on conflict do nothing
     returning ${sql.identifier("event_id")} as event_id
-  `);
+  `,
+  );
   return claimed.length > 0;
 }
 
@@ -178,17 +184,22 @@ async function sealPreLedgerTurnStartupHistory(
   return true;
 }
 
+/**
+ * Its statements are sent before it first yields, unless the batch holds the
+ * turn's `turn.started` (see below): a caller that needs no answer inside the
+ * transaction can send them together with COMMIT.
+ */
 export async function canonicalTurnStartupMilestonesForInsertedEvents(
   tx: Database,
   input: TurnStartupLedgerScope & {
     turnCreatedAt: Date;
-    inserted: Array<typeof schema.sessionEvents.$inferSelect>;
+    inserted: readonly StartupEvent[];
     terminalTurnFailed: boolean;
   },
 ): Promise<CanonicalTurnStartupMilestoneReceipt[]> {
   // The lowest-sequence inserted event per checkpoint is this transaction's
   // candidate; a second same-kind event in one batch can never be canonical.
-  const candidates = new Map<string, typeof schema.sessionEvents.$inferSelect>();
+  const candidates = new Map<string, StartupEvent>();
   for (const event of [...input.inserted].sort((a, b) => a.sequence - b.sequence)) {
     const checkpoint = startupMilestoneForEvent(event);
     if (!checkpoint) continue;
@@ -207,40 +218,48 @@ export async function canonicalTurnStartupMilestonesForInsertedEvents(
     sessionId: input.sessionId,
     turnId: input.turnId,
   };
-  const receipts: CanonicalTurnStartupMilestoneReceipt[] = [];
-  // Checkpoint order matters: completed checkpoints first so the terminal
-  // failed fence observes every completed row of this transaction, and queue
-  // first so a pre-ledger turn is sealed before its later checkpoints claim.
-  for (const checkpoint of TURN_STARTUP_CHECKPOINTS) {
-    const { milestone, outcome } = checkpoint;
-    const candidate = candidates.get(startupCheckpointKey(checkpoint));
-    if (!candidate) continue;
+  const claim = (checkpoint: TurnStartupCheckpoint, candidate: StartupEvent) =>
     // A durable ledger row from an earlier transaction means that checkpoint is
     // already canonical. Only the transaction that first inserts the checkpoint
     // may return a metric receipt, which makes ordinary recovery and callback
     // replay no-ops. The consumer's in-memory Prometheus observation happens
     // after COMMIT and remains explicitly at-most-once across a process crash.
-    const claimed = await claimTurnStartupMilestone(tx, {
-      ...scope,
-      checkpoint,
-      event: { id: candidate.id, occurredAt: candidate.occurredAt },
-    });
-    if (!claimed) continue;
-    if (
-      milestone === "queue" &&
-      (await sealPreLedgerTurnStartupHistory(tx, {
+    sent(
+      claimTurnStartupMilestone(tx, {
         ...scope,
-        queueEvent: { id: candidate.id, sequence: candidate.sequence },
-      }))
-    ) {
-      continue;
-    }
-    receipts.push({
-      milestone,
-      outcome,
-      eventId: candidate.id,
-      durationMs: Math.max(0, candidate.occurredAt.getTime() - input.turnCreatedAt.getTime()),
+        checkpoint,
+        event: { id: candidate.id, occurredAt: candidate.occurredAt },
+      }),
+    );
+  const receipt = (
+    { milestone, outcome }: TurnStartupCheckpoint,
+    candidate: StartupEvent,
+  ): CanonicalTurnStartupMilestoneReceipt => ({
+    milestone,
+    outcome,
+    eventId: candidate.id,
+    durationMs: Math.max(0, candidate.occurredAt.getTime() - input.turnCreatedAt.getTime()),
+  });
+  const receipts: CanonicalTurnStartupMilestoneReceipt[] = [];
+  // Checkpoint order matters: queue first, and settled first, so a pre-ledger
+  // turn is sealed before its later checkpoints claim. Then the completed ones,
+  // so the terminal failed fence observes every completed row of this
+  // transaction; those are sent together and run in this order.
+  const [queue, ...later] = TURN_STARTUP_CHECKPOINTS;
+  const queued = candidates.get(startupCheckpointKey(queue));
+  if (queued && (await claim(queue, queued))) {
+    const sealed = await sealPreLedgerTurnStartupHistory(tx, {
+      ...scope,
+      queueEvent: { id: queued.id, sequence: queued.sequence },
     });
+    if (!sealed) receipts.push(receipt(queue, queued));
+  }
+  const claims = later.flatMap((checkpoint) => {
+    const candidate = candidates.get(startupCheckpointKey(checkpoint));
+    return candidate ? [{ checkpoint, candidate, claimed: claim(checkpoint, candidate) }] : [];
+  });
+  for (const { checkpoint, candidate, claimed } of claims) {
+    if (await claimed) receipts.push(receipt(checkpoint, candidate));
   }
   return receipts;
 }

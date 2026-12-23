@@ -1386,7 +1386,13 @@ describe("session_events writer inventory", () => {
             });
           }
           const called = callName(node);
-          if (called === "lockSessionEventWriteRows" && !callHasProperty(node, "controlLock")) {
+          if (
+            (called === "lockSessionEventWriteRows" ||
+              // Its statements alone, which it sends itself with its caller's input.
+              (called === "sendSessionEventWriteLocks" &&
+                enclosing?.name !== "lockSessionEventWriteRows")) &&
+            !callHasProperty(node, "controlLock")
+          ) {
             implicitControlLockCalls.push(`${file}:${lineNumber(sourceFile.source, node)}`);
           }
           if (called && ownedSuffixCallers.has(called) && enclosing) {

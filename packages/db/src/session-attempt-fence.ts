@@ -1,7 +1,9 @@
 import type { Database } from "./database";
 import * as schema from "./schema";
+import { sendTargetAncestryRows } from "./session-control/ancestry";
 import {
   lockSessionEventWriteRows,
+  sendSessionEventWriteLocks,
   type SequencedSessionRow,
   type SessionEventWriteAdmissionLocks,
   type SessionEventWriteFenceLocks,
@@ -11,6 +13,8 @@ import {
   assertSessionAuthoritySnapshot,
   sessionAuthoritySnapshotMatchesSession,
 } from "./session-control/attempts";
+import { sent } from "./sent-together";
+import { insideSiteRuntimeAdmission } from "./site-runtime-admission";
 
 export type TurnAttemptFenceRejectReason =
   | "workspace_paused"
@@ -63,6 +67,50 @@ type TurnAttemptWriteFenceInput = {
   behindLocks?: () => void;
 };
 
+/** The statements of an attempt fence, sent before anything was awaited. */
+export type SentTurnAttemptWriteFence = {
+  locks: ReturnType<typeof sendSessionEventWriteLocks>;
+  ancestry: ReturnType<typeof sendTargetAncestryRows> | undefined;
+};
+
+/**
+ * Send the statements of an attempt fence, for example together with their
+ * transaction's BEGIN, and judge the answers with `lockTurnAttemptWriteFenceTx`
+ * for the same input. Nothing is sent for a Site request: the lock of its
+ * conversation comes before all of these, and is awaited there.
+ */
+export function sendTurnAttemptWriteFence(
+  tx: Database,
+  input: TurnAttemptWriteFenceInput,
+): SentTurnAttemptWriteFence | undefined {
+  if (insideSiteRuntimeAdmission()) return undefined;
+  return {
+    locks: sent(sendSessionEventWriteLocks(tx, { controlLock: "share", ...fenceRows(input) })),
+    // A session row held FOR KEY SHARE does not pin its control state, so the
+    // fence always reads that with the ancestry, after every lock above.
+    ancestry:
+      input.sessionLock === "key_share"
+        ? sendTargetAncestryRows(tx, input.workspaceId, [input.sessionId])
+        : undefined,
+  };
+}
+
+function fenceRows(input: TurnAttemptWriteFenceInput) {
+  return {
+    workspaceId: input.workspaceId,
+    rowProjection: input.rowProjection ?? ("full" as const),
+    sessionLock: input.sessionLock ?? ("no_key_update" as const),
+    sessionIds: [input.sessionId],
+    turnIds: [input.turnId],
+    attemptIds: [input.attemptId],
+    // The probe is sent together with the row locks, and the transaction
+    // runs it after every lock above is held, with its own READ COMMITTED
+    // snapshot, as when it was awaited separately afterwards.
+    pendingInterruptionProbe: { sessionId: input.sessionId, attemptId: input.attemptId },
+    ...(input.behindLocks ? { behindLocks: input.behindLocks } : {}),
+  };
+}
+
 /**
  * Lock order for every activity write fence: workspace control -> actual
  * workspace -> session -> exact turn -> exact attempt.
@@ -77,34 +125,26 @@ type TurnAttemptWriteFenceInput = {
 export function lockTurnAttemptWriteFenceTx(
   tx: Database,
   input: TurnAttemptWriteFenceInput & { sessionLock: "share"; rowProjection: "event" },
+  alreadySent?: SentTurnAttemptWriteFence,
 ): Promise<TurnAttemptAdmissionFenceResult>;
 export function lockTurnAttemptWriteFenceTx(
   tx: Database,
   input: TurnAttemptWriteFenceInput & { rowProjection: "event" },
+  alreadySent?: SentTurnAttemptWriteFence,
 ): Promise<TurnAttemptEventFenceResult>;
 export function lockTurnAttemptWriteFenceTx(
   tx: Database,
   input: TurnAttemptWriteFenceInput & { rowProjection?: "full" },
+  alreadySent?: SentTurnAttemptWriteFence,
 ): Promise<TurnAttemptFenceResult>;
 export async function lockTurnAttemptWriteFenceTx(
   tx: Database,
   input: TurnAttemptWriteFenceInput,
+  alreadySent = sendTurnAttemptWriteFence(tx, input),
 ): Promise<TurnAttemptEventFenceResult | TurnAttemptAdmissionFenceResult> {
   const sessionLock = input.sessionLock ?? "no_key_update";
-  const locks = await lockSessionEventWriteRows(tx, {
-    workspaceId: input.workspaceId,
-    controlLock: "share",
-    rowProjection: input.rowProjection ?? "full",
-    sessionLock,
-    sessionIds: [input.sessionId],
-    turnIds: [input.turnId],
-    attemptIds: [input.attemptId],
-    // Sent in the same flight as the last lock statements. The server still
-    // runs it after every lock above is held, with its own READ COMMITTED
-    // snapshot, as when it was awaited separately afterwards.
-    pendingInterruptionProbe: { sessionId: input.sessionId, attemptId: input.attemptId },
-    ...(input.behindLocks ? { behindLocks: input.behindLocks } : {}),
-  });
+  const locks = await (alreadySent?.locks ??
+    lockSessionEventWriteRows(tx, { controlLock: "share", ...fenceRows(input) }));
   const workspace = locks.workspace;
   const session = locks.sessions.find((row) => row.id === input.sessionId) ?? null;
   const turn = locks.turns.find((row) => row.id === input.turnId) ?? null;
@@ -121,6 +161,7 @@ export async function lockTurnAttemptWriteFenceTx(
       workspaceControl: locks.control ?? undefined,
       // FOR SHARE pins the row as firmly as NO KEY UPDATE for this check.
       ...(sessionLock !== "key_share" ? { lockedSession: session } : {}),
+      ancestry: alreadySent?.ancestry,
     },
   );
   if (effectiveControl.state === "paused") {

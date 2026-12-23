@@ -168,10 +168,10 @@ test("one Code Mode call waits for PostgreSQL a fixed number of times", async ()
     expect(await measure()).toEqual({
       submit: 6,
       claim: 4,
-      "created event": 4,
+      "created event": 2,
       effect: 4,
       start: 5,
-      settle: 5,
+      settle: 4,
     });
   } finally {
     await client.close();

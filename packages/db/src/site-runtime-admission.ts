@@ -10,6 +10,11 @@ export function withSiteRuntimeAdmission<T>(admission: SiteRuntimeAdmission, run
   return admissionContext.run(admission, run);
 }
 
+/** Whether this runs for a Site request, whose conversation lock comes before every other. */
+export function insideSiteRuntimeAdmission(): boolean {
+  return admissionContext.getStore() !== undefined;
+}
+
 /**
  * The conversation lock precedes the session writer prefix and is held through
  * enqueue commit. Recovery revokes the token under this same lock, so even a
