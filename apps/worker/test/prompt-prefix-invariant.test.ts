@@ -726,9 +726,14 @@ for (const wire of WIRES) {
       const kept = chat.requests.at(-1)!.prefix.tools;
 
       // Another model starts its own epoch, which never held the tool; the
-      // first model's epoch still does when the chat switches back.
+      // first model's epoch still does when the chat switches back. A provider
+      // with one model stays in the same epoch.
       await chat.turn({ ...off, model: 1 }, MESSAGE);
-      expect(sentTool(chat.requests.at(-1)!, QUESTION_TOOL)).toBeUndefined();
+      if (wire.modelIds[1] !== wire.modelIds[0]) {
+        expect(sentTool(chat.requests.at(-1)!, QUESTION_TOOL)).toBeUndefined();
+      } else {
+        expect(chat.requests.at(-1)!.prefix.tools).toEqual(kept);
+      }
       await chat.turn(off, MESSAGE);
       expect(chat.requests.at(-1)!.prefix.tools).toEqual(kept);
 
