@@ -1832,9 +1832,11 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // Reuse the blocker receipt and its owner inbox notice. Commit
             // them with the run, so a later fire or an older API reviewer
             // cannot supersede the failure before the owner is told.
-            await reviewScheduledTaskBlockers(tx, run.workspaceId, run.taskId, ({ review }) =>
-              review && review.state !== "clear"
-                ? { kind: "none", reviewedRunId: review.state === "notified" ? run.id : null }
+            await reviewScheduledTaskBlockers(tx, run.workspaceId, run.taskId, ({ review, runs }) =>
+              // An event that came back is tried again; its owner hears if that ends.
+              (review && review.state !== "clear") ||
+              runs.some((listed) => listed.id === run.id && listed.gaveBack)
+                ? { kind: "none", reviewedRunId: review?.state === "notified" ? run.id : null }
                 : {
                     kind: "block",
                     state: "notified",

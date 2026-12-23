@@ -502,10 +502,14 @@ async function claimLockedEventTriggerDispatch(
   if (!facts || facts.task_deleted || facts.task_status !== "active") {
     // Events never wait for a paused or deleted automation, and an
     // unstarted run of one is dropped with them. A held event that only a
-    // person can start any more stays for them.
+    // person can start any more stays for them, and one that paused itself
+    // keeps them all: nobody chose to drop those.
     await skipPending();
     await tx.execute(
-      sql`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
+      sql`update scheduled_task_event_inbox set retry_at = null, status = case
+              when exists (select 1 from scheduled_task_blocker_reviews review
+                where review.workspace_id = ${workspaceId} and review.task_id = ${taskId}
+                  and review.state = 'paused') then 'held' else 'skipped' end
             where workspace_id = ${workspaceId} and task_id = ${taskId}
               and attempts > 0 and status = 'held' and retry_at is not null`,
     );
@@ -530,7 +534,7 @@ async function claimLockedEventTriggerDispatch(
   const takeHeld = (scoped: Database) =>
     rawRows<{ id: string }>(
       scoped,
-      sql`select id from take_held_events(${workspaceId}, ${taskId}, true) as id`,
+      sql`select id from take_held_events(${workspaceId}, ${taskId}) as id`,
     );
   // As the owner, who sees the chats earlier attempts left the events in.
   const heldIds = (

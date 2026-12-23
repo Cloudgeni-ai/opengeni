@@ -16,7 +16,12 @@ export {
   listEventDeliveries,
 } from "./event-triggers/deliveries";
 export * from "./event-triggers/dispatch";
-export { eventOccurrenceGaveBack, holdEventForListedCause } from "./event-triggers/held-events";
+export {
+  dismissHeldEvents,
+  eventOccurrenceGaveBack,
+  holdEventForListedCause,
+  retryHeldEvents,
+} from "./event-triggers/held-events";
 export * from "./event-triggers/inbound-events";
 export {
   EVENT_DUPLICATE_AGENT_RUN_REASON,

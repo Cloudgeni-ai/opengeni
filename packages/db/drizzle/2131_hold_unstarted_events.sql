@@ -4,7 +4,13 @@
 -- Until now a run took its events for good when it was claimed, so a run that
 -- ended before the model answered lost them. Now a run that fails gives them
 -- back to the automation's inbox (2127 describes the columns), to be tried
--- again for 24 hours after they arrived.
+-- again for 24 hours after they arrived. After that only a person starts them
+-- (retry_held_events), which counts another 24 hours from then.
+--
+-- Two more columns say what its people know and asked for:
+--   told_at       the owner was told that only a person can start the event
+--                 now, or that nobody can tell whether it was handled.
+--   requested_at  a person last asked to run it.
 --
 -- Work has begun once the chat has agent output (text, reasoning) or a tool
 -- call after the events reached it. That is decided when the run ends, in the
@@ -25,6 +31,10 @@
 -- Rolling and rollback: the earlier release claims only 'pending' inbox rows,
 -- so a held event waits for a dispatcher of this release. A run any release
 -- starts and ends goes through these triggers.
+ALTER TABLE scheduled_task_event_inbox
+  ADD COLUMN IF NOT EXISTS told_at timestamptz,
+  ADD COLUMN IF NOT EXISTS requested_at timestamptz;
+
 DO $hold_unstarted_events$
 BEGIN
   EXECUTE pg_catalog.replace(pg_catalog.replace($definition$
@@ -107,6 +117,9 @@ BEGIN
     worked := event_chat_has_worked(p_workspace_id, chat, coalesce(began, 2147483647));
     IF worked IS NULL THEN
       UPDATE scheduled_task_event_occurrences SET undecided_at = now() WHERE id = occurrence.id;
+      UPDATE scheduled_task_event_inbox SET attempts = greatest(attempts, 1), held_reason = 'undecided'
+        WHERE workspace_id = p_workspace_id AND task_id = occurrence.task_id
+          AND occurrence_id = occurrence.id AND status = 'batched';
       RETURN 0;
     END IF;
     -- A tool call still open in a chat the events never reached isn't theirs.
@@ -124,14 +137,15 @@ BEGIN
     next_try := now() + pg_catalog.make_interval(secs =>
       least(600, 5 * pg_catalog.power(2, least(coalesce(tried, 0), 8)))::double precision);
     UPDATE scheduled_task_event_inbox inbox
-      SET retry_at = CASE WHEN next_try < inbox.created_at + interval '24 hours' THEN next_try END
+      SET retry_at = CASE WHEN next_try < coalesce(inbox.requested_at, inbox.created_at)
+        + interval '24 hours' THEN next_try END
       WHERE inbox.id IN (SELECT waiting.id FROM scheduled_task_event_inbox waiting
         WHERE waiting.workspace_id = p_workspace_id AND waiting.task_id = occurrence.task_id
           AND waiting.attempts > 0 AND waiting.status = 'held' AND waiting.retry_at < next_try
         FOR UPDATE SKIP LOCKED);
   END IF;
   WITH due AS (
-    SELECT inbox.id, inbox.created_at, coalesce(next_try, now() + pg_catalog.make_interval(secs =>
+    SELECT inbox.id, coalesce(inbox.requested_at, inbox.created_at) AS since, coalesce(next_try, now() + pg_catalog.make_interval(secs =>
       least(14400, 600 * pg_catalog.power(2, least(inbox.attempts, 5)))::double precision)) AS at
     FROM scheduled_task_event_inbox inbox
     WHERE inbox.workspace_id = p_workspace_id AND inbox.task_id = occurrence.task_id
@@ -142,7 +156,7 @@ BEGIN
     SET status = 'held', attempts = greatest(inbox.attempts, tried) + 1, held_reason = left(p_reason, 128),
       held_occurrence_ids = CASE WHEN began IS NULL THEN inbox.held_occurrence_ids
         ELSE coalesce(inbox.held_occurrence_ids, '{}') || occurrence.id END,
-      retry_at = CASE WHEN due.at < due.created_at + interval '24 hours' THEN due.at END
+      retry_at = CASE WHEN due.at < due.since + interval '24 hours' THEN due.at END
     FROM due WHERE inbox.id = due.id
     RETURNING inbox.retry_at
   )
@@ -194,15 +208,14 @@ END
 $$;
 
 -- The held events another attempt may take now, locked. The caller holds the
--- automation's settings row and reads as the automation's owner. p_due_only:
--- the dispatcher, for events whose retry is due; otherwise a person's Run,
--- for every held event. Each chat an earlier attempt left the event in is
+-- automation's settings row and reads as the automation's owner. Each chat an
+-- earlier attempt left the event in is
 -- locked against new work until the caller commits, so one call takes at most
 -- 100 events; the rest stay due. An event somebody worked on there since is
 -- used up; one whose chat works right now waits; one whose chat can't be seen
 -- is used up as undecided.
 CREATE OR REPLACE FUNCTION take_held_events(
-  p_workspace_id uuid, p_task_id uuid, p_due_only boolean
+  p_workspace_id uuid, p_task_id uuid
 ) RETURNS SETOF uuid
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
@@ -219,11 +232,10 @@ BEGIN
   FOR held IN
     SELECT inbox.* FROM scheduled_task_event_inbox inbox
     WHERE inbox.workspace_id = p_workspace_id AND inbox.task_id = p_task_id
-      AND inbox.attempts > 0 AND inbox.status = 'held'
-      AND (NOT p_due_only OR inbox.retry_at <= now())
+      AND inbox.attempts > 0 AND inbox.status = 'held' AND inbox.retry_at <= now()
     ORDER BY inbox.id LIMIT 100 FOR UPDATE
   LOOP
-    IF p_due_only AND held.created_at + interval '24 hours' <= now() THEN
+    IF coalesce(held.requested_at, held.created_at) + interval '24 hours' <= now() THEN
       UPDATE scheduled_task_event_inbox SET retry_at = NULL WHERE id = held.id;
       CONTINUE;
     END IF;
@@ -235,7 +247,7 @@ BEGIN
       IF worked IS NULL THEN
         UPDATE scheduled_task_event_occurrences SET undecided_at = now()
           WHERE workspace_id = p_workspace_id AND id = attempt_id;
-        verdict := 'used';
+        verdict := 'undecided';
         EXIT;
       END IF;
       SELECT chat.status, chat.active_turn_id INTO chat_status, chat_turn FROM sessions chat
@@ -257,15 +269,54 @@ BEGIN
     END LOOP;
     IF verdict = 'free' THEN
       RETURN NEXT held.id;
-    ELSIF verdict = 'used' THEN
-      UPDATE scheduled_task_event_inbox SET status = 'batched', retry_at = NULL WHERE id = held.id;
-    ELSIF p_due_only THEN
+    ELSIF verdict <> 'busy' THEN
+      UPDATE scheduled_task_event_inbox SET status = 'batched', retry_at = NULL,
+        held_reason = CASE WHEN verdict = 'undecided' THEN 'undecided' ELSE held_reason END
+        WHERE id = held.id;
+    ELSE
       UPDATE scheduled_task_event_inbox SET retry_at = CASE
-        WHEN now() + interval '10 minutes' < held.created_at + interval '24 hours'
+        WHEN now() + interval '10 minutes'
+          < coalesce(held.requested_at, held.created_at) + interval '24 hours'
         THEN now() + interval '10 minutes' END
         WHERE id = held.id;
     END IF;
   END LOOP;
+END
+$$;
+
+-- Try an automation's held events now. p_requested: a person asked, for all
+-- of them, also those whose 24 hours are over, and waits for a dispatcher that
+-- holds them. Otherwise the automation was edited or turned on, which may have
+-- fixed what stopped them: only those still within their 24 hours, leaving
+-- rows a dispatcher holds to it (the caller holds the automation's row, which
+-- the dispatcher may need). Returns how many.
+CREATE OR REPLACE FUNCTION retry_held_events(
+  p_workspace_id uuid, p_task_id uuid, p_requested boolean
+) RETURNS integer
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
+    AS $$
+DECLARE retried integer;
+BEGIN
+  IF p_requested THEN
+    UPDATE scheduled_task_event_inbox
+      SET retry_at = now(), requested_at = now(), told_at = NULL, attempts = 1
+      WHERE workspace_id = p_workspace_id AND task_id = p_task_id
+        AND attempts > 0 AND status = 'held';
+  ELSE
+    UPDATE scheduled_task_event_inbox SET retry_at = now(), told_at = NULL, attempts = 1
+      WHERE id IN (SELECT held.id FROM scheduled_task_event_inbox held
+        WHERE held.workspace_id = p_workspace_id AND held.task_id = p_task_id
+          AND held.attempts > 0 AND held.status = 'held'
+          AND coalesce(held.requested_at, held.created_at) + interval '24 hours' > now()
+        FOR UPDATE SKIP LOCKED);
+  END IF;
+  GET DIAGNOSTICS retried = ROW_COUNT;
+  IF retried > 0 THEN
+    PERFORM pg_catalog.pg_notify('opengeni_queue_wakes', pg_catalog.jsonb_build_object(
+      'queue', 'event_trigger', 'schema', '{{schema_name}}', 'in', 0)::text);
+  END IF;
+  RETURN retried;
 END
 $$;
 $definition$, '{{schema_name}}', pg_catalog.replace(current_schema()::text, '''', '''''')),
@@ -326,6 +377,51 @@ BEGIN
   EXECUTE definition;
 END
 $once_waits_for_held_events$;
+
+-- The blocker review also comes by for events its owner must be told about:
+-- only a person can start them now, or nobody can tell what became of them.
+DO $review_waiting_events$
+DECLARE
+  definition text := pg_catalog.pg_get_functiondef(
+    'opengeni_private.list_scheduled_task_blocker_reviews(integer)'::regprocedure);
+  anchor constant text := 'WHERE review.notice_pending IS NOT NULL';
+BEGIN
+  IF strpos(definition, 'untold.told_at') > 0 THEN RETURN; END IF;
+  IF (length(definition) - length(replace(definition, anchor, ''))) / length(anchor) <> 1 THEN
+    RAISE EXCEPTION '2131 blocker review inventory drift' USING ERRCODE = '55000';
+  END IF;
+  EXECUTE replace(definition, anchor, anchor || format($r$
+          OR (task.deleted_at IS NULL AND task.status = 'active' AND EXISTS (
+            SELECT 1 FROM %I.scheduled_task_event_inbox untold
+            WHERE untold.task_id = task.id AND untold.workspace_id = task.workspace_id
+              AND untold.attempts > 0 AND untold.told_at IS NULL
+              AND ((untold.status = 'held' AND untold.retry_at IS NULL)
+                OR (untold.status = 'batched' AND untold.held_reason = 'undecided'))))$r$,
+    current_schema()));
+END
+$review_waiting_events$;
+
+-- The inbox notice of an automation without a chat is one per blocked run.
+-- That run can stay the same while what its owner should know changes (first
+-- it is tried again, a day later it waits for them), so the notice is
+-- rewritten and opened again. Only its own text changing does that.
+DO $rewrite_inbox_notice$
+DECLARE
+  definition text := pg_catalog.pg_get_functiondef(
+    'opengeni_private.sync_scheduled_task_blocker_inbox_notice_v1(uuid)'::regprocedure);
+  anchor constant text := 'WHERE session_id IS NULL DO NOTHING';
+BEGIN
+  IF strpos(definition, 'excluded.body') > 0 THEN RETURN; END IF;
+  IF (length(definition) - length(replace(definition, anchor, ''))) / length(anchor) <> 1 THEN
+    RAISE EXCEPTION '2131 blocker inbox notice drift' USING ERRCODE = '55000';
+  END IF;
+  EXECUTE replace(definition, anchor, $r$WHERE session_id IS NULL DO UPDATE
+        SET title = excluded.title, body = excluded.body, status = 'open',
+          resolved_at = NULL, snoozed_until = NULL, updated_at = now(),
+          content_version = item.content_version + 1
+        WHERE (item.title, item.body) IS DISTINCT FROM (excluded.title, excluded.body)$r$);
+END
+$rewrite_inbox_notice$;
 
 DO $grant_due_list$
 DECLARE

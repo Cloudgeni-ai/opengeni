@@ -1249,6 +1249,20 @@ export const ScheduledTaskEvents = /* @__PURE__ */ defineSchema(() =>
     completedAt: Timestamp.nullable(),
     /** When the storm guard last held events back; null when it is not holding any. */
     throttledSince: Timestamp.nullable(),
+    /**
+     * Events whose run ended before it worked on them, so they came back.
+     * Absent when there are none, and from older servers.
+     */
+    held: z
+      .object({
+        /** Tried again by themselves, for 24 hours after they arrived. */
+        retrying: z.number().int().nonnegative(),
+        /** Start only when a person runs them; dismissing drops them. */
+        waiting: z.number().int().nonnegative(),
+        /** When the next of those retrying is tried; null when none is. */
+        nextRetryAt: Timestamp.nullable(),
+      })
+      .optional(),
   }),
 );
 export type ScheduledTaskEvents = z.infer<typeof ScheduledTaskEvents>;

@@ -16,6 +16,7 @@ import {
   type ScheduledTaskBlockerFacts,
   type ScheduledTaskBlockerRun,
   type ScheduledTaskBlockerTurnFailure,
+  type ScheduledTaskHeldEvents,
 } from "@opengeni/db";
 import { publishDurableSessionEvents, type EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
@@ -35,6 +36,12 @@ import { errorMessage } from "@opengeni/contracts/values";
  *   runs at least hourly waits for {@link SCHEDULED_TASK_BLOCKER_STREAK} such
  *   runs in a row, so one busy or flaky moment stays quiet; a daily, weekly or
  *   one-time schedule, and a schedule's last run, tell the owner at once.
+ * - A run that ended before it worked on its events gave them back, and they
+ *   are tried again for 24 hours. While they are, the automation doesn't pause
+ *   itself: a cause that needs a person is told at once, once, and one that
+ *   may pass is told only for the events whose 24 hours are over. Those wait
+ *   for a person, and the automation then pauses itself if nothing else is
+ *   tried again and the same cause still stops every run.
  *
  * The notice is withdrawn when a later run succeeds or a person resumes,
  * pauses or deletes the schedule. Only scheduled (not manual) runs count, and
@@ -60,6 +67,14 @@ type Blocker = { reason: string; text: string };
 
 const RESUME = "then resume the schedule.";
 
+/** A blocker's text for an automation that isn't paused. */
+function withoutResume(text: string): string {
+  return text.replace(`, ${RESUME}`, ".");
+}
+
+/** The reason of a notice that is only about events nobody can tell the fate of. */
+const EVENTS_UNDECIDED = "scheduled_events_undecided";
+
 /**
  * The person a schedule runs as no longer holds the exact access it was saved
  * with (their organization membership changed, was suspended, or they left the
@@ -75,7 +90,7 @@ const NON_RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
   machine_target_unavailable: `The machine it runs on is no longer available. Choose another machine or reconnect this one, ${RESUME}`,
   machine_enrollment_inactive: `The machine it runs on is disconnected. Reconnect the machine, ${RESUME}`,
   rig_version_unavailable: `Its rig has no usable version. Publish a rig version or edit the schedule, ${RESUME}`,
-  scheduled_model_unavailable: `Its model is no longer available. Edit the schedule to choose another model, ${RESUME}`,
+  scheduled_model_unavailable: `Its model isn't available to it: the model was removed, or only a personal account its runs can't use serves it. Edit the schedule to choose another model, ${RESUME}`,
 };
 
 const RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
@@ -215,14 +230,15 @@ function turnFailureText(
 }
 
 /**
- * What became of the events that started these runs, or nothing when none did.
- * A run uses up its event whatever its outcome: one that never started did
- * nothing with it, one that failed under way may have done part of the work.
+ * What became of the events these runs used up, or nothing when none did. One
+ * that failed under way may have done part of the work. Events that came back
+ * from their run are told of while they are tried again, or once they aren't.
  */
 function eventsText(runs: readonly ScheduledTaskBlockerRun[]): string {
-  const count = runs.filter((run) => run.event).length;
+  const used = runs.filter((run) => run.event && !run.gaveBack);
+  const count = used.length;
   if (count === 0) return "";
-  const started = runs.some((run) => run.event && run.error === "scheduled_turn_failed");
+  const started = used.some((run) => run.error === "scheduled_turn_failed");
   if (count === 1) {
     return started
       ? " The event that started it may not have been handled and isn't tried again."
@@ -503,10 +519,141 @@ function withEvents<B extends Blocker | null>(
   return blocker && { ...blocker, text: `${blocker.text}${eventsText(runs)}` };
 }
 
-/** The pure review of one schedule's newest settled scheduled run. */
+const NOTHING_HELD: ScheduledTaskHeldEvents = {
+  retrying: 0,
+  waiting: 0,
+  untold: 0,
+  reason: null,
+  undecided: 0,
+};
+
+/** Why the last attempt for a held event ended, for a cause that isn't a hard blocker. */
+function lastAttemptText(reason: string | null, latest: ScheduledTaskBlockerRun): string {
+  const failure = latest.error === reason ? turnFailureText(latest.turnFailure) : null;
+  if (failure) return `The last attempt failed because ${failure.cause}. ${failure.fix}`;
+  if (reason === "scheduled_workspace_paused") {
+    return "The last attempt was skipped because the workspace's agent activity was paused.";
+  }
+  const refusal = RETRYABLE_REFUSAL_TEXT[reason ?? ""];
+  return refusal
+    ? `The last attempt was skipped because ${refusal}.`
+    : "The last attempt couldn't start.";
+}
+
+/**
+ * Tell the owner about events whose 24 hours are over: only a person can start
+ * them now. Told once while some of them wait; more of them only change the
+ * count the automation shows.
+ */
+function waitingEventsDecision(
+  facts: ScheduledTaskBlockerFacts,
+  held: ScheduledTaskHeldEvents,
+  hard: Blocker | null,
+): ScheduledTaskBlockerDecision {
+  const { review } = facts;
+  const latest = facts.runs[0]!;
+  const pauses = hard !== null && held.retrying === 0 && latest.error === held.reason;
+  const one = held.waiting === 1;
+  const events = `${
+    one
+      ? "1 event wasn't handled within 24 hours and isn't tried again by itself."
+      : `${held.waiting} events weren't handled within 24 hours and aren't tried again by themselves.`
+  } ${pauses ? "Once the automation is on again, you can" : "Open the automation to"} run or dismiss ${one ? "it" : "them"}${pauses ? " there" : ""}.`;
+  const cause =
+    hard && latest.error === held.reason
+      ? pauses
+        ? hard.text
+        : withoutResume(hard.text)
+      : lastAttemptText(held.reason, latest);
+  const blocker = {
+    reason: hard?.reason ?? held.reason ?? latest.error ?? latest.status,
+    text: `${cause} ${events}`,
+  };
+  const state = pauses ? "paused" : "notified";
+  const known = held.waiting > held.untold;
+  if (!pauses && known && review?.state === "notified" && review.blockedRunId) {
+    return {
+      kind: "block",
+      state,
+      reason: review.reason ?? blocker.reason,
+      message: blocker.text,
+      blockedRunId: review.blockedRunId,
+      blockedSince: review.blockedSince ?? latest.createdAt,
+      reviewedRunId: null,
+      notice: null,
+      eventsTold: true,
+    };
+  }
+  return {
+    kind: "block",
+    state,
+    reason: blocker.reason,
+    message: blocker.text,
+    blockedRunId: latest.id,
+    blockedSince: latest.createdAt,
+    // Unless it pauses, the latest run is still judged by itself.
+    reviewedRunId: pauses ? latest.id : null,
+    notice: notice(facts, latest, state, blocker),
+    requireInboxNotice: true,
+    eventsTold: true,
+  };
+}
+
+/** Add to a decision that nobody can tell whether some events were handled. */
+function withUndecidedEvents(
+  facts: ScheduledTaskBlockerFacts,
+  undecided: number,
+  decision: ScheduledTaskBlockerDecision,
+): ScheduledTaskBlockerDecision {
+  // A notice is withdrawn first; these events are told at the next review.
+  if (decision.kind === "clear") return decision;
+  const latest = facts.runs[0]!;
+  // Its own text already says that the event may not have been handled.
+  if (decision.kind === "block" && latest.event && !latest.gaveBack) {
+    return { ...decision, eventsTold: true };
+  }
+  const text =
+    undecided === 1
+      ? "1 event may not have been handled: the chat it ran in can't be checked, so it isn't tried again."
+      : `${undecided} events may not have been handled: the chats they ran in can't be checked, so they aren't tried again.`;
+  if (decision.kind === "none" && facts.review?.reason === EVENTS_UNDECIDED) {
+    return { ...decision, eventsTold: true };
+  }
+  const blocker = {
+    reason: decision.kind === "block" ? decision.reason : EVENTS_UNDECIDED,
+    text: decision.kind === "block" ? `${decision.message} ${text}` : text,
+  };
+  const state = decision.kind === "block" ? decision.state : "notified";
+  return {
+    kind: "block",
+    state,
+    reason: blocker.reason,
+    message: blocker.text,
+    blockedRunId: decision.kind === "block" ? decision.blockedRunId : latest.id,
+    blockedSince: decision.kind === "block" ? decision.blockedSince : latest.createdAt,
+    reviewedRunId: decision.reviewedRunId,
+    notice: notice(facts, latest, state, blocker),
+    requireInboxNotice: true,
+    eventsTold: true,
+  };
+}
+
+/** The pure review of one schedule's newest settled scheduled run and the events it holds. */
 export function decideScheduledTaskBlocker(
   facts: ScheduledTaskBlockerFacts,
 ): ScheduledTaskBlockerDecision {
+  const undecided = facts.held?.undecided ?? 0;
+  const decision = decideWithoutUndecidedEvents(facts);
+  if (undecided === 0 || facts.task.status !== "active" || facts.task.deleted) return decision;
+  return facts.runs.length === 0
+    ? { kind: "none", reviewedRunId: null, eventsTold: true }
+    : withUndecidedEvents(facts, undecided, decision);
+}
+
+function decideWithoutUndecidedEvents(
+  facts: ScheduledTaskBlockerFacts,
+): ScheduledTaskBlockerDecision {
+  const held = facts.held ?? NOTHING_HELD;
   const { task, review, runs } = facts;
   const blocked = review !== null && review.state !== "clear";
   // A person acted: resumed a self-paused schedule, or paused or deleted one
@@ -520,17 +667,42 @@ export function decideScheduledTaskBlocker(
   }
   if (task.status !== "active") return none(null);
   const latest = runs[0];
+  // Runs before the last edit or resume say nothing about the schedule now.
+  const current = (run: ScheduledTaskBlockerRun) => run.createdAt >= task.updatedAt;
+  const hardCause = latest && current(latest) ? scheduledRunHardBlocker(task, latest) : null;
+  if (held.untold > 0) {
+    // Without any run to point at, the automation itself still shows them.
+    return latest
+      ? waitingEventsDecision(facts, held, hardCause)
+      : { kind: "none", reviewedRunId: null, eventsTold: true };
+  }
   if (!latest || !SETTLED.has(latest.status) || latest.id === review?.reviewedRunId) {
     return none(null);
   }
   if (latest.status === "succeeded") {
-    return review?.state === "notified"
+    // Events only a person can start keep their notice until one does.
+    return review?.state === "notified" && held.waiting === 0
       ? { kind: "clear", reviewedRunId: latest.id }
       : none(latest.id);
   }
-  // Runs before the last edit or resume say nothing about the schedule now.
-  const current = (run: ScheduledTaskBlockerRun) => run.createdAt >= task.updatedAt;
-  const hard = withEvents(current(latest) ? scheduledRunHardBlocker(task, latest) : null, [latest]);
+  const hard = withEvents(hardCause, [latest]);
+  if (hard && (latest.gaveBack || held.retrying > 0)) {
+    if (review?.state === "notified" && review.reason === hard.reason) return none(latest.id);
+    const told = {
+      reason: hard.reason,
+      text: `${withoutResume(hard.text)} Its waiting events are tried again for up to 24 hours, so they are handled once that is fixed.`,
+    };
+    return {
+      kind: "block",
+      state: "notified",
+      reason: told.reason,
+      message: told.text,
+      blockedRunId: latest.id,
+      blockedSince: latest.createdAt,
+      reviewedRunId: latest.id,
+      notice: notice(facts, latest, "notified", told),
+    };
+  }
   if (hard) {
     return {
       kind: "block",
@@ -543,7 +715,8 @@ export function decideScheduledTaskBlocker(
       notice: notice(facts, latest, "paused", hard),
     };
   }
-  if (review?.state === "notified") return none(latest.id);
+  // It may pass, and its events are tried again until then.
+  if (review?.state === "notified" || latest.gaveBack) return none(latest.id);
   const cadence = scheduledTaskBlockerCadence(task.schedule, latest, task.events);
   const streak: ScheduledTaskBlockerRun[] = [];
   for (const run of runs) {

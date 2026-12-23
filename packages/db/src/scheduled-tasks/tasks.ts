@@ -21,6 +21,7 @@ import * as schema from "../schema";
 import { sharedPoolSubscriptionAuthoritySnapshotsInTransaction } from "../accepted-subscription-authority";
 import { canonicalSecretPermissions } from "../canonical-secret-permissions";
 import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
+import { retryHeldEvents } from "../event-triggers/held-events";
 import { wakeScheduledTaskEventSubscriptions } from "../event-triggers/subscriptions";
 import { cloneExternalLinkTaskAuthority } from "../external-link-work";
 import { enqueueScheduledTaskScheduleReconciliation } from "../scheduled-task-lifecycle";
@@ -389,6 +390,7 @@ export async function updateScheduledTask(
         authorityRevision: schema.scheduledTasks.authorityRevision,
         executionDigest: schema.scheduledTasks.executionDigest,
         creatorFirstPartyMcpTools: schema.scheduledTasks.creatorFirstPartyMcpTools,
+        status: schema.scheduledTasks.status,
       })
       .from(schema.scheduledTasks)
       .where(
@@ -515,6 +517,14 @@ export async function updateScheduledTask(
           taskAuthorityRevision: row.authorityRevision,
         },
       ]);
+    }
+    // What its next runs do changed, or it was turned on: what stopped the
+    // events it still holds may be fixed, so they are tried again now.
+    if (
+      row.status === "active" &&
+      (input.refreshPersonalResourceAuthority || previousLinkRevision?.status !== "active")
+    ) {
+      await retryHeldEvents(scopedDb, { workspaceId, taskId, requested: false });
     }
     const mapped = mapScheduledTask(row);
     if (input.captureLinkAuthority) await input.captureLinkAuthority(scopedDb, mapped);
