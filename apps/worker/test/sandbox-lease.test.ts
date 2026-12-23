@@ -115,10 +115,7 @@ import {
   type SweepModalOrphansFn,
   type TerminateBoxFn,
 } from "../src/activities/sandbox-lease/types";
-import {
-  maybePersistWarmWorkspaceSnapshot,
-  persistSandboxDeadlineRotationCheckpoint,
-} from "../src/sandbox-resume/workspace-snapshot";
+import { maybePersistWarmWorkspaceSnapshot } from "../src/sandbox-resume/workspace-snapshot";
 import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import type { ActivityServices } from "../src/activities/types";
 
@@ -7350,12 +7347,8 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     }
   }, 180_000);
 
-  // The orderly provider-deadline rotation checkpoint (the turn-side path that
-  // licenses SandboxDeadlineRotationError): rotation requested mid-turn with
-  // the holder intact checkpoints; with the holder missing at the same
-  // epoch/instance the defense-in-depth reinstate makes the checkpoint succeed
-  // instead of silently skipping on `attempt_fenced`; a changed epoch never
-  // captures and never inserts a holder.
+  // A lease whose provider deadline asked for rotation can still be captured by
+  // the turn that holds it, and by nobody once that holder is gone.
   function modalCheckpointSession(snapshotId: string) {
     let captureCalls = 0;
     return {
@@ -7379,7 +7372,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     };
   }
 
-  test("(1b-rotation-checkpoint) rotation requested with the holder intact produces the orderly checkpoint", async () => {
+  test("(1b-rotation) a requested rotation still allows a capture while the holder is intact", async () => {
     if (!available) return;
     const ids = await freshWorkspace();
     const attempt = await freshWarmSnapshotAttempt(ids);
@@ -7404,7 +7397,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       update sandbox_leases set rotation_requested_at = now(), rotation_reason = 'provider_deadline'
       where id = ${leaseId}`;
     const box = modalCheckpointSession("im-rotation-intact");
-    const result = await persistSandboxDeadlineRotationCheckpoint(
+    const captured = await maybePersistWarmWorkspaceSnapshot(
       {
         db,
         settings: testSettings({ sandboxSnapshotIntervalMs: 1, sandboxSnapshotTimeoutMs: 5_000 }),
@@ -7418,12 +7411,13 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         sandboxGroupId: ids.groupId,
       },
       box.session,
-      { leaseEpoch: 21, instanceId },
+      21,
+      undefined,
+      true,
     );
-    expect(result.holder).toBe("present");
-    expect(result.checkpointed).toBe(true);
+    expect(captured).toBe(true);
     expect(box.captures()).toBe(1);
-    expect(result.lease).toMatchObject({
+    expect(await readLease(db, ids.workspaceId, ids.groupId)).toMatchObject({
       liveness: "warm",
       leaseEpoch: 21,
       archiveComplete: true,
@@ -7432,7 +7426,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     expect(await holderCount(ids.workspaceId, ids.groupId, "turn")).toBe(1);
   }, 60_000);
 
-  test("(1b-rotation-checkpoint-lost-holder) a lost holder at the same epoch/instance is reinstated so the checkpoint still succeeds", async () => {
+  test("(1b-rotation-lost-holder) a requested rotation cannot be captured once the holder is lost", async () => {
     if (!available) return;
     const ids = await freshWorkspace();
     const attempt = await freshWarmSnapshotAttempt(ids);
@@ -7470,90 +7464,12 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       sandboxSnapshotIntervalMs: 1,
       sandboxSnapshotTimeoutMs: 5_000,
     });
-    // Without reinstatement the warm capture cannot claim (attempt_fenced).
+    // The warm capture claim requires exactly this turn's holder (attempt_fenced).
     expect(
       await maybePersistWarmWorkspaceSnapshot({ db, settings }, baseIds, box.session, 22),
     ).toBe(false);
     expect(box.captures()).toBe(0);
 
-    const result = await persistSandboxDeadlineRotationCheckpoint(
-      { db, settings },
-      baseIds,
-      box.session,
-      { leaseEpoch: 22, instanceId },
-    );
-    expect(result.holder).toBe("reinstated");
-    expect(result.checkpointed).toBe(true);
-    expect(box.captures()).toBe(1);
-    expect(await holderCount(ids.workspaceId, ids.groupId, "turn")).toBe(1);
-    expect(result.lease).toMatchObject({
-      liveness: "warm",
-      leaseEpoch: 22,
-      instanceId,
-      archiveComplete: true,
-    });
-    // A second pass is idempotent: holder present, no extra provider capture.
-    const again = await persistSandboxDeadlineRotationCheckpoint(
-      { db, settings },
-      baseIds,
-      box.session,
-      { leaseEpoch: 22, instanceId },
-    );
-    expect(again.holder).toBe("present");
-    expect(again.checkpointed).toBe(true);
-    expect(box.captures()).toBe(1);
-  }, 60_000);
-
-  test("(1b-rotation-checkpoint-fenced) a changed epoch/instance never captures and never reinstates a holder", async () => {
-    if (!available) return;
-    const ids = await freshWorkspace();
-    const attempt = await freshWarmSnapshotAttempt(ids);
-    ids.groupId = attempt.sandboxGroupId;
-    const instanceId = "box-rotation-fenced";
-    const leaseId = await insertLease(ids, {
-      liveness: "warm",
-      refcount: 0,
-      turnHolders: 0,
-      leaseEpoch: 23,
-      expiresInMs: 600_000,
-      instanceId,
-      backend: "modal",
-      resumeBackendId: "modal",
-      resumeState: {
-        backendId: "modal",
-        sessionState: { providerState: { sandboxId: instanceId } },
-      },
-    });
-    await admin`
-      update sandbox_leases set rotation_requested_at = now(), rotation_reason = 'provider_deadline'
-      where id = ${leaseId}`;
-    const box = modalCheckpointSession("im-rotation-fenced");
-    const settings = testSettings({
-      sandboxSnapshotIntervalMs: 1,
-      sandboxSnapshotTimeoutMs: 5_000,
-    });
-    const baseIds = {
-      accountId: ids.accountId,
-      workspaceId: ids.workspaceId,
-      sessionId: attempt.sessionId,
-      turnId: attempt.turnId,
-      attemptId: attempt.attemptId,
-      sandboxGroupId: ids.groupId,
-    };
-    for (const expected of [
-      { leaseEpoch: 22, instanceId },
-      { leaseEpoch: 23, instanceId: "box-someone-else" },
-    ]) {
-      const result = await persistSandboxDeadlineRotationCheckpoint(
-        { db, settings },
-        baseIds,
-        box.session,
-        expected,
-      );
-      expect(result.holder).toBe("lease_fenced");
-      expect(result.checkpointed).toBe(false);
-    }
-    expect(box.captures()).toBe(0);
     expect(await holderCount(ids.workspaceId, ids.groupId, "turn")).toBe(0);
   }, 60_000);
 

@@ -2,7 +2,6 @@ export * from "./auth";
 export * from "./graphql";
 export * from "./http";
 export * from "./logo-asset";
-export * from "./mcp-manifest";
 export * from "./mcp-icons";
 export * from "./mcp-bridge";
 export * from "./nango";
