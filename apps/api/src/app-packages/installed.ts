@@ -7,7 +7,7 @@ import type {
 } from "@opengeni/contracts";
 import { readSkill, type ApiRouteDeps } from "@opengeni/core";
 import { getAppPackageInstall, getScheduledTask, type AppPackageInstall } from "@opengeni/db";
-import { reason } from "./service";
+import { reason } from "./errors";
 
 /**
  * What an app installed from a package carries beyond its version and data

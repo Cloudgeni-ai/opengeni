@@ -160,6 +160,7 @@ export * from "./domain/credential-profiles";
 export * from "./rigs";
 export * from "./domain/event-triggers";
 
+export { listOwnConnectionMetadata, turnOnOwnLoginHere } from "./domain/own-connection-metadata";
 export * from "./domain/personal-connection-delegations";
 export * from "./domain/personal-github-repository-access";
 export * from "./domain/personal-github-reader";

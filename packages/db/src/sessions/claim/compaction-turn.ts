@@ -17,12 +17,14 @@ import {
   parseAcceptedMcpAccountBindings,
   parseConnectionAccountIntent,
 } from "../../mcp-account-bindings";
+import { lacksPersonalGitHubForResources } from "../../personal-github-delegation-projection";
 import { serializeEffectiveSessionControl } from "../../session-control/discovery-control";
 import { withEffectiveSessionPolicy } from "../../session-execution-policy";
 import { SessionTurnAuthorityCopyError, insertSessionTurn } from "../../session-turn-creation";
 import { parsedPersonalConnectionDelegations } from "../../session-turn-mapping";
 import { subscriptionAuthorityV2OrEmpty } from "../../subscription-core-acceptance-authority";
 import type { FrozenTurnInitiator } from "../../turn-initiator";
+import { namedSubjectLeftWorkspace } from "../../workspaces/authority";
 import {
   CompactionConnectionAccountRefusal,
   unresolvedConnectionAccountsRecord,
@@ -135,7 +137,17 @@ export async function claimCompactionTurn(
       principal.kind === "subject" &&
       principal.subjectId === compactionInitiatingHumanSubjectId &&
       (claimedSession.visibility !== "user_private" ||
-        principal.subjectId === claimedSession.ownerSubjectId?.trim());
+        principal.subjectId === claimedSession.ownerSubjectId?.trim()) &&
+      // The resolution refuses the repositories of a person who has left as a
+      // whole, which would leave out the shared accounts too.
+      !(
+        lacksPersonalGitHubForResources([], claimedSession.resources) &&
+        (await namedSubjectLeftWorkspace(tx, {
+          accountId: claimedSession.accountId,
+          workspaceId,
+          subjectId: principal.subjectId,
+        }))
+      );
     const intent: ConnectionAccountIntent =
       principal.kind === "subject" && !principalMayLend
         ? { ...compactionConnectionAccountIntent, principal: { kind: "none" } }

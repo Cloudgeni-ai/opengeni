@@ -1,5 +1,5 @@
-// A turn's claim starts its post-claim reads together, each in its own
-// root-pool transaction, so they need that many connections at once. The turn
+// A turn's claim starts its post-claim reads together, in a few root-pool
+// transactions, so they need that many connections at once. The turn
 // worker keeps a floor of connections open between turns for exactly this:
 // a read that finds none idle waits for a new connection (TLS and login, 50 to
 // 100 ms in production) before its first statement, and the read that waits is
@@ -227,14 +227,13 @@ test("a claim on the turn worker's warm pool opens no connection before turn.sta
   expect(await connectionsOpenedBeforeTurnStarted(warm)).toBe(0);
 });
 
-test("the claim's own reads run on seven connections at once", async () => {
-  // The turn worker's floor is these seven plus one for the entitlement read
-  // a Codex subscription turn starts beside them. If seven stops being enough,
-  // the claim gained a parallel read: raise the floor in
-  // apps/worker/src/database-pool.ts, or start the new read on a connection
-  // another read has finished with.
-  expect(await connectionsOpenedBeforeTurnStarted(7)).toBe(0);
-  // Four was the floor before; the reads that found no idle connection waited
-  // for a new one.
+test("the claim's own reads run on five connections at once", async () => {
+  // Reads of the same scope share a transaction; this many are open at once.
+  // If five stops being enough, the claim gained a read of its own: let it share
+  // one, or start it on a connection another read has finished with. The floor
+  // in apps/worker/src/database-pool.ts leaves room for the entitlement read a
+  // Codex subscription turn starts beside them.
+  expect(await connectionsOpenedBeforeTurnStarted(5)).toBe(0);
+  // One fewer is not enough: a read waits for a new connection.
   expect(await connectionsOpenedBeforeTurnStarted(4)).toBeGreaterThan(0);
 });

@@ -33,7 +33,7 @@ import type { AppDependencies } from "../dependencies";
 import { releaseAdmissionBlocksAfterAccessChange } from "./admission-release";
 import { buildCapabilityCatalog } from "../domain/capabilities/catalog";
 import { enableCapability } from "../domain/capabilities/enable";
-import { listOwnConnectionMetadata } from "../domain/personal-connection-delegations";
+import { listOwnConnectionMetadata } from "../domain/own-connection-metadata";
 import {
   loginConnectorEndpoint,
   loginConnectorTurnedOn,

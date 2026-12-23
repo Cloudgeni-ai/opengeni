@@ -14,6 +14,7 @@ import {
 import { digestCodemodeOperationRequest } from "@opengeni/codemode";
 import { and, eq, sql } from "drizzle-orm";
 import { loadVerifiedAttemptToolCatalogTx } from "./attempt-tool-catalogs";
+import { lockTurnBudgetTx, readTurnBudgetTx, type TurnBudgetMode } from "./codemode-turn-budget";
 import type { Database } from "./database";
 import { withRlsContext } from "./database";
 import {
@@ -28,8 +29,6 @@ import {
 import { runIdempotentPersistenceTransaction } from "./persistence-errors";
 import * as schema from "./schema";
 import { sent } from "./sent-together";
-
-const MAX_ACTIVE_CODEMODE_CALLS = 128;
 
 export class CodemodeOperationConflictError extends Error {
   readonly code = "codemode_operation_conflict";
@@ -107,11 +106,11 @@ export type SubmitCodemodeOperationInput = {
  * submission of identical bytes is free and returns the same row; repurposing
  * the id fails. Admission reads the turn and attempt under the shared
  * admission fence, so it never queues behind other admissions on the session
- * row. A new operation consumes the turn's active-operation budget, so its
- * admission serializes per turn on the budget mutex, which it takes before any
- * row lock: a submit waiting for the mutex holds no session, turn or attempt
- * lock, and an event append of the session waits for at most the one
- * admission that holds the mutex, never for the queue behind it.
+ * row. A new operation consumes the turn's active-operation budget, whose lock
+ * it takes before any row lock: a submit waiting for the budget holds no
+ * session, turn or attempt lock, and an event append of the session never waits
+ * for a queue behind it. Admissions share the budget until its last places,
+ * which are given out one at a time (codemode-turn-budget.ts).
  */
 export async function submitCodemodeOperation(
   db: Database,
@@ -121,6 +120,20 @@ export async function submitCodemodeOperation(
   if (call.caller.kind !== "codemode") throw new CodemodeOperationNotExecutableError();
   assertJsonBytes(call.arguments, CODEMODE_ARGUMENTS_MAX_BYTES, "arguments");
   const requestDigest = digestCodemodeOperationRequest(call);
+  return (
+    (await admitCodemodeOperation(db, input, call, requestDigest, "shared")) ??
+    (await admitCodemodeOperation(db, input, call, requestDigest, "exclusive"))!
+  );
+}
+
+/** Null when only the exclusive budget lock can tell whether the operation still fits. */
+async function admitCodemodeOperation(
+  db: Database,
+  input: SubmitCodemodeOperationInput,
+  call: AttemptToolCallValue,
+  requestDigest: string,
+  budget: TurnBudgetMode,
+): Promise<{ operation: CodemodeOperationValue; created: boolean } | null> {
   // The whole admission is one idempotent transaction keyed by the
   // caller-owned operation id (identical bytes replay the same row), so a
   // deadlock/serialization victim rolls back completely and is retried here
@@ -143,7 +156,7 @@ export async function submitCodemodeOperation(
         `),
           );
           // A replay of an existing id consumes no budget: it takes the
-          // admission fence without the per-turn mutex. The operation lock
+          // admission fence without the turn's budget. The operation lock
           // above keeps the id's absence stable until this transaction ends.
           const readingKnown = sent(
             tx
@@ -155,7 +168,7 @@ export async function submitCodemodeOperation(
           await lockingOperation;
           const [known] = await readingKnown;
           // A stored catalog never changes, so it is read and verified before
-          // the turn's mutex rather than while other calls wait for it.
+          // the turn's budget rather than while other calls wait for it.
           const catalog = known
             ? null
             : await loadVerifiedAttemptToolCatalogTx(tx, {
@@ -163,31 +176,22 @@ export async function submitCodemodeOperation(
                 attemptId: input.attemptId,
                 digest: call.catalogDigest,
               });
-          // The per-turn budget mutex comes before every row lock. Taken
-          // after the shared admission fence, each submit queued on it kept
-          // the session, turn and attempt share-locked while it waited, so
-          // a burst of parallel calls held off the session's event appends
-          // (which lock those rows for update) until the whole queue had
-          // drained. It covers the count and insert below until commit, and
-          // everything up to the insert is sent behind it at once.
+          // The budget comes before every row lock. Taken after the shared
+          // admission fence, each submit queued on it would keep the session,
+          // turn and attempt share-locked, and hold off the session's event
+          // appends (which lock those rows for update). It lasts until commit,
+          // and everything up to the insert is sent behind it at once.
           const lockingBudget = known
             ? null
-            : sent(
-                tx.execute(sql`
-          select pg_advisory_xact_lock(
-            hashtextextended(${`codemode-turn-budget:${input.workspaceId}:${input.turnId}`}, 0)
-          )
-        `),
-              );
+            : lockTurnBudgetTx(tx, input, call.operationId, budget);
           let readingExisting!: ReturnType<typeof lockCodemodeCall>;
-          let readingActive!: ReturnType<typeof readActiveCodemodeCalls>;
+          let readingRoom!: ReturnType<typeof readTurnBudgetTx>;
           const fencing = sent(
             lockTurnAttemptAdmissionFenceTx(tx, {
               ...input,
               behindLocks: () => {
                 readingExisting = lockCodemodeCall(tx, call.operationId);
-                // Under the budget mutex; completed receipts never consume it.
-                readingActive = readActiveCodemodeCalls(tx, input);
+                readingRoom = readTurnBudgetTx(tx, input, budget);
               },
             }),
           );
@@ -206,7 +210,7 @@ export async function submitCodemodeOperation(
           }
           if (known) {
             // Removed after the first read (its turn's cascade). Nothing to
-            // replay; the next attempt re-reads and takes the budget mutex.
+            // replay; the next attempt re-reads and takes the budget.
             throw new CodemodeOperationNotExecutableError();
           }
 
@@ -233,8 +237,9 @@ export async function submitCodemodeOperation(
             throw new CodemodeToolApprovalRequiredError();
           }
 
-          const active = await readingActive;
-          if (active.length >= MAX_ACTIVE_CODEMODE_CALLS) throw new CodemodeOperationLimitError();
+          const room = await readingRoom;
+          if (room === "full") throw new CodemodeOperationLimitError();
+          if (room === "unsure") return null;
 
           const [created] = await tx
             .insert(schema.sessionAttemptCodemodeCalls)
@@ -706,23 +711,6 @@ function lockCodemodeCall(tx: Database, operationId: string) {
       .where(eq(schema.sessionAttemptCodemodeCalls.operationId, operationId))
       .for("update")
       .limit(1),
-  );
-}
-
-/** The turn's unfinished calls, up to its budget, sent at once. */
-function readActiveCodemodeCalls(tx: Database, input: { workspaceId: string; turnId: string }) {
-  return sent(
-    tx
-      .select({ operationId: schema.sessionAttemptCodemodeCalls.operationId })
-      .from(schema.sessionAttemptCodemodeCalls)
-      .where(
-        and(
-          eq(schema.sessionAttemptCodemodeCalls.workspaceId, input.workspaceId),
-          eq(schema.sessionAttemptCodemodeCalls.turnId, input.turnId),
-          sql`${schema.sessionAttemptCodemodeCalls.state} in ('queued', 'running', 'waiting_for_approval')`,
-        ),
-      )
-      .limit(MAX_ACTIVE_CODEMODE_CALLS),
   );
 }
 

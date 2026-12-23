@@ -19,6 +19,7 @@ import {
   querySelfhostedOp,
   replayConnectedCommandOutput,
   subjectFor,
+  withoutWaking,
 } from "@opengeni/runtime/sandbox";
 import { captureConnectedCommandOutput } from "../../sandbox-routing";
 import type { ControlActivityServices as ActivityServices } from "../types";
@@ -40,7 +41,10 @@ import {
 
 /** Drain the durable terminal-output obligation independently of the launching
  * attempt or model completion notice. Existing terminal rows receive no inferred
- * receipt: they must replay and capture all retained bytes before any final ACK. */
+ * receipt: they must replay and capture all retained bytes before any final ACK.
+ * This is housekeeping, so each request is sent once: a runner that is not
+ * there is asked again on a later pass. Waiting for each to reconnect would hold
+ * up the rest of the maintenance pass. */
 export async function reconcileConnectedCommandOutputReleases(
   db: ActivityServices["db"],
   settings: ActivityServices["settings"],
@@ -50,8 +54,9 @@ export async function reconcileConnectedCommandOutputReleases(
 ): Promise<void> {
   const dueBefore = new Date();
   const deadline = Date.now() + settings.sandboxLeaseReaperPeriodMs;
-  const controlRpc =
-    controlRpcOverride ?? new NatsControlRpc(async () => bus.getRequestConnection());
+  const controlRpc = withoutWaking(
+    controlRpcOverride ?? new NatsControlRpc(async () => bus.getRequestConnection()),
+  );
   const lookups: ConnectedOutputReleaseLookups = { runners: new Map(), modes: new Map() };
   do {
     let claims: Awaited<ReturnType<typeof claimConnectedCommandOutputReleases>>;

@@ -23,7 +23,6 @@ import {
   resolveWorkspaceDefaultSandboxImage,
   UpdateWorkspaceWebhookRequest,
   WorkspaceCredentialProvider,
-  WorkspaceAwsRole,
   WorkspaceWebhook,
   WorkspaceWebhookDelivery,
   type AccessGrant,
@@ -66,7 +65,6 @@ import {
   withCredentialProviderConfigurationLock,
   WorkspaceWebhookLimitError,
   WorkspaceAwsRoleFederationChangedError,
-  type WorkspaceAwsRoleRow,
   type WorkspaceCredentialProviderRow,
   type WorkspaceWebhookDeliveryRow,
   type WorkspaceWebhookRow,
@@ -76,6 +74,8 @@ import { sendIntegrationEndpointTest } from "../integration-endpoint-test";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { awsRoleProjection, newAwsExternalId } from "./workspace-aws-role";
+import { integrationBody } from "./integration-body";
 
 export function newIntegrationSecret(prefix: string): string {
   return `${prefix}_${randomBytes(32).toString("base64url")}`;
@@ -137,48 +137,6 @@ function providerProjection(row: WorkspaceCredentialProviderRow): WorkspaceCrede
     ...integrationProviderFields(row),
     workspaceId: row.workspaceId,
   });
-}
-
-export function awsRoleProjection(row: WorkspaceAwsRoleRow): WorkspaceAwsRole {
-  return WorkspaceAwsRole.parse({
-    workspaceId: row.workspaceId,
-    roleArn: row.roleArn,
-    externalId: row.externalId,
-    region: row.region,
-    durationSeconds: row.durationSeconds,
-    enabled: row.enabled,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  });
-}
-
-/** Unique per workspace and chosen by Opengeni, never by a tenant (confused deputy). */
-export function newAwsExternalId(): string {
-  return `opengeni-${randomBytes(16).toString("hex")}`;
-}
-
-export async function integrationBody<T extends z.ZodTypeAny>(
-  c: Context,
-  schema: T,
-  invalidStatus: 400 | 422 = 400,
-): Promise<z.output<T>> {
-  const parsed = schema.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) {
-    throw new HTTPException(invalidStatus, { message: firstIssueMessage(parsed.error.issues) });
-  }
-  return parsed.data;
-}
-
-/** For a union, the message from the shape the body came closest to. */
-function firstIssueMessage(issues: readonly z.core.$ZodIssue[]): string {
-  const [issue] = issues;
-  if (issue?.code === "invalid_union" && issue.errors.length > 0) {
-    const closest = issue.errors.reduce((best, branch) =>
-      branch.length > 0 && (best.length === 0 || branch.length < best.length) ? branch : best,
-    );
-    if (closest.length > 0) return firstIssueMessage(closest);
-  }
-  return issue?.message ?? "Invalid request";
 }
 
 export function integrationRouteConfiguration(

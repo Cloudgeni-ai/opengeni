@@ -4,20 +4,12 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
 import {
-  aggregateModelCallFacts,
-  aggregateModelCallFactsByDay,
-  aggregateModelCallFactsByHour,
-  aggregateModelContextContributions,
-  aggregateRootSessionDrivers,
-  aggregateScheduleFacts,
   backfillModelCallFactsFromSessionEvents,
   createChannel,
   createDb,
   createSession,
   ensureManagedAccessForUser,
   getOrganizationPrivateSessionSettings,
-  listModelCallFacets,
-  listRecentModelCalls,
   INSIGHTS_RECENT_CALL_LIMIT,
   INSIGHTS_PROJECT_LIMIT,
   INSIGHTS_ROOT_DRIVER_LIMIT,
@@ -33,6 +25,16 @@ import {
   type WorkspaceInsightsModelBundle,
   type WorkspaceInsightsModelBundleInput,
 } from "../src";
+import {
+  aggregateModelCallFacts,
+  aggregateModelCallFactsByDay,
+  aggregateModelCallFactsByHour,
+  aggregateModelContextContributions,
+  aggregateRootSessionDrivers,
+  aggregateScheduleFacts,
+  listModelCallFacets,
+  listRecentModelCalls,
+} from "./insights-reference-reads";
 import { writerApplicationName } from "../src/application-name";
 import * as schema from "../src/schema";
 import { reconcileModelCallFactPage } from "../src/model-call-fact-reconciliation";

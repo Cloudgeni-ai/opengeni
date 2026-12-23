@@ -29,7 +29,6 @@ import {
   readPreparedBotMessage,
   enqueueMemorySlackPublication,
   getConnectionMetadata,
-  getSlackBotDeleteOperation,
   getSlackBotPostOperation,
   listMemorySlackPublications,
   markSlackBotDeleteOperationProviderStarted,
@@ -75,6 +74,7 @@ import {
 } from "../src/integrations/slack-bot/posting";
 import { verifySessionAvatarImageToken } from "../src/integrations/session-avatar-image";
 import { drainMemorySlackPublicationsOnce } from "../src/memory-slack-delivery";
+import { getSlackBotDeleteOperation } from "../../../packages/db/test/helpers/slack-rows";
 
 describe("organization bot posting from ordinary chats", () => {
   const CHANNEL = "C0ORGPOST";

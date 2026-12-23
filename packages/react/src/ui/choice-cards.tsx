@@ -19,7 +19,8 @@ export const SELECTABLE_SURFACE_CLASS =
   "border border-og-border bg-og-surface-1 transition-colors duration-[120ms] hover:bg-og-surface-2";
 
 /** The one selected highlight: brand border, brand fill at 5%. */
-export const SELECTED_SURFACE_CLASS = "border-og-accent bg-og-accent/5 hover:bg-og-accent/8";
+export const SELECTED_SURFACE_CLASS =
+  "border-og-accent bg-og-accent/5 hover:og-raised hover:bg-og-accent/8";
 
 /**
  * Classes for any selectable surface (a card, a template, a picker row), so
@@ -247,7 +248,7 @@ export function ChoiceCard({
             ? "rounded-[10px] px-2 py-2.5 hover:bg-og-surface-2 disabled:hover:bg-transparent"
             : "rounded-[14px] border px-4 py-3",
         variant === "ring" &&
-          "border-og-border bg-og-surface-1 hover:bg-og-surface-2 data-[state=checked]:border-og-accent data-[state=checked]:bg-og-accent/5 data-[state=checked]:hover:bg-og-accent/8",
+          "border-og-border bg-og-surface-1 hover:bg-og-surface-2 data-[state=checked]:border-og-accent data-[state=checked]:bg-og-accent/5 data-[state=checked]:hover:og-raised data-[state=checked]:hover:bg-og-accent/8",
         variant === "radio" && "border-og-border bg-og-surface-1 hover:bg-og-surface-2",
         variant !== "list" && "disabled:bg-og-surface-2/60 disabled:hover:bg-og-surface-2/60",
         invalid && variant !== "list" && "data-[state=unchecked]:border-og-danger/50",

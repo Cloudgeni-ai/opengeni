@@ -21,13 +21,15 @@ import {
 } from "lucide-react";
 import { type ComponentType, Fragment, type ReactNode, useId, useState } from "react";
 import { cn } from "../../lib/cn";
-import { formatClockTime, formatRelativeTime, truncate } from "../../lib/format";
+import { formatClockTime } from "../../lib/clock-time";
+import { formatRelativeTime, truncate } from "../../lib/format";
 import { type OpenGeniText, useOpenGeniText } from "../../messages/runtime";
 import { sessionStatusItemDisplayStatus } from "../../session-status-model";
 import type {
   ContextCompactionItem,
   GoalItem,
   MachineInputBatchItem,
+  MachineInputMember,
   NoticeItem,
   VideoArtifactPlaybackLoader,
   WorkerCompletionItem,
@@ -52,6 +54,7 @@ import {
   noticeTone,
 } from "../../timeline/notice-presentation";
 import type { AgentTitleParts } from "../../timeline/platform-activity-presentation";
+import { refusedUpdateText } from "../../timeline/refused-update-copy";
 import { SessionUsageLimitRow } from "../../timeline/session-usage-limit-row";
 import { formatElapsed } from "../../timeline/turn-summary";
 import { durationBetween } from "../../timeline/work-presentation";
@@ -566,13 +569,57 @@ function MachineInputRow({
   );
 }
 
-export function NoticeRow({ item }: { item: NoticeItem }) {
+/** Something this chat could not take in, so its agent never reads it: which
+ * kind it was, who sent it, and the way to that chat. */
+function RefusedUpdateRow({
+  update,
+  onOpenSession,
+}: {
+  update: MachineInputMember;
+  onOpenSession?: ((sessionId: string) => void) | undefined;
+}) {
+  const t = useOpenGeniText();
+  const enter = useEntranceAnimation();
+  const identity = useAgentIdentity();
+  return (
+    <div
+      className={cn(
+        enter && "animate-og-enter",
+        "flex items-start gap-2.5 rounded-og-md border border-og-status-failed/35 bg-og-status-failed/10 px-3.5 py-2.5 text-og-menu text-og-fg",
+      )}
+      role="status"
+      data-og-refused-update={update.kind}
+    >
+      <TriangleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-og-status-failed" />
+      <div className="min-w-0 flex-1">
+        <p className="break-words">
+          {refusedUpdateText(t, update, identity.titleFor(agentMemberSessionId(update)))}
+        </p>
+        <ChildSessionLink
+          kind={update.kind}
+          sourceId={update.sourceId}
+          onOpenSession={onOpenSession ?? identity.onOpenSession}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function NoticeRow({
+  item,
+  onOpenSession,
+}: {
+  item: NoticeItem;
+  onOpenSession?: ((sessionId: string) => void) | undefined;
+}) {
   const t = useOpenGeniText();
   const enter = useEntranceAnimation();
   if (item.allowance) return <AllowanceExhaustedRow refusal={item.allowance} />;
   if (item.sessionUsageLimit) return <SessionUsageLimitRow stop={item.sessionUsageLimit} />;
   if (item.learningRefusal) return <LearningRefusalRow refusal={item.learningRefusal} />;
   if (item.cardRequired) return <CardRequiredRow item={item} />;
+  if (item.refusedUpdate)
+    return <RefusedUpdateRow update={item.refusedUpdate} onOpenSession={onOpenSession} />;
   if (item.retriedAttempt) {
     // The turn's final outcome carries the failure that still matters; this
     // retried attempt stays one quiet step, its recorded text a click away.

@@ -936,7 +936,6 @@ export { markClassicScrollbars } from "./lib/scrollbars";
 export {
   CREDIT_EXHAUSTION_MESSAGE,
   formatBytes,
-  formatClockTime,
   formatRelativeTime,
   humanizeFailureReason,
   presentFailure,
@@ -945,6 +944,7 @@ export {
   truncate,
   tryParseJson,
 } from "./lib/format";
+export { formatClockTime } from "./lib/clock-time";
 export {
   currentProviderRecovery,
   parseProviderRecovery,

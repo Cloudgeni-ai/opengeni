@@ -4,6 +4,7 @@ import type { SessionEvent } from "@opengeni/contracts";
 import { ModelPreemption } from "@opengeni/runtime";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { startSteerWatch, type SteerWatch } from "../src/activities/agent-turn/steer-watch";
+import { shareSessionLiveEvents } from "../src/activities/session-live-events";
 
 const ids = {
   accountId: "account-steer-watch",
@@ -38,7 +39,7 @@ test("a re-armed watch notices a Steer committed while it was tripped, without w
   const yields: boolean[] = [];
   watch = await startSteerWatch({
     db: {} as opengeniDb.Database,
-    bus,
+    events: shareSessionLiveEvents(bus, ids.workspaceId, ids.sessionId),
     ...ids,
     onPending: (value) => yields.push(value),
   });
@@ -71,7 +72,7 @@ test("re-arming with no Steer waiting keeps the watch listening", async () => {
   const bus = new MemoryEventBus();
   watch = await startSteerWatch({
     db: {} as opengeniDb.Database,
-    bus,
+    events: shareSessionLiveEvents(bus, ids.workspaceId, ids.sessionId),
     ...ids,
     onPending: () => {},
   });
@@ -95,7 +96,7 @@ test("a Steer whose live event was dropped is noticed when the bus recovers", as
   const bus = new MemoryEventBus();
   watch = await startSteerWatch({
     db: {} as opengeniDb.Database,
-    bus,
+    events: shareSessionLiveEvents(bus, ids.workspaceId, ids.sessionId),
     ...ids,
     onPending: () => {},
   });

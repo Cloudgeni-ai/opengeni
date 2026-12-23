@@ -68,7 +68,7 @@ export {
   tailPeek,
   unwrapMcpOutput,
 } from "./timeline/parsers";
-export { formatClockTime } from "./lib/format";
+export { formatClockTime } from "./lib/clock-time";
 export {
   applyPatchPresentation,
   pathBasename,
@@ -242,3 +242,4 @@ export {
 } from "./usage/allowance-copy";
 export { DEFAULT_SESSION_USAGE_LIMIT_LABELS } from "./usage/session-usage-limit";
 export { learningRefusalBody, learningRefusalTitle } from "./timeline/learning-refusal-copy";
+export { refusedUpdateText } from "./timeline/refused-update-copy";

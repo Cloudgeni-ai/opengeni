@@ -1189,6 +1189,34 @@ async fn stored_image(dir: &Path) -> (PathBuf, ImageId, Arc<Counted>, Chunked) {
     (path, image, backend, store)
 }
 
+/// The store tells how long an image's file is and how much of it a fetch
+/// writes, which leaves its holes out.
+#[tokio::test]
+async fn an_image_tells_its_length_and_what_a_fetch_of_it_writes() {
+    use crate::store::Store as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image");
+    sparse(
+        &path,
+        at_chunk(16, 0),
+        &[(at_chunk(2, 1), b"boot"), (at_chunk(9, 2), b"libs")],
+    );
+    let store = Chunked::new(ChunkStore::new(
+        Arc::new(Counted::default()),
+        ObjectPath::from("t"),
+    ));
+    let image = store.put_rootfs(&path, None).await.unwrap();
+    assert_eq!(
+        store.image_size(image).await.unwrap(),
+        Some(crate::store::ImageSize {
+            length: at_chunk(16, 0),
+            written: at_chunk(2, 0),
+        })
+    );
+    let nowhere: ImageId = "ab".repeat(32).parse().unwrap();
+    assert_eq!(store.image_size(nowhere).await.unwrap(), None);
+}
+
 /// An image built over the one before shares its unchanged chunks at the
 /// same offsets (ADR 40): fetched with the one before as its seed, only
 /// the chunks that changed are downloaded (ADR 41).

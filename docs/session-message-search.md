@@ -158,7 +158,17 @@ column) usable. Workspace search picks one of two exact strategies per page:
 A GIN index returns no order, so ranking every candidate of a common literal
 would read the workspace's whole match set before the first result; the
 chunked walk avoids that. Find inside one session walks that session's primary
-key in windows of 2,000 candidates. The `pg_trgm` and `btree_gin` extensions
+key in windows of 2,000 candidates.
+
+Only the bounded probe reads the trigram index. PostgreSQL prices the other
+statements' ordered reads at a few rows, so it could choose a bitmap scan, which
+collects its whole index range before the first row: every match of the workspace
+for a search inside one session, or every event of a long session for each hit's
+check for a later copy. The search transaction therefore turns bitmap scans off
+(`enable_bitmapscan`) and the probe turns them on for its one statement, the only
+way to read a GIN index.
+
+The `pg_trgm` and `btree_gin` extensions
 must be allowed on managed services with an extension allowlist (see
 [deployment](deployment.md)).
 

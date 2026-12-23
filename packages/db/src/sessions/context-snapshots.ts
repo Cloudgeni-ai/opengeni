@@ -48,7 +48,13 @@ import {
 } from "@opengeni/contracts";
 import { type SQL, and, asc, desc, eq, gt, lt, lte, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withRlsContext, withoutSessionRlsActor } from "../database";
+import {
+  type Database,
+  rawRows,
+  withRlsContext,
+  withoutSessionRlsActor,
+  readInRlsContext,
+} from "../database";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
 import {
   orgAgentConfigSharesInstructions,
@@ -57,6 +63,7 @@ import {
 import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 import { liveSessionHistoryItem } from "../session-history-live";
 import {
+  type SessionPromptEpoch,
   readSessionPromptEpoch,
   readSessionPromptEpochSkillVersions,
   recordSessionPromptEpochSkillVersionsTx,
@@ -361,6 +368,8 @@ export async function ensureSessionTurnContextSnapshots(
       modelKey: string;
       sessionInstructions: string | null;
       skills?: readonly SkillContentVersion[];
+      /** That epoch, null for none, when the caller already read it. */
+      epoch?: SessionPromptEpoch | null;
     };
   },
 ): Promise<{
@@ -441,14 +450,18 @@ async function promptEpochSnapshotEntries(
     modelKey: string;
     sessionInstructions: string | null;
     skills?: readonly SkillContentVersion[];
+    epoch?: SessionPromptEpoch | null;
   },
 ): Promise<Array<{ channel: SessionContextChannel; input: SessionContextSnapshotInput }>> {
-  const epoch = await readSessionPromptEpoch(db, {
-    accountId: scope.accountId,
-    workspaceId: scope.workspaceId,
-    sessionId: scope.sessionId,
-    modelKey: input.modelKey,
-  });
+  const epoch =
+    input.epoch !== undefined
+      ? input.epoch
+      : await readSessionPromptEpoch(db, {
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          sessionId: scope.sessionId,
+          modelKey: input.modelKey,
+        });
   const entries: Array<{ channel: SessionContextChannel; input: SessionContextSnapshotInput }> = [
     {
       channel: SESSION_INSTRUCTIONS_CHANNEL,
@@ -586,7 +599,7 @@ export async function readSessionOrgAgentVersion(
     turn?: { turnId: string; expectedExecutionGeneration: number; expectedAttemptId: string };
   },
 ): Promise<{ agentId: string; version: number } | null> {
-  const [row] = await withRlsContext(
+  const [row] = await readInRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     (scopedDb) =>
@@ -635,7 +648,7 @@ export async function readBoundAgentRows<T extends Record<string, unknown>>(
   query: SQL,
 ): Promise<T | undefined> {
   return await withoutSessionRlsActor(() =>
-    withRlsContext(
+    readInRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (scopedDb) => (await rawRows<T>(scopedDb, query))[0],
@@ -659,7 +672,7 @@ export async function readSessionAgentPrompt(
   },
 ): Promise<SessionAgentPrompt | null> {
   const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
-  const session = await withRlsContext(db, scope, async (scopedDb) => {
+  const session = await readInRlsContext(db, scope, async (scopedDb) => {
     const [row] = await rawRows<{
       agent_id: string | null;
       revision: number | null;

@@ -1077,33 +1077,6 @@ export function capabilityMonogram(name: string): string {
   return (words[0]![0]! + words[1]![0]!).toUpperCase();
 }
 
-export function scheduleSummaryForMetadata(value: unknown): string {
-  const schedule = recordValue(value);
-  if (!schedule) {
-    return "Custom schedule";
-  }
-  const type = stringValue(schedule.type);
-  if (type === "calendar") {
-    const hour = numberValue(schedule.hour);
-    const minute = numberValue(schedule.minute);
-    const timeZone = stringValue(schedule.timeZone) ?? "UTC";
-    if (hour !== null && minute !== null) {
-      return `Calendar at ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")} ${timeZone}`;
-    }
-    return `Calendar schedule in ${timeZone}`;
-  }
-  if (type === "interval") {
-    const everySeconds = numberValue(schedule.everySeconds);
-    return everySeconds ? `Every ${everySeconds} seconds` : "Interval schedule";
-  }
-  if (type === "once") {
-    return stringValue(schedule.runAt)
-      ? `Once at ${stringValue(schedule.runAt)}`
-      : "One-time schedule";
-  }
-  return type ? `${type} schedule` : "Custom schedule";
-}
-
 function recordValue(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -1118,20 +1091,6 @@ function stringArray(value: unknown): string[] {
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-
-function numberValue(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-export function capabilityCounts(items: CapabilityCatalogItem[]): Record<CapabilityFilter, number> {
-  return {
-    all: items.length,
-    mcp: items.filter((item) => item.kind === "mcp").length,
-    api: items.filter((item) => item.kind === "api").length,
-    skill: items.filter((item) => item.kind === "skill").length,
-    plugin: items.filter((item) => item.kind === "plugin").length,
-  };
 }
 
 export function capabilityFilterLabel(kind: CapabilityFilter): string {

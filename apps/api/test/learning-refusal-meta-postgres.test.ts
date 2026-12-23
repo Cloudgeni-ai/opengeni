@@ -10,9 +10,11 @@ import {
   createDb,
   createSession,
   getAgentLearningSettings,
+  getPersonalInstructions,
   initializeSessionStartAtomically,
   saveAgentLearningSettings,
   saveKnowledgeEntry,
+  savePersonalInstructions,
   type KnowledgeContext,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -423,6 +425,61 @@ describe("learning refusal facts", () => {
       const result = await client.callTool(appendRule());
       expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
       expect(result._meta?.[LEARNING_REFUSAL_META_KEY]).toBeUndefined();
+    } finally {
+      await client.close();
+    }
+  }, 120_000);
+});
+
+describe("personal instructions of a person who lost access", () => {
+  test("the agent's tools neither show nor change them", async () => {
+    if (!app || !shared) return;
+    const client = await liveAgent(app.db, "personal", { personal: "automatic" });
+    try {
+      const { accountId, workspaceId, subjectId } = client;
+      await savePersonalInstructions(app.db, {
+        accountId,
+        workspaceId,
+        subjectId,
+        content: "PRIVATE_RULE",
+        expectedVersion: 0,
+        source: "human",
+        status: "applied",
+      });
+      const read = async () =>
+        await client.callTool({
+          name: "instruction_policy_get",
+          arguments: { target: "personal" },
+        });
+      const { revisionId } = await getPersonalInstructions(app.db, { workspaceId, subjectId });
+      const save = async () =>
+        await client.callTool({
+          name: "instruction_policy_save",
+          arguments: {
+            operationId: crypto.randomUUID(),
+            target: "personal",
+            editMode: "append",
+            content: "ADDED_RULE",
+            expectedCurrentRevisionId: revisionId,
+            expectedActivationVersion: 1,
+            reason: "The person asked to always remember it",
+          },
+        });
+      expect(JSON.stringify(await read())).toContain("PRIVATE_RULE");
+
+      await shared.admin`
+        insert into organization_memberships (account_id, subject_id, status)
+        values (${accountId}, ${subjectId}, 'suspended')`;
+      for (const result of [await read(), await save()]) {
+        expect(result.isError, JSON.stringify(result.content)).toBe(true);
+        expect(JSON.stringify(result.content)).toContain("personal_instructions_unavailable");
+        expect(JSON.stringify(result.content)).toContain("no longer has access");
+        expect(JSON.stringify(result)).not.toContain("PRIVATE_RULE");
+      }
+      expect(await getPersonalInstructions(app.db, { workspaceId, subjectId })).toMatchObject({
+        content: "PRIVATE_RULE",
+        version: 1,
+      });
     } finally {
       await client.close();
     }

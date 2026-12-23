@@ -35,7 +35,6 @@ export {
   releaseSlackBotDeleteOperationClaim,
   type CompleteSlackBotDeleteOperationResult,
   completeSlackBotDeleteOperation,
-  getSlackBotDeleteOperation,
 } from "./bot-message-operations";
 export {
   type SlackInstallationRoute,
@@ -74,7 +73,6 @@ export {
   enqueueSlackInteractionInbox,
   claimSlackInteractionInbox,
   settleSlackInteractionInbox,
-  saveSlackInteractionInboxReactionCheckpoint,
   releaseSlackInteractionInbox,
 } from "./interaction-inbox";
 export {
@@ -96,4 +94,4 @@ export {
   compareSlackMessageTs,
   listSlackThreadMessagesSinceLastInvocation,
 } from "./interactions";
-export { saveSlackBotUserLink, getSlackBotUserLink, deleteSlackBotUserLink } from "./user-links";
+export { getSlackBotUserLink, deleteSlackBotUserLink } from "./user-links";

@@ -324,48 +324,6 @@ export async function scheduledTaskIdForSchedule(
 }
 
 /**
- * Flip the recorded owner only from the expected one, recording the
- * handover's next step in the same statement. False when the row changed.
- */
-export async function compareAndSetScheduledTaskOwner(
-  tx: Database,
-  input: {
-    taskId: string;
-    from: ScheduledTaskOrchestrationBackend;
-    to: ScheduledTaskOrchestrationBackend;
-    handover: ScheduledTaskHandoverState | null;
-  },
-): Promise<boolean> {
-  const updated = await rawRows<{ task_id: string }>(
-    tx,
-    sql`
-      with flipped as (
-        update scheduled_task_orchestration
-        set backend = ${input.to},
-            handover = ${input.handover === null ? null : JSON.stringify(input.handover)}::jsonb,
-            updated_at = now()
-        where task_id = ${input.taskId}::uuid and backend = ${input.from}
-        returning task_id, account_id, workspace_id
-      ), mirrored as (
-        insert into scheduled_task_orchestration_claims (
-          task_id, account_id, workspace_id, backend, handover_pending
-        )
-        select task_id, account_id, workspace_id, ${input.to}, ${input.handover !== null}
-        from flipped
-        on conflict (task_id) do update set
-          backend = excluded.backend,
-          claim_until = null,
-          handover_pending = excluded.handover_pending,
-          updated_at = now()
-        returning task_id
-      )
-      select flipped.task_id::text as task_id from flipped
-    `,
-  );
-  return updated.length === 1;
-}
-
-/**
  * The tick's claim statement. Its time bound is statement_timestamp() (stable
  * within the statement), not clock_timestamp() (volatile), so the planner can
  * use it as a bound on the due index and a tick reads only due rows instead of

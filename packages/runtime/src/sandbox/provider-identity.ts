@@ -117,26 +117,3 @@ export function withoutSandboxProviderIdentity(
 export function readInstanceId(backend: SandboxBackend | string, session: unknown): string {
   return liveProviderInstanceIdFromState(backend, (session as { state?: unknown }).state) ?? "";
 }
-
-/**
- * Whether a replacement envelope contains a provider-resumable identity. An
- * archive-only envelope is intentionally valid recovery metadata, but it is
- * never proof that the newly-created provider box can be resumed or attached.
- */
-export function hasPersistableSandboxProviderIdentity(
-  envelope: Record<string, unknown> | null | undefined,
-  backend?: SandboxBackend | string,
-): envelope is Record<string, unknown> {
-  try {
-    const resolvedBackend =
-      backend ??
-      (typeof envelope?.backendId === "string"
-        ? (sandboxBackendForSdkBackendId(envelope.backendId) ?? envelope.backendId)
-        : undefined);
-    return resolvedBackend
-      ? assertConsistentSandboxProviderIdentity(resolvedBackend, envelope) !== null
-      : sandboxProviderInstanceIdFromEnvelope(envelope) !== null;
-  } catch {
-    return false;
-  }
-}

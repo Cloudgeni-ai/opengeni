@@ -249,54 +249,6 @@ export const GoogleDriveDisconnectRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type GoogleDriveDisconnectRequest = z.infer<typeof GoogleDriveDisconnectRequest>;
 
-export const GoogleDrivePublicationExportFile = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      fileId: primitives.uuid,
-      filename: primitives.string.trim().min(1).max(512),
-      contentType: primitives.string.trim().min(1).max(256),
-      sizeBytes: primitives.positiveInteger,
-      sha256: primitives.string.regex(/^[0-9a-f]{64}$/u),
-      artifactId: primitives.string.regex(/^[0-9a-f]{32}$/u),
-      versionId: primitives.string.regex(/^[0-9a-f]{32}$/u),
-      materializationJobId: primitives.string.regex(/^[0-9a-f]{32}$/u),
-      sourceHeadSequence: primitives.nonnegativeInteger,
-      sourceStateHash: primitives.string.regex(/^sha256:[0-9a-f]{64}$/u),
-    })
-    .strict(),
-);
-export type GoogleDrivePublicationExportFile = z.infer<typeof GoogleDrivePublicationExportFile>;
-
-export const GoogleDrivePublicationToolInput = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      title: primitives.string.trim().min(1).max(512),
-      modality: z.enum(["document", "spreadsheet", "presentation"]),
-      file: GoogleDrivePublicationExportFile,
-      idempotencyKey: primitives.string.trim().min(1).max(200),
-    })
-    .strict(),
-);
-export type GoogleDrivePublicationToolInput = z.infer<typeof GoogleDrivePublicationToolInput>;
-
-export const GoogleDrivePublicationReceipt = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      connectionId: primitives.uuid,
-      providerFileId: z.string().min(1).max(256),
-      webViewLink: z.string().url(),
-      mimeType: z.enum([
-        "application/vnd.google-apps.document",
-        "application/vnd.google-apps.spreadsheet",
-        "application/vnd.google-apps.presentation",
-      ]),
-      destination: GoogleDriveOutputDestination,
-      replayed: primitives.boolean,
-    })
-    .strict(),
-);
-export type GoogleDrivePublicationReceipt = z.infer<typeof GoogleDrivePublicationReceipt>;
-
 export const GoogleDriveBrowseItem = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: z.string().min(1).max(256),

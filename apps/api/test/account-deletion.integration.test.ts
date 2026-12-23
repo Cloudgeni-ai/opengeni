@@ -41,7 +41,7 @@ import { createApp } from "../src/app";
 import { createManagedAuth } from "../src/auth/managed-auth";
 import { createBetterAuthSessionAdapter } from "../src/auth/managed-auth-session-adapter";
 import { dropSiteSqlDatabases } from "../src/site-sql/manage";
-import { getOrCreateStripeCustomer } from "../src/routes/billing";
+import { getOrCreateStripeCustomer } from "../src/routes/billing-stripe";
 import { runOrganizationRetentionSweep } from "../src/sweep-organization-retention";
 
 let shared: RestrictedRuntimeTestDatabase;

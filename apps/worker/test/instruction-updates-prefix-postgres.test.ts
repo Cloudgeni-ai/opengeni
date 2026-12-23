@@ -518,3 +518,55 @@ test("in a shared chat each turn brings its sender's own instructions, after the
   expect(thirdTail).not.toContain("MEMBER_RULE");
   expect(thirdTail.indexOf("OWNER_RULE")).toBeLessThan(thirdTail.indexOf("OWNER_QUESTION"));
 });
+
+test("a suspended person's instructions leave the next request, after the kept prefix", async () => {
+  const f = await fixture();
+  await f.savePersonal("SUSPENDED_PERSON_RULE");
+  const session = await f.newSession();
+  await start(f, session.id);
+  const scripted = new RecordingModel([
+    { output: [assistantMessage("first done")] },
+    { output: [assistantMessage("second done")] },
+    { output: [assistantMessage("third done")] },
+    { output: [assistantMessage("new chat done")] },
+  ]);
+  expect(await runTurn(f, session.id, scripted)).toMatchObject({ status: "idle" });
+  const first = scripted.sent[0]!;
+  expect(JSON.stringify(first.input)).toContain("SUSPENDED_PERSON_RULE");
+
+  const suspend = async () =>
+    await shared.admin`
+      insert into organization_memberships (account_id, subject_id, status)
+      values (${f.accountId}, ${f.subjectId}, 'suspended')`;
+  // A suspended person cannot send: this work was accepted before.
+  const fresh = await f.newSession();
+  await start(f, fresh.id);
+  await sendNext(f, session.id, "SECOND_QUESTION");
+  await suspend();
+  expect(await runTurn(f, session.id, scripted)).toMatchObject({ status: "idle" });
+  const second = scripted.sent[1]!;
+  // What was sent stays as it was; the existing "(none)" item replaces it.
+  expectPrefixKept(first, second);
+  const secondTail = JSON.stringify(second.input.slice(first.input.length));
+  expect(secondTail).not.toContain("SUSPENDED_PERSON_RULE");
+  expect(secondTail).toContain("<opengeni_personal_instructions>");
+  expect(secondTail).toContain("(none)");
+  expect(secondTail.indexOf("(none)")).toBeLessThan(secondTail.indexOf("SECOND_QUESTION"));
+
+  // It is said once.
+  await shared.admin`delete from organization_memberships
+    where account_id = ${f.accountId} and subject_id = ${f.subjectId}`;
+  await sendNext(f, session.id, "THIRD_QUESTION");
+  await suspend();
+  expect(await runTurn(f, session.id, scripted)).toMatchObject({ status: "idle" });
+  const third = scripted.sent[2]!;
+  expectPrefixKept(second, third);
+  expect(JSON.stringify(third.input.slice(second.input.length))).not.toContain(
+    "opengeni_personal_instructions",
+  );
+
+  expect(await runTurn(f, fresh.id, scripted)).toMatchObject({ status: "idle" });
+  const newChat = JSON.stringify(scripted.sent[3]);
+  expect(newChat).not.toContain("SUSPENDED_PERSON_RULE");
+  expect(newChat).not.toContain("<opengeni_personal_instructions>");
+});

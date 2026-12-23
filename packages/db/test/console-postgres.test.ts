@@ -22,7 +22,6 @@ import {
   decodeConsoleSessionCursor,
   getConsoleReviewSettings,
   getConsoleSession,
-  isManagedWorkspace,
   listConsoleAuditEvents,
   listConsoleSessions,
   listManagedWorkspaceMarkers,
@@ -35,6 +34,7 @@ import {
   setConsoleReviewLevel,
   setConsoleWorkspaceKind,
 } from "../src/index";
+import { isManagedWorkspace } from "./managed-workspace";
 import { sql } from "drizzle-orm";
 import { consoleSessionSpendSql } from "../src/console";
 import {

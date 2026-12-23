@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { ATTEMPT_TOOL_CATALOG_VERSION, AttemptToolCatalog } from "@opengeni/contracts";
 import { prepareToolGatewayDefinitions } from "@opengeni/tool-gateway";
-import type { AttemptToolDefinition, CodemodeClient, CodemodeToolFunction } from "../src";
+import type { AttemptToolDefinition, CodemodeClient, CodemodeToolFunction } from "../src/index";
 import {
   AttemptToolApprovalRequiredError,
   AttemptToolCatalogIntegrityError,
@@ -13,7 +13,7 @@ import {
   digestAttemptToolCatalog,
   parseVerifiedAttemptToolCatalog,
   verifyAttemptToolCatalog,
-} from "../src";
+} from "../src/index";
 
 const scope = {
   accountId: "11111111-1111-4111-8111-111111111111",

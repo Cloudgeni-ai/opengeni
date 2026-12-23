@@ -13,6 +13,7 @@ import {
   listSubscriptionCoreServingConnections,
   subscriptionCoreConnectionAllowlist,
   subscriptionCoreConnectionAllowsModel,
+  type SubscriptionCoreServingScope,
 } from "./catalog";
 import { subscriptionCoreTurns } from "./turns";
 
@@ -55,7 +56,7 @@ export async function readSubscriptionCoreFunding(
  */
 export async function readSubscriptionCoreReadiness(
   db: Database,
-  input: Scope,
+  input: SubscriptionCoreServingScope & { provider: string },
 ): Promise<{ ready: boolean; allowedModelIds: string[] | null }> {
   const serving = await listSubscriptionCoreServingConnections(
     db,

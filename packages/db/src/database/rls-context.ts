@@ -23,6 +23,7 @@ import {
 } from "./actor-context";
 import { type Database, dbBindingFor } from "./client";
 import { rawRows } from "./raw-rows";
+import { readsAreShared, shareRead } from "./shared-reads";
 import { proveTenant } from "./tenant-proof";
 
 export type RlsContext = {
@@ -121,6 +122,27 @@ export type RlsScopeValues = {
   /** Each lock's literal key or account prefix, in lock order. */
   lockKeys: string[];
 };
+
+/** The scope's values: what the caller asked for, completed with the ambient
+ * session actor and site viewer. */
+function rlsScopeValues(scope: Omit<RlsScopeInput, "readParent">): RlsScopeValues {
+  const actor = sessionRlsActorContext.getStore();
+  const siteViewer = siteViewerRlsContext.getStore();
+  return {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    settingsWorkspaceId: scope.workspaceId ?? "",
+    agentRootSessionId: actor?.agentRootSessionId ?? "",
+    siteId: siteViewer?.siteId ?? "",
+    siteViewerPrincipal: siteViewer?.principal ?? "",
+    subjectId: scope.subjectId ?? actor?.subjectId,
+    privateFileOwner: actor ? (actor.privateFileOwnerSubjectId ?? "") : undefined,
+    initiatingHumanSubjectId: actor ? (actor.initiatingHumanSubjectId ?? "") : undefined,
+    lockKeys: scope.locks.map((lock) =>
+      typeof lock.key === "string" ? lock.key : lock.key.accountPrefix,
+    ),
+  };
+}
 
 type RlsScopeSlots = { [K in Exclude<keyof RlsScopeValues, "lockKeys">]: unknown } & {
   lockKeys: unknown[];
@@ -345,9 +367,8 @@ async function applyRlsScope(db: Database, input: RlsScopeInput): Promise<Applie
   if (input.subjectId !== undefined && !input.subjectId.trim()) {
     throw new Error("setSubjectRlsContext: a non-empty subjectId is required");
   }
-  const actor = sessionRlsActorContext.getStore();
-  const siteViewer = siteViewerRlsContext.getStore();
-  const subjectId = input.subjectId ?? actor?.subjectId;
+  const values = rlsScopeValues(input);
+  const { subjectId } = values;
   const [row] = await rawRows<{
     resolved_account_id: string;
     account_id: string | null;
@@ -363,23 +384,7 @@ async function applyRlsScope(db: Database, input: RlsScopeInput): Promise<Applie
     parent_agent_root_session_id: string | null;
     parent_site_id: string | null;
     parent_site_viewer_principal: string | null;
-  }>(
-    db,
-    rlsScopeStatement(db, input, {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      settingsWorkspaceId: input.workspaceId ?? "",
-      agentRootSessionId: actor?.agentRootSessionId ?? "",
-      siteId: siteViewer?.siteId ?? "",
-      siteViewerPrincipal: siteViewer?.principal ?? "",
-      subjectId,
-      privateFileOwner: actor ? (actor.privateFileOwnerSubjectId ?? "") : undefined,
-      initiatingHumanSubjectId: actor ? (actor.initiatingHumanSubjectId ?? "") : undefined,
-      lockKeys: input.locks.map((lock) =>
-        typeof lock.key === "string" ? lock.key : lock.key.accountPrefix,
-      ),
-    }),
-  );
+  }>(db, rlsScopeStatement(db, input, values));
   if (!row) {
     if (input.accountId === null) throw new WorkspaceNotFoundError(input.workspaceId!);
     throw new Error("RLS context could not be applied on the active backend");
@@ -475,7 +480,7 @@ async function restoreRlsContextSettings(
 async function withDatabaseTransactionProvenance<T>(
   db: Database,
   fn: (db: Database) => Promise<T>,
-  { planFamily, ...transactionConfig }: RlsTransactionConfig = {},
+  { planFamily, sharedRead: _shared, ...transactionConfig }: RlsTransactionConfig = {},
   first?: TransactionOpening["first"],
 ): Promise<T> {
   // An empty configuration would still cost a SET TRANSACTION round trip.
@@ -577,21 +582,46 @@ function openingExecutor(db: Database, driver: postgres.Sql): Database {
   return { dialect, execute } as unknown as Database;
 }
 
+type ProvenRlsScopeInput = Omit<RlsScopeInput, "readParent"> & {
+  /** Refuse to commit if `fn` left another tenant applied (see tenant-proof.ts). */
+  proveTenantAtEnd?: boolean | undefined;
+};
+
 /**
  * Run `fn` in one transaction (or savepoint, when nested) whose RLS scope is
  * established by a single statement (see applyRlsScope). The callback gets the
  * resolved tenant context. A nested scope restores its parent's tenant and
- * actor settings when it returns.
+ * actor settings when it returns. A `sharedRead` inside `withSharedReads` may
+ * run in a transaction that other reads of the same scope use too.
  */
 export async function withRlsScope<T>(
   db: Database,
-  {
-    proveTenantAtEnd,
-    ...scope
-  }: Omit<RlsScopeInput, "readParent"> & {
-    /** Refuse to commit if `fn` left another tenant applied (see tenant-proof.ts). */
-    proveTenantAtEnd?: boolean;
-  },
+  { proveTenantAtEnd, ...scope }: ProvenRlsScopeInput,
+  fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
+  transactionConfig?: RlsTransactionConfig,
+): Promise<T> {
+  const mayShare = transactionConfig?.sharedRead && !proveTenantAtEnd;
+  if (!mayShare || !readsAreShared() || isTransactionHandle(db)) {
+    return await withOwnRlsScope(db, { ...scope, proveTenantAtEnd }, fn, transactionConfig);
+  }
+  // The transaction resolves the account from the workspace, so a read that
+  // names it and one that does not can share; one that names another account
+  // than the workspace's must not, and gets its answer alone.
+  const shared = scope.workspaceId ? { ...scope, accountId: null } : scope;
+  return await shareRead<T, AppliedRlsScope["context"]>({
+    db,
+    scopeKey: JSON.stringify([rlsScopeValues(shared), scope.locks, transactionConfig]),
+    fits: (context) => scope.accountId === null || scope.accountId === context.accountId,
+    read: fn,
+    open: (body) =>
+      withOwnRlsScope(db, shared, body, { ...transactionConfig, accessMode: "read only" }),
+    alone: () => withOwnRlsScope(db, scope, fn, transactionConfig),
+  });
+}
+
+async function withOwnRlsScope<T>(
+  db: Database,
+  { proveTenantAtEnd, ...scope }: ProvenRlsScopeInput,
   fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
   transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {

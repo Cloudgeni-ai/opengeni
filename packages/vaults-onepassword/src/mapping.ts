@@ -70,10 +70,6 @@ export function itemKindForCategory(category: string): {
   return { type: "note", category: vaultItemCategoryToken(category) };
 }
 
-export function itemTypeForCategory(category: string): VaultItemType {
-  return itemKindForCategory(category).type;
-}
-
 /**
  * The 1Password category an item is stored as, and whether its Opengeni
  * category needs the `opengeni.type` marker field because 1Password has no
@@ -95,10 +91,6 @@ export function categoryForItem(
   if (exact) return { category: exact[0], marker: null };
   const plain = CATEGORY_KINDS.find(([, kindType]) => kindType === type)!;
   return { category: plain[0], marker: encodeItemTypeMarker({ type, category: category ?? null }) };
-}
-
-export function categoryForItemType(type: VaultItemType): string {
-  return categoryForItem(type, null).category;
 }
 
 export function fieldKindForSdkType(fieldType: string): VaultFieldKind | null {

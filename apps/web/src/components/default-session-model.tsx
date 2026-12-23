@@ -14,7 +14,6 @@ import {
   availabilityReasonLabel,
   billingClassForModel,
   billingClassLabel,
-  payerSummaryForModel,
   type PickerModelRow,
 } from "@opengeni/react/app/lib/model-policy";
 import { initialReasoningEffort } from "@opengeni/react/app/lib/session-tools";
@@ -83,25 +82,6 @@ export function defaultModelPickerRows(
       catalog,
     },
   ];
-}
-
-/** One line naming the default, who pays for it, and whether it can run now. */
-export function defaultModelSummary(
-  models: WorkspaceModelCatalogModel[],
-  modelId: string,
-): { text: string; unavailable: string | null } | null {
-  const catalog = models.find((model) => model.id === modelId);
-  if (!catalog) return null;
-  const runnable =
-    catalog.credentialReadiness.status === "ready" && catalog.availability.selectable;
-  return {
-    text: `${catalog.label} · ${payerSummaryForModel(t, catalog)}`,
-    unavailable: runnable
-      ? null
-      : `Can't run right now: ${
-          availabilityReasonLabel(t, catalog.availability.reason) ?? "Unavailable"
-        }`,
-  };
 }
 
 /**

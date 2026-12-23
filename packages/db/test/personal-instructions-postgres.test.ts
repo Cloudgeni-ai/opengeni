@@ -4,6 +4,7 @@ import postgres from "postgres";
 import { sql } from "drizzle-orm";
 import {
   createDb,
+  ensureExternalIdentity,
   decidePendingPersonalInstruction,
   getPersonalInstructionChange,
   getPersonalInstructions,
@@ -95,6 +96,71 @@ describe("Personal instructions (real PostgreSQL + FORCE RLS)", () => {
       ),
     ).resolves.toBeDefined();
     expect((await getPersonalInstructions(db, ada)).version).toBe(1);
+  });
+
+  test("reach the prompt only while the person has not lost access; a saved text is kept", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await workspace();
+    const save = async (subjectId: string, inWorkspace = workspaceId) => {
+      const person = { accountId, workspaceId: inWorkspace, subjectId };
+      await savePersonalInstructions(db, {
+        ...person,
+        content: "Keep replies short.",
+        expectedVersion: 0,
+        source: "human",
+        status: "applied",
+      });
+      return person;
+    };
+    const join = async (subjectId: string) => {
+      await admin`insert into workspace_memberships (account_id, workspace_id, subject_id, role)
+        values (${accountId}, ${workspaceId}, ${subjectId}, 'member')`;
+      const [own] = await admin<{ id: string }[]>`
+        insert into workspaces (account_id, name) values (${accountId}, 'own') returning id`;
+      await admin`
+        insert into organization_memberships (account_id, subject_id, status, personal_workspace_id)
+        values (${accountId}, ${subjectId}, 'active', ${own!.id})`;
+      return await save(subjectId);
+    };
+    const setStatus = async (subjectId: string, status: string) =>
+      await admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update organization_memberships set status = ${status}
+          where account_id = ${accountId} and subject_id = ${subjectId}`;
+      });
+
+    const suspended = await join("user:suspended");
+    expect(await readPersonalInstructionsForPrompt(db, suspended)).toBe("Keep replies short.");
+    await setStatus(suspended.subjectId, "suspended");
+    expect(await readPersonalInstructionsForPrompt(db, suspended)).toBeNull();
+    // Nothing is deleted: the text applies again when the person is back.
+    expect((await getPersonalInstructions(db, suspended)).content).toBe("Keep replies short.");
+    await setStatus(suspended.subjectId, "active");
+    expect(await readPersonalInstructionsForPrompt(db, suspended)).toBe("Keep replies short.");
+
+    const removed = await join("user:removed");
+    await admin`delete from workspace_memberships
+      where workspace_id = ${workspaceId} and subject_id = ${removed.subjectId}`;
+    expect(await readPersonalInstructionsForPrompt(db, removed)).toBeNull();
+
+    // Someone known only from a host's signed token has no membership record,
+    // so nothing says that person lost access.
+    const unrecorded = await save("user:known-from-token");
+    expect(await readPersonalInstructionsForPrompt(db, unrecorded)).toBe("Keep replies short.");
+
+    // A product's own user, in the workspace that is theirs.
+    const external = await ensureExternalIdentity(db, {
+      accountId,
+      externalId: crypto.randomUUID(),
+      source: "product",
+    });
+    const [home] = await admin<{ id: string }[]>`
+      select personal_workspace_id as id from organization_memberships
+      where account_id = ${accountId} and subject_id = ${external.subjectId}`;
+    const embedded = await save(external.subjectId, home!.id);
+    expect(await readPersonalInstructionsForPrompt(db, embedded)).toBe("Keep replies short.");
+    await setStatus(external.subjectId, "suspended");
+    expect(await readPersonalInstructionsForPrompt(db, embedded)).toBeNull();
   });
 
   test("save is compare-and-set; Undo restores the replaced text while the change is current", async () => {

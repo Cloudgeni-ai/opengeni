@@ -19,7 +19,6 @@ import {
   createWorkspace,
   grantWorkspaceAccess,
   listSessionEvents,
-  saveSlackBotUserLink,
 } from "@opengeni/db";
 import { createNatsEventBus, type EventBus } from "@opengeni/events";
 import { createProductionAgentRuntime } from "@opengeni/runtime";
@@ -35,6 +34,7 @@ import { createApp, type SessionWorkflowClient } from "../../apps/api/src/app";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { drainSlackInteractionsOnce } from "../../apps/api/src/integrations/slack-interactions/pump";
 import { slackBotDirectMessageOperationId } from "../../apps/api/src/integrations/slack-bot/posting";
+import { saveSlackBotUserLink } from "../../packages/db/test/helpers/slack-rows";
 
 const noopWorkflowClient: SessionWorkflowClient = {
   signalUserMessage: async () => undefined,
