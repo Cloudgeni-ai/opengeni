@@ -28,6 +28,8 @@ import { useWorkspaceModelCatalog } from "../../lib/use-workspace-model-catalog"
 import { useAppContext } from "../../app-context";
 import { isIntelligenceEffort } from "../../lib/session-tools";
 import { useSessionRepliesMute } from "../../lib/inbox";
+import { useNextTurnModel } from "../../lib/next-turn-model";
+import { subscriptionAccountProvider } from "../../lib/subscription-provider";
 import { appViewerKey } from "../../lib/viewer-key";
 import { applySessionArchiveProjection } from "../../lib/session-pagination";
 import {
@@ -39,7 +41,6 @@ import { useUiEventTarget } from "../../lib/ui-events";
 import type { Session } from "../../types";
 import { SessionComputeIndicator } from "../session/sandbox-switcher";
 import { SubscriptionAccountIndicator } from "../session/subscription-account-indicator";
-import { subscriptionAccountProvider } from "../session/subscription-account";
 import { useSessionAdminAccess } from "../session/session-admin-access";
 import { useRail } from "./rail-context";
 import { SessionAccessSlot } from "./session-access-slot";
@@ -77,7 +78,11 @@ export function ChatPaneHeader({
   );
 }
 
-/** Session-route header: last-admitted model·effort, not the composer next pick. */
+/**
+ * Session-route header: last-admitted model·effort, not the composer next
+ * pick. Its account menu chooses the next turn's account, so that one follows
+ * the composer's model.
+ */
 export function SessionRouteHeader({
   session,
   ancestors,
@@ -118,7 +123,14 @@ export function SessionRouteHeader({
   const catalog = useWorkspaceModelCatalog(session.workspaceId);
   const selectedRow = findPickerRow(catalog.rows, displayModelId);
   const policyLoading = lastStarted.loading || catalog.loading;
-  const accountProvider = subscriptionAccountProvider(displayModelId, selectedRow?.catalog);
+  const accountModelId = useNextTurnModel(session.id, displayModelId);
+  const accountProvider = accountModelId
+    ? subscriptionAccountProvider(
+        accountModelId,
+        findPickerRow(catalog.rows, accountModelId)?.catalog,
+      )
+    : null;
+  const lastProvider = subscriptionAccountProvider(displayModelId, selectedRow?.catalog);
   const repliesMute = useSessionRepliesMute(session);
   const sessionAdminAccess = useSessionAdminAccess(session);
   const adminAccess = useSessionUiFeature("adminAccess") ? sessionAdminAccess : null;
@@ -235,6 +247,7 @@ export function SessionRouteHeader({
       modelLabel={selectedRow?.label}
       modelLogoUrl={selectedRow?.catalog.logoUrl}
       policyLoading={policyLoading}
+      accountForNextModel={accountProvider !== null && accountProvider !== lastProvider}
       accessSlot={<SessionAccessSlot session={session} events={events} />}
       sandboxSlot={
         <SessionComputeIndicator sessionId={session.id} sandboxBackend={session.sandboxBackend} />

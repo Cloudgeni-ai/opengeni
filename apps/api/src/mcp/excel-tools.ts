@@ -164,6 +164,36 @@ export async function excelAddinSetup(
   };
 }
 
+const excelRunInput = {
+  code: z
+    .string()
+    .min(1)
+    .max(EXCEL_RUN_MAX_CODE_CHARS)
+    .optional()
+    .describe(
+      "Body of an async function (context, Excel, console, files). Use await context.sync().",
+    ),
+  workbook: z
+    .string()
+    .trim()
+    .max(300)
+    .optional()
+    .describe("Workbook id or name. Omit when only one workbook is open."),
+  files: z
+    .array(z.string().uuid())
+    .min(1)
+    .max(EXCEL_RUN_MAX_FILES)
+    .optional()
+    .describe("artifactIds of chat files to hand to the code as `files`."),
+  saveCopyAs: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("File name for a copy of the workbook saved to this chat after the code runs."),
+};
+
 export function registerExcelTools(input: {
   server: McpServer;
   deps: ApiRouteDeps;
@@ -178,35 +208,7 @@ export function registerExcelTools(input: {
     "excel_run",
     {
       description: excelRunDescription(input.cardTool),
-      inputSchema: {
-        code: z
-          .string()
-          .min(1)
-          .max(EXCEL_RUN_MAX_CODE_CHARS)
-          .optional()
-          .describe(
-            "Body of an async function (context, Excel, console, files). Use await context.sync().",
-          ),
-        workbook: z
-          .string()
-          .trim()
-          .max(300)
-          .optional()
-          .describe("Workbook id or name. Omit when only one workbook is open."),
-        files: z
-          .array(z.string().uuid())
-          .min(1)
-          .max(EXCEL_RUN_MAX_FILES)
-          .optional()
-          .describe("artifactIds of chat files to hand to the code as `files`."),
-        saveCopyAs: z
-          .string()
-          .trim()
-          .min(1)
-          .max(200)
-          .optional()
-          .describe("File name for a copy of the workbook saved to this chat after the code runs."),
-      },
+      inputSchema: excelRunInput,
     },
     async ({ code, workbook: wanted, files: fileIds, saveCopyAs }) => {
       await authorize();

@@ -304,6 +304,18 @@ model and logs `Repository skill folder skipped`). The `not_found` rule is
 shared with the routed metric and applies to every setup `purpose`; for
 purposes other than `repository_skills` a miss may still matter to its caller.
 
+The routed metric, `opengeni_sandbox_operations_total{backend,op,outcome}`, also
+has `outcome="rejected"`: the caller asked for something that cannot be done, and
+the sandbox did not fail. That is a file path the SDK or the box refused, or an
+edit (`editor.createFile`, `editor.updateFile`, `editor.deleteFile`) whose patch
+does not fit the file, whose target file is missing, or that creates a file that
+already exists. Like `not_found`, it counts in neither side of the failure-ratio
+alert. Only typed or coded answers count, never message text, so a timeout, a
+lost connection, a permission error or a vanished sandbox stays `failed`. So does
+a missing edit target where the provider's answer could also mean a vanished
+sandbox (Blaxel, Cloudflare, Runloop, Vercel) or is only command output (an edit
+run as another user on a remote provider).
+
 `opengeni_sandbox_checkpoint_staleness{kind}` (`dirty`, `stale_4h`,
 `stale_12h`) and `opengeni_sandbox_checkpoint_age_max_seconds` are a fresh,
 content-free reaper inventory (`opengeni_private.sandbox_checkpoint_staleness()`,
@@ -716,6 +728,27 @@ the final gateway catalog (including paths and metadata) for `catalog_*`.
 Look for `tool_catalog_degraded` in worker logs; strict discovery can reject
 the entire list in the API instead. Recheck missing tools with the original
 permissions. A name collision or invalid definition is not a capacity hit.
+
+### Lost tool lists
+
+`opengeni_mcp_tool_list_failures_total{reason,origin}` counts MCP servers that
+connected but whose whole tool list was unavailable, at most once per server and
+turn attempt, required servers included. `reason` is one of `auth_needed`,
+`destination_blocked`, `too_large`, `timeout`, `unreachable`, `invalid_result`,
+`server_error` or `other`; a list that fails after its first page can count as
+`other`, because the Agents SDK drops the cause. `origin` is `platform` or
+`customer`. A failure to connect is `mcp_connect_failed`, not a lost list.
+
+Each count has one `mcp tool list unavailable` log line with `reason`,
+`mcpServerOrigin`, `mcpServerKey` and `turnKey`. Both keys are one-way hashes and
+never metric labels. `turnKey` is the same for every attempt of one turn;
+`mcpServerKey` is the same on every turn for one server in one workspace. The turns
+a server affected are the distinct `turnKey` values within its `mcpServerKey`.
+Neither signal names the server, connection or person.
+
+Two related warnings do not mean a lost list: `mcp_tools_list_malformed_tools`
+(some entries were left out; counts only) and error code `mcp_tool_name_overlap`
+(Google Drive now lists a name Opengeni also defines, and Opengeni's was kept).
 
 ### Our tool servers versus customers'
 

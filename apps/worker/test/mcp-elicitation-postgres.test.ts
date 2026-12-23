@@ -6,6 +6,7 @@ import {
   createSession,
   getActiveSessionHistoryItemsPaged,
   getSession,
+  getSessionAttemptActivityRef,
   initializeSessionStartAtomically,
   listInboxItems,
   listSessionEvents,
@@ -121,9 +122,8 @@ function scriptedRuntime(scripted: ScriptedModel): OpenGeniRuntime {
   };
 }
 
-/** Each turn attempt gets a fresh harness, as a later worker would. */
-async function runTurn(ctx: Ctx, scripted: ScriptedModel, triggerEventId?: string) {
-  const activities = createActivityTestHarness({
+function turnActivities(scripted: ScriptedModel) {
+  return createActivityTestHarness({
     settings: testSettings({
       databaseUrl: shared.appUrl,
       openaiModel: "scripted-model",
@@ -135,13 +135,22 @@ async function runTurn(ctx: Ctx, scripted: ScriptedModel, triggerEventId?: strin
     bus: new MemoryEventBus(),
     runtime: scriptedRuntime(scripted),
   });
-  return await activities.runAgentTurn({
+}
+
+/** Each turn attempt gets a fresh harness, as a later worker would. */
+async function runTurn(
+  ctx: Ctx,
+  scripted: ScriptedModel,
+  triggerEventId?: string,
+  attemptId: string = crypto.randomUUID(),
+) {
+  return await turnActivities(scripted).runAgentTurn({
     accountId: ctx.accountId,
     workspaceId: ctx.workspaceId,
     sessionId: ctx.sessionId,
     workflowId: `session-${ctx.sessionId}`,
     workflowRunId: crypto.randomUUID(),
-    attemptId: crypto.randomUUID(),
+    attemptId,
     trigger: triggerEventId ? { kind: "approval", triggerEventId } : { kind: "next" },
   });
 }
@@ -392,6 +401,12 @@ test("a form is checked, then a second question in the same call is asked and an
       "Chat has asked a newer question about this call; answer that one",
     ),
   );
+  // The answered call is recorded at the round it answered, then waits again.
+  expect((await ledger(ctx, callId)).row).toEqual({
+    status: "pending",
+    decision: null,
+    inputRound: 2,
+  });
   const second = await decide(ctx, {
     approvalId: callId,
     decision: "approve",
@@ -442,8 +457,92 @@ test("declining tells the server, which finishes the call without sending", asyn
   expect(outputs[0]).toEqual(expect.stringContaining("Not sent."));
   expect(outputs[0]).toEqual(expect.stringMatching(/\n\nThe person declined Chat's question\.$/u));
   expect(await expectPairedHistory(ctx)).toContain("The person declined Chat's question.");
-  // An unmanaged tool keeps no ledger record.
+  // The delivered decline is recorded, so no later attempt repeats it.
+  const { row, metadata } = await ledger(ctx, callId);
+  expect(row).toEqual({ status: "completed", decision: null, inputRound: 1 });
+  expect(metadata).toContain("decline_delivery");
+});
+
+test("an answered call is not sent again when its result is lost before it is saved", async () => {
+  const ctx = await startSession("Tell the team once");
+  const callId = `call-${ctx.sessionId}`;
+  const text = `once ${ctx.sessionId}`;
+  const scripted = new ScriptedModel([
+    { output: [functionCall(SEND, { chat: "team", text }, callId)] },
+    { output: [assistantMessage("Done.")] },
+  ]);
+  expect((await runTurn(ctx, scripted)).status).toBe("requires_action");
+  // A default Allow keeps no record until its server's question is answered.
   expect((await ledger(ctx, callId)).row).toBeUndefined();
+  const decision = await decide(ctx, {
+    approvalId: callId,
+    decision: "approve",
+    elicitationRound: 1,
+  });
+  // The first write that stores the call's result loses its connection.
+  const id = ctx.sessionId.replaceAll("-", "");
+  await shared.admin.unsafe(`
+    create sequence lose_result_${id};
+    grant usage on sequence lose_result_${id} to public;
+    create function lose_result_${id}() returns trigger language plpgsql as $$
+    begin
+      if nextval('lose_result_${id}') = 1 then
+        perform pg_terminate_backend(pg_backend_pid());
+        perform pg_sleep(1);
+      end if;
+      return new;
+    end $$;
+    create trigger lose_result_${id} before update on session_pending_tool_calls
+      for each row when (
+        new.session_id = '${ctx.sessionId}'
+        and old.result_item is null and new.result_item is not null
+      ) execute function lose_result_${id}();`);
+  const attemptId = crypto.randomUUID();
+  try {
+    const lost = await runTurn(ctx, scripted, decision.id, attemptId).then(
+      () => undefined,
+      (error: unknown) => error as { details?: unknown[] },
+    );
+    expect(lost?.details?.[0]).toMatchObject({ code: "db_failure" });
+    expect(fake.sent.filter((message) => message.text === text)).toHaveLength(1);
+    // What the session workflow does before it starts the next attempt.
+    const activities = turnActivities(scripted);
+    const identity = {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: ctx.sessionId,
+      attemptId,
+    };
+    expect(
+      await activities.failSessionAttempt({
+        ...identity,
+        workflowId: `session-${ctx.sessionId}`,
+        postClaimDatabaseRecovery: lost!.details![0] as never,
+        trigger: { kind: "approval", triggerEventId: decision.id },
+      }),
+    ).toMatchObject({ action: "recovering" });
+    const workflowId = `session-${ctx.sessionId}`;
+    const ref = await getSessionAttemptActivityRef(app.db, {
+      ...identity,
+      temporalWorkflowId: workflowId,
+    });
+    await activities.persistSessionAttemptQuiescence({
+      ...identity,
+      workflowId,
+      workflowRunId: ref!.workflowRunId,
+      activityId: ref!.activityId,
+    });
+    expect((await runTurn(ctx, scripted)).status).toBe("idle");
+  } finally {
+    await shared.admin.unsafe(`
+      drop trigger lose_result_${id} on session_pending_tool_calls;
+      drop function lose_result_${id}();
+      drop sequence lose_result_${id};`);
+  }
+  expect(fake.sent.filter((message) => message.text === text)).toEqual([{ chat: "team", text }]);
+  expect(await toolOutputs(ctx, callId)).toHaveLength(1);
+  await expectPairedHistory(ctx);
+  expect((await ledger(ctx, callId)).row).toMatchObject({ inputRound: 1 });
 });
 
 test("declining with a message tells the model the person's words", async () => {

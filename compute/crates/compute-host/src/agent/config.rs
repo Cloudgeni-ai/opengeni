@@ -86,9 +86,10 @@ pub struct HostConfig {
     pub stream_idle: Duration,
     /// How long a hand-off refuses wakes of its sandbox. A hand-off is
     /// meant to take seconds; a wake that comes later, as while a slow
-    /// store still takes the sandbox's copy, cancels it, and the sandbox
-    /// runs again here from its local copy, its newest. The control
-    /// service waits longer than this for a hand-off.
+    /// store still takes the sandbox's copy, cancels it if the host has
+    /// room for that wake, and the sandbox runs again here from its local
+    /// copy, its newest. The control service waits longer than this for a
+    /// hand-off.
     pub hand_off_unwakeable: Duration,
     /// What the host runs, as status reports it. The runtime is the
     /// engine's; whatever is set here is replaced.

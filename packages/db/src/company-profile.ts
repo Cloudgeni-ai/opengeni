@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   CompanyProfileContent,
-  CompanyProfileLearningWrite,
   CompanyProfileSnapshot,
   ResolvedCompanyProfileSnapshot,
   type CompanyProfileActivationEvent,
@@ -9,7 +8,6 @@ import {
   type CompanyProfileContent as CompanyProfileContentType,
   type CompanyProfileDiffResponse,
   type CompanyProfileHead,
-  type CompanyProfileLearningSubjectKind,
   type CompanyProfileListResponse,
   type CompanyProfileMutationResponse,
   type CompanyProfilePrincipalKind,
@@ -97,14 +95,6 @@ function canonicalProfileJson(profile: CompanyProfileContentType): string {
 
 function operationFingerprint(operation: string, fields: unknown): string {
   return sha256(JSON.stringify(["company_profile_operation", 1, operation, fields]));
-}
-
-function principalKindForActor(
-  actorKind: "human" | "agent" | "service",
-): CompanyProfilePrincipalKind {
-  if (actorKind === "human") return "human_session";
-  if (actorKind === "agent") return "agent_attempt";
-  return "service";
 }
 
 function revisionFromRow(row: RevisionRow): CompanyProfileRevision {
@@ -599,202 +589,6 @@ export async function rollbackCompanyProfileRevision(
   });
 }
 
-function profileWithLearningSubject(
-  current: CompanyProfileContentType | null,
-  subject: { kind: CompanyProfileLearningSubjectKind; content: string; stableKey: string | null },
-): CompanyProfileContentType {
-  const profile = current ?? {
-    identity: null,
-    mission: null,
-    products: [],
-    customers: [],
-    goals: [],
-    constraints: [],
-  };
-  if (subject.kind === "company_identity")
-    return canonicalProfile({ ...profile, identity: subject.content });
-  if (subject.kind === "company_mission")
-    return canonicalProfile({ ...profile, mission: subject.content });
-  if (!subject.stableKey) {
-    throw new CompanyProfileInvalidOperationError(
-      "Repeatable company-profile learning subjects require a stable key",
-    );
-  }
-  const field = {
-    company_product: "products",
-    company_customer: "customers",
-    company_goal: "goals",
-    company_constraint: "constraints",
-  }[subject.kind] as "products" | "customers" | "goals" | "constraints";
-  const entries = profile[field].filter((entry) => entry.key !== subject.stableKey);
-  entries.push({ key: subject.stableKey, content: subject.content });
-  entries.sort((left, right) => left.key.localeCompare(right.key));
-  return canonicalProfile({ ...profile, [field]: entries });
-}
-
-export type CompanyProfileLearningWriteResult = {
-  outcome: "applied" | "proposed";
-  revision: CompanyProfileRevision;
-  head: CompanyProfileHead | null;
-  effectiveBoundary: "next_accepted_attempt";
-  rollbackToken: string | null;
-};
-
-function rollbackToken(previousRevisionId: string | null, appliedRevisionId: string): string {
-  return `company-profile.v1:${previousRevisionId ?? "none"}:${appliedRevisionId}`;
-}
-
-export async function writeCompanyProfileLearning(
-  db: Database,
-  rawInput: CompanyProfileLearningWrite,
-): Promise<CompanyProfileLearningWriteResult> {
-  const input = CompanyProfileLearningWrite.parse(rawInput);
-  const requestFingerprint = operationFingerprint("durable_learning_write", input);
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) => {
-      await lockAccount(scopedDb, input.accountId);
-      const existingRevision = await getRevisionByOperation(
-        scopedDb,
-        input.accountId,
-        input.operationId,
-      );
-      const existingEvent = await getEventByOperation(scopedDb, input.accountId, input.operationId);
-      if (existingRevision) {
-        if (existingRevision.requestFingerprint !== requestFingerprint) {
-          throw new CompanyProfileOperationReuseError();
-        }
-        if (input.authority === "active" && !existingEvent) {
-          throw new CompanyProfileOperationReuseError();
-        }
-        return {
-          outcome: input.authority === "active" ? "applied" : "proposed",
-          revision: revisionFromRow(existingRevision),
-          head:
-            existingEvent?.newRevisionId === existingRevision.id
-              ? headFromRow({
-                  accountId: existingEvent.accountId,
-                  revisionId: existingRevision.id,
-                  revision: existingRevision.revision,
-                  contentHash: existingRevision.contentHash,
-                  activationVersion: existingEvent.activationVersion,
-                  activatedAt: existingEvent.createdAt,
-                })
-              : null,
-          effectiveBoundary: "next_accepted_attempt",
-          rollbackToken:
-            input.authority === "active"
-              ? rollbackToken(existingEvent?.oldRevisionId ?? null, existingRevision.id)
-              : null,
-        };
-      }
-      if (existingEvent) throw new CompanyProfileOperationReuseError();
-      const current = await getHeadInTransaction(scopedDb, input.accountId);
-      const currentRevision = current
-        ? await getRevisionInTransaction(scopedDb, input.accountId, current.revisionId)
-        : null;
-      if (current && !currentRevision) {
-        throw new CompanyProfileInvalidOperationError(
-          "The active company-profile revision is missing",
-        );
-      }
-      const profile = profileWithLearningSubject(
-        currentRevision ? revisionFromRow(currentRevision).profile : null,
-        input.subject,
-      );
-      const revision = await createRevisionInTransaction(scopedDb, {
-        operationId: input.operationId,
-        requestFingerprint,
-        accountId: input.accountId,
-        intent: input.authority,
-        profile,
-        provenanceSource: "durable_learning",
-        provenanceSourceId: input.sourceId,
-        supersedesRevisionId: current?.revisionId ?? null,
-        createdBySubjectId: input.actorSubjectId,
-      });
-      if (input.authority === "proposal") {
-        return {
-          outcome: "proposed",
-          revision: revisionFromRow(revision),
-          head: null,
-          effectiveBoundary: "next_accepted_attempt",
-          rollbackToken: null,
-        };
-      }
-      const activated = await activateRevisionInTransaction(scopedDb, {
-        operationId: input.operationId,
-        requestFingerprint,
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        target: revision,
-        expectedCurrentRevisionId: current?.revisionId ?? null,
-        expectedActivationVersion: current?.activationVersion ?? 0,
-        actorSubjectId: input.actorSubjectId,
-        principalKind: principalKindForActor(input.actorKind),
-        reason: `Durable learning attempt ${input.operationId}`,
-        type: "activate",
-      });
-      return {
-        outcome: "applied",
-        revision: revisionFromRow(revision),
-        head: activated.head ? headFromRow(activated.head) : null,
-        effectiveBoundary: "next_accepted_attempt",
-        rollbackToken: rollbackToken(current?.revisionId ?? null, revision.id),
-      };
-    },
-  );
-}
-
-export async function rollbackCompanyProfileLearning(
-  db: Database,
-  input: {
-    operationId: string;
-    accountId: string;
-    workspaceId: string;
-    actorSubjectId: string;
-    actorKind: "human" | "agent" | "service";
-    token: string;
-    reason: string;
-  },
-): Promise<CompanyProfileMutationResponse> {
-  const match = /^company-profile\.v1:(none|[0-9a-f-]{36}):([0-9a-f-]{36})$/i.exec(input.token);
-  if (!match)
-    throw new CompanyProfileInvalidOperationError("Invalid company-profile rollback token");
-  const priorRevisionId = match[1] === "none" ? null : match[1]!;
-  const appliedRevisionId = match[2]!;
-  const requestFingerprint = operationFingerprint("durable_learning_rollback", input);
-  return await changeActiveRevision(db, {
-    operationId: input.operationId,
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    targetRevisionId: priorRevisionId,
-    expectedCurrentRevisionId: appliedRevisionId,
-    expectedActivationVersion: await currentActivationVersion(db, input),
-    actorSubjectId: input.actorSubjectId,
-    principalKind: principalKindForActor(input.actorKind),
-    reason: input.reason,
-    type: "rollback",
-    requirePreviouslyActive: priorRevisionId !== null,
-    requestFingerprintOverride: requestFingerprint,
-  });
-}
-
-async function currentActivationVersion(
-  db: Database,
-  input: { accountId: string; workspaceId: string },
-): Promise<number> {
-  return await withRlsContext(db, input, async (scopedDb) => {
-    const [head] = await scopedDb
-      .select({ activationVersion: schema.companyProfileHeads.activationVersion })
-      .from(schema.companyProfileHeads)
-      .where(eq(schema.companyProfileHeads.accountId, input.accountId))
-      .limit(1);
-    return head?.activationVersion ?? 0;
-  });
-}
-
 export async function listCompanyProfile(
   db: Database,
   input: { accountId: string; workspaceId: string; afterRevision?: number; limit: number },
@@ -854,27 +648,6 @@ export async function getCompanyProfileRevision(
     const revision = await getRevisionInTransaction(scopedDb, input.accountId, input.revisionId);
     if (!revision) throw new CompanyProfileNotFoundError();
     return revisionFromRow(revision);
-  });
-}
-
-export async function getCompanyProfileActivationEvent(
-  db: Database,
-  input: { accountId: string; workspaceId: string; eventId: string },
-): Promise<CompanyProfileActivationEvent> {
-  return await withRlsContext(db, input, async (scopedDb) => {
-    const [event] = await scopedDb
-      .select()
-      .from(schema.companyProfileActivationEvents)
-      .where(
-        and(
-          eq(schema.companyProfileActivationEvents.accountId, input.accountId),
-          eq(schema.companyProfileActivationEvents.id, input.eventId),
-        ),
-      )
-      .limit(1);
-    if (!event)
-      throw new CompanyProfileNotFoundError("Company-profile activation event was not found");
-    return eventFromRow(event);
   });
 }
 
