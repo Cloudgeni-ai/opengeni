@@ -6,7 +6,10 @@
 -- them. With 140,000 images that took 390 ms and 100,000 buffers.
 --
 -- It now takes the images one by one from the index 2162 builds, in the same
--- order. Each step starts after the image before it, so an image another
+-- order: by expiry, and one without an expiry as if it expired 30 days after
+-- it was ready. The 30 days are counted in UTC so that the index expression is
+-- immutable; the function must repeat that expression exactly to use the
+-- index. Each step starts after the image before it, so an image another
 -- transaction has locked is passed over once, as before, and images already
 -- queued in this call are not read again. Nothing else changes: the same
 -- images leave, and CREATE OR REPLACE keeps the owner, ACL and signature.
