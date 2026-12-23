@@ -638,21 +638,32 @@ export async function finishGitHubWebhookReconciliation(
       if (forgetBefore === null) return { finished: true, expired: 0, expiredSample: [] };
       const [forgotten] = await rawRows<{
         expired: string | number;
-        sample: Array<{ guid: string; event: string | null }> | null;
+        sample: Array<{
+          guid: string;
+          event: string | null;
+          first_at: string;
+          installation_id: number | null;
+          repository_id: number | null;
+        }> | null;
       }>(
         tx,
         sql`with forgotten as (
           delete from github_webhook_redelivery_states
           where app_id = ${appId} and latest_at < ${forgetBefore}::timestamptz
-          returning guid, ${sql.raw(details ? "event" : "null::text as event")}, settled,
-            latest_status, awaiting_first_attempt
+          returning guid, first_at, ${sql.raw(
+            details
+              ? "event, installation_id, repository_id"
+              : "null::text as event, null::bigint as installation_id, null::bigint as repository_id",
+          )}, settled, latest_status, awaiting_first_attempt
         ), expired as (
-          select guid, event from forgotten
+          select guid, event, first_at, installation_id, repository_id from forgotten
           where not settled and not awaiting_first_attempt and ${RETRYABLE_STATUS_SQL}
         )
         select (select count(*) from expired) as expired,
-          (select jsonb_agg(jsonb_build_object('guid', sample.guid, 'event', sample.event))
-            from (select guid, event from expired order by guid limit ${EXPIRED_SAMPLE}) sample)
+          (select jsonb_agg(jsonb_build_object('guid', sample.guid, 'event', sample.event,
+              'first_at', sample.first_at, 'installation_id', sample.installation_id,
+              'repository_id', sample.repository_id))
+            from (select * from expired order by guid limit ${EXPIRED_SAMPLE}) sample)
             as sample`,
       );
       return {
@@ -661,6 +672,9 @@ export async function finishGitHubWebhookReconciliation(
         expiredSample: (forgotten?.sample ?? []).map((delivery) => ({
           guid: delivery.guid,
           event: githubEvent(delivery.event),
+          firstAt: new Date(delivery.first_at),
+          installationId: githubId(delivery.installation_id),
+          repositoryId: githubId(delivery.repository_id),
         })),
       };
     });
@@ -671,4 +685,10 @@ export async function finishGitHubWebhookReconciliation(
 const EXPIRED_SAMPLE = 20;
 
 /** A delivery GitHub stopped keeping before Opengeni got it through. */
-export type GitHubWebhookExpiredDelivery = { guid: string; event: string | null };
+export type GitHubWebhookExpiredDelivery = {
+  guid: string;
+  event: string | null;
+  firstAt: Date;
+  installationId: number | null;
+  repositoryId: number | null;
+};

@@ -56,6 +56,8 @@ test("the reconciler redelivers, gives up and forgets deliveries on a database w
     });
   add("healing", 10 * MINUTE, 502);
   add("old", 71.5 * HOUR, 0);
+  // GitHub's redelivery endpoint keeps failing for it until GitHub stops keeping it.
+  add("lost", 9 * MINUTE, 0);
   const redelivered: string[] = [];
   const port: GitHubWebhookRedeliveryPort = {
     appId: `app-${crypto.randomUUID().slice(0, 8)}`,
@@ -78,6 +80,9 @@ test("the reconciler redelivers, gives up and forgets deliveries on a database w
       if (attempt.guid === "old") {
         throw Object.assign(new Error("Not Found"), { name: "GitHubAppApiError", status: 404 });
       }
+      if (attempt.guid === "lost") {
+        throw Object.assign(new Error("Bad Gateway"), { name: "GitHubAppApiError", status: 502 });
+      }
       redelivered.push(attempt.guid);
       add(attempt.guid, 0, 200);
     },
@@ -85,11 +90,21 @@ test("the reconciler redelivers, gives up and forgets deliveries on a database w
   const warns: Array<{ message: string; attributes: Record<string, unknown> }> = [];
   const counters: Array<{ name: string; labels?: Record<string, string> }> = [];
   const checked: GitHubWebhookDeliveryToCheck[] = [];
+  // A fresh handle each pass: a handle remembers for a while that the columns
+  // are missing, so each pass's first statement of every kind meets the error.
   const pass = async () => {
     await shared!.admin`update github_webhook_reconciliations
       set next_run_at = now() - interval '1 second' where app_id = ${port.appId}`;
-    return await reconcileGitHubWebhookDeliveries({
-      db: client.db,
+    const handle = createDb(shared!.appUrl);
+    try {
+      return await passWith(handle);
+    } finally {
+      await handle.close();
+    }
+  };
+  const passWith = async (handle: DbClient) =>
+    await reconcileGitHubWebhookDeliveries({
+      db: handle.db,
       settings: { publicBaseUrl: "https://opengeni.example", webhookBaseUrl: undefined },
       github: port,
       now: () => new Date(nowMs),
@@ -112,9 +127,8 @@ test("the reconciler redelivers, gives up and forgets deliveries on a database w
         },
       } as never,
     });
-  };
 
-  expect(await pass()).toMatchObject({ ran: true, caughtUp: true, redelivered: 1, unsettled: 1 });
+  expect(await pass()).toMatchObject({ ran: true, caughtUp: true, redelivered: 1, unsettled: 2 });
   expect(redelivered).toEqual(["healing"]);
   // Not known without the columns: checked, but not taken as recorded.
   expect(checked).toEqual([
@@ -131,12 +145,21 @@ test("the reconciler redelivers, gives up and forgets deliveries on a database w
     eventType: "unknown",
   });
 
-  // Settled once a scan reads the redelivery; then forgotten days later.
+  // The healed one is settled once a scan reads its redelivery.
   nowMs += 5 * MINUTE;
-  expect(await pass()).toMatchObject({ ran: true, caughtUp: true, unsettled: 0 });
+  expect(await pass()).toMatchObject({ ran: true, caughtUp: true, unsettled: 1 });
+  // Days later GitHub keeps none of them: the lost one is forgotten and given up.
   nowMs += 74 * HOUR;
   attempts.splice(0);
   expect(await pass()).toMatchObject({ ran: true, caughtUp: true, unsettled: 0 });
+  expect(checked.at(-1)).toEqual(
+    expect.objectContaining({ deliveryId: "lost", installationId: null, repositoryId: null }),
+  );
+  expect(counters.map((counter) => counter.labels?.reason)).toEqual(["gone", "expired"]);
+  expect(warns.find((warn) => warn.attributes.reason === "expired")?.attributes).toMatchObject({
+    correlationId: "lost",
+    eventType: "unknown",
+  });
   const [row] = await shared!.admin<{ last_error: string | null; states: number }[]>`
     select last_error, (select count(*)::int from github_webhook_redelivery_states
       where app_id = ${port.appId}) as states
