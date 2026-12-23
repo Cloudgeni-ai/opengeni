@@ -1538,6 +1538,15 @@ test.each(["by hand", "on schedule", "for another event"])(
   },
 );
 
+test("an old event asked for again waits for an open run another 24 hours", async () => {
+  const { grant, task } = await runByHand();
+  await dayOver(task.id);
+  await shared.admin`update scheduled_task_event_inbox set requested_at = now() - interval '1 hour',
+    retry_at = now() where task_id = ${task.id}`;
+  expect((await claimDue(grant, task.id)).start).toEqual([]);
+  expect(await states(task.id)).toEqual([["held", null, true]]);
+});
+
 test("a person's Run starts the events that wait for an open run", async () => {
   const { grant, task } = await runByHand();
   await dayOver(task.id);

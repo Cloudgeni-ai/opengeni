@@ -711,6 +711,11 @@ describe("events that came back from their run", () => {
     const once = { ...listening, events: { once: true, completed: false } };
     const openRun = { id: run("running").id, sessionId: chatId, createdAt: edited };
     const held = { waiting: 2, untold: 2, reason: "scheduled_run_still_open", openRun };
+    // Also when nobody can tell what became of another event.
+    expect(
+      block(decideScheduledTaskBlocker(facts([], { task: once, held: { ...held, undecided: 1 } })))
+        .blockedRunId,
+    ).toBe(openRun.id);
     // A run by hand isn't among the reviewed ones; an earlier refusal isn't the cause.
     for (const runs of [[], [refusedModel()]]) {
       const decision = block(decideScheduledTaskBlocker(facts(runs, { task: once, held })));
