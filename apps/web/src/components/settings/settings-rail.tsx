@@ -177,14 +177,8 @@ export const RUNTIME_PAGES = [
     label: "This computer",
     icon: MonitorIcon,
     /** Only inside the desktop app, about the computer it runs on. Listed under You. */
-    desktopOnly: true,
   },
 ] as const;
-
-/** The runtime pages there are: This computer only inside a desktop app that has it. */
-export function runtimePages(insideDesktopApp: boolean) {
-  return RUNTIME_PAGES.filter((page) => !("desktopOnly" in page) || insideDesktopApp);
-}
 
 /**
  * Organization pages the simplified interface leaves out of the rail that the
