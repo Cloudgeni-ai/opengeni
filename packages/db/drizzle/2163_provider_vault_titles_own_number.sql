@@ -37,7 +37,6 @@
 --
 -- The routine keeps its signature, owner, grants and search path, takes the
 -- same input from every application version and is otherwise 2133's.
-SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
 CREATE OR REPLACE FUNCTION upsert_provider_vault_items(p_vault uuid, p_content_version text, p_items jsonb, p_principal jsonb DEFAULT NULL::jsonb) RETURNS void
