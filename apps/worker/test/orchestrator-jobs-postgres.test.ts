@@ -100,12 +100,13 @@ async function runtime(
     unknownStepRetryMs?: number;
     unknownStepGiveUpMs?: number;
     log?: typeof log;
+    db?: DbClient["db"];
   } = {},
 ) {
   const opened = await openPostgresJobsRuntime({
     workflows: ORCHESTRATOR_WORKFLOWS,
     settings: { dbSchema: shared!.schema },
-    db: client!.db,
+    db: options.db ?? client!.db,
     role: options.role ?? "control",
     definitions: options.definitions ?? jobStepDefinition,
     log: options.log ?? log,
@@ -246,6 +247,94 @@ describe("job engine on PostgreSQL", () => {
       30_000,
     );
     expect(calls.map((call) => call.attempt)).toEqual([1, 2, 3]);
+  }, 60_000);
+
+  test("a finished step whose result write loses its connection is not run again", async () => {
+    if (skip()) return;
+    const jobs = orchestratorJobsSchema(shared!.schema);
+    await shared!.admin.unsafe(`create sequence public.job_result_drop;
+      create function public.drop_job_result() returns trigger
+        language plpgsql security definer as $drop$ begin
+          if new.state = 'completed' and old.state = 'active'
+            and nextval('public.job_result_drop') = 1 then
+            perform pg_terminate_backend(pg_backend_pid());
+            perform pg_sleep(1);
+          end if;
+          return new;
+        end $drop$;
+      create trigger drop_job_result before update on ${jobs}.job
+        for each row execute function public.drop_job_result()`);
+    try {
+      const calls: Calls = [];
+      const done: string[] = [];
+      const engine = await runtime(
+        { indexDocument: recorder(calls, "indexDocument") },
+        { onWorkflowDone: (data) => void done.push(data.workflowId) },
+      );
+      const workflowId = unique("document-index");
+      await engine.workflow.start("documentIndexWorkflow", {
+        workflowId,
+        args: [{ documentId: "d1" }],
+      });
+      await until(
+        async () => (await engine.workflow.getHandle(workflowId).describe()).status.name,
+        (name) => name === "COMPLETED",
+      );
+      await until(
+        async () => done,
+        (ids) => ids.length > 0,
+      );
+      const [drops] = await shared!.admin<{ used: boolean }[]>`
+        select is_called as used from public.job_result_drop`;
+      expect(drops!.used).toBe(true);
+      expect(calls.map((call) => call.attempt)).toEqual([1]);
+      expect(done).toEqual([workflowId]);
+    } finally {
+      await shared!.admin.unsafe(`drop trigger drop_job_result on ${jobs}.job;
+        drop function public.drop_job_result();
+        drop sequence public.job_result_drop`);
+    }
+  }, 60_000);
+
+  test("a finished workflow still reports it when only the reply to its result write is lost", async () => {
+    if (skip()) return;
+    const db = client!.db;
+    const jobs = orchestratorJobsSchema(shared!.schema);
+    const workflowId = unique("document-index");
+    let drops = 0;
+    const execute = async (statement: Parameters<typeof db.execute>[0]) => {
+      const result = await db.execute(statement);
+      if (drops > 0) return result;
+      const [settled] = await shared!.admin.unsafe(
+        `select 1 from ${jobs}.job where singleton_key = $1 and state = 'completed'`,
+        [workflowId],
+      );
+      if (!settled) return result;
+      drops += 1;
+      throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    };
+    const calls: Calls = [];
+    const done: string[] = [];
+    const engine = await runtime(
+      { indexDocument: recorder(calls, "indexDocument") },
+      {
+        onWorkflowDone: (data) => void done.push(data.workflowId),
+        db: new Proxy(db, {
+          get: (target, key) => (key === "execute" ? execute : Reflect.get(target, key, target)),
+        }),
+      },
+    );
+    await engine.workflow.start("documentIndexWorkflow", {
+      workflowId,
+      args: [{ documentId: "d1" }],
+    });
+    await until(
+      async () => done,
+      (ids) => ids.length > 0,
+    );
+    expect(drops).toBe(1);
+    expect(done).toEqual([workflowId]);
+    expect(calls.map((call) => call.attempt)).toEqual([1]);
   }, 60_000);
 
   test("a worker without a job's step puts it back, attempts intact, for a worker that has it", async () => {

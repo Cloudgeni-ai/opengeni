@@ -124,7 +124,7 @@ type FileUploadSweepState = { index: number; error?: string };
 function nextFileUploadSweep(state: FileUploadSweepState): JobStepOutcome {
   const index = state.index + 1;
   if (index < FILE_UPLOAD_SWEEPS.length) {
-    return next("sweep", "fileUploadSweep", { state: { ...state, index } });
+    return next("sweep", "fileUploadSweep", { state: { ...state, index }, extraAttempts: 1 });
   }
   return state.error === undefined ? done() : failed(state.error);
 }
@@ -274,6 +274,7 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
         if (!start.moveRunningChats)
           return finishMove({ status: "succeeded", remainingDeferred: 0 });
         return next("batch", "orgAgentPublishMove", {
+          extraAttempts: 1,
           state: {
             toVersion: start.toVersion,
             startedAt: context.nowMs(),
@@ -299,6 +300,7 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
         const superseded = state.superseded || Boolean(batch.superseded);
         if (!batch.done) {
           return next("batch", "orgAgentPublishMove", {
+            extraAttempts: 1,
             state: { ...state, deferred, superseded, cursor: batch.cursor },
           });
         }
@@ -314,6 +316,7 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
           return finishMove({ status: "failed", remainingDeferred: deferred });
         }
         return next("batch", "orgAgentPublishMove", {
+          extraAttempts: 1,
           delayMs: state.delayMs,
           state: {
             ...state,
