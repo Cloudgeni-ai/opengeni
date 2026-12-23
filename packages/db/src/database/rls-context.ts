@@ -615,7 +615,7 @@ export async function withRlsContext<T>(
 
 /** A pool that prepares nothing, as behind some poolers, has no plan to keep:
  * one plan for all values would only be a less precise one each time. */
-function keepsPreparedPlans(db: Database): boolean {
+export function keepsPreparedPlans(db: Database): boolean {
   const { $client } = db as { $client?: { options?: { prepare?: boolean } } };
   return $client?.options?.prepare !== false;
 }

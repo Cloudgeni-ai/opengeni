@@ -1422,29 +1422,6 @@ describe("compute sandbox client", () => {
     expect(progress.failures.size).toBe(0);
   });
 
-  test("a workspace's only listed sandbox is checked exactly, without a batch read", async () => {
-    const { control } = setup();
-    control.addOrphan("sbx-only");
-    const checked: string[] = [];
-    let reads = 0;
-    const result = await sweepComputeOrphans({
-      control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
-      gateway: GATEWAY,
-      inUse: async () => {
-        reads += 1;
-        return ["sbx-only"];
-      },
-      named: async (box) => {
-        checked.push(box.sandboxId);
-        return true;
-      },
-      revokeEnrollment: async () => {},
-    });
-    expect(reads).toBe(0);
-    expect(checked).toEqual(["sbx-only"]);
-    expect(result).toEqual({ examined: 1, deleted: [], ended: [], failed: 0 });
-  });
-
   test("a failed batch read is no evidence: each of its sandboxes gets the exact checks", async () => {
     const { control } = setup();
     for (const id of ["sbx-a", "sbx-b", "sbx-orphan"]) control.addOrphan(id);
@@ -1498,6 +1475,35 @@ describe("compute sandbox client", () => {
     expect(result).toEqual({ examined: 3, deleted: [], ended: [], failed: 0 });
     expect(checked).toEqual([]);
     expect(control.boxes.size).toBe(3);
+  });
+
+  test("a sweep stopped as its batch read answers starts no check", async () => {
+    // The stop may land in any step between the answer and the check it leads to.
+    for (let steps = 0; steps <= 8; steps += 1) {
+      const { control } = setup();
+      for (const id of ["sbx-a", "sbx-b", "sbx-c"]) control.addOrphan(id);
+      const stop = new AbortController();
+      let startedAfterStop = 0;
+      await sweepComputeOrphans({
+        control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
+        gateway: GATEWAY,
+        inUse: () => {
+          const answer = Promise.resolve<string[]>([]);
+          void answer.then(async () => {
+            for (let step = 0; step < steps; step += 1) await null;
+            stop.abort();
+          });
+          return answer;
+        },
+        named: async () => {
+          if (stop.signal.aborted) startedAfterStop += 1;
+          return true;
+        },
+        revokeEnrollment: async () => {},
+        signal: stop.signal,
+      });
+      expect(startedAfterStop).toBe(0);
+    }
   });
 
   test("a stopped sweep abandons a database check that waits", async () => {

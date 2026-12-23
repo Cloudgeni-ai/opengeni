@@ -19,7 +19,10 @@ import {
 } from "@opengeni/runtime/sandbox";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { sweepComputeOrphansForConfiguredBackend } from "../src/activities/sandbox-lease/compute-orphans";
+import {
+  COMPUTE_ORPHAN_SWEEP_BUDGET_MS,
+  sweepComputeOrphansForConfiguredBackend,
+} from "../src/activities/sandbox-lease/compute-orphans";
 
 // The orphan sweep against real records, as opengeni_app under FORCE RLS: the
 // batch read may only pass sandboxes over, so with it and without it the sweep
@@ -368,14 +371,17 @@ describe("the compute orphan sweep over real records", () => {
     expect(before.live).toEqual((await of.records()).live);
   });
 
-  test("the worker's own sweep reads the sandboxes in use together", async () => {
+  test("the worker's own sweep reads the sandboxes in use together, past reads that fail", async () => {
     if (!shared) return;
     const home = await workspace();
     const inventory = new Inventory();
     const live = await Promise.all(Array.from({ length: 12 }, () => liveBox(home)));
     const orphan = await liveBox(home);
     await setLease(orphan, { instance_id: "another-box" });
-    for (const box of [...live, orphan]) inventory.add(box);
+    const lockedAway = await liveBox(await workspace());
+    // PostgreSQL refuses a NUL in text, so this workspace's queries fail at once.
+    const refused = { ...(await liveBox(await workspace())), sandboxId: "sbx-\u0000" };
+    for (const box of [...live, orphan, lockedAway, refused]) inventory.add(box);
     const server = Bun.serve({
       port: 0,
       fetch: async (request) => {
@@ -398,8 +404,22 @@ describe("the compute orphan sweep over real records", () => {
         };
       },
     });
-    const quiet = { info: () => {}, warn: () => {} };
+    const warnings = new Map<string, Record<string, unknown>>();
+    const observability = {
+      info: () => {},
+      warn: (message: string, fields: Record<string, unknown>) => warnings.set(message, fields),
+    };
+    const unlock = Promise.withResolvers<void>();
+    const locked = Promise.withResolvers<void>();
+    const holding = shared.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(
+        hashtextextended(${`session-tenancy:${lockedAway.workspaceId}`}, 0))`;
+      locked.resolve();
+      await unlock.promise;
+    });
+    const startedAt = Date.now();
     try {
+      await locked.promise;
       const deleted = await sweepComputeOrphansForConfiguredBackend(
         testSettings({
           computeApiUrl: `http://127.0.0.1:${server.port}`,
@@ -407,15 +427,27 @@ describe("the compute orphan sweep over real records", () => {
           computeLinkUrl: GATEWAY,
         }),
         counted,
-        quiet as never,
+        observability as never,
       );
       expect(deleted).toBe(1);
+      // The locked workspace's read and check each end at their own short
+      // limit, far inside the pass's budget.
+      expect(Date.now() - startedAt).toBeLessThan(COMPUTE_ORPHAN_SWEEP_BUDGET_MS / 2);
     } finally {
+      unlock.resolve();
+      await holding;
       await server.stop(true);
     }
     expect(inventory.deletes).toEqual([orphan.sandboxId]);
-    // The stale inventory, one batch read, then the orphan's check and revoke.
-    // Checking the twelve live ones singly would take 24 more.
-    expect(transactions).toBeLessThanOrEqual(6);
+    const failedReads = warnings.get("sandbox reaper: compute sandbox batch reads failed");
+    // PostgreSQL's reason only: the driver's message repeats the query and its ids.
+    expect(failedReads).toEqual({
+      failed: 2,
+      error: expect.stringMatching(/^invalid byte sequence/),
+    });
+    // The stale inventory, one batch read, the orphan's check and revoke, and
+    // the two failing workspaces' reads and checks. Checking the twelve live ones
+    // singly would take 24 more.
+    expect(transactions).toBeLessThanOrEqual(10);
   });
 });

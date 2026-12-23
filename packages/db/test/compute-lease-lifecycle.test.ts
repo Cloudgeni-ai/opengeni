@@ -5,6 +5,7 @@ import {
   grantDeferredRuntimeAccess,
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { sql } from "drizzle-orm";
 import postgres from "postgres";
 import {
   accrueWarmSeconds,
@@ -1312,6 +1313,33 @@ describe("the compute orphan sweep's batch read", () => {
       ),
     ).rejects.toThrow();
   }, 60_000);
+
+  test("leaves its connection's settings as they were", async () => {
+    if (!available) return;
+    const { ids } = await fixture("compute");
+    const single = createDb(shared!.appUrl, { max: 1 });
+    const settings = async () => [
+      ...(await single.db.execute(sql`select pg_backend_pid() as connection,
+        current_setting('plan_cache_mode') as plans,
+        current_setting('statement_timeout') as statement_timeout`)),
+    ];
+    try {
+      const before = await settings();
+      const sandboxes = [
+        {
+          sandboxId: "sbx-any",
+          sandboxGroupId: crypto.randomUUID(),
+          enrollmentId: crypto.randomUUID(),
+        },
+      ];
+      for (const bound of [undefined, { deadlineAtMs: Date.now() + 30_000 }]) {
+        await computeSandboxesInUse(single.db, { workspaceId: ids.workspaceId, sandboxes }, bound);
+        expect(await settings()).toEqual(before);
+      }
+    } finally {
+      await single.close();
+    }
+  });
 });
 
 describe("the sandbox an enrollment runs in", () => {
