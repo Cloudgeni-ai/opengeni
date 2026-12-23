@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { createDb, type DbClient } from "@opengeni/db";
+import {
+  claimGitHubWebhookReconciliation,
+  createDb,
+  finishGitHubWebhookReconciliation,
+  type DbClient,
+} from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER,
@@ -91,7 +96,7 @@ test("the reconciler redelivers, gives up and forgets deliveries on a database w
   const counters: Array<{ name: string; labels?: Record<string, string> }> = [];
   const checked: GitHubWebhookDeliveryToCheck[] = [];
   // A fresh handle each pass: a handle remembers for a while that the columns
-  // are missing, so each pass's first statement of every kind meets the error.
+  // are missing, so each pass's first statement naming them meets the error.
   const pass = async () => {
     await shared!.admin`update github_webhook_reconciliations
       set next_run_at = now() - interval '1 second' where app_id = ${port.appId}`;
@@ -165,4 +170,55 @@ test("the reconciler redelivers, gives up and forgets deliveries on a database w
       where app_id = ${port.appId}) as states
     from github_webhook_reconciliations where app_id = ${port.appId}`;
   expect(row).toEqual({ last_error: null, states: 0 });
+});
+
+test("finishing a pass forgets and counts expired deliveries on a database without migration 2123", async () => {
+  await shared!.admin.unsafe(`alter table github_webhook_redelivery_states
+    drop column if exists event,
+    drop column if exists installation_id,
+    drop column if exists repository_id`);
+  const appId = `app-${crypto.randomUUID().slice(0, 8)}`;
+  // A fresh handle, so the finish statement is the first to name the columns:
+  // the transaction (lease update, then the delete) fails, rolls back and is
+  // run again without them.
+  const handle = createDb(shared!.appUrl);
+  try {
+    const claim = (await claimGitHubWebhookReconciliation(handle.db, appId, 60_000))!;
+    await shared!.admin`insert into github_webhook_redelivery_states
+      (app_id, guid, first_at, latest_attempt_id, latest_at, latest_status, settled)
+      values
+        (${appId}, 'lost', now() - interval '4 days', 1, now() - interval '4 days', 502, false),
+        (${appId}, 'settled', now() - interval '4 days', 2, now() - interval '4 days', 502, true),
+        (${appId}, 'refused', now() - interval '4 days', 3, now() - interval '4 days', 404, false),
+        (${appId}, 'kept', now() - interval '1 hour', 4, now() - interval '1 hour', 502, false)`;
+    const finished = await finishGitHubWebhookReconciliation(handle.db, appId, claim.generation, {
+      nextRunAt: new Date(),
+      outcome: {
+        kind: "success",
+        settledBefore: new Date(Date.now() - 60_000),
+        forgetBefore: new Date(Date.now() - 3 * 24 * HOUR),
+      },
+    });
+    expect(finished).toEqual({
+      finished: true,
+      expired: 1,
+      expiredSample: [
+        {
+          guid: "lost",
+          event: null,
+          firstAt: expect.any(Date),
+          installationId: null,
+          repositoryId: null,
+        },
+      ],
+    });
+    const rows = await shared!.admin<{ guid: string; lease_until: Date | null }[]>`
+      select state.guid, reconciliation.lease_until
+      from github_webhook_redelivery_states state
+      join github_webhook_reconciliations reconciliation using (app_id)
+      where state.app_id = ${appId}`;
+    expect(rows).toEqual([{ guid: "kept", lease_until: null }]);
+  } finally {
+    await handle.close();
+  }
 });
