@@ -1326,6 +1326,12 @@ temporal:
     # observability.serviceMonitor.enabled is set, and networkPolicy.monitoring
     # admits the scraper. null turns the endpoint off.
     port: 9090
+  # How many entries Temporal's workflow cache holds. A workflow takes about
+  # two, an entry about 8 KB, and a workflow that is not there costs one read
+  # from Postgres (a few milliseconds). Temporal's own default is 128,000: the
+  # chats of several days stay in memory, about 1 GB. null keeps that default.
+  # Changing it restarts Temporal.
+  workflowCacheSize: 16000
   resources:
     requests:
       cpu: 250m
