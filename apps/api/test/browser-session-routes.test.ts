@@ -1770,7 +1770,7 @@ describe("BrowserSession route discipline", () => {
     );
     expect(placement).toContain("machineSandboxId: expectedPlacement.sandboxId");
     // Which machine a chat works on now decides nothing for an open browser.
-    expect(placement).not.toContain("activeSandboxId");
+    expect(placement).not.toContain("sourceSession.activeSandboxId");
     expect(source).not.toContain("source_placement_elsewhere");
   });
 

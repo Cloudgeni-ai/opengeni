@@ -176,7 +176,7 @@ async function move(f: Fixture, session: Session, target: Machine) {
 }
 
 /** The person sends a message and the agent starts on it. With `allow`, the
- * message lets this chat use the machine it runs on, as the composer does. */
+ * message lets this chat use the person's own machines, as the composer does. */
 async function startTurn(
   f: Fixture,
   session: Session,
@@ -335,7 +335,7 @@ describe("a request that names its Connected Machine", () => {
     const [first, second] = [await f.machine("First"), await f.machine("Second")];
     const session = await chat(f, f.owner);
     await move(f, session, first);
-    const turn = await startTurn(f, session, f.owner, { allow: true });
+    const turn = await startTurn(f, session, f.owner, { allow: false });
     await expect(reach(f, session, turn.grant, { named: second })).rejects.toMatchObject({
       status: 422,
       message: wrongInteractionPlacementMessage(second.sandboxId),
