@@ -26,6 +26,8 @@ type Options = {
   rest?: (request: Request, url: URL) => Response;
   /** The sign-in Google accepts; a forced refresh hands out "Bearer fresh". */
   accepted?: string;
+  /** Google's answer to a sign-in it refuses. */
+  refusal?: () => Response;
   /** What a forced refresh gives instead. */
   refreshed?: () => ResolveConnectionCredentialResult | Promise<ResolveConnectionCredentialResult>;
 };
@@ -45,7 +47,8 @@ async function driveTurn(options: Options = {}) {
   const stub = startStubDriveServer(documentedDriveTools, (request, url) => {
     const authorization = request.headers.get("authorization");
     sent.push({ method: request.method, path: url.pathname, authorization });
-    if (authorization !== (options.accepted ?? "Bearer fresh")) return unauthorized();
+    if (authorization !== (options.accepted ?? "Bearer fresh"))
+      return options.refusal?.() ?? unauthorized();
     return options.rest?.(request, url) ?? Response.json({ ok: true });
   });
   cleanups.push(stub.stop);
@@ -173,6 +176,26 @@ test("a refused write is never sent again, and the next one uses the renewed sig
     ["PATCH", "Bearer stale"],
     ["PATCH", "Bearer fresh"],
   ]);
+});
+
+test("a refused write through Nango does not claim the sign-in was renewed", async () => {
+  const drive = await driveTurn({ nango: true, accepted: "none" });
+  const refused = await drive.call("trash_file", { fileId: "f1" });
+  expect(refused.isError).toBe(true);
+  expect(refused.content).toHaveLength(1);
+  expect(refused.structuredContent).toMatchObject({ error: { code: 401 } });
+  expect(drive.sent).toHaveLength(1);
+});
+
+test("a refused write says 401 even when the answer has no readable JSON", async () => {
+  for (const body of ["", "<html>Unauthorized</html>"]) {
+    const drive = await driveTurn({ refusal: () => new Response(body, { status: 401 }) });
+    const refused = await drive.call("trash_file", { fileId: "f1" });
+    expect(refused.isError).toBe(true);
+    expect(refused.structuredContent).toEqual({ error: { code: 401 } });
+    expect(refused.content[1]!.text).toContain("sign-in has been renewed");
+    expect(drive.sent).toHaveLength(1);
+  }
 });
 
 test("a write keeps Google's answer when access ends during the refresh", async () => {

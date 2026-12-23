@@ -440,15 +440,17 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
     if (!call.replaySafe) {
       // Read first: the request's time limit or a cancel during the refresh
       // would otherwise lose Google's answer.
-      const body = await readBoundedBytes(response, 8 * 1024 * 1024).catch(() => null);
-      const answer = {
-        response: new Response(body && new Uint8Array(body), { status: 401 }),
-        credential,
-      };
+      const body = await readResponseJsonBounded(
+        response,
+        8 * 1024 * 1024,
+        "Google Drive response",
+      ).catch(() => ({ error: { code: 401 } }));
+      const answer = { response: Response.json(body, { status: 401 }), credential };
       if (call.signal?.aborted) return answer;
       const renewed = await this.resolve(call.toolName, url, true).catch(() => null);
       if (renewed?.status === "auth_needed") return null;
-      return { ...answer, renewedForNextCall: renewed !== null };
+      // Nango renews its own sign-ins, so a forced refresh there changes nothing.
+      return { ...answer, renewedForNextCall: renewed !== null && !renewed.proxy };
     }
     await response.body?.cancel().catch(() => undefined);
     call.signal?.throwIfAborted();
