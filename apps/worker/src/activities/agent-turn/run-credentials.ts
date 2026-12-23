@@ -457,6 +457,7 @@ async function prepareRunCredentialsObserved(
           sessionId: input.sessionId,
           turnId: attempt.turnId,
           errorClass: error.name,
+          reason: error.message,
         });
       },
     },
@@ -741,17 +742,29 @@ async function prepareRunCredentialsObserved(
     resource: Extract<ResourceRef, { kind: "repository" }>,
   ): Promise<MintedRunGitCredentials | undefined> => {
     if (activeSandboxBackend === "selfhosted") return undefined;
+    const held =
+      latestGitCredentials ??
+      (await runGitCredentialsMint?.catch(() => undefined)) ??
+      initialGitCredentials;
     const minted = await gitCredentialTargets.mintWith(resource, async (resources) => {
       const credentials = await mintRunGitCredentials(
         runSettings,
         await attachedRepositoryResources(liveSession, resources),
         managedGitCredentialOptions,
       );
-      // Without access to this repository the turn keeps what it has.
+      // Without access to this repository the turn keeps what it has. Also when
+      // an account it had is unavailable just now: replacing that binding would
+      // end its renewal, which restores access as soon as it is back.
       const denied = credentials?.bindings.some(
         (binding) =>
           binding.unavailable &&
-          binding.transport?.repositories.some((route) => route.repositoryUri === resource.uri),
+          (binding.transport?.repositories.some((route) => route.repositoryUri === resource.uri) ||
+            held?.bindings.some(
+              (earlier) =>
+                !earlier.unavailable &&
+                earlier.provider === binding.provider &&
+                earlier.credentialBindingId === binding.credentialBindingId,
+            )),
       );
       return denied ? undefined : credentials;
     });

@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -60,6 +60,37 @@ const turnRow = {
 // mock.module is process-wide: only this file's session gets the fixtures.
 let attached: ResourceRef[] = [];
 let attemptIsCurrent = true;
+let delegations: unknown[] = [];
+let denial = "";
+afterEach(() => {
+  delegations = [];
+  denial = "";
+});
+const personalDelegation = {
+  serverId: "github:personal",
+  connectionType: "github_personal",
+  connectionId: "55555555-5555-4555-8555-5555555555c3",
+  ownerSubjectId: "user:owner",
+  originWorkspaceId: WORKSPACE,
+  providerDomain: "github.com",
+  kind: "oauth2",
+  personalGitHubRepositorySelection: {
+    credentialBindingId: PERSONAL_BINDING,
+    connectionAuthorityGeneration: 1,
+    selectionGeneration: 1,
+    repositories: [
+      {
+        repositoryId: "101",
+        fullName: "octocat/private",
+        canonicalUrl: PERSONAL_URI,
+        ref: "main",
+        access: "write",
+        selectionGeneration: 1,
+      },
+    ],
+  },
+};
+const realResolveUse = realDb.resolveAcceptedConnectionUse;
 const realResources = realDb.getSessionResourcesForAuthority;
 const realTurn = realDb.getSessionTurnForAttempt;
 const realProjection = realDb.getSessionAuthorityProjection;
@@ -71,7 +102,15 @@ mock.module("@opengeni/db", () => ({
   getSessionResourcesForAuthority: async (...args: Parameters<typeof realResources>) =>
     args[2] === SESSION ? attached : await realResources(...args),
   getSessionTurnForAttempt: async (...args: Parameters<typeof realTurn>) =>
-    args[2] === SESSION ? (attemptIsCurrent ? turnRow : null) : await realTurn(...args),
+    args[2] === SESSION
+      ? attemptIsCurrent
+        ? { ...turnRow, personalConnectionDelegations: delegations }
+        : null
+      : await realTurn(...args),
+  resolveAcceptedConnectionUse: async (...args: Parameters<typeof realResolveUse>) =>
+    args[1].sessionId === SESSION
+      ? { status: "denied", reason: denial }
+      : await realResolveUse(...args),
   getSessionAuthorityProjection: async (...args: Parameters<typeof realProjection>) =>
     args[2] === SESSION ? { rootSessionId: SESSION } : await realProjection(...args),
 }));
@@ -335,6 +374,67 @@ describe("a managed-sandbox turn without the person's GitHub access", () => {
       expectOnlyPersonalUnavailable(minted?.bindings);
     } finally {
       await second.close();
+    }
+  });
+
+  test("attaching a repository while the person's access is briefly gone keeps its renewal", async () => {
+    const broker = personalBroker();
+    const { prepared, close } = await prepare({
+      resources: [personalRepo],
+      personal: broker.credentials,
+    });
+    try {
+      const before = await prepared.startRunGitCredentialsMint();
+      attached = [personalRepo, otherRepo];
+      broker.state.error = "personal GitHub Git connection is unavailable";
+      expect(await prepared.mintGitCredentialsForAttachedRepository(otherRepo)).toBeUndefined();
+      expect(await prepared.startRunGitCredentialsMint()).toBe(before!);
+
+      broker.state.error = null;
+      const minted = await prepared.mintGitCredentialsForAttachedRepository(otherRepo);
+      expect(minted?.bindings.map((binding) => binding.token)).toEqual([
+        "person-pass",
+        "app-token",
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  test.each([
+    ["connection_status_inactive", true],
+    ["owner_membership_inactive", true],
+    ["grant_status_inactive", true],
+    ["session_identity_changed", false],
+    ["accepted_snapshot_digest_changed", false],
+    ["connection_identity_changed", false],
+  ])("a %s denial keeps the turn running: %p", async (reason, survives) => {
+    const { prepared, close } = await prepare();
+    try {
+      delegations = [personalDelegation];
+      denial = reason;
+      const mint = prepared.startRunGitCredentialsMint();
+      if (survives) {
+        const personal = (await mint)!.bindings.find(
+          (binding) => binding.credentialBindingId === PERSONAL_BINDING,
+        );
+        expect(personal?.token).toBe("");
+        expect(personal?.unavailable).toContain("connection needs to be reconnected");
+      } else {
+        await expect(mint).rejects.toThrow("connection authority is no longer current");
+      }
+    } finally {
+      await close();
+    }
+  });
+
+  test("contradicting delegations are an error, not missing access", async () => {
+    const { prepared, close } = await prepare();
+    try {
+      delegations = [personalDelegation, personalDelegation];
+      await expect(prepared.startRunGitCredentialsMint()).rejects.toThrow("delegation is invalid");
+    } finally {
+      await close();
     }
   });
 });

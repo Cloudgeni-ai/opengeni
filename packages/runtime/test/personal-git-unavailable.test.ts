@@ -216,6 +216,26 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
     });
   }, 60_000);
 
+  test("gh says why when access was lost after setup", async () => {
+    await withBox(async (box) => {
+      const folder = join(box.workspace, "repos/octocat/private");
+      await box.exec({
+        cmd: `git init -q '${folder}' && git -C '${folder}' remote add origin ${PERSONAL_REMOTE} && git -C '${folder}' -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m first`,
+      });
+      await runRepositoryCloneHook(box.session, [personal], {
+        environment: {},
+        gitCredentialBindings: [{ ...personalBinding, providerBindingCount: 1 }],
+      });
+      await refreshGitCredentialBindingTokenFiles(box.session, [
+        { ...personalBinding, token: "", unavailable: REASON },
+      ]);
+      const gh = await box.exec({ cmd: `cd '${folder}' && gh pr list` });
+      expect(gh.exitCode).toBe(2);
+      expect(gh.stderr).toContain(REASON);
+      expect(gh.output).not.toContain("GH=");
+    });
+  }, 60_000);
+
   test("two accounts: only the unavailable one stops", async () => {
     const otherRoute = `https://broker.example.test/v1/git/personal/${"b".repeat(43)}`;
     const other = {

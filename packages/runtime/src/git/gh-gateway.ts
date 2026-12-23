@@ -127,6 +127,8 @@ const GH_GATEWAY_WRAPPER_LINES = [
   "  fi",
   // The pass of the chat this command runs for (set by the wrapper on PATH).
   '  gw_pass="$opengeni_git_session_dir/$gh_gateway_binding-token"',
+  // Access lost during the turn: the reason took the pass's place.
+  '  [ -s "$gw_pass" ] || ! cat "$gw_pass-missing" >&2 2>/dev/null || return 2',
   '  gw_dir="$(mktemp -d "${TMPDIR:-/tmp}/opengeni-gh.XXXXXX")"',
   '  gw_sock="$gw_dir/gateway.sock"',
   "  cat > \"$gw_dir/proxy.cjs\" <<'GH_GATEWAY_PROXY_EOF'",

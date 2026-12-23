@@ -4,6 +4,7 @@ import {
   type GitCredentialRepositoryRef,
   type McpPersonalConnectionDelegation,
 } from "@opengeni/contracts";
+import type { ConnectionUseDenialReason } from "@opengeni/contracts/connection-authority";
 import {
   isPersonalGitHubConnection,
   PersonalGitHubConnectionMetadata,
@@ -46,6 +47,27 @@ export function personalGitHubGatewayProxyPass(
   if (!settings.githubPersonalOauthEnabled || !secret) return () => null;
   return (pass) => sealPersonalGitHubGatewayProxyPass(secret, pass);
 }
+
+/**
+ * Denials that mean the person's access is gone. The others (a lost attempt, a
+ * changed snapshot, an identity that doesn't match) are errors.
+ */
+const ACCESS_GONE_REASONS: ReadonlySet<ConnectionUseDenialReason> = new Set([
+  "workspace_access_inactive",
+  "connection_missing",
+  "connection_generation_changed",
+  "connection_status_inactive",
+  "connection_owner_changed",
+  "owner_membership_inactive",
+  "authority_missing",
+  "authority_generation_changed",
+  "authority_status_inactive",
+  "grant_missing",
+  "grant_generation_changed",
+  "grant_status_inactive",
+  "grant_expired",
+  "grant_already_consumed",
+]);
 
 /**
  * Build the standalone personal-GitHub credential consumer. It returns only an
@@ -115,16 +137,19 @@ export function buildPersonalGitHubGitCredentials(
       subjectScope: "subject",
       ownerSubjectId: delegation.ownerSubjectId,
     });
+    if (resolution.status !== "authorized") {
+      const message = "personal GitHub Git connection authority is no longer current";
+      throw ACCESS_GONE_REASONS.has(resolution.reason)
+        ? new PersonalGitHubUnavailableError(message)
+        : new Error(message);
+    }
     if (
-      resolution.status !== "authorized" ||
       resolution.originWorkspaceId !== delegation.originWorkspaceId ||
       resolution.attribution.connectionId !== delegation.connectionId ||
       resolution.attribution.connectionGeneration !== snapshot.connectionAuthorityGeneration ||
       resolution.attribution.ownerSubjectId !== delegation.ownerSubjectId
     ) {
-      throw new PersonalGitHubUnavailableError(
-        "personal GitHub Git connection authority is no longer current",
-      );
+      throw new Error("personal GitHub Git connection authority is no longer current");
     }
 
     const connection = await getConnectionMetadata(
@@ -315,15 +340,17 @@ function exactPersonalGitHubDelegation(
       delegation.personalGitHubRepositorySelection?.credentialBindingId === credentialBindingId,
   );
   const delegation = matches[0];
+  if (!delegation) {
+    throw new PersonalGitHubUnavailableError("personal GitHub Git delegation is unavailable");
+  }
   if (
     matches.length !== 1 ||
-    !delegation ||
     delegation.providerDomain !== "github.com" ||
     delegation.kind !== "oauth2" ||
     !delegation.originWorkspaceId ||
     !delegation.personalGitHubRepositorySelection
   ) {
-    throw new PersonalGitHubUnavailableError("personal GitHub Git delegation is unavailable");
+    throw new Error("personal GitHub Git delegation is invalid");
   }
   return delegation;
 }
