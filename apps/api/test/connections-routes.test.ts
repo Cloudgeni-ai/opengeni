@@ -1728,6 +1728,16 @@ describe("connections routes", () => {
       (await rename(named.id, { label: "Other", expectedVersion: named.version + 5 })).status,
     ).toBe(409);
     expect((await rename(randomUUID(), { label: "Other" })).status).toBe(404);
+    // Any other update refuses a stale version too, and changes nothing.
+    const credential = { headers: { authorization: `Bearer ${randomUUID()}` } };
+    expect(
+      (await rename(named.id, { credential, expectedVersion: named.version + 5 })).status,
+    ).toBe(409);
+    const updated = await rename(named.id, { credential, expectedVersion: named.version });
+    expect(updated.status).toBe(200);
+    expect(
+      ((await updated.json()) as { connection: ConnectionMetadata }).connection.version,
+    ).toBe(named.version + 1);
     // Another person's own connection is not theirs to name.
     const other = {
       authorization: await bearer(workspace, "subject-b", [
