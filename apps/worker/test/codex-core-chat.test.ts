@@ -288,17 +288,24 @@ describe("accepted-turn entitlement preparation", () => {
     ["still-fresh preparation", 60_000],
   ] as const)("rechecks %s before placement", async (_label, remainingMs) => {
     const deps = capacityDeps();
-    deps.codexEntitlementPreparation = Promise.resolve(Date.now() + remainingMs);
+    const preparation = Promise.resolve(Date.now() + remainingMs);
+    deps.codexEntitlementPreparation = preparation;
     const refresh = spy(coreApi, "refreshCoreCodexModelEntitlements").mockResolvedValue(
       Date.now() + 60_000,
     );
     await CODEX_CORE_TURN_PROVIDER.beforePlacement!(deps, identity);
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(refresh).toHaveBeenCalledWith(deps.db, deps.settings, {
-      accountId: deps.input.accountId,
-      workspaceId: deps.input.workspaceId,
-      subjectId: identity.initiatingHumanSubjectId,
-    });
+    expect(refresh).toHaveBeenCalledWith(
+      deps.db,
+      deps.settings,
+      {
+        accountId: deps.input.accountId,
+        workspaceId: deps.input.workspaceId,
+        subjectId: identity.initiatingHumanSubjectId,
+      },
+      undefined,
+      { wanted: ["gpt-5.5"], running: preparation },
+    );
   });
 
   test("without preparation the existing live check still runs", async () => {
