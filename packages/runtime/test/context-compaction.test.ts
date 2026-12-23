@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 import OpenAI from "openai";
@@ -867,7 +868,10 @@ describe("codex-parity rebuild", () => {
         undefined,
         uploadedAt,
       );
-      const wire = sanitizeHistoryItemsForModel(rebuilt) as CompactionItem[];
+      const wire = sanitizeHistoryItemsForModel(
+        rebuilt,
+        DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+      ) as CompactionItem[];
       const catalog = wire[0]!;
       expect(Object.keys(catalog).sort()).toEqual(["content", "role", "type"]);
       expect(typeof catalog.content).toBe("string");
@@ -933,7 +937,10 @@ describe("codex-parity rebuild", () => {
     });
 
     test("the image bound and converted formats never reach the provider", () => {
-      const wire = sanitizeHistoryItemsForModel(history()) as CompactionItem[];
+      const wire = sanitizeHistoryItemsForModel(
+        history(),
+        DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+      ) as CompactionItem[];
       expect(JSON.stringify(wire)).not.toContain(MODEL_ATTACHMENT_IMAGE_MAX_DIMENSION_FIELD);
       expect(JSON.stringify(wire)).not.toContain(MODEL_ATTACHMENT_CONVERTED_IMAGE_FORMATS_FIELD);
     });
@@ -945,7 +952,11 @@ describe("codex-parity rebuild", () => {
       role: "system",
       content: "continue the same inference",
     };
-    const prepared = prepareCompactionPromptInput([user("real request"), internalContext], 10_000);
+    const prepared = prepareCompactionPromptInput(
+      [user("real request"), internalContext],
+      10_000,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(prepared.input).toContainEqual(internalContext);
     expect(prepared.input.at(-1)).toMatchObject({ role: "user", content: COMPACTION_PROMPT });
   });
@@ -1012,7 +1023,9 @@ describe("codex-parity rebuild", () => {
       [user("old"), call("c0"), result("c0"), assistant("done"), user("new")],
       "summary",
     );
-    expect(sanitizeHistoryItemsForModel(rebuilt)).toEqual(rebuilt);
+    expect(
+      sanitizeHistoryItemsForModel(rebuilt, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    ).toEqual(rebuilt);
   });
 });
 
@@ -1175,6 +1188,7 @@ describe("bounded checkpoint input", () => {
         result("recent-call", recentOutput),
       ],
       4_000,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     );
 
     expect(prepared.estimatedInputTokens).toBeLessThanOrEqual(4_000);
@@ -1200,13 +1214,29 @@ describe("bounded checkpoint input", () => {
         ...recent,
       ],
       1_000,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     );
     const history = prepared.input.slice(0, -1);
 
     expect(prepared.estimatedInputTokens).toBeLessThanOrEqual(1_000);
     expect(prepared.droppedHistoryItems).toBe(4);
     expect(history).toEqual(recent);
-    expect(sanitizeHistoryItemsForModel(history)).toEqual(history);
+    expect(
+      sanitizeHistoryItemsForModel(history, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    ).toEqual(history);
+  });
+
+  test("what is left after dropping a unit is cut with the caller's limit, not the default", () => {
+    // Too short for the first pass, whose marker would be longer.
+    const output = "twelve bytes";
+    const kept = (limit: number) =>
+      prepareCompactionPromptInput(
+        [user("x".repeat(40_000)), user("recent request"), call("c"), result("c", output)],
+        1_000,
+        limit,
+      ).input.at(-2)!.output;
+    expect(kept(DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toBe(output);
+    expect(String(kept(1))).toContain("tokens truncated");
   });
 
   test("omits SuperGrok encrypted_content from the portable summarizer copy", () => {
@@ -1219,7 +1249,11 @@ describe("bounded checkpoint input", () => {
     const opaqueCheckpoint = { type: "compaction", encrypted_content: "cmp-foreign" };
     const raw = [user("continue"), reasoning, opaqueCheckpoint];
     const projected = omitOpaqueArtifactsFromPortableCompactionHistory(raw);
-    const prepared = prepareCompactionPromptInput(raw, 10_000);
+    const prepared = prepareCompactionPromptInput(
+      raw,
+      10_000,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
 
     expect(projected).toHaveLength(2);
     expect(projected[1]).toEqual({
@@ -1241,16 +1275,20 @@ describe("bounded checkpoint input", () => {
       { type: "reasoning" },
     ];
 
-    expect(prepareCompactionPromptInput(raw, 10_000).input.slice(0, -1)).toEqual([
-      user("continue"),
-    ]);
+    expect(
+      prepareCompactionPromptInput(
+        raw,
+        10_000,
+        DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+      ).input.slice(0, -1),
+    ).toEqual([user("continue")]);
     expect(raw).toHaveLength(3);
   });
 
   test("never mutates the raw history used to build the durable replacement", () => {
     const rawResult = result("call-1", "z".repeat(80_000));
     const raw = [user("request"), call("call-1"), rawResult];
-    prepareCompactionPromptInput(raw, 1_000);
+    prepareCompactionPromptInput(raw, 1_000, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
 
     expect(raw[2]).toBe(rawResult);
     expect(rawResult.output).toBe("z".repeat(80_000));

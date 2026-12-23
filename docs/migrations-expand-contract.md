@@ -449,6 +449,14 @@ add a GUC-gated owner policy arm in the expand migration, run the backfill with
 `-- opengeni:batched-backfill` and give it a closed, per-file transaction-local setting in the batched-backfill
 path of `packages/db/src/migrate.ts`, then validate in a separate migration.
 
+**Routines in an installation's own schema.** The application's tables are in
+`public` only by default; an installation can keep them in a schema of its own.
+Never write `public` in a routine's `search_path` or body. Build the routine in a
+`DO` block from `current_schema()`, with `format()` and `%I`, and leave everything
+else pinned: `SET search_path = pg_catalog, %I, pg_temp`. The check in
+`packages/db/test/schema-isolation.test.ts` migrates into a schema of its own and
+fails for a routine that looks in `public` instead.
+
 ## When maintenance is justified
 
 Only when old and new binaries cannot both be correct against any intermediate

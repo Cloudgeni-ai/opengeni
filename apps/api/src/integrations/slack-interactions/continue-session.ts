@@ -1,11 +1,9 @@
 import type { AccessGrant, FileResourceRef } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
-  SessionAuthorizationDeniedError,
   acceptSessionUserMessage,
   controlHumanSessionWorkstream,
   hasPermission,
-  requireSessionAuthorization,
 } from "@opengeni/core";
 import {
   type SlackInteraction,
@@ -28,6 +26,7 @@ import { openSlackAgentIdFromSubject } from "../slack-open-agents";
 import { slackReadableRequestText } from "../slack-request-text";
 import type { SlackRouteTenancy } from "../slack-routing";
 import { humanInputResponse, slackSecretAnswerRefusalText } from "./block-actions";
+import { noticeSlackChannelChatIsPrivate, requireSlackChatWriter } from "./channel-chat-access";
 import { isSecretUseApprovalCard } from "./control-cards";
 import {
   SlackInteractionPermanentError,
@@ -266,18 +265,7 @@ async function slackBotDirectMessageReplyAuthority(
   }
   // The chat's own rules decide who may add to it: an Only-me chat, or one a
   // private Slack conversation started, takes messages only from its owner.
-  try {
-    await requireSessionAuthorization(deps, grant, {
-      sessionId: sent.sessionId,
-      operation: "session.steer",
-      surface: "core",
-    });
-  } catch (error) {
-    if (error instanceof SessionAuthorizationDeniedError) {
-      throw new SlackInteractionPermanentError("session_owner_mismatch");
-    }
-    throw error;
-  }
+  await requireSlackChatWriter(deps, grant, sent.sessionId, "session.steer");
   return grant;
 }
 
@@ -326,14 +314,18 @@ export async function continueSlackSession(
     return;
   }
   const sessionId = interaction.sessionId;
+  const stop = isSlackStopText(entry.text, options.botUserId ?? null);
+  // Who may continue the chat is settled before anything about it changes:
+  // its delivery to the thread, a pending question, or its messages.
+  if (!hasPermission(grant.permissions, "sessions:control")) {
+    throw new SlackInteractionPermanentError("sessions_control_denied");
+  }
+  await requireSlackChatWriter(deps, grant, sessionId, stop ? "session.control" : "session.append");
   await reopenSlackInteractionDelivery(deps.db, interaction);
   // In a channel thread the bot is addressed by a leading mention; controls
   // and answers read what follows it.
   const addressedText = slackTextAfterBotMention(entry.text, options.botUserId ?? null);
-  if (isSlackStopText(entry.text, options.botUserId ?? null)) {
-    if (!hasPermission(grant.permissions, "sessions:control")) {
-      throw new SlackInteractionPermanentError("sessions_control_denied");
-    }
+  if (stop) {
     await controlHumanSessionWorkstream(
       deps,
       {
@@ -388,6 +380,7 @@ export async function continueSlackSession(
         : slackTextAfterBotMention(options.answerText, options.botUserId ?? null),
     );
     if (response) {
+      await requireSlackChatWriter(deps, grant, sessionId, "session.human_input.write");
       const accepted = await acceptSessionHumanInputResponse(deps.db, {
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,
@@ -417,12 +410,12 @@ export async function continueSlackSession(
           });
         }
         const committedOutcome = accepted.request.response?.outcome;
-        if (committedOutcome === "answered" || committedOutcome === "skipped") return;
+        if (committedOutcome === "answered" || committedOutcome === "skipped") {
+          await noticeSlackChannelChatIsPrivate(deps, interaction, entry);
+          return;
+        }
       }
     }
-  }
-  if (!hasPermission(grant.permissions, "sessions:control")) {
-    throw new SlackInteractionPermanentError("sessions_control_denied");
   }
   await withSlackAllowanceAdmissionNotice(deps, entry, interaction, async () => {
     await acceptSessionUserMessage(
@@ -439,4 +432,5 @@ export async function continueSlackSession(
       },
     );
   });
+  await noticeSlackChannelChatIsPrivate(deps, interaction, entry);
 }

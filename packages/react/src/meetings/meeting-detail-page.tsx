@@ -18,6 +18,7 @@ import {
   type MeetingDetailPageProps,
 } from "./meeting-detail-page/recording";
 import { MeetingsOverlayScope } from "./overlay-scope";
+import { TranscriptionModelNamesProvider } from "./transcription-model-names";
 
 export { type MeetingShareTarget, meetingShareTargets } from "./meeting-detail-page/dialogs";
 export { openingMeetingTab, type MeetingDetail } from "./meeting-detail-page/recording";
@@ -33,7 +34,9 @@ export {
 export function MeetingDetailPage(props: MeetingDetailPageProps) {
   return (
     <MeetingsOverlayScope>
-      <MeetingDetailPageForRecording key={props.recordingId} {...props} />
+      <TranscriptionModelNamesProvider show={props.showTranscriptionModels}>
+        <MeetingDetailPageForRecording key={props.recordingId} {...props} />
+      </TranscriptionModelNamesProvider>
     </MeetingsOverlayScope>
   );
 }

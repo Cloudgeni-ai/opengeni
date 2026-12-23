@@ -126,6 +126,7 @@ function fullAccess(here: WorkspaceContentFlowEnd) {
     actAs: () => {
       throw new Error("not used");
     },
+    sessionHasFullAccess: async () => true,
     fullAccessPerson: async () => ({
       caller: {
         kind: "person",

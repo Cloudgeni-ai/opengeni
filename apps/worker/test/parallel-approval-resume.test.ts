@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { Agent, tool } from "@openai/agents";
 import { z } from "zod";
@@ -234,6 +235,7 @@ async function resume(scope: Scope, triggerEventId: string, agent: Agent<any, an
   });
   const { settle, written } = settleFor(scope, claimed);
   const outcome = await settleOpenSuffixResumeIfNeeded({
+    modelToolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     db: client.db,
     agent,
     accountId: scope.accountId,
@@ -340,6 +342,7 @@ describe("parallel approvals of one pause", () => {
     const { agent, executed } = countingAgent();
     const { settle, written } = settleFor(scope, claimed);
     const outcome = await settleOpenSuffixResumeIfNeeded({
+      modelToolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
       db: client.db,
       agent,
       accountId: scope.accountId,

@@ -1,6 +1,7 @@
 import { deprecatePatch, patched, proxyActivities } from "@temporalio/workflow";
 import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
+import { independentSteps } from "./independent-steps";
 
 const reaperActivity = proxyActivities<
   Pick<
@@ -18,27 +19,32 @@ const reaperActivity = proxyActivities<
   >
 >(WORKFLOW_ACTIVITY_OPTIONS.fileUploadSweep);
 
-/** One bounded provider/DB sweep; the Temporal Schedule owns the cadence. */
+/**
+ * One bounded provider/DB sweep; the Temporal Schedule owns the cadence. The
+ * sweeps are independent: one that fails does not stop the ones after it.
+ */
 export async function fileUploadReaperWorkflow(): Promise<void> {
-  await reaperActivity.reapExpiredFileUploads();
-  await reaperActivity.maintainRetainedScreenshots();
-  await reaperActivity.maintainBrowserStateArtifacts();
-  await reaperActivity.recoverVideoGenerationWorkflows();
+  const sweeps = independentSteps();
+  await sweeps.run(() => reaperActivity.reapExpiredFileUploads());
+  await sweeps.run(() => reaperActivity.maintainRetainedScreenshots());
+  await sweeps.run(() => reaperActivity.maintainBrowserStateArtifacts());
+  await sweeps.run(() => reaperActivity.recoverVideoGenerationWorkflows());
   // These bounded sweeps have no surviving pre-patch histories. Keep deprecated
   // markers for rolling replay with the previous worker; remove them only after
   // all deployments run this release and non-deprecated histories have closed.
   deprecatePatch("independent-session-title-recovery-v1");
-  await reaperActivity.recoverSessionTitleWorkflows();
+  await sweeps.run(() => reaperActivity.recoverSessionTitleWorkflows());
   deprecatePatch("recording-workflow-recovery-v1");
-  await reaperActivity.recoverRecordingWorkflows();
+  await sweeps.run(() => reaperActivity.recoverRecordingWorkflows());
   deprecatePatch("recording-retention-v1");
-  await reaperActivity.applyRecordingRetention();
-  await reaperActivity.reconcileRecentModelCallFacts();
+  await sweeps.run(() => reaperActivity.applyRecordingRetention());
+  await sweeps.run(() => reaperActivity.reconcileRecentModelCallFacts());
   if (patched("turn-timing-profiles-v1")) {
-    await reaperActivity.recordRecentTurnTimingProfiles();
+    await sweeps.run(() => reaperActivity.recordRecentTurnTimingProfiles());
   }
   // Nothing stays billed in Nango that no Opengeni connection stands for.
   if (patched("nango-connection-sweep-v1")) {
-    await reaperActivity.sweepUnusedNangoConnections();
+    await sweeps.run(() => reaperActivity.sweepUnusedNangoConnections());
   }
+  sweeps.finish();
 }

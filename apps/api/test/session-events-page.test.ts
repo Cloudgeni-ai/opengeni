@@ -655,4 +655,47 @@ describe("session event byte-bounded HTTP pages", () => {
       Buffer.byteLength(JSON.stringify(body), "utf8"),
     );
   });
+
+  test("a cursor past the largest sequence reads as an empty page, not a failure", async () => {
+    if (!available) return;
+    const { workspaceId, sessionId, authorization } = await fixture();
+    const [session] = await admin<
+      Array<{ accountId: string }>
+    >`select account_id as "accountId" from sessions where id = ${sessionId}`;
+    await admin`
+      insert into session_events (account_id, workspace_id, session_id, sequence, type, payload)
+      values (${session!.accountId}, ${workspaceId}, ${sessionId}, 1, 'user.message',
+        ${admin.json({ text: "only" })})`;
+    const read = async (query: string) => {
+      const response = await app.request(
+        `http://x/v1/workspaces/${workspaceId}/sessions/${sessionId}/events?${query}`,
+        { headers: { authorization } },
+      );
+      expect(response.status).toBe(200);
+      return ((await response.json()) as Array<{ sequence: number }>).map((e) => e.sequence);
+    };
+    expect(await read("after=9999999999999")).toEqual([]);
+    expect(await read("after=-9999999999999")).toEqual([1]);
+    expect(await read("before=9999999999999")).toEqual([1]);
+
+    // The live stream takes the same cursor and stays open for new events.
+    for (const init of [
+      { query: "?after=9999999999999", headers: { authorization } },
+      { query: "", headers: { authorization, "Last-Event-ID": "9999999999999" } },
+    ]) {
+      const abort = new AbortController();
+      const response = await app.request(
+        `http://x/v1/workspaces/${workspaceId}/sessions/${sessionId}/events/stream${init.query}`,
+        { headers: init.headers, signal: abort.signal },
+      );
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toStartWith(": connected");
+      const next = await Promise.race([reader.read(), Bun.sleep(300).then(() => "open")]);
+      expect(next).toBe("open");
+      abort.abort();
+      await reader.cancel().catch(() => undefined);
+    }
+  });
 });

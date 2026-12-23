@@ -6,6 +6,7 @@ import type {
 } from "@opengeni/contracts";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import {
+  defaultModelTranscription,
   formatClock,
   formatDuration,
   groupTranscriptTurns,
@@ -113,6 +114,12 @@ export type UseMeetingViewOptions = {
    * when unknown.
    */
   voiceRecognition?: boolean;
+  /**
+   * Whether the screen names transcription models and their providers. False
+   * hides them from the person reading it: the transcript shows its date and
+   * language, and Transcribe again uses the default model. Default: true.
+   */
+  showTranscriptionModels?: boolean;
 };
 
 export type MeetingView = {
@@ -156,6 +163,7 @@ export function useMeetingView({
   bottomInset = 0,
   viewer,
   voiceRecognition,
+  showTranscriptionModels = true,
 }: UseMeetingViewOptions): MeetingView {
   const msg = useOpenGeniText();
   const theme = useNativeTimelineTheme();
@@ -445,7 +453,12 @@ export function useMeetingView({
             text: msg("meetings.detailPage.transcribe"),
             onPress: () =>
               void meeting
-                .rerun()
+                // Without the model an earlier transcript was asked for with, the default runs.
+                .rerun(
+                  showTranscriptionModels
+                    ? undefined
+                    : defaultModelTranscription(recording?.transcription),
+                )
                 .catch(() =>
                   Alert.alert(msg("meetings.detailPage.couldnTStartTranscribing"), tryAgain),
                 ),
@@ -522,7 +535,10 @@ export function useMeetingView({
             {details ? <View style={{ marginTop: 10 }}>{details}</View> : null}
             {(here === "recording" || here === "paused") && recorder ? (
               <View style={{ marginTop: 16 }}>
-                <LiveRecorderCard recorder={recorder} />
+                <LiveRecorderCard
+                  recorder={recorder}
+                  showTranscriptionModels={showTranscriptionModels}
+                />
               </View>
             ) : phase?.kind === "uploading" && !transcribingHere ? (
               <PhaseNote
@@ -545,6 +561,8 @@ export function useMeetingView({
                         pinned: models.pinned,
                       }
                     : null,
+                  true,
+                  showTranscriptionModels,
                 )}
               />
             ) : phase?.kind === "no_transcript" ? (
@@ -558,6 +576,7 @@ export function useMeetingView({
                 <TranscriptFacts
                   recording={recording}
                   modelName={modelName}
+                  showModel={showTranscriptionModels}
                   speakers={transcript.speakers}
                   onSpeaker={(label) => setSheet({ kind: "speaker", label })}
                 />
@@ -736,10 +755,11 @@ function PhaseNote(props: { text: string; spinning?: boolean; tone?: "danger" })
   );
 }
 
-/* The model and languages, and the speakers as chips: tap one to name it. */
+/* The model (or its date, where models are hidden) and languages, and the speakers as chips: tap one to name it. */
 function TranscriptFacts(props: {
   recording: Recording;
   modelName: string | null;
+  showModel: boolean;
   speakers: RecordingSpeaker[];
   onSpeaker: (label: string) => void;
 }) {
@@ -750,7 +770,7 @@ function TranscriptFacts(props: {
   return (
     <View style={{ marginTop: 20, gap: 10 }}>
       <Text style={{ ...fontStyle(theme), fontSize: 13, color: c["fg-subtle"] }}>
-        {versionSummary(version, props.modelName, msg.locale, msg).join(" · ")}
+        {versionSummary(version, props.modelName, msg.locale, msg, props.showModel).join(" · ")}
       </Text>
       {props.speakers.length > 0 ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>

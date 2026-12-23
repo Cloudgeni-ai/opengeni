@@ -69,6 +69,132 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
+## People suspended or offboarded before 2121
+
+Only for an installation whose database owner does not have `BYPASSRLS`. There,
+suspending or offboarding a member skipped the member's private chats and the
+chats they had started from an app. Since `2121` the commands reach them, but
+what was skipped before is still there.
+
+Check once after upgrading, and always **before giving that owner `BYPASSRLS`**:
+a queued turn in such a chat fails to start only because the owner can't see the
+chat, so it would start then. Run the check as a superuser or a separate role
+with `BYPASSRLS`, never by giving the right to the owner. Nothing is written, and
+the result has only ids and numbers:
+
+```sql
+begin transaction read only;
+set local row_security = off;
+with chat as (
+  select member.account_id, member.id as membership_id, member.status, session.id
+  from organization_memberships member
+  join sessions session on session.account_id = member.account_id
+    and session.owner_organization_membership_id = member.id
+  where member.status in ('suspended', 'revoked')
+    and (session.visibility = 'user_private' or session.site_access_root_id is not null)
+), still_open as (
+  select turn.session_id, 'turns' as kind from session_turns turn
+  where turn.status in ('queued', 'running', 'requires_action', 'recovering', 'waiting_capacity')
+    -- A turn that is being stopped right now.
+    and not exists (
+      select 1 from session_attempt_interruptions stop
+      where stop.attempt_id = turn.active_attempt_id
+        and stop.kind = 'organization_membership_revoked'
+    )
+  union all
+  select call.session_id, 'calls' from session_realtime_modes call
+  where call.state = 'active'
+  union all
+  select waiting.session_id, 'updates' from session_system_updates waiting
+  where waiting.state = 'pending'
+  union all
+  select goal.session_id, 'goals' from session_goals goal
+  where goal.status = 'active'
+  union all
+  select task.reusable_session_id, 'schedules' from scheduled_tasks task
+  where task.status = 'active' and task.deleted_at is null
+)
+select account_id, membership_id, status, jsonb_object_agg(kind, amount) as still_open
+from (
+  select chat.account_id, chat.membership_id, chat.status, still_open.kind, count(*) as amount
+  from chat join still_open on still_open.session_id = chat.id
+  group by chat.account_id, chat.membership_id, chat.status, still_open.kind
+) counted
+group by account_id, membership_id, status
+order by account_id, membership_id;
+rollback;
+```
+
+No rows means there is nothing to do. Otherwise, by `status`:
+
+- `suspended`, and the person is not coming back: offboard them. That stops
+  everything in one step.
+- `suspended`, and the person may come back: reactivate them and suspend them
+  again. Stop the turn workers first and start them again afterwards. Between the
+  two commands a queued turn in the person's Personal workspace could start
+  otherwise; the second command would interrupt it. Suspending ends access to
+  shared workspaces, so no turn can start there.
+- `revoked`: no command reaches these chats. Don't give the owner `BYPASSRLS`;
+  report the result to the maintainers.
+
+## Deletion after the retention period (2124, 2125)
+
+Both migrations are rolling and need no configuration. `2124` builds an index
+concurrently; `2125` replaces the retention routines. The previous release can
+run the sweep on the new schema.
+
+Before 2125, `bun run db:sweep-organization-retention` could report a deletion
+as completed and leave rows and stored files behind, mainly when the database
+owner does not have `BYPASSRLS`. If you have run it without `--dry-run`, check
+once after upgrading, as a superuser or a role with `BYPASSRLS`. Without that
+right the query stops instead of showing too little. Nothing is written:
+
+```sql
+begin transaction read only;
+set local row_security = off;
+select member.account_id, member.id as membership_id, workspace.id as personal_workspace_id,
+  (select jsonb_object_agg(kind, amount) from (
+     select resource_kind as kind, count(*) as amount
+     from opengeni_private.retention_owned_resources_v1(
+       member.account_id, member.id, member.subject_id)
+     group by resource_kind
+     union all
+     select 'personalWorkspaces', count(*) from workspaces
+     where workspaces.id = workspace.id having count(*) > 0
+     union all
+     select 'files', count(*) from files
+     where files.workspace_id = workspace.id
+       and (files.private_owner_subject_ids is null
+         or files.private_owner_subject_ids <@ array[member.subject_id])
+     having count(*) > 0
+   ) counted) as left_behind
+from organization_user_retention_deletions deletion
+join organization_memberships member
+  on member.account_id = deletion.account_id and member.id = deletion.membership_id
+left join lateral (
+  select (event.result ->> 'personalWorkspaceId')::uuid as id
+  from organization_user_retention_deletion_events event
+  where event.membership_id = member.id and event.kind = 'claimed'
+    and event.result ->> 'personalWorkspaceId' is not null
+  order by event.created_at desc limit 1
+) workspace on true
+where deletion.state = 'completed';
+rollback;
+```
+
+`left_behind` is empty when no rows are left. For stored files, list these
+prefixes in the configured bucket for each `personal_workspace_id`; all of them
+should be empty:
+
+- `workspaces/<personal_workspace_id>/`
+- `workspace-captures/<personal_workspace_id>/`
+- `session-archives/<personal_workspace_id>/`
+- `feedback/<account_id>/<personal_workspace_id>/`
+
+A file whose row is also still there, such as another member's private file, was
+kept on purpose. If the query or the listing shows anything else, keep both
+results and contact the maintainers; there is no repair command yet.
+
 ## Azure AI Foundry connections and endpoint request options (2080)
 
 The migration is rolling: it adds two nullable columns (`compatible_auth_header`,
@@ -4764,7 +4890,12 @@ The runtime secret must provide values such as:
   a transaction-pooling proxy on a port other than 6432. Opengeni uses named
   prepared statements on direct connections, which saves a round trip and a
   re-plan per query, and turns them off by itself on port 6432 (PgBouncer,
-  including Azure Flexible Server's built-in pooler).
+  including Azure Flexible Server's built-in pooler). A pooler that carries
+  prepared statements in transaction mode (PgBouncer 1.21 or newer with
+  `max_prepared_statements` above 0) can keep them: set the value to `true`
+  explicitly. Statements the pooler's server connections prepared before a
+  migration are replaced on first use, so such a pooler needs no `RECONNECT`
+  after a migration.
 - `OPENGENI_RUNTIME_DATABASE_ROLE=opengeni_app` for standalone FORCE-RLS deployments (the default)
 - Optional `OPENGENI_DATABASE_NOTIFICATION_URL`: a direct or session-pooled connection
   to the **same database and runtime role**, for committed sidebar invalidations.
@@ -5924,14 +6055,16 @@ Explicit `/agent/v<version>/<asset>` binary and signature requests always use
 that immutable archive release; a baked canary cannot override a version pin.
 Linux canary builds use `scripts/bake-agent.sh`, whose build identity
 (`OPENGENI_RUNTIME_BUILD_ID`) is the digest of the agent's own inputs: the
-tracked source paths `scripts/bake-agent.sh inputs --paths` lists, by content,
-plus the rustc, Cargo and Bun that compile them and any compile-affecting
-environment. A bake refuses uncommitted changes to those paths. When CI has an
+Rust workspace, scripts and pins by content, browserd as Bun bundles it (so a
+change to a shared package or dependency counts only when browserd uses it),
+the rustc, Cargo and Bun that compile them and any compile-affecting
+environment. `scripts/bake-agent.sh inputs --paths` lists the tracked paths
+involved, and a bake refuses uncommitted changes to them. When CI has an
 earlier bake of the same digest that the release key signed (kept in the
 Actions cache), it stages that bake's exact bytes instead of compiling, and the
 API image keeps the agents and their checksums in a layer of their own, so a
 commit that changes nothing the agent is built from ships the same layer
-rather than about 124 MB of new agents. Signatures stay in the closure layer and
+rather than about 185 MB of new agents. Signatures stay in the closure layer and
 are rewritten by every signing step. The release jobs install the build and signing
 tools at the exact versions pinned in `scripts/install-agent-build-tools.sh`,
 run `scripts/bake-agent.sh build` without the signing key, and give
@@ -6508,7 +6641,7 @@ Minimum production dashboards should cover:
 - Model, MCP, Codex, and sandbox SLIs: `opengeni_model_calls_total{provider,outcome}`, `opengeni_model_call_duration_seconds{provider}`, `opengeni_model_invalid_requests_total{provider,path,code}` (a provider 400 by the request path it names with indices collapsed, such as `input[].tools[].name`; monitoring only, never the message), `opengeni_context_compaction_starts_total{trigger}`, `opengeni_context_compactions_total{trigger}`, `opengeni_context_compaction_pending`, `opengeni_context_compaction_oldest_pending_age_seconds`, `opengeni_context_compaction_monitor_fresh`, `opengeni_mcp_tool_calls_total{outcome,tool,origin}`, `opengeni_mcp_tool_call_duration_seconds{outcome,tool,origin}` (`tool` is a first-party catalog name or `external`; `origin` is `customer` for a server a customer attached, else `platform`), `opengeni_codex_credential_selections_total{strategy,reason}`, `opengeni_subscription_account_changes_total{provider,reason,cache}` (model calls another subscription account served than the previous call; see [context-compaction.md](context-compaction.md)), `opengeni_codex_credential_failures_total{kind,outcome}`, `opengeni_codex_pool_observations_total{depth}`, `opengeni_codex_pool_low_total{depth}`, the shared subscription core shadow (`opengeni_subscription_core_shadow_comparisons_total{provider,parity,placement}`, `..._parity_failures_total{provider,reason}`, `..._violations_total{provider,requirement}`, `..._inputs_total{provider,input}`, `..._skips_total{provider,reason}`, `..._duration_seconds{provider}`; see [subscription-accounts.md](subscription-accounts.md#shadow-comparison)), `opengeni_sandbox_creates_total{backend,image_source,outcome}`, `opengeni_sandbox_create_duration_seconds{backend,image_source}`, logical `opengeni_sandbox_provisions_total{backend,stage,category,outcome,expected}` plus `opengeni_sandbox_provision_duration_seconds` and `opengeni_sandbox_provision_internal_attempts`, internal `opengeni_sandbox_provision_attempts_total{backend,stage,category,outcome}` plus its duration histogram, `opengeni_sandbox_operations_total{backend,op,outcome}` (`ok`, expected path `not_found`, `rejected` for a request the caller got wrong, see [application-observability.md](application-observability.md), or actual `failed`; the failure-ratio alert counts only `ok` and `failed`), `opengeni_sandbox_operation_duration_seconds{backend,op}`, `opengeni_sandbox_inventory_refresh_timestamp_seconds{domain}`, the chart's freshness-filtered `opengeni:*:fresh_max` inventory recording rules, `opengeni_sandbox_warming_timeouts_total{backend,stage}`, `opengeni_sandbox_orphans_terminated_total`, and the Modal orphan sweep's provider inventory `opengeni_modal_sandbox_inventory{state=running|unleased|lease_missing_instance}` (inventory domain `modal_provider`, published only after a complete app listing). `opengeni_sandbox_leases_interaction_only{idle_bucket}` (inventory domain `interaction_idle`) counts warm leases held only by Browser/Computer sessions by time since their last interaction activity: interaction holders never expire by timestamp; once every Browser/Computer session on a box has been unused for the sandbox idle grace they are saved or released and the box drains (`opengeni_sandbox_idle_interaction_release_total{outcome}`, see [run-lifecycle.md](run-lifecycle.md)). `opengeni_sandbox_compute_bounds_drains_total{reason,mode}` counts boxes of unpaid organizations the reaper drained under the free compute bounds (`compute_closed`, `compute_daily_budget`, `compute_idle`, `compute_turnless`; `mode` `drained` or `stop_requested`). `opengeni_sandbox_viewer_only_drains_total{reason}` counts warm boxes held only by viewers that the reaper drained because nobody used the page for the viewer idle window (`viewer_idle`) or its workspace or organization was over its viewer-only box limit (`viewer_workspace_limit`, `viewer_organization_limit`); see [run-lifecycle.md](run-lifecycle.md). Logical provision metrics deliberately classify expected lifecycle transitions separately from actual failures; correlation/provider/session identities and error text are not labels.
 - Product failures users hit (all labels are closed sets; no account, workspace, user, session, provider URL, or tool name is ever a label):
   - `opengeni_http_request_rejections_total{method,route,status,code,reason,component}` counts every API response with status >= 400. `code` is the public `ErrorEnvelope.code`; `reason` is `permission:<catalog permission>` when the refusal names a missing permission, else the typed `details.code`, else `control:<code>` for a Connected Machine control failure, else a route's own UPPER_SNAKE code. A body that names none of these is classified without changing what the client receives: a reason the route declared for that request, else the typed reason of the error it threw or that error's `cause` (a `ClassifiedRefusal`'s `rejectionReason` such as `workspace_grant_missing` or `organization_key_workspace_out_of_scope`, a domain error's own `code` such as `workspace_membership_required`, or for a 4xx the domain error's class name in snake_case), else a code-authored snake_case message our own code threw, else what the status alone says (`method_not_allowed`, `payload_too_large`, `unsupported_media_type`, `rate_limited`), else `unclassified`. A route that rethrows a domain refusal as an `HTTPException` passes it as `cause`. The API `HTTP request completed` log line carries the same `rejectionCode`/`rejectionReason` plus a one-way `rejectionFingerprint` (`m_<10 hex>`) of the message with identifiers, quoted values, and numbers normalized away; `bun run scripts/resolve-rejection-fingerprint.ts m_...` maps it back to the source literal. A refusal with a closed sub-reason also logs `rejectionDetail`: for `site_gateway_signature_invalid` it is the failed gateway check (`missing_headers` means unsigned traffic that did not come through the app gateway; `bad_signature` or `skew` point at a gateway/API secret or clock mismatch). A refused request also names its caller without publishing an identifier or credential: `callerCorrelationId` is, for a signed agent-attempt bearer (also an expired one), the hashed attempt key the worker logs as `correlationId` (`turnExecutionTelemetryKey`, see `docs/run-lifecycle.md`), so a process that outlived its turn leads to that turn; any other bearer gets `callerCredentialKey` (`cred_<32 hex>`, a domain-separated hash that groups requests sent with one credential); `callerAgent` is the first User-Agent product token (`opengeni-agent/1.2.3`). The refused target is logged the same way: `rejectionTargetKey` (`tgt_<32 hex>`) is a domain-separated hash of the request path and `rejectionWorkspaceKey` (`wsk_<32 hex>`) of its workspace id, so many keys from one caller mean a bulk script and one repeated key a retry loop; `bun run scripts/rejection-target-key.ts <path|workspace id>` computes the key for a known target. Message text never reaches logs or metrics.
-  - `opengeni_interaction_operations_total{resource,operation,mode,outcome,reason}` covers Browser/Computer control routes (observe, state, DOM read, screenshot, tab list/open/select/close, attach, plus failures of act/create/lifecycle/auth routes); `outcome="denied"` is a 401/403 refusal. The reason is the controller's operator-only classification, receipt error code or HTTP-derived refusal. `locator_condition_unmet` means a visible/hidden wait expired with the browser answering. Like other `locator_*` outcomes it remains counted but is excluded from the platform alert. A probe that itself times out, a document that never loads, or an older controller reporting only `timeout` still counts toward the alert.
+  - `opengeni_interaction_operations_total{resource,operation,mode,outcome,reason}` covers Browser/Computer control routes (observe, state, DOM read, screenshot, tab list/open/select/close, attach, plus failures of act/create/lifecycle/auth routes); `outcome="denied"` is a 401/403 refusal. Attaching to a live view counts under `mode="human"` for a person and `mode="automated"` for a program (an agent, a service or an API key acting for no person); a refusal because the browser or computer moved to a new controller is `outcome="stale"`. The reason is the controller's operator-only classification, receipt error code or HTTP-derived refusal. `locator_condition_unmet` means a visible/hidden wait expired with the browser answering. Like other `locator_*` outcomes it remains counted but is excluded from the platform alert. A probe that itself times out, a document that never loads, or an older controller reporting only `timeout` still counts toward the alert.
   - Filter API `HTTP request completed` logs by `op` (for example `browser.act`), `outcome` and `interactionReason`, including on HTTP 200. An exception escaping the error handler logs `Interaction request failed` instead. Group by `interactionWorkspaceKey` and, when known, `interactionTargetKey` (browser or computer session). For signed agent attempts, `callerSessionKey` identifies the calling chat and `callerCorrelationId` joins the worker attempt. Use `bun run scripts/rejection-target-key.ts` with a known workspace id or the session path `/v1/workspaces/<workspace id>/<browser-sessions|computer-sessions|sessions>/<session id>` without the action suffix. Match its `wsk_` or `tgt_` value; these hashes are never metric labels.
   - `opengeni_interaction_interventions_total{kind,outcome}` now includes agent-opened handoffs (`opened`, counted by the turn worker when the interruption settles) and timer expiry (`expired`, counted by the worker expiry activity).
   - `opengeni_connect_attempts_total{provider,state,error}` counts every committed Connect attempt transition (`state="started"` for a new attempt); `provider` is the reviewed Connect catalog or `other`.

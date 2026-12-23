@@ -98,6 +98,7 @@ import { useMeetingRecorder } from "../recorder-context";
 import { liveSpeakerName, recorderLiveLines, useOnline } from "../recorder-panel";
 import { useMeetingScreenPicker } from "../screen-picker";
 import { StickyBarEdge, useStuckToTop } from "../sticky-bar-edge";
+import { useShowTranscriptionModels } from "../transcription-model-names";
 import {
   MeetingReachDialog,
   type MeetingShareTarget,
@@ -155,6 +156,13 @@ export type MeetingDetailPageProps = {
   viewerName?: string;
   /** The workspace recognizes people by voice, so speakers can be suggested and voices remembered. */
   voiceRecognition?: boolean;
+  /**
+   * Whether the page names transcription models and their providers. False
+   * hides them from the people reading it: versions show their date and
+   * language, and Transcribe again uses the default model without asking.
+   * Default: true.
+   */
+  showTranscriptionModels?: boolean;
   /** A recordings client to use instead of the app's, for previews. */
   recordings?: RecordingsClientOverride["recordings"];
   onBack: () => void;
@@ -215,6 +223,7 @@ export function MeetingDetailPageForRecording({
   onAsk,
 }: MeetingDetailPageProps) {
   const msg = useOpenGeniText();
+  const showModels = useShowTranscriptionModels();
   const override = { workspaceId, ...(recordingsClient ? { recordings: recordingsClient } : {}) };
   const meeting = useRecording(recordingId, override);
   const recording = meeting.recording;
@@ -1088,14 +1097,14 @@ export function MeetingDetailPageForRecording({
                 <NativeSelect
                   options={meeting.versions.map((entry) => ({
                     value: entry.id,
-                    label: versionLine(entry, modelName, msg),
+                    label: versionLine(entry, modelName, msg, showModels),
                     disabled: entry.state !== "complete",
                   }))}
                   value={transcriptVersionId ?? meeting.versions[0]!.id}
                   onValueChange={(versionId) =>
                     void meeting.setCurrentVersion(versionId).catch((error: unknown) =>
                       toast.error(msg("meetings.detailPage.couldnTSwitchVersions"), {
-                        description: errorText(error),
+                        description: showModels ? errorText(error) : undefined,
                       }),
                     )
                   }
@@ -1108,6 +1117,7 @@ export function MeetingDetailPageForRecording({
                       meeting.versions[0]!,
                     modelName,
                     msg,
+                    showModels,
                   )}
                 </span>
               )}
