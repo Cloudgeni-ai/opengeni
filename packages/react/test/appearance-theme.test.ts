@@ -20,6 +20,7 @@ import {
   themeTokens,
   uiFontFamily,
   type ThemeMode,
+  hoverWash,
 } from "../src/appearance-theme";
 import { STOCK_COLOR_TOKENS } from "../src/lib/host-theme";
 
@@ -75,7 +76,11 @@ function readabilityFailures(
   };
   for (const text of ["fg", "fg-label", "fg-muted", "fg-subtle"]) {
     for (const ground of grounds) check(text, t(text), ground, 4.5);
-    if (text !== "fg-subtle") check(text, t(text), t("selection"), 4.5);
+    // Raised fills; subtle text is muted there.
+    if (text === "fg-subtle") continue;
+    const hovered = grounds.map((ground) => hoverWash(t("fg"), ground, mode));
+    for (const ground of [t("surface-3"), t("selection"), ...hovered])
+      check(text, t(text), ground, 4.5);
   }
   for (const ground of [...grounds, t("selection")]) check("accent", t("accent"), ground, 3);
   for (const ground of [...grounds, t("surface-3")]) {

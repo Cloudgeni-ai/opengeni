@@ -448,13 +448,26 @@ function enforceStatusContrast(tokens: Tokens, mode: ThemeMode): void {
   );
 }
 
+/** A ground under the hover wash: `--og-color-hover`, fg at 6% (light) or 8% (dark). */
+export function hoverWash(fg: string, ground: string, mode: ThemeMode): string {
+  const share = mode === "dark" ? 0.08 : 0.06;
+  const [ink, base] = [hexToRgb(fg), hexToRgb(ground)];
+  return rgbToHex(
+    base.map((channel, i) => ink[i]! * share + channel * (1 - share)) as [number, number, number],
+  );
+}
+
 /** Keeps every text token AA-readable on every ground it sits on. */
 function enforceTextContrast(tokens: Tokens, mode: ThemeMode): void {
   const away = mode === "dark" ? "lighter" : "darker";
   for (const name of TEXT_TOKENS) {
     const grounds = TEXT_GROUNDS.map((ground) => tokens[ground]!);
-    // The selected row carries titles, labels and descriptions too.
-    if (name !== "fg-subtle") grounds.push(tokens.selection!);
+    // Raised fills carry titles, labels and descriptions too; subtle text is
+    // muted there (the raised surface rule in styles/index.css).
+    if (name !== "fg-subtle") {
+      const hovered = grounds.map((ground) => hoverWash(tokens.fg!, ground, mode));
+      grounds.push(tokens["surface-3"]!, tokens.selection!, ...hovered);
+    }
     tokens[name] = ensureContrast(tokens[name]!, grounds, 4.5, away);
   }
 }
