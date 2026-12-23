@@ -1,7 +1,8 @@
 import { OAUTH_MAX_RESPONSE_BYTES, pinnedFetch, readResponseJsonBounded } from "@opengeni/network";
 
 import { runBoundedXaiOperation } from "./bounded-operation";
-import { adoptXaiClientVersionFloor, currentXaiClientVersion } from "./client-version";
+import { currentXaiClientVersion } from "./client-version";
+import { sendWithXaiClientVersion } from "./client-version-request";
 import {
   XAI_CLIENT_MODE,
   XAI_SUBSCRIPTION_PROXY_BASE_URL,
@@ -43,28 +44,25 @@ export async function fetchXaiProxyJson<T>(input: {
   const timeoutMs = input.timeoutMs ?? 15_000;
   const maxBytes = input.maxBytes ?? OAUTH_MAX_RESPONSE_BYTES;
   const url = `${(input.baseUrl ?? XAI_SUBSCRIPTION_PROXY_BASE_URL).replace(/\/+$/, "")}/${input.path.replace(/^\/+/, "")}`;
-  let presented = currentXaiClientVersion(input.context.clientVersion);
-  const request = async (token: XaiSubscriptionTokenSnapshot, signal: AbortSignal) => {
-    presented = currentXaiClientVersion(input.context.clientVersion);
-    const headers = xaiSubscriptionProxyHeaders(token, presented);
-    return await fetchImpl(url, { method: "GET", redirect: "error", headers, signal });
-  };
+  const request = async (token: XaiSubscriptionTokenSnapshot, signal: AbortSignal) =>
+    await sendWithXaiClientVersion(
+      async (clientVersion) =>
+        await fetchImpl(url, {
+          method: "GET",
+          redirect: "error",
+          headers: xaiSubscriptionProxyHeaders(token, clientVersion),
+          signal,
+        }),
+      input.context.clientVersion,
+    );
   const fetched = await runBoundedXaiOperation(async (signal) => {
     let response = await request(await input.context.getToken(), signal);
     if (response.status === 401) {
       await response.body?.cancel().catch(() => undefined);
       response = await request(await input.context.refresh(), signal);
     }
-    let text = "";
     if (!response.ok) {
-      text = await readBoundedXaiErrorText(response);
-      if (adoptXaiClientVersionFloor(text, presented)) {
-        // The provider named a newer minimum client: one retry presents it.
-        response = await request(await input.context.getToken(), signal);
-        text = response.ok ? "" : await readBoundedXaiErrorText(response);
-      }
-    }
-    if (!response.ok) {
+      const text = await readBoundedXaiErrorText(response);
       const outdated = XaiSubscriptionClientOutdatedError.fromText(text, response.status);
       if (outdated) return { outdated };
       if (response.status === 401 || response.status === 403) {

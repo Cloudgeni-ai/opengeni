@@ -941,28 +941,6 @@ export async function completeSlackBotDeleteOperation(
   );
 }
 
-export async function getSlackBotDeleteOperation(
-  db: Database,
-  workspaceId: string,
-  connectionId: string,
-  operationId: string,
-): Promise<SlackBotDeleteOperation | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(schema.slackBotDeleteOperations)
-      .where(
-        and(
-          eq(schema.slackBotDeleteOperations.workspaceId, workspaceId),
-          eq(schema.slackBotDeleteOperations.connectionId, connectionId),
-          eq(schema.slackBotDeleteOperations.operationId, operationId),
-        ),
-      )
-      .limit(1);
-    return row ? mapSlackBotDeleteOperation(row) : null;
-  });
-}
-
 function mapSlackBotPostOperation(
   row: typeof schema.slackBotPostOperations.$inferSelect,
 ): SlackBotPostOperation {

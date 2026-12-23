@@ -175,7 +175,7 @@ export function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): 
     (group) =>
       group.kind === "item" &&
       group.item.kind === "notice" &&
-      (!!group.item.learningRefusal || !!group.item.cardRequired),
+      (!!group.item.learningRefusal || !!group.item.cardRequired || !!group.item.refusedUpdate),
   );
   const body = collected.filter(
     (group) => !visibleMessages.includes(group as never) && !keptNotices.includes(group),

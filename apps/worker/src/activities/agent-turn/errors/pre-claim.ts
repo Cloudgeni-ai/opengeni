@@ -1,8 +1,10 @@
 import {
   type SessionEventPersistenceError,
+  isDatabasePersistenceFailure,
   isPersonalMachineAccessRefusal,
   isSessionEventPersistenceError,
   nestedPostgresMessage,
+  refusedSystemUpdate,
 } from "@opengeni/db";
 import { ApplicationFailure } from "@temporalio/activity";
 import {
@@ -55,6 +57,8 @@ function preClaimBlockReason(
  *
  * `errorClass` names the underlying error's class (an identifier, never its
  * message), so a failure that is not retried still says what went wrong.
+ * `refusedUpdate` names the pending update the claim was admitting, only when
+ * the claim itself recorded it.
  */
 export function preClaimAdmissionFailure(error: unknown): ApplicationFailure {
   const persistenceFailure = isSessionEventPersistenceError(error) ? error : null;
@@ -65,8 +69,18 @@ export function preClaimAdmissionFailure(error: unknown): ApplicationFailure {
     !retryableCode;
   const contractSkew = !persistenceFailure && !retryableCode && isContractSkewError(error);
   const errorClass = preClaimErrorClass(error);
+  // A database failure says nothing about one update, so it never names one.
+  const refusedUpdate =
+    persistenceFailure || retryableCode || isDatabasePersistenceFailure(error)
+      ? null
+      : refusedSystemUpdate(error);
   const detail: PreClaimFailureDetail = contractSkew
-    ? { disposition: "retryable", code: "contract_skew", ...(errorClass ? { errorClass } : {}) }
+    ? {
+        disposition: "retryable",
+        code: "contract_skew",
+        ...(errorClass ? { errorClass } : {}),
+        ...(refusedUpdate ? { refusedUpdate } : {}),
+      }
     : {
         disposition: rejectedClaim
           ? "blocked"
@@ -85,6 +99,7 @@ export function preClaimAdmissionFailure(error: unknown): ApplicationFailure {
             }
           : {}),
         ...(!persistenceFailure && !retryableCode && errorClass ? { errorClass } : {}),
+        ...(refusedUpdate ? { refusedUpdate } : {}),
       };
   return ApplicationFailure.create({
     message: PRE_CLAIM_FAILURE_MESSAGE,

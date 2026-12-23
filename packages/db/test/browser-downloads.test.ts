@@ -23,7 +23,6 @@ import {
   prepareBrowserDownloadSave,
   prepareBrowserSessionCreate,
   recordRetainedBrowserDownload,
-  settleBrowserDownloadSaveFailure,
   settleBrowserDownloadSaveFromImport,
   browserDownloadDestinationPathSha256,
   getBrowserDownloadPrivateOwner,
@@ -269,11 +268,10 @@ describe("browser download saves", () => {
     await expect(completeBrowserDownloadSave(client.db, input)).rejects.toBeInstanceOf(
       InteractionResourceStateError,
     );
-    await settleBrowserDownloadSaveFailure(client.db, {
-      ...input,
-      state: "failed",
-      errorCode: "destination_conflict",
-    });
+    await shared!.admin`
+      update interaction_resource_operations
+      set state = 'failed', error_code = 'destination_conflict', settled_at = now()
+      where operation_id = ${input.request.operationId}`;
     expect(await findBrowserDownloadSave(client.db, input)).toMatchObject({
       state: "failed",
       errorCode: "destination_conflict",
@@ -344,11 +342,10 @@ describe("browser download saves", () => {
     // With nothing running, joining starts its own save.
     const own = await prepareBrowserDownloadSave(client.db, { ...second, joinRunning: true });
     expect(own).toMatchObject({ operationId: second.request.operationId, state: "prepared" });
-    await settleBrowserDownloadSaveFailure(client.db, {
-      ...second,
-      state: "failed",
-      errorCode: "destination_conflict",
-    });
+    await shared!.admin`
+      update interaction_resource_operations
+      set state = 'failed', error_code = 'destination_conflict', settled_at = now()
+      where operation_id = ${second.request.operationId}`;
     expect(await findRunningBrowserDownloadSave(client.db, preparation(scope))).toBeNull();
   });
 

@@ -1107,6 +1107,41 @@ name (never its message), in the wire detail and the `pre_claim_failure`
 status event's `admissionFailure`, and the turn worker logs every pre-claim
 classification.
 
+A claim that fails for good while it admits one pending update names that
+update (`refusedSystemUpdate` in `packages/db/src/sessions/update-refusal.ts`).
+The failure transition then drops only that update: it becomes `failed`, a
+`system.update.cancelled{reason: "admission_refused"}` event records its kind,
+source and error class, the worker logs a warning and counts it in
+`opengeni_worker_refused_system_updates_total`, and the workflow claims again.
+The other updates and any queued message run as if the refused one had never
+been there; the model is not told about it. The timeline shows what was refused
+and links a child result to its chat. With nothing else to run the chat goes
+idle and, if it is a child, reports to its parent once: with the answer it had
+finished and not reported yet, or otherwise as failed. A refused goal
+continuation fails the chat instead, because the goal would otherwise produce
+the same refusal again.
+
+A turn that already runs can meet one such update too: an agent's message or
+Steer whose sender has left the workspace since. There is no claim to repeat,
+so the running turn drops it, event included, in the transaction that takes in
+the other updates, and goes on. The outcome, log line and count are the same.
+
+Only a failure that is final for that update drops it. Database failures and
+anything the claim cannot attribute never name one. That includes every
+comparison with the receiving chat's own data and everything the authority check
+throws, which also reads the chat, its settings and its connections; that
+check's own refusals are returned, not thrown. Contract skew keeps its retries
+first: the update is dropped only once the window above has passed.
+
+When no update is named, the chat fails and every update stays pending. They are
+then held (`admission_failure` in `packages/db/src/session-input-hold.ts`):
+nothing that was pending at the failure, an Agent Steer included, starts a claim
+by itself or keeps a queued message waiting. A person's message, or one attempt
+for each newer machine input, starts a turn, and the held updates follow as
+usual. The claim and the settlement of a failed claim choose the Steer in one
+place (`runnableAgentSteerUpdateIdTx`), by the same hold as the peek: if they
+disagreed, the workflow would claim again and again.
+
 During an executing turn, own-client PostgreSQL connection outages use only
 `CONNECTION_CLOSED`, `CONNECTION_DESTROYED`, `CONNECTION_ENDED`, `ECONNREFUSED`,
 `ECONNRESET`, `CONNECT_TIMEOUT`, or SQLSTATE `57P01`–`57P03`/`08xxx` through an
@@ -3427,17 +3462,6 @@ commands retain their recorded shapes while the next live admission cycle can
 activate the fix without a workflow restart. No migration backfills or
 repairs authority, accepted input, or live session state.
 
-Older workers could misclassify an application SQLSTATE from a session-level
-internal-update claim as permanent and mark its undelivered child inputs plus
-the session failed. `recoverSessionWorkFailedBeforeAttemptClaim` is the bounded
-operator repair for that historical shape. It requires exact account,
-workspace, workflow, operation, failure-sequence, current-sequence, and complete
-failed-update-set fences; active control; no live turn or attempt; and only
-undelivered child updates whose exact parent turns are completed and retain an
-initiating human. It restores those named updates, appends the audited queued
-status transition, and registers a signal-with-start wake in one transaction.
-It is not a generic Resume or a way to reopen an arbitrary terminal session.
-
 Older histories retain their recorded activity arguments for deterministic
 replay. A still-open legacy history records a tail patch after its historical
 failure activity and follows the bounded re-peek path even when a rolling legacy
@@ -5400,13 +5424,6 @@ through their retained process; legacy Connected Machine commands with no receip
 remain unattributed. A timeout similarly inherits its exact waiting turn.
 Different causal turns claim separately. No path substitutes the newest human,
 extends a once grant, or bypasses live revocation.
-
-The existing exact-set pre-claim recovery can restore unconsumed root command
-results and wait timeouts only after verifying their retained launch or timeout
-receipt, completed causal human turn, failure frontier, and unchanged failed
-update set. It repairs typed authority, preserves message/event content, and is
-idempotent; it does not replay a previously accepted turn or recover a nested
-session with parent-facing terminal truth.
 
 Both command readers accept `commandId`, an optional opaque `cursor`,
 `waitSeconds` (0–50; defaults 0 for read and 45 for wait), and `maxOutputBytes`

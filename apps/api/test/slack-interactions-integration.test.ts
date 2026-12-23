@@ -58,7 +58,6 @@ import {
   grantWorkspaceAccess,
   listInboundEvents,
   upsertSlackChannelRoute,
-  saveSlackBotUserLink,
   setWorkspaceAllowance,
   setMemberAllowance,
   settleSessionAttemptInterruptions,
@@ -120,6 +119,7 @@ import {
   openSlackAgentGrant,
   openSlackAgentSubjectId,
 } from "../src/integrations/slack-open-agents";
+import { saveSlackBotUserLink } from "../../../packages/db/test/helpers/slack-rows";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const signingMaterial = ["slack", "interaction", crypto.randomUUID()].join("-");

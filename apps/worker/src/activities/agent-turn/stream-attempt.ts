@@ -266,7 +266,6 @@ export async function runTurnStreamAttempt(
   const {
     input,
     db,
-    bus,
     runtime,
     observability,
     runtimeCancellationSignal,
@@ -294,7 +293,7 @@ export async function runTurnStreamAttempt(
     if (run.yieldsToSteer) {
       run.steerWatch = await startSteerWatch({
         db,
-        bus,
+        events: eventing.liveEvents,
         accountId: input.accountId,
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,

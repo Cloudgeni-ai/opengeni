@@ -72,6 +72,7 @@ import {
   measureTurnStartupPhase,
   recordTurnStartupMilestone,
 } from "../../observability-metrics/turn-startup";
+import { recordRefusedUpdate } from "../../observability-metrics/refused-updates";
 import { turnLifecycleMetricsFor } from "../../observability-metrics/turn-lifecycle";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
@@ -772,6 +773,8 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       resolveContinuedConnectionAccounts: resolveContinuedAccounts,
       attachPendingUpdatesToRunningAttempt: true,
     });
+    for (const refused of attached.action === "claimed" ? (attached.refusedUpdates ?? []) : [])
+      recordRefusedUpdate(observability, input, refused);
     return attached.action === "claimed" && attached.turn.id === turn.id;
   };
   turnLifecycleMetricsFor(observability).start({ attemptId: input.attemptId });
@@ -918,13 +921,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     if (inputs.length > 0) {
       turnLifecycleMetricsFor(observability).progress({ attemptId: input.attemptId });
     }
-    if (!eventing.heartbeatsReleased) {
-      activityContext?.heartbeat({
-        ...heartbeatDetails,
-        phase: "events_published",
-        producerSeq,
-      });
-    }
     // The durable append and fan-out above already yielded to I/O. Returning
     // their acknowledgement needs no additional event-loop timer.
     return appended;
@@ -1049,13 +1045,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         input.sessionId,
         { turnId: attempt.turnId!, turnGeneration: attempt.executionGeneration },
       );
-    }
-    if (!eventing.heartbeatsReleased) {
-      activityContext?.heartbeat({
-        ...heartbeatDetails,
-        phase: "events_published",
-        producerSeq,
-      });
     }
     return true;
   };

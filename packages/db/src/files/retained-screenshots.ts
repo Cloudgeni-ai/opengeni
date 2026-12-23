@@ -937,23 +937,6 @@ async function completeRetainedScreenshotMaintenanceInOwnerScope(
   );
 }
 
-export async function getWorkspaceScreenshotQuota(
-  db: Database,
-  workspaceId: string,
-): Promise<{ reservedBytes: number; readyBytes: number } | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        reservedBytes: schema.workspaceScreenshotQuotas.reservedBytes,
-        readyBytes: schema.workspaceScreenshotQuotas.readyBytes,
-      })
-      .from(schema.workspaceScreenshotQuotas)
-      .where(eq(schema.workspaceScreenshotQuotas.workspaceId, workspaceId))
-      .limit(1);
-    return row ?? null;
-  });
-}
-
 async function getRetainedScreenshotArtifactByWorkspace(
   db: Database,
   accountId: string,
