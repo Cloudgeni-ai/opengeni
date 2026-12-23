@@ -124,7 +124,11 @@ function AppStack() {
       <Stack.Protected guard={canOpenLabRoutes(__DEV__)}>
         <Stack.Screen name="lab" />
         <Stack.Screen name="lab-call" />
-        <Stack.Screen name="lab-cards" />
+        {/* As the Inbox: its own title row, and a swipe right belongs to the card. */}
+        <Stack.Screen
+          name="lab-cards"
+          options={{ headerShown: false, gestureEnabled: false, animation: "none" }}
+        />
         <Stack.Screen name="lab-meeting" />
         <Stack.Screen name="lab-app-review" />
       </Stack.Protected>
