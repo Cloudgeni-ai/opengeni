@@ -36,7 +36,6 @@ export {
   type WorkspaceSettings,
   workspaceSettingsAllowCreditModels,
   resolveWorkspaceAgentDefaults,
-  resolveWorkspaceDefaultAgentIdentity,
   resolveWorkspaceDefaultSandboxImage,
   resolveWorkspaceMemoryEnabled,
   resolveWorkspaceSessionDefaults,

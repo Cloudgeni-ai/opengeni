@@ -129,26 +129,6 @@ export function resolveWorkspaceAgentDefaults(settings: unknown): WorkspaceAgent
   return defaults.success ? defaults.data : null;
 }
 
-/**
- * The workspace default agent identity as the settings page used to show it:
- * an explicit default identity, else the legacy white-label persona
- * (`agentInstructions`) with the CORE placeholder removed.
- *
- * @deprecated The workspace agent identity is retired. Opengeni no longer
- * applies it to new chats; standing guidance belongs in workspace instructions.
- */
-export function resolveWorkspaceDefaultAgentIdentity(
-  settings: unknown,
-  legacyAgentInstructions: string | null | undefined,
-): { identity: string | null; source: "explicit" | "legacy_agent_instructions" | null } {
-  const explicit = resolveWorkspaceAgentDefaults(settings)?.identity;
-  if (explicit) return { identity: explicit, source: "explicit" };
-  const legacy = legacyAgentInstructions?.split("{{core}}").join("").trim();
-  return legacy
-    ? { identity: legacy, source: "legacy_agent_instructions" }
-    : { identity: null, source: null };
-}
-
 /** The workspace sandbox image override, or null for the deployment image. */
 export function resolveWorkspaceDefaultSandboxImage(settings: unknown): string | null {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});

@@ -61,20 +61,6 @@ const delegatedHumanProfileSchema = z.object({
   emailVerified: z.boolean().optional(),
 });
 
-export type VerifiedDelegatedHumanContext = Readonly<{
-  /** Native identity projection only, never a browser/auth session. Absence of
-   * emailVerified means the native lookup did not prove email verification. */
-  user: Readonly<z.infer<typeof delegatedHumanProfileSchema>>;
-  subjectId: string;
-  authorization: DelegatedHumanAuthorization;
-  context: AccessContext;
-}>;
-
-export const delegatedHumanProfiles = new WeakMap<
-  AccessContext,
-  VerifiedDelegatedHumanContext["user"]
->();
-
 export const verifiedDelegatedHumanAuthorizations = new WeakMap<
   AccessGrantAuthorization,
   {
@@ -509,6 +495,5 @@ export async function resolveDelegatedHumanAccessContext(
   Object.freeze(context.workspaceGrants);
   Object.freeze(context);
   delegatedHumanContexts.set(context, proof);
-  delegatedHumanProfiles.set(context, Object.freeze(profile));
   return context;
 }

@@ -570,47 +570,6 @@ export function hasOpaqueProviderArtifact(item: unknown): boolean {
   );
 }
 
-export function serializedRunStateHasOpaqueProviderArtifact(serialized: string): boolean {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(serialized);
-  } catch {
-    return false;
-  }
-  if (!parsed || typeof parsed !== "object") return false;
-  const root = parsed as Record<string, unknown>;
-  const itemArrayHasOpaque = (value: unknown): boolean =>
-    Array.isArray(value) && value.some(hasOpaqueProviderArtifact);
-  if (itemArrayHasOpaque(root.originalInput)) return true;
-  if (
-    Array.isArray(root.generatedItems) &&
-    root.generatedItems.some(
-      (wrapper) =>
-        wrapper !== null &&
-        typeof wrapper === "object" &&
-        hasOpaqueProviderArtifact((wrapper as Record<string, unknown>).rawItem),
-    )
-  ) {
-    return true;
-  }
-  if (
-    Array.isArray(root.modelResponses) &&
-    root.modelResponses.some(
-      (response) =>
-        response !== null &&
-        typeof response === "object" &&
-        itemArrayHasOpaque((response as Record<string, unknown>).output),
-    )
-  ) {
-    return true;
-  }
-  return Boolean(
-    root.lastModelResponse &&
-    typeof root.lastModelResponse === "object" &&
-    itemArrayHasOpaque((root.lastModelResponse as Record<string, unknown>).output),
-  );
-}
-
 /**
  * Normalize `computer_call` items so each carries EXACTLY ONE of the two
  * mutually-exclusive action fields the provider accepts.
@@ -802,56 +761,4 @@ export function rewriteEmptyComputerCallOutputImageUrls(body: unknown): boolean 
     }
   }
   return changed;
-}
-
-/**
- * Wrap a `fetch` so every outbound OpenAI Responses request body that contains a
- * `computer_call` is rewritten to the ACTIONS-ONLY shape (see
- * {@link rewriteComputerCallsToActionsOnly}) before it reaches the network, AND
- * any `computer_call_output` item with an empty/missing `output.image_url` is
- * patched with the 1×1 transparent PNG placeholder (see
- * {@link rewriteEmptyComputerCallOutputImageUrls}).
- *
- * Installed as the `fetch:` option on the Azure OpenAI client, this is the
- * lowest reachable seam — below the agents-core input filter and below the SDK's
- * responses converter — so it neutralizes the converter's both-fields synthesis
- * regardless of what the input item carried, and backstops the action-timeout
- * empty image_url regardless of how it was produced.
- *
- * Surgical and cheap: it only parses the body when it is a string that contains
- * the prefix `"computer_call` (matching both `"computer_call"` action items and
- * `"computer_call_output"` result items). Every other request — non-computer-use
- * turns, streaming SSE responses, non-string bodies — forwards untouched, the
- * SAME `init` reference, so streaming and other providers are unaffected. A JSON
- * parse failure or a no-op rewrite also forwards the original `init` unchanged.
- *
- * Typed structurally (the `(input, init) => Promise<Response>` call signature)
- * rather than as the DOM `typeof fetch` so it omits the `preconnect` static the
- * global type carries; this matches the OpenAI SDK's `Fetch` option, which only
- * needs the call signature. The wiring site passes it as the client `fetch:`.
- */
-type FetchLike = (
-  input: Parameters<typeof fetch>[0],
-  init?: Parameters<typeof fetch>[1],
-) => Promise<Response>;
-
-export function computerCallNormalizingFetch(base: FetchLike): FetchLike {
-  return (input, init) => {
-    // Match any request that mentions either `computer_call` (the action call) or
-    // `computer_call_output` (the output/result item). Both strings begin with
-    // `"computer_call` so a single prefix-substring check covers both.
-    if (init && typeof init.body === "string" && init.body.includes('"computer_call')) {
-      try {
-        const parsed = JSON.parse(init.body) as unknown;
-        const changed1 = rewriteComputerCallsToActionsOnly(parsed);
-        const changed2 = rewriteEmptyComputerCallOutputImageUrls(parsed);
-        if (changed1 || changed2) {
-          return base(input, { ...init, body: JSON.stringify(parsed) });
-        }
-      } catch {
-        // Non-JSON or parse failure: forward the request unchanged.
-      }
-    }
-    return base(input, init);
-  };
 }

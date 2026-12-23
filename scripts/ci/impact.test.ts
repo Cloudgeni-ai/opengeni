@@ -535,7 +535,7 @@ describe("fail-closed change impact", () => {
     expect(plan.typecheckProjects).toContain("packages/artifact-tool");
     expect(plan.unitTests).toEqual(
       expect.arrayContaining([
-        "packages/artifact-tool/test/kernel.test.ts",
+        "packages/artifact-tool/test/document.test.ts",
         "packages/artifact-tool/test/native.test.ts",
         "packages/artifact-tool/test/runtime.test.ts",
       ]),

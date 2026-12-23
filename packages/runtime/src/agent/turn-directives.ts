@@ -1,5 +1,3 @@
-import type { CallModelInputFilter } from "@openai/agents";
-
 // One-shot directive injected into the FIRST model call while the durable
 // session title is absent or still the automatic fallback. Delivered through
 // the authoritative instructions channel so the model reliably obeys;
@@ -7,28 +5,6 @@ import type { CallModelInputFilter } from "@openai/agents";
 // (opengeni__set_session_title).
 export const GENESIS_TITLE_DIRECTIVE =
   "This session still needs a semantic display title. Before responding to the user, call opengeni__set_session_title once with a concise 3-7 word topic label for the actual task or subject, then address the request normally. Write a stable noun phrase, not a quote or prefix of the user's message. Omit greetings, request boilerplate such as ‘I want you to’ or ‘please’, URLs, identifiers, credentials, tokens, and other sensitive values.";
-
-/**
- * Inject the missing-title directive into exactly one model request's
- * instructions.
- * @deprecated Live execution puts the directive in the turn's operational
- * notice, a history item, so the system prompt never changes.
- */
-export function oneShotGenesisTitleInputFilter(): CallModelInputFilter {
-  let pending = true;
-  return ({ modelData }) => {
-    if (!pending) {
-      return modelData;
-    }
-    pending = false;
-    return {
-      ...modelData,
-      instructions: modelData.instructions
-        ? `${modelData.instructions} ${GENESIS_TITLE_DIRECTIVE}`
-        : GENESIS_TITLE_DIRECTIVE,
-    };
-  };
-}
 
 // Generic substrate prompting for programmatic tool calling (codemode). Same
 // text for every host; gated per-turn by appendCodemodeInstructions on the

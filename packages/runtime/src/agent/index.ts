@@ -20,7 +20,6 @@ export {
   repositoryIdentitiesFor,
   agentPromptExperimentsFor,
   inspectPersistentAgentInstructions,
-  appendGitCredentialBindingInstructions,
 } from "./persistent-instructions";
 export {
   type PersistentSessionSettings,
@@ -35,7 +34,6 @@ export {
 } from "./session-instructions";
 export {
   GENESIS_TITLE_DIRECTIVE,
-  oneShotGenesisTitleInputFilter,
   CODE_SEARCH_DIRECTIVE,
   CODEMODE_PROGRAMMATIC_DIRECTIVE,
 } from "./turn-directives";

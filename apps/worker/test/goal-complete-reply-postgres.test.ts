@@ -21,7 +21,7 @@ import { functionCall, ScriptedModel } from "@opengeni/testing/scripted-model";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createActivityTestHarness } from "../src/activities";
-import { hasFinalReplyNudge } from "../src/activities/agent-turn/final-reply";
+import { hasFinalReplyNudge } from "./final-reply-fixtures";
 import {
   GOAL_COMPLETE_REPLY_MESSAGE_ID,
   GOAL_COMPLETE_SIBLING_REFUSAL,
