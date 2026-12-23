@@ -309,7 +309,8 @@ describe("job engine on PostgreSQL", () => {
         `select 1 from ${jobs}.job where singleton_key = $1 and state = 'completed'`,
         [workflowId],
       );
-      if (!settled) return result;
+      // Other lanes share this database, so one of them may have dropped meanwhile.
+      if (!settled || drops > 0) return result;
       drops += 1;
       throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
     };
