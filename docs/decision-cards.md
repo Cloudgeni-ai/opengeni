@@ -98,12 +98,13 @@ cards, because the host can only be asked about chats of its own workspace.
 ## Alerts
 
 A phone alerts when a decision lands first in the stack, once per revision, and
-when a card the person put away returns. Answering, withdrawing or putting the
+when a card the person put away returns. Moving a card, or posting an unchanged
+one in another place, alerts nobody. Answering, withdrawing or putting the
 card away drops an alert no phone has received, and rewording the card changes
 what that alert says. Just before it is sent, the alert is checked once more as
-its person: a deleted chat, or a workspace they left, sends nothing. An FYI never
-alerts. Something
-that can't wait for the person to look needs a call.
+its person: a deleted chat, a workspace they left, or one that turned cards off
+sends nothing. An FYI never alerts. Something that can't wait for the person to
+look needs a call.
 
 The database routine that queues these alerts is installed without permission to
 run it, because the release before it would not start next to one that can run.
@@ -155,8 +156,9 @@ settings, and each person picks who keeps their order under Preferences.
 `answer`. It belongs to the `notifications` capability. Sub-sessions don't have
 it: their lead decides what a person is asked.
 
-`post` and `move` return where the card now stands. `phoneAlerted` is true only
-when an alert is on its way to a phone of the person the agent works for.
+`post` and `move` return where the card now stands. When a new or changed card is
+posted, `phoneAlerted` is true only if an alert is on its way to a phone of the
+person the agent works for.
 `list` returns the top of the stack and the chat's own latest cards with their
 newest answers, long ones shortened, and counts what it leaves out. Every write
 is held to the turn that made the call, so an attempt that was replaced changes
