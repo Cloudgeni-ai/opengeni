@@ -248,7 +248,6 @@ export async function stageSubscriptionCorePendingServingPolicyTx(
 
 /** The turn fence and scoped RLS are already held. Do not use per-provider
  * helpers: a provider hold must not erase its existing refusals from D-39.
- * B1's public all-provider counting read can share this aggregation later.
  */
 async function servingRefusalsTx(tx: Database, input: TurnScope): Promise<number> {
   const [row] = await rawRows<{ refusals: number | string }>(
