@@ -534,6 +534,7 @@ export function registerConnectedMachineTools(
       const result = await removeEnrollment(deps.db, {
         accountId: grant.accountId,
         workspaceId: enrollment.workspaceId,
+        callerWorkspaceId: grant.workspaceId,
         enrollmentId,
         operationKey: idempotencyKey?.trim() || randomUUID(),
         ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),

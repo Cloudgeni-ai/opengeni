@@ -875,6 +875,7 @@ export * from "./computer-sessions";
 export * from "./browser-identities";
 export * from "./browser-state-artifacts";
 export * from "./browser-auth";
+export * from "./interaction-source-sessions";
 export * from "./browser-downloads";
 export * from "./attached-browser-devices";
 export * from "./interaction-revisions";

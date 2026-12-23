@@ -1,5 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
+import { withSessionRlsActorContext } from "./database/actor-context";
 import { anyOf } from "./sql-arrays";
 import * as schema from "./schema";
 
@@ -478,13 +479,23 @@ export async function getSessionInboxRecipient(
   });
 }
 
-/** Titles of sessions in one workspace, read under that workspace's context. */
+/**
+ * Titles of sessions in one workspace, read under that workspace's context.
+ * Pass the person the titles are shown to: sessions they cannot open (one its
+ * owner has since made private) are then absent from the result.
+ */
 export async function getSessionTitles(
   db: Database,
   workspaceId: string,
   sessionIds: readonly string[],
+  viewerSubjectId?: string,
 ): Promise<Map<string, string | null>> {
   if (sessionIds.length === 0) return new Map();
+  if (viewerSubjectId !== undefined) {
+    return await withSessionRlsActorContext({ subjectId: viewerSubjectId }, () =>
+      getSessionTitles(db, workspaceId, sessionIds),
+    );
+  }
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const rows = await scopedDb
       .select({ id: schema.sessions.id, title: schema.sessions.title })

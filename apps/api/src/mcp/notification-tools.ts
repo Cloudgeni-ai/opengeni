@@ -544,7 +544,12 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         ]);
       }
       for (const [workspaceId, sessionIds] of byWorkspace) {
-        const found = await getSessionTitles(deps.db, workspaceId, [...new Set(sessionIds)]);
+        const found = await getSessionTitles(
+          deps.db,
+          workspaceId,
+          [...new Set(sessionIds)],
+          owner.subjectId,
+        );
         for (const [id, title] of found) titles.set(id, title);
       }
       return json({
