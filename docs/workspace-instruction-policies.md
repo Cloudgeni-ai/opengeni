@@ -460,7 +460,9 @@ person starting a turn in a shared chat). The item says the text has the
 authority of that person's own requests and that a workspace rule wins on
 conflict, which the agent then says. Personal text cannot open or close an
 Opengeni context block (`<opengeni_` is escaped). It is bounded by its own
-8,000 characters.
+8,000 characters. Once the person was removed from the workspace, suspended or
+revoked, a turn that still names them reads no text, as if they had none, and
+the agent's tools refuse to read or change it; the saved text itself is kept.
 
 They are preferences, not secrets: in a chat others can open, they can read
 the text there like the rest of the chat's context. When another member starts
