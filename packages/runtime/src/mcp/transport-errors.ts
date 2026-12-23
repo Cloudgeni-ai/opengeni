@@ -533,18 +533,6 @@ export function mcpTransportErrorWithRetryMetadata(
   return classified;
 }
 
-/**
- * Compatibility alias retained for the rollout-recovery API introduced on
- * main. Despite the historical name, internal callers receive exact content;
- * public lifecycle logging uses `publicMcpLifecycleError` instead.
- */
-export function safeMcpTransportError(
-  error: unknown,
-  options: McpTransportErrorOptions = {},
-): McpTransportError {
-  return mcpTransportErrorWithRetryMetadata(error, options);
-}
-
 export function exactMcpLifecycleError(
   error: unknown,
   options: McpTransportErrorOptions = {},

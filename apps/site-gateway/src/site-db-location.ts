@@ -34,14 +34,6 @@ export {
   SITE_DB_RELOCATION_ERROR_HEADER,
 } from "@opengeni/contracts";
 
-/**
- * `primary`: the gateway calling a Site's EU object, which serves the
- * request (relocating a legacy database first). `relay`: the EU object
- * calling the Site's legacy object, to copy it or to serve a request while
- * the database could not move.
- */
-export type SiteDbRole = "primary" | "relay";
-
 export type DurableObjectStubLike = {
   fetch(input: string, init?: RequestInit): Promise<Response>;
 };

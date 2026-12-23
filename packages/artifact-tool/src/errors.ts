@@ -31,15 +31,3 @@ export class ArtifactLimitError extends Error {
     super(`${limit} exceeds the maximum (${actual} > ${maximum})`);
   }
 }
-
-/** A command's structural precondition no longer matches canonical state. */
-export class ArtifactConflictError extends Error {
-  readonly name = "ArtifactConflictError";
-
-  constructor(
-    message: string,
-    readonly objectIds: readonly string[],
-  ) {
-    super(message);
-  }
-}

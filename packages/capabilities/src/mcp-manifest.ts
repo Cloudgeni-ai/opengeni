@@ -69,22 +69,3 @@ export function extractMcpToolManifest(
     tools,
   };
 }
-
-export function deriveMcpNamespace(input: {
-  readonly name?: string | null;
-  readonly endpoint?: string | null;
-  readonly command?: string | null;
-}): string {
-  const candidate =
-    input.name?.trim() || hostname(input.endpoint) || basename(input.command) || "mcp";
-  return stableToolId(candidate);
-}
-
-function hostname(value: string | null | undefined): string {
-  if (!value || !URL.canParse(value)) return "";
-  return new URL(value).hostname;
-}
-
-function basename(value: string | null | undefined): string {
-  return value?.trim().split(/[\\/]/).pop() ?? "";
-}

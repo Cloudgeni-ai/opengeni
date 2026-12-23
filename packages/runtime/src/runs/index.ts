@@ -22,6 +22,6 @@ export {
   SESSION_TITLE_GENERATION_INSTRUCTIONS,
   generateSessionTitle,
 } from "./session-title";
-export { maxTurnsExceededRunState, agentsErrorRunState } from "./stopped-run-state";
+export { maxTurnsExceededRunState } from "./stopped-run-state";
 export { type AgentToolCallTimingEvent, observeAgentToolCallTiming } from "./tool-call-timing";
 export { discardHeldSoftSetupFailureNotices } from "./turn-notices";

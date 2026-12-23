@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   WorkspaceLearningMode,
-  WorkspaceLearningPolicySnapshot,
   WORKSPACE_LEARNING_POLICY_REASON_MAX_CHARS,
   canonicalizeWorkspaceLearningSourceOverrides,
   type WorkspaceLearningPolicyActivationEvent,
@@ -50,20 +49,9 @@ export class WorkspaceLearningPolicyAuthorityError extends Error {
   readonly name = "WorkspaceLearningPolicyAuthorityError";
 }
 
-export type WorkspaceLearningPolicyAttemptClaims = {
-  accountId: string;
-  workspaceId: string;
-  sessionId: string;
-  turnId: string;
-  attemptId: string;
-  executionGeneration: number;
-};
-
 type RevisionRow = typeof schema.workspaceLearningPolicyRevisions.$inferSelect;
 type HeadRow = typeof schema.workspaceLearningPolicyHeads.$inferSelect;
 type EventRow = typeof schema.workspaceLearningPolicyActivationEvents.$inferSelect;
-type SnapshotRow = typeof schema.workspaceLearningPolicySnapshots.$inferSelect;
-
 function iso(value: Date | string): string {
   return (value instanceof Date ? value : new Date(value)).toISOString();
 }
@@ -135,28 +123,6 @@ function eventFromRow(row: EventRow): WorkspaceLearningPolicyActivationEvent {
     reason: row.reason,
     createdAt: iso(row.createdAt),
   };
-}
-
-function snapshotFromRow(row: SnapshotRow): WorkspaceLearningPolicySnapshot {
-  return WorkspaceLearningPolicySnapshot.parse({
-    id: row.id,
-    accountId: row.accountId,
-    workspaceId: row.workspaceId,
-    sessionId: row.sessionId,
-    turnId: row.turnId,
-    attemptId: row.attemptId,
-    executionGeneration: row.executionGeneration,
-    revision:
-      row.revisionId === null
-        ? null
-        : { id: row.revisionId, revision: row.revision, policyHash: row.policyHash },
-    activationVersion: row.activationVersion,
-    activatedAt: row.activatedAt === null ? null : iso(row.activatedAt),
-    workspaceMode: row.workspaceMode,
-    sourceOverrides: row.sourceOverrides,
-    snapshotHash: row.snapshotHash,
-    createdAt: iso(row.createdAt),
-  });
 }
 
 function operationFingerprint(operation: string, fields: readonly unknown[]): string {
@@ -554,58 +520,4 @@ export async function listWorkspaceLearningPolicyHistory(
       };
     },
   );
-}
-
-export async function getOrCreateWorkspaceLearningPolicySnapshot(
-  db: Database,
-  claims: WorkspaceLearningPolicyAttemptClaims,
-): Promise<WorkspaceLearningPolicySnapshot> {
-  try {
-    return await withRlsContext(
-      db,
-      { accountId: claims.accountId, workspaceId: claims.workspaceId },
-      async (scopedDb) => {
-        const [receipt] = await rawRows<{ snapshotId: string }>(
-          scopedDb,
-          sql`select snapshot_id as "snapshotId"
-              from workspace_learning_policy_get_or_create_snapshot(
-                ${claims.accountId}::uuid,
-                ${claims.workspaceId}::uuid,
-                ${claims.sessionId}::uuid,
-                ${claims.turnId}::uuid,
-                ${claims.attemptId}::uuid,
-                ${claims.executionGeneration}::integer
-              )`,
-        );
-        if (!receipt) throw new Error("Workspace learning-policy snapshot returned no receipt");
-        const [row] = await scopedDb
-          .select()
-          .from(schema.workspaceLearningPolicySnapshots)
-          .where(
-            and(
-              eq(schema.workspaceLearningPolicySnapshots.id, receipt.snapshotId),
-              eq(schema.workspaceLearningPolicySnapshots.accountId, claims.accountId),
-              eq(schema.workspaceLearningPolicySnapshots.workspaceId, claims.workspaceId),
-              eq(schema.workspaceLearningPolicySnapshots.attemptId, claims.attemptId),
-            ),
-          )
-          .limit(1);
-        if (!row) throw new Error("Workspace learning-policy snapshot was not recorded");
-        return snapshotFromRow(row);
-      },
-    );
-  } catch (error) {
-    const state = nestedPostgresSqlState(error);
-    if (state === "42501") {
-      throw new WorkspaceLearningPolicyAuthorityError(
-        "Workspace learning-policy snapshot was not authorized",
-      );
-    }
-    if (state === "23514") {
-      throw new WorkspaceLearningPolicyInvalidOperationError(
-        "Workspace learning-policy snapshot requires the exact active attempt",
-      );
-    }
-    throw error;
-  }
 }

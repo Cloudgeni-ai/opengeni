@@ -147,7 +147,6 @@ export {
   classifyProviderSandboxFailure,
   isProviderSandboxGoneDuringRoutedOperation,
   isProviderSandboxNotFoundError,
-  isProviderSandboxTransientError,
   type ProviderSandboxFailure,
   type ProviderSandboxFailureKind,
 } from "./provider-errors";
@@ -269,7 +268,6 @@ export {
   DisplayStackUnsupportedError,
   buildDisplayStackScript,
   ensureDisplayStack,
-  tearDownDisplayStack,
   type DesktopGeometry,
   type DisplayStackCallerKind,
   type DisplayStackClassification,
@@ -282,7 +280,6 @@ export {
 export {
   sandboxCommandExitCode,
   sandboxCommandOutput,
-  sandboxCommandStdout,
   sandboxCommandStillRunning,
 } from "./command-result";
 export { createTurnToolCancellationController } from "./turn-tool-cancellation";
@@ -303,7 +300,6 @@ export {
   TerminalServerUnsupportedError,
   buildTerminalServerScript,
   ensureTerminalServer,
-  tearDownTerminalServer,
   type EnsureTerminalServerOptions,
   type EnsureTerminalServerResult,
 } from "./terminal-server";
@@ -599,7 +595,6 @@ export {
 // reconciler sweeps the box and records any import's result from its receipt.
 export {
   WORKSPACE_TRANSFER_RECEIPT_MARKER,
-  parseWorkspaceTransferReceipt,
   parseWorkspaceTransferReceipts,
   workspaceDestinationPathSha256,
   workspaceTransferDirectory,
@@ -738,7 +733,6 @@ export type { SelfhostedConnectionBinding } from "./routing/backend-resolver";
 export {
   ComputeControlClient,
   ComputeControlError,
-  isComputeSandboxNotFound,
   isComputeTemplateGone,
   markComputeRefusedSize,
   type ComputeCreateRequest,

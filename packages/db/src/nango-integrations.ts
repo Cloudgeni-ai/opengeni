@@ -358,10 +358,6 @@ export function recordNangoUsageEvent(db: Database, event: NangoUsageEvent): voi
     });
 }
 
-export function nangoUsageRecorderStats() {
-  return { inFlight: inFlightUsageWrites, dropped: droppedUsageWrites };
-}
-
 // ---------------------------------------------------------------------------
 // Usage summary (reconciliation)
 // ---------------------------------------------------------------------------

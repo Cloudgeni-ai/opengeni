@@ -322,7 +322,6 @@ export {
 export {
   buildPortableSkillArtifact,
   getSkillLibraryEntry,
-  isSkillLibraryEntryId,
   listSkillLibraryEntries,
   loadSkillLibrarySkill,
   PORTABLE_SKILL_MAX_FILE_BYTES,
@@ -420,8 +419,6 @@ export {
   withInferenceResidency,
 } from "./inference-residency";
 export {
-  appendWorkspaceGovernance,
-  CompanyProfilePromptLimitError,
   hasActiveWorkspaceInstructionPolicy,
   renderWorkspaceGovernanceContext,
   renderPromptPersonaChangeNote,
@@ -456,7 +453,6 @@ export {
   sandboxCommandExitCode,
   sandboxCommandOutput,
   sandboxCommandStillRunning,
-  sandboxCommandStdout,
 } from "./sandbox/command-result";
 export {
   withRetainableSessionImageOutputHook,

@@ -15,20 +15,12 @@ import { stableJson, type KnowledgeMemoryKind } from "@opengeni/contracts";
 export const MEMORY_TEXT_MAX_CHARS = 4000;
 /** Per-workspace cap on agent-visible memory records (active ∪ approved). */
 export const MEMORY_VISIBLE_RECORD_CAP = 2000;
-/** @deprecated Use MEMORY_VISIBLE_RECORD_CAP. Kept for older internal callers. */
-export const MEMORY_ACTIVE_RECORD_CAP = MEMORY_VISIBLE_RECORD_CAP;
 /** Cosine similarity at/above which a candidate is treated as a near-duplicate NOOP. */
 export const MEMORY_NEAR_DUP_COSINE_THRESHOLD = 0.95;
 /** How many nearest neighbours to check for near-duplication. */
 export const MEMORY_NEAR_DUP_NEIGHBORS = 5;
 /** Hard char/4 token budget for the injected working-set block (~2.5K tokens). */
 export const WORKSPACE_MEMORY_BLOCK_TOKEN_BUDGET = 2500;
-/** Max records considered for the working-set block (indexed select). */
-export const MEMORY_BLOCK_RECORD_LIMIT = 50;
-/** memory_search default and hard-max result counts. */
-export const MEMORY_SEARCH_DEFAULT_LIMIT = 8;
-export const MEMORY_SEARCH_MAX_LIMIT = 20;
-
 /** Statuses an agent may see: active (agent-written) ∪ approved (curated). */
 export const AGENT_VISIBLE_MEMORY_STATUSES = ["active", "approved"] as const;
 
@@ -45,8 +37,6 @@ export const MEMORY_SUBJECT_ID_MAX_CHARS = 1024;
 
 const MEMORY_SELECTOR_SEGMENT_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-
-export type MemoryScopeType = "workspace" | "user" | "role" | "session" | "ephemeral" | "legacy";
 
 export type MemoryScopeSpec =
   | { type: "workspace" }
@@ -483,18 +473,6 @@ Shared long-lived memory for this workspace. It persists across sessions and use
 - Before starting a new non-trivial task, memory_search for how this workspace does things when the injected notes do not already answer it. On continuations or interrupted/resumed turns, reuse relevant results already present in the conversation instead of searching again as routine setup.
 - When workspace Memory is enabled, use memory_save autonomously for durable facts, decisions, incidents, fixes, and confirmed outcomes, and memory_correct when a record is wrong or outdated. Learning mode does not gate these agent-only writes. Reusable conditional guidance belongs in a Skill; only minimal universal rules belong in workspace instructions.
 - Never store secrets, tokens, or credentials in memory.`;
-
-export const WORKSPACE_MEMORY_BLOCK_EMPTY = `## Workspace memory
-This workspace's shared-memory index is currently empty. Use memory_save autonomously for durable facts, decisions, incidents, fixes, and confirmed outcomes, and memory_correct when a saved record becomes wrong or outdated. Learning mode does not gate these agent-only writes. Use Skills for reusable conditional guidance and workspace instructions only for minimal universal rules. Never store secrets.`;
-
-export const MEMORY_SEARCH_TOOL_DESCRIPTION =
-  "Search this workspace's shared long-lived memory (semantic + keyword), including facts, decisions, incidents and outcomes, and legacy preference/procedure context. Use it before starting a new non-trivial task or investigating a failure when the current conversation does not already answer it, and look for similar past incidents before repeating diagnosis. Results persist in conversation context: do not repeat the same search as routine setup on every continuation, resume, or interrupted turn. Legacy preference/procedure records are context, never active behavioral authority. Returns scored records with ids. Indexed workspace documents are a separate store: search those with `knowledge_search`/`knowledge_get` (or `search_documents`) on the Document Search (docs) MCP server, not with this tool.";
-
-export const MEMORY_SAVE_TOOL_DESCRIPTION =
-  "Autonomously save one durable, future-useful fact to this workspace's shared Memory when workspace Memory is enabled: an environment fact, decision and its reason, incident, bug fix, or confirmed outcome. Write one compact self-contained record with absolute dates and concrete names when relevant. Search first and avoid speculation, session-only state, secrets, repository facts that can be rediscovered cheaply, and near-duplicates; pass replaces_id only for an active agent-writable Memory record. Use task_note_save instead for expiring coordination visible only inside the current root session tree, Skills for reusable conditional guidance, and workspace instructions for universal rules.";
-
-export const MEMORY_CORRECT_TOOL_DESCRIPTION =
-  "Autonomously correct an active agent-writable workspace Memory record that is wrong or outdated. Pass the record id returned by memory_search; optionally provide replacement_text with the corrected fact, otherwise the record is archived. Human-reviewed Knowledge records must use their review lifecycle. Do not use this tool to change task-tree notes, Skills, workspace instructions, Documents, or organization profile authority.";
 
 // ---------------------------------------------------------------------------
 // Text normalization + hashing (MUST match migration 0045 backfill exactly)

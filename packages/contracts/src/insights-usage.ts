@@ -399,8 +399,6 @@ export const WorkspaceInsightsUsageQuery = /* @__PURE__ */ defineSchema(() =>
     .superRefine(validateWindowQuery),
 );
 export type WorkspaceInsightsUsageQuery = z.infer<typeof WorkspaceInsightsUsageQuery>;
-export type WorkspaceInsightsUsageQueryInput = z.input<typeof WorkspaceInsightsUsageQuery>;
-
 /** One automation's runs and model spend in a rolling window. */
 const AutomationRecentActivity = /* @__PURE__ */ defineSchema(() =>
   z
@@ -440,8 +438,6 @@ export type OrganizationInsightsUsageQueryInput = z.input<typeof OrganizationIns
 /** Organization-capable shared shape; use the workspace parser at workspace scope. */
 export const InsightsUsageQuery = OrganizationInsightsUsageQuery;
 export type InsightsUsageQuery = OrganizationInsightsUsageQuery;
-export type InsightsUsageQueryInput = OrganizationInsightsUsageQueryInput;
-
 export const WorkspaceInsightsCallsQuery = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -453,15 +449,11 @@ export const WorkspaceInsightsCallsQuery = /* @__PURE__ */ defineSchema(() =>
     .superRefine(validateWindowQuery),
 );
 export type WorkspaceInsightsCallsQuery = z.infer<typeof WorkspaceInsightsCallsQuery>;
-export type WorkspaceInsightsCallsQueryInput = z.input<typeof WorkspaceInsightsCallsQuery>;
-
 export const OrganizationInsightsCallsQuery = WorkspaceInsightsCallsQuery;
 export type OrganizationInsightsCallsQuery = z.infer<typeof OrganizationInsightsCallsQuery>;
 export type OrganizationInsightsCallsQueryInput = z.input<typeof OrganizationInsightsCallsQuery>;
 export const InsightsCallsQuery = OrganizationInsightsCallsQuery;
 export type InsightsCallsQuery = OrganizationInsightsCallsQuery;
-export type InsightsCallsQueryInput = OrganizationInsightsCallsQueryInput;
-
 /** Missing historical token classes are represented by known-call counters, not guessed zeroes. */
 export const InsightsUsageTokens = /* @__PURE__ */ defineSchema(() =>
   z

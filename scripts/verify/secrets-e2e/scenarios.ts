@@ -18,7 +18,6 @@ import {
   type FakeLoginServer,
   startFakeLoginServer,
 } from "../../../packages/testing/src/fake-login";
-import { totp } from "../../../packages/testing/src/fake-login/totp";
 import {
   type FeatureId,
   type FeatureProbe,
@@ -954,9 +953,4 @@ export async function runScenario(
   }
   writeFileSync(join(dir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
   return result;
-}
-
-/** Deterministic TOTP for scenario assertions (fixed clock per §16.6 when needed). */
-export function expectedTotp(seed: string, at = Date.now()): string {
-  return totp(seed, at);
 }

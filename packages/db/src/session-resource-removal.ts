@@ -284,24 +284,6 @@ export async function settleSessionRepositoryCleanup(
   });
 }
 
-/**
- * Record removals on a session that does not attach the repositories (a
- * descendant that never had them), so an agent there cannot attach them
- * either. Nothing is left to clean up in its sandbox. A repository the
- * session attaches meanwhile (a person attached it again) gets no record.
- */
-export async function recordSessionRemovedRepositories(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  entries: readonly SessionRemovedRepository[],
-): Promise<void> {
-  if (entries.length === 0) return;
-  await updateSessionRemovedRepositories(db, workspaceId, sessionId, (current, attached) =>
-    withMissingRemovalRecords(current, attached, entries),
-  );
-}
-
 /** `current` plus the records of `entries` it lacks and doesn't attach; null when none. */
 function withMissingRemovalRecords(
   current: SessionRemovedRepository[],
@@ -364,7 +346,9 @@ export async function listSessionIdsAttachingRepositories(
 }
 
 /**
- * `recordSessionRemovedRepositories` for many sessions, a batch of rows per
+ * Record removals on sessions that do not attach the repositories
+ * (descendants that never had them), so an agent there cannot attach them
+ * either. Nothing is left to clean up in their sandboxes. A batch of rows per
  * transaction (locked in id order, retried on a deadlock or lock timeout, then
  * one session at a time). Sessions that already have the record are left as
  * they are. Returns the sessions that attach one of the repositories by now

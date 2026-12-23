@@ -128,7 +128,3 @@ export function objectHead(input: {
     ...(input.versionToken !== undefined ? { VersionToken: input.versionToken } : {}),
   };
 }
-
-export function bytesToDataUrl(bytes: Uint8Array, contentType: string): string {
-  return `data:${contentType};base64,${Buffer.from(bytes).toString("base64")}`;
-}

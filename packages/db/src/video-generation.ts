@@ -1027,38 +1027,6 @@ export async function getGeneratedVideoArtifact(
   });
 }
 
-export async function listSessionGeneratedVideoArtifacts(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-): Promise<
-  Array<{
-    artifact: GeneratedVideoArtifact;
-    file: typeof schema.files.$inferSelect;
-  }>
-> {
-  return await withWorkspaceRls(
-    db,
-    workspaceId,
-    async (scopedDb) =>
-      await scopedDb
-        .select({
-          artifact: schema.generatedVideoArtifacts,
-          file: schema.files,
-        })
-        .from(schema.generatedVideoArtifacts)
-        .innerJoin(schema.files, eq(schema.files.id, schema.generatedVideoArtifacts.primaryFileId))
-        .where(
-          and(
-            eq(schema.generatedVideoArtifacts.workspaceId, workspaceId),
-            eq(schema.generatedVideoArtifacts.sessionId, sessionId),
-            sql`${schema.generatedVideoArtifacts.deletedAt} is null`,
-          ),
-        )
-        .orderBy(schema.generatedVideoArtifacts.createdAt, schema.generatedVideoArtifacts.id),
-  );
-}
-
 /**
  * Record one staging object as erased only after the object-store delete has
  * succeeded. Deleting first is safe because object deletion is idempotent; a
