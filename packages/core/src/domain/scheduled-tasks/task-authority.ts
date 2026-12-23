@@ -106,15 +106,3 @@ export function scheduledTaskRunForGrant<T extends { sessionId: string | null }>
   }
   return { ...run, sessionId: null };
 }
-
-export async function requireScheduledTaskForApi(
-  db: Database,
-  workspaceId: string,
-  taskId: string,
-): Promise<ScheduledTask> {
-  const task = await getScheduledTask(db, workspaceId, taskId);
-  if (!task) {
-    throw new HTTPException(404, { message: "scheduled task not found" });
-  }
-  return task;
-}

@@ -5,51 +5,6 @@ import { type Database, withWorkspaceRls } from "../database";
 import type { PrivateSubjectId } from "../private-subject";
 import { anyOf } from "../sql-arrays";
 
-export class ScheduledTaskTargetConflictError extends Error {
-  constructor() {
-    super("scheduled task target changed during dispatch");
-    this.name = "ScheduledTaskTargetConflictError";
-  }
-}
-
-/**
- * DB-only delivery fence used inside the system-update source transaction.
- * The task row is locked after the target session row, so a concurrent retarget
- * linearizes before or after the complete scheduled occurrence instead of
- * delivering one fire to a stale session snapshot.
- */
-export async function requireScheduledTaskTargetInTransaction(
-  tx: Database,
-  input: {
-    workspaceId: string;
-    taskId: string;
-    targetSessionId: string;
-  },
-): Promise<void> {
-  const [row] = await tx
-    .select({
-      runMode: schema.scheduledTasks.runMode,
-      reusableSessionId: schema.scheduledTasks.reusableSessionId,
-    })
-    .from(schema.scheduledTasks)
-    .where(
-      and(
-        eq(schema.scheduledTasks.workspaceId, input.workspaceId),
-        eq(schema.scheduledTasks.id, input.taskId),
-        isNull(schema.scheduledTasks.deletedAt),
-      ),
-    )
-    .for("update")
-    .limit(1);
-  if (
-    !row ||
-    row.runMode !== "existing_session" ||
-    row.reusableSessionId !== input.targetSessionId
-  ) {
-    throw new ScheduledTaskTargetConflictError();
-  }
-}
-
 /** Authoritative current targets, batched after session visibility has been resolved. */
 export async function scheduledSessionIds(
   db: Database,

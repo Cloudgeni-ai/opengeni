@@ -26,7 +26,6 @@ import type {
 import { ConfirmDialog } from "@opengeni/react/ui/confirm-dialog";
 import { ConnectionOwnershipDialog } from "@opengeni/react/app/components/capabilities/connection-ownership-selector";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import { oauthCallbackReasonMessage } from "@opengeni/react/app/lib/oauth-callback-messages";
 import {
   canAddWorkspaceIntegrations,
   canChangeWorkspaceIntegrations,
@@ -43,8 +42,7 @@ import type {
  * Contacts, OneDrive, extra Google Drive accounts): every curated
  * `IntegrationDefinition` here is OAuth2-only. New setup uses the shared durable
  * Connect controller and explicit operation review, retaining exact named
- * instance/version selection. The legacy query callback reader below handles
- * already-issued old callbacks; new native setup does not mint those URLs.
+ * instance/version selection.
  */
 
 // The per-account facets surface is a large, rarely-opened control plane
@@ -54,185 +52,6 @@ const IntegrationAccountFacets = lazy(async () => {
   const module = await import("@/components/capabilities/integration-account-facets");
   return { default: module.IntegrationAccountFacets };
 });
-
-const CALLBACK_KEYS = [
-  "integration_oauth",
-  "api_integration_definition",
-  "api_integration_instance",
-  "api_integration_name",
-  "api_integration_ownership",
-  "api_integration_expected",
-  "connectionId",
-  "reason",
-] as const;
-
-/** Provider-definition callback reasons, in words (never the raw code). */
-export function apiIntegrationOAuthFailureMessage(reason: string | null): string {
-  const shared = oauthCallbackReasonMessage(reason);
-  if (shared) return shared;
-  switch (reason) {
-    case "scope_not_granted":
-      return "The provider didn't grant every permission Opengeni needs. Connect again and approve all requested access.";
-    case "account_mismatch":
-      return "You signed in to a different account than the one being reconnected. Connect again with the same account.";
-    case "client_unavailable":
-      return "This provider isn't configured on this deployment yet. Ask an administrator to set it up.";
-    default:
-      return "The provider did not return a usable account. Select Connect to try again.";
-  }
-}
-
-export type PendingApiIntegrationOAuth = {
-  definitionId: string;
-  instanceKey: string;
-  displayName: string;
-  ownership: ConnectionOwnership;
-  expectedInstanceVersion?: number;
-};
-
-/**
- * The return path an ApiIntegration OAuth redirect comes back to: the current
- * route with every stale callback parameter replaced, so an interrupted
- * previous attempt can never be re-read as this one's result. Unrelated route
- * state is preserved untouched.
- */
-export function apiIntegrationOAuthReturnPath(
-  pathname: string,
-  currentSearch: string,
-  pending: PendingApiIntegrationOAuth,
-): string {
-  const params = new URLSearchParams(currentSearch);
-  for (const key of CALLBACK_KEYS) params.delete(key);
-  params.set("api_integration_definition", pending.definitionId);
-  params.set("api_integration_instance", pending.instanceKey);
-  params.set("api_integration_name", pending.displayName);
-  params.set("api_integration_ownership", pending.ownership);
-  if (pending.expectedInstanceVersion !== undefined) {
-    params.set("api_integration_expected", String(pending.expectedInstanceVersion));
-  }
-  const query = params.toString();
-  return `${pathname}${query ? `?${query}` : ""}`;
-}
-
-/**
- * Parses one complete ApiIntegration OAuth callback out of a URL query. Every
- * required field must be present and `ownership` must be exactly one of the two
- * known values - a URL-supplied ownership is never coerced or defaulted, and a
- * malformed optimistic version is dropped rather than sent to the API.
- */
-export function pendingApiIntegrationOAuth(search: string):
-  | (PendingApiIntegrationOAuth & {
-      outcome: string;
-      connectionId: string | null;
-      reason: string | null;
-    })
-  | null {
-  const params = new URLSearchParams(search);
-  const outcome = params.get("integration_oauth");
-  const definitionId = params.get("api_integration_definition");
-  const instanceKey = params.get("api_integration_instance");
-  const displayName = params.get("api_integration_name");
-  const ownership = params.get("api_integration_ownership");
-  if (
-    !outcome ||
-    !definitionId ||
-    !instanceKey ||
-    !displayName ||
-    (ownership !== "personal" && ownership !== "workspace")
-  ) {
-    return null;
-  }
-  const rawExpected = params.get("api_integration_expected");
-  const expected = rawExpected ? Number(rawExpected) : undefined;
-  return {
-    outcome,
-    definitionId,
-    instanceKey,
-    displayName,
-    ownership,
-    connectionId: params.get("connectionId"),
-    reason: params.get("reason"),
-    ...(expected !== undefined && Number.isInteger(expected) && expected > 0
-      ? { expectedInstanceVersion: expected }
-      : {}),
-  };
-}
-
-/**
- * Handles the OAuth return for every curated multi-account ApiIntegration
- * definition. Mount exactly once (in the Capabilities route) regardless of how
- * many provider rows are on screen - the callback is keyed by definitionId in
- * the URL, not by which row started it.
- */
-export function useApiIntegrationOAuthCallback({
-  workspaceId,
-  refresh,
-  onRuntimeChanged,
-}: {
-  workspaceId: string;
-  refresh: () => Promise<void>;
-  onRuntimeChanged: () => void;
-}) {
-  const context = useAppContext();
-  const client = context.client;
-  const handled = useRef(false);
-  const scopeRef = useRef({ client, workspaceId });
-  scopeRef.current = { client, workspaceId };
-
-  useEffect(() => {
-    handled.current = false;
-  }, [client, workspaceId]);
-
-  useEffect(() => {
-    if (handled.current) return;
-    const pending = pendingApiIntegrationOAuth(window.location.search);
-    if (!pending) return;
-    handled.current = true;
-    const cleaned = new URL(window.location.href);
-    for (const key of CALLBACK_KEYS) cleaned.searchParams.delete(key);
-    window.history.replaceState(null, "", `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
-    if (pending.outcome !== "success" || !pending.connectionId) {
-      toast.error("Connection wasn't completed", {
-        description: apiIntegrationOAuthFailureMessage(pending.reason),
-      });
-      return;
-    }
-    void (async () => {
-      const scope = scopeRef.current;
-      const source = { kind: "definition" as const, definitionId: pending.definitionId };
-      const preview = await scope.client.previewApiIntegration(scope.workspaceId, {
-        source,
-        connectionId: pending.connectionId!,
-        ownership: pending.ownership,
-      });
-      await scope.client.installApiIntegration(scope.workspaceId, {
-        source,
-        expectedRevisionId: preview.revisionId,
-        expectedContentSha256: preview.contentSha256,
-        connectionId: pending.connectionId!,
-        ownership: pending.ownership,
-        instanceKey: pending.instanceKey,
-        displayName: pending.displayName,
-        ...(pending.expectedInstanceVersion !== undefined
-          ? { expectedInstanceVersion: pending.expectedInstanceVersion }
-          : {}),
-      });
-      await refresh();
-      onRuntimeChanged();
-      toast.success(`${pending.displayName} is ready`, {
-        description: `${preview.tools.length} tools are available through this exact account.`,
-      });
-    })().catch((error) => {
-      toast.error("Connected, but couldn't finish setup", {
-        description: userErrorText(
-          error,
-          "Retry from this service's row; the connection remains safe.",
-        ),
-      });
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId]);
-}
 
 /**
  * Finishes, in the background, any built-in integration setup the person

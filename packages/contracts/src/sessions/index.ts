@@ -25,7 +25,6 @@ export {
   CONNECTED_COMMAND_CHILD_CLEANUP_NOTICE,
   SessionBackgroundCommandReconciliation,
   SessionBackgroundCommand,
-  CommandReadInput,
   CommandReadResult,
   CommandWaitManyResult,
   SessionBackgroundCommandListResponse,
@@ -163,12 +162,7 @@ export {
   type SessionApprovalRequestPublicFields,
   withPublicApprovalFields,
 } from "./human-input";
-export {
-  SessionTurnStatus,
-  SessionTurnSource,
-  SessionControlState,
-  WorkspaceInferenceState,
-} from "./lifecycle";
+export { SessionTurnStatus, SessionTurnSource, SessionControlState } from "./lifecycle";
 export {
   type SessionSummary,
   SessionListTotals,
@@ -202,7 +196,6 @@ export {
   SessionUserMessagePayload,
   ClientSessionEvent,
   SteerSessionMessageRequest,
-  SteerSessionMessageResponse,
   SubmitComposerDraftResponse,
   SessionBusMessage,
 } from "./messages";

@@ -49,7 +49,9 @@ import { lazyProvisionEnabled } from "../../sandbox-routing/enablement";
 import { routingEnabled } from "../../sandbox-routing/wrap-turn-box";
 import { gitTokensMintedByOpengeni } from "../../standalone-git-credentials";
 import { createTurnEndGoalStep } from "../goals";
-import { currentActivityContext, startActivityHeartbeat } from "../streaming";
+import { shareSessionLiveEvents, type SessionLiveEvents } from "../session-live-events";
+import { currentActivityContext } from "../streaming";
+import { createTurnHeartbeat, type TurnHeartbeat } from "../turn-heartbeat";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import { turnPersonWhoLeft } from "../host-credential-identity";
 import type {
@@ -74,6 +76,7 @@ import { assertTurnModelConnection, prepareCoreCodexTurnEntitlements } from "./c
 import { providerRequestIdPrefix } from "./codex-core-requests";
 import { prepareCompaction, runPostAgentCompaction } from "./compaction-prep";
 import { createTurnCredentialLeases } from "./credential-leases";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
 import { assertProviderOverloadRecoveryActive } from "./errors/provider-recovery";
 import { sandboxRouteTransitionCode } from "./errors/sandbox-failures";
 import { settleTurnFailure } from "./failure-settlement/settle";
@@ -146,6 +149,8 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     activitySpan: ReturnType<ActivityServices["observability"]["startSpan"]>,
     /** Time this activity already spent before the claim (services start). */
     startupMs = 0,
+    heartbeat: TurnHeartbeat = createTurnHeartbeat(null),
+    liveEvents?: SessionLiveEvents,
   ): Promise<RunAgentTurnResult> => {
     const {
       settings,
@@ -202,9 +207,13 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     } = createTurnContext({
       settings,
       cancellationRequestedAt: cancellationSignal?.aborted ? performance.now() : null,
+      heartbeat,
+      ...(liveEvents ? { liveEvents } : {}),
     });
     const noteCancellationRequested = (): void => {
       control.cancellationRequestedAt ??= performance.now();
+      // Found by a refused write, before the engine's own cancellation.
+      if (!cancellationSignal?.aborted) heartbeat.expectCancellation();
     };
     cancellationSignal?.addEventListener("abort", noteCancellationRequested, {
       once: true,
@@ -402,7 +411,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         sessionId: input.sessionId,
         opAcks: {},
       });
-      eventing.heartbeatTimer ??= startActivityHeartbeat(activityContext, claimDetails);
+      heartbeat.run(claimDetails);
       // A claim blocked in the database (behind a held row lock, say) would
       // otherwise heartbeat for the activity's whole lifetime. Past a deadline
       // far above slow claims it stops heartbeating, so the engine recovers the
@@ -413,8 +422,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         () => {
           if (finalizationStarted) return;
           claimStalled = true;
-          if (eventing.heartbeatTimer) clearInterval(eventing.heartbeatTimer);
-          eventing.heartbeatTimer = undefined;
+          heartbeat.stop();
           try {
             observability.error("turn claim stalled; releasing attempt to recovery", {
               surface: "turn_claim",
@@ -473,7 +481,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         // Returned or threw after the deadline: heartbeat again, through
         // failure settlement too, until cleanup takes the timer over.
         if (claimStalled && !finalizationStarted) {
-          eventing.heartbeatTimer ??= startActivityHeartbeat(activityContext, claimDetails);
+          heartbeat.run(claimDetails);
         }
       });
       if ("exit" in claimed) return claimed.exit;
@@ -1863,25 +1871,45 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     const servicesStartedAt = performance.now();
     // A new worker's first turns wait here while its services start against
     // the database, and the engine's heartbeat timeout already runs.
-    const startupHeartbeat = startActivityHeartbeat(currentActivityContext(), {
+    const heartbeat = createTurnHeartbeat(currentActivityContext());
+    heartbeat.run({
       phase: "starting",
       sessionId: input.sessionId,
       opAcks: {},
     });
     // The claim's deadline counts from here. Services that never come up stop
     // heartbeating at it too, and the engine recovers the attempt elsewhere.
-    const startupStall = setTimeout(() => {
-      if (startupHeartbeat) clearInterval(startupHeartbeat);
-    }, TURN_CLAIM_STALL_MS);
+    const startupStall = setTimeout(() => heartbeat.stop(), TURN_CLAIM_STALL_MS);
     startupStall.unref?.();
-    let resolvedServices: ActivityServices;
     try {
-      resolvedServices = await services();
+      const resolvedServices = await services();
+      clearTimeout(startupStall);
+      return await runWithServices(input, resolvedServices, heartbeat, servicesStartedAt);
     } finally {
       clearTimeout(startupStall);
-      if (startupHeartbeat) clearInterval(startupHeartbeat);
+      heartbeat.close();
     }
+  };
+
+  async function runWithServices(
+    input: RunAgentTurnInput,
+    resolvedServices: ActivityServices,
+    heartbeat: TurnHeartbeat,
+    servicesStartedAt: number,
+  ): Promise<RunAgentTurnResult> {
     const servicesDurationSeconds = (performance.now() - servicesStartedAt) / 1_000;
+    const liveEvents = shareSessionLiveEvents(
+      resolvedServices.bus,
+      input.workspaceId,
+      input.sessionId,
+    );
+    // Until this subscribes, and if it cannot, the turn keeps the fast rate.
+    void heartbeat.listen(liveEvents, input.attemptId).catch((error: unknown) => {
+      resolvedServices.observability.warn("turn heartbeat has no live events", {
+        sessionId: input.sessionId,
+        ...safeErrorDiagnostic(error),
+      });
+    });
     const correlationId = turnExecutionTelemetryKey(
       input.workspaceId,
       input.sessionId,
@@ -1922,7 +1950,14 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           // EU-only inference: model requests are refused until the claim
           // binds this context to the turn's settings.
           return withInferenceResidency(null, () =>
-            runAgentTurn(input, resolvedServices, span, servicesDurationSeconds * 1_000),
+            runAgentTurn(
+              input,
+              resolvedServices,
+              span,
+              servicesDurationSeconds * 1_000,
+              heartbeat,
+              liveEvents,
+            ),
           );
         }),
       );
@@ -1932,7 +1967,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     } finally {
       span.end();
     }
-  };
+  }
 }
 
 /**

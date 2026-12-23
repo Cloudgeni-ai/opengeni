@@ -13,7 +13,6 @@ import {
   createDb,
   createSession,
   getBillingBalance,
-  getImageGenerationOperation,
   grantPlanCreditPeriod,
   ImageGenerationCreditError,
   initializeSessionStartAtomically,
@@ -26,6 +25,7 @@ import {
   upsertOrganizationPlan,
   type DbClient,
 } from "../src";
+import { getImageGenerationOperation } from "./helpers/media-rows";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let available = true;

@@ -724,32 +724,6 @@ export const ListVaultItemsQuery = /* @__PURE__ */ defineSchema(() =>
 );
 export type ListVaultItemsQuery = z.infer<typeof ListVaultItemsQuery>;
 
-export const ListVaultsResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({ vaults: z.array(VaultSummary) }),
-);
-export type ListVaultsResponse = z.infer<typeof ListVaultsResponse>;
-/**
- * Every organization vault, wherever it works. `complete` is false while the
- * server can only list the ones that work in the requested workspace.
- */
-export const ListOrganizationVaultsResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({ vaults: z.array(VaultSummary), complete: z.boolean() }),
-);
-export type ListOrganizationVaultsResponse = z.infer<typeof ListOrganizationVaultsResponse>;
-export const ListVaultItemsResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    items: z.array(VaultItemSummary),
-    nextCursor: primitives.nullableString,
-  }),
-);
-export type ListVaultItemsResponse = z.infer<typeof ListVaultItemsResponse>;
-export const ListVaultFieldVersionsResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    versions: z.array(VaultFieldVersionMeta),
-  }),
-);
-export type ListVaultFieldVersionsResponse = z.infer<typeof ListVaultFieldVersionsResponse>;
-
 export const SetSessionVaultPolicyRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({ policy: VaultPolicy }).strict(),
 );
@@ -1318,9 +1292,6 @@ export const SecretGetInput = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type SecretGetInput = z.infer<typeof SecretGetInput>;
-export const SecretGetOutput = RevealVaultFieldResponse;
-export type SecretGetOutput = RevealVaultFieldResponse;
-
 export const SecretMoveInput = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -1423,32 +1394,3 @@ export function secretDeleteUnconfirmed(name: string): SecretDeleteOutput {
 // ---------------------------------------------------------------------------
 // Events, audit and metrics (§10B.1.9)
 // ---------------------------------------------------------------------------
-
-export const VAULT_AUDIT_ACTIONS = [
-  "vault.created",
-  "vault.updated",
-  "vault.deleted",
-  "vault.item.created",
-  "vault.item.updated",
-  "vault.item.archived",
-  "vault.item.restored",
-  "vault.item.deleted",
-  "vault.item.moved",
-  "vault.item.copied",
-  "vault.field.set",
-  "vault.field.revealed",
-  "vault.secret.used",
-  "vault.secret.read",
-  "vault.secret.read.denied",
-  "vault.reference.failed",
-  "vault.provider.connected",
-  "vault.provider.linked",
-  "vault.provider.synced",
-  "vault.provider.error",
-  "vault.passkey.registered",
-  "vault.passkey.asserted",
-  "vault.policy.updated",
-  "vault.migrated",
-] as const;
-export const VaultAuditAction = /* @__PURE__ */ defineSchema(() => z.enum(VAULT_AUDIT_ACTIONS));
-export type VaultAuditAction = z.infer<typeof VaultAuditAction>;

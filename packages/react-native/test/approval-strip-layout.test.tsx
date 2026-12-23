@@ -47,8 +47,11 @@ type HostProps = {
   onContentSizeChange?: (width: number, height: number) => void;
   onScroll?: (event: { nativeEvent: { contentOffset: { y: number } } }) => void;
 };
+/** The review's room, whose measured height decides its cues. */
+let reviewRoom: HostProps | undefined;
 function host(kind: "view" | "text" | "button") {
   return function Host(props: HostProps) {
+    if (props.testID === "og-review-room") reviewRoom = props;
     return createElement(
       kind === "text" ? "span" : "div",
       {
@@ -173,7 +176,7 @@ mock.module("react-native-reanimated", () => ({
 registerDom();
 
 const { ApprovalStrip } = await import("../src/timeline/decisions");
-const { SessionComposer } = await import("../src/timeline/composer");
+const { ComposerPill, SessionComposer } = await import("../src/timeline/composer");
 
 // ---------------------------------------------------------------- layout ---
 
@@ -373,7 +376,7 @@ function sessionScreen(size: { width: number; height: number }, approvals: Pendi
         canSend: false,
         floating: true,
         bottomInset: 34,
-        options: createElement(host("text"), null, "Model"),
+        ...composerOptions,
         above: createElement(ApprovalStrip, {
           approvals,
           onDecide: async () => {},
@@ -385,6 +388,8 @@ function sessionScreen(size: { width: number; height: number }, approvals: Pendi
   );
 }
 
+const modelOptions = { options: createElement(host("text"), null, "Model") as ReactNode };
+let composerOptions: { options: ReactNode; optionsPending?: boolean } = modelOptions;
 const reviews = new Map<string, ToolActionReview>();
 let unmount: (() => Promise<void>) | null = null;
 afterEach(async () => {
@@ -394,6 +399,7 @@ afterEach(async () => {
   keyboardHeight = 0;
   fontScale = 1;
   reviewScroll = undefined;
+  composerOptions = modelOptions;
 });
 
 async function layOut(
@@ -410,7 +416,7 @@ async function layOut(
   const root = container.firstElementChild!;
   const layout = new Layout(root, size.width, size.height);
   const region = root.children[1]!;
-  const dock = region.children[1]!;
+  const dock = region.children[1]!.firstElementChild!;
   const cards = approvals.map((entry) => {
     const card = container.querySelector(
       `[aria-label="${reviews.get(entry.id)?.title ?? "Send this message?"}"]`,
@@ -536,6 +542,95 @@ describe("approval strip layout", () => {
     await resize(screen.bodyContent.height, screen.bodyContent.height);
     expect(indicator()).toBeNull();
   });
+
+  test("a review with more below says so, and keeps the cue's room at the end", async () => {
+    reviews.set("call-1", review("call-1", 14, "A long value that wraps over two lines here"));
+    const screen = await layOut(screens.small, [approval("call-1")]);
+    const find = (id: string) => screen.container.querySelector(`[data-testid="${id}"]`);
+    const style = (id: string) => JSON.parse(find(id)?.getAttribute("data-style") ?? "{}") as Style;
+    const measure = async (scrollTop: number) => {
+      const root = screen.container.firstElementChild!;
+      const layout = new Layout(root, screens.small.width, screens.small.height);
+      const height = (element: Element) => ({
+        nativeEvent: { layout: { height: layout.box(element).height } },
+      });
+      const scroll = find("og-review-room")!.querySelector('[data-kind="scroll"]')!;
+      const content = layout.box(scroll.firstElementChild).height;
+      await actRun(() => {
+        reviewRoom?.onLayout?.(height(find("og-review-room")!));
+        reviewScroll?.onLayout?.(height(scroll));
+        reviewScroll?.onContentSizeChange?.(300, content);
+        reviewScroll?.onScroll?.({ nativeEvent: { contentOffset: { y: scrollTop } } });
+      });
+      return {
+        room: layout.box(find("og-review-room")).height,
+        frame: layout.box(scroll).height,
+        content,
+        end: content - layout.box(scroll).height,
+        buttons: screen.buttons.map((_, index) => {
+          const all = [...screen.container.querySelectorAll('[data-kind="button"]')].filter(
+            (entry) => ["Send", "Decline"].includes(entry.textContent?.trim() ?? ""),
+          );
+          return layout.box(all[index]).bottom;
+        }),
+      };
+    };
+    expect(find("og-review-below")).toBeNull();
+    const before = await measure(0);
+    expect(find("og-review-below")?.textContent).toContain("More below");
+    expect(style("og-review-below").opacity).toBe(1);
+    expect(style("og-review-above").backgroundColor).toBe("transparent");
+    // The cue takes its room from the review: the buttons stay where they were.
+    const after = await measure(80);
+    expect(after.room).toBeCloseTo(before.room, 0);
+    expect(after.frame).toBeLessThan(before.frame - 20);
+    expect(after.frame).toBeGreaterThan(100);
+    for (const [index, bottom] of after.buttons.entries())
+      expect(bottom).toBeCloseTo(before.buttons[index]!, 0);
+    expect(style("og-review-above").backgroundColor).not.toBe("transparent");
+    // At the end the words go, but not their room, so nothing moves.
+    await measure(after.end);
+    expect(style("og-review-below").opacity).toBe(0);
+    expect((await measure(after.end)).frame).toBeCloseTo(after.frame, 0);
+  });
+
+  test("a review that fits, or has almost no room, shows no cue", async () => {
+    const screen = await layOut(screens.tall, [approval("call-1")]);
+    const find = () => screen.container.querySelector('[data-testid="og-review-below"]');
+    const resize = (room: number, content: number) =>
+      actRun(() => {
+        reviewRoom?.onLayout?.({ nativeEvent: { layout: { height: room } } });
+        reviewScroll?.onLayout?.({ nativeEvent: { layout: { height: room } } });
+        reviewScroll?.onContentSizeChange?.(300, content);
+      });
+    await resize(screen.body.height, screen.bodyContent.height);
+    expect(find()).toBeNull();
+    // Growing past its room shows it; the room of a small phone's keyboard is too little for it.
+    await resize(200, 400);
+    expect(find()).not.toBeNull();
+    await resize(60, 400);
+    expect(find()).toBeNull();
+  });
+
+  for (const scale of [1, 2.4]) {
+    test(`a chat opened before its model is known shows its card where it stays (text ${scale}×)`, async () => {
+      fontScale = scale;
+      const place = async (options: typeof composerOptions) => {
+        composerOptions = options;
+        const { card, buttons, surface } = await layOut(screens.tall, [approval("call-1")]);
+        await unmount?.();
+        unmount = null;
+        return { card, buttons, surface };
+      };
+      const model = createElement(ComposerPill, { label: "Model", onPress: () => {} });
+      const known = await place({ options: model });
+      const pending = await place({ options: null, optionsPending: true });
+      expect(pending).toEqual(known);
+      // Without the prop there are no options: one row, as before.
+      const none = await place({ options: null });
+      expect(none.surface.height).toBeLessThan(known.surface.height - 20);
+    });
+  }
 
   test("a tall phone gives a long review the room the small one lacks", async () => {
     reviews.set("call-1", review("call-1", 9));

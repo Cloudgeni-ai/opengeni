@@ -68,7 +68,6 @@ export {
   type WorkspaceTarStreamSession,
 } from "./workspace-tar-stream";
 export {
-  currentSandboxOperationPurpose,
   instrumentSandboxClientSessionOperations,
   instrumentSandboxSessionOperations,
   SANDBOX_OPERATION_PURPOSES,
@@ -204,7 +203,6 @@ export {
   isModalCommandStartOutcomeUnknownError,
 } from "./providers/modal/exec-errors";
 export {
-  modalSandboxAttributionEnvironment,
   modalSandboxAttributionTags,
   tagModalSandbox,
   type ModalSandboxAttribution,
@@ -918,7 +916,6 @@ export {
   sandboxProviderInstanceIdFromEnvelope,
   assertConsistentSandboxProviderIdentity,
   withoutSandboxProviderIdentity,
-  hasPersistableSandboxProviderIdentity,
 } from "./provider-identity";
 export * from "./session-establishment";
 export {

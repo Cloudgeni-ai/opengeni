@@ -676,18 +676,6 @@ export async function getScheduledTaskIncludingDeletedForUpdate(
   });
 }
 
-export async function requireScheduledTask(
-  db: Database,
-  workspaceId: string,
-  taskId: string,
-): Promise<ScheduledTask> {
-  const task = await getScheduledTask(db, workspaceId, taskId);
-  if (!task) {
-    throw new Error(`Scheduled task not found: ${taskId}`);
-  }
-  return task;
-}
-
 export async function listScheduledTasks(
   db: Database,
   workspaceId: string,

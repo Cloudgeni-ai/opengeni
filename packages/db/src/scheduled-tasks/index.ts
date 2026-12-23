@@ -33,13 +33,10 @@ export {
   isWorkspaceAgentActivityPaused,
   scheduledTaskPreviousRunOverlap,
   markScheduledTaskRunAuthorityRejectedInTransaction,
-  updateScheduledTaskRun,
   settleScheduledTaskRunInTransaction,
   listScheduledTaskRuns,
 } from "./runs";
 export {
-  ScheduledTaskTargetConflictError,
-  requireScheduledTaskTargetInTransaction,
   scheduledSessionIds,
   scheduledTaskHasUpcomingRun,
   type SessionScheduleTargets,
@@ -60,7 +57,6 @@ export {
   getScheduledTaskIncludingDeleted,
   getScheduledTaskWithClockIncludingDeleted,
   getScheduledTaskIncludingDeletedForUpdate,
-  requireScheduledTask,
   listScheduledTasks,
   listActiveScheduledTasksWithPinnedAccounts,
   deleteScheduledTask,

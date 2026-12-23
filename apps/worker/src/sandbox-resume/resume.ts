@@ -342,7 +342,7 @@ async function resumeBoxForTurnOnce(
 
   // HOLDER-LIVENESS loop: refresh OUR holder every 10s from registration.
   // registered until release. The dead-worker turn-holder reap judges liveness
-  // by last_heartbeat_at, and the full turn heartbeat (heartbeatLeaseHolder in
+  // by last_heartbeat_at, and the full turn heartbeat (heartbeatLeaseHolderStatus in
   // agent-turn) only starts AFTER this function returns — while waitForWarm and
   // establish/cold-restore can legitimately run for many minutes in here,
   // COMPOUNDING past any fixed reap horizon. With this

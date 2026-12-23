@@ -25,7 +25,9 @@ import {
   type SessionEventMutation,
   type SessionEventProjection,
   isStoredVerbatimAsLosslessJsonString,
+  listModelUsageOwedSinceSettled,
   listOwedModelUsageSettlements,
+  markModelUsageSettled,
 } from "@opengeni/db";
 import {
   type ModelCallUsageInput,
@@ -519,25 +521,38 @@ export async function settleRecordedModelUsage(
     sessionId: string;
     turnId?: string;
     attemptId?: string;
-    /** Only responses recorded since then. */
+    /** The sweep when a session has no more work: only responses recorded
+     * since then, and after what an earlier sweep found settled. */
     since?: Date;
     /** Skip this attempt's own responses (it settles them itself). */
     excludeAttemptId?: string;
     observability?: ActivityServices["observability"];
   },
 ): Promise<number> {
-  const events = await listOwedModelUsageSettlements(db, input.workspaceId, {
-    sessionId: input.sessionId,
-    ...(input.turnId ? { turnId: input.turnId } : {}),
-    ...(input.attemptId ? { attemptId: input.attemptId } : {}),
-    ...(input.since ? { since: input.since } : {}),
-  });
+  const { workspaceId, sessionId, since } = input;
+  const { owed: events, through } = since
+    ? await listModelUsageOwedSinceSettled(db, workspaceId, { sessionId, since })
+    : {
+        owed: await listOwedModelUsageSettlements(db, workspaceId, {
+          sessionId,
+          ...(input.turnId ? { turnId: input.turnId } : {}),
+          ...(input.attemptId ? { attemptId: input.attemptId } : {}),
+        }),
+        through: null,
+      };
   let settled = 0;
+  let complete = true;
   const sources = new Set<string>();
   for (const event of events) {
     const recorded = parseRecordedModelUsageSettlement(event.payload);
-    if (!recorded || !event.turnId || !event.turnAttemptId) continue;
-    if (event.turnAttemptId === input.excludeAttemptId) continue;
+    if (!recorded || !event.turnId || !event.turnAttemptId) {
+      complete = false;
+      continue;
+    }
+    if (event.turnAttemptId === input.excludeAttemptId) {
+      complete = false;
+      continue;
+    }
     // A fenced attempt may have recorded the same response more than once.
     const sourceId = `${event.turnId}:${recorded.sourceKey}`;
     if (sources.has(sourceId)) continue;
@@ -572,6 +587,10 @@ export async function settleRecordedModelUsage(
       atomicReceiptPersistence: true,
     });
     settled += 1;
+  }
+  // A response skipped above stays in the window for a later sweep.
+  if (through !== null && complete) {
+    await markModelUsageSettled(db, workspaceId, { sessionId, through });
   }
   return settled;
 }

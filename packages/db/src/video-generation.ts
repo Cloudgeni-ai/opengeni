@@ -381,27 +381,6 @@ export async function markVideoGenerationPrepared(
   });
 }
 
-/** Final authorization fence. Call only after the accepted function output is durable. */
-export async function markVideoGenerationAccepted(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    operationId: string;
-    requestDigest: string;
-  },
-): Promise<VideoGenerationOperation> {
-  return await mutateOperation(
-    db,
-    input,
-    async (tx, operation) =>
-      await markVideoGenerationAcceptedInTransaction(tx, {
-        workspaceId: input.workspaceId,
-        operation,
-      }),
-  );
-}
-
 /**
  * Transactional half of acceptance.  The pending function result and this
  * transition must commit together: the provider reconciler never observes an

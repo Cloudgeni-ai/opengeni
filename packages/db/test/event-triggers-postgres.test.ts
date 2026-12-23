@@ -14,7 +14,6 @@ import {
   appendSessionEvents,
   BODY_HASH_DEDUPE_WINDOW_MS,
   bootstrapWorkspace,
-  bindGitHubInstallationRepositories,
   claimEventTriggerDispatch,
   createAgent,
   createDb,
@@ -70,6 +69,7 @@ import {
 import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { migrate } from "../src/migrate";
+import { bindGitHubInstallationRepositories } from "./helpers/workspace-rows";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient;

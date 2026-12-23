@@ -15,11 +15,11 @@ import {
   linkProviderVault,
   listVaultItems,
   setVaultSyncStatus,
-  upsertProviderVaultItems,
   upsertVaultItem,
   type DbClient,
   type VaultDbContext,
 } from "../src";
+import { upsertProviderVaultItems } from "./helpers/workspace-rows";
 
 setDefaultTimeout(180_000);
 

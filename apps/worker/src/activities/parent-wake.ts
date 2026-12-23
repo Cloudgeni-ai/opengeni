@@ -80,6 +80,14 @@ export async function notifyParentOfChildIdle(
     });
     if (!committed) throw new Error("Committed idle child-result outbox disappeared");
     if (committed.status === "delivered") return;
+    // The settlement found that the child's last input was refused: its notice
+    // is final as committed, never rewritten into a finished child's result.
+    if (
+      committed.payload.type === "child_terminal_result" &&
+      committed.payload.status === "failed"
+    ) {
+      return await deliverParentSystemUpdateOutbox(svc, committed, afterCommit);
+    }
     const goal = await getSessionGoal(svc.db, workspaceId, childSessionId);
     // The idle settlement committed this row with the child's frozen final
     // answer. This adds the goal facts; the upsert keeps the frozen content.

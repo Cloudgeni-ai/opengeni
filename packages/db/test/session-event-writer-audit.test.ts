@@ -254,10 +254,9 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/sessions/preclaim-failures.ts#recoverSessionWorkFailedBeforeAttemptClaim": {
+  "packages/db/src/sessions/preclaim-failures.ts#refusePendingUpdateTx": {
     inserts: 1,
-    contract: "canonical",
-    requiresControlRevalidation: true,
+    contract: "owned_suffix",
   },
   "packages/db/src/sessions/attempt-quiescence.ts#recordSessionAttemptQuiescenceInTransaction": {
     inserts: 1,

@@ -24,7 +24,7 @@ import type {
   ChatSession as SessionSummary,
 } from "@opengeni/sdk";
 import { Link } from "../../lib/navigation";
-import { BotIcon, ChevronLeftIcon, ChevronRightIcon, EllipsisIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, EllipsisIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { STATUS_META, StatusDot, type StatusTone } from "../../../ui/status-dot";
@@ -214,17 +214,6 @@ function SubagentRow({
         </ul>
       ) : null}
     </li>
-  );
-}
-
-/** The quiet section label both homes wear above the tree. */
-export function SubagentsLabel({ count }: { count: number }) {
-  return (
-    <div className="flex items-center gap-1.5 px-1.5 pt-1 text-xs leading-4.5 font-medium text-og-fg-muted">
-      <BotIcon className="size-3.5" />
-      Agents
-      {count > 0 ? <span className="tabular-nums">· {count}</span> : null}
-    </div>
   );
 }
 

@@ -3249,14 +3249,6 @@
       }
     }
   }
-:where(.og-root).divide-og-border\/70,:where(.og-root) .divide-og-border\/70 {
-    :where(& > :not(:last-child)) {
-      border-color: var(--og-color-border);
-      @supports (color: color-mix(in lab, red, red)) {
-        border-color: color-mix(in oklab, var(--og-color-border) 70%, transparent);
-      }
-    }
-  }
 :where(.og-root).self-center,:where(.og-root) .self-center {
     align-self: center;
   }
