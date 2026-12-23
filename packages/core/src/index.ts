@@ -9,7 +9,6 @@ export {
   discoverCompatibleModelReasoning,
   organizationAzureEntraSetupToken,
   verifyDirectModelAccess,
-  verifyOrganizationAzureOpenAIDeployment,
   verifyOrganizationDirectModel,
   type DirectModelAccessCredential,
 } from "./domain/direct-model-provider";
