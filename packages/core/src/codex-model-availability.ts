@@ -11,7 +11,11 @@ import {
   type Database,
   type SubscriptionCoreCodexServingConnection,
 } from "@opengeni/db";
-import { modelServiceTierCatalogEntry, type LatencyMode } from "@opengeni/contracts";
+import {
+  modelServiceTierCatalogEntry,
+  type LatencyMode,
+  type SubscriptionPersonalAuthorityV2,
+} from "@opengeni/contracts";
 import { startChildSpan } from "@opengeni/observability";
 import type { ModelAvailabilityObservation } from "./model-catalog";
 
@@ -40,6 +44,8 @@ export type WorkspaceCodexCatalogContext = {
    * non-human subject sees shared capacity only.
    */
   subjectId: string | null;
+  /** The personal authority the work was accepted with, when it was frozen earlier. */
+  acceptedPersonalAuthority?: SubscriptionPersonalAuthorityV2 | undefined;
 };
 
 export type WorkspaceCodexCatalogReadiness = {
