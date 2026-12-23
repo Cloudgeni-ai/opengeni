@@ -323,8 +323,8 @@ describe("idle-session archive lifecycle", () => {
         where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}
         order by sequence`
     ).map((row) => Number(row.sequence));
-    const [lastSequence] = await shared.admin`select last_sequence from sessions
-      where id = ${scope.sessionId}`;
+    const [lastSequence] = await shared.admin`select last_sequence from session_event_cursors
+      where session_id = ${scope.sessionId}`;
     for (const [index, sequence] of kept.entries()) {
       const next = kept[index + 1];
       expect(
@@ -411,7 +411,8 @@ describe("idle-session archive lifecycle", () => {
       await sql`set local session_replication_role = replica`;
       await sql`update session_events set created_at = now()
         where session_id = ${noted.scope.sessionId}
-          and sequence = (select last_sequence from sessions where id = ${noted.scope.sessionId})`;
+          and sequence = (select last_sequence from session_event_cursors
+            where session_id = ${noted.scope.sessionId})`;
     });
     const spoke = await idleSession();
     await shared.admin.begin(async (sql) => {
