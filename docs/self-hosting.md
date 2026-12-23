@@ -584,7 +584,16 @@ Helm reports success before the old version has started, so check that its
 pods become ready. If they don't, the old version can't use the upgraded
 database, and the new version keeps serving. Either roll back to the new
 version's revision, or restore the backup from before the upgrade. Restoring
-discards everything saved in the database since that backup:
+discards everything saved in the database since that backup.
+
+Restoring brings back the database only. Files are not rolled back: a file deleted
+since the backup stays missing even though the restored database still lists
+it, and data you deleted since then comes back. If any chats are
+archived (by default after 30 idle days), read
+[what a database backup doesn't cover](backups.md#coverage-limits) and make its
+checks before you start Opengeni again.
+
+Stop Opengeni and restore the backup:
 
 ```bash
 kubectl -n opengeni scale deployment --replicas=0 \
@@ -596,15 +605,14 @@ kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
 kubectl -n opengeni exec -i opengeni-postgres-0 -c postgres -- \
   pg_restore -U opengeni -d opengeni --exit-on-error \
   < opengeni-before-upgrade.dump
+```
+
+Then start it again:
+
+```bash
 kubectl -n opengeni scale deployment --replicas=1 \
   opengeni-api opengeni-worker-control opengeni-worker-turns
 ```
-
-This restores the database only. Files are not rolled back: a file deleted
-since the backup stays missing even though the restored database still lists
-it, and data you deleted since then comes back. If you use archived chats, read
-[what a database backup doesn't cover](backups.md#coverage-limits) and make its
-checks before the last command starts Opengeni again.
 
 ## Back up
 

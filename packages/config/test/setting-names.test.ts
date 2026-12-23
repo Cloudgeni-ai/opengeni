@@ -27,8 +27,17 @@ describe("settings named by a start-up error", () => {
       ["OPENGENI_WORKSPACE_CAPTURE", "perhaps"],
       ["OPENGENI_OTEL_EXPORTER_OTLP_ENDPOINT", "not a url"],
       ["OTEL_EXPORTER_OTLP_ENDPOINT", "not a url"],
+      ["OPENGENI_RECORDING_AZURE_SPEECH_ENDPOINT", "bad"],
+      ["OPENGENI_SITES_GATEWAY_INTERNAL_ORIGIN", "bad"],
+      ["OPENGENI_SANDBOX_PREPARATION_PROFILES", "nothing-like-it"],
+      ["OPENGENI_SANDBOX_ENV_ALLOWLIST", "1bad"],
+      ["OPENGENI_OPENAI_ALLOWED_REASONING_EFFORTS", "plenty"],
     ] as const) {
       expect(namesFor({ [name]: value })).toEqual([name]);
+    }
+    // This message names both variables, and the loader stops at the first one set.
+    for (const name of ["OPENGENI_OPENAI_BASE_URL", "OPENAI_BASE_URL"]) {
+      expect(namesFor({ [name]: "bad" })).toContain(name);
     }
   });
 

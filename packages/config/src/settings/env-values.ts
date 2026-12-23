@@ -204,6 +204,15 @@ export function parseGcsCredentialsJson(raw: string): unknown {
   }
 }
 
+/** Runs a parser whose own error does not say which variable it read. */
+export function namingSetting<T>(variable: string, parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    throw new Error(`${variable} is not valid: ${errorMessage(error)}`, { cause: error });
+  }
+}
+
 export function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

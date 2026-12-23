@@ -1047,6 +1047,7 @@ describe("observability", () => {
       );
       logStartupDependencyWaiting(obs, { label: "NATS", waitedMs: 15_004 });
       logStartupDependencyWaiting(obs, { label: "nats://user:secret@host", waitedMs: 15_004 });
+      logStartupDependencyWaiting(obs, { label: "Modal private-registry image", waitedMs: 1_000 });
     } finally {
       console.warn = originalWarn;
     }
@@ -1055,8 +1056,13 @@ describe("observability", () => {
       errorClass: "StartupDependencyError",
       errorCode: "startup_dependency_waiting",
     });
-    expect(observed[0]).toContain("NATS has not answered for 15s; still waiting");
+    expect(observed[0]).toContain(
+      "NATS is not ready after 15s; still waiting. Check that it is running",
+    );
     expect(observed[1]).not.toContain("secret");
+    // A step that builds or downloads is slow without anything being wrong.
+    expect(observed[2]).toContain("Modal private-registry image is not ready after 1s");
+    expect(observed[2]).not.toContain("credentials");
   });
 
   test("public structured logs omit identifiers and arbitrary source fields", () => {

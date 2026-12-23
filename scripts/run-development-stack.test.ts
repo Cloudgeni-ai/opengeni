@@ -8,7 +8,6 @@ test("the prerequisite check says when a first start may still need rustup", asy
   const root = await mkdtemp(join(tmpdir(), "opengeni-launcher-check-"));
   try {
     await mkdir(join(root, "scripts"));
-    await mkdir(join(root, "bin"));
     for (const script of ["dev-stack-project.sh", "dev-stack-backend.sh"]) {
       await writeFile(
         join(root, "scripts", script),
@@ -20,16 +19,17 @@ test("the prerequisite check says when a first start may still need rustup", asy
       runner,
       `
       import { runDevelopmentStack } from ${JSON.stringify(new URL("./run-development-stack.ts", import.meta.url).href)};
-      process.exitCode = await runDevelopmentStack(${JSON.stringify(root)}, { checkOnly: true, checkPrerequisites: async () => {} });
+      process.exitCode = await runDevelopmentStack(${JSON.stringify(root)}, { checkOnly: true, checkPrerequisites: async () => {}, findTool: () => process.env.TEST_RUSTUP ?? null });
     `,
     );
-    const check = async () => {
+    const check = async (rustup?: string) => {
       const child = Bun.spawn([process.execPath, "--no-env-file", runner], {
         cwd: root,
         env: {
-          PATH: `${join(root, "bin")}:/usr/bin:/bin`,
+          PATH: "/usr/bin:/bin",
           HOME: root,
           TMPDIR: root,
+          ...(rustup ? { TEST_RUSTUP: rustup } : {}),
           OPENGENI_DEV_BACKEND: "native",
           OPENGENI_COMPOSE_PROJECT: `launch-check-${randomUUID()}`,
           OPENGENI_OBJECT_STORAGE_FIXTURE: "garage",
@@ -43,8 +43,7 @@ test("the prerequisite check says when a first start may still need rustup", asy
       return output;
     };
     expect(await check()).toContain("rustup is not installed");
-    await writeFile(join(root, "bin/rustup"), "#!/bin/sh\n", { mode: 0o755 });
-    expect(await check()).not.toContain("rustup");
+    expect(await check("/usr/bin/rustup")).not.toContain("rustup");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

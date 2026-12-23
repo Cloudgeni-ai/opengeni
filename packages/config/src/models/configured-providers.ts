@@ -28,6 +28,7 @@ import {
   XAI_SUBSCRIPTION_PROXY_BASE_URL,
 } from "@opengeni/xai-subscription";
 import { z } from "zod";
+import { namingSetting } from "../settings/env-values";
 import { memoizedSettingsJson } from "../settings/json-cache";
 import type { Settings } from "../settings/schema";
 import { usableDeploymentSecret } from "../settings/secret-values";
@@ -83,7 +84,9 @@ export function configuredProviders(
       usableDeploymentSecret(settings.azureOpenaiApiKey) ?? settings.azureOpenaiAdToken;
   } else {
     builtin.baseUrl = settings.openaiBaseUrl
-      ? normalizeRegistryBaseUrl(settings.openaiBaseUrl, builtin.id)
+      ? namingSetting("OPENGENI_OPENAI_BASE_URL or OPENAI_BASE_URL", () =>
+          normalizeRegistryBaseUrl(settings.openaiBaseUrl!, builtin.id),
+        )
       : undefined;
     builtin.apiKey = usableDeploymentSecret(settings.openaiApiKey);
   }

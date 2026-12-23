@@ -98,7 +98,7 @@ export function settingNamesInError(error: unknown): string[] {
         if (name) names.add(name);
       }
     } else {
-      for (const [name] of current.message.matchAll(/\bOPENGENI_[A-Z0-9_]+/g)) {
+      for (const [name] of current.message.matchAll(/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+/g)) {
         if (read.has(name)) names.add(name);
       }
     }
