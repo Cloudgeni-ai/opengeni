@@ -1197,6 +1197,30 @@ describe("runtime database posture evaluator", () => {
     expect(missing()).toHaveLength(2);
   });
 
+  test("the first Knowledge store's routines may disappear only with all of its tables", () => {
+    const posture = safePosture();
+    const signatures = [
+      "knowledge_entry_confirm_legacy(uuid, uuid, jsonb, jsonb)",
+      "knowledge_source_sync_lock_authority(uuid, uuid, uuid)",
+    ];
+    posture.targetRoutines = posture.targetRoutines.filter(
+      (routine) => !signatures.includes(routine.name),
+    );
+    const missing = () =>
+      evaluateRuntimeDatabasePosture(posture, {
+        ...options,
+        targetSchemaCapabilityRoutines: signatures,
+      }).filter((violation) => signatures.some((signature) => violation.includes(signature)));
+    const retired: readonly string[] = runtimePosture.RETIRING_FEATURE_TABLES.scopedKnowledge;
+    posture.tables = posture.tables.filter((table) => !retired.includes(table.name));
+    expect(missing()).toEqual([]);
+    for (const name of retired) {
+      posture.tables.push({ ...posture.tables[0]!, name });
+      expect(missing()).toHaveLength(2);
+      posture.tables.pop();
+    }
+  });
+
   test("a provider's legacy tables are read-only once its receipt exists", () => {
     const posture = safePosture();
     const existing = posture.tables.find((table) => table.name === "xai_subscription_credentials");
@@ -3504,7 +3528,7 @@ describe("runtime database posture evaluator", () => {
       (table) => table.name === "company_brain_preference_proposal_receipts",
     )!.owner = "another_owner";
     expect(evaluateRuntimeDatabasePosture(split, options)).toContain(
-      `target-schema runtime capability ${routineName} authority table owners do not match: company_brain_preference_proposal_receipts=another_owner, knowledge_change_proposals=opengeni_migrator, knowledge_claim_evidence=opengeni_migrator, knowledge_claim_reviews=opengeni_migrator, knowledge_claims=opengeni_migrator, preference_registry_events=opengeni_migrator, preference_registry_preferences=opengeni_migrator, preference_registry_revisions=opengeni_migrator, session_attempt_interruptions=opengeni_migrator, session_turn_attempts=opengeni_migrator, session_turns=opengeni_migrator, sessions=opengeni_migrator, workspaces=opengeni_migrator`,
+      `target-schema runtime capability ${routineName} authority table owners do not match: company_brain_preference_proposal_receipts=another_owner, preference_registry_events=opengeni_migrator, preference_registry_preferences=opengeni_migrator, preference_registry_revisions=opengeni_migrator, session_attempt_interruptions=opengeni_migrator, session_turn_attempts=opengeni_migrator, session_turns=opengeni_migrator, sessions=opengeni_migrator, workspaces=opengeni_migrator`,
     );
 
     const invalidRoutine = safePosture();
