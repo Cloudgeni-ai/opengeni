@@ -53,6 +53,7 @@ import {
   currentPlatform,
   isTextEntry,
   matchesChord,
+  takesTyping,
   type ActionSurface,
   type Chord,
 } from "./chords";
@@ -116,6 +117,15 @@ export function useActionShortcut(
     ariaKeys: chords.map((candidate) => chordAriaKeys(candidate, platform)).join(" "),
     chord,
   };
+}
+
+/** Opens the keyboard shortcut sheet from a menu, with its key; null where the page has no shortcuts. */
+export function useShortcutSheet(): { label: string; open(): void } | null {
+  const actions = useAppActions();
+  const shortcut = useActionShortcut("help.shortcuts");
+  const action = findAction("help.shortcuts");
+  if (!actions || !shortcut || !action) return null;
+  return { label: shortcut.label, open: () => actions.run(action) };
 }
 
 const surface: ActionSurface = desktopBridge ? "desktop" : "web";
@@ -611,6 +621,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
           matchesChord(event, candidate, platform),
         );
         if (!chord) continue;
+        if (chord.character && takesTyping(event)) return;
         // The menu bar delivers the key it shows; the page keeps the others.
         if (menuOwnsKeys && action.desktopMenu && chord === menuOwnedChord(action, platform))
           return;
