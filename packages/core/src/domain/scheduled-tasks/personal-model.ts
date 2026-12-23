@@ -8,16 +8,18 @@ import {
   type Database,
   getScheduledTaskSubscriptionAuthority,
   requireWorkspace,
+  subscriptionModelNeedsPersonalConnection,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { coreRoutedSubscriptionFunding } from "../../billing/limits";
+import { connectedSubscriptionProvider } from "../../billing/limits";
 
 /**
  * Whether the only account that serves this model is the person's own, which
  * the run may not use: a scheduled or event run uses a personal account only
  * when its frozen authority names it, and in a shared workspace it never does
- * (SUB-ELIG-05). True only on that positive evidence. A model nothing serves
- * now, or one on credits or a key, is false and keeps its usual checks.
+ * (SUB-ELIG-05). True only on that positive evidence. A model a shared account
+ * may serve, whatever that account's state right now, a model nothing serves,
+ * or one on credits or a key, is false and keeps its usual checks.
  */
 export async function scheduledModelNeedsPersonalAccount(
   db: Database,
@@ -32,12 +34,16 @@ export async function scheduledModelNeedsPersonalAccount(
   },
 ): Promise<boolean> {
   if (!input.subjectId) return false;
-  const { acceptedPersonalAuthority, ...work } = input;
-  // One read for the usual schedule, whose model the run may use.
-  return (
-    (await coreRoutedSubscriptionFunding(db, settings, { ...work, acceptedPersonalAuthority })) ===
-      false && (await coreRoutedSubscriptionFunding(db, settings, work)) === true
-  );
+  const provider = connectedSubscriptionProvider(settings, input.model);
+  if (!provider) return false;
+  return await subscriptionModelNeedsPersonalConnection(db, {
+    provider,
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    productModelId: input.model,
+    acceptedPersonalAuthority: input.acceptedPersonalAuthority,
+  });
 }
 
 /**

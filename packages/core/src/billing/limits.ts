@@ -26,7 +26,6 @@ import type {
   LimitAction,
   LimitDecision,
   SessionTurnSource,
-  SubscriptionPersonalAuthorityV2,
   TurnInitiator,
   TurnInitiatorContext,
 } from "@opengeni/contracts";
@@ -160,6 +159,19 @@ const CORE_ROUTED_FUNDING: Partial<Record<string, (settings: Settings) => boolea
   claude: (settings) => settings.claudeSubscriptionEnabled,
 };
 
+/** The connected subscription this model runs on, while the deployment offers it. */
+export function connectedSubscriptionProvider(settings: Settings, model: string): string | null {
+  if (model.startsWith("antigravity/") && !antigravitySubscriptionOffersModel(settings, model))
+    return null;
+  const source = resolveModelProviderForTurn(settings, model)?.model.credentialSource;
+  if (source?.kind !== "connected_subscription") return null;
+  const enabled =
+    source.provider === "codex"
+      ? settings.codexSubscriptionEnabled
+      : CORE_ROUTED_FUNDING[source.provider]?.(settings);
+  return enabled ? source.provider : null;
+}
+
 export async function coreRoutedSubscriptionFunding(
   db: LimitDependencies["db"],
   settings: Settings,
@@ -169,8 +181,6 @@ export async function coreRoutedSubscriptionFunding(
     model: string | null | undefined;
     subjectId: string | null;
     acceptedTurn?: { sessionId: string; turnId: string };
-    /** The authority frozen for the work, when it runs on one (a schedule's run). */
-    acceptedPersonalAuthority?: SubscriptionPersonalAuthorityV2;
   },
 ): Promise<boolean | undefined> {
   if (!input.model) return undefined;
@@ -189,9 +199,6 @@ export async function coreRoutedSubscriptionFunding(
     subjectId: input.subjectId,
     productModelId: input.model,
     ...(input.acceptedTurn ? { acceptedTurn: input.acceptedTurn } : {}),
-    ...(input.acceptedPersonalAuthority
-      ? { acceptedPersonalAuthority: input.acceptedPersonalAuthority }
-      : {}),
   });
 }
 

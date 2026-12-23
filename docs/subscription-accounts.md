@@ -242,6 +242,8 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   A model a person chose for the schedule is never swapped: saving one that
   only such an account serves is refused, and a schedule already saved with one
   is refused before its run starts, pauses itself and tells its owner once.
+  A shared account that may serve the model counts in any state: one that is
+  broken, limited or turned off for now never causes this refusal.
   Verification:
   `packages/db/test/helpers/subscription-core-conformance.ts`,
   `packages/db/test/subscription-shared-personal-choice-postgres.test.ts`,
