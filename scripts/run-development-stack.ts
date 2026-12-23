@@ -27,6 +27,11 @@ export async function runDevelopmentStack(
   });
   if (options.checkOnly) {
     console.log("Opengeni startup prerequisites are satisfied; no services started.");
+    if (!Bun.which("rustup", { PATH: environment.PATH ?? process.env.PATH ?? "" })) {
+      console.log(
+        "Note: rustup is not installed. The first start needs it, and a C compiler, when no prebuilt document tools exist for this commit. Install it from https://rustup.rs.",
+      );
+    }
     return 0;
   }
   // Read the same project authority as the shell, before creating .env or

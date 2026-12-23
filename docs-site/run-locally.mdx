@@ -12,6 +12,7 @@ Use this to develop against Opengeni or try it before self-hosting. For producti
 - [Bun](https://bun.com/docs/installation) at the version in `.bun-version`.
 - Git and curl.
 - Docker with a running daemon, or the native services described in [Local development](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/local-development.md).
+- [rustup](https://rustup.rs) and a C compiler (Xcode Command Line Tools on macOS, `build-essential` on Debian and Ubuntu). The first start builds the document tools when no prebuilt copy exists for your commit, which is common on `main`.
 
 Run `bun run dev:check` to diagnose missing prerequisites.
 
