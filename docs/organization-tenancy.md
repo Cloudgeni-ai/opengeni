@@ -1853,7 +1853,10 @@ personal-resource grants, fences membership-owned sessions, terminally cancels
 their nonterminal work, and cancels shared-session work whose frozen initiating
 human is the suspended subject. Active realtime modes owned by that subject are
 ended with `authority_revoked`; their connections close and the durable workflow
-wake makes teardown repairable.
+wake makes teardown repairable. Afterwards, an agent's message or Steer sent for
+them is refused, like a message of their own: it is new direction in their name.
+Work already accepted that still names them, such as a child's result or a goal
+in a colleague's chat, runs without their own connections.
 Session, workspace-control, combined live, and interaction SSE connections
 re-resolve the current human access projection before every emitted frame and
 also on the bounded idle timer. A buffered or replayed event therefore fails

@@ -425,13 +425,15 @@ export {
   type FailSessionWorkBeforeAttemptClaimInput,
   type FailSessionWorkBeforeAttemptClaimResult,
   type InterruptedTurnRetirementProof,
-  type RecoverSessionWorkFailedBeforeAttemptClaimInput,
-  type RecoverSessionWorkFailedBeforeAttemptClaimResult,
   failSessionWorkBeforeAttemptClaim,
   retireInterruptedSessionTurn,
   recordRetiredChildNotice,
-  recoverSessionWorkFailedBeforeAttemptClaim,
 } from "./preclaim-failures";
+export {
+  namingRefusedUpdate,
+  type RefusedSystemUpdate,
+  refusedSystemUpdate,
+} from "./update-refusal";
 export {
   updateSessionTitle,
   updateSessionTitleWithEvent,

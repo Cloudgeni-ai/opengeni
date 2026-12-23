@@ -446,7 +446,7 @@ export function isPassiveCommandNotice(update: { kind: string; payload: Record<s
   );
 }
 
-export async function pendingAgentSteerExistsTx(
+async function pendingAgentSteerExistsTx(
   db: Database,
   workspaceId: string,
   sessionId: string,
@@ -1025,12 +1025,9 @@ async function pendingMachineInputWakesSessionTx(
 ): Promise<boolean> {
   // A live realtime conversation owns the session's turns.
   if (await sessionRealtimeIsActiveInTransaction(db, workspaceId, sessionId)) return false;
-  // After a terminal compaction failure only input committed after it, or an
-  // Agent Steer, may start an attempt (as the peek decides).
+  // While an input hold applies only input past it may start an attempt (as
+  // the peek decides).
   const inputHold = await sessionInputHoldTx(db, workspaceId, sessionId);
-  if (inputHold !== null && (await pendingAgentSteerExistsTx(db, workspaceId, sessionId))) {
-    return true;
-  }
   const pending = await db
     .selectDistinct({
       kind: schema.sessionSystemUpdates.kind,
@@ -1596,13 +1593,10 @@ export async function peekSessionWork(
       )
       .limit(1);
     if (!pendingUpdate) return inputWaitPeek ?? { kind: "idle" };
-    // After a terminal compaction failure, inputs that were already pending
-    // saw the unchanged history and stay held; only an Agent Steer or input
-    // committed after the failure is new truth that may start one attempt.
+    // Inputs that were already pending when a hold began (a Stop, a terminal
+    // compaction failure, a claim refused for good) stay held; only input past
+    // the hold is new truth that may start one attempt.
     const inputHold = await sessionInputHoldTx(scopedDb, workspaceId, sessionId);
-    if (inputHold !== null && (await pendingAgentSteerExistsTx(scopedDb, workspaceId, sessionId))) {
-      return runnable;
-    }
     // Immediate machine input wakes a wait and becomes the next turn. Deferred
     // child status notices stay parked until the wait times out, is superseded
     // by newer input, or an immediate input arrives.

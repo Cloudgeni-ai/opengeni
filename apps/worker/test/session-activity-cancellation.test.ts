@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { namingRefusedUpdate } from "@opengeni/db";
 import {
   ActivityFailure,
   ApplicationFailure,
@@ -22,6 +23,7 @@ import {
   PRE_CLAIM_FAILURE_MESSAGE,
   PRE_CLAIM_FAILURE_TYPE,
 } from "../src/activities/types";
+import { preClaimAdmissionFailure } from "../src/activities/agent-turn/errors/pre-claim";
 import { workflowFailureMessage } from "../src/workflows/activities";
 
 function activityFailure(cause: Error): ActivityFailure {
@@ -209,6 +211,71 @@ describe("pre-claim admission failure wire classification", () => {
         ),
       ),
     ).toBeUndefined();
+  });
+
+  test("names the refused update only as the claim recorded it", () => {
+    const update = { id: crypto.randomUUID(), kind: "child_terminal_result" };
+    const sent = (error: unknown) =>
+      preClaimFailureDetail(activityFailure(preClaimAdmissionFailure(error)));
+    expect(sent(namingRefusedUpdate(update, new TypeError("bad data")))).toEqual({
+      disposition: "permanent",
+      code: "claim_invariant",
+      errorClass: "TypeError",
+      refusedUpdate: update,
+    });
+    // Through a wrapper, and the innermost name wins.
+    const inner = namingRefusedUpdate(update, new Error("bad data"));
+    expect(
+      sent(
+        namingRefusedUpdate(
+          { id: crypto.randomUUID(), kind: "agent_message" },
+          new Error("claim failed", { cause: inner }),
+        ),
+      )?.refusedUpdate,
+    ).toEqual(update);
+    expect(sent(new Error("claim failed", { cause: inner }))?.refusedUpdate).toEqual(update);
+    expect(sent(new Error("bad data"))).not.toHaveProperty("refusedUpdate");
+  });
+
+  test("a database failure never names an update, whatever it was reading", () => {
+    const update = { id: crypto.randomUUID(), kind: "child_terminal_result" };
+    for (const code of ["40P01", "40001", "55P03", "57P01", "CONNECTION_CLOSED"]) {
+      const detail = preClaimFailureDetail(
+        activityFailure(
+          preClaimAdmissionFailure(
+            namingRefusedUpdate(
+              update,
+              Object.assign(new Error("database"), { name: "PostgresError", code }),
+            ),
+          ),
+        ),
+      );
+      expect(detail).not.toHaveProperty("refusedUpdate");
+    }
+  });
+
+  test("a malformed name is no name", () => {
+    const id = crypto.randomUUID();
+    for (const refusedUpdate of [
+      null,
+      "text",
+      { id },
+      { id: "1", kind: "agent_message" },
+      { id, kind: "Agent message" },
+      { id, kind: 1 },
+    ]) {
+      expect(
+        preClaimFailureDetail(
+          activityFailure(
+            ApplicationFailure.create({
+              message: PRE_CLAIM_FAILURE_MESSAGE,
+              type: PRE_CLAIM_FAILURE_TYPE,
+              details: [{ disposition: "permanent", code: "claim_invariant", refusedUpdate }],
+            }),
+          ),
+        ),
+      ).toEqual({ disposition: "permanent", code: "claim_invariant" });
+    }
   });
 
   test("carries a contract-skew retry and the safe error class", () => {
