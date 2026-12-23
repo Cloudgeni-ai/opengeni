@@ -4501,6 +4501,10 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "activity_seed",
     "subscription_pool_notices",
     "subscription_pool_notice_sweep",
+    "usage_allowance_pending",
+    "usage_allowance_fold_state",
+    "usage_allowance_balance_checks",
+    "usage_allowance_balance_rounds",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();

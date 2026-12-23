@@ -341,6 +341,7 @@ spec:
             user_impact: 'Their usage page shows the wrong amount, and their limit stops them too early or too late.'
             next_step: 'Find the workspaces in the control worker log ("Allowance balance does not match the credit ledger"), then follow docs/usage-allowances.md, "Checking balances against the ledger".'
             description: 'An hourly check recomputes each balance from the credit ledger. A workspace stays counted until its balance matches again.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/usage-allowances.md#checking-balances-against-the-ledger
         - alert: OpenGeniUsageAllowanceCheckStalled
           expr: |
             max(opengeni_usage_allowance_balance_round_age_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 10800

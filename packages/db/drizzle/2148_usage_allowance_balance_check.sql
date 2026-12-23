@@ -1,4 +1,5 @@
 -- deployment-mode: rolling
+-- online-safety-exception: nonconcurrent-index: usage_allowance_fold_state holds one short row per workspace, so its account index builds in milliseconds.
 -- Allowance balances checked against the credit ledger.
 --
 -- Since 2020 a debit is queued and folded into the allowance counters later,
