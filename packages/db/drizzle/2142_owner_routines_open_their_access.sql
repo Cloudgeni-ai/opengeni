@@ -33,6 +33,12 @@
 --   opengeni_private.session_archive_preference_snapshot_rows
 --                                                      the session archive claim
 --
+-- With private chats visible to the owner, a claim no longer fails by accident in
+-- a private chat of somebody suspended or offboarded. So the refusal is now a rule
+-- in prepare_session_attempt_personal_document_reads, which every claim runs: their
+-- own waiting message and a goal in their own private chat don't start. A result
+-- that arrives late, such as a child chat's, still does. It opens no new access.
+--
 -- "write" is needed to lock: FOR SHARE also needs an UPDATE policy. None of
 -- these routines writes a row under it that it did not write before.
 --
@@ -62,6 +68,34 @@ DECLARE
 BEGIN
   FOR edit IN
     SELECT * FROM (VALUES
+      ('prepare_session_attempt_personal_document_reads(uuid,uuid,uuid,uuid)', 1, $old$        RAISE EXCEPTION 'personal document admission membership read was RLS-blinded'
+          USING ERRCODE = '55000';
+      END IF;
+$old$, $new$        RAISE EXCEPTION 'personal document admission membership read was RLS-blinded'
+          USING ERRCODE = '55000';
+      END IF;
+      -- 2142: suspending or offboarding a person stops their waiting messages and
+      -- the goals in their own chats. One that was missed doesn't start either.
+      -- Someone the organization has no record of (a host's signed token) may.
+      IF NOT FOUND AND EXISTS (
+        SELECT 1 FROM organization_memberships membership
+        WHERE membership.account_id = p_account_id
+          AND membership.subject_id = initiating_subject
+          AND membership.status IN ('suspended', 'revoked')
+          AND (
+            turn_row.source IN ('user', 'api')
+            OR (
+              turn_row.source = 'goal'
+              AND session_row.owner_organization_membership_id = membership.id
+              AND (session_row.visibility = 'user_private'
+                OR session_row.site_access_root_id IS NOT NULL)
+            )
+          )
+      ) THEN
+        RAISE EXCEPTION 'initiating human lacks target-workspace membership'
+          USING ERRCODE = '42501';
+      END IF;
+$new$),
       ('create_organization_shared_workspace(uuid,text,text,text,text,uuid)', 1, $old$  workspace_row workspaces%ROWTYPE;
   result_value jsonb;
 $old$, $new$  workspace_row workspaces%ROWTYPE;

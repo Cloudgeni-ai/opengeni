@@ -187,8 +187,6 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "opengeni_private.make_room_for_retained_screenshot(uuid,uuid,bigint)": TENANT,
   "opengeni_private.mark_editable_artifact_live_outbox_published(text,text,integer,name)": DYNAMIC_NAMED,
   "opengeni_private.mark_session_turn_deltas_folded(uuid,uuid,integer,integer)": TENANT,
-  "opengeni_private.organization_retention_file_candidates(uuid,uuid)": TENANT,
-  "opengeni_private.organization_retention_object_candidates(uuid,uuid)": TENANT,
   "opengeni_private.prepare_scheduled_slack_bot_message(uuid,uuid,uuid,uuid,uuid,integer,text,text,text)": TENANT,
   "opengeni_private.project_inbox_for_session_event_v1()": TENANT_WRITE,
   "opengeni_private.put_editable_artifact_live_ticket(text,uuid,uuid,text,text,text,text,text,text,text,text,integer,text,boolean,integer,timestamp with time zone,timestamp with time zone,name)": DYNAMIC_NAMED,
@@ -427,10 +425,6 @@ export const OWNER_DEFINERS_ACCESS_ELSEWHERE: Readonly<
   "opengeni_private.capture_product_lifecycle_fact()": {
     access: ["read:additional_organization_creation_receipts", "read:self_service_organization_setup_receipts"],
     reason: "Names the tables only as the trigger's own table (TG_TABLE_NAME).",
-  },
-  "opengeni_private.organization_retention_file_candidates(uuid,uuid)": {
-    access: ["read:organization_user_resource_authorities"],
-    reason: "Runs only inside the retention deletion, which holds the lifecycle marker its policy asks for.",
   },
   "opengeni_private.validate_user_resource_grant_action()": {
     access: ["read:organization_user_resource_authorities"],

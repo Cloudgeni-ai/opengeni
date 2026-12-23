@@ -25,6 +25,7 @@ import {
   installGlobalClientErrorReporting,
   installVitePreloadErrorReporting,
   setClientErrorReporter,
+  setDocumentLeaving,
 } from "./lib/client-error-reporting";
 import {
   createClientSignalReporter,
@@ -41,6 +42,7 @@ import { ANALYTICS_CONSENT_PATH } from "@opengeni/contracts/analytics-consent-re
 import {
   availableSessionStorage,
   currentViteBuildId,
+  installLeavingPreloadErrorFilter,
   installVitePreloadRecovery,
   installWarmupPreloadErrorFilter,
 } from "./lib/vite-preload-recovery";
@@ -83,6 +85,9 @@ if (reportClientSignals) {
 installGlobalClientErrorReporting({ target: window, routePattern: appRoutePattern });
 // Content-free count of analytics banner answers; see lib/analytics-consent.ts.
 setAnalyticsConsentDecisionSender(beaconSender(`${apiBaseUrl}${ANALYTICS_CONSENT_PATH}`));
+// A load the browser cut off because the page is leaving is not a failure.
+// First, so no listener below reports it or reloads over the navigation.
+setDocumentLeaving(installLeavingPreloadErrorFilter({ target: window }).leaving);
 // A failed idle page warm-up is not the person's request: no report, no reload.
 installWarmupPreloadErrorFilter({ target: window, hold: holdDuringPageWarmup });
 // Before the recovery listener, so the report is sent before a reload starts.

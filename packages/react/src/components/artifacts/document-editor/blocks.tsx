@@ -1,5 +1,15 @@
 import { MessageSquareTextIcon } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, memo, useRef } from "react";
+import {
+  type CSSProperties,
+  Fragment,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+  memo,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { cn } from "../../../lib/cn";
 import { useOpenGeniText } from "../../../messages/runtime";
 import { annotateRuns, toRunStyle } from "./annotations";
@@ -10,6 +20,12 @@ import {
   stabilizeCaretAfterTrailingNewline,
   syncTrailingBreak,
 } from "./caret";
+import {
+  breakableCellRuns,
+  displayFontFamily,
+  fittedTableLayout,
+  measureColumnContentPt,
+} from "./display-style";
 import {
   type DocumentViewBlock,
   type DocumentViewChange,
@@ -55,7 +71,7 @@ export function DocumentBlockView({
 }) {
   const t = useOpenGeniText();
   if (isDocumentTable(block)) {
-    return <DocumentTableView table={block} viewBlockId={viewBlockId} />;
+    return <DocumentTableView rows={block.rows} style={block.style} viewBlockId={viewBlockId} />;
   }
 
   const unresolved = comments.filter((thread) => !thread.resolved);
@@ -323,15 +339,22 @@ const ParagraphLeaf = memo(
   },
 );
 
-function DocumentTableView({
-  table,
+/**
+ * Every saved edit projects the whole document again; an unchanged table keeps its layout.
+ * Takes the table's immutable parts: a live document's table changes in place.
+ */
+const DocumentTableView = memo(function DocumentTableView({
+  rows,
+  style,
   viewBlockId,
-}: {
-  table: DocumentViewTable;
-  viewBlockId: string;
-}) {
-  const columnWidths = table.style.columnWidthsPt;
-  const headerColor = tableHeaderTextColor(table.style.headerFill);
+}: DocumentTableViewProps) {
+  const tableRef = useRef<HTMLTableElement>(null);
+  const contentWidthsPt = useColumnContentWidths(tableRef, rows, style);
+  const layout = useMemo(
+    () => fittedTableLayout({ rows, style }, contentWidthsPt),
+    [rows, style, contentWidthsPt],
+  );
+  const headerColor = tableHeaderTextColor(style.headerFill);
   return (
     <div
       data-og-document-block={viewBlockId}
@@ -339,29 +362,32 @@ function DocumentTableView({
       className="w-full max-w-full overflow-x-auto py-2"
     >
       <table
+        ref={tableRef}
         className="w-full border-collapse text-left"
         style={{
           fontSize: "0.92em",
-          width: table.style.widthPt ? `${table.style.widthPt}pt` : undefined,
+          maxWidth: layout.maxWidth,
+          minWidth: layout.minWidth,
         }}
       >
-        {columnWidths ? (
+        {layout.columns ? (
           <colgroup>
-            {columnWidths.map((width, index) => (
+            {layout.columns.map((width, index) => (
               // Column position is its identity in the document table model.
               // oxlint-disable-next-line react/no-array-index-key
-              <col key={index} style={{ width: `${width}pt` }} />
+              <col key={index} style={{ width }} />
             ))}
           </colgroup>
         ) : null}
         <tbody>
-          {table.rows.map((row, rowIndex) => (
+          {rows.map((row, rowIndex) => (
             // Row position is its identity in the document table model.
             // oxlint-disable-next-line react/no-array-index-key
             <tr key={rowIndex}>
               {row.map((cell, columnIndex) => {
-                const header = rowIndex < (table.style.headerRows ?? 0);
+                const header = rowIndex < (style.headerRows ?? 0);
                 const Cell = header ? "th" : "td";
+                const pieces = breakableCellRuns(cell.map((run) => run.text));
                 return (
                   <Cell
                     // Column position is its identity in the document table model.
@@ -370,18 +396,25 @@ function DocumentTableView({
                     scope={header ? "col" : undefined}
                     className={cn("border align-middle", header && "font-semibold")}
                     style={{
-                      borderColor: table.style.borderColor ?? "#d1d5db",
-                      background: header ? (table.style.headerFill ?? "#f3f4f6") : undefined,
+                      borderColor: style.borderColor ?? "#d1d5db",
+                      background: header ? (style.headerFill ?? "#f3f4f6") : undefined,
                       // An explicitly colored run still owns its authored text style.
                       color: header ? headerColor : undefined,
-                      padding: `${table.style.cellPaddingPt ?? 6}pt`,
+                      padding: `${style.cellPaddingPt ?? 6}pt`,
                     }}
                   >
                     {cell.map((run, index) => (
                       // Run position is stable within the immutable cell projection.
                       // oxlint-disable-next-line react/no-array-index-key
                       <span key={index} style={toRunStyle(run.style)}>
-                        {run.text}
+                        {pieces[index]!.map((piece, pieceIndex) => (
+                          // Piece position is stable within the immutable run.
+                          // oxlint-disable-next-line react/no-array-index-key
+                          <Fragment key={pieceIndex}>
+                            {pieceIndex > 0 ? <wbr /> : null}
+                            {piece}
+                          </Fragment>
+                        ))}
                       </span>
                     ))}
                   </Cell>
@@ -393,6 +426,56 @@ function DocumentTableView({
       </table>
     </div>
   );
+}, sameTable);
+
+type DocumentTableViewProps = Pick<DocumentViewTable, "rows" | "style"> & { viewBlockId: string };
+
+/** Both parts are plain data, so text compares them without another shared file in the chat's load. */
+function sameTable(previous: DocumentTableViewProps, next: DocumentTableViewProps): boolean {
+  return (
+    previous.viewBlockId === next.viewBlockId &&
+    (previous.style === next.style ||
+      JSON.stringify(previous.style) === JSON.stringify(next.style)) &&
+    (previous.rows === next.rows || JSON.stringify(previous.rows) === JSON.stringify(next.rows))
+  );
+}
+
+/** Measured before paint, and again once hidden text is shown or its fonts have loaded. */
+function useColumnContentWidths(
+  tableRef: RefObject<HTMLTableElement | null>,
+  rows: DocumentViewTable["rows"],
+  style: DocumentViewTable["style"],
+): number[] | undefined {
+  const [widths, setWidths] = useState<number[]>();
+  useLayoutEffect(() => {
+    const element = tableRef.current;
+    if (!element) return;
+    let measured = false;
+    const measure = () => {
+      const next = measureColumnContentPt(element);
+      measured = next.some((width) => width > 0);
+      setWidths((current) =>
+        current?.length === next.length && current.every((width, index) => width === next[index])
+          ? current
+          : next,
+      );
+    };
+    measure();
+    const fonts = element.ownerDocument.fonts;
+    fonts?.addEventListener?.("loadingdone", measure);
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            if (!measured) measure();
+          });
+    observer?.observe(element);
+    return () => {
+      fonts?.removeEventListener?.("loadingdone", measure);
+      observer?.disconnect();
+    };
+  }, [rows, style, tableRef]);
+  return widths;
 }
 
 /** Choose a theme-independent header color only when both light and dark backdrops allow one. */
@@ -444,7 +527,7 @@ function toParagraphStyle(paragraph: DocumentViewParagraph): CSSProperties {
     marginBottom: `${paragraph.style.spaceAfterPt ?? 0}pt`,
     lineHeight: paragraph.style.lineHeight ?? 1.35,
     breakBefore: paragraph.style.pageBreakBefore ? "page" : undefined,
-    fontFamily: firstRun?.style.fontFamily,
+    fontFamily: displayFontFamily(firstRun?.style.fontFamily),
     fontSize: firstRun?.style.fontSizePt ? `${firstRun.style.fontSizePt}pt` : undefined,
     fontWeight: paragraph.style.headingLevel ? 650 : undefined,
   };

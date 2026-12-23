@@ -30,6 +30,9 @@ import {
 //      itself opens, of a kind the policy accepts. "Runs in the tenant's scope"
 //      is no reason for a table whose policies name no scope. One that relies on
 //      an access somebody else holds is listed in OWNER_DEFINERS_ACCESS_ELSEWHERE.
+//      Several routines may share a helper that opens their accesses: one named
+//      ..._open or ..._open_v<n> that is no definer counts as part of the
+//      routine that calls it, for what it opens only.
 //      The rule can't tell that a routine needs rows outside its caller's scope
 //      (another workspace's, a private chat's): run it under both owners for that
 //      (helpers/owner-posture.ts);
@@ -145,7 +148,21 @@ async function catalog() {
         (row.command === "*" ||
           row.command === { select: "r", insert: "a", update: "w", delete: "d" }[command]),
     );
-  return { schema, hidden: new Set(hidden.map((table) => table.name)), fencedFor, routines };
+  // Helpers that open accesses for the owner routines that call them.
+  const openers = await shared.admin<{ name: string; source: string }[]>`
+    select p.proname as name, p.prosrc as source
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where not p.prosecdef and p.proname ~ '_open(_v[0-9]+)?$'
+      and n.nspname in ('opengeni_private', ${schema})
+      and p.prolang in (select oid from pg_language where lanname in ('sql', 'plpgsql'))
+      and p.proowner = (select relowner from pg_class where oid = ${`${schema}.sessions`}::regclass)`;
+  return {
+    schema,
+    hidden: new Set(hidden.map((table) => table.name)),
+    fencedFor,
+    routines,
+    openers: [...openers],
+  };
 }
 
 function hiddenTables(source: string, hidden: Set<string>): string[] {
@@ -357,6 +374,12 @@ function accessesOpened(
   return opened;
 }
 
+/** A routine's source followed by that of the opening helpers it calls. */
+function withOpeners(source: string, openers: { name: string; source: string }[]): string {
+  const called = openers.filter(({ name }) => new RegExp(`\\b${name}\\s*\\(`).test(source));
+  return [source, ...called.map((helper) => code(helper.source))].join("\n");
+}
+
 /** Does a policy admit the owner in the caller's scope or under what the routine opens? */
 function admits(
   accesses: Access[] | null,
@@ -418,15 +441,18 @@ function tablesWritten(source: string, tables: Set<string>, command: "delete" | 
 function unadmitted(
   routine: { source: string; config: string },
   data: Awaited<ReturnType<typeof policies>>,
+  openers: { name: string; source: string }[] = [],
 ): string[] {
   const source = code(routine.source);
-  const opened = accessesOpened(source, routine.config, data.grants);
+  // A helper opens accesses for the routine, but what it reads is its own.
+  const opening = withOpeners(source, openers);
+  const opened = accessesOpened(opening, routine.config, data.grants);
   const missing = (command: "delete" | "lock" | "read" | "update", tables: string[]) =>
     tables
       .filter(
         (table) =>
           !(data[command === "update" ? "lock" : command].get(table) ?? []).some((accesses) =>
-            admits(accesses, opened, source),
+            admits(accesses, opened, opening),
           ),
       )
       .map((table) => `${command}:${table}`);
@@ -472,11 +498,11 @@ async function policies(schema: string) {
 }
 
 test("an owner definer is admitted to every row it reads, locks, updates or deletes", async () => {
-  const { schema, routines } = await catalog();
+  const { schema, routines, openers } = await catalog();
   const data = await policies(schema);
   const found: Record<string, string[]> = {};
   for (const routine of routines) {
-    const missing = unadmitted(routine, data);
+    const missing = unadmitted(routine, data, openers);
     if (missing.length > 0) found[routine.signature] = missing;
   }
   // Under an owner without BYPASSRLS the routine finds none of these rows, and
@@ -570,6 +596,20 @@ test("the access rule tells scope, access, kind and lock apart", () => {
   expect(
     of(`${open("read")} perform 1 from (select 1 from public.read_rows r for key share) x;`),
   ).toEqual(["lock:read_rows"]);
+  // What a helper opens counts for the routine that calls it, and only that.
+  const helper = {
+    name: "thing_access_open_v1",
+    source: `${open("write")} perform 1 from read_rows;`,
+  };
+  const calling = (source: string) => unadmitted({ source, config: "" }, data, [helper]);
+  expect(calling("perform thing_access_open_v1(1); select 1 from kept_rows")).toEqual([]);
+  expect(calling("perform thing_access_open_v1(1); select 1 from kept_rows for share")).toEqual([
+    "lock:kept_rows",
+  ]);
+  expect(calling("perform other_thing_access_open_v1(1); select 1 from kept_rows")).toEqual([
+    "read:kept_rows",
+  ]);
+  expect(calling("-- thing_access_open_v1()\nselect 1 from kept_rows")).toEqual(["read:kept_rows"]);
   expect(of("select 1 from marked_rows")).toEqual(["read:marked_rows"]);
   expect(of(`${mark("three")} select 1 from marked_rows`)).toEqual(["read:marked_rows"]);
   expect(of(`${mark("two")} select 1 from marked_rows`)).toEqual([]);

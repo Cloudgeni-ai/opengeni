@@ -17,6 +17,7 @@ import {
   getSessionForSubject,
   readSkillRemovalScope,
   updateOrganizationSkillReach,
+  ownPrivateSubject,
 } from "@opengeni/db";
 import {
   approveSkill,
@@ -110,7 +111,7 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
     }
     const rows = await listSkills(
       deps.db,
-      { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
+      { accountId: grant.accountId, workspaceId, subjectId: ownPrivateSubject(grant.subjectId) },
       {
         limit: query.limit + 1,
         metadataOnly: true,
@@ -140,7 +141,7 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
     const revisionId = revision === undefined ? undefined : skillIdentifier(revision);
     const skill = await readSkill(
       deps.db,
-      { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
+      { accountId: grant.accountId, workspaceId, subjectId: ownPrivateSubject(grant.subjectId) },
       skillId,
       revisionId,
       grant.principalKind === "agent_attempt" || outsideAgentReach(grant) ? {} : everywhere,
@@ -195,7 +196,7 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
     const context = {
       accountId: access.grant.accountId,
       workspaceId,
-      subjectId: access.grant.subjectId,
+      subjectId: ownPrivateSubject(access.grant.subjectId),
     };
     const current = await readSkill(deps.db, context, skillId, undefined, everywhere);
     const scope =
@@ -255,7 +256,11 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
       );
       const current = await readSkill(
         deps.db,
-        { accountId: access.grant.accountId, workspaceId, subjectId: access.grant.subjectId },
+        {
+          accountId: access.grant.accountId,
+          workspaceId,
+          subjectId: ownPrivateSubject(access.grant.subjectId),
+        },
         skillId,
         undefined,
         everywhere,
@@ -268,7 +273,7 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
               {
                 accountId: access.grant.accountId,
                 workspaceId,
-                subjectId: access.grant.subjectId,
+                subjectId: ownPrivateSubject(access.grant.subjectId),
               },
               skillId,
               request.operationId,
@@ -369,7 +374,7 @@ async function saveSkillFolder(
   const { skillId, expectedRevisionId, expectedScopeVersion, scope } = request;
   const current = await readSkill(
     deps.db,
-    { accountId, workspaceId, subjectId },
+    { accountId, workspaceId, subjectId: ownPrivateSubject(subjectId) },
     skillId,
     expectedRevisionId ?? undefined,
     everywhere,

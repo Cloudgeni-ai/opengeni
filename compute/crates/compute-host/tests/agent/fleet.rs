@@ -865,6 +865,80 @@ async fn a_wake_cancels_a_hand_off_that_stores_for_too_long() {
     .expect("the hand-off and the wake end");
 }
 
+/// A wake the host has no room for never cancels a hand-off, however long
+/// that has taken: it would only be refused as full, and the hand-off that
+/// takes the sandbox to a host with room would start over. Once the host
+/// has room, the wake cancels it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_without_room_leaves_a_hand_off_going() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let root = Lab::root();
+        let archives = Arc::new(Semaphore::new(0));
+        let gated = Gated {
+            inner: Directory::new(root.join("shelf")),
+            claims: Arc::new(Semaphore::new(OPEN)),
+            archives: Arc::clone(&archives),
+        };
+        let unwakeable = Duration::from_millis(300);
+        // Room for two of the labs' 256 MiB sandboxes.
+        let one = Lab::start_stored_configured(root, Arc::default(), gated, |config| {
+            config.hand_off_unwakeable = unwakeable;
+            config.policy.admission = Some(compute_core::Admission {
+                budget: 512 << 20,
+                buffer: 0,
+                busy_grace: Duration::from_millis(100),
+            });
+        })
+        .await;
+        let sandbox = id(3);
+        one.create(sandbox, NEVER).await;
+        one.run(sandbox, &["set first"]).await;
+        assert_eq!(one.sleep_to(sandbox, LevelName::Saved).await, Reply::Done);
+        one.wait_level(sandbox, LevelName::Saved).await;
+        for n in 1..=2 {
+            one.create(id(n), NEVER).await;
+            assert!(matches!(one.wake(id(n)).await, Reply::Woken { .. }));
+        }
+        assert_eq!(code(&one.wake(sandbox).await), Some(ErrorCode::HostFull));
+
+        let handle = one.handle.clone();
+        let handing =
+            tokio::spawn(async move { handle.hand_off(sandbox, OwnerEpoch::FIRST, false).await });
+        one.wait_until("the hand-off to begin", |status| {
+            status
+                .sandboxes
+                .iter()
+                .any(|held| held.id == sandbox && held.step.is_some())
+        })
+        .await;
+        sleep(unwakeable + Duration::from_millis(50)).await;
+        for _ in 0..3 {
+            assert_eq!(
+                code(&one.wake(sandbox).await),
+                Some(ErrorCode::Busy),
+                "a wake without room is refused as during any hand-off"
+            );
+        }
+        assert!(!handing.is_finished(), "the hand-off goes on");
+
+        assert_eq!(one.sleep_to(id(1), LevelName::Saved).await, Reply::Done);
+        one.wait_level(id(1), LevelName::Saved).await;
+        let woken = one.wake(sandbox).await;
+        assert!(
+            matches!(woken, Reply::Woken { .. }),
+            "with room, a wake cancels the hand-off: {woken:?}"
+        );
+        assert!(matches!(
+            handing.await.unwrap(),
+            Err(HostError::HandOffCancelled(cancelled)) if cancelled == sandbox
+        ));
+        assert_eq!(one.run(sandbox, &["get"]).await, ["first"]);
+        archives.add_permits(OPEN);
+    })
+    .await
+    .expect("the hand-off and the wakes end");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn requests_reach_only_the_ownership_the_host_holds() {
     let (one, _two, _shelf) = hosts().await;

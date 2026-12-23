@@ -1,8 +1,11 @@
 //! One sandbox's state and the decisions that depend only on it.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use crate::host::{Balloon, DiskSpace, Failure, Notice, Outcome, Size, Squeeze, WakeRoom};
+use crate::host::{
+    Balloon, DiskSpace, Failure, KnownCommands, Notice, Outcome, Size, Squeeze, WakeRoom,
+};
 use crate::ids::{BalloonRequest, HoldId, OpId, SandboxId};
 use crate::level::{Durability, Level, Priority, State, Step};
 use crate::policy::{Backoff, SleepPolicy};
@@ -66,6 +69,8 @@ pub(crate) struct Sandbox {
     pub state: State,
     pub policy: SleepPolicy,
     pub last_activity: At,
+    /// What its guest last said of the commands it runs.
+    pub commands: KnownCommands,
     pub wake: Option<Wake>,
     /// Hold ids and their expiry; `None` lasts until released.
     pub holds: BTreeMap<HoldId, Option<At>>,
@@ -184,6 +189,7 @@ impl Sandbox {
             state,
             policy,
             last_activity,
+            commands: KnownCommands::Unasked,
             wake: None,
             holds: BTreeMap::new(),
             floor: Level::Running,
@@ -270,6 +276,7 @@ impl Sandbox {
                 if step.wakes() && self.state.level == Level::Running {
                     self.touch(now);
                     self.running_since = now;
+                    self.commands = KnownCommands::Unasked;
                     // Its guest runs: its next pause asks it again.
                     self.unsynced = false;
                 }
@@ -498,7 +505,13 @@ impl Sandbox {
                 Level::Remote => Some(Step::Fetch),
             };
         }
-        let idle = now.saturating_since(self.last_activity);
+        // One known to run a command is never due to sleep for being idle:
+        // its steps, checkpoints and bounds are not disturbed by asking.
+        let idle = if self.runs_command() {
+            Duration::ZERO
+        } else {
+            now.saturating_since(self.last_activity)
+        };
         let floor = self.floor.max(self.requested);
         self.policy()
             .next_step(self.state, idle, floor, self.keeps())
@@ -560,7 +573,7 @@ impl Sandbox {
     pub fn next_deadline(&self, now: At) -> Option<At> {
         let retry = self.retry.map(|retry| retry.not_before);
         let lease = self.holds.values().flatten().copied().min();
-        let idle = if self.wants_awake() {
+        let idle = if self.wants_awake() || self.runs_command() {
             None
         } else {
             let idle = now.saturating_since(self.last_activity);

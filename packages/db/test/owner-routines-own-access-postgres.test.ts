@@ -22,7 +22,6 @@ import {
   initializeSessionStartAtomically,
   listSelfOrganizationMemberships,
   pausePrivateScheduledTask,
-  proposeCompanyProfileForAgent,
   readSessionArchiveRows,
   recordModelCallFact,
   replayAppliedSessionFork,
@@ -39,6 +38,7 @@ import {
 import { setSubjectRlsContext } from "../src/database";
 import { acceptTurnPersonalResourceAttachmentInTransaction } from "../src/user-resource-authority";
 import { resolveDocumentIndexAuthority } from "../src/workspaces/authority";
+import { proposeCompanyProfileForAgent } from "./helpers/company-profile-agent-routines";
 import {
   acquireOwnerPostureDatabase,
   ownerPostures,

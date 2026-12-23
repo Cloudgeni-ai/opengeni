@@ -49,7 +49,11 @@ import {
   readSiteToolAccountInventory,
   type SiteToolAccountInventory,
 } from "../src/site-tool-routing";
-import { createAppSyncFromDefinition, listAppSyncDefinitions } from "../src/app-sync/manage";
+import {
+  appSyncStatusForSite,
+  createAppSyncFromDefinition,
+  listAppSyncDefinitions,
+} from "../src/app-sync/manage";
 import { drainAppSyncRuns, runAppSyncNow } from "../src/app-sync/run";
 import { type AppSyncDeps, type AppSyncToolCaller } from "../src/app-sync/context";
 import { readSiteSharedSyncTools } from "../src/workspace-tool-target";
@@ -417,6 +421,37 @@ test("a failing tool fails the run in history and shows as the App's last sync e
   expect(status.json.syncs[0].lastRun.error).toContain("rate limited");
   const listed = await f.request(f.owner, "GET", `/${f.siteId}/syncs`);
   expect(listed.json.syncs[0].lastRun.error).toContain("rate limited");
+
+  // Somebody outside the workspace learns that it failed, not what the tool said.
+  const published = async (access: "member" | "invited" | "user" | "guest") => {
+    const { syncs } = await appSyncStatusForSite(
+      f.deps,
+      {
+        kind: "published_viewer",
+        accountId: f.accountId,
+        workspaceId: f.workspace.id,
+        site: {
+          id: f.siteId,
+          title: "Orders",
+          status: "active",
+          visibility: "workspace",
+          ownerSubjectId: f.owner.subjectId,
+          createdBySubjectId: f.owner.subjectId,
+        },
+        principal: access === "guest" ? "guest:visitor" : `user:${f.alice.subjectId}`,
+        guest: access === "guest",
+        access,
+      },
+      f.siteId,
+    );
+    return syncs[0]!.lastRun;
+  };
+  expect((await published("member"))?.error).toContain("rate limited");
+  for (const access of ["invited", "user", "guest"] as const)
+    expect(await published(access)).toMatchObject({
+      status: "failed",
+      error: "The last run failed",
+    });
 });
 
 test("a run the database fails records a plain error, never the SQL or the records' values", async () => {
@@ -1137,6 +1172,21 @@ test("changing what a personal sync runs clears its opt-ins", async () => {
     tool: { serverId: "orders-server", toolName: "list_all_orders" },
   });
   expect(await optedIn()).toBe(false);
+
+  // And new paging, which fills in arguments of its own. Saving it unchanged keeps consent.
+  await f.request(f.alice, "PUT", `/${f.siteId}/syncs/${syncId}/subscription`);
+  expect(await optedIn()).toBe(true);
+  const page = async (body: Record<string, unknown>) => {
+    const paged = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, body);
+    expect(paged.status, JSON.stringify(paged.json)).toBe(200);
+    return await optedIn();
+  };
+  const paging = { mode: "cursor", cursorPath: "next", cursorArgument: "after" };
+  expect(await page({ paging })).toBe(false);
+  await f.request(f.alice, "PUT", `/${f.siteId}/syncs/${syncId}/subscription`);
+  expect(await page({ paging })).toBe(true);
+  expect(await page({ name: "My orders" })).toBe(true);
+  expect(await page({ paging: null })).toBe(false);
 });
 
 test("each person's run uses their own account, and a new owner's shared sync uses theirs", async () => {

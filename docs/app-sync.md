@@ -92,8 +92,8 @@ in the automation's run history with its status, error and a `syncSummary`
   managers too. One person's failure doesn't stop the others; the run fails
   with "N of M people failed" and each person's last run is kept on their
   subscription.
-- People opt in to one tool, arguments, collection and mode. Changing any of
-  them clears every opt-in, so a manager can't make subscribers' accounts run
+- People opt in to one tool, arguments, paging, collection and mode. Changing
+  any of them clears every opt-in, so a manager can't make subscribers' accounts run
   something else; people opt in again. Renaming or rescheduling keeps them.
 - **Which account.** A sync stores the tool as saved (often the saver's account
   route), its connector-level identity (`connectorTool`) and the pairing in

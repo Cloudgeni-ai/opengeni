@@ -1,3 +1,50 @@
+diff --git a/dist/agent.d.ts b/dist/agent.d.ts
+index 81880573f1ba74d26f23fe5f6b9ac1dfa33afd32..3fd60a00ec52fa3d32da023bb63ff34d4e19cc4c 100644
+--- a/dist/agent.d.ts
++++ b/dist/agent.d.ts
+@@ -1,6 +1,6 @@
+ import type { InputGuardrail, OutputGuardrail } from './guardrail';
+ import { AgentHooks } from './lifecycle';
+-import { type MCPServer, type MCPToolErrorFunction } from './mcp';
++import { type MCPFunctionToolFactory, type MCPServer, type MCPToolErrorFunction } from './mcp';
+ import type { Model, ModelSettings, Prompt } from './model';
+ import { RunContext } from './runContext';
+ import { type FunctionTool, type FunctionToolResult, type Tool, type ToolApprovalFunction, type ToolExecuteArgument, type ToolInputParametersStrict } from './tool';
+@@ -239,6 +239,10 @@ export interface AgentConfiguration<TContext = UnknownContext, TOutput extends A
+          * The SDK still invokes the original MCP tool name on the original server.
+          */
+         includeServerInToolNames?: boolean;
++        /**
++         * Makes the function tool of each listed MCP tool. Defaults to `mcpToFunctionTool`.
++         */
++        functionToolFactory?: MCPFunctionToolFactory;
+     };
+     /**
+      * A list of checks that run in parallel to the agent by default; set `runInParallel` to false to
+diff --git a/dist/agent.js b/dist/agent.js
+index f35797959be405f443257829e6c28eca1236c1be..15c848e8f2d3163c9ca3977a471b00ffe1950c81 100644
+--- a/dist/agent.js
++++ b/dist/agent.js
+@@ -423,6 +423,7 @@ class Agent extends lifecycle_1.AgentHooks {
+                 agent: this,
+                 convertSchemasToStrict: this.mcpConfig.convertSchemasToStrict === true,
+                 errorFunction: this.mcpConfig.errorFunction,
++                functionToolFactory: this.mcpConfig.functionToolFactory,
+                 includeServerInToolNames,
+                 reservedToolNames: includeServerInToolNames
+                     ? await this.getMcpToolReservedNames(runContext)
+diff --git a/dist/agent.mjs b/dist/agent.mjs
+index 466ca5f02adfe587a5913c688258de92252bc377..7c1a8ccf1676836a161576b2c4bdacfe520e4ceb 100644
+--- a/dist/agent.mjs
++++ b/dist/agent.mjs
+@@ -417,6 +417,7 @@ export class Agent extends AgentHooks {
+                 agent: this,
+                 convertSchemasToStrict: this.mcpConfig.convertSchemasToStrict === true,
+                 errorFunction: this.mcpConfig.errorFunction,
++                functionToolFactory: this.mcpConfig.functionToolFactory,
+                 includeServerInToolNames,
+                 reservedToolNames: includeServerInToolNames
+                     ? await this.getMcpToolReservedNames(runContext)
 diff --git a/dist/index.d.ts b/dist/index.d.ts
 index 21b58188472152339a1747df5cfe8dd256356cd1..1ecb7bff25d73312059991d05d44978f9331b033 100644
 --- a/dist/index.d.ts
@@ -16,7 +63,7 @@ index 21b58188472152339a1747df5cfe8dd256356cd1..1ecb7bff25d73312059991d05d44978f
  export { HostedTool, attachClientToolSearchExecutor, ComputerTool, computerTool, ShellTool, shellTool, ApplyPatchTool, applyPatchTool, HostedMCPTool, hostedMcpTool, FunctionTool, FunctionToolResult, FunctionToolTimeoutBehavior, ToolTimeoutErrorFunction, Tool, tool, toolNamespace, invokeFunctionTool, getClientToolSearchExecutor, getToolSearchRuntimeToolKey, ToolExecuteArgument, ToolEnabledFunction, ToolOptionsWithGuardrails, ToolAllowedCaller, ToolAllowedCallers, } from './tool';
  export type { ClientToolSearchExecutor, ClientToolSearchExecutorArgs, ClientToolSearchExecutorResult, ComputerOnSafetyCheckFunction, ComputerSafetyCheck, ComputerSafetyCheckResult, ShellToolEnvironment, ShellToolLocalEnvironment, ShellToolLocalSkill, ShellToolHostedEnvironment, ShellToolContainerAutoEnvironment, ShellToolContainerReferenceEnvironment, ShellToolContainerSkill, ShellToolSkillReference, ShellToolInlineSkill, ShellToolInlineSkillSource, ShellToolContainerNetworkPolicy, ShellToolContainerNetworkPolicyAllowlist, ShellToolContainerNetworkPolicyDisabled, ShellToolContainerNetworkPolicyDomainSecret, ToolInputParameters, ToolOutputSchema, ToolOptions, ToolNamespaceOptions, ToolOutputCustomData, FunctionToolCustomDataContext, FunctionToolCustomDataExtractor, ComputerToolCustomDataContext, ComputerToolCustomDataExtractor, ApplyPatchToolCustomDataContext, ApplyPatchToolCustomDataExtractor, } from './tool';
 diff --git a/dist/mcp.d.ts b/dist/mcp.d.ts
-index aa0b62edaa91a10ab64d7daa6a736ae22a35fa0b..125e854067ff262820f31cfdb1706c5a01a9c151 100644
+index aa0b62edaa91a10ab64d7daa6a736ae22a35fa0b..856edf5ea07185e14ea3968cbbf8d5764b342067 100644
 --- a/dist/mcp.d.ts
 +++ b/dist/mcp.d.ts
 @@ -14,6 +14,17 @@ export type MCPToolErrorFunction = (args: {
@@ -37,7 +84,24 @@ index aa0b62edaa91a10ab64d7daa6a736ae22a35fa0b..125e854067ff262820f31cfdb1706c5a
  }
  /**
   * Interface for MCP server implementations.
-@@ -294,6 +305,27 @@ export interface MCPServerStreamableHttpOptions {
+@@ -204,6 +215,7 @@ export type GetAllMcpToolsOptions<TContext> = {
+     agent?: Agent<TContext, any>;
+     generateMCPToolCacheKey?: MCPToolCacheKeyGenerator;
+     errorFunction?: MCPToolErrorFunction | null;
++    functionToolFactory?: MCPFunctionToolFactory;
+     includeServerInToolNames?: boolean;
+     reservedToolNames?: Set<string>;
+     tracingParent?: Span<any>;
+@@ -221,6 +233,8 @@ export type MCPFunctionToolConversionOptions = {
+     errorFunction?: MCPToolErrorFunction | null;
+ };
+ export declare function mcpToFunctionTool(mcpTool: MCPTool, server: MCPServer, convertSchemasToStrict: boolean, options?: MCPFunctionToolConversionOptions): FunctionTool<unknown, JsonObjectSchemaStrict<any>, string> | FunctionTool<unknown, JsonObjectSchemaNonStrict<any>, string>;
++/** Same parameters and result as `mcpToFunctionTool`, whose result it may defer. */
++export type MCPFunctionToolFactory = typeof mcpToFunctionTool;
+ /**
+  * Abstract base class for MCP servers that use a ClientSession for communication.
+  * Handles session management, tool listing, tool calling, and cleanup.
+@@ -294,6 +308,27 @@ export interface MCPServerStreamableHttpOptions {
      fetch?: any;
      reconnectionOptions?: any;
      sessionId?: string;
@@ -65,6 +129,128 @@ index aa0b62edaa91a10ab64d7daa6a736ae22a35fa0b..125e854067ff262820f31cfdb1706c5a
  }
  export interface MCPServerSSEOptions {
      url: string;
+diff --git a/dist/mcp.js b/dist/mcp.js
+index e1ef644f9d63166a100f4ce350983a8b7bd24e1a..1e3a3f34e274a63a3eac1224c2e2d2820a348d62 100644
+--- a/dist/mcp.js
++++ b/dist/mcp.js
+@@ -284,16 +284,17 @@ async function getMcpToolsFromServer({ server, runContext, agent, generateMCPToo
+         data: { server: (0, mcpLogging_1.getMcpServerExternalName)(server.name) },
+     }, tracingParent);
+ }
+-function convertMcpToolsToFunctionTools({ mcpTools, server, convertSchemasToStrict, toolNameOverrides, errorFunction, }) {
+-    return mcpTools.map((mcpTool, index) => mcpToFunctionTool(mcpTool, server, convertSchemasToStrict, {
+-        toolNameOverride: toolNameOverrides?.[index],
+-        errorFunction,
+-    }));
++function convertMcpToolsToFunctionTools({ mcpTools, server, convertSchemasToStrict, toolNameOverrides, errorFunction, functionToolFactory = mcpToFunctionTool, }) {
++    // One options object serves every tool that keeps its own name.
++    const shared = { errorFunction };
++    return mcpTools.map((mcpTool, index) => functionToolFactory(mcpTool, server, convertSchemasToStrict, toolNameOverrides?.[index] === undefined
++        ? shared
++        : { toolNameOverride: toolNameOverrides[index], errorFunction }));
+ }
+ /**
+  * Fetches all function tools from a single MCP server.
+  */
+-async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runContext, agent, generateMCPToolCacheKey, errorFunction, tracingParent, }) {
++async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runContext, agent, generateMCPToolCacheKey, errorFunction, functionToolFactory, tracingParent, }) {
+     const mcpTools = await getMcpToolsFromServer({
+         server,
+         runContext,
+@@ -306,6 +307,7 @@ async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runC
+         server,
+         convertSchemasToStrict,
+         errorFunction,
++        functionToolFactory,
+     });
+ }
+ /**
+@@ -321,7 +323,7 @@ async function getAllMcpTools(mcpServersOrOpts, runContext, agent, convertSchema
+             convertSchemasToStrict,
+         }
+         : mcpServersOrOpts;
+-    const { mcpServers, convertSchemasToStrict: convertSchemasToStrictFromOpts = false, runContext: runContextFromOpts, agent: agentFromOpts, generateMCPToolCacheKey, errorFunction, includeServerInToolNames = false, reservedToolNames, tracingParent, } = opts;
++    const { mcpServers, convertSchemasToStrict: convertSchemasToStrictFromOpts = false, runContext: runContextFromOpts, agent: agentFromOpts, generateMCPToolCacheKey, errorFunction, functionToolFactory, includeServerInToolNames = false, reservedToolNames, tracingParent, } = opts;
+     const allTools = [];
+     const toolNames = new Set();
+     if (includeServerInToolNames) {
+@@ -343,6 +345,7 @@ async function getAllMcpTools(mcpServersOrOpts, runContext, agent, convertSchema
+                 server,
+                 convertSchemasToStrict: convertSchemasToStrictFromOpts,
+                 errorFunction,
++                functionToolFactory,
+                 toolNameOverrides: mcpTools.map((_, toolIndex) => toolNameOverrides.get(getToolNameOverrideKey(serverIndex, toolIndex))),
+             });
+             const serverToolNames = new Set(serverTools.map((t) => t.name));
+@@ -367,6 +370,7 @@ async function getAllMcpTools(mcpServersOrOpts, runContext, agent, convertSchema
+             agent: agentFromOpts,
+             generateMCPToolCacheKey,
+             errorFunction,
++            functionToolFactory,
+             tracingParent,
+         });
+         const serverToolNames = new Set(serverTools.map((t) => t.name));
+diff --git a/dist/mcp.mjs b/dist/mcp.mjs
+index 2bc703c8ba9fe864d5ae5bdcb80c8b0581cf9f7f..78189ce7069dc1afb35a742879f0a8f77e22ee45 100644
+--- a/dist/mcp.mjs
++++ b/dist/mcp.mjs
+@@ -266,16 +266,17 @@ async function getMcpToolsFromServer({ server, runContext, agent, generateMCPToo
+         data: { server: getMcpServerExternalName(server.name) },
+     }, tracingParent);
+ }
+-function convertMcpToolsToFunctionTools({ mcpTools, server, convertSchemasToStrict, toolNameOverrides, errorFunction, }) {
+-    return mcpTools.map((mcpTool, index) => mcpToFunctionTool(mcpTool, server, convertSchemasToStrict, {
+-        toolNameOverride: toolNameOverrides?.[index],
+-        errorFunction,
+-    }));
++function convertMcpToolsToFunctionTools({ mcpTools, server, convertSchemasToStrict, toolNameOverrides, errorFunction, functionToolFactory = mcpToFunctionTool, }) {
++    // One options object serves every tool that keeps its own name.
++    const shared = { errorFunction };
++    return mcpTools.map((mcpTool, index) => functionToolFactory(mcpTool, server, convertSchemasToStrict, toolNameOverrides?.[index] === undefined
++        ? shared
++        : { toolNameOverride: toolNameOverrides[index], errorFunction }));
+ }
+ /**
+  * Fetches all function tools from a single MCP server.
+  */
+-async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runContext, agent, generateMCPToolCacheKey, errorFunction, tracingParent, }) {
++async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runContext, agent, generateMCPToolCacheKey, errorFunction, functionToolFactory, tracingParent, }) {
+     const mcpTools = await getMcpToolsFromServer({
+         server,
+         runContext,
+@@ -288,6 +289,7 @@ async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runC
+         server,
+         convertSchemasToStrict,
+         errorFunction,
++        functionToolFactory,
+     });
+ }
+ /**
+@@ -303,7 +305,7 @@ export async function getAllMcpTools(mcpServersOrOpts, runContext, agent, conver
+             convertSchemasToStrict,
+         }
+         : mcpServersOrOpts;
+-    const { mcpServers, convertSchemasToStrict: convertSchemasToStrictFromOpts = false, runContext: runContextFromOpts, agent: agentFromOpts, generateMCPToolCacheKey, errorFunction, includeServerInToolNames = false, reservedToolNames, tracingParent, } = opts;
++    const { mcpServers, convertSchemasToStrict: convertSchemasToStrictFromOpts = false, runContext: runContextFromOpts, agent: agentFromOpts, generateMCPToolCacheKey, errorFunction, functionToolFactory, includeServerInToolNames = false, reservedToolNames, tracingParent, } = opts;
+     const allTools = [];
+     const toolNames = new Set();
+     if (includeServerInToolNames) {
+@@ -325,6 +327,7 @@ export async function getAllMcpTools(mcpServersOrOpts, runContext, agent, conver
+                 server,
+                 convertSchemasToStrict: convertSchemasToStrictFromOpts,
+                 errorFunction,
++                functionToolFactory,
+                 toolNameOverrides: mcpTools.map((_, toolIndex) => toolNameOverrides.get(getToolNameOverrideKey(serverIndex, toolIndex))),
+             });
+             const serverToolNames = new Set(serverTools.map((t) => t.name));
+@@ -349,6 +352,7 @@ export async function getAllMcpTools(mcpServersOrOpts, runContext, agent, conver
+             agent: agentFromOpts,
+             generateMCPToolCacheKey,
+             errorFunction,
++            functionToolFactory,
+             tracingParent,
+         });
+         const serverToolNames = new Set(serverTools.map((t) => t.name));
 diff --git a/dist/mcpServers.js b/dist/mcpServers.js
 index af947813fbe90ec3c275f6a1fd5e0793fb2ed720..40b75986657cc1399b69942373da7818bcb44fa8 100644
 --- a/dist/mcpServers.js
@@ -2549,7 +2735,7 @@ index e4b43a344a81c50b1dce9b9e9adba292f711c7e0..20f71ccc6c7113ceea4db70cea1e7314
          lastAgent: agent,
          state,
 diff --git a/dist/sandbox/agent.d.ts b/dist/sandbox/agent.d.ts
-index 9edff38fd63c9f5e2e8074d3ec77753bebe42d8b..70419196545a9430889708435b7ebeb60df74bd8 100644
+index 9edff38fd63c9f5e2e8074d3ec77753bebe42d8b..99d9f729032504de9d185f90399f3e77bcba1407 100644
 --- a/dist/sandbox/agent.d.ts
 +++ b/dist/sandbox/agent.d.ts
 @@ -11,6 +11,13 @@ export type SandboxAgentOptions<TContext = UnknownContext, TOutput extends Agent
@@ -2576,7 +2762,7 @@ index 9edff38fd63c9f5e2e8074d3ec77753bebe42d8b..70419196545a9430889708435b7ebeb6
      clone(config: Partial<SandboxAgentOptions<TContext, TOutput>>): SandboxAgent<TContext, TOutput>;
  }
 diff --git a/dist/sandbox/agent.js b/dist/sandbox/agent.js
-index 165f9ae11e7fa1e7f2be06d04f1e51660987ecb5..bb0d095adc856386bcfa171a280dc013fe2c0776 100644
+index 165f9ae11e7fa1e7f2be06d04f1e51660987ecb5..11d3fbee05c728dde05ad5a242ac753a1350bea1 100644
 --- a/dist/sandbox/agent.js
 +++ b/dist/sandbox/agent.js
 @@ -13,6 +13,7 @@ class SandboxAgent extends agent_1.Agent {
@@ -2604,7 +2790,7 @@ index 165f9ae11e7fa1e7f2be06d04f1e51660987ecb5..bb0d095adc856386bcfa171a280dc013
      }
  }
 diff --git a/dist/sandbox/agent.mjs b/dist/sandbox/agent.mjs
-index 9858b77ba8b20d6d12e0aa08256d3b57fb1a4044..c335b75e9ae9485887aec4edbc8e76c7d9ac1e7f 100644
+index 9858b77ba8b20d6d12e0aa08256d3b57fb1a4044..6c45a4214d205d37eeb886e57b064262443e63bb 100644
 --- a/dist/sandbox/agent.mjs
 +++ b/dist/sandbox/agent.mjs
 @@ -10,6 +10,7 @@ export class SandboxAgent extends Agent {
@@ -2795,7 +2981,7 @@ index 37b655b60d16747b5b2aa72b0f827e7b05604a92..4938c08c6239dee1ac6714fe919fddc5
      const normalizedRoot = normalizeRoot(root);
      const normalizedRelativePath = normalizeRelativePath(relativePath);
 diff --git a/dist/sandbox/runtime/agentPreparation.js b/dist/sandbox/runtime/agentPreparation.js
-index 45655d50c827ddbe18f1f6ff9ab3bfebbc990612..1862be625eaaf4925a20d43d74544a1f018a1cad 100644
+index 45655d50c827ddbe18f1f6ff9ab3bfebbc990612..77d08c34c6414b307544567aa10323ac9e325af3 100644
 --- a/dist/sandbox/runtime/agentPreparation.js
 +++ b/dist/sandbox/runtime/agentPreparation.js
 @@ -71,11 +71,15 @@ function prepareSandboxAgent({ agent, session, capabilities, runConfigModel, pro
@@ -2805,8 +2991,6 @@ index 45655d50c827ddbe18f1f6ff9ab3bfebbc990612..1862be625eaaf4925a20d43d74544a1f
 -            const remoteMountPolicy = (0, prompts_1.renderRemoteMountPolicyInstructions)(runtimeManifest, canEditorAccessPath);
 -            if (remoteMountPolicy) {
 -                segments.push((0, prompts_1.renderInstructionSection)('Sandbox remote mount policy', remoteMountPolicy));
--            }
--            segments.push((0, prompts_1.renderFilesystemInstructions)(runtimeManifest));
 +            // A host that describes the workspace itself leaves these out; the
 +            // session still materializes the full runtime manifest.
 +            if (agent.manifestInstructions !== false) {
@@ -2815,12 +2999,13 @@ index 45655d50c827ddbe18f1f6ff9ab3bfebbc990612..1862be625eaaf4925a20d43d74544a1f
 +                    segments.push((0, prompts_1.renderInstructionSection)('Sandbox remote mount policy', remoteMountPolicy));
 +                }
 +                segments.push((0, prompts_1.renderFilesystemInstructions)(runtimeManifest));
-+            }
+             }
+-            segments.push((0, prompts_1.renderFilesystemInstructions)(runtimeManifest));
              return segments.join('\n\n');
          },
      });
 diff --git a/dist/sandbox/runtime/agentPreparation.mjs b/dist/sandbox/runtime/agentPreparation.mjs
-index 16e5f2880c65589ad4dc3e2455a333a42e35b073..64add9395504cf3bb53411ec83c5bcbd861d1ec4 100644
+index 16e5f2880c65589ad4dc3e2455a333a42e35b073..776d650343fd7ead2ec05dbc02db50ad29bbcb31 100644
 --- a/dist/sandbox/runtime/agentPreparation.mjs
 +++ b/dist/sandbox/runtime/agentPreparation.mjs
 @@ -65,11 +65,15 @@ export function prepareSandboxAgent({ agent, session, capabilities, runConfigMod
@@ -2830,8 +3015,6 @@ index 16e5f2880c65589ad4dc3e2455a333a42e35b073..64add9395504cf3bb53411ec83c5bcbd
 -            const remoteMountPolicy = renderRemoteMountPolicyInstructions(runtimeManifest, canEditorAccessPath);
 -            if (remoteMountPolicy) {
 -                segments.push(renderInstructionSection('Sandbox remote mount policy', remoteMountPolicy));
--            }
--            segments.push(renderFilesystemInstructions(runtimeManifest));
 +            // A host that describes the workspace itself leaves these out; the
 +            // session still materializes the full runtime manifest.
 +            if (agent.manifestInstructions !== false) {
@@ -2840,7 +3023,8 @@ index 16e5f2880c65589ad4dc3e2455a333a42e35b073..64add9395504cf3bb53411ec83c5bcbd
 +                    segments.push(renderInstructionSection('Sandbox remote mount policy', remoteMountPolicy));
 +                }
 +                segments.push(renderFilesystemInstructions(runtimeManifest));
-+            }
+             }
+-            segments.push(renderFilesystemInstructions(runtimeManifest));
              return segments.join('\n\n');
          },
      });
@@ -3006,6 +3190,32 @@ index a04ec50ce808987932f14eac6d0d412e8dfbb840..037e05c8e14931f465986a099d326460
          }
      }
  }
+diff --git a/dist/sandbox/sandboxes/docker.js b/dist/sandbox/sandboxes/docker.js
+index 5065cdbe7eb586965db13ff4d21639ea310d3eea..ab4048ec57fd67dd4e4e13621ea92d679f52646e 100644
+--- a/dist/sandbox/sandboxes/docker.js
++++ b/dist/sandbox/sandboxes/docker.js
+@@ -422,7 +422,7 @@ class DockerSandboxEditor {
+             forWrite: true,
+         });
+         if (await this.session.pathExists(operation.path, this.runAs)) {
+-            throw new errors_1.UserError(`Cannot create file because it already exists: ${path}`);
++            throw Object.assign(new errors_1.UserError(`Cannot create file because it already exists: ${path}`), { code: 'file_already_exists' });
+         }
+         const content = (0, applyDiff_1.applyDiff)('', operation.diff, 'create');
+         const parent = dockerPosixDirname(path);
+diff --git a/dist/sandbox/sandboxes/docker.mjs b/dist/sandbox/sandboxes/docker.mjs
+index 0d7d0b7eb6c82de9001afe7b0ce2eea56d6e6d57..1691f6f4ebc100403b1bf8227d04f806bb4f36cf 100644
+--- a/dist/sandbox/sandboxes/docker.mjs
++++ b/dist/sandbox/sandboxes/docker.mjs
+@@ -418,7 +418,7 @@ class DockerSandboxEditor {
+             forWrite: true,
+         });
+         if (await this.session.pathExists(operation.path, this.runAs)) {
+-            throw new UserError(`Cannot create file because it already exists: ${path}`);
++            throw Object.assign(new UserError(`Cannot create file because it already exists: ${path}`), { code: 'file_already_exists' });
+         }
+         const content = applyDiff('', operation.diff, 'create');
+         const parent = dockerPosixDirname(path);
 diff --git a/dist/sandbox/workspacePaths.js b/dist/sandbox/workspacePaths.js
 index 30fb71f0d5b40c0361d1bbbf0caa80bf3b3e2a34..711435ff36469ea29f71ccae93ab309b2989c680 100644
 --- a/dist/sandbox/workspacePaths.js
@@ -4698,3 +4908,61 @@ index 99b8962bc8a73330e8c6b7080a75fff64b39ae2f..352b3b33d60e90c641f9d06403d52093
  export function getGlobalTraceProvider() {
      const symbol = Symbol.for('openai.agents.core.traceProvider');
      try {
+diff --git a/dist/utils/applyDiff.js b/dist/utils/applyDiff.js
+index df970a3f9b562e78180b5696b7507df404c02dad..8f59745046c6d45793ee9f951b8846c4f90ad766 100644
+--- a/dist/utils/applyDiff.js
++++ b/dist/utils/applyDiff.js
+@@ -11,11 +11,20 @@ exports.applyDiff = applyDiff;
+  */
+ function applyDiff(input, diff, mode = 'default') {
+     const diffLines = normalizeDiffLines(diff);
+-    if (mode === 'create') {
+-        return parseCreateDiff(diffLines);
++    try {
++        if (mode === 'create') {
++            return parseCreateDiff(diffLines);
++        }
++        const { chunks } = parseUpdateDiff(diffLines, input);
++        return applyChunks(input, chunks);
++    }
++    catch (error) {
++        // Only this module's own refusals are plain Errors; a TypeError is a bug.
++        if (error?.constructor === Error) {
++            error.code = 'patch_does_not_apply';
++        }
++        throw error;
+     }
+-    const { chunks } = parseUpdateDiff(diffLines, input);
+-    return applyChunks(input, chunks);
+ }
+ const END_PATCH = '*** End Patch';
+ const END_FILE = '*** End of File';
+diff --git a/dist/utils/applyDiff.mjs b/dist/utils/applyDiff.mjs
+index e785a290c19640f4bf986e1d45257aed4e5d7237..9d4acd9e22f201c144a4a54ca1a1e39ee07e5e93 100644
+--- a/dist/utils/applyDiff.mjs
++++ b/dist/utils/applyDiff.mjs
+@@ -8,11 +8,20 @@
+  */
+ export function applyDiff(input, diff, mode = 'default') {
+     const diffLines = normalizeDiffLines(diff);
+-    if (mode === 'create') {
+-        return parseCreateDiff(diffLines);
++    try {
++        if (mode === 'create') {
++            return parseCreateDiff(diffLines);
++        }
++        const { chunks } = parseUpdateDiff(diffLines, input);
++        return applyChunks(input, chunks);
++    }
++    catch (error) {
++        // Only this module's own refusals are plain Errors; a TypeError is a bug.
++        if (error?.constructor === Error) {
++            error.code = 'patch_does_not_apply';
++        }
++        throw error;
+     }
+-    const { chunks } = parseUpdateDiff(diffLines, input);
+-    return applyChunks(input, chunks);
+ }
+ const END_PATCH = '*** End Patch';
+ const END_FILE = '*** End of File';

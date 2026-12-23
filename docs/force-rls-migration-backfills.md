@@ -213,7 +213,9 @@ its own entry point under both kinds of owner.
 
 `packages/db/test/owner-rls-definer-guard-postgres.test.ts` checks every owner
 definer against the policies of the tables it reads, locks, updates or deletes.
-A routine whose own text opens none of the needed accesses is listed in
+A helper named `..._open` or `..._open_v<n>` that runs with its caller's rights
+counts as part of the routine that calls it. A routine that opens none of the
+needed accesses either way is listed in
 `packages/db/test/fixtures/owner-rls-definers-reviewed.ts` with the reason, for
 example that its caller holds the access. The guard sees which access a routine
 opens, not whether it asks for rows outside its caller's workspace; that takes a
