@@ -382,6 +382,38 @@ describe("bounded PPTX import and regeneration", () => {
     expect(unsupported).not.toContain("docProps/thumbnail.jpeg");
   });
 
+  test("opens slides with horizontal and vertical lines", async () => {
+    const deck = Presentation.create();
+    const slide = deck.slides.add();
+    for (const name of ["Horizontal", "Vertical"]) {
+      slide.shapes.add({
+        geometry: "line",
+        name,
+        position: { left: 40, top: 30, width: 200, height: 100 },
+      });
+    }
+    let index = 0;
+    const source = await rewriteZipText(await bytesOf(deck), "ppt/slides/slide1.xml", (xml) =>
+      xml.replace(/<a:ext cx="1905000" cy="952500"\/>/g, () =>
+        index++ === 0 ? '<a:ext cx="1905000" cy="0"/>' : '<a:ext cx="0" cy="952500"/>',
+      ),
+    );
+    expect(index).toBe(2);
+    const imported = await PresentationFile.importPptx(source);
+    const [horizontal, vertical] = imported.slides.items[0]!.shapes.items;
+    expect(horizontal!.position).toMatchObject({ left: 40, top: 30, width: 200 });
+    expect(horizontal!.position.height).toBeCloseTo(0, 3);
+    expect(vertical!.position).toMatchObject({ left: 40, top: 30, height: 100 });
+    expect(vertical!.position.width).toBeCloseTo(0, 3);
+
+    const negative = await rewriteZipText(source, "ppt/slides/slide1.xml", (xml) =>
+      xml.replace('cx="1905000" cy="0"/>', 'cx="1905000" cy="-1"/>'),
+    );
+    await expect(PresentationFile.importPptx(negative)).rejects.toMatchObject({
+      code: "invalid-package",
+    });
+  });
+
   test("keeps source-preservation state internal and immutable to callers", async () => {
     const imported = await PresentationFile.importPptx(await bytesOf(mixedPresentation()));
     const envelope = PresentationFile.lossPreservationEnvelope(imported)!;
