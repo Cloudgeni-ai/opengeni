@@ -62,6 +62,7 @@ import { isArtifactRuntimeConfigured } from "@opengeni/artifact-tool/runtime/dev
 import {
   createGitHubWebhookIntake,
   GITHUB_WEBHOOK_PROCESS_CONCURRENCY,
+  githubDeliveryRecordedEverywhere,
   githubWebhooksReachSources,
   installComputeAgentPlane,
   resolveCatalogSettings,
@@ -751,6 +752,8 @@ export async function startApi(options: StartApiOptions = {}) {
         settings,
         github: githubRedelivery,
         observability,
+        deliveryRecorded: async (delivery) =>
+          await githubDeliveryRecordedEverywhere({ db: dbClient.db, settings, ...delivery }),
       })
     : async () => undefined;
   const stopBrowserHoldRenewalPump = startBrowserHoldRenewalPump(renewBrowserHolds, observability);

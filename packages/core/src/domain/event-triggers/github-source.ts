@@ -5,6 +5,7 @@ import {
   areGitHubRepositoriesAllowedForWorkspace,
   createEventSource,
   getEventSource,
+  hasEventDelivery,
   listGitHubInstallationIdsForWorkspace,
   listGitHubEventRoutes,
   recordEventDelivery,
@@ -384,15 +385,8 @@ async function deliverToGitHubEventSource(
   },
 ): Promise<number> {
   const { installationId, repositoryId, bodySha256, githubDeliveryId, receivedAt } = delivery;
-  const allowed = await areGitHubRepositoriesAllowedForWorkspace(
-    input.db,
-    route.workspaceId,
-    installationId,
-    [repositoryId],
-  );
-  if (!allowed) return 0;
-  const source = await getEventSource(input.db, route.workspaceId, route.sourceId);
-  if (!source || source.kind !== "github") return 0;
+  const source = await routedGitHubEventSource(input.db, route, installationId, repositoryId);
+  if (!source) return 0;
   const outcome = readDelivery({
     source,
     settings: input.settings,
@@ -416,4 +410,64 @@ async function deliverToGitHubEventSource(
     match: eventMatchesTrigger,
   });
   return 1;
+}
+
+/**
+ * The workspace's GitHub source a route names, when a delivery about this
+ * installation's repository goes to it: the workspace allows the repository
+ * and the source is still a GitHub source.
+ */
+async function routedGitHubEventSource(
+  db: Database,
+  route: { workspaceId: string; sourceId: string },
+  installationId: number,
+  repositoryId: number,
+): Promise<EventSourceRecord | null> {
+  const allowed = await areGitHubRepositoriesAllowedForWorkspace(
+    db,
+    route.workspaceId,
+    installationId,
+    [repositoryId],
+  );
+  if (!allowed) return null;
+  const source = await getEventSource(db, route.workspaceId, route.sourceId);
+  return source && source.kind === "github" ? source : null;
+}
+
+/**
+ * Whether every workspace's GitHub source a delivery was meant for has
+ * recorded it (by its `X-GitHub-Delivery`), so a redelivery would add
+ * nothing: at least one did, and each route that didn't goes to a source
+ * that wouldn't take the delivery (its workspace doesn't allow the
+ * repository, or it isn't a GitHub source) or that was made after the
+ * delivery's first attempt. False when that can't be told: event triggers
+ * off, or the installation or repository not known (a delivery about no
+ * repository goes to no source). One dedupe probe per route (at most 100),
+ * and the routing checks only for routes without the delivery; the first
+ * route the delivery is missing from ends it.
+ */
+export async function githubDeliveryRecordedEverywhere(input: {
+  db: Database;
+  settings: Settings;
+  deliveryId: string;
+  installationId: number | null;
+  repositoryId: number | null;
+  firstAt: Date;
+}): Promise<boolean> {
+  const routeSecret = eventRouteSecret(input.settings);
+  const { installationId, repositoryId } = input;
+  if (!githubWebhooksReachSources(input.settings) || !routeSecret) return false;
+  if (installationId === null || repositoryId === null || !input.deliveryId) return false;
+  const routes = await listGitHubEventRoutes(input.db, routeSecret, installationId);
+  const dedupeKey = `github:${input.deliveryId}`;
+  let recorded = 0;
+  for (const route of routes) {
+    if (await hasEventDelivery(input.db, { ...route, dedupeKey })) {
+      recorded += 1;
+      continue;
+    }
+    const source = await routedGitHubEventSource(input.db, route, installationId, repositoryId);
+    if (source && new Date(source.createdAt).getTime() <= input.firstAt.getTime()) return false;
+  }
+  return recorded > 0;
 }

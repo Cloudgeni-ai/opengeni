@@ -3,11 +3,14 @@ import { errorMessage } from "@opengeni/contracts/values";
 import {
   claimGitHubWebhookReconciliation,
   finishGitHubWebhookReconciliation,
+  githubWebhookRedeliveryWaitMs,
   listDueGitHubWebhookRedeliveries,
   recordGitHubWebhookRedelivery,
   saveGitHubWebhookScanPage,
   summarizeUnsettledGitHubWebhookDeliveries,
   type Database,
+  type GitHubWebhookDueRedelivery,
+  type GitHubWebhookExpiredDelivery,
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
 import { githubWebhookUrl } from "./github-source";
@@ -41,6 +44,14 @@ import { inboundWebhookBaseUrl } from "./webhook-url";
  * When that many were due the next pass follows a minute later, so a long
  * outage is caught up steadily without tripping GitHub's limits.
  *
+ * A delivery is given up when GitHub keeps refusing to redeliver it, when
+ * GitHub no longer finds it (404 or 410) near the end of the three days, or
+ * when GitHub stops keeping it before a redelivery got through. Before one
+ * is given up, the workspaces it was meant for are checked: when every one
+ * recorded it already (`deliveryRecorded`), it is settled quietly. Otherwise
+ * the give-up is counted (GIVEN_UP_COUNTER, by reason) and logged with the
+ * delivery's id and event.
+ *
  * Only this deployment's own App, and only while it sends its webhooks here:
  * another receiver's failures are not ours to repeat. Slack offers no
  * redelivery; it retries a failed event three times within about an hour.
@@ -60,14 +71,40 @@ const MAX_REDELIVERIES_PER_PASS = 40;
 /** Failed redelivery requests (no answer, 5xx) after which a pass stops asking. */
 const MAX_REDELIVERY_FAILURES_PER_PASS = 3;
 /**
- * Passes in which GitHub refused (400 or 422) to redeliver a delivery, while
- * taking the next one, before it is given up.
+ * Passes in which GitHub refused (400 or 422) or didn't find (404 or 410) a
+ * delivery to redeliver, while taking the next one, before it is given up.
  */
 const REDELIVERY_REFUSALS_TO_GIVE_UP = 3;
+/**
+ * GitHub answers 404 for a delivery it stopped keeping, but now and then for
+ * a fresh one too. A 404 or 410 gives a delivery up at once only when GitHub
+ * would stop keeping its latest attempt within this long of when the
+ * delivery could next be asked for.
+ */
+const GONE_NEAR_RETENTION_END_MS = 60 * 60_000;
 /** Passes in a row on which GitHub refused the saved cursor before it is dropped. */
 const SCAN_FAILURES_TO_RESTART = 3;
 /** Delivery states are kept this long after GitHub stops keeping their attempts. */
 const FORGET_MARGIN_MS = 60 * 60_000;
+
+/** Deliveries given up without Opengeni having recorded them, by why. */
+export const GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER =
+  "opengeni_github_webhook_redelivery_given_up_total";
+
+/**
+ * Why a delivery was given up: GitHub kept refusing to redeliver it, didn't
+ * find it near the end of the three days, stopped keeping it before a
+ * redelivery got through, or the port can't name its attempt.
+ */
+export type GitHubWebhookGiveUpReason = "refused" | "gone" | "expired" | "attempt_id_unusable";
+
+const GIVE_UP_MESSAGES: Record<GitHubWebhookGiveUpReason, string> = {
+  refused: "GitHub keeps refusing to redeliver a webhook delivery; giving it up",
+  gone: "GitHub no longer has a webhook delivery to redeliver; giving it up",
+  expired: "GitHub stopped keeping a webhook delivery Opengeni never got; giving it up",
+  attempt_id_unusable:
+    "This GitHub port redelivers by number and can't name a webhook delivery attempt past 2^53; giving it up",
+};
 
 export type GitHubWebhookAttempt = {
   /**
@@ -84,6 +121,12 @@ export type GitHubWebhookAttempt = {
   statusCode: number;
   /** A redelivery of an earlier attempt, rather than the delivery's first attempt (false when left out). */
   redelivery?: boolean;
+  /** The delivery's event (`X-GitHub-Event`), when known. */
+  event?: string | null;
+  /** The installation the delivery was for, when known. */
+  installationId?: number | null;
+  /** The repository the delivery was about, when known. */
+  repositoryId?: number | null;
 };
 
 /** The App's webhook settings and delivery record on GitHub. */
@@ -117,13 +160,30 @@ function exactAttemptId(attempt: GitHubWebhookAttempt, exactCapable: boolean): s
   return id !== null && (exactCapable || Number.isSafeInteger(Number(id))) ? id : null;
 }
 
+/** A delivery about to be given up, to check against what Opengeni recorded. */
+export type GitHubWebhookDeliveryToCheck = {
+  /** Its `X-GitHub-Delivery`. */
+  deliveryId: string;
+  installationId: number | null;
+  repositoryId: number | null;
+  /** When its first attempt was made. */
+  firstAt: Date;
+};
+
 export type GitHubWebhookReconcilerDeps = {
   db: Database;
   settings: Pick<Settings, "publicBaseUrl" | "webhookBaseUrl">;
   github: GitHubWebhookRedeliveryPort;
   observability?:
-    | (Pick<Observability, "warn" | "error"> & Partial<Pick<Observability, "info">>)
+    | (Pick<Observability, "warn" | "error"> &
+        Partial<Pick<Observability, "info" | "incrementCounter">>)
     | undefined;
+  /**
+   * Whether every workspace the delivery was meant for recorded it already
+   * (githubDeliveryRecordedEverywhere), so giving it up loses nothing. Left
+   * out, a delivery is never taken as recorded.
+   */
+  deliveryRecorded?: ((delivery: GitHubWebhookDeliveryToCheck) => Promise<boolean>) | undefined;
   now?: () => Date;
 };
 
@@ -217,6 +277,7 @@ export async function reconcileGitHubWebhookDeliveries(
   const { github, db } = deps;
   const appId = github.appId;
   const clock = () => deps.now?.() ?? new Date();
+  registerGivenUpCounter(deps);
   const claim = await claimGitHubWebhookReconciliation(db, appId, RECONCILE_LEASE_MS);
   if (!claim) return { ran: false };
   const started = clock().getTime();
@@ -314,6 +375,9 @@ export async function reconcileGitHubWebhookDeliveries(
                     deliveredAt: attempt.deliveredAt,
                     statusCode: attempt.statusCode,
                     redelivery: attempt.redelivery === true,
+                    event: attempt.event ?? null,
+                    installationId: attempt.installationId ?? null,
+                    repositoryId: attempt.repositoryId ?? null,
                   },
                 ];
           }),
@@ -366,7 +430,7 @@ export async function reconcileGitHubWebhookDeliveries(
         caughtUp && topAt ? topAt.getTime() : (scannedThrough?.getTime() ?? keptSince),
       ),
     );
-    await finishGitHubWebhookReconciliation(db, appId, claim.generation, {
+    const finished = await finishGitHubWebhookReconciliation(db, appId, claim.generation, {
       // More pages to read or more redeliveries due: the next tick continues.
       nextRunAt:
         caughtUp && !batch.more ? new Date(now.getTime() + GITHUB_RECONCILE_INTERVAL_MS) : now,
@@ -376,6 +440,7 @@ export async function reconcileGitHubWebhookDeliveries(
         forgetBefore: new Date(keptSince - FORGET_MARGIN_MS),
       },
     });
+    reportExpired(deps, finished);
     return { ran: true, redelivered, unsettled: unsettled.count, caughtUp, examined: attemptsRead };
   } catch (error) {
     const failure =
@@ -396,6 +461,86 @@ export async function reconcileGitHubWebhookDeliveries(
     }
     throw failure;
   }
+}
+
+const GIVEN_UP_HELP =
+  "GitHub App webhook deliveries the redelivery reconciler gave up without Opengeni having recorded them, by reason.";
+const GIVE_UP_REASONS = Object.keys(GIVE_UP_MESSAGES) as GitHubWebhookGiveUpReason[];
+/** Observers the counter's reasons were registered with, at zero. */
+const givenUpRegistered = new WeakSet<object>();
+
+/** Every reason's series exists from the first pass, so the first give-up shows as an increase. */
+function registerGivenUpCounter(deps: GitHubWebhookReconcilerDeps): void {
+  const observability = deps.observability;
+  if (!observability?.incrementCounter || givenUpRegistered.has(observability)) return;
+  givenUpRegistered.add(observability);
+  for (const reason of GIVE_UP_REASONS) {
+    observability.incrementCounter({
+      name: GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER,
+      help: GIVEN_UP_HELP,
+      labels: { reason },
+      amount: 0,
+    });
+  }
+}
+
+/** Count and log one delivery given up without Opengeni having recorded it. */
+function reportGivenUp(
+  deps: GitHubWebhookReconcilerDeps,
+  delivery: { guid: string; event: string | null },
+  reason: GitHubWebhookGiveUpReason,
+  extra: Record<string, string | number> = {},
+): void {
+  deps.observability?.incrementCounter?.({
+    name: GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER,
+    help: GIVEN_UP_HELP,
+    labels: { reason },
+  });
+  deps.observability?.warn(GIVE_UP_MESSAGES[reason], {
+    op: "github_webhook_redelivery",
+    reason,
+    correlationId: delivery.guid,
+    eventType: delivery.event ?? "unknown",
+    ...extra,
+  });
+}
+
+/** At most this many expired deliveries are named one by one per pass. */
+const EXPIRED_LOGGED = 20;
+
+/** Deliveries a pass forgot because GitHub stopped keeping them before one got through. */
+function reportExpired(
+  deps: GitHubWebhookReconcilerDeps,
+  forgotten: { expired: number; expiredSample: GitHubWebhookExpiredDelivery[] },
+): void {
+  if (forgotten.expired <= 0) return;
+  const named = forgotten.expiredSample.slice(0, EXPIRED_LOGGED);
+  for (const delivery of named) reportGivenUp(deps, delivery, "expired");
+  const unnamed = forgotten.expired - named.length;
+  if (unnamed <= 0) return;
+  deps.observability?.incrementCounter?.({
+    name: GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER,
+    help: GIVEN_UP_HELP,
+    labels: { reason: "expired" },
+    amount: unnamed,
+  });
+  deps.observability?.warn(
+    "GitHub stopped keeping more webhook deliveries Opengeni never got; giving them up",
+    { op: "github_webhook_redelivery", reason: "expired", suppressedCount: unnamed },
+  );
+}
+
+/**
+ * Whether GitHub would stop keeping the delivery's latest attempt before it
+ * could be asked for again after one more request (or within
+ * GONE_NEAR_RETENTION_END_MS of that).
+ */
+function lastChance(delivery: GitHubWebhookDueRedelivery, now: Date): boolean {
+  const nextTry =
+    now.getTime() +
+    githubWebhookRedeliveryWaitMs(delivery.redeliveries + 1) +
+    GONE_NEAR_RETENTION_END_MS;
+  return nextTry >= delivery.latestAt.getTime() + GITHUB_DELIVERY_RETENTION_MS;
 }
 
 /**
@@ -419,24 +564,58 @@ async function redeliverDue(
   let redelivered = 0;
   let failures = 0;
   let stopped = false;
-  // Deliveries GitHub refused (400 or 422) since it last took one. A refused
-  // request waits like any other (the others go first, and its wait doubles),
-  // but GitHub also answers 422 when it throttles, so a refusal counts
-  // toward giving the delivery up only when GitHub then takes a later request.
-  const refused: string[] = [];
+  /** Whether Opengeni recorded the delivery everywhere it was meant to go. */
+  const recordedEverywhere = async (delivery: GitHubWebhookDueRedelivery) => {
+    if (!deps.deliveryRecorded) return false;
+    try {
+      return await deps.deliveryRecorded({
+        deliveryId: delivery.guid,
+        installationId: delivery.installationId,
+        repositoryId: delivery.repositoryId,
+        firstAt: delivery.firstAt,
+      });
+    } catch (error) {
+      deps.observability?.warn(
+        "Could not check whether Opengeni recorded a webhook delivery; taking it as not recorded",
+        {
+          op: "github_webhook_redelivery",
+          correlationId: delivery.guid,
+          "error.type": errorType(error),
+        },
+      );
+      return false;
+    }
+  };
+  /** The delivery was just given up: settled quietly when Opengeni recorded it, else reported. */
+  const givenUp = async (
+    delivery: GitHubWebhookDueRedelivery,
+    reason: GitHubWebhookGiveUpReason,
+    extra: Record<string, string | number> = {},
+  ) => {
+    if (await recordedEverywhere(delivery)) {
+      deps.observability?.info?.(
+        "A webhook delivery GitHub won't redeliver was recorded already; settled",
+        { op: "github_webhook_redelivery", reason, correlationId: delivery.guid },
+      );
+      return;
+    }
+    reportGivenUp(deps, delivery, reason, extra);
+  };
+  // Deliveries GitHub refused (400 or 422) or didn't find (404 or 410) since
+  // it last took one. A refused request waits like any other (the others go
+  // first, and its wait doubles), but GitHub also answers 422 when it
+  // throttles, and 404 now and then for a delivery it has, so a refusal
+  // counts toward giving the delivery up only when GitHub then takes a later
+  // request.
+  const refused: GitHubWebhookDueRedelivery[] = [];
   const countRefusals = async () => {
-    for (const guid of refused.splice(0)) {
+    for (const delivery of refused.splice(0)) {
       const outcome = await recordGitHubWebhookRedelivery(db, github.appId, generation, {
-        guid,
+        guid: delivery.guid,
         outcome: "refusal_confirmed",
         giveUpAfter: REDELIVERY_REFUSALS_TO_GIVE_UP,
       });
-      if (outcome.settled) {
-        deps.observability?.warn(
-          "GitHub keeps refusing to redeliver a webhook delivery; giving it up",
-          { op: "github_webhook_redelivery" },
-        );
-      }
+      if (outcome.settled) await givenUp(delivery, "refused");
     }
   };
   for (const delivery of due) {
@@ -452,45 +631,56 @@ async function redeliverDue(
       } else {
         // Saved by a port that names exact ids; as a number it would name
         // another attempt.
-        deps.observability?.warn(
-          "This GitHub port redelivers by number and can't name a webhook delivery attempt past 2^53; giving it up",
-          { op: "github_webhook_redelivery" },
-        );
         await recordGitHubWebhookRedelivery(db, github.appId, generation, {
           guid: delivery.guid,
           outcome: "gone",
         });
+        await givenUp(delivery, "attempt_id_unusable");
         continue;
       }
     } catch (error) {
       const status = httpStatus(error);
       const attributes = {
         op: "github_webhook_redelivery",
+        correlationId: delivery.guid,
         "error.type": errorType(error),
         ...(status === null ? {} : { "error.status_code": status }),
       };
-      if (status === 404 || status === 410) {
-        deps.observability?.warn(
-          "GitHub no longer has a webhook delivery to redeliver; giving it up",
-          attributes,
-        );
-        await recordGitHubWebhookRedelivery(db, github.appId, generation, {
-          guid: delivery.guid,
-          outcome: "gone",
-        });
-        continue;
+      const notFound = status === 404 || status === 410;
+      if (notFound) {
+        // Recorded everywhere already: nothing to ask for.
+        if (await recordedEverywhere(delivery)) {
+          await recordGitHubWebhookRedelivery(db, github.appId, generation, {
+            guid: delivery.guid,
+            outcome: "settled",
+          });
+          deps.observability?.info?.(
+            "GitHub didn't find a webhook delivery Opengeni recorded already; settled",
+            attributes,
+          );
+          continue;
+        }
+        // GitHub stops keeping it before it could be asked for again.
+        if (lastChance(delivery, clock())) {
+          await recordGitHubWebhookRedelivery(db, github.appId, generation, {
+            guid: delivery.guid,
+            outcome: "gone",
+          });
+          reportGivenUp(deps, delivery, "gone", { "error.status_code": status });
+          continue;
+        }
       }
       deps.observability?.warn(
         "GitHub webhook redelivery request failed; it will retry",
         attributes,
       );
-      if (status === 400 || status === 422) {
+      if (notFound || status === 400 || status === 422) {
         await recordGitHubWebhookRedelivery(db, github.appId, generation, {
           guid: delivery.guid,
           outcome: "refused",
           at: clock(),
         });
-        refused.push(delivery.guid);
+        refused.push(delivery);
         // Ask for the next one to tell a refused delivery from throttling.
         if (refused.length < 2) continue;
         // Refused again: throttling, most likely. Nothing counts; stop for this pass.

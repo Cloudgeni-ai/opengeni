@@ -1,0 +1,145 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { createDb, type DbClient } from "@opengeni/db";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER,
+  reconcileGitHubWebhookDeliveries,
+  type GitHubWebhookDeliveryToCheck,
+  type GitHubWebhookRedeliveryPort,
+} from "../src/domain/event-triggers/github-redelivery";
+
+// Migration 2123 adds a delivery's event, installation and repository to
+// github_webhook_redelivery_states. The release with it runs against a
+// database without it too (a rollout runs new pods before the migration, and
+// a self-hoster may update the app first): it reconciles as before, and a
+// delivery it gives up is logged without its event and never taken as
+// recorded.
+
+const RECEIVER = "https://opengeni.example/v1/webhooks/github";
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+let shared: SharedTestDatabase | null = null;
+let client: DbClient;
+
+beforeAll(async () => {
+  shared = await acquireSharedTestDatabase("github-redelivery-without-2123-details");
+  if (!shared) throw new Error("the GitHub webhook reconciler tests require PostgreSQL");
+  client = createDb(shared.appUrl);
+}, 180_000);
+
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+});
+
+test("the reconciler redelivers, gives up and forgets deliveries on a database without migration 2123", async () => {
+  await shared!.admin.unsafe(`alter table github_webhook_redelivery_states
+    drop column if exists event,
+    drop column if exists installation_id,
+    drop column if exists repository_id`);
+
+  let nowMs = Date.now();
+  let nextId = 3_859_604_931_728_113_737n;
+  const attempts: Array<{
+    attemptId: string;
+    guid: string;
+    deliveredAt: Date;
+    statusCode: number;
+  }> = [];
+  const add = (guid: string, ageMs: number, statusCode: number) =>
+    attempts.push({
+      attemptId: String(nextId++),
+      guid,
+      deliveredAt: new Date(nowMs - ageMs),
+      statusCode,
+    });
+  add("healing", 10 * MINUTE, 502);
+  add("old", 71.5 * HOUR, 0);
+  const redelivered: string[] = [];
+  const port: GitHubWebhookRedeliveryPort = {
+    appId: `app-${crypto.randomUUID().slice(0, 8)}`,
+    getWebhookUrl: async () => RECEIVER,
+    listAttempts: async () => ({
+      attempts: [...attempts].reverse().map((attempt) => ({
+        ...attempt,
+        id: Number(attempt.attemptId),
+        event: "push",
+        installationId: 7,
+        repositoryId: 77,
+      })),
+      nextCursor: null,
+    }),
+    redeliver: async () => {
+      throw new Error("redelivery by a rounded number");
+    },
+    redeliverExact: async (attemptId) => {
+      const attempt = attempts.find((candidate) => candidate.attemptId === attemptId)!;
+      if (attempt.guid === "old") {
+        throw Object.assign(new Error("Not Found"), { name: "GitHubAppApiError", status: 404 });
+      }
+      redelivered.push(attempt.guid);
+      add(attempt.guid, 0, 200);
+    },
+  };
+  const warns: Array<{ message: string; attributes: Record<string, unknown> }> = [];
+  const counters: Array<{ name: string; labels?: Record<string, string> }> = [];
+  const checked: GitHubWebhookDeliveryToCheck[] = [];
+  const pass = async () => {
+    await shared!.admin`update github_webhook_reconciliations
+      set next_run_at = now() - interval '1 second' where app_id = ${port.appId}`;
+    return await reconcileGitHubWebhookDeliveries({
+      db: client.db,
+      settings: { publicBaseUrl: "https://opengeni.example", webhookBaseUrl: undefined },
+      github: port,
+      now: () => new Date(nowMs),
+      deliveryRecorded: async (delivery) => {
+        checked.push(delivery);
+        return delivery.installationId !== null;
+      },
+      observability: {
+        info: () => {},
+        warn: (message: string, attributes: Record<string, unknown> = {}) => {
+          warns.push({ message, attributes });
+        },
+        error: () => {},
+        incrementCounter: (counter: {
+          name: string;
+          labels?: Record<string, string>;
+          amount?: number;
+        }) => {
+          if (counter.amount !== 0) counters.push(counter);
+        },
+      } as never,
+    });
+  };
+
+  expect(await pass()).toMatchObject({ ran: true, caughtUp: true, redelivered: 1, unsettled: 1 });
+  expect(redelivered).toEqual(["healing"]);
+  // Not known without the columns: checked, but not taken as recorded.
+  expect(checked).toEqual([
+    expect.objectContaining({ deliveryId: "old", installationId: null, repositoryId: null }),
+  ]);
+  expect(counters).toEqual([
+    expect.objectContaining({
+      name: GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER,
+      labels: { reason: "gone" },
+    }),
+  ]);
+  expect(warns.find((warn) => warn.attributes.reason === "gone")?.attributes).toMatchObject({
+    correlationId: "old",
+    eventType: "unknown",
+  });
+
+  // Settled once a scan reads the redelivery; then forgotten days later.
+  nowMs += 5 * MINUTE;
+  expect(await pass()).toMatchObject({ ran: true, caughtUp: true, unsettled: 0 });
+  nowMs += 74 * HOUR;
+  attempts.splice(0);
+  expect(await pass()).toMatchObject({ ran: true, caughtUp: true, unsettled: 0 });
+  const [row] = await shared!.admin<{ last_error: string | null; states: number }[]>`
+    select last_error, (select count(*)::int from github_webhook_redelivery_states
+      where app_id = ${port.appId}) as states
+    from github_webhook_reconciliations where app_id = ${port.appId}`;
+  expect(row).toEqual({ last_error: null, states: 0 });
+});
