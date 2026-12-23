@@ -54,6 +54,9 @@ const REVIEWED_ROUTINE_SOURCE_PATCH_SHA256 = new Set([
   // 2140 statement 1: patch knowledge_entry_read to read passages for the page
   // alone; the tables it names are replacement text.
   "42f690f638a3fbc13415d6500981e96006b6b3e22dc88dd530562772c9928a72",
+  // 2113 statement 3: replace anchored text in the event-sequence routines read
+  // from pg_get_functiondef; each anchor quotes the routine's old writes.
+  "56bf626eefc3b2f2c5adf1a90c157adcc3e124bcbea89cfff8e319642ba34a47",
 ]);
 
 export type BackfillFinding = {

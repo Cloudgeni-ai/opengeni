@@ -88,13 +88,9 @@ import {
 import { withSubscriptionCoreProviderPlacementWorld } from "../../src/subscription-core-placement-world";
 import {
   acquireSubscriptionTurnLease,
-  listDueSubscriptionCapacityWaiters,
   listSubscriptionConnectionsForPlacement,
-  observeSubscriptionCapacityWaiterWake,
   releaseSubscriptionTurnLease,
   renewSubscriptionTurnLease,
-  upsertSubscriptionCapacityWaiter,
-  wakeSubscriptionCapacityWaiter,
 } from "../../src/subscription-core-repository";
 import {
   listSubscriptionCorePersonalConnectionRowsInTransaction,
@@ -136,6 +132,12 @@ import {
   type SubscriptionCoreTurnIdentity,
 } from "../../src/subscription-core/turns";
 import { errorMessage } from "@opengeni/contracts/values";
+import {
+  upsertSubscriptionCapacityWaiter,
+  wakeSubscriptionCapacityWaiter,
+  observeSubscriptionCapacityWaiterWake,
+  listDueSubscriptionCapacityWaiters,
+} from "./subscription-waiter-rows";
 /**
  * The provider-neutral vocabulary of upstream replies the suite scripts. A
  * subject's upstream renders each one in its own wire format (status codes,

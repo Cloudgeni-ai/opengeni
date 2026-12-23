@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { EarlyRead, settledInOrder } from "../src/activities/agent-turn/early-reads";
 
 // Execute the production start blocks with held I/O, not a second concurrency
 // implementation; the placement checks pin where each read is joined.
@@ -33,97 +34,169 @@ const flush = async () => {
 
 const governance = slice(
   "governance-model.ts",
-  "  const contextSelectionRead = startedEarly(",
+  "  const personalResourcesResolved = startedEarly(",
   "  const agentHumanInputEnabled =",
 );
 const startedEarly = /^function startedEarly<T>[\s\S]*?^\}$/mu.exec(governance.source)?.[0];
 if (!startedEarly) throw new Error("Missing startedEarly");
 
-function governanceStage(ports: Record<string, (...args: unknown[]) => unknown>) {
-  return new Function(
+const governancePorts = [
+  "resolveSessionAttemptPersonalResources",
+  "loadTurnSearchRecords",
+  "listSessionSystemUpdatesForTurn",
+  "readPersonalInstructionsForPrompt",
+  "materializeRigVersionForAttempt",
+  "getWorkspace",
+  "getOrCreateCompanyProfileSnapshot",
+  "getOrCreateWorkspaceInstructionPolicySnapshot",
+  "getOrCreateOrganizationInstructionPolicySnapshot",
+  "getOrCreatePreferenceRegistrySnapshot",
+  "getWorkspaceModelPolicy",
+  "getOrganizationModelDefaults",
+  "resolveCompanyBrainContextSelection",
+  "resolveRigProviderImageForRun",
+  "settingsWithSessionMcpServersForRun",
+] as const;
+type GovernancePort = (typeof governancePorts)[number];
+
+/** The production block with every read held until the test answers it. */
+function governanceStage(session: { rigId?: string; rigVersionId?: string } = {}) {
+  const calls: GovernancePort[] = [];
+  const args: Partial<Record<GovernancePort, unknown[]>> = {};
+  const held = Object.fromEntries(governancePorts.map((name) => [name, deferred()])) as Record<
+    GovernancePort,
+    ReturnType<typeof deferred>
+  >;
+  const ports = Object.fromEntries(
+    governancePorts.map((name) => [
+      name,
+      (...given: unknown[]) => {
+        calls.push(name);
+        args[name] = given;
+        return held[name].promise;
+      },
+    ]),
+  );
+  const run = new Function(
     "ports",
-    `const { resolveCompanyBrainContextSelection, settingsWithWorkspaceSandboxImage,
-      resolveRigProviderImageForRun, measureTurnStartupPhase, settingsWithSessionMcpServersForRun,
-      loadTurnSearchRecords, listSessionSystemUpdatesForTurn,
-      readPersonalInstructionsForPrompt } = ports;
+    "session",
+    `const { ${governancePorts.join(", ")}, settledInOrder } = ports;
+    const measureTurnStartupPhase = (_observability, _labels, run) => run();
+    const settingsWithWorkspaceSandboxImage = (settings) => settings;
+    const preferenceSnapshotForTurn = (_turn, read) => read();
     ${transpiler.transformSync(startedEarly!)}
-    const db = {}, observability = {}, governanceClaims = {}, rigVersion = null;
-    const capabilitySettings = {}, workspace = { settings: {} };
-    const input = { workspaceId: "workspace", sessionId: "session", attemptId: "attempt" };
+    const db = {}, observability = {}, capabilitySettings = {};
+    const fileAuthoritySubjectId = "user:person";
+    const input = { accountId: "account", workspaceId: "workspace", sessionId: "session",
+      attemptId: "attempt" };
     const turn = { id: "turn", sandboxBackend: "none", initiatingHumanSubjectId: "user:person" };
     const turnExecutionPolicy = { providerId: "azure", productModelId: "m", reasoningEffort: "low" };
-    const baseRunSettingsFor = (settings) => ({ ...settings, base: true });
-    ${transpiler.transformSync(governance.block)}
-    return { contextSelectionRead, providerImageSelectionRead, runSettingsRead,
-      searchRecordsRead, systemUpdatesRead, personalInstructionsRead };`,
-  )(ports) as Record<string, Promise<unknown>>;
+    const workspaceRefs = {};
+    return (async () => {
+      ${transpiler.transformSync(governance.block)}
+      return { workspace, rigVersion, contextSelectionRead, providerImageSelectionRead,
+        runSettingsRead, searchRecordsRead, systemUpdatesRead, personalInstructionsRead };
+    })();`,
+  )({ ...ports, settledInOrder }, session) as Promise<Record<string, unknown>>;
+  void run.catch(() => undefined);
+  const answer = (names: readonly GovernancePort[]) => {
+    for (const name of names) held[name].resolve(answers[name] ?? name);
+  };
+  return { calls, args, held, run, answer };
 }
+const answers: Partial<Record<GovernancePort, unknown>> = {
+  getWorkspace: { settings: {} },
+  materializeRigVersionForAttempt: { status: "accepted", version: "rig" },
+  resolveRigProviderImageForRun: { settings: { image: "selected" } },
+};
+const firstGroup = governancePorts.slice(0, 12).filter((name) => !name.includes("RigVersion"));
+const secondGroup = [
+  "resolveCompanyBrainContextSelection",
+  "resolveRigProviderImageForRun",
+] as const;
 
 test("runtime preparation starts its independent reads together", async () => {
-  const names = [
-    "resolveCompanyBrainContextSelection",
-    "resolveRigProviderImageForRun",
+  const stage = governanceStage();
+  // Every read is in flight before any of them answers.
+  expect(stage.calls).toEqual(firstGroup);
+  // The three joined later hold nothing back.
+  const joinedLater = [
     "loadTurnSearchRecords",
     "listSessionSystemUpdatesForTurn",
     "readPersonalInstructionsForPrompt",
   ];
-  const reads = names.map(() => deferred());
-  const mcp = deferred();
-  const calls: string[] = [];
-  const ports: Record<string, (...args: unknown[]) => unknown> = {
-    settingsWithWorkspaceSandboxImage: (settings) => settings,
-    measureTurnStartupPhase: (_observability, _labels, run) => (run as () => unknown)(),
-    settingsWithSessionMcpServersForRun: (...args) => {
-      calls.push("settingsWithSessionMcpServersForRun");
-      expect(args[4]).toEqual({ image: "selected", base: true });
-      return mcp.promise;
-    },
-  };
-  for (const [i, name] of names.entries())
-    ports[name] = () => {
-      calls.push(name);
-      return reads[i]!.promise;
-    };
-  const started = governanceStage(ports);
-  // Every read is in flight before any of them answers.
-  expect(calls).toEqual(names);
-  reads[1]!.resolve({ settings: { image: "selected" } });
+  stage.answer(firstGroup.filter((name) => !joinedLater.includes(name)));
+  await flush();
+  expect(stage.calls.slice(firstGroup.length)).toEqual([...secondGroup]);
+  stage.answer(["resolveRigProviderImageForRun"]);
   await flush();
   // Session MCP settings only wait for the provider image they build on.
-  expect(calls.at(-1)).toBe("settingsWithSessionMcpServersForRun");
-  for (const [i, read] of reads.entries()) if (i !== 1) read.resolve(names[i]);
-  mcp.resolve("settings");
-  expect(await started.contextSelectionRead).toBe(names[0]);
-  expect(await started.runSettingsRead).toBe("settings");
-  expect(await started.searchRecordsRead).toBe(names[2]);
-  expect(await started.systemUpdatesRead).toBe(names[3]);
-  expect(await started.personalInstructionsRead).toBe(names[4]);
+  expect(stage.calls.at(-1)).toBe("settingsWithSessionMcpServersForRun");
+  expect(stage.args.settingsWithSessionMcpServersForRun![4]).toEqual({
+    image: "selected",
+    openaiModel: "m",
+    openaiReasoningEffort: "low",
+    sandboxBackend: "none",
+  });
+  stage.answer(governancePorts);
+  const started = await stage.run;
+  expect(await started.contextSelectionRead).toBe("resolveCompanyBrainContextSelection");
+  expect(await started.runSettingsRead).toBe("settingsWithSessionMcpServersForRun");
+  expect(await started.searchRecordsRead).toBe("loadTurnSearchRecords");
+  expect(await started.systemUpdatesRead).toBe("listSessionSystemUpdatesForTurn");
+  expect(await started.personalInstructionsRead).toBe("readPersonalInstructionsForPrompt");
+});
+
+test("company-brain selection waits for every snapshot the turn freezes", async () => {
+  for (const snapshot of firstGroup.filter((name) => name.endsWith("Snapshot"))) {
+    const stage = governanceStage();
+    stage.answer(firstGroup.filter((name) => name !== snapshot));
+    await flush();
+    expect(stage.calls).not.toContain("resolveCompanyBrainContextSelection");
+    stage.answer([snapshot]);
+    await flush();
+    expect(stage.calls).toContain("resolveCompanyBrainContextSelection");
+  }
+});
+
+test("a rig is read only once the personal-resource fence has passed, and its refusal is the one reported", async () => {
+  const rig = { rigId: "rig", rigVersionId: "version" };
+  const passed = governanceStage(rig);
+  passed.answer(firstGroup.filter((name) => name !== "resolveSessionAttemptPersonalResources"));
+  await flush();
+  expect(passed.calls).not.toContain("materializeRigVersionForAttempt");
+  passed.answer(["resolveSessionAttemptPersonalResources"]);
+  await flush();
+  expect(passed.calls).toContain("materializeRigVersionForAttempt");
+
+  const refusal = new Error("personal resource refused");
+  const refused = governanceStage(rig);
+  // Another read fails first; the refusal still comes out, once nothing runs any more.
+  refused.held.getWorkspace.reject(new Error("workspace"));
+  refused.held.resolveSessionAttemptPersonalResources.reject(refusal);
+  let outcome: unknown = "running";
+  void refused.run.catch((error: unknown) => (outcome = error));
+  await flush();
+  expect(outcome).toBe("running");
+  refused.answer(firstGroup);
+  await expect(refused.run).rejects.toBe(refusal);
+  expect(refused.calls).not.toContain("materializeRigVersionForAttempt");
 });
 
 test("an early read that fails before it is joined is not an unhandled rejection", async () => {
   const failure = new Error("search records failed");
-  const ports: Record<string, (...args: unknown[]) => unknown> = {
-    settingsWithWorkspaceSandboxImage: (settings) => settings,
-    measureTurnStartupPhase: (_o, _l, run) => (run as () => unknown)(),
-    settingsWithSessionMcpServersForRun: async () => "settings",
-    resolveCompanyBrainContextSelection: async () => "selection",
-    resolveRigProviderImageForRun: async () => ({ settings: {} }),
-    loadTurnSearchRecords: async () => {
-      throw failure;
-    },
-    listSessionSystemUpdatesForTurn: async () => [],
-    readPersonalInstructionsForPrompt: async () => null,
-  };
   const unhandled: unknown[] = [];
   const onUnhandled = (error: unknown) => unhandled.push(error);
   process.on("unhandledRejection", onUnhandled);
   try {
-    const started = governanceStage(ports);
+    const stage = governanceStage();
+    stage.held.loadTurnSearchRecords.reject(failure);
+    stage.answer(governancePorts);
     await flush();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(unhandled).toEqual([]);
     // The failure still surfaces where the read is joined.
-    await expect(started.searchRecordsRead).rejects.toBe(failure);
+    await expect((await stage.run).searchRecordsRead).rejects.toBe(failure);
   } finally {
     process.off("unhandledRejection", onUnhandled);
   }
@@ -140,17 +213,18 @@ test("runtime preparation joins each read where it was awaited before", () => {
   ].map((join) => governance.source.indexOf(join));
   expect(order.every((index) => index > 0)).toBe(true);
   expect([...order].sort((a, b) => a - b)).toEqual(order);
-  // Company-brain selection reads the snapshots the turn froze first.
-  expect(governance.source.indexOf("getOrCreateWorkspaceInstructionPolicySnapshot(")).toBeLessThan(
-    governance.source.indexOf("resolveCompanyBrainContextSelection(db"),
-  );
 });
 
 const history = slice(
   "stream-attempt/model-input.ts",
-  "    const workspaceRecoveryNoteRead = getSandboxRecoveryDiscontinuity(",
+  "    let reads = startModelInputReads(run);",
   "    const prepared = await turnInput(",
 );
+
+const startModelInputReads = /^function startModelInputReads[\s\S]*?^\}$/mu.exec(
+  history.source,
+)?.[0];
+if (!startModelInputReads) throw new Error("Missing startModelInputReads");
 
 function historyStage(
   ports: Record<string, (...args: unknown[]) => unknown>,
@@ -162,8 +236,12 @@ function historyStage(
     `const { getSandboxRecoveryDiscontinuity, readSandboxReducedSave, readUnseenSandboxStop,
       reducedWorkspaceSaveNote, unseenSandboxStopNote, safeErrorDiagnostic,
       claimSandboxSizeFallbackNote, STANDARD_SIZE_SANDBOX_NOTE, largeSandboxGroupId } = ports;
+    const { EarlyRead, listSessionSystemUpdatesForTurn, loadActiveHistoryForTurn,
+      getSandboxSessionEnvelope, readToolFailureHistory, deliverPendingSandboxRestoreNotice } = ports;
+    ${transpiler.transformSync(startModelInputReads!)}
     const db = {}, observability = { warn: ports.warn };
     const input = { accountId: "account", workspaceId: "workspace", sessionId: "session" };
+    const run = { deps: { input, db }, activeTurnId: "turn" };
     const activeSandboxBackend = backend, groupBoxBackend = "none";
     const turn = { source: "user" };
     return (async () => {
@@ -173,6 +251,7 @@ function historyStage(
         workspaceSaveNote,
         sandboxStopNote,
         ...(sandboxSizeNote ? { sandboxSizeNote } : {}),
+        ...(ports.inspectReads ? { reads } : {}),
       };
     })();`,
   )(ports, backend) as Promise<Record<string, unknown>>;
@@ -183,7 +262,17 @@ const historyReaders = [
   "readSandboxReducedSave",
   "readUnseenSandboxStop",
 ];
+/** The stored rows of the input, and no restore notice waiting. */
+const storedRows = {
+  EarlyRead: EarlyRead as never,
+  listSessionSystemUpdatesForTurn: async () => [],
+  loadActiveHistoryForTurn: async () => [],
+  getSandboxSessionEnvelope: async () => null,
+  readToolFailureHistory: async () => [],
+  deliverPendingSandboxRestoreNotice: async () => false,
+};
 const notes = {
+  ...storedRows,
   reducedWorkspaceSaveNote: (save: unknown) => `save:${String(save)}`,
   unseenSandboxStopNote: (stop: unknown) => `stop:${String(stop)}`,
   safeErrorDiagnostic: () => ({}),
@@ -303,4 +392,62 @@ test("optional notice reads never fail the turn; the recovery read still does", 
     "selfhosted",
   );
   expect(calls).toEqual([]);
+});
+
+test("stored rows are read beside the restore notice, and again after one was delivered", async () => {
+  const readers = [
+    "getSandboxRecoveryDiscontinuity",
+    "listSessionSystemUpdatesForTurn",
+    "loadActiveHistoryForTurn",
+    "getSandboxSessionEnvelope",
+    "readToolFailureHistory",
+  ];
+  for (const delivered of [false, true]) {
+    const notice = deferred<boolean>();
+    let version = "before";
+    const calls: string[] = [];
+    const running = historyStage({
+      ...notes,
+      inspectReads: true as never,
+      readSandboxReducedSave: async () => null,
+      readUnseenSandboxStop: async () => null,
+      ...Object.fromEntries(
+        readers.map((name) => [
+          name,
+          async () => {
+            calls.push(name);
+            return `${name}:${version}`;
+          },
+        ]),
+      ),
+      deliverPendingSandboxRestoreNotice: () => notice.promise,
+    });
+    await flush();
+    // Nothing waits for the notice.
+    expect(calls).toEqual(readers);
+    version = "after";
+    notice.resolve(delivered);
+    const result = await running;
+    const seen = delivered ? "after" : "before";
+    expect(calls).toEqual(delivered ? [...readers, ...readers] : readers);
+    expect(result.workspaceRecoveryNote).toBe(`${readers[0]}:${seen}`);
+    const reads = result.reads as Record<string, EarlyRead<unknown>>;
+    expect(await reads.systemUpdates!.take()).toBe(`${readers[1]}:${seen}`);
+    expect(await reads.history!.take()).toBe(`${readers[2]}:${seen}`);
+    expect(await reads.sandboxEnvelope!.take()).toBe(`${readers[3]}:${seen}`);
+    expect(await reads.toolFailures!.take()).toBe(`${readers[4]}:${seen}`);
+  }
+});
+
+test("a restore notice that cannot be delivered never fails the turn", async () => {
+  const quiet = await historyStage({
+    ...notes,
+    getSandboxRecoveryDiscontinuity: async () => null,
+    readSandboxReducedSave: async () => null,
+    readUnseenSandboxStop: async () => null,
+    deliverPendingSandboxRestoreNotice: async () => {
+      throw new Error("notice");
+    },
+  });
+  expect(quiet.workspaceRecoveryNote).toBeNull();
 });

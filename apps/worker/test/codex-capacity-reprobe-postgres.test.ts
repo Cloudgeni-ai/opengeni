@@ -22,7 +22,8 @@ import {
   type SubscriptionCoreTurnIdentity,
 } from "@opengeni/db";
 import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
-import { reconcileCoreCodexCapacityWait } from "../src/activities/subscription-core-codex-waits";
+import { CODEX_CORE_WAIT_BINDING } from "../src/activities/subscription-core-codex-wait-binding";
+import { reconcileCoreCapacityWait } from "../src/activities/subscription-core-codex-waits";
 import { resetCodexCoreUsageProbeAttempts } from "../src/activities/subscription-core-codex-quota";
 
 const realDb = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
@@ -258,8 +259,9 @@ async function park(org: Org, resetAt: number) {
 }
 
 async function reconcile(org: Org, parked: Awaited<ReturnType<typeof park>>) {
-  return await reconcileCoreCodexCapacityWait(
+  return await reconcileCoreCapacityWait(
     { db: client!.db, bus: new MemoryEventBus(), settings },
+    CODEX_CORE_WAIT_BINDING,
     {
       accountId: org.accountId,
       workspaceId: org.workspaceId,
@@ -307,8 +309,9 @@ describe.skipIf(!realDb)("Codex capacity waits re-read usage before a far reset"
 
     const providerReset = Date.now() + 6 * DAY;
     const usageCalls = stubEarlyResetUsage(providerReset);
-    const result = await reconcileCoreCodexCapacityWait(
+    const result = await reconcileCoreCapacityWait(
       { db: client!.db, bus: new MemoryEventBus(), settings },
+      CODEX_CORE_WAIT_BINDING,
       {
         accountId: org.accountId,
         workspaceId: org.workspaceId,
@@ -348,8 +351,9 @@ describe.skipIf(!realDb)("Codex capacity waits re-read usage before a far reset"
     });
     if (armed.action !== "waiting") throw new Error(`arm returned ${armed.action}`);
     const usageCalls = stubEarlyResetUsage(Date.now() + 6 * DAY);
-    const result = await reconcileCoreCodexCapacityWait(
+    const result = await reconcileCoreCapacityWait(
       { db: client!.db, bus: new MemoryEventBus(), settings },
+      CODEX_CORE_WAIT_BINDING,
       {
         accountId: org.accountId,
         workspaceId: org.workspaceId,

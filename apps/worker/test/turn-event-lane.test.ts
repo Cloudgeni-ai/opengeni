@@ -4,6 +4,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   createTurnEventLane,
   createTurnEventPublisher,
+  STARTUP_RECEIPT_HOLD_MS,
 } from "../src/activities/agent-turn/turn-event-lane";
 import {
   publishModelRequestAudit,
@@ -121,26 +122,110 @@ describe("checkpoint event transactions", () => {
     await expect(publisher.backgroundSettled()).resolves.toBeUndefined();
     expect(batches).toEqual([["observation", "checkpoint"], ["later"]]);
   });
-  test("timed receipts retain their boundary and cannot be stolen by a later checkpoint", async () => {
+  test("a timed receipt observes the whole append that delivers it", async () => {
+    const held = gate();
+    const order: string[] = [];
+    const publisher = createTurnEventPublisher(async (events) => {
+      order.push(events.map((entry) => (entry.payload as { phase: string }).phase).join("+"));
+      await held.promise;
+      order.push("committed");
+      return { accepted: true, events: [], canonicalStartupMilestones: [] };
+    });
+    const timed = (name: string) => ({
+      measureDelivery: async <T>(work: () => Promise<T>): Promise<T> => {
+        order.push(`${name}:start`);
+        try {
+          return await work();
+        } finally {
+          order.push(`${name}:end`);
+        }
+      },
+    });
+    publisher.publishInBackground([event("before")]);
+    publisher.publishInBackground([event("one")], timed("one"));
+    publisher.publishInBackground([event("two")], timed("two"));
+    const checkpoint = publisher.publish([event("checkpoint")]);
+    await flush();
+    expect(order.slice(0, 2).sort()).toEqual(["one:start", "two:start"]);
+    expect(order.slice(2)).toEqual(["before+one+two+checkpoint"]);
+    held.release();
+    await checkpoint;
+    expect(order[3]).toBe("committed");
+    expect(order.slice(4).sort()).toEqual(["one:end", "two:end"]);
+  });
+});
+
+describe("startup receipts share an append", () => {
+  const startup = (phase: string) => ({ type: "turn.startup.phase.started", payload: { phase } });
+  const recorder = () => {
     const batches: string[][] = [];
-    const timed: string[] = [];
     const publisher = createTurnEventPublisher(async (events) => {
       batches.push(events.map((entry) => (entry.payload as { phase: string }).phase));
       return { accepted: true, events: [], canonicalStartupMilestones: [] };
     });
-    publisher.publishInBackground([event("before")]);
-    publisher.publishInBackground([event("timed")], {
-      measureDelivery: async (work) => {
-        timed.push("start");
-        const result = await work();
-        timed.push("end");
-        return result;
-      },
+    return { batches, publisher };
+  };
+  const held = { startupReceipt: true };
+
+  test("a quick startup writes them all with the append that follows", async () => {
+    const { batches, publisher } = recorder();
+    for (const phase of ["credentials", "tools", "model"]) {
+      publisher.publishInBackground([startup(phase)], held);
+      await flush();
+    }
+    expect(batches).toEqual([]);
+    await publisher.publish([startup("request")]);
+    expect(batches).toEqual([["credentials", "tools", "model", "request"]]);
+    await publisher.backgroundSettled();
+    expect(batches).toHaveLength(1);
+  });
+
+  test("a slow startup still shows each step soon", async () => {
+    const { batches, publisher } = recorder();
+    const issued = performance.now();
+    publisher.publishInBackground([startup("tools")], held);
+    while (batches.length === 0) await Bun.sleep(5);
+    // Timers may fire a millisecond early.
+    expect(performance.now() - issued).toBeGreaterThanOrEqual(STARTUP_RECEIPT_HOLD_MS - 2);
+    expect(performance.now() - issued).toBeLessThan(STARTUP_RECEIPT_HOLD_MS + 1_000);
+    publisher.publishInBackground([startup("model")], held);
+    await publisher.backgroundSettled();
+    expect(batches).toEqual([["tools"], ["model"]]);
+  });
+
+  test("nothing waits for the hold", async () => {
+    const { batches, publisher } = recorder();
+    const started = performance.now();
+    // An observation of the model's stream.
+    publisher.publishInBackground([startup("one")], held);
+    publisher.publishInBackground([startup("stream")]);
+    await flush();
+    expect(batches).toEqual([["one", "stream"]]);
+    // The settlement.
+    publisher.publishInBackground([startup("two")], held);
+    await publisher.run(async () => {
+      batches.push(["settlement"]);
     });
-    publisher.publishInBackground([event("after")]);
-    await publisher.publish([event("checkpoint")]);
-    expect(batches).toEqual([["before"], ["timed"], ["after", "checkpoint"]]);
-    expect(timed).toEqual(["start", "end"]);
+    // The end of the attempt.
+    publisher.publishInBackground([startup("three")], held);
+    await publisher.backgroundSettled();
+    expect(batches.slice(1)).toEqual([["two"], ["settlement"], ["three"]]);
+    expect(performance.now() - started).toBeLessThan(STARTUP_RECEIPT_HOLD_MS);
+  });
+
+  test("a receipt keeps the time of its step, not of its append", async () => {
+    const occurred: Array<Date | undefined> = [];
+    const publisher = createTurnEventPublisher(async (events) => {
+      occurred.push(...events.map((entry) => entry.occurredAt));
+      return { accepted: true, events: [], canonicalStartupMilestones: [] };
+    });
+    const before = Date.now();
+    await publishStartupProgress(publisher, [startup("tools")]);
+    const after = Date.now();
+    await Bun.sleep(20);
+    await publisher.publish([startup("request")]);
+    expect(occurred[0]!.getTime()).toBeGreaterThanOrEqual(before);
+    expect(occurred[0]!.getTime()).toBeLessThanOrEqual(after);
   });
 });
 
@@ -283,7 +368,13 @@ describe("startup progress receipts", () => {
       { type: "turn.startup.phase.started", payload: { phase: "tools" } },
     ]);
     expect(background).toEqual([
-      [{ type: "turn.startup.phase.started", payload: { phase: "tools" } }],
+      [
+        {
+          type: "turn.startup.phase.started",
+          payload: { phase: "tools" },
+          occurredAt: expect.any(Date),
+        },
+      ],
     ]);
   });
 

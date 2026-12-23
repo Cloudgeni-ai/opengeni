@@ -228,9 +228,10 @@ export class CodemodeAttemptDispatcher {
     scope: CodemodeDispatcherScope,
     callerSubjectId: string,
     decisionOperationId: string | undefined,
+    unfinished: () => Promise<CodemodeOperation[]>,
     prepared: () => Promise<CodemodeAttemptDispatcher | null>,
   ): Promise<CodemodeOperation[]> {
-    const operations = await listTurnCodemodeApprovals(db, scope);
+    const operations = [...(await unfinished())];
     if (
       decisionOperationId &&
       // Model-tool approval IDs are opaque strings. Only programmatic UUIDs
@@ -260,6 +261,7 @@ export class CodemodeAttemptDispatcher {
       this.scope,
       callerSubjectId,
       decisionOperationId,
+      () => listTurnCodemodeApprovals(this.db, this.scope),
       async () => this,
     );
   }

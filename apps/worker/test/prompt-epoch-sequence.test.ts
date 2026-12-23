@@ -157,6 +157,11 @@ function session(options: { promptEpochs: boolean }) {
   const binding = (state: State) => {
     turnNumber += 1;
     const suffix = String(turnNumber).padStart(12, "0");
+    const modelKey = promptEpochModelKey({
+      providerId: "provider",
+      upstreamModelId: state.model,
+      wireApi: "responses",
+    });
     return createPromptEpochBinding({
       db: {} as never,
       accountId: "00000000-0000-4000-8000-000000000001",
@@ -165,11 +170,7 @@ function session(options: { promptEpochs: boolean }) {
       turnId: `00000000-0000-4000-8001-${suffix}`,
       executionGeneration: 1,
       attemptId: `00000000-0000-4000-8002-${suffix}`,
-      modelKey: promptEpochModelKey({
-        providerId: "provider",
-        upstreamModelId: state.model,
-        wireApi: "responses",
-      }),
+      modelKey,
       sessionInstructions: state.sessionInstructions?.trim() ?? "",
       skills: promptEpochSkillVersions(state.skills),
       // The database's settle and read (packages/db/src/session-prompt-epochs.ts):
@@ -191,7 +192,7 @@ function session(options: { promptEpochs: boolean }) {
         epochs.set(key(input.modelKey), epoch);
         return epoch;
       },
-      read: async (_db, input) => epochs.get(key(input.modelKey)) ?? null,
+      read: async () => epochs.get(key(modelKey)) ?? null,
       // Replaces the live epoch's tools when it still holds the expected ones.
       extend: async (_db, input) => {
         const stored = epochs.get(key(input.modelKey));
