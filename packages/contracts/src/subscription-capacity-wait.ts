@@ -77,6 +77,9 @@ export const SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES = {
  * `label` is display text that is never an email address.
  */
 export type SubscriptionWaitAccount = { label: string; personal: boolean };
+/** @deprecated Use `SubscriptionWaitAccount`. */
+export type SubscriptionReconnectAccount = SubscriptionWaitAccount;
+
 export function isProviderCapacityWaitReason(reason: string): reason is ProviderCapacityWaitReason {
   return (PROVIDER_CAPACITY_WAIT_REASONS as readonly string[]).includes(reason);
 }
