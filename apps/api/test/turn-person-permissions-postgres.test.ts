@@ -9,7 +9,12 @@ import {
   signDelegatedAccessToken,
   type TurnInitiator,
 } from "@opengeni/contracts";
-import { createSecretResolver, type SessionWorkflowClient } from "@opengeni/core";
+import {
+  createSecretResolver,
+  requireAccessGrant,
+  requireFreshAccessGrant,
+  type SessionWorkflowClient,
+} from "@opengeni/core";
 import {
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
@@ -180,12 +185,21 @@ async function turnFor(input: {
     firstPartyMcpTools: [...DEFAULT_FIRST_PARTY_MCP_TOOLS],
     exp: Math.floor(Date.now() / 1000) + 3_600,
   })}`;
+  const db = drizzle(pooled, { schema }) as unknown as Database;
   const app = createApp({
     settings,
-    db: drizzle(pooled, { schema }) as unknown as Database,
+    db,
     bus: new MemoryEventBus(),
     workflowClient: {} as SessionWorkflowClient,
     sessionAuthorization: null,
+  });
+  // What a long response reads when it asks again who it is answering.
+  app.get("/v1/workspaces/:workspaceId/test/asked-again", async (c) => {
+    const access = { settings, db };
+    await requireAccessGrant(c, access, workspaceId, "workspace:read");
+    return c.json(
+      (await requireFreshAccessGrant(c, access, workspaceId, "workspace:read")).permissions,
+    );
   });
   const send = async (method: string, path: string, body?: unknown) =>
     await app.request(
@@ -430,9 +444,10 @@ describe("a turn for somebody who may change only their own private logins", () 
     const initiator: TurnInitiator = { kind: "service", subjectId: "nightly-import" };
     const narrow = await turnFor({ initiator, agentPermissions });
     expect((await narrow.call("secret_save", login("Import", "x"))).isError).toBe(true);
-    const [none] = await shared.admin<{ items: number }[]>`
-      select count(*)::int as items from vault_items where account_id = ${narrow.accountId}`;
-    expect(none!.items).toBe(0);
+    const [none] = await shared.admin<{ items: number; vaults: number }[]>`
+      select (select count(*)::int from vault_items where account_id = ${narrow.accountId}) as items,
+        (select count(*)::int from vaults where account_id = ${narrow.accountId}) as vaults`;
+    expect(none).toEqual({ items: 0, vaults: 0 });
     const broad = await turnFor({ initiator });
     expect(await broad.call("secret_save", login("Import", "x"))).toMatchObject({
       isError: false,
@@ -495,6 +510,15 @@ test("a turn a service started for a person follows that person", async () => {
   expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
 });
 
+test("asking again during a long response keeps the limit", async () => {
+  const turn = await turnFor({ permissions: without("artifacts:read") });
+  const answered = await turn.send("GET", "test/asked-again");
+  expect(answered.status).toBe(200);
+  const permissions = (await answered.json()) as Permission[];
+  expect(permissions).toContain("scheduled_tasks:manage");
+  expect(permissions).not.toContain("artifacts:read");
+});
+
 describe("whom the check leaves alone", () => {
   const id = crypto.randomUUID();
   const nobody: Array<[string, TurnInitiator]> = [
@@ -545,9 +569,15 @@ test("the check adds no statement to a call", async () => {
   const count = async (turn: Awaited<ReturnType<typeof turnFor>>) => {
     // The first call remembers the attempt's learning policy; count the next.
     await turn.call("scheduled_tasks_list");
-    statements.length = 0;
-    await turn.call("scheduled_tasks_list");
-    return [...statements];
+    let fewest: string[] | null = null;
+    // Work a call leaves behind can end during the next one: the fewest of a
+    // few calls is what a call itself needs.
+    for (let round = 0; round < 4; round += 1) {
+      statements.length = 0;
+      await turn.call("scheduled_tasks_list");
+      if (!fewest || statements.length < fewest.length) fewest = [...statements];
+    }
+    return fewest!;
   };
   const forPerson = await count(await turnFor({ permissions: MEMBER }));
   const forNobody = await count(

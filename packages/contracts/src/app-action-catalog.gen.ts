@@ -1240,7 +1240,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ConnectionMetadata",
       "ConnectionResponse"
     ],
-    "permission": "connections:write",
     "secretFields": [
       "request.credential"
     ]
@@ -3148,8 +3147,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ConnectionMetadata",
       "ListConnectionsResponse",
       "PersonalGitHubConnectionStatusResponse"
-    ],
-    "permission": "connections:read"
+    ]
   },
   {
     "id": "GET /v1/workspaces/:workspaceId/connections/:connectionId/provider-vaults",
@@ -4108,8 +4106,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "VaultItemSummary",
       "VaultProviderConnectionSummary",
       "VaultSummary"
-    ],
-    "permission": "connections:read"
+    ]
   },
   {
     "id": "getConnectorToolPermissions",
@@ -11573,7 +11570,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ConnectionMetadata",
       "ConnectionResponse"
     ],
-    "permission": "connections:write",
     "secretFields": [
       "request.credential"
     ]

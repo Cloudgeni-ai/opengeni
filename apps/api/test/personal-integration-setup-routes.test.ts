@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { signDelegatedAccessToken } from "@opengeni/contracts";
+import { type Permission, signDelegatedAccessToken } from "@opengeni/contracts";
 import {
   bootstrapWorkspace,
   createConnection,
@@ -352,6 +352,24 @@ describe("one's own sign-in without a sign-in page, with connections:personal", 
     expect((await saved(await call("DELETE", `/connections/${created.id}`), 200)).status).toBe(
       "revoked",
     );
+  });
+
+  test("does not answer what a shared connection one saved earlier became", async () => {
+    const operationId = crypto.randomUUID();
+    const { ownership: _ownership, ...shape } = signIn("team", operationId);
+    const permissions: Permission[] = ["workspace:read", "connections:read", "connections:write"];
+    const team = await saved(
+      await call("POST", "/connections", {
+        permissions,
+        body: { ...shape, ownership: "workspace" },
+      }),
+      201,
+    );
+    expect(team.subjectId).toBeNull();
+    const operation = `/connections/operations/${operationId}`;
+    expect((await saved(await call("GET", operation, { permissions }), 200)).id).toBe(team.id);
+    expect((await call("GET", operation)).status).toBe(404);
+    await saved(await call("DELETE", `/connections/${team.id}`, { permissions }), 200);
   });
 
   test("needs the permission", async () => {
