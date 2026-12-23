@@ -418,8 +418,17 @@ function assertPathIdentity(value: string, label: string): string {
   return value;
 }
 
+const RUN_CREDENTIALS_DIRECTORY = "/tmp/opengeni-run-credentials";
+
+/**
+ * True when the shared parent belongs to the user running the command. `/tmp`
+ * is world-writable, so on a computer with several users someone else could
+ * have placed the parent, or a link to one. Root may use any owner's.
+ */
+const RUN_CREDENTIALS_DIRECTORY_IS_TRUSTED = `{ [ ! -L ${RUN_CREDENTIALS_DIRECTORY} ] && [ -O ${RUN_CREDENTIALS_DIRECTORY} ]; } || [ "$(id -u)" = 0 ]`;
+
 export function runCredentialRoot(sessionId: string): string {
-  return `/tmp/opengeni-run-credentials/${assertPathIdentity(sessionId, "sessionId")}`;
+  return `${RUN_CREDENTIALS_DIRECTORY}/${assertPathIdentity(sessionId, "sessionId")}`;
 }
 
 export function runCredentialPointerFile(sessionId: string): string {
@@ -838,6 +847,8 @@ async function materializeRunCredentialsUnscoped(
   const steps: string[] = [
     [
       "umask 077",
+      `mkdir -p -- ${RUN_CREDENTIALS_DIRECTORY}`,
+      `if ${RUN_CREDENTIALS_DIRECTORY_IS_TRUSTED}; then :; else echo "${RUN_CREDENTIALS_DIRECTORY} belongs to another user of this computer" >&2; exit 77; fi`,
       `mkdir -p -- ${shellQuote(`${root}/versions`)}`,
       `chmod -- 0700 ${shellQuote(root)} ${shellQuote(`${root}/versions`)}`,
       `rm -rf -- ${shellQuote(stage)}`,
@@ -1158,7 +1169,7 @@ export function withRunCredentialEnvironment(cmd: string, sessionId: string): st
   const root = runCredentialRoot(sessionId);
   const pointerFile = runCredentialPointerFile(sessionId);
   return [
-    `if [ -r ${shellQuote(pointerFile)} ]; then`,
+    `if [ -r ${shellQuote(pointerFile)} ] && { ${RUN_CREDENTIALS_DIRECTORY_IS_TRUSTED}; }; then`,
     `  _opengeni_credential_version=$(cat -- ${shellQuote(pointerFile)} 2>/dev/null || :)`,
     '  case "$_opengeni_credential_version" in',
     "    ''|*[!A-Za-z0-9_-]*) ;;",

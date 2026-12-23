@@ -25,6 +25,10 @@ export type ReceivePackRequest = {
 const OID_PATTERN = /^[0-9a-f]{40}$/u;
 /** Largest object the pack scan inflates. */
 const MAX_INFLATED_OBJECT_BYTES = 64 * 1024 * 1024;
+/** Most the pack scan inflates in all, so many compressible objects cannot stall it. */
+const MAX_SCANNED_BYTES = 1024 * 1024 * 1024;
+/** Most commit text the pack scan holds at once: hundreds of thousands of ordinary commits. */
+const MAX_COMMIT_BYTES = 256 * 1024 * 1024;
 
 function readPktLine(
   body: Uint8Array,
@@ -218,8 +222,9 @@ export function withReceivePackHint(
  * resolved when their base is in the pack; a commit whose base is not (a
  * thin pack) is reported in `unresolvedDeltas`. A pack cut short (a push past
  * the inspection limit) gives the commits before the cut; Git writes commits
- * first. Every commit is identified by hashing its content, so a partial read
- * only ends the walk early. Null when the data is not a version 2 or 3 pack.
+ * first. The scan also ends once it has inflated or kept as much as it may.
+ * Every commit is identified by hashing its content, so a partial read only
+ * ends the walk early. Null when the data is not a version 2 or 3 pack.
  */
 export function readPackCommits(
   pack: Uint8Array,
@@ -239,7 +244,8 @@ export function readPackCommits(
   const entries: Entry[] = [];
   const byOffset = new Map<number, Entry>();
   let cursor = 12;
-  for (let index = 0; index < count; index += 1) {
+  let scannedBytes = 0;
+  for (let index = 0; index < count && scannedBytes < MAX_SCANNED_BYTES; index += 1) {
     try {
       const start = cursor;
       let byte = data[cursor++]!;
@@ -266,8 +272,10 @@ export function readPackCommits(
         info: true,
         maxOutputLength: MAX_INFLATED_OBJECT_BYTES,
       }) as unknown as {
+        buffer: Buffer;
         engine: { bytesWritten: number };
       };
+      scannedBytes += inflated.buffer.length;
       cursor += inflated.engine.bytesWritten;
       entries.push(entry);
       byOffset.set(start, entry);
@@ -306,6 +314,7 @@ export function readPackCommits(
   const commitByOid = new Map<string, Buffer>();
   const commits = new Map<string, string[]>();
   let unresolvedDeltas = 0;
+  let commitBytes = 0;
   for (const entry of entries) {
     let body: Buffer | null = null;
     if (entry.type === 1) {
@@ -330,6 +339,8 @@ export function readPackCommits(
     } else {
       continue;
     }
+    commitBytes += body.length;
+    if (commitBytes > MAX_COMMIT_BYTES) break;
     const oid = objectOid(1, body);
     commitContent.set(entry.offset, body);
     commitByOid.set(oid, body);
@@ -378,6 +389,8 @@ export function applyDelta(base: Buffer, delta: Buffer): Buffer | null {
   const source = readVarint(delta, 0);
   if (source.value !== base.length) return null;
   const target = readVarint(delta, source.next);
+  // The declared size is the sender's: nothing larger is allocated for it.
+  if (target.value > MAX_INFLATED_OBJECT_BYTES) return null;
   const output = Buffer.alloc(target.value);
   let written = 0;
   let cursor = target.next;

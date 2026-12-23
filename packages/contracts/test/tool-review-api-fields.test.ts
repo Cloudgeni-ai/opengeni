@@ -36,6 +36,54 @@ test("each plain reading still opens its exact structure in Details", () => {
   );
 });
 
+test("an email whose HTML part says something else shows both parts", () => {
+  const email = (textBody: string, htmlBody: string) =>
+    toolReviewFields(
+      { draftId: "d-1" },
+      {
+        kind: "gmail",
+        email: {
+          from: "ola@example.com",
+          to: "kari@example.com",
+          cc: "",
+          bcc: "",
+          subject: "Invoice",
+          textBody,
+          htmlBody,
+          contentSha256: "0".repeat(64),
+          attachments: [],
+        },
+      },
+    )
+      .fields.filter((field) => field.path.startsWith("/$email/") && /body$/i.test(field.path))
+      .map((field) => [field.label, field.preview]);
+
+  // The usual pair says the same twice: one row.
+  expect(email("Hi Kari,\n\nThanks!", "<p>Hi Kari,</p>\n<p>Thanks!</p>")).toEqual([
+    ["Message", "Hi Kari,\n\nThanks!"],
+  ]);
+  expect(email("Hi", "")).toEqual([["Message", "Hi"]]);
+  // Mail apps show the HTML part, so other words or a hidden address are shown.
+  expect(email("Thanks!", "<p>Pay to account 1234</p>")).toEqual([
+    ["Message", "Thanks!"],
+    ["HTML message", "Pay to account 1234"],
+  ]);
+  expect(email("Our portal", '<a href="https://pay.example.net">Our portal</a>')).toEqual([
+    ["Message", "Our portal"],
+    ["HTML message", "Our portal (https://pay.example.net)"],
+  ]);
+  // A difference after the preview's cut still counts.
+  const long = "word ".repeat(400);
+  expect(email(long, `<p>${long}</p>`)).toHaveLength(1);
+  expect(email(long, `<p>${long}and more</p>`)).toHaveLength(2);
+  // An HTML-only email, or one that is only a picture.
+  expect(email("", "<p>Hello</p>")).toEqual([["HTML message", "Hello"]]);
+  expect(email("Hello", '<img src="cid:offer">')).toEqual([
+    ["Message", "Hello"],
+    ["HTML message", "No readable text"],
+  ]);
+});
+
 test("a wrapped message, HTML text, events and places read plainly", () => {
   expect(
     rows({

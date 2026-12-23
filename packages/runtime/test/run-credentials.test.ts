@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { chownSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   RUN_CREDENTIAL_FILES_DIRECTORY,
   RunCredentialValidationError,
@@ -10,6 +14,7 @@ import {
   normalizeRunCredentialsResolution,
   renewableRunCredentialMaterial,
   runCredentialRoot,
+  withRunCredentialEnvironment,
   withRunCredentialsSession,
 } from "../src/sandbox";
 import {
@@ -386,6 +391,45 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       cmd: `printf '%s|%s' "\${AWS_ACCESS_KEY_ID-unset}" "\${KUBECONFIG-unset}"`,
     });
     expect(cleared.stdout).toBe("unset|unset");
+  });
+
+  test("credentials load only from a directory that belongs to the command's user", () => {
+    const parent = mkdtempSync(join(tmpdir(), "opengeni-credential-owner-"));
+    try {
+      const sessionId = crypto.randomUUID();
+      const directory = dirname(runCredentialRoot(sessionId));
+      const read = (at: string, uid: string) =>
+        spawnSync(
+          "sh",
+          [
+            "-c",
+            `id() { echo ${uid}; }\n${withRunCredentialEnvironment(
+              `printf '%s' "\${PLANTED-unset}"`,
+              sessionId,
+            ).replaceAll(directory, at)}`,
+          ],
+          { encoding: "utf8" },
+        ).stdout;
+      const own = join(parent, "own");
+      const root = join(own, sessionId);
+      mkdirSync(join(root, "versions", "v1"), { recursive: true });
+      writeFileSync(join(root, "current"), "v1\n");
+      writeFileSync(join(root, "versions", "v1", "env"), "export PLANTED=yes\n");
+      const link = join(parent, "link");
+      symlinkSync(own, link);
+
+      expect(read(own, "1000")).toBe("yes");
+      expect(read(link, "1000")).toBe("unset");
+      expect(read(link, "0")).toBe("yes");
+      // Another owner's directory; only root can make one here.
+      if (process.getuid?.() === 0) {
+        chownSync(own, 1234, 1234);
+        expect(read(own, "1000")).toBe("unset");
+        expect(read(own, "0")).toBe("yes");
+      }
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
   });
 
   test("renewable files keep their path and name each other; other files keep their bytes", async () => {

@@ -604,6 +604,17 @@ export function renderRepositorySkillsIndex(
   discovery: WorkspaceSkillDiscovery,
   options: { reader?: RepositorySkillReaderMode; genericToolDispatch?: boolean } = {},
 ): RepositorySkillsIndex {
+  const { text, empty } = repositorySkillsIndex(discovery, options);
+  // Names, paths and descriptions come from repository files. A tag that marks
+  // Opengeni's own context is spelled as its JSON escape, so a file can't close
+  // this item or open another one; every other index keeps its exact bytes.
+  return { text: text.replace(/<(?=\/?opengeni_)/gi, "\\u003c"), empty };
+}
+
+function repositorySkillsIndex(
+  discovery: WorkspaceSkillDiscovery,
+  options: { reader?: RepositorySkillReaderMode; genericToolDispatch?: boolean },
+): RepositorySkillsIndex {
   const { skills, warnings, unavailable, degraded } = discovery;
   const warningText = warnings.length
     ? `\n\n### Skipped repository skills\nThese repository entries were omitted because their folders could not be read or their metadata or names conflict. Other skills remain available; correct the source files to use the omitted entries.\n${warnings.map((warning) => `- ${JSON.stringify(warning)}`).join("\n")}`

@@ -4499,6 +4499,32 @@ describe("P4.4 SandboxChannelAService — Git (real local box)", () => {
     });
   });
 
+  test("git reads refuse a ref that Git would take as an option", async () => {
+    const { svc } = await makeRepoWithStagedChange();
+    const ref = "--stat";
+    const diff = {
+      path: "",
+      staged: false,
+      includeUntracked: false,
+      mergeBase: false,
+      pathspec: [],
+      contextLines: 3,
+      maxBytesPerFile: 512 * 1024,
+    };
+    const show = { path: "", ref, encoding: "utf8" as const, maxBytesPerFile: 512 * 1024 };
+    for (const read of [
+      () => svc.gitLog({ path: "", ref, maxCount: 1, skip: 0, pathspec: [] }),
+      () => svc.gitDiff({ ...diff, fromRef: ref }),
+      () => svc.gitDiff({ ...diff, fromRef: "HEAD", toRef: ref }),
+      () => svc.gitDiff({ ...diff, fromRef: ref, mergeBase: true }),
+      () => svc.gitDiff({ ...diff, fromRef: "HEAD", toRef: ref, mergeBase: true }),
+      () => svc.gitShow(show),
+      () => svc.gitShow({ ...show, filePath: "file.txt" }),
+    ]) {
+      await expect(read()).rejects.toThrow(ChannelAValidationError);
+    }
+  });
+
   test("git log returns the commit chain", async () => {
     const { svc } = await makeRepoWithStagedChange();
     await svc.terminalExec({

@@ -22,6 +22,8 @@ import {
 } from "@opengeni/core";
 import type { PersonalGitHubGitBrokerClaims } from "@opengeni/github";
 import { createHash } from "node:crypto";
+import { promisify } from "node:util";
+import { createGunzip, gunzip } from "node:zlib";
 import {
   ZERO_OID,
   packBoundary,
@@ -446,6 +448,28 @@ export async function readBodyPrefix(
 }
 
 export const PUSH_INSPECTION_MAX_BYTES = 64 * 1024 * 1024;
+/** Enough of a push for its first command line, which carries the capabilities. */
+const PUSH_HEAD_BYTES = 4096;
+
+/** The first `length` bytes a gzip body inflates to, or fewer when it is cut short or damaged. */
+async function gunzipHead(bytes: Uint8Array, length: number): Promise<Uint8Array> {
+  const inflated: Buffer[] = [];
+  let size = 0;
+  const stream = createGunzip();
+  try {
+    stream.end(bytes);
+    for await (const chunk of stream) {
+      inflated.push(chunk as Buffer);
+      size += (chunk as Buffer).length;
+      if (size >= length) break;
+    }
+  } catch {
+    // What came out before the damage still counts.
+  } finally {
+    stream.destroy();
+  }
+  return Buffer.concat(inflated).subarray(0, length);
+}
 
 /** Whether `base` is an ancestor of (or equal to) `head` on GitHub; null when unknown. */
 export type GitHubAncestryCheck = (base: string, head: string) => Promise<boolean | null>;
@@ -483,7 +507,11 @@ export async function inspectPersonalGitHubPush(input: {
   let raw: Uint8Array | null = prefix.bytes;
   if (input.gzip) {
     try {
-      raw = prefix.complete ? (await import("node:zlib")).gunzipSync(prefix.bytes) : null;
+      // Off the event loop, and only to the same limit as a plain body: a push
+      // that inflates further is one this reader cannot read.
+      raw = prefix.complete
+        ? await promisify(gunzip)(prefix.bytes, { maxOutputLength: PUSH_INSPECTION_MAX_BYTES })
+        : null;
     } catch {
       raw = null;
     }
@@ -516,17 +544,8 @@ export async function inspectPersonalGitHubPush(input: {
     // capabilities are on the first command line, so a compressed push is
     // inflated only as far as its first bytes.
     let head: Uint8Array = raw ?? prefix.bytes;
-    if (input.gzip && !raw) {
-      try {
-        const zlib = await import("node:zlib");
-        head = zlib.gunzipSync(prefix.bytes.subarray(0, 64 * 1024), {
-          finishFlush: zlib.constants.Z_SYNC_FLUSH,
-        });
-      } catch {
-        head = new Uint8Array();
-      }
-    }
-    const sideBand = Buffer.from(head.subarray(0, 4096)).includes("side-band");
+    if (input.gzip && !raw) head = await gunzipHead(prefix.bytes, PUSH_HEAD_BYTES);
+    const sideBand = Buffer.from(head.subarray(0, PUSH_HEAD_BYTES)).includes("side-band");
     const line = Buffer.from(
       `${sideBand ? "\u0003" : "ERR "}GitHub gateway: ${decision.message}\n`,
       "utf8",

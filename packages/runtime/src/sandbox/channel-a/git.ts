@@ -96,6 +96,14 @@ async function readGitFiles<T, R>(
   return results;
 }
 
+/**
+ * Quoting keeps a ref out of the shell, but Git still reads a value that starts
+ * with `-` as an option. No Git ref or revision starts that way.
+ */
+function assertGitRevision(ref: string): void {
+  if (ref.startsWith("-")) throw new ChannelAValidationError("a Git ref cannot start with '-'");
+}
+
 /** Reads the state of the workspace's repositories. @internal */
 export class ChannelAGit extends ChannelATransfers {
   /** Bind untracked regular-file descriptors to their repository root and lstat
@@ -260,6 +268,8 @@ export class ChannelAGit extends ChannelATransfers {
   }
 
   async gitDiff(req: GitDiffRequest, options?: GitCaptureReadOptions): Promise<GitDiffResponse> {
+    if (req.fromRef) assertGitRevision(req.fromRef);
+    if (req.toRef) assertGitRevision(req.toRef);
     const repo = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
     // Validate a private index once before starting any provider operation.
     const scoped = (command: string) => this.gitReadCommand(command, options);
@@ -555,6 +565,7 @@ export class ChannelAGit extends ChannelATransfers {
   }
 
   async gitLog(req: GitLogRequest): Promise<GitLogResponse> {
+    assertGitRevision(req.ref);
     const repo = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
     const fmt = `%H${US}%h${US}%P${US}%an${US}%ae${US}%at${US}%cn${US}%ce${US}%ct${US}%s${US}%b${RS}`;
     const pathspec = req.pathspec.length ? ` -- ${req.pathspec.map(shellQuote).join(" ")}` : "";
@@ -587,6 +598,7 @@ export class ChannelAGit extends ChannelATransfers {
   }
 
   async gitShow(req: GitShowRequest): Promise<GitShowResponse> {
+    assertGitRevision(req.ref);
     const repo = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
     if (req.filePath) {
       // Raw blob mode: ref:filePath -> bytes.

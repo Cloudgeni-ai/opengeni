@@ -295,11 +295,14 @@ export function toolReviewFields(
   if (context?.email) {
     const email = toolReviewFields(context.email);
     const original = toolReviewFields(args, { ...context, email: undefined });
+    const html = differingHtmlMessage(context.email);
     const fields = [
       ...email.fields
         .filter(
           (field) =>
-            field.path !== "/contentSha256" && field.path !== "/htmlBody" && field.preview !== "",
+            field.path !== "/contentSha256" &&
+            (field.path !== "/htmlBody" || html !== undefined) &&
+            field.preview !== "",
         )
         .map((field) => ({
           ...field,
@@ -312,6 +315,9 @@ export function toolReviewFields(
                   .join(", ")
                   .slice(0, 240),
               }
+            : {}),
+          ...(field.path === "/htmlBody" && html
+            ? { label: "HTML message", preview: html.preview, truncated: html.truncated }
             : {}),
         })),
       ...original.fields.filter(
@@ -691,6 +697,31 @@ function plainText(content: string, contentType: unknown): ApiReading {
     fitted: true,
     truncated: preview !== text || more > 0,
     targets: [...targets],
+    whole: text,
+  };
+}
+
+/**
+ * What an email's HTML part says when that differs from its plain text part.
+ * Most mail apps show the HTML part, so a person approving the email must see
+ * it; a link whose address the plain text leaves out counts as a difference.
+ */
+function differingHtmlMessage(email: {
+  textBody: string;
+  htmlBody: string;
+}): { preview: string; truncated: boolean } | undefined {
+  if (!email.htmlBody.trim()) return undefined;
+  const reading = plainText(email.htmlBody, "html");
+  const words = (value: string) => value.replace(INVISIBLE, "").replace(/\s+/g, "");
+  if (
+    email.htmlBody.length <= HTML_READ_LIMIT &&
+    words(reading.whole ?? "") === words(email.textBody) &&
+    (reading.targets ?? []).every((target) => showsTarget(email.textBody, target))
+  )
+    return undefined;
+  return {
+    preview: reading.text || "No readable text",
+    truncated: reading.truncated === true || email.htmlBody.length > HTML_READ_LIMIT,
   };
 }
 
@@ -781,6 +812,8 @@ type ApiReading = {
   truncated?: boolean;
   /** Every link target in an HTML message, in order. */
   targets?: string[];
+  /** An HTML message's text before it was cut to its preview. */
+  whole?: string;
 };
 
 /** A message body: its text and how it is written ({ content, contentType }). */

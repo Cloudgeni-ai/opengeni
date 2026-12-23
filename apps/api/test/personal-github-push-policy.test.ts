@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { deflateSync, gunzipSync, gzipSync } from "node:zlib";
 import type { PersonalGitHubGitBrokerClaims } from "@opengeni/github";
 import {
+  applyDelta,
   packBoundary,
   parseReceivePackRequest,
   readPackCommits,
@@ -828,6 +829,113 @@ describe("pushes the gateway cannot read", () => {
       );
     }
   });
+
+  test("a compressed push that inflates past the limit asks, without inflating it all", async () => {
+    const { calls, decide } = recordingDecider({
+      kind: "refuse",
+      status: 403,
+      waiting: true,
+      message: "Waiting for approval: Push to acme/widgets.",
+    });
+    const head = pushBody(
+      [{ old: commits.main!, next: commits.feature!, ref: "refs/heads/main" }],
+      [commits.feature!, `^${commits.main!}`],
+    );
+    // About 256 KiB on the wire, 256 MiB once inflated.
+    const body = gzipSync(Buffer.concat([head, Buffer.alloc(4 * PUSH_INSPECTION_MAX_BYTES)]));
+    const result = await inspectPersonalGitHubPush({
+      body: stream(body),
+      gzip: true,
+      repositoryFullName: "acme/widgets",
+      isAncestor: async () => true,
+      identity,
+      decide,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.action).toMatchObject({ sensitive: true });
+    expect(calls[0]!.reviewArguments).toMatchObject({ bytes: body.byteLength });
+    expect(result.kind).toBe("respond");
+    if (result.kind === "respond")
+      expect((await result.response.text()).slice(4)).toStartWith("\u0003GitHub gateway: Waiting");
+  });
+
+  test("a compressed push within the limit is read like a plain one", async () => {
+    const { calls, decide } = recordingDecider({ kind: "allow" });
+    const result = await inspectPersonalGitHubPush({
+      body: stream(
+        gzipSync(
+          pushBody(
+            [{ old: commits.main!, next: commits.feature!, ref: "refs/heads/main" }],
+            [commits.feature!, `^${commits.main!}`],
+          ),
+        ),
+      ),
+      gzip: true,
+      repositoryFullName: "acme/widgets",
+      isAncestor: async () => true,
+      identity,
+      decide,
+    });
+    expect(result.kind).toBe("forward");
+    expect(calls).toEqual([]);
+  });
+
+  test("a delta that declares a huge result is not allocated", () => {
+    const varint = (value: number) => {
+      const bytes: number[] = [];
+      do {
+        bytes.push((value % 128) | (value >= 128 ? 0x80 : 0));
+        value = Math.floor(value / 128);
+      } while (value > 0);
+      return bytes;
+    };
+    const base = Buffer.from("tree");
+    for (const declared of [2 ** 32, 2 ** 45])
+      expect(
+        applyDelta(base, Buffer.from([...varint(base.length), ...varint(declared)])),
+      ).toBeNull();
+  });
+
+  test.each([
+    ["commits", 1, 48, 6],
+    ["files", 3, 63, 17],
+  ])(
+    "a pack of large compressible %s is read only up to a total",
+    (_name, type, mebibytes, repeats) => {
+      const small = (name: string) =>
+        Buffer.concat([
+          Buffer.from([0x10]),
+          deflateSync(Buffer.from(`tree ${"a".repeat(40)}\n\n${name}`)),
+        ]);
+      const large = Buffer.concat([
+        Buffer.from([type << 4]),
+        deflateSync(
+          Buffer.concat([
+            Buffer.from(`tree ${"a".repeat(40)}\n`),
+            Buffer.alloc(mebibytes * 1024 * 1024),
+          ]),
+        ),
+      ]);
+      const read = (count: number) => {
+        const header = Buffer.alloc(12);
+        header.write("PACK");
+        header.writeUInt32BE(2, 4);
+        header.writeUInt32BE(count + 2, 8);
+        const objects = Array.from({ length: count }, () => large);
+        const pack = readPackCommits(
+          Buffer.concat([header, small("first"), ...objects, small("last")]),
+        );
+        const oid = (name: string) => {
+          const body = `tree ${"a".repeat(40)}\n\n${name}`;
+          return createHash("sha1").update(`commit ${body.length}\0${body}`).digest("hex");
+        };
+        return { first: pack!.commits.has(oid("first")), last: pack!.commits.has(oid("last")) };
+      };
+      expect(read(1)).toEqual({ first: true, last: true });
+      expect(read(repeats)).toEqual({ first: true, last: false });
+    },
+    60_000,
+  );
 
   test("a flush with nothing to push goes on", async () => {
     const { calls, decide } = recordingDecider({ kind: "allow" });
