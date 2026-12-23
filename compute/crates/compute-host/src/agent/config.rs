@@ -51,6 +51,9 @@ pub struct HostConfig {
     /// How often running guests are checked for having stopped, on a host
     /// with a restore notice port.
     pub guest_checks: GuestChecks,
+    /// How running guests are asked which commands they run, on a host with
+    /// a restore notice port.
+    pub command_asks: CommandAsks,
     /// The user id of the sandbox with ordinal 0. Every sandbox on a host
     /// has its own ordinal, and its VMM runs as user and group
     /// `first_uid + ordinal`, so no two VMMs share a user. Must not be 0,
@@ -207,6 +210,38 @@ impl GuestChecks {
     };
 }
 
+/// How the agent asks running guests which commands keep them awake, so
+/// memory pressure leaves those sandboxes alone (see
+/// [`crate::restore_notice::ask_commands`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandAsks {
+    /// Between two asks of one guest.
+    pub every: Duration,
+    /// Only a sandbox last active this long ago is asked, and an answer
+    /// speaks for commands started this long before it: a guest registers
+    /// one within it. With `answer` on top it should stay below
+    /// [`compute_core::Admission::busy_grace`]: until a guest answered, its
+    /// sandbox counts as in use, so a later answer delays the relief.
+    pub quiet: Duration,
+    /// How long a guest that took the connection may take to answer.
+    pub answer: Duration,
+    /// Asks in a row a guest may leave unanswered before only its activity
+    /// counts; at least one.
+    pub misses: u32,
+}
+
+impl CommandAsks {
+    /// Every three seconds once quiet for two, two to answer: known in time
+    /// for a busy grace of seven. After five missed in a row, 14 to 30
+    /// seconds, a guest's last answer counts no more.
+    pub const DEFAULT: Self = Self {
+        every: Duration::from_secs(3),
+        quiet: Duration::from_secs(2),
+        answer: Duration::from_secs(2),
+        misses: 5,
+    };
+}
+
 /// When a running sandbox counts as busy: over `window`, its VM used at
 /// least `cpu_percent` of one processor on average, or moved at least
 /// `io_bytes_per_second` on average through its network and disk (see
@@ -292,6 +327,9 @@ pub(super) fn check_config(config: &HostConfig) -> Result<(), String> {
     }
     if config.guest_checks.misses == 0 || config.guest_checks.every.is_zero() {
         return Err("guest checks need a period and at least one miss".into());
+    }
+    if config.command_asks.misses == 0 || config.command_asks.every.is_zero() {
+        return Err("asking for commands needs a period and at least one miss".into());
     }
     if let Some(network) = &config.network {
         network.check()?;

@@ -26,8 +26,8 @@ use compute_host::protocol::{
     step_name,
 };
 use compute_host::{
-    BusyRule, Chunked, Directory, GuestChecks, GuestPort, HostAgent, HostConfig, Keep, NoStore,
-    PagerConfig, PoolConfig, Store, Threads, serve,
+    BusyRule, Chunked, CommandAsks, Directory, GuestChecks, GuestPort, HostAgent, HostConfig, Keep,
+    NoStore, PagerConfig, PoolConfig, Store, Threads, serve,
 };
 use tokio::signal::unix::SignalKind;
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
@@ -950,6 +950,7 @@ async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
         guest_ports: args.guest_ports,
         restore_notice_port: args.restore_notice_port,
         guest_checks: GuestChecks::DEFAULT,
+        command_asks: CommandAsks::DEFAULT,
         first_uid: args.first_uid,
         host_lock: Some(args.host_lock),
         pool,

@@ -87,10 +87,13 @@ an init system of its own.
   routes each HTTP request, keeping a small pool of streams per sandbox and
   port. A kept stream is open on the host, so it holds the sandbox awake
   like any open stream; streams are kept only 2 s, then closed. envd's
-  access token passes through; a sandbox created without public traffic
-  also needs its traffic token on user ports. A pause or kill ends every
-  stream through the front door. The traffic token is checked before
-  anything else, auto-resume included. A connect to the guest, or a
+  port takes the sandbox's access token, or a file URL signed with it; a
+  sandbox created without public traffic needs its traffic token on user
+  ports. The front door checks either before anything else, auto-resume
+  included, and envd checks its own again. A health check and a browser's
+  preflight need no token on envd's port: the front door answers them from
+  the record, so they do not wake a sandbox. A pause or kill ends every
+  stream through the front door. A connect to the guest, or a
   stream hold, may wake a sandbox that another replica paused meanwhile.
   So however it ends (opened, refused, failed, or abandoned), the front
   door reads the lifecycle again: a request is forwarded only if the

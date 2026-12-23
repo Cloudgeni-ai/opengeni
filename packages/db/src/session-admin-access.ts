@@ -609,6 +609,38 @@ export async function recordTurnAppActionGrant(
     .onConflictDoNothing({ target: schema.sessionTurnAppActionGrants.turnId });
 }
 
+/** One turn's frozen app-action grant when it is `subjectId`'s, inside the caller's transaction. */
+export async function readTurnAppActionGrant(
+  tx: Database,
+  input: { workspaceId: string; turnId: string; subjectId: string },
+): Promise<TurnAppActionGrant | null> {
+  const grants = schema.sessionTurnAppActionGrants;
+  const [row] = await tx
+    .select({
+      subjectId: grants.subjectId,
+      changes: grants.changes,
+      permissions: grants.permissions,
+    })
+    .from(grants)
+    .where(
+      and(
+        eq(grants.turnId, input.turnId),
+        eq(grants.workspaceId, input.workspaceId),
+        eq(grants.subjectId, input.subjectId),
+      ),
+    )
+    .limit(1);
+  if (!row) return null;
+  return {
+    subjectId: row.subjectId,
+    changes: row.changes === "confirm" ? "confirm" : "none",
+    permissions: row.permissions.flatMap((value) => {
+      const parsed = Permission.safeParse(value);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  };
+}
+
 /**
  * What one person's sign-in could do in this workspace when they last sent a
  * message to this chat (the frozen grants above, whatever the organization
