@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import type { Settings } from "@opengeni/config";
 import {
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   DEFAULT_FIRST_PARTY_MCP_TOOLS,
@@ -18,6 +19,7 @@ import {
 import {
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
+  createApiKey,
   createDb,
   createSession,
   createVault,
@@ -32,6 +34,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { createApp } from "../src/app";
+import { organizationApiKeyPermissions } from "../src/routes/api-keys";
 
 // A chat keeps the permissions it started with. What a call may do is decided
 // when it runs: the person the turn works for must still hold the permission
@@ -80,6 +83,14 @@ afterAll(async () => {
   await client?.close();
   await shared?.release();
 }, 60_000);
+
+const agentSettings = () =>
+  testSettings({
+    productAccessMode: "managed",
+    delegationSecret: SECRET,
+    environmentsEncryptionKey: ENCRYPTION_KEY.toString("base64"),
+    sandboxBackend: "none",
+  });
 
 type ToolResult = { isError: boolean; text: string };
 
@@ -131,12 +142,7 @@ async function turnFor(input: {
         do update set role = excluded.role, permissions = excluded.permissions`;
   };
   if (input.permissions) await setPermissions(input.permissions);
-  const settings = testSettings({
-    productAccessMode: "managed",
-    delegationSecret: SECRET,
-    environmentsEncryptionKey: ENCRYPTION_KEY.toString("base64"),
-    sandboxBackend: "none",
-  });
+  const settings = agentSettings();
   const session = await createSession(client.db, {
     accountId,
     workspaceId,
@@ -162,10 +168,29 @@ async function turnFor(input: {
     goal: null,
   });
   if (!started.turn) throw new Error("fixture session did not create an initial turn");
+  const agent = await agentOfChat({
+    accountId,
+    workspaceId,
+    sessionId: session.id,
+    settings,
+    agentPermissions: input.agentPermissions,
+  });
+  return { initiator, setPermissions, ...agent };
+}
+
+/** Starts the chat's waiting turn, and answers with what its agent can do. */
+async function agentOfChat(input: {
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  settings: Settings;
+  agentPermissions?: Permission[] | undefined;
+}) {
+  const { accountId, workspaceId, sessionId, settings } = input;
   const attemptId = crypto.randomUUID();
   const claimed = await claimSessionWorkForAttempt(client.db, workspaceId, {
-    sessionId: session.id,
-    workflowId: `session-${session.id}`,
+    sessionId,
+    workflowId: `session-${sessionId}`,
     workflowRunId: crypto.randomUUID(),
     attemptId,
     dispatchId: crypto.randomUUID(),
@@ -178,7 +203,7 @@ async function turnFor(input: {
     subjectId: "worker:first-party-mcp",
     permissions: input.agentPermissions ?? [...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS],
     principalKind: "agent_attempt",
-    sessionId: session.id,
+    sessionId,
     turnId: claimed.turn.id,
     attemptId,
     executionGeneration: claimed.turn.executionGeneration,
@@ -244,18 +269,16 @@ async function turnFor(input: {
   const attempt = {
     accountId,
     workspaceId,
-    sessionId: session.id,
+    sessionId,
     turnId: claimed.turn.id,
     attemptId,
     executionGeneration: claimed.turn.executionGeneration,
   };
   return {
-    initiator,
     accountId,
     workspaceId,
-    sessionId: session.id,
+    sessionId,
     attempt,
-    setPermissions,
     send,
     list,
     call,
@@ -535,6 +558,56 @@ describe("whom the check leaves alone", () => {
       expect((await turn.call("goal_set", goal)).isError).toBe(false);
     });
   }
+
+  test("a chat a host app started with its service key works for nobody, whoever the members are", async () => {
+    const { accountId, workspaceId } = await hostWorkspace(crypto.randomUUID());
+    await shared.admin`
+      insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+      values (${accountId}, ${workspaceId}, ${`external_user:${crypto.randomUUID()}`}, 'custom',
+        ${shared.admin.json(["workspace:read", "goals:manage"])})`;
+    await shared.admin`
+      insert into organization_managed_workspaces (account_id, workspace_id, source)
+      values (${accountId}, ${workspaceId}, 'console') on conflict do nothing`;
+    const key = `ogk_${crypto.randomUUID()}`;
+    await createApiKey(client.db, {
+      accountId,
+      workspaceId: null,
+      name: "Host app",
+      prefix: key.slice(0, 12),
+      keyHash: new Bun.CryptoHasher("sha256").update(key).digest("hex"),
+      permissions: organizationApiKeyPermissions,
+      credentialKind: "organization",
+    });
+    const settings = agentSettings();
+    const app = createApp({
+      settings,
+      db: client.db,
+      bus: new MemoryEventBus(),
+      workflowClient: { wakeSessionWorkflow: async () => {} } as unknown as SessionWorkflowClient,
+    });
+    const created = await app.request(`/v1/workspaces/${workspaceId}/sessions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({ initialMessage: "Nightly import", sandboxBackend: "none" }),
+    });
+    expect(created.status).toBe(202);
+    const { id: sessionId } = (await created.json()) as { id: string };
+    const [stored] = await shared.admin`
+      select session.first_party_mcp_permissions, turn.initiator_kind,
+        turn.initiating_human_subject_id
+      from sessions session join session_turns turn on turn.session_id = session.id
+      where session.id = ${sessionId}`;
+    expect({ ...stored }).toEqual({
+      first_party_mcp_permissions: null,
+      initiator_kind: "service",
+      initiating_human_subject_id: null,
+    });
+
+    const chat = await agentOfChat({ accountId, workspaceId, sessionId, settings });
+    expect((await chat.call("scheduled_tasks_list")).isError).toBe(false);
+    expect((await chat.call("rig_list")).isError).toBe(false);
+    expect((await chat.call("goal_set", goal)).isError).toBe(false);
+  });
 
   test("the chat's own permissions stay the ceiling for an administrator", async () => {
     const turn = await turnFor({
