@@ -1,4 +1,5 @@
 import type { StreamEvent } from "@openai/agents";
+import { withSharedReads } from "@opengeni/db";
 import { isProviderSettledHostedCall } from "./history";
 
 /**
@@ -233,7 +234,10 @@ export function createModelCallAdmission(input: {
       let admission = point === "transport" ? currentCallAdmission : null;
       if (!admission) {
         const admissionStartedAt = now();
-        admission = input.admit().then(() => observe("admission", admissionStartedAt));
+        // The checks run together, so those with the same scope share a transaction.
+        admission = withSharedReads(input.admit).then(() =>
+          observe("admission", admissionStartedAt),
+        );
         currentCallAdmission = admission;
         const issued = admission;
         void issued.catch(() => {

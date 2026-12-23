@@ -83,11 +83,15 @@ export type RlsScopeInput = {
   /** Keep one plan per statement for all values (see plan-affinity.ts). A nested
    * scope never asks: it would change the planning of its parent's statements. */
   genericPlans?: boolean;
+  /** One function call that runs in this scope, in the same statement (see
+   * callInRlsScope). */
+  call?: SQL;
 };
 
 type AppliedRlsScope = {
   context: { accountId: string; workspaceId: string | null };
   parent: RlsContextSettings | null;
+  callResult: unknown;
 };
 
 const SESSION_TENANCY_LOCK_PREFIX = "session-tenancy:";
@@ -134,6 +138,8 @@ export type RlsScopeValues = {
   initiatingHumanSubjectId: string | undefined;
   /** Each lock's literal key or account prefix, in lock order. */
   lockKeys: string[];
+  /** The scope's function call; statement text rather than a bound value. */
+  call: SQL | undefined;
 };
 
 /** The scope's values: what the caller asked for, completed with the ambient
@@ -154,6 +160,7 @@ function rlsScopeValues(scope: Omit<RlsScopeInput, "readParent">): RlsScopeValue
     lockKeys: scope.locks.map((lock) =>
       typeof lock.key === "string" ? lock.key : lock.key.accountPrefix,
     ),
+    call: scope.call,
   };
 }
 
@@ -247,7 +254,9 @@ export function buildRlsScopeStatement(input: RlsScopeInput, values: RlsScopeSlo
         parent.personal_resource_actor_subject_id as parent_personal_resource_actor_subject_id,
         parent.agent_root_session_id as parent_agent_root_session_id,
         parent.site_id as parent_site_id,
-        parent.site_viewer_principal as parent_site_viewer_principal
+        parent.site_viewer_principal as parent_site_viewer_principal${
+          values.call === undefined ? sql`` : sql`, ${values.call} as call_result`
+        }
       from ${sql.raw(last)}, resolved, parent`;
 }
 
@@ -272,6 +281,7 @@ function rlsScopeShape(input: RlsScopeInput, values: RlsScopeValues): string {
     values.privateFileOwner === undefined ? "-" : "actor",
     input.genericPlans ? "generic" : "-",
     sessionTenancyLockIndex(input.locks),
+    values.call === undefined ? "-" : "call",
     ...input.locks.map(
       (lock) => `${typeof lock.key === "string" ? "key" : "prefix"}:${lock.hash}:${lock.mode}`,
     ),
@@ -336,6 +346,7 @@ function compileRlsScopeTemplate(
           ? undefined
           : marker("initiatingHumanSubjectId", (v) => v.initiatingHumanSubjectId),
       lockKeys: input.locks.map((_lock, index) => marker(`lock${index}`, (v) => v.lockKeys[index])),
+      call: values.call === undefined ? undefined : marker("call", (v) => v.call),
     }),
   );
   // The rendered text numbers each bound parameter in order. Anything else
@@ -407,6 +418,7 @@ async function applyRlsScope(db: Database, input: RlsScopeInput): Promise<Applie
     parent_agent_root_session_id: string | null;
     parent_site_id: string | null;
     parent_site_viewer_principal: string | null;
+    call_result?: unknown;
   }>(db, rlsScopeStatement(db, input, values));
   if (!row) {
     if (input.accountId === null) throw new WorkspaceNotFoundError(input.workspaceId!);
@@ -449,7 +461,62 @@ async function applyRlsScope(db: Database, input: RlsScopeInput): Promise<Applie
           siteViewerPrincipal: row.parent_site_viewer_principal ?? "",
         }
       : null,
+    callResult: row.call_result ?? null,
   };
+}
+
+/**
+ * Run one database function in its own transaction and tenant scope, as a
+ * single statement: one wait on the database instead of three (BEGIN with the
+ * scope, the call, COMMIT). The statement sets the scope, takes its locks and
+ * only then calls the function; each step selects from the one before it.
+ *
+ * What the call must be, because nothing here can check it:
+ * - one VOLATILE function. Its own statements take new snapshots, so they see
+ *   what was committed while the scope waited for its locks. A table read
+ *   beside the call would keep the statement's older snapshot, and row
+ *   security could judge it before the scope is set.
+ * - repeatable. A lost connection is tried again, like a pool admission,
+ *   although the call may have committed by then.
+ *
+ * Inside an open transaction it is an ordinary nested scope.
+ */
+export async function callInRlsScope<T>(
+  db: Database,
+  context: RlsContext,
+  call: SQL,
+  sessionTenancyFence: "shared" | "none" = "shared",
+): Promise<T | null> {
+  const workspaceId = context.workspaceId || null;
+  const scope = {
+    accountId: context.accountId,
+    workspaceId,
+    locks: workspaceId && sessionTenancyFence === "shared" ? [sessionTenancyLock(workspaceId)] : [],
+  } satisfies Omit<RlsScopeInput, "readParent">;
+  if (isTransactionHandle(db)) {
+    return await withRlsScope(db, scope, async (scoped) => {
+      const [row] = await rawRows<{ call_result: T | null }>(
+        scoped,
+        sql`select ${call} as call_result`,
+      );
+      return row?.call_result ?? null;
+    });
+  }
+  const timing = startDatabaseTiming("scoped_callback");
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const applied = await applyRlsScope(db, { ...scope, readParent: false, call });
+      timing("completed");
+      return applied.callResult as T | null;
+    } catch (error) {
+      if (attempt < MAX_POOL_ADMISSION_ATTEMPTS && isRetryablePoolAdmissionFailure(error)) {
+        await poolAdmissionBackoff(attempt);
+        continue;
+      }
+      timing("failed");
+      throw error;
+    }
+  }
 }
 
 async function restoreRlsContextSettings(
@@ -497,6 +564,23 @@ async function restoreRlsContextSettings(
   }
 }
 
+const MAX_POOL_ADMISSION_ATTEMPTS = 8;
+
+function isRetryablePoolAdmissionFailure(error: unknown): boolean {
+  return (
+    nestedPostgresSqlState(error) === "53300" ||
+    isDatabaseConnectionLoss(error) ||
+    isRetryableDatabaseTransportFailure(error)
+  );
+}
+
+/** Equal jitter, 250 ms doubling to 4 s: at most 15.75 s of backoff. No pooled
+ * connection is held while waiting; each try reacquires one. */
+async function poolAdmissionBackoff(attempt: number): Promise<void> {
+  const ceilingMs = Math.min(250 * 2 ** (attempt - 1), 4_000);
+  await new Promise((resolve) => setTimeout(resolve, ceilingMs * (0.5 + Math.random() / 2)));
+}
+
 /** Attribute only failures outside the application callback to our transaction
  * driver. BEGIN/COMMIT/ROLLBACK can throw raw postgres.js errors, unlike ORM
  * queries. Only unentered pool admission can retry; entered callbacks cannot. */
@@ -514,7 +598,7 @@ async function withDatabaseTransactionProvenance<T>(
   // Only admission on a pool can be retried here. Once the driver entered the
   // callback, COMMIT may have succeeded and external effects may have run.
   // A savepoint cannot repair its parent's lost connection either.
-  const maxAttempts = isTransactionHandle(db) ? 1 : 8;
+  const maxAttempts = isTransactionHandle(db) ? 1 : MAX_POOL_ADMISSION_ATTEMPTS;
   for (let attempt = 1; ; attempt += 1) {
     let entered = false;
     let callbackFailure: { error: unknown } | undefined;
@@ -535,17 +619,8 @@ async function withDatabaseTransactionProvenance<T>(
       // A provider/tool rejection propagated by a successful rollback is still
       // the provider/tool's error, even if it has a connection-looking code.
       if (callbackFailure && callbackFailure.error === error) throw error;
-      if (
-        !entered &&
-        attempt < maxAttempts &&
-        (nestedPostgresSqlState(error) === "53300" ||
-          isDatabaseConnectionLoss(error) ||
-          isRetryableDatabaseTransportFailure(error))
-      ) {
-        // Equal jitter, 250 ms doubling to 4 s: at most 15.75 s of backoff.
-        // No pooled connection is held while waiting; each try reacquires one.
-        const ceilingMs = Math.min(250 * 2 ** (attempt - 1), 4_000);
-        await new Promise((resolve) => setTimeout(resolve, ceilingMs * (0.5 + Math.random() / 2)));
+      if (!entered && attempt < maxAttempts && isRetryablePoolAdmissionFailure(error)) {
+        await poolAdmissionBackoff(attempt);
         continue;
       }
       if (!isDatabasePersistenceFailure(error)) throw error;
