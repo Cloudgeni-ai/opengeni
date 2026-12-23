@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import { and, eq, sql } from "drizzle-orm";
 
 import { type Database, withRlsContext } from "./database";
@@ -395,7 +395,7 @@ export async function loadOrganizationAnthropicApiKeysForExecution(
     organizationAnthropicApiKeys: { id: string; credentialEncrypted: string }[] | null;
   },
 ): Promise<{ id: string; apiKey: string }[] | null> {
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   if (prepared && prepared.loadOrganizationCredentials !== (key !== null))
     throw new Error("Prepared provider credentials do not match encryption settings");
   if (!key) return null;

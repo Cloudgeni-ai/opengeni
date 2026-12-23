@@ -1,3 +1,4 @@
+import { type EnvironmentsEncryptionKey, currentEncryptionKey } from "@opengeni/config";
 import { assertMcpCredentialContentFlowAllowed } from "../domain/mcp-credential-content-flow";
 import { createHmac } from "node:crypto";
 import { RotateSessionMcpCredentialsRequest, type AccessGrant } from "@opengeni/contracts";
@@ -38,10 +39,11 @@ import { nativeSessionConnectionReplacement } from "../domain/session-native-con
 /** HMAC domains separate request identity from key availability. The key tag
  * carries no request material and neither fingerprint is returned publicly. */
 export function sessionMcpRotationFingerprint(
-  key: Uint8Array,
+  keys: EnvironmentsEncryptionKey,
   scope: { accountId: string; workspaceId: string; sessionId: string; subjectId: string },
   request: RotateSessionMcpCredentialsRequest,
 ) {
+  const key = currentEncryptionKey(keys);
   return {
     digestKeyTag: createHmac("sha256", key)
       .update("opengeni:session-mcp-rotation:key:v1")

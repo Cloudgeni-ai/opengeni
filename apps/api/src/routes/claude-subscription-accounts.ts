@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { z } from "zod";
 import { requireEnvironmentEncryption } from "@opengeni/core";
-import { ClaudeSubscriptionCredential } from "@opengeni/config";
+import { currentEncryptionKey, ClaudeSubscriptionCredential } from "@opengeni/config";
 import type { ClaudeSubscriptionAccountMetadata } from "@opengeni/db";
 
 import { prepareClaudeSubscriptionCredential } from "../claude-workspace-connection";
@@ -222,7 +222,7 @@ export function registerClaudeSubscriptionAccountRoutes(app: Hono, deps: ApiRout
             ),
           ),
           providerAccountId:
-            "setup:" + createHmac("sha256", encryptionKey).update(parsed.data.token).digest("hex"),
+            "setup:" + createHmac("sha256", currentEncryptionKey(encryptionKey)).update(parsed.data.token).digest("hex"),
           accountEmail: null,
           planType: null,
           label: target?.label ?? parsed.data.label ?? "Claude subscription",

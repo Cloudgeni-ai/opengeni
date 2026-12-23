@@ -1,3 +1,4 @@
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import { randomUUID } from "node:crypto";
 import {
   generatePassword,
@@ -78,7 +79,7 @@ export interface ProviderItemChange {
 
 export interface ProviderWriteDeps {
   db: Database;
-  encryptionKey?: Uint8Array | null;
+  encryptionKey?: EnvironmentsEncryptionKey | null;
   context: VaultDbContext;
   providers: VaultProviderRegistry;
   /** Resolves `fromReference` field inputs (audited as a use by the caller). */

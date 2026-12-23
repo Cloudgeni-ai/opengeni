@@ -1,6 +1,6 @@
 import { Context } from "@temporalio/activity";
 import {
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   resolveFirstPartyDelegationSecret,
   type Settings,
 } from "@opengeni/config";
@@ -239,10 +239,7 @@ export function browserCheckpointPrerequisites(
     !resolveFirstPartyDelegationSecret(settings)
   )
     return false;
-  const root = environmentsEncryptionKeyBytes(settings);
-  if (!root) return false;
-  root.fill(0);
-  return true;
+  return environmentsEncryptionKeyring(settings) !== null;
 }
 
 export function createBrowserDeadlineCheckpointActivities(
@@ -263,7 +260,8 @@ export function createBrowserDeadlineCheckpointActivities(
       const activityStartedAt = Date.now();
       return await withActivityHeartbeat(async () => {
         const { db, settings, objectStorage } = await services();
-        const rootKey = environmentsEncryptionKeyBytes(settings);
+        // New data keys are derived from and wrapped under the current key.
+        const rootKey = environmentsEncryptionKeyring(settings)?.current;
         const controllerRoot = resolveFirstPartyDelegationSecret(settings);
         if (!rootKey || !objectStorage || !controllerRoot) {
           rootKey?.fill(0);

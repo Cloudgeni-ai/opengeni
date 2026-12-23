@@ -1,5 +1,5 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   currentWebhookAdapter,
   type ParsedCreateEventSourceRequest,
@@ -181,8 +181,8 @@ export function eventSourceForClient(
   };
 }
 
-function requireEncryptionKey(settings: Settings): Uint8Array {
-  const key = environmentsEncryptionKeyBytes(settings);
+function requireEncryptionKey(settings: Settings): EnvironmentsEncryptionKey {
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) {
     throw new HTTPException(503, {
       message: "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is required for webhook event sources",
@@ -324,7 +324,7 @@ export async function createEventSourceForViewer(
   };
 }
 
-function storedSecretIs(key: Uint8Array, stored: string | null, secret: string): boolean {
+function storedSecretIs(key: EnvironmentsEncryptionKey, stored: string | null, secret: string): boolean {
   if (stored === null) return false;
   const current = Buffer.from(decryptEnvironmentValue(key, stored));
   const given = Buffer.from(secret);

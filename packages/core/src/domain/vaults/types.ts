@@ -1,3 +1,4 @@
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import type { AccessGrant, SecretClock } from "@opengeni/contracts";
 import type { Database } from "@opengeni/db";
 import type { VaultProviderRegistry } from "@opengeni/vaults";
@@ -9,7 +10,7 @@ export interface VaultServiceDeps {
    * null when unconfigured, which fails value reads and writes with
    * `encryption_key_missing`.
    */
-  encryptionKey: Uint8Array | null;
+  encryptionKey: EnvironmentsEncryptionKey | null;
   /** Provider vaults (1Password, host); none configured by default. */
   providers?: VaultProviderRegistry;
   clock?: SecretClock;

@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   CredentialProviderResponse,
   OPENGENI_SIGNATURE_HEADER,
@@ -202,7 +202,7 @@ export async function workspaceCredentialProviderResolver(
       sessionId: input.sessionId,
     });
   }
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) {
     throw new CredentialProviderError(
       "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is required to use a workspace credential provider",

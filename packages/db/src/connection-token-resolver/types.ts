@@ -1,7 +1,7 @@
-import type {
+import type { EnvironmentsEncryptionKey,
   McpServerConnectionRef,
   Settings,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
 } from "@opengeni/config";
 import type {
   ConnectionCredentialPlacement,
@@ -214,7 +214,7 @@ export type ConnectionBrokerDeps = {
     input: OAuthGrantLookup,
   ) => Promise<OAuthGrantSibling[] | null>;
   encrypt: typeof encryptEnvironmentValue;
-  keyBytes: typeof environmentsEncryptionKeyBytes;
+  keyBytes: (settings: Settings) => EnvironmentsEncryptionKey | null;
   now: () => Date;
   authorizeAcceptedUse?: (
     db: Database,

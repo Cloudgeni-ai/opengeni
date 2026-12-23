@@ -246,6 +246,11 @@ export function runtimeEnvValues(
             "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
             env.OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY,
           ),
+          // Set only while the key is replaced (docs/deployment.md).
+          valueEnv(
+            "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY_PREVIOUS",
+            env.OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY_PREVIOUS,
+          ),
           ...(env.OPENGENI_MANAGED_EMAIL_DELIVERY === "disabled"
             ? [valueEnv("OPENGENI_MANAGED_EMAIL_DELIVERY", "disabled")]
             : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "ses"

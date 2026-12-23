@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { environmentsEncryptionKeyBytes, type McpServerConfig } from "@opengeni/config";
+import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type McpServerConfig } from "@opengeni/config";
 import type { EventDelivery } from "@opengeni/contracts";
 import {
   claimMcpEventSubscription,
@@ -253,8 +253,8 @@ async function pollStep(context: StepContext): Promise<StepOutcome> {
   };
 }
 
-function encryptionKey(deps: McpEventSubscriptionPumpDeps): Uint8Array {
-  const key = environmentsEncryptionKeyBytes(deps.settings);
+function encryptionKey(deps: McpEventSubscriptionPumpDeps): EnvironmentsEncryptionKey {
+  const key = environmentsEncryptionKeyring(deps.settings);
   if (!key)
     throw new Error("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is required for webhook delivery");
   return key;
@@ -712,7 +712,7 @@ export async function receiveMcpEventWebhook(input: {
   if (!subscription?.secretEncrypted) {
     return claimedId ? { outcome: "gone" } : { outcome: "not_found" };
   }
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) return { outcome: "not_found" };
   const bodySha256 = sha256Hex(input.body);
   const base = {

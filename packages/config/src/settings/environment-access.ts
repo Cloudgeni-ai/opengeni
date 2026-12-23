@@ -13,18 +13,69 @@ export function configuredAllowedReasoningEfforts(
 }
 
 /**
- * Decodes OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY (base64, exactly 32 bytes) for
- * AES-256-GCM workspace environment value encryption. Returns null when unset.
+ * The deployment's encryption key and, while it is being replaced, the key it
+ * replaces (`OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY_PREVIOUS`). Stored values are
+ * written with `current` and read with either. Anything else derived from the
+ * key chooses explicitly.
+ */
+export type EnvironmentsEncryptionKeyring = {
+  current: Uint8Array;
+  previous: Uint8Array | null;
+};
+
+/** What encrypts and decrypts stored values: a keyring, or one key alone. */
+export type EnvironmentsEncryptionKey = Uint8Array | EnvironmentsEncryptionKeyring;
+
+/** The key new values are written with, and new digests are computed with. */
+export function currentEncryptionKey(key: EnvironmentsEncryptionKey): Uint8Array {
+  return key instanceof Uint8Array ? key : key.current;
+}
+
+/** Every key a stored value may be under, the current one first. */
+export function acceptedEncryptionKeys(key: EnvironmentsEncryptionKey): Uint8Array[] {
+  if (key instanceof Uint8Array) return [key];
+  return key.previous ? [key.current, key.previous] : [key.current];
+}
+
+/**
+ * Decodes OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY and its `_PREVIOUS` value
+ * (base64, exactly 32 bytes each). Returns null when no current key is set.
  * Throws naming only the env var, never echoing its value.
  */
-export function environmentsEncryptionKeyBytes(settings: Settings): Uint8Array | null {
+export function environmentsEncryptionKeyring(
+  settings: Pick<Settings, "environmentsEncryptionKey" | "environmentsEncryptionKeyPrevious">,
+): EnvironmentsEncryptionKeyring | null {
+  const name = "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY";
   if (!settings.environmentsEncryptionKey) {
+    if (settings.environmentsEncryptionKeyPrevious)
+      throw new Error(`${name}_PREVIOUS requires ${name}`);
     return null;
   }
-  const decoded = Buffer.from(settings.environmentsEncryptionKey, "base64");
+  const current = decodeEncryptionKey(name, settings.environmentsEncryptionKey);
+  if (!settings.environmentsEncryptionKeyPrevious) return { current, previous: null };
+  const previous = decodeEncryptionKey(
+    `${name}_PREVIOUS`,
+    settings.environmentsEncryptionKeyPrevious,
+  );
+  if (Buffer.from(previous).equals(Buffer.from(current)))
+    throw new Error(`${name}_PREVIOUS must differ from ${name}`);
+  return { current, previous };
+}
+
+/**
+ * The current encryption key alone. Reading stored values with it misses those
+ * still under the key being replaced: use {@link environmentsEncryptionKeyring}.
+ * Kept for hosts that embed the packages.
+ */
+export function environmentsEncryptionKeyBytes(settings: Settings): Uint8Array | null {
+  return environmentsEncryptionKeyring(settings)?.current ?? null;
+}
+
+function decodeEncryptionKey(name: string, value: string): Uint8Array {
+  const decoded = Buffer.from(value, "base64");
   if (decoded.length !== 32) {
     throw new Error(
-      "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY must be base64 for exactly 32 bytes (generate with: openssl rand -base64 32)",
+      `${name} must be base64 for exactly 32 bytes (generate with: openssl rand -base64 32)`,
     );
   }
   return new Uint8Array(decoded);

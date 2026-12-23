@@ -3,12 +3,13 @@ import {
   resolveWebSearchProvider,
   dbSearchPath,
   getSettings,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   resolveNatsComponentAuth,
 } from "@opengeni/config";
 import {
   configureChildLifecycleNotices,
   configurePolicyPredecessorResolver,
+  configureSessionSecretRedactionKeys,
   configureStoredCommandOutputRedaction,
   configureCodeSearchDeploymentPolicy,
   createDb,
@@ -17,7 +18,7 @@ import {
   observeDatabaseCredentialEvents,
 } from "@opengeni/db";
 import { createNatsEventBus, type EventBus } from "@opengeni/events";
-import { configureSecretRedactionKey, secretRedactionKeyConfigured } from "@opengeni/vaults";
+import { secretRedactionKeyConfigured } from "@opengeni/vaults";
 import { createObservability } from "@opengeni/observability";
 import {
   cloudSecretStoreFactories,
@@ -77,7 +78,7 @@ export function createSharedActivityServices(
       // Saved secret values in tool output (docs/secrets.md): the key that
       // shares fingerprints between processes, and whether stored command
       // output is redacted too.
-      configureSecretRedactionKey(environmentsEncryptionKeyBytes(settings));
+      configureSessionSecretRedactionKeys(environmentsEncryptionKeyring(settings));
       configureStoredCommandOutputRedaction({
         enabled: settings.storedCommandOutputRedactionEnabled,
       });
@@ -128,7 +129,7 @@ export function createSharedActivityServices(
         startRigProviderImageRefresh: dependencies.startRigProviderImageRefresh ?? null,
         startBackgroundCommandCredentialRenewal:
           dependencies.startBackgroundCommandCredentialRenewal ?? null,
-        startSessionTitleWorkflow: environmentsEncryptionKeyBytes(settings)
+        startSessionTitleWorkflow: environmentsEncryptionKeyring(settings)
           ? (dependencies.startSessionTitleWorkflow ?? null)
           : null,
         entitlements: dependencies.entitlements ?? null,

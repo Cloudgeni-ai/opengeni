@@ -27,7 +27,7 @@
  * (docs/force-rls-migration-backfills.md) for its own short transaction.
  */
 import postgres from "postgres";
-import { environmentsEncryptionKeyBytes, getSettings, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, getSettings, type Settings } from "@opengeni/config";
 import { databaseBootConnectOptions } from "./boot-connect";
 import {
   effectiveConnectionOAuthClient,
@@ -119,7 +119,7 @@ export async function backfillConnectionOAuthClients(
   settings: Settings,
   options: { apply: boolean; batchSize?: number },
 ): Promise<ConnectionOAuthClientBackfillReport> {
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) throw new Error("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured");
   const batchSize = Math.max(1, Math.min(options.batchSize ?? 100, 1000));
   const report: ConnectionOAuthClientBackfillReport = {

@@ -1,4 +1,8 @@
-import { antigravitySubscriptionOffersModel, type Settings } from "@opengeni/config";
+import {
+  antigravitySubscriptionOffersModel,
+  type EnvironmentsEncryptionKey,
+  type Settings,
+} from "@opengeni/config";
 import { withRlsContext, type Database } from "./database";
 import { encryptEnvironmentValue } from "./environment-crypto";
 import {
@@ -74,7 +78,7 @@ export async function connectSubscriptionCoreAntigravityConnection(
   db: Database,
   input: Owner & {
     signIn: AntigravitySignIn;
-    encryptionKey: Uint8Array;
+    encryptionKey: EnvironmentsEncryptionKey;
     reconnect?: SubscriptionCoreReconnectTarget;
   },
 ) {

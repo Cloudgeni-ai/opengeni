@@ -10,7 +10,7 @@ import {
   WORKSPACE_OPENROUTER_CONNECTION_ROLE,
   WORKSPACE_OPPER_CONNECTION_DOMAIN,
   WORKSPACE_OPPER_CONNECTION_ROLE,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   workspaceOpenAiLiveRegion,
 } from "@opengeni/config";
 import {
@@ -649,7 +649,7 @@ export async function loadWorkspaceVercelAiGatewayCredentialLease(
       .orderBy(desc(schema.connections.updatedAt), desc(schema.connections.id))
       .limit(1);
     if (!row || row.metadata.credentialRole !== VERCEL_AI_GATEWAY_CONNECTION_ROLE) return null;
-    const key = environmentsEncryptionKeyBytes(settings);
+    const key = environmentsEncryptionKeyring(settings);
     if (!key) {
       throw new Error(
         "workspace AI Gateway credential requires OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",

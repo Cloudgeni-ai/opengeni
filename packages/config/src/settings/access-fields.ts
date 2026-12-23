@@ -62,6 +62,9 @@ export const accessAndLimitsFields = {
     .regex(/^@opengeni\/ogtool@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u)
     .optional(),
   environmentsEncryptionKey: z.string().optional(),
+  // While the encryption key is being replaced: the key stored values may still
+  // be under. Read only (docs/deployment.md, "Replacing the encryption key").
+  environmentsEncryptionKeyPrevious: z.string().optional(),
   // Dev/seed only: accept the `ops_fake_healthy` / `ops_fake_sync_error`
   // 1Password tokens, backed by the in-memory fake provider. The managed
   // product posture refuses to start with it set (OP-7).

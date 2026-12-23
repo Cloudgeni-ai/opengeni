@@ -5,7 +5,7 @@
  * answer `{ error, message, details? }` with the status from
  * `VAULT_ERROR_HTTP_STATUS`.
  */
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { environmentsEncryptionKeyring } from "@opengeni/config";
 import {
   CreateVaultItemRequest,
   CreateVaultRequest,
@@ -150,13 +150,13 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
   const vaults = (): VaultService =>
     (service ??= createVaultService({
       db: deps.db,
-      encryptionKey: environmentsEncryptionKeyBytes(deps.settings) ?? null,
+      encryptionKey: environmentsEncryptionKeyring(deps.settings) ?? null,
     }));
   /** Connected-vault values are read live through the request's providers (W5). */
   const vaultsWithProviders = (actor: VaultRequestActor, workspaceId: string): VaultService =>
     createVaultService({
       db: deps.db,
-      encryptionKey: environmentsEncryptionKeyBytes(deps.settings) ?? null,
+      encryptionKey: environmentsEncryptionKeyring(deps.settings) ?? null,
       providers: vaultProviderRegistryFor(deps, { workspaceId, subjectId: actor.grant.subjectId }),
     });
 
@@ -344,7 +344,7 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   const approvalDeps = (): VaultServiceDeps => ({
     db: deps.db,
-    encryptionKey: environmentsEncryptionKeyBytes(deps.settings) ?? null,
+    encryptionKey: environmentsEncryptionKeyring(deps.settings) ?? null,
   });
 
   app.get(`${PREFIX}/vaults/:vaultId/items/:itemId/approval`, (c) =>

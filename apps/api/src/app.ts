@@ -1,6 +1,6 @@
 import {
   codeSearchDeploymentPolicy,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   resolveBetterAuthVerificationSecrets,
 } from "@opengeni/config";
 import { type ErrorCode, OPENGENI_CORRELATION_HEADER } from "@opengeni/contracts";
@@ -25,6 +25,7 @@ import {
   configureChildLifecycleNotices,
   configureCodeSearchDeploymentPolicy,
   configurePolicyPredecessorResolver,
+  configureSessionSecretRedactionKeys,
   configureStoredCommandOutputRedaction,
   configureWorkspaceControlRequestLockTimeoutMs,
   reapExpiredManagedAuthSessionSets,
@@ -47,7 +48,6 @@ import {
   failureDiagnostic,
 } from "@opengeni/observability";
 import { createObjectStorage } from "@opengeni/storage";
-import { configureSecretRedactionKey } from "@opengeni/vaults";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { compress } from "hono/compress";
@@ -369,7 +369,7 @@ export function createAppComposition(
 
   // Saved secret values in tool output are fingerprinted with this key, the
   // same in every API and worker process (docs/secrets.md).
-  configureSecretRedactionKey(environmentsEncryptionKeyBytes(deps.settings));
+  configureSessionSecretRedactionKeys(environmentsEncryptionKeyring(deps.settings));
 
   configureStoredCommandOutputRedaction({
     enabled: deps.settings.storedCommandOutputRedactionEnabled,
@@ -1000,7 +1000,7 @@ export function createAppComposition(
 
   const interactionSecrets = createVaultInteractionSecretsPort({
     db: routeDeps.db,
-    encryptionKey: environmentsEncryptionKeyBytes(routeDeps.settings) ?? null,
+    encryptionKey: environmentsEncryptionKeyring(routeDeps.settings) ?? null,
     providersFor: (workspaceId, subjectId, principal) =>
       vaultProviderRegistryFor(routeDeps, {
         workspaceId,

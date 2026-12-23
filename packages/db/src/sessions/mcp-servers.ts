@@ -1,3 +1,4 @@
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import {
   type McpServerConnectionRef,
   type SessionGoalStatus,
@@ -392,7 +393,7 @@ export async function listSessionMcpServersForRun(
   workspaceId: string,
   sessionId: string,
   attemptId: string,
-  encryptionKey: Uint8Array | null,
+  encryptionKey: EnvironmentsEncryptionKey | null,
 ): Promise<SessionMcpServerForRun[]> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [attempt] = await scopedDb

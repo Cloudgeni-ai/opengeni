@@ -70,8 +70,9 @@ export function wrapBrowserStateDataKey(
   }
 }
 
+/** `rootKeys` is the current root key, with the previous one while it is replaced. */
 export function unwrapBrowserStateDataKey(
-  rootKey: Uint8Array,
+  rootKeys: Uint8Array | { current: Uint8Array; previous: Uint8Array | null },
   wrapped: string,
   scopeInput: BrowserStateArtifactScope,
 ): Buffer {
@@ -88,17 +89,24 @@ export function unwrapBrowserStateDataKey(
   );
   const ciphertext = payload.subarray(0, DATA_KEY_BYTES);
   const tag = payload.subarray(DATA_KEY_BYTES);
-  const wrappingKey = browserStateWrappingKey(rootKey, scope);
-  try {
-    const decipher = createDecipheriv("aes-256-gcm", wrappingKey, iv);
-    decipher.setAAD(wrapAad(scope));
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  } catch {
-    throw new Error("browser state data-key decryption failed");
-  } finally {
-    wrappingKey.fill(0);
+  const candidates =
+    rootKeys instanceof Uint8Array
+      ? [rootKeys]
+      : [rootKeys.current, ...(rootKeys.previous ? [rootKeys.previous] : [])];
+  for (const rootKey of candidates) {
+    const wrappingKey = browserStateWrappingKey(rootKey, scope);
+    try {
+      const decipher = createDecipheriv("aes-256-gcm", wrappingKey, iv);
+      decipher.setAAD(wrapAad(scope));
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    } catch {
+      // Not wrapped under this key.
+    } finally {
+      wrappingKey.fill(0);
+    }
   }
+  throw new Error("browser state data-key decryption failed");
 }
 
 export function browserStateObjectKey(workspaceIdInput: string, operationIdInput: string): string {

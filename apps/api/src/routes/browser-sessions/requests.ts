@@ -1,5 +1,5 @@
-import {
-  environmentsEncryptionKeyBytes,
+import { type EnvironmentsEncryptionKeyring,
+  environmentsEncryptionKeyring,
   resolveFirstPartyDelegationSecret,
   sandboxComputePolicy,
   sandboxWarmRateMicrosPerSecond,
@@ -217,10 +217,10 @@ export async function prepareBrowserArtifactRestore(
   if (artifact.sizeBytes > objectStorage.maxSinglePutSizeBytes) {
     throw new BrowserIdentityStateError("Browser state artifact exceeds the supported byte limit");
   }
-  const rootKey = requireBrowserStateRoot(deps);
+  const rootKeys = requireBrowserStateKeyring(deps);
   let dataKey: Buffer;
   try {
-    dataKey = unwrapBrowserStateDataKey(rootKey, artifact.encryptedDataKey, {
+    dataKey = unwrapBrowserStateDataKey(rootKeys, artifact.encryptedDataKey, {
       accountId: grant.accountId,
       workspaceId: session.workspaceId,
       objectKey: artifact.objectKey,
@@ -232,7 +232,8 @@ export async function prepareBrowserArtifactRestore(
       cause: error,
     });
   } finally {
-    rootKey.fill(0);
+    rootKeys.current.fill(0);
+    rootKeys.previous?.fill(0);
   }
   const aad = browserStateArtifactAad({
     accountId: grant.accountId,
@@ -577,15 +578,23 @@ export function browserAuthorityRoot(deps: ApiRouteDeps): string {
   return root;
 }
 
-export function requireBrowserStateRoot(deps: ApiRouteDeps): Buffer {
-  const configured = environmentsEncryptionKeyBytes(deps.settings);
+/** Every key a stored browser state data key may be wrapped under. */
+function requireBrowserStateKeyring(deps: ApiRouteDeps): EnvironmentsEncryptionKeyring {
+  const configured = environmentsEncryptionKeyring(deps.settings);
   if (!configured) {
     throw new HTTPException(503, {
       message: "browser state encryption is not configured",
     });
   }
-  const root = Buffer.from(configured);
-  configured.fill(0);
+  return configured;
+}
+
+/** The current key: what new data keys are derived from and wrapped under. */
+export function requireBrowserStateRoot(deps: ApiRouteDeps): Buffer {
+  const configured = requireBrowserStateKeyring(deps);
+  const root = Buffer.from(configured.current);
+  configured.current.fill(0);
+  configured.previous?.fill(0);
   return root;
 }
 

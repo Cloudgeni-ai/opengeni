@@ -8,7 +8,7 @@
  */
 import type { VaultProviderRegistry } from "@opengeni/vaults";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   SecretReferenceError,
   collectReferencesDeep,
@@ -71,7 +71,7 @@ export function workspaceGatewaySecretArguments(input: {
     | ((subjectId: string | null, site?: SiteSecretContext | null) => VaultProviderRegistry)
     | undefined;
 }): ToolGatewayArgumentResolver {
-  const encryptionKey = environmentsEncryptionKeyBytes(input.settings) ?? null;
+  const encryptionKey = environmentsEncryptionKeyring(input.settings) ?? null;
   return async (call) => {
     // Hand-off tools (sessions, messages, schedules, goals, notes, Knowledge,
     // artifacts, notifications) keep reference text and need no secrets:use.

@@ -82,6 +82,11 @@ export type SecretRedactionEntry = {
    * characters. Absent or 0 for every other form.
    */
   edges?: number;
+  /**
+   * The key the entry was computed with, when it is not the reader's own: a
+   * retired one, from before the server secret was replaced.
+   */
+  key?: SecretRedactionKey;
 };
 
 export type SecretRedactionSpan = { start: number; end: number; label: string };
@@ -91,8 +96,8 @@ export type SecretRedactionSpan = { start: number; end: number; label: string };
  * sealed with AES-256-GCM under a key derived from the same server secret.
  * Unsealed, those three are linear hashes of a few characters and give away
  * short values to anyone who can read them, so they never leave a process
- * in the clear. `keyId` names the key, so rows of a rotated key are skipped
- * knowingly.
+ * in the clear. `keyId` names the key, so rows of a replaced key are read
+ * with that key, and those of an unknown one are skipped knowingly.
  */
 export type SealedSecretRedactionEntry = {
   mac: string;
@@ -104,6 +109,19 @@ export type SealedSecretRedactionEntry = {
 const SEAL_NONCE_BYTES = 12;
 const SEAL_TAG_BYTES = 16;
 const SEAL_PLAIN_BYTES = 12;
+
+/** A key derived from a server secret, from which that secret can't be computed. */
+export type SecretRedactionRoot = { root: Uint8Array };
+
+/**
+ * The derived key a server secret gives. Kept (encrypted) when the secret is
+ * replaced, because entries can't be computed again without the values.
+ */
+export function secretRedactionRoot(material: Uint8Array | string): SecretRedactionRoot {
+  return {
+    root: createHmac("sha256", Buffer.from(material)).update(KEY_LABEL).digest(),
+  };
+}
 
 /**
  * The key every entry is computed with: derived from a server secret, then
@@ -120,12 +138,19 @@ export class SecretRedactionKey {
   private readonly key: Buffer;
   private readonly sealKey: Buffer;
 
-  constructor(material: Uint8Array | string | null | undefined) {
-    const bytes =
-      material === null || material === undefined || material.length === 0
-        ? randomBytes(32)
-        : Buffer.from(material);
-    this.key = createHmac("sha256", bytes).update(KEY_LABEL).digest();
+  constructor(
+    material: Uint8Array | string | SecretRedactionRoot | null | undefined,
+    /** Keys of replaced server secrets: their entries are still read, never written. */
+    readonly retired: readonly SecretRedactionKey[] = [],
+  ) {
+    if (material !== null && typeof material === "object" && "root" in material) {
+      if (material.root.length !== 32) throw new Error("a derived redaction key is 32 bytes");
+      this.key = Buffer.from(material.root);
+    } else {
+      this.key = Buffer.from(
+        secretRedactionRoot(material && material.length > 0 ? material : randomBytes(32)).root,
+      );
+    }
     this.base = (this.hmac("base").readUInt32BE(0) | 1) >>> 0;
     this.keyId = this.hmac("key id").subarray(0, 8).toString("hex");
     this.sealKey = this.hmac("seal");
@@ -160,9 +185,21 @@ export class SecretRedactionKey {
     };
   }
 
-  /** The entry, or null when it was sealed with another key or was altered. */
+  /** Whether a stored row was sealed with this key or a retired one. */
+  knows(keyId: string): boolean {
+    return keyId === this.keyId || this.retired.some((key) => key.keyId === keyId);
+  }
+
+  /**
+   * The entry, or null when it was sealed with an unknown key or was altered.
+   * One sealed with a retired key names that key.
+   */
   unseal(stored: SealedSecretRedactionEntry): SecretRedactionEntry | null {
-    if (stored.keyId !== this.keyId) return null;
+    if (stored.keyId !== this.keyId) {
+      const key = this.retired.find((candidate) => candidate.keyId === stored.keyId);
+      const entry = key?.unseal(stored);
+      return key && entry ? { ...entry, key } : null;
+    }
     try {
       const bytes = Buffer.from(stored.sealed, "base64url");
       if (bytes.length !== SEAL_NONCE_BYTES + SEAL_PLAIN_BYTES + SEAL_TAG_BYTES) return null;
@@ -194,7 +231,10 @@ export class SecretRedactionKey {
 
   /** The key for one scope, such as a workspace. */
   scoped(scope: string): SecretRedactionKey {
-    return new SecretRedactionKey(this.hmac(`scope\0${scope}`));
+    return new SecretRedactionKey(
+      this.hmac(`scope\0${scope}`),
+      this.retired.map((key) => key.scoped(scope)),
+    );
   }
 
   mac(text: string): string {
@@ -284,7 +324,6 @@ function isValidEdges(edges: number): boolean {
   return Number.isInteger(edges) && edges >= 0 && edges < 16 && edges >> 2 < 3 && (edges & 3) < 3;
 }
 
-let configuredMaterial: Buffer | null = null;
 let configuredKey: SecretRedactionKey | null = null;
 let processKey: SecretRedactionKey | null = null;
 const workspaceKeys = new Map<string, SecretRedactionKey>();
@@ -294,19 +333,33 @@ const WORKSPACE_KEY_CACHE_LIMIT = 512;
  * Set the server secret entries are computed with, once at process start
  * (the environments encryption key). Every process that resolves secrets or
  * stores command output must use the same one; without it entries are kept
- * in memory only, under a random per-process key.
+ * in memory only, under a random per-process key. Entries made with a
+ * `retired` secret, or its derived key, are still read.
  */
-export function configureSecretRedactionKey(material: Uint8Array | string | null | undefined) {
-  const bytes = material && material.length > 0 ? Buffer.from(material) : null;
-  if (
-    bytes === configuredMaterial ||
-    (bytes && configuredMaterial && bytes.equals(configuredMaterial))
-  ) {
-    return;
-  }
-  configuredMaterial = bytes;
-  configuredKey = bytes ? new SecretRedactionKey(bytes) : null;
+export function configureSecretRedactionKey(
+  material: Uint8Array | string | null | undefined,
+  retired: readonly (Uint8Array | string | SecretRedactionRoot)[] = [],
+) {
+  const next =
+    material && material.length > 0
+      ? new SecretRedactionKey(
+          material,
+          retired.map((each) => new SecretRedactionKey(each)),
+        )
+      : null;
+  // The same keys again: scoped keys in use stay valid.
+  if (keyIds(next) === keyIds(configuredKey)) return;
+  configuredKey = next;
   workspaceKeys.clear();
+}
+
+function keyIds(key: SecretRedactionKey | null): string {
+  return key ? [key, ...key.retired].map((each) => each.keyId).join() : "";
+}
+
+/** The ID stored with a server secret's derived key. */
+export function secretRedactionRootId(root: SecretRedactionRoot): string {
+  return new SecretRedactionKey(root).keyId;
 }
 
 /** Whether entries can be shared through the database (a server secret is set). */
@@ -314,12 +367,17 @@ export function secretRedactionKeyConfigured(): boolean {
   return configuredKey !== null;
 }
 
+/** What a key is scoped with for one workspace. */
+export function secretRedactionWorkspaceScope(workspaceId: string): string {
+  return `workspace\0${workspaceId}`;
+}
+
 /** The workspace's key: the configured one, else this process's random one. */
 export function secretRedactionKeyForWorkspace(workspaceId: string): SecretRedactionKey {
   let key = workspaceKeys.get(workspaceId);
   if (key) return key;
   const root = configuredKey ?? (processKey ??= new SecretRedactionKey(null));
-  key = root.scoped(`workspace\0${workspaceId}`);
+  key = root.scoped(secretRedactionWorkspaceScope(workspaceId));
   workspaceKeys.set(workspaceId, key);
   while (workspaceKeys.size > WORKSPACE_KEY_CACHE_LIMIT) {
     workspaceKeys.delete(workspaceKeys.keys().next().value!);
@@ -545,6 +603,8 @@ export class SecretOutputRedactor {
   /** Markers this redactor writes. */
   private readonly markers = new Set<string>();
   private count = 0;
+  /** Entries computed with other (retired) keys, each matched with its own. */
+  private readonly retired = new Map<string, SecretOutputRedactor>();
 
   constructor(
     readonly key: SecretRedactionKey,
@@ -555,7 +615,9 @@ export class SecretOutputRedactor {
 
   /** Number of distinct texts matched. */
   get size(): number {
-    return this.count;
+    let size = this.count;
+    for (const redactor of this.retired.values()) size += redactor.size;
+    return size;
   }
 
   /** Adds entries; returns how many were new. */
@@ -563,6 +625,16 @@ export class SecretOutputRedactor {
     let added = 0;
     for (const entry of entries) {
       if (!isValidSecretRedactionEntry(entry)) continue;
+      if (entry.key && entry.key.keyId !== this.key.keyId) {
+        let redactor = this.retired.get(entry.key.keyId);
+        if (!redactor) {
+          redactor = new SecretOutputRedactor(entry.key);
+          this.retired.set(entry.key.keyId, redactor);
+        }
+        added += redactor.add([entry]);
+        this.markers.add(secretRedactionMarker(entry.label.slice(0, MAX_LABEL_CHARS)));
+        continue;
+      }
       let groups = this.groups.get(entry.anchor);
       if (!groups) {
         groups = [];
@@ -627,6 +699,25 @@ export class SecretOutputRedactor {
    * recognise a copy stored by a writer that knew only some of them).
    */
   matches(text: string): SecretRedactionSpan[] {
+    const own = this.ownMatches(text);
+    if (this.retired.size === 0) return own;
+    const all = new Map<string, SecretRedactionSpan>();
+    const add = (spans: readonly SecretRedactionSpan[]) => {
+      for (const span of spans) {
+        // A value delivered before and after the replacement matches twice.
+        const id = `${span.start}:${span.end}`;
+        if (!all.has(id)) all.set(id, span);
+      }
+    };
+    add(own);
+    for (const redactor of this.retired.values()) add(redactor.matches(text));
+    return [...all.values()].sort(
+      (left, right) => left.start - right.start || right.end - left.end,
+    );
+  }
+
+  /** The matches of the entries computed with this redactor's own key. */
+  private ownMatches(text: string): SecretRedactionSpan[] {
     if (this.count === 0 || text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return [];
     const { base, dropFactor } = this.key;
     const anchors = this.anchors;
@@ -730,7 +821,7 @@ export class SecretOutputRedactor {
    * identity; binary parts (images, files, data URLs) are left alone.
    */
   redact<T>(value: T): T {
-    if (this.count === 0) return value;
+    if (this.size === 0) return value;
     return this.redactValue(value, 0) as T;
   }
 
@@ -844,7 +935,7 @@ export class SecretOutputRedactor {
    * returned redacted like a result.
    */
   redactError<T>(error: T): T {
-    if (this.count === 0) return error;
+    if (this.size === 0) return error;
     if (!(error instanceof Error)) return this.redact(error);
     this.redactErrorFields(error, new Set(), 0);
     // A frozen error, or one whose message is a getter, keeps its text: throw

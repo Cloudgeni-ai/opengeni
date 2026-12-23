@@ -1,3 +1,4 @@
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import {
   type CreateOrgToolServerRequest,
   ORG_TOOL_SERVERS_PER_ORGANIZATION_MAX,
@@ -70,17 +71,17 @@ function mapToolServer(row: ToolServerRow): OrgToolServer {
   };
 }
 
-export function requireKey(key: Uint8Array | null): Uint8Array {
+export function requireKey(key: EnvironmentsEncryptionKey | null): EnvironmentsEncryptionKey {
   if (!key) throw new OrgAgentEncryptionUnavailableError();
   return key;
 }
 
-function encryptHeaders(key: Uint8Array | null, headers: Record<string, string>): string {
+function encryptHeaders(key: EnvironmentsEncryptionKey | null, headers: Record<string, string>): string {
   return encryptEnvironmentValue(requireKey(key), JSON.stringify(headers));
 }
 
 function encryptOAuthRefresh(
-  key: Uint8Array | null,
+  key: EnvironmentsEncryptionKey | null,
   input: { tokenUrl: string; clientId: string; clientSecret?: string | undefined },
 ): StoredOAuthRefresh {
   return {
@@ -154,7 +155,7 @@ export async function createOrgToolServer(
     accountId: string;
     actor: OrgAgentActor;
     request: CreateOrgToolServerRequest;
-    encryptionKey: Uint8Array | null;
+    encryptionKey: EnvironmentsEncryptionKey | null;
   },
 ): Promise<OrgToolServer> {
   const request = input.request;
@@ -223,7 +224,7 @@ export async function updateOrgToolServer(
     key: string;
     actor: OrgAgentActor;
     request: UpdateOrgToolServerRequest;
-    encryptionKey: Uint8Array | null;
+    encryptionKey: EnvironmentsEncryptionKey | null;
   },
 ): Promise<OrgToolServer> {
   const request = input.request;
@@ -394,7 +395,7 @@ export type OrgToolServerWithSecrets = {
 };
 
 export function decodeOrgToolServerSecrets(
-  key: Uint8Array | null,
+  key: EnvironmentsEncryptionKey | null,
   row: { shared_headers_encrypted: string | null; oauth_refresh: unknown },
 ): Pick<OrgToolServerWithSecrets, "sharedHeaders" | "oauthRefresh"> {
   const oauth = storedOAuthRefresh(row.oauth_refresh);
@@ -420,7 +421,7 @@ export function decodeOrgToolServerSecrets(
 
 export async function readOrgToolServersWithSecrets(
   tx: Database,
-  input: { accountId: string; keys: readonly string[]; encryptionKey: Uint8Array | null },
+  input: { accountId: string; keys: readonly string[]; encryptionKey: EnvironmentsEncryptionKey | null },
 ): Promise<OrgToolServerWithSecrets[]> {
   if (input.keys.length === 0) return [];
   const rows = await rawRows<ToolServerRow>(
@@ -436,7 +437,7 @@ export async function readOrgToolServersWithSecrets(
 
 export async function getOrgToolServerWithSecrets(
   db: Database,
-  input: { accountId: string; key: string; encryptionKey: Uint8Array | null },
+  input: { accountId: string; key: string; encryptionKey: EnvironmentsEncryptionKey | null },
 ): Promise<OrgToolServerWithSecrets | null> {
   const [server] = await withAccountRls(db, input.accountId, (tx) =>
     readOrgToolServersWithSecrets(tx, { ...input, keys: [input.key] }),

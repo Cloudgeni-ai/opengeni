@@ -37,7 +37,7 @@ import { SLOW_TURN_SETTLEMENT_MS } from "./phase-timer";
 import { deliverChildRequiresActionToParent } from "../parent-wake";
 import {
   assertTurnExecutionPolicyMatchesConfigV1,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   settingsForAcceptedSubscriptionTurn,
   resolveTurnExecutionPolicyV1,
   withCurrentSandboxBackend,
@@ -460,7 +460,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     accountId: input.accountId,
     workspaceId: input.workspaceId,
     claudeSubscriptionEnabled: deploymentCatalogSettings.claudeSubscriptionEnabled,
-    loadOrganizationCredentials: environmentsEncryptionKeyBytes(deploymentCatalogSettings) !== null,
+    loadOrganizationCredentials: environmentsEncryptionKeyring(deploymentCatalogSettings) !== null,
     ...(recheckExhaustedAnthropicKeys ? { recheckExhaustedAnthropicKeys: true } : {}),
   });
   void providerInputsRead.catch(() => undefined);

@@ -4,7 +4,7 @@
  * `secrets` capability off the resolver is disabled and every surface passes
  * references through literally (AG-4).
  */
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   VAULT_LIMITS,
   type ResolvedAgentConfig,
@@ -115,7 +115,7 @@ export function attemptSecretResolver(input: AttemptSecretInput): SecretResolver
   return createSecretResolver(
     {
       db: input.db,
-      encryptionKey: environmentsEncryptionKeyBytes(input.settings) ?? null,
+      encryptionKey: environmentsEncryptionKeyring(input.settings) ?? null,
       ...(input.vaultAccess ? { providers: input.vaultAccess.providers } : {}),
     },
     attemptPrincipal(input),

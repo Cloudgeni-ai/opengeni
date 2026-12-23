@@ -1,3 +1,4 @@
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import {
   isValidSecretName,
   VAULT_DEFAULT_PRIMARY_FIELD,
@@ -559,7 +560,7 @@ export function databaseProviderMirrorStore(
   context: VaultDbContext,
   vaultId: string,
   expectedCacheEpoch: string,
-  encryptionKey: Uint8Array | null = null,
+  encryptionKey: EnvironmentsEncryptionKey | null = null,
 ): ProviderMirrorStore {
   return {
     async settleRefresh(update, plan) {
@@ -634,7 +635,7 @@ export function databaseProviderMirrorStore(
  */
 export async function syncLinkedProviderVault(input: {
   db: Database;
-  encryptionKey?: Uint8Array | null;
+  encryptionKey?: EnvironmentsEncryptionKey | null;
   context: VaultDbContext;
   vaultId: string;
   providers: VaultProviderRegistry;
@@ -857,7 +858,7 @@ export type LinkedVaultRefreshReport = {
  */
 export async function refreshLinkedVaults(input: {
   db: Database;
-  encryptionKey?: Uint8Array | null;
+  encryptionKey?: EnvironmentsEncryptionKey | null;
   context: VaultDbContext;
   vaults: readonly LinkedVaultFreshness[];
   providers: VaultProviderRegistry;
@@ -953,7 +954,7 @@ export async function refreshLinkedVaults(input: {
  */
 export async function refreshStaleLinkedVaults(input: {
   db: Database;
-  encryptionKey?: Uint8Array | null;
+  encryptionKey?: EnvironmentsEncryptionKey | null;
   context: VaultDbContext;
   vaults: readonly LinkedVaultFreshness[];
   providers: VaultProviderRegistry;

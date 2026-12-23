@@ -12,7 +12,7 @@ import {
 } from "@opengeni/core";
 import {
   calculateVideoGenerationCreditCostMicros,
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   type Settings,
 } from "@opengeni/config";
 import { VideoGenerationCapacityError, VideoGenerationCreditError } from "@opengeni/db";
@@ -118,7 +118,7 @@ export function videoPolicyCardPrice(settings: Settings, args: unknown): string 
 /** False when this deployment can't make a video for any workspace. */
 export function videoGenerationSupported(settings: Settings): boolean {
   // Every funding source stores an encrypted credential with the operation.
-  return environmentsEncryptionKeyBytes(settings) !== null;
+  return environmentsEncryptionKeyring(settings) !== null;
 }
 
 /**

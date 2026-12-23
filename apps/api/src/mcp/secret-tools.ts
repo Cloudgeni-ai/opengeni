@@ -33,7 +33,7 @@ import {
   type ApiRouteDeps,
   type VaultService,
 } from "@opengeni/core";
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { environmentsEncryptionKeyring } from "@opengeni/config";
 import { isVaultProviderError } from "@opengeni/vaults";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
@@ -101,7 +101,7 @@ export function registerSecretTools(
       if (!service) {
         service = createVaultService({
           db: deps.db,
-          encryptionKey: environmentsEncryptionKeyBytes(deps.settings) ?? null,
+          encryptionKey: environmentsEncryptionKeyring(deps.settings) ?? null,
           providers: vaultProviderRegistryFor(deps, { workspaceId: grant.workspaceId, subjectId }),
         });
         services.set(key, service);

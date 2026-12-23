@@ -3,6 +3,7 @@
  * contract shapes. Only text-kind field values are decrypted for display;
  * every other kind stays server-side until an audited reveal or a resolve.
  */
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import {
   formatSecretReference,
   secretNameKey,
@@ -167,7 +168,7 @@ export function toVaultSummary(
   };
 }
 
-function decryptOrNull(key: Uint8Array | null, stored: string | null): string | null {
+function decryptOrNull(key: EnvironmentsEncryptionKey | null, stored: string | null): string | null {
   if (stored === null || key === null) return null;
   try {
     return decryptEnvironmentValue(key, stored);
@@ -209,7 +210,7 @@ export function vaultItemReferences(
   };
 }
 
-function usernameOf(row: VaultItemRow, key: Uint8Array | null): string | null {
+function usernameOf(row: VaultItemRow, key: EnvironmentsEncryptionKey | null): string | null {
   const field = row.fields.find(
     (candidate) => candidate.kind === "text" && secretNameKey(candidate.name) === "username",
   );
@@ -219,7 +220,7 @@ function usernameOf(row: VaultItemRow, key: Uint8Array | null): string | null {
     : null;
 }
 
-export function toVaultItemSummary(row: VaultItemRow, key: Uint8Array | null): VaultItemSummary {
+export function toVaultItemSummary(row: VaultItemRow, key: EnvironmentsEncryptionKey | null): VaultItemSummary {
   return {
     id: row.id,
     vaultId: row.vaultId,
@@ -243,7 +244,7 @@ export function toVaultItemSummary(row: VaultItemRow, key: Uint8Array | null): V
 function toVaultItemField(
   item: VaultItemRow,
   field: VaultFieldRow,
-  key: Uint8Array | null,
+  key: EnvironmentsEncryptionKey | null,
 ): VaultItemField {
   return {
     id: field.id,
@@ -259,7 +260,7 @@ function toVaultItemField(
   };
 }
 
-export function toVaultItem(row: VaultItemRow, key: Uint8Array | null): VaultItem {
+export function toVaultItem(row: VaultItemRow, key: EnvironmentsEncryptionKey | null): VaultItem {
   const textField = (name: string) => {
     const field = row.fields.find((candidate) => secretNameKey(candidate.name) === name);
     return field ? decryptOrNull(key, field.valueEncrypted) : null;

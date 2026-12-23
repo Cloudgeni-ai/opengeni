@@ -1,5 +1,5 @@
 import { CODEX_APPS_MCP_SERVER_ID } from "@opengeni/codex";
-import { type Settings, environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { type Settings, environmentsEncryptionKeyring } from "@opengeni/config";
 import type { McpPersonalConnectionDelegation } from "@opengeni/contracts";
 import {
   type ApiIntegrationRuntime,
@@ -300,7 +300,7 @@ export function settingsWithMcpCapabilityServers(
   if (enabled.length === 0) {
     return settings;
   }
-  const encryptionKey = environmentsEncryptionKeyBytes(settings);
+  const encryptionKey = environmentsEncryptionKeyring(settings);
   const existingIds = new Set(settings.mcpServers.map((server) => server.id));
   const dynamicServers = enabled
     .filter((server) => !existingIds.has(server.id))

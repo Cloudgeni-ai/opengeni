@@ -5,6 +5,7 @@
  * encrypts values before writes, decrypts display values after reads, and
  * maps rows to the contract shapes.
  */
+import { type EnvironmentsEncryptionKey } from "@opengeni/config";
 import { createHash } from "node:crypto";
 import {
   generatePassword,
@@ -315,7 +316,7 @@ function utf8Size(value: string): number {
   return Buffer.byteLength(value, "utf8");
 }
 
-function requireKey(deps: VaultServiceDeps): Uint8Array {
+function requireKey(deps: VaultServiceDeps): EnvironmentsEncryptionKey {
   if (deps.encryptionKey === null) {
     throw new VaultError(
       "encryption_key_missing",
@@ -532,7 +533,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     };
   }
 
-  function key(): Uint8Array | null {
+  function key(): EnvironmentsEncryptionKey | null {
     return deps.encryptionKey;
   }
 

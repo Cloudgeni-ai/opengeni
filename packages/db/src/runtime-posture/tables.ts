@@ -384,6 +384,8 @@ export const FORCE_RLS_TABLES = [
   "remember_knowledge_confirmation_receipts",
   "remember_knowledge_memory_materializations",
   "retained_screenshot_artifacts",
+  // 2160: derived hiding keys of replaced encryption keys.
+  "retired_secret_redaction_keys",
   // 1884: retired group IDs must not be admitted again after tree deletion.
   "retired_session_sandbox_groups",
   "rig_changes",
@@ -1151,6 +1153,8 @@ export const RUNTIME_READ_ONLY_TABLES = [
   "preference_registry_snapshots",
   "promotion_decisions",
   "promotion_enforcement",
+  // 2160_replaceable_encryption_key: written by the operator's replacement command only.
+  "retired_secret_redaction_keys",
   "session_tenancy_activations",
   "session_work_claims",
   "site_hostname_holds",

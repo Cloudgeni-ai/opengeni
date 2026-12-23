@@ -1,3 +1,4 @@
+import { type EnvironmentsEncryptionKey, acceptedEncryptionKeys } from "@opengeni/config";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   MAX_PROJECTED_TEXT,
@@ -89,7 +90,7 @@ export function assertSlackReactionCheckpointBinding(
 export function parseSlackReactionContextCheckpoint(
   value: unknown,
   expectedBinding: SlackReactionContextCheckpointBinding,
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
   nowMs = Date.now(),
 ): SlackReactionContextCheckpoint {
   const checkpoint = slackRecord(value);
@@ -216,10 +217,15 @@ export function parseSlackReactionContextCheckpoint(
       messages,
     },
   };
-  const expectedSignature = slackReactionContextCheckpointSignature(unsigned, key);
   const actualBytes = Buffer.from(signature, "utf8");
-  const expectedBytes = Buffer.from(expectedSignature, "utf8");
-  if (actualBytes.length !== expectedBytes.length || !timingSafeEqual(actualBytes, expectedBytes)) {
+  const verified = acceptedEncryptionKeys(key).some((candidate) => {
+    const expected = Buffer.from(
+      slackReactionContextCheckpointSignature(unsigned, candidate),
+      "utf8",
+    );
+    return actualBytes.length === expected.length && timingSafeEqual(actualBytes, expected);
+  });
+  if (!verified) {
     throw new SlackBotProviderError("reaction_checkpoint_invalid");
   }
   return { ...unsigned, signature };

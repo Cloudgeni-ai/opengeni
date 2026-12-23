@@ -7,7 +7,7 @@
  * vault, and never the reach of whoever's call it is. Every read is audited
  * as `vault.secret.used` with the connection id and never the value.
  */
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   SecretReferenceError,
   collectInvalidReferencesDeep,
@@ -99,7 +99,7 @@ export async function resolveServiceConnectionHeaders(
   const resolver = createSecretResolver(
     {
       db: deps.db,
-      encryptionKey: environmentsEncryptionKeyBytes(deps.settings) ?? null,
+      encryptionKey: environmentsEncryptionKeyring(deps.settings) ?? null,
       ...(providers ? { providers } : {}),
     },
     principal,

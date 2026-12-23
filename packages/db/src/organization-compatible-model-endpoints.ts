@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   COMPATIBLE_MODEL_NO_API_KEY,
   type CompatibleModelAuthHeader,
@@ -172,7 +172,7 @@ async function endpointRow(
  * one over a key it couldn't check.
  */
 function storedHasKey(
-  key: Uint8Array | null,
+  key: EnvironmentsEncryptionKey | null,
   row: Pick<ConnectionRow, "id" | "accountId" | "credentialEncrypted">,
 ): boolean {
   if (!key || !row.credentialEncrypted) return Boolean(row.credentialEncrypted);
@@ -188,10 +188,10 @@ function storedHasKey(
 }
 
 /** The encryption key for reading key state; null (assume keys) when unset or malformed. */
-function keyStateKey(settings: Settings | undefined): Uint8Array | null {
+function keyStateKey(settings: Settings | undefined): EnvironmentsEncryptionKey | null {
   if (!settings) return null;
   try {
-    return environmentsEncryptionKeyBytes(settings);
+    return environmentsEncryptionKeyring(settings);
   } catch {
     return null;
   }
@@ -478,7 +478,7 @@ export async function loadOrganizationCompatibleEndpointCredentialForAdministrat
   settings: Settings,
   input: { organizationId: string; actorSubjectId: string; connectionId: string },
 ): Promise<{ endpoint: OrganizationCompatibleEndpoint; apiKey: string } | null> {
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) return null;
   return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
     const row = await endpointRow(scopedDb, input.organizationId, input.connectionId);
@@ -820,7 +820,7 @@ export function decryptOrganizationCompatibleEndpointKeys(
 ): (Omit<OrganizationCompatibleEndpointForWorkspace, "credentialEncrypted"> & {
   apiKey?: string;
 })[] {
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   return endpoints.map(({ credentialEncrypted, ...endpoint }) =>
     key && credentialEncrypted
       ? { ...endpoint, apiKey: decryptEnvironmentValue(key, credentialEncrypted) }
@@ -838,7 +838,7 @@ export async function loadOrganizationCompatibleEndpointApiKey(
   settings: Settings,
   input: { accountId: string; workspaceId: string; connectionId: string },
 ): Promise<string | null> {
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) return null;
   return await withRlsContext(db, input, async (scopedDb) => {
     const [row] = await scopedDb

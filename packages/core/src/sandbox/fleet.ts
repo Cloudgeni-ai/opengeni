@@ -13,7 +13,7 @@
 
 import type { VaultProviderRegistry } from "@opengeni/vaults";
 import {
-  environmentsEncryptionKeyBytes,
+  environmentsEncryptionKeyring,
   resolveFirstPartyDelegationVerificationSecrets,
   type Settings,
 } from "@opengeni/config";
@@ -1221,7 +1221,7 @@ export async function createRunOnSecretResolver(
 ): Promise<SecretResolver> {
   const session = await getSession(services.db, attempt.workspaceId, attempt.sessionId);
   return createSecretResolver(
-    { db: services.db, encryptionKey: environmentsEncryptionKeyBytes(services.settings) ?? null },
+    { db: services.db, encryptionKey: environmentsEncryptionKeyring(services.settings) ?? null },
     { kind: "attempt", ...attempt },
     {
       capabilityEnabled: session?.agent

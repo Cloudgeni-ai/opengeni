@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { environmentsEncryptionKeyring } from "@opengeni/config";
 import { hasOpenGeniSlackFileUploadScope } from "@opengeni/contracts";
 import { readResponseBodyBounded } from "@opengeni/network";
 import {
@@ -540,7 +540,7 @@ export class SlackBotFiles extends SlackBotDirectory {
     limit?: number;
     cursor?: string;
   }): SlackFilesListPage {
-    const key = environmentsEncryptionKeyBytes(this.settings);
+    const key = environmentsEncryptionKeyring(this.settings);
     if (!key) throw new Error("connection encryption is not configured");
     return resolveSlackFilesListPage(input, {
       connectionId: this.connection.id,
@@ -549,7 +549,7 @@ export class SlackBotFiles extends SlackBotDirectory {
   }
 
   private fileListCursor(input: { channelId: string; count: number; page: number }): string {
-    const key = environmentsEncryptionKeyBytes(this.settings);
+    const key = environmentsEncryptionKeyring(this.settings);
     if (!key) throw new Error("connection encryption is not configured");
     return createSlackFilesListCursor(input, {
       connectionId: this.connection.id,

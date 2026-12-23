@@ -17,7 +17,7 @@ import {
   pollDeviceCode,
   startDeviceCode,
 } from "@opengeni/codex";
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { environmentsEncryptionKeyring } from "@opengeni/config";
 import {
   CodexSourceRequest,
   SubscriptionAccountToggleRequest,
@@ -331,7 +331,7 @@ function registerOrganizationCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
         message: error instanceof CodexDeviceError ? error.message : "codex token exchange failed",
       });
     }
-    const key = environmentsEncryptionKeyBytes(settings);
+    const key = environmentsEncryptionKeyring(settings);
     if (!key) {
       throw new HTTPException(500, {
         message: "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured",
@@ -602,7 +602,7 @@ function registerWorkspaceCodexConnectRoutes(app: Hono, deps: ApiRouteDeps): voi
       });
     }
     const id = parseIdToken(tokens.idToken);
-    const key = environmentsEncryptionKeyBytes(settings);
+    const key = environmentsEncryptionKeyring(settings);
     if (!key) {
       throw new HTTPException(500, {
         message: "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured",

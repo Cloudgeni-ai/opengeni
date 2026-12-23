@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import { checkOwnSubscriptionPlan, settingsWithModelProviderCredentials } from "@opengeni/core";
 import {
   admitSessionTitleOperation,
@@ -102,7 +102,7 @@ export async function admitIndependentSessionTitle(input: {
   serviceTier?: "fast" | "priority" | "ultrafast";
 }): Promise<void> {
   if (!input.prompt.trim()) return;
-  const key = environmentsEncryptionKeyBytes(input.settings);
+  const key = environmentsEncryptionKeyring(input.settings);
   if (!key) throw new Error("Independent title requires the environment encryption key");
   const identity = await readSubscriptionCoreTurnIdentity(input.db, input);
   if (!identity) throw new Error("Title source turn is no longer accessible");
@@ -190,7 +190,7 @@ export async function reconcileSessionTitleOperation(
   // Where the attempt failed, for the content-free failure diagnostic.
   let stage: SessionTitleFailureStage = "admission";
   try {
-    const key = environmentsEncryptionKeyBytes(service.settings);
+    const key = environmentsEncryptionKeyring(service.settings);
     if (!key) throw new Error("Session title encryption key is unavailable");
     const request = SessionTitleRequest.parse(
       JSON.parse(decryptEnvironmentValue(key, operation.requestEncrypted!)),
@@ -466,7 +466,7 @@ async function completeTitle(
   request: SessionTitleRequest,
   settings: Settings,
 ) {
-  const key = environmentsEncryptionKeyBytes(service.settings)!;
+  const key = environmentsEncryptionKeyring(service.settings)!;
   const generated = SessionTitleResponse.parse(
     JSON.parse(decryptEnvironmentValue(key, operation.responseEncrypted!)),
   );

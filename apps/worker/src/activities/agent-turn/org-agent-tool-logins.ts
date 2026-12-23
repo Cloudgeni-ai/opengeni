@@ -18,8 +18,8 @@
  * records `session.tool_server.unavailable`. Secrets never reach logs,
  * events or the model.
  */
-import {
-  environmentsEncryptionKeyBytes,
+import { type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
   orgAgentsEnabledForAccount,
   type Settings,
 } from "@opengeni/config";
@@ -204,7 +204,7 @@ export async function resolveOrgAgentToolLogins(
     workspaceId: input.workspaceId,
     keys,
   });
-  const encryptionKey = environmentsEncryptionKeyBytes(input.settings);
+  const encryptionKey = environmentsEncryptionKeyring(input.settings);
   const now = input.now ?? Date.now;
   const record = (source: OrgAgentCredentialSource, outcome: OrgAgentCredentialOutcome) =>
     recordOrgAgentCredentialSource(input.observability, source, outcome);
@@ -326,7 +326,7 @@ export async function resolveOrgAgentToolLogins(
 }
 
 function decryptHeaders(
-  key: Uint8Array | null,
+  key: EnvironmentsEncryptionKey | null,
   encrypted: string | null,
 ): Record<string, string> | null {
   if (!key || !encrypted) return null;
@@ -354,11 +354,11 @@ type StoredLogin =
 async function storedLoginHeaders(
   input: OrgAgentToolLoginsInput,
   toolServer: OrgToolServerRuntime,
-  encryptionKey: ReturnType<typeof environmentsEncryptionKeyBytes>,
+  encryptionKey: ReturnType<typeof environmentsEncryptionKeyring>,
   now: () => number,
 ): Promise<StoredLogin> {
   if (!encryptionKey || !input.endUserSubjectId) return { kind: "missing" };
-  const key: Uint8Array = encryptionKey;
+  const key: EnvironmentsEncryptionKey = encryptionKey;
   const scope = {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -432,7 +432,7 @@ async function storedLoginHeaders(
 async function refreshOAuthLogin(
   input: OrgAgentToolLoginsInput,
   toolServer: OrgToolServerRuntime,
-  encryptionKey: Uint8Array,
+  encryptionKey: EnvironmentsEncryptionKey,
   current: EndUserToolCredentialRow,
   now: () => number,
 ): Promise<{ materialEncrypted: string; expiresAt: Date | null } | null> {

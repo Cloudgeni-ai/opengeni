@@ -22,7 +22,7 @@
  * - Nothing here reads or writes the chat session binding beyond the
  *   candidate order's explicit choice.
  */
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   readSubscriptionCoreSessionOwner,
   subscriptionCoreOperationConnections,
@@ -66,7 +66,7 @@ export async function subscriptionCoreVideoGenerationCredentialLease(
   fundingSource: VideoGenerationCredentialLease["fundingSource"],
   context: SessionContext,
 ): Promise<VideoGenerationCredentialLease | null> {
-  const encryptionKey = environmentsEncryptionKeyBytes(settings);
+  const encryptionKey = environmentsEncryptionKeyring(settings);
   if (!encryptionKey) return null;
   const scope = await sessionScope(db, context);
   if (!scope) return null;

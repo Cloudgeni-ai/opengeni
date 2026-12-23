@@ -13,7 +13,7 @@
  * serialize refresh on the same per-connection key as chat refresh.
  */
 import { sql } from "drizzle-orm";
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   accessTokenExpiry,
   CODEX_CLIENT_VERSION,
@@ -317,8 +317,8 @@ type AppsCredential = {
   lastRefreshAt: Date | null;
 };
 
-function encryptionKey(settings: Settings): Uint8Array {
-  const key = environmentsEncryptionKeyBytes(settings);
+function encryptionKey(settings: Settings): EnvironmentsEncryptionKey {
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) {
     throw new Error(
       "core Codex credential present but OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured",
@@ -327,7 +327,7 @@ function encryptionKey(settings: Settings): Uint8Array {
   return key;
 }
 
-function decodeTokens(key: Uint8Array, encrypted: string): AppsCredential["tokens"] {
+function decodeTokens(key: EnvironmentsEncryptionKey, encrypted: string): AppsCredential["tokens"] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(decryptEnvironmentValue(key, encrypted));
@@ -355,7 +355,7 @@ type AppsTarget = { accountId: string; workspaceId: string; connectionId: string
 
 async function loadAppsCredential(
   db: Database,
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
   target: AppsTarget,
 ): Promise<AppsCredential> {
   const row = await withRlsContext(
@@ -417,7 +417,7 @@ export type SubscriptionCoreCodexAppsDeps = {
  */
 async function refreshAppsCredential(
   db: Database,
-  key: Uint8Array,
+  key: EnvironmentsEncryptionKey,
   target: AppsTarget,
   observedRefreshGeneration: number,
   deps: SubscriptionCoreCodexAppsDeps,

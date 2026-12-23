@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { requireEnvironmentEncryption } from "@opengeni/core";
-import { ClaudeSubscriptionCredential, type Settings } from "@opengeni/config";
+import { currentEncryptionKey, ClaudeSubscriptionCredential, type Settings } from "@opengeni/config";
 import { HTTPException } from "hono/http-exception";
 
 const ANTHROPIC_API_KEY_EMPTY_MESSAGE = "Enter an Anthropic API key.";
@@ -110,7 +110,7 @@ export function prepareClaudeSubscriptionCredential(
       token,
       identity: identity ?? {
         accountUuid: "",
-        deviceId: createHmac("sha256", requireEnvironmentEncryption(settings))
+        deviceId: createHmac("sha256", currentEncryptionKey(requireEnvironmentEncryption(settings)))
           .update("claude-device:" + scope)
           .digest("hex"),
       },

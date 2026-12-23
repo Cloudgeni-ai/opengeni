@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import {
   ID_JAG_GRANT_PROFILE,
   ID_JAG_JWT_TYPE,
@@ -218,7 +218,7 @@ export async function mintWorkspaceIdentityToken(
       "the organization has no identity issuer key yet; an organization admin creates it by saving a cloud identity",
     );
   }
-  const encryptionKey = environmentsEncryptionKeyBytes(settings);
+  const encryptionKey = environmentsEncryptionKeyring(settings);
   if (!encryptionKey) {
     throw new WorkspaceIdentityUnavailableError("credential encryption is not configured");
   }
@@ -507,8 +507,8 @@ function base64url(value: Record<string, unknown>): string {
   return Buffer.from(JSON.stringify(value)).toString("base64url");
 }
 
-function requireEncryptionKey(settings: Settings): Uint8Array {
-  const key = environmentsEncryptionKeyBytes(settings);
+function requireEncryptionKey(settings: Settings): EnvironmentsEncryptionKey {
+  const key = environmentsEncryptionKeyring(settings);
   if (!key) throw new AutoConnectUnavailableError("Credential encryption is not configured");
   return key;
 }

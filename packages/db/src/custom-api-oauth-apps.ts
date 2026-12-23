@@ -1,3 +1,4 @@
+import type { EnvironmentsEncryptionKey } from "@opengeni/config";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 
 import { withRlsContext, type Database } from "./database";
@@ -165,7 +166,7 @@ export type CustomApiAppRefreshClient = {
  */
 export async function loadCustomApiAppRefreshClient(
   db: Database,
-  key: Uint8Array | null | undefined,
+  key: EnvironmentsEncryptionKey | null | undefined,
   input: Scope & { providerDomain: string },
 ): Promise<CustomApiAppRefreshClient | null> {
   const app = await getCustomApiOAuthApp(db, input);

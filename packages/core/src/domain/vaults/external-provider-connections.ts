@@ -1,4 +1,4 @@
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
 import { isDeepStrictEqual } from "node:util";
 import {
   ExternalVaultProviderKind,
@@ -375,7 +375,7 @@ export async function externalVaultProviderForConnection(input: {
       const parsed = StoredVaultProviderCredentials.safeParse(next);
       if (!parsed.success || parsed.data.provider !== loaded.details.provider) throw unavailable();
       const credentials = parsed.data;
-      const key = environmentsEncryptionKeyBytes(input.settings);
+      const key = environmentsEncryptionKeyring(input.settings);
       if (!key)
         throw new VaultProviderError(
           "provider_unavailable",

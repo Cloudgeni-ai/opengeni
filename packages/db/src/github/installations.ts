@@ -1,3 +1,4 @@
+import { type EnvironmentsEncryptionKey } from "@opengeni/config";
 import type { GitHubInstallationAuthorityKind, GitHubRepositoryScope } from "@opengeni/contracts";
 import { and, asc, desc, eq, inArray, lt, lte, sql } from "drizzle-orm";
 import * as schema from "../schema";
@@ -118,7 +119,7 @@ export async function bindAuthorizedGitHubInstallationRepositories(
     authorityNonce: string;
     repositoryIds: number[];
     /** The deployment's event route secret: GitHub event routes are recomputed with it. */
-    eventRouteSecret: Uint8Array | null;
+    eventRouteSecret: EnvironmentsEncryptionKey | null;
   },
 ): Promise<GitHubInstallationAccess | null> {
   if (!Number.isSafeInteger(input.installationId) || input.installationId <= 0) {
@@ -493,7 +494,7 @@ export async function deleteGitHubInstallationBinding(
     workspaceId: string;
     installationId: number;
     /** The deployment's event route secret: GitHub event routes are recomputed with it. */
-    eventRouteSecret: Uint8Array | null;
+    eventRouteSecret: EnvironmentsEncryptionKey | null;
     /** Who removed the installation from the workspace: audited in the same transaction. */
     audit?: DisconnectAuditActor | null;
     /**

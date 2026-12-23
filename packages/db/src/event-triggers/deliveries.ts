@@ -1,3 +1,4 @@
+import { type EnvironmentsEncryptionKey, acceptedEncryptionKeys } from "@opengeni/config";
 import {
   type BillingOrigin,
   type EventActor,
@@ -30,7 +31,7 @@ type DeliveryRow = typeof schema.eventDeliveries.$inferSelect;
 /** Every workspace GitHub source one GitHub App installation delivers to. */
 export async function listGitHubEventRoutes(
   db: Database,
-  routeSecret: Uint8Array,
+  routeSecret: EnvironmentsEncryptionKey,
   installationId: number,
 ): Promise<Array<{ accountId: string; workspaceId: string; sourceId: string }>> {
   return await db
@@ -43,9 +44,11 @@ export async function listGitHubEventRoutes(
     .where(
       and(
         eq(schema.eventIngressRoutes.kind, "github"),
-        eq(
+        inArray(
           schema.eventIngressRoutes.externalKey,
-          githubInstallationRouteKey(routeSecret, installationId),
+          acceptedEncryptionKeys(routeSecret).map((secret) =>
+            githubInstallationRouteKey(secret, installationId),
+          ),
         ),
       ),
     )
