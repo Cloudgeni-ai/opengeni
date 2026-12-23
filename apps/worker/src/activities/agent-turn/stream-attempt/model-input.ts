@@ -129,7 +129,6 @@ export async function prepareRunAttemptInput(run: TurnStream) {
     runCredentialsNote,
     mcpAvailabilityNote,
     attendanceNote,
-    knowledgeSourcePreparationNote,
     fileAuthoritySubjectId,
     activeSandboxBackend,
     groupBoxBackend,
@@ -247,7 +246,6 @@ export async function prepareRunAttemptInput(run: TurnStream) {
       ...(runCredentialsNote ? { runCredentialsNote } : {}),
       ...(mcpAvailabilityNote ? { mcpAvailabilityNote } : {}),
       ...(attendanceNote ? { attendanceNote } : {}),
-      ...(knowledgeSourcePreparationNote ? { knowledgeSourcePreparationNote } : {}),
       mountedFileResources: turn.resources.filter((resource) => resource.kind === "file"),
       providerApi,
       ...(compactionModeOptions.isCodexSubscriptionTurn !== true

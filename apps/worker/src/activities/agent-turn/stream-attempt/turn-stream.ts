@@ -140,7 +140,6 @@ export type TurnStreamAttemptDeps = {
   mcpAvailabilityNote: string | undefined;
   /** Turn-scoped note when the chat's attendance differs from how it started. */
   attendanceNote?: string | undefined;
-  knowledgeSourcePreparationNote?: string | undefined;
   fileAuthoritySubjectId: string | null;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
   groupBoxBackend: Settings["sandboxBackend"];
