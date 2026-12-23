@@ -45,6 +45,7 @@ import {
   modelEndpointFetch,
   modelProviderFetch,
   withModelProviderConnections,
+  withoutHeldText,
 } from "@opengeni/network";
 import {
   COMPATIBLE_MODEL_NO_API_KEY,
@@ -324,7 +325,7 @@ function openAIResponsesFetch(settings: Settings): typeof globalThis.fetch {
  */
 export function anthropicMessagesFetch(provider: ResolvedModelProvider): typeof globalThis.fetch {
   return provider.anthropic?.auth === "oauth"
-    ? globalThis.fetch
+    ? (withoutHeldText(globalThis.fetch) as typeof globalThis.fetch)
     : withModelProviderConnections(globalThis.fetch);
 }
 

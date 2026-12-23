@@ -1,4 +1,5 @@
 import { AsyncResource } from "node:async_hooks";
+import { withoutHeldText } from "./text-body";
 
 /**
  * Warm, multiplexed HTTP/2 connections to model provider origins.
@@ -14,7 +15,8 @@ import { AsyncResource } from "node:async_hooks";
  *
  * Request bodies, headers, signals and responses pass through unchanged: the
  * transport only adds the session and the protocol to the fetch init of the
- * underlying fetch, so process-level wrappers (tracing) still apply. An origin
+ * underlying fetch, so process-level wrappers (tracing) still apply. They see a
+ * large text body as a stream of the same bytes (`withoutHeldText`). An origin
  * that does not negotiate HTTP/2 is detected before any request byte is sent
  * and falls back to HTTP/1.1 over the same session. Bun refuses HTTP/2 through
  * an egress proxy (`HTTPS_PROXY` or a `proxy` option) the same way, before it
@@ -357,10 +359,13 @@ export function createModelProviderConnectionPool(
     }
   };
 
+  const currentFetch = withoutHeldText((input, init) => globalThis.fetch(input, init));
   return {
-    fetch: ((input, init) => providerFetch(undefined, input, init)) as typeof globalThis.fetch,
-    fetchVia: (base) =>
-      ((input, init) => providerFetch(base, input, init)) as typeof globalThis.fetch,
+    fetch: ((input, init) => providerFetch(currentFetch, input, init)) as typeof globalThis.fetch,
+    fetchVia: (base) => {
+      const send = withoutHeldText(base);
+      return ((input, init) => providerFetch(send, input, init)) as typeof globalThis.fetch;
+    },
     origins: () =>
       [...entries.values()].map(({ origin, protocol, keepWarmRequests, http1Fallbacks }) => ({
         origin,
