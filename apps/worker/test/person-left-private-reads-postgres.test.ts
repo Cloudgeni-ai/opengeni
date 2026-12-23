@@ -735,7 +735,11 @@ describe("work that is left after the person lost access", () => {
       // The items that carry the file, without what differs between two chats.
       return sent
         .at(-1)!
-        .input.map((item) => JSON.stringify(item).replaceAll(c.attached, "ATTACHED_FILE"))
+        .input.map((item) =>
+          JSON.stringify(item)
+            .replaceAll(c.attached, "ATTACHED_FILE")
+            .replace(/Message sent .*? UTC/, "Message sent AT_A_TIME"),
+        )
         .filter((item) => item.includes("attached line") || item.includes("attached.txt"));
     };
     const kept = await compacted(false);
