@@ -43,7 +43,8 @@ import {
 } from "@opengeni/xai-subscription";
 import { testSettings } from "@opengeni/testing/settings";
 import { ARTIFACT_ORIGIN_KEY, projectHistoryForProvider } from "../src/provider-history-adapter";
-import OpenAI from "openai";
+import OpenAI, { APIError } from "openai";
+import { classifyModelProviderFailure } from "../src/model-provider-failure";
 import {
   buildModelInstance,
   buildOpenGeniAgent,
@@ -691,6 +692,39 @@ describe("Vercel AI Gateway request fence", () => {
         message: "The selected model is temporarily unavailable.",
       },
     });
+  });
+
+  test("passes on that the context window was exceeded and when to retry, never provider text", async () => {
+    const refused = async (status: number, body: string, headers: Record<string, string> = {}) =>
+      await vercelGatewayRoutingFetch(
+        "vercel-gateway-managed",
+        (async () => new Response(body, { status, headers })) as unknown as typeof fetch,
+      )("https://ai-gateway.vercel.sh/v1/responses", {
+        method: "POST",
+        body: JSON.stringify({ model: "moonshotai/kimi-k3" }),
+      });
+    const message = "The selected model is temporarily unavailable.";
+
+    const overflow = await refused(
+      400,
+      JSON.stringify({ error: { message: "maximum context length is 200 tokens; private words" } }),
+    );
+    expect(overflow.status).toBe(400);
+    const body = (await overflow.json()) as { error: object };
+    expect(body).toEqual({
+      error: { type: "model_unavailable", code: "context_length_exceeded", message },
+    });
+    expect(
+      classifyModelProviderFailure(APIError.generate(400, body, undefined, new Headers())),
+    ).toMatchObject({ failureClass: "context_overflow" });
+
+    const other = await refused(400, "unsupported parameter");
+    expect(await other.json()).toEqual({ error: { type: "model_unavailable", message } });
+
+    const limited = await refused(429, "slow down", { "retry-after": "17", "x-private": "1" });
+    expect(limited.headers.get("retry-after")).toBe("17");
+    expect(limited.headers.get("x-private")).toBeNull();
+    expect(await limited.json()).toEqual({ error: { type: "model_unavailable", message } });
   });
 });
 

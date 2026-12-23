@@ -25,6 +25,7 @@ import {
   type AnthropicRequestSize,
   AnthropicSchemaEnforcementError,
   AnthropicSizeRecoveryExhaustedError,
+  AnthropicStreamInterruptedError,
   CompactionProviderResponseError,
   IncompleteChatCompletionError,
   type MaterializationVerificationDiagnostic,
@@ -873,6 +874,20 @@ export function baseAgentRunFailurePayload(
         : {}),
       detail: streamIdle.message,
     };
+  }
+  if (error instanceof AnthropicStreamInterruptedError) {
+    if (error.idleTimeoutMs !== undefined) {
+      return {
+        error: `The model provider stopped sending response data for ${Math.round(error.idleTimeoutMs / 1_000)}s. The same turn will retry after a short delay.`,
+        code: "provider_unavailable",
+        retryable: true,
+        timeoutClass: "idle_stream",
+        responseObserved: true,
+        detail: error.message,
+      };
+    }
+    // As for a Chat stream without terminal evidence below.
+    return { error: error.message, code: error.code, retryable: false };
   }
   if (
     status === undefined &&

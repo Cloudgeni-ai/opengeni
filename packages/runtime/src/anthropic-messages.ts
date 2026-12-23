@@ -28,6 +28,7 @@ import {
   BEDROCK_UNAUTHENTICATED,
   anthropicResponseShape,
   anthropicWritesProgressUpdates,
+  isClaudeContextOverflow,
   providerRejection,
   readErrorDetail,
 } from "./anthropic-messages/errors";
@@ -44,6 +45,10 @@ import { toolNames } from "./anthropic-messages/request-content";
 import { anthropicResponse } from "./anthropic-messages/response";
 import { requestSearchResultSources } from "./anthropic-messages/search-results";
 import { anthropicSse } from "./anthropic-messages/sse";
+import {
+  type AnthropicResponseProgress,
+  unsuccessfulAnthropicResponse,
+} from "./anthropic-messages/unsuccessful-usage";
 import {
   CLAUDE_REASONING_REPLAY_REJECTED,
   REASONING_REPLAY_REJECTION,
@@ -72,6 +77,7 @@ import { applyClaudeCodeIdentity } from "./claude-code-identity";
 import { withClaudeModelRequest } from "./claude-subscription-usage";
 import { createModelImageSizer } from "./model-image-sizing";
 import { isModelPreempted, preemptedResponseDone } from "./model-preemption";
+import { unsuccessfulModelResponseReporter } from "./model-request-capture";
 import { rememberRefusedOpaqueReasoning } from "./opaque-reasoning-replay";
 
 /** Native Messages transport; retries are owned by the worker, never hidden here. */
@@ -434,9 +440,7 @@ export class AnthropicMessagesModel implements Model {
         Math.min(this.provider.anthropic?.streamIdleTimeoutMs ?? 600000, 5000),
         request.signal,
       );
-      const contextExceeded =
-        response.status === 400 &&
-        /prompt is too long|context_length_exceeded|exceeds.*context window/i.test(detail);
+      const contextExceeded = response.status === 400 && isClaudeContextOverflow(detail);
       let providerError: unknown;
       try {
         providerError = JSON.parse(detail).error;
@@ -497,6 +501,21 @@ export class AnthropicMessagesModel implements Model {
   }
 
   async getResponse(request: ModelRequest): Promise<ModelResponse> {
+    const report = unsuccessfulModelResponseReporter();
+    const progress: AnthropicResponseProgress = { partial: {} };
+    try {
+      return await this.completeResponse(request, progress);
+    } catch (error) {
+      const unsuccessful = report && unsuccessfulAnthropicResponse(progress);
+      if (unsuccessful) await report(unsuccessful);
+      throw error;
+    }
+  }
+
+  private async completeResponse(
+    request: ModelRequest,
+    progress: AnthropicResponseProgress,
+  ): Promise<ModelResponse> {
     const names = toolNames(request);
     const searchQueries = anthropicWebSearchQueries(request.input);
     let { accountScope, replayScope } = this.requestScopes(request);
@@ -511,10 +530,13 @@ export class AnthropicMessagesModel implements Model {
       ({ accountScope, replayScope } = this.requestScopes(request));
       requestId = response.headers.get("request-id") ?? undefined;
       const message = withReplayTransformations(object(await response.json()), response);
+      progress.partial = { message, final: true };
       if (message.stop_reason === "refusal")
         throw new AnthropicProviderRejection("content_policy_violation", 200, requestId);
       this.acceptedApiKey(response);
       merged = mergePausedMessage(merged, message);
+      progress.merged = merged;
+      progress.partial = {};
       if (message.stop_reason !== "pause_turn") break;
       assertPauseContinuationAllowed(continuation);
     }
@@ -534,12 +556,34 @@ export class AnthropicMessagesModel implements Model {
   }
 
   async *getStreamedResponse(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
+    // Bound here: the cleanup below can run outside the request's async context.
+    const report = unsuccessfulModelResponseReporter();
+    const progress: AnthropicResponseProgress = { partial: {} };
+    let done = false;
+    try {
+      for await (const event of this.streamResponse(request, progress)) {
+        done ||= event.type === "response_done";
+        yield event;
+      }
+    } finally {
+      // A Steer's preemption ends with its own response_done.
+      if (report && !done && !isModelPreempted(request.signal)) {
+        const unsuccessful = unsuccessfulAnthropicResponse(progress);
+        if (unsuccessful) await report(unsuccessful);
+      }
+    }
+  }
+
+  private async *streamResponse(
+    request: ModelRequest,
+    progress: AnthropicResponseProgress,
+  ): AsyncIterable<ResponseStreamEvent> {
     const names = toolNames(request);
     const searchQueries = anthropicWebSearchQueries(request.input);
     let { accountScope, replayScope } = this.requestScopes(request);
     let merged: Json | undefined;
     let requestId: string | undefined;
-    const partial: AnthropicPartialMessage = {};
+    const { partial } = progress;
     try {
       for (let continuation = 0; ; continuation += 1) {
         const current = merged
@@ -561,6 +605,10 @@ export class AnthropicMessagesModel implements Model {
         // A pooled key out of credits moves the request to the next key.
         ({ accountScope, replayScope } = this.requestScopes(request));
         merged = mergePausedMessage(merged, streamed.message);
+        // This request now counts in `merged` alone.
+        progress.merged = merged;
+        partial.message = undefined;
+        partial.blocks = undefined;
         if (streamed.message.stop_reason !== "pause_turn") break;
         assertPauseContinuationAllowed(continuation);
       }
@@ -645,15 +693,17 @@ export class AnthropicMessagesModel implements Model {
   > {
     partial.message = undefined;
     partial.blocks = undefined;
+    partial.final = false;
     const response = await this.send(request, true);
     if (!response.body) throw new AnthropicProtocolError("Claude returned an empty stream");
     partial.requestId = response.headers.get("request-id") ?? undefined;
     // `item` is the merged response index of the message this block's text
     // belongs to: adjacent text blocks share the first block's message.
-    const blocks = new Map<number, { block: Json; json: string; stopped: boolean; item: number }>();
+    const blocks: NonNullable<AnthropicPartialMessage["blocks"]> = new Map();
     partial.blocks = blocks;
     let message: Json | undefined;
     let finalDelta = false;
+    let invalidToolInput = false;
     for await (const event of anthropicSse(
       response.body,
       this.provider.anthropic?.streamIdleTimeoutMs ?? 600000,
@@ -693,17 +743,23 @@ export class AnthropicMessagesModel implements Model {
         if (rejection) throw rejection;
         const spendCode =
           status === 400 || status === 429 ? anthropicSpendLimitCode(event.error) : undefined;
+        const contextExceeded =
+          status === 400 && !spendCode && isClaudeContextOverflow(event.error?.message);
         const code =
           spendCode ??
-          (status === 402
-            ? "anthropic_billing_error"
-            : status === 429
-              ? "rate_limit_exceeded"
-              : "anthropic_stream_error");
+          (contextExceeded
+            ? "context_length_exceeded"
+            : status === 402
+              ? "anthropic_billing_error"
+              : status === 429
+                ? "rate_limit_exceeded"
+                : "anthropic_stream_error");
         const failureMessage =
           status === undefined
             ? "Claude returned an unrecognized stream error. Automatic retries stopped."
-            : `Claude stream failed (HTTP ${status})`;
+            : contextExceeded
+              ? "Claude context window exceeded"
+              : `Claude stream failed (HTTP ${status})`;
         const cause = new AnthropicRequestError(
           failureMessage,
           status,
@@ -817,8 +873,15 @@ export class AnthropicMessagesModel implements Model {
           if (
             (state.block.type === "tool_use" || state.block.type === "server_tool_use") &&
             state.json
-          )
-            state.block.input = object(JSON.parse(state.json));
+          ) {
+            // Input cut off by the output limit is not whole JSON. The stop
+            // reason that says so comes later, so message_stop decides.
+            try {
+              state.block.input = object(JSON.parse(state.json));
+            } catch {
+              invalidToolInput = true;
+            }
+          }
           state.stopped = true;
           break;
         }
@@ -826,6 +889,7 @@ export class AnthropicMessagesModel implements Model {
           if (!message) throw new AnthropicProtocolError("Claude message_delta without a message");
           Object.assign(message, event.delta);
           message.usage = { ...message.usage, ...event.usage };
+          partial.final = true;
           if (message.stop_reason === "refusal")
             throw new AnthropicProviderRejection(
               "content_policy_violation",
@@ -854,6 +918,15 @@ export class AnthropicMessagesModel implements Model {
             .sort(([a], [b]) => a - b)
             .map(([, state]) => state.block);
           this.acceptedApiKey(response);
+          if (invalidToolInput) {
+            const requestId = response.headers.get("request-id");
+            throw new AnthropicProtocolError(
+              message.stop_reason === "max_tokens"
+                ? "Claude tool call did not finish with tool_use"
+                : "Claude tool input was not valid JSON",
+              { detail: anthropicResponseShape(message), ...(requestId ? { requestId } : {}) },
+            );
+          }
           return {
             message: withReplayTransformations(message, response),
             requestId: response.headers.get("request-id") ?? undefined,

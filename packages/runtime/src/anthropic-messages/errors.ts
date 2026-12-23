@@ -82,6 +82,20 @@ export function anthropicThinkingIsProgressUpdate(signature: string): boolean {
  */
 export class AnthropicStreamInterruptedError extends Error {
   readonly code = "anthropic_stream_interrupted";
+  /** Set when the stream went silent: how long it waited for data. */
+  readonly idleTimeoutMs: number | undefined;
+  constructor(message: string, silence: { idleTimeoutMs?: number } = {}) {
+    super(message);
+    this.idleTimeoutMs = silence.idleTimeoutMs;
+  }
+}
+
+/** Whether Claude's own error text says the request exceeds the model's context window. */
+export function isClaudeContextOverflow(detail: unknown): boolean {
+  return (
+    typeof detail === "string" &&
+    /prompt is too long|context_length_exceeded|exceeds.*context window/i.test(detail)
+  );
 }
 
 /**

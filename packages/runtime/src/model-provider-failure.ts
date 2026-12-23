@@ -104,10 +104,16 @@ const CONTEXT_OVERFLOW_WORDING = [
   /exceeds?\s+(?:the\s+)?context\s+window/i,
   /maximum\s+context\s+length/i,
   /context\s+window[^.]*exceed/i,
+  /\bprompt is too long\b/i,
 ];
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether a provider's error text says the request exceeds the model's context window. */
+export function isContextOverflowText(text: string): boolean {
+  return CONTEXT_OVERFLOW_WORDING.some((pattern) => pattern.test(text));
 }
 
 /**

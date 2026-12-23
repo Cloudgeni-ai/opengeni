@@ -69,6 +69,8 @@ import {
 import { AppendOnlyOpenAIResponsesModel } from "./append-only-responses-model";
 import { recordModelPreparationMeasurement } from "./model-preparation-diagnostics";
 import {
+  chatStreamUsageObserver,
+  reportFailedChatCompletion,
   reportUnsuccessfulResponse,
   responsesStreamUsageObserver,
 } from "./unsuccessful-response-usage";
@@ -276,6 +278,21 @@ function sdkChatInputTokenDetails(details: Record<string, unknown>): Record<stri
   );
 }
 
+/** A Chat response reduced to its id and usage, in the shape a finished one reports them. */
+function chatResponseWithUsage(id: string, usage: unknown): unknown {
+  const inputTokensDetails = chatInputTokenDetails(usage);
+  return withOpperReportedCost(
+    {
+      id,
+      usage,
+      ...(inputTokensDetails
+        ? { providerData: { usage: { prompt_tokens_details: inputTokensDetails } } }
+        : {}),
+    },
+    opperReportedCostUsd(usage),
+  );
+}
+
 /**
  * A provider stream that failed with the provider's own in-stream error (see
  * providerInStreamError) after only lifecycle events (see
@@ -330,6 +347,7 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
   override async getResponse(request: ModelRequest): Promise<ModelResponse> {
     const response = await super.getResponse(this.request(request));
     if (isUnknownFinishReason(chatCompletionFinishReason(response.providerData))) {
+      await reportFailedChatCompletion(response.providerData, chatResponseWithUsage);
       throw new UnknownModelFinishReasonError();
     }
     const outputTokens = chatOutputTokensWithReasoning(response.providerData?.usage);
@@ -360,14 +378,24 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
 
   override async *getStreamedResponse(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
     let produced = false;
+    let ambiguous = false;
+    const usage = chatStreamUsageObserver({
+      preempted: () => isModelPreempted(request.signal),
+      response: chatResponseWithUsage,
+    });
     try {
       for await (const event of this.checkedStream(request)) {
         produced ||= !isLifecycleStreamEvent(event);
+        if (event.type === "model") usage.observe(event.event);
+        else if (event.type === "response_done") usage.complete();
         yield event;
       }
     } catch (error) {
+      ambiguous = error instanceof UnknownModelFinishReasonError;
       markIfFailedBeforeOutput(error, produced);
       throw error;
+    } finally {
+      await usage.end({ ambiguous });
     }
   }
 

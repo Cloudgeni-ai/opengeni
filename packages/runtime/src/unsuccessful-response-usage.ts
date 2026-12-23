@@ -1,3 +1,4 @@
+import { chatReasoning, primaryChatChoice } from "./chat-reasoning";
 import {
   unsuccessfulModelResponseReporter,
   type UnsuccessfulModelResponse,
@@ -14,7 +15,7 @@ const USAGE_TERMINALS = new Set([
 ]);
 
 /** Bound on the streamed output kept for an interrupted call's estimate. */
-const STREAMED_TEXT_MAX_CHARS = 1_000_000;
+export const STREAMED_TEXT_MAX_CHARS = 1_000_000;
 
 function unsuccessfulTerminal(
   type: unknown,
@@ -85,6 +86,94 @@ export function responsesStreamUsageObserver(preempted: () => boolean): {
       ended = true;
       if (preempted()) return;
       return report({ status: "interrupted", responseId, streamedText });
+    },
+  };
+}
+
+/** The SDK's stand-in for a chunk without an id; it identifies no response. */
+const SDK_PLACEHOLDER_RESPONSE_ID = "FAKE_ID";
+
+function chatResponseId(value: unknown): string | undefined {
+  const id = (value as { id?: unknown } | null | undefined)?.id;
+  return typeof id === "string" && id && id !== SDK_PLACEHOLDER_RESPONSE_ID ? id : undefined;
+}
+
+function hasChatUsage(usage: unknown): boolean {
+  const prompt = (usage as { prompt_tokens?: unknown } | null | undefined)?.prompt_tokens;
+  return typeof prompt === "number" && prompt > 0;
+}
+
+function chatDeltaText(chunk: unknown): string {
+  const delta = primaryChatChoice(chunk)?.delta as
+    | { content?: unknown; tool_calls?: unknown }
+    | null
+    | undefined;
+  let text = typeof delta?.content === "string" ? delta.content : "";
+  text += chatReasoning(delta)?.text ?? "";
+  for (const call of Array.isArray(delta?.tool_calls) ? delta.tool_calls : []) {
+    const input = (call as { function?: { arguments?: unknown } } | null)?.function?.arguments;
+    if (typeof input === "string") text += input;
+  }
+  return text;
+}
+
+/** Report a non-streamed Chat completion with usage that the run cannot use. */
+export async function reportFailedChatCompletion(
+  completion: unknown,
+  response: (id: string, usage: unknown) => unknown,
+): Promise<void> {
+  const id = chatResponseId(completion);
+  const usage = (completion as { usage?: unknown } | null | undefined)?.usage;
+  if (!id || !hasChatUsage(usage)) return;
+  await unsuccessfulModelResponseReporter()?.({ status: "failed", response: response(id, usage) });
+}
+
+/**
+ * The same watch for one Chat Completions stream: `observe` every chunk, call
+ * `complete` when its finished response is released and `end` when the stream
+ * ends for any reason. Chat reports usage near the end of the stream (some
+ * providers with every chunk), so an interrupted one may carry it or not.
+ * `response` gives a reported usage the shape a finished response has.
+ */
+export function chatStreamUsageObserver(input: {
+  preempted: () => boolean;
+  response: (id: string, usage: unknown) => unknown;
+}): {
+  observe: (chunk: unknown) => void;
+  complete: () => void;
+  end: (outcome: { ambiguous: boolean }) => Promise<void> | void;
+} {
+  const report: Reporter | undefined = unsuccessfulModelResponseReporter();
+  let ended = false;
+  let responseId: string | undefined;
+  let usage: unknown;
+  let streamedText = "";
+  return {
+    observe(chunk) {
+      if (!report || ended) return;
+      responseId ??= chatResponseId(chunk);
+      if (streamedText.length < STREAMED_TEXT_MAX_CHARS) streamedText += chatDeltaText(chunk);
+      const reported = (chunk as { usage?: unknown } | null | undefined)?.usage;
+      if (hasChatUsage(reported)) {
+        usage = reported;
+        streamedText = "";
+      }
+    },
+    complete() {
+      ended = true;
+    },
+    end({ ambiguous }) {
+      if (!report || ended || !responseId) return;
+      ended = true;
+      if (input.preempted()) return;
+      const response = usage ? input.response(responseId, usage) : undefined;
+      if (ambiguous && response) return report({ status: "failed", response });
+      return report({
+        status: "interrupted",
+        responseId,
+        streamedText,
+        ...(response ? { response } : {}),
+      });
     },
   };
 }

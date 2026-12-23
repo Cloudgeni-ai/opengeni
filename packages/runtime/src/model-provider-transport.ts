@@ -1,11 +1,16 @@
 import type { ResolvedModelProvider } from "@opengeni/config";
 import { ANTIGRAVITY_BASE_URL } from "@opengeni/antigravity-subscription/constants";
 
+import { readErrorDetail } from "./anthropic-messages/errors";
+import { isContextOverflowText } from "./model-provider-failure";
 import {
   GATEWAY_REQUEST_BODY_NORMALIZED_HEADER,
   normalizeVercelGatewayRequestBody,
   type GatewayRequestPolicyLookup,
 } from "./model-provider-request-policy";
+
+/** Bound on reading a refusal's body, which must not delay the refusal itself. */
+const GATEWAY_ERROR_DETAIL_TIMEOUT_MS = 5_000;
 
 /**
  * Compatibility fallback for callers that did not apply the object-stage
@@ -51,9 +56,24 @@ export function vercelGatewayRoutingFetch(
     if (response.ok) {
       return response;
     }
-    // The public error below replaces the upstream response. Cancel its unread
-    // body now so buffered bytes and the connection are not retained until GC.
-    await response.body?.cancel().catch(() => undefined);
+    // The public error below replaces the upstream response, whose text stays
+    // private. Only two facts recovery depends on pass through: that the
+    // request no longer fits the context window, and when to retry.
+    let contextExceeded = false;
+    if (response.status === 400 || response.status === 413) {
+      contextExceeded = isContextOverflowText(
+        await readErrorDetail(
+          response.body,
+          GATEWAY_ERROR_DETAIL_TIMEOUT_MS,
+          init?.signal ?? undefined,
+        ),
+      );
+    } else {
+      // Cancel the unread body now so buffered bytes and the connection are
+      // not retained until GC.
+      await response.body?.cancel().catch(() => undefined);
+    }
+    const retryAfter = response.headers.get("retry-after");
     const authenticationFailure = response.status === 401 || response.status === 403;
     const message =
       kind === "vercel-gateway-organization" && authenticationFailure
@@ -61,11 +81,23 @@ export function vercelGatewayRoutingFetch(
         : kind === "vercel-gateway-workspace" && authenticationFailure
           ? "Your Gateway connection needs attention. Reconnect it in workspace Settings."
           : "The selected model is temporarily unavailable.";
-    return new Response(JSON.stringify({ error: { type: "model_unavailable", message } }), {
-      status: response.status,
-      statusText: response.statusText,
-      headers: { "content-type": "application/json" },
-    });
+    return new Response(
+      JSON.stringify({
+        error: {
+          type: "model_unavailable",
+          ...(contextExceeded ? { code: "context_length_exceeded" } : {}),
+          message,
+        },
+      }),
+      {
+        status: response.status,
+        statusText: response.statusText,
+        headers: {
+          "content-type": "application/json",
+          ...(retryAfter ? { "retry-after": retryAfter } : {}),
+        },
+      },
+    );
   }) as typeof fetch;
 }
 
