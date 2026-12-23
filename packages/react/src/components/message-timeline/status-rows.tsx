@@ -616,7 +616,7 @@ function DecisionCardRow({ item, cardId }: { item: NoticeItem; cardId: string })
   const inside = (
     <>
       <InboxIcon aria-hidden className="mt-[0.2em] size-3.5 shrink-0 text-og-fg-subtle" />
-      <span className="line-clamp-2 text-center">{item.text}</span>
+      <span className="line-clamp-2">{item.text}</span>
       {open ? (
         <ChevronRightIcon aria-hidden className="mt-[0.2em] size-3.5 shrink-0 text-og-fg-subtle" />
       ) : null}

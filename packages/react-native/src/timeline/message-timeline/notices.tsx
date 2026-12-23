@@ -105,7 +105,6 @@ function DecisionCardRow({
         style={{
           ...fontStyle(theme),
           flexShrink: 1,
-          textAlign: "center",
           fontSize: theme.size.sm,
           color: theme.colors["fg-muted"],
         }}
