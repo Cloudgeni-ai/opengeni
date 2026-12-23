@@ -20,6 +20,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { providerOperations } from "@opengeni/vaults";
 
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import type { OrganizationActionContext } from "../src/organization-mcp/caller";
 import { callOrganizationAction } from "../src/organization-mcp/run";
 
@@ -91,6 +92,7 @@ beforeAll(async () => {
     headers: json,
     body: JSON.stringify({ name: "Maja Berg", email, password }),
   });
+  await settleDeferredManagedAuthEmails();
   await shared.admin`update auth_users set email_verified = true where email = ${email}`;
   const signedIn = await app.request("/v1/auth/sign-in/email", {
     method: "POST",
