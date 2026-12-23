@@ -120,6 +120,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { deleteWorkspaceForRequest } from "../workspace-deletion";
+import { requireAllowedSessionArchiveIdleDays } from "../workspace-session-archive";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import {
   agentActingAsPerson,
@@ -890,6 +891,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
       const workspaceId = parseId(WorkspaceId, context.req.param("workspaceId"), "workspace id");
       const payload = await parseBody(context, UpdateWorkspaceSettingsRequest);
+      requireAllowedSessionArchiveIdleDays(deps.settings, payload);
       try {
         return context.json(
           Workspace.parse(

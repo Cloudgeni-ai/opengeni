@@ -22,9 +22,10 @@ export type SessionArchiveActiveReason =
   | "blocked";
 
 /**
- * What keeps a chat live, so Archive refuses. Keep-live, a repeating
- * automation, a site sign-in and an import are on purpose and must be
- * removed first. `active_sub_chat` is a sub-chat still in use (running,
+ * What keeps a chat live, so Archive refuses. A repeating automation, a site
+ * sign-in and an import are on purpose and must be removed first. `keep_live`
+ * is a chat marked "Never archive automatically": the mark only stops idle
+ * archiving, so the caller may archive it anyway by confirming its id. `active_sub_chat` is a sub-chat still in use (running,
  * waiting for input, working on an active goal, holding paused work for
  * Resume, or messaged by a person in the last
  * {@link SESSION_ARCHIVE_SUB_CHAT_IN_USE_DAYS} days): Archive would stop it,
@@ -32,9 +33,10 @@ export type SessionArchiveActiveReason =
  */
 export type SessionArchiveBlocker =
   | {
-      kind: "keep_live" | "scheduled_task" | "site_sign_in" | "imported";
+      kind: "scheduled_task" | "site_sign_in" | "imported";
       sessionId: string;
     }
+  | { kind: "keep_live"; sessionId: string; title: string | null }
   | {
       kind: "active_sub_chat";
       sessionId: string;
@@ -59,8 +61,24 @@ const ACTIVE_REASON_TEXT: Record<SessionArchiveActiveReason, string> = {
   blocked: "blocked",
 };
 
-/** How many active sub-chats the refusal names one by one. */
-const ACTIVE_SUB_CHATS_NAMED = 20;
+/** How many chats of one kind the refusal names one by one. */
+const CHATS_NAMED = 20;
+
+/** `"Title" (id, why)` for each chat, at most {@link CHATS_NAMED}, then how many more. */
+function nameChats(
+  blockers: readonly {
+    sessionId: string;
+    title: string | null;
+    reason?: SessionArchiveActiveReason;
+  }[],
+): string {
+  const named = blockers.slice(0, CHATS_NAMED).map((blocker) => {
+    const why = blocker.reason ? `, ${ACTIVE_REASON_TEXT[blocker.reason]}` : "";
+    return `${blocker.title?.trim() ? `"${blocker.title.trim()}"` : "Untitled chat"} (${blocker.sessionId}${why})`;
+  });
+  const more = blockers.length > CHATS_NAMED ? `, and ${blockers.length - CHATS_NAMED} more` : "";
+  return `${named.join("; ")}${more}`;
+}
 
 /** One plain sentence per kind of blocker, saying what to change. */
 export function sessionArchiveBlockedMessage(blockers: SessionArchiveBlocker[]): string {
@@ -68,7 +86,11 @@ export function sessionArchiveBlockedMessage(blockers: SessionArchiveBlocker[]):
   const kinds = new Set(blockers.map((blocker) => blocker.kind));
   const reasons: string[] = [];
   if (kinds.has("keep_live"))
-    reasons.push('"Keep this chat active" is on. Turn it off in the chat\'s Settings tab first.');
+    reasons.push(
+      `"Never archive automatically" is on for ${nameChats(blockers.filter((blocker) => blocker.kind === "keep_live"))}. ` +
+        "Archive anyway only if a person asked for these chats to be archived: repeat the request " +
+        "with confirmKeepLive listing their ids. Otherwise leave them as they are.",
+    );
   if (kinds.has("scheduled_task"))
     reasons.push(
       "A scheduled task runs in this chat. Delete the task or let it start new chats first.",
@@ -77,18 +99,8 @@ export function sessionArchiveBlockedMessage(blockers: SessionArchiveBlocker[]):
     reasons.push("A site sign-in keeps itself signed in through this chat. Remove it first.");
   if (kinds.has("imported")) reasons.push("Imported chats are already stored read-only.");
   if (active.length > 0) {
-    const named = active
-      .slice(0, ACTIVE_SUB_CHATS_NAMED)
-      .map(
-        (blocker) =>
-          `${blocker.title?.trim() ? `"${blocker.title.trim()}"` : "Untitled chat"} (${blocker.sessionId}, ${ACTIVE_REASON_TEXT[blocker.reason]})`,
-      );
-    const more =
-      active.length > ACTIVE_SUB_CHATS_NAMED
-        ? `, and ${active.length - ACTIVE_SUB_CHATS_NAMED} more`
-        : "";
     reasons.push(
-      `${active.length} ${active.length === 1 ? "sub-chat is" : "sub-chats are"} still in use: ${named.join("; ")}${more}. ` +
+      `${active.length} ${active.length === 1 ? "sub-chat is" : "sub-chats are"} still in use: ${nameChats(active)}. ` +
         "Archiving would stop them along with this chat. To archive them too, repeat the request " +
         "with confirmActiveSubChats listing their ids; otherwise leave this chat as it is.",
     );

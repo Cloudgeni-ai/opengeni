@@ -28,6 +28,7 @@ import {
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import { registerSessionRoutes } from "../src/routes/sessions";
+import { registerWorkspaceRoutes } from "../src/routes/workspaces";
 import {
   declaredRejectionReason,
   httpRejectionFactsFromEnvelope,
@@ -67,6 +68,8 @@ const bus = new MemoryEventBus();
 const settings = testSettings({
   productAccessMode: "managed",
   delegationSecret: DELEGATION_SECRET,
+  sessionArchiveIdleDays: 14,
+  sessionArchiveMaxIdleDays: 60,
 });
 
 function deps(): ApiRouteDeps {
@@ -269,6 +272,7 @@ beforeAll(async () => {
   db = client.db;
   app = new Hono();
   registerSessionRoutes(app, deps());
+  registerWorkspaceRoutes(app, deps());
 }, 180_000);
 
 afterAll(async () => {
@@ -383,7 +387,7 @@ describe("archiving a chat", () => {
     expect(scheduledArchives).toHaveLength(1);
   });
 
-  test("keep-live refuses Archive and says what to change", async () => {
+  test("keep-live refuses Archive until the request confirms it, and Undo keeps the mark", async () => {
     if (!available) return;
     const chat = await freshChat("idle");
     await admin`update sessions set keep_live = true where id = ${chat.sessionId}`;
@@ -402,11 +406,64 @@ describe("archiving a chat", () => {
     expect(response.status).toBe(409);
     const body = (await response.json()) as { code: string; message: string; blockers: unknown };
     expect(body.code).toBe("session_archive_blocked");
-    expect(body.message).toContain("Keep this chat active");
-    expect(body.blockers).toEqual([{ kind: "keep_live", sessionId: chat.sessionId }]);
+    // An agent reads this: the person decides, not the agent.
+    expect(body.message).toContain('"Never archive automatically" is on for ');
+    expect(body.message).toContain(
+      `(${chat.sessionId}). Archive anyway only if a person asked for these chats to be archived: ` +
+        "repeat the request with confirmKeepLive listing their ids. Otherwise leave them as they are.",
+    );
+    expect(body.blockers).toMatchObject([{ kind: "keep_live", sessionId: chat.sessionId }]);
     expect(await archivedAt(chat.sessionId)).toBeNull();
     // Refusal telemetry names the rule; the body is unchanged.
     expect(declaredRejectionReason(request)).toBe("session_archive_blocked");
+
+    const authorization = await bearer(chat, OWNER);
+    const confirmed = await archiveRequest(chat, authorization, {
+      archived: true,
+      confirmKeepLive: [chat.sessionId],
+    });
+    expect(confirmed.status).toBe(200);
+    expect(await archivedAt(chat.sessionId)).not.toBeNull();
+    const undone = await archiveRequest(chat, authorization, { archived: false });
+    expect(await undone.json()).toMatchObject({ archived: false, retention: { keepLive: true } });
+  });
+
+  test("a workspace sets its own idle time up to the maximum, and sees what a shorter one archives", async () => {
+    if (!available) return;
+    const chat = await freshChat("idle");
+    const base = `http://x/v1/workspaces/${chat.workspaceId}`;
+    const manager = await bearer(chat, OWNER, ["workspace:read", "workspace:admin"]);
+    const save = async (days: unknown, authorization = manager) =>
+      await app.request(`${base}/settings`, {
+        method: "PATCH",
+        headers: { authorization, "content-type": "application/json" },
+        body: JSON.stringify({ sessionArchiveIdleDays: days }),
+      });
+    const saved = await save(60);
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ settings: { sessionArchiveIdleDays: 60 } });
+    const above = await save(61);
+    expect(above.status).toBe(422);
+    expect(await above.text()).toContain("at most 60 days");
+    for (const invalid of [0, 2.5, "7", -1]) expect((await save(invalid)).status).toBe(400);
+    const member = await bearer(chat, COLLEAGUE, ["workspace:read", "sessions:control"]);
+    expect((await save(7, member)).status).toBe(403);
+    // Back to the deployment's standard.
+    expect((await save(null)).status).toBe(200);
+
+    const preview = async (days: string, authorization = manager) =>
+      await app.request(`${base}/session-archive-preview?idleDays=${days}`, {
+        headers: { authorization },
+      });
+    await admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set created_at = now() - interval '10 days'
+        where id = ${chat.sessionId}`;
+    });
+    expect(await (await preview("7")).json()).toEqual({ idleDays: 7, chats: 1, more: false });
+    expect(await (await preview("14")).json()).toEqual({ idleDays: 14, chats: 0, more: false });
+    expect((await preview("soon")).status).toBe(400);
+    expect((await preview("7", member)).status).toBe(403);
   });
 
   test("a workspace API key with session control archives and restores a chat it did not start, without being a member", async () => {

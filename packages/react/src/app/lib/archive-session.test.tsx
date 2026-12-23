@@ -39,14 +39,21 @@ mock.module("sonner", () => ({
   ),
 }));
 
-const { ARCHIVE_UNDO_MS, archiveActionLabel, quotedChatName, requestSessionArchive } =
-  await import("./archive-session");
+const {
+  ARCHIVE_UNDO_MS,
+  archiveActionLabel,
+  neverArchiveChoice,
+  neverArchivedAutomatically,
+  quotedChatName,
+  requestSessionArchive,
+  saveNeverArchive,
+} = await import("./archive-session");
+const { subscribeToSessionListChanges } = await import("./session-list-invalidation");
 
 const requests: Array<{ sessionId: string; body: unknown }> = [];
 const retention: Array<{ sessionId: string; keepLive: boolean }> = [];
 // Archive answers queued by a test; an empty queue archives.
 const archiveAnswers: Array<Error> = [];
-const retentionFailures = new Set<string>();
 // False once the person has moved to another workspace.
 let ownsWorkspace = true;
 function appContext(permissions: string[] = ["sessions:control"]) {
@@ -72,12 +79,6 @@ function appContext(permissions: string[] = ["sessions:control"]) {
         sessionId: string,
         body: { keepLive: boolean },
       ) => {
-        if (retentionFailures.has(sessionId)) {
-          throw new OpenGeniApiError(403, JSON.stringify({ message: "missing permission" }), {
-            mutation: true,
-            correlationId: "req-retention",
-          });
-        }
         retention.push({ sessionId, keepLive: body.keepLive });
         return {
           id: sessionId,
@@ -90,11 +91,10 @@ function appContext(permissions: string[] = ["sessions:control"]) {
 }
 
 const REFERENCE = "163bc913-264d-4d38-a0b5-2e4e955eecdb";
-const KEPT_ACTIVE_SENTENCE =
-  "This chat can't be archived. \"Keep this chat active\" is on. Turn it off in the chat's Settings tab first.";
+const KEPT_SENTENCE = 'This chat can\'t be archived. "Never archive automatically" is on.';
 function blocked(
-  blockers: Array<{ kind: string; sessionId: string }>,
-  message = KEPT_ACTIVE_SENTENCE,
+  blockers: Array<{ kind: string; sessionId: string; title?: string; reason?: string }>,
+  message = KEPT_SENTENCE,
 ) {
   return new OpenGeniApiError(
     409,
@@ -102,16 +102,11 @@ function blocked(
     { mutation: true, correlationId: REFERENCE },
   );
 }
-const flush = async () => {
-  for (let index = 0; index < 10; index += 1) await Promise.resolve();
-};
-
 beforeEach(() => {
   shown.length = 0;
   requests.length = 0;
   retention.length = 0;
   archiveAnswers.length = 0;
-  retentionFailures.clear();
   ownsWorkspace = true;
 });
 
@@ -204,15 +199,15 @@ test("sub-chats in use are counted and named, and only Archive all archives them
           sessionId: "owner",
           title: "Owner",
           reason: "messaged",
-        } as never,
+        },
         {
           kind: "active_sub_chat",
           sessionId: "worker",
           title: "Worker",
           reason: "running",
-        } as never,
-        { kind: "active_sub_chat", sessionId: "goal", title: "", reason: "goal" } as never,
-        { kind: "active_sub_chat", sessionId: "wait", title: "Waiter", reason: "waiting" } as never,
+        },
+        { kind: "active_sub_chat", sessionId: "goal", title: "", reason: "goal" },
+        { kind: "active_sub_chat", sessionId: "wait", title: "Waiter", reason: "waiting" },
       ],
       "This chat can't be archived. 4 sub-chats are still in use.",
     ),
@@ -249,189 +244,144 @@ test("a long chat name is shortened without breaking a character", () => {
   expect(quotedChatName(title)).toBe(`“${"a".repeat(58)}😀…”`);
 });
 
-test("Keep this chat active offers one action: turn it off and archive, with Undo restoring it", async () => {
-  const { reruns, runs, archive } = caller();
+test("a chat's own Never archive automatically is confirmed in one step, and Undo only asks the server", async () => {
+  const { runs, archive } = caller();
   archiveAnswers.push(blocked([{ kind: "keep_live", sessionId: "chat" }]));
-  expect(await archive(true)).toBeNull();
-  expect(shown).toHaveLength(1);
-  expect(shown[0]!.title).toBe("Couldn't archive the chat.");
-  expect(shown[0]!.options?.description).toBe("“Keep this chat active” is on.");
-  expect(shown[0]!.options?.action?.label).toBe("Turn off and archive");
-  // No status code or request reference anywhere.
-  expect(JSON.stringify(shown)).not.toMatch(/409|Reference|163bc913/u);
-
-  shown[0]!.options!.action!.onClick();
-  await flush();
-  expect(retention).toEqual([{ sessionId: "chat", keepLive: false }]);
-  expect(reruns).toEqual([true]);
-
-  // The caller's own archive runs again and succeeds, with the usual Undo.
-  expect(await runs[0]).toMatchObject({ archived: true });
-  expect(shown.at(-1)!.title).toBe("Archived “Plan”");
-  shown.at(-1)!.options!.action!.onClick();
-  expect(reruns).toEqual([true, false]);
-  // Undo returns the chat as it was, the setting included.
-  await runs[1];
-  await flush();
-  expect(retention).toEqual([
-    { sessionId: "chat", keepLive: false },
-    { sessionId: "chat", keepLive: true },
+  expect(await archive(true)).toMatchObject({ archived: true });
+  expect(requests.map((request) => request.body)).toEqual([
+    { archived: true },
+    { archived: true, confirmKeepLive: ["chat"] },
   ]);
+  expect(shown.map((notice) => notice.title)).toEqual(["Archived “Plan”"]);
+  shown[0]!.options!.action!.onClick();
+  await Promise.all(runs);
+  // The server kept the mark, so nothing turns it back on from here.
+  expect(requests.at(-1)!.body).toEqual({ archived: false });
+  expect(retention).toEqual([]);
   expect(shown.at(-1)!.title).toBe("Archive undone.");
 });
 
-test("a sub-chat kept active is named, and a failed archive turns the setting back on", async () => {
-  const { runs, archive } = caller();
-  archiveAnswers.push(blocked([{ kind: "keep_live", sessionId: "sub-chat" }]));
-  await archive(true);
-  expect(shown[0]!.options?.description).toBe("A chat it started has “Keep this chat active” on.");
-  const failure = new OpenGeniApiError(500, JSON.stringify({ message: "boom" }), {
-    mutation: true,
-  });
-  archiveAnswers.push(failure);
-  shown[0]!.options!.action!.onClick();
-  await flush();
-  expect(await runs[0]).toBe(failure);
-  await flush();
-  expect(retention).toEqual([
-    { sessionId: "sub-chat", keepLive: false },
-    { sessionId: "sub-chat", keepLive: true },
-  ]);
-});
-
-test("a chat still kept active after turning it off gets the plain sentence, not a second offer", async () => {
-  const { runs, archive } = caller();
-  archiveAnswers.push(blocked([{ kind: "keep_live", sessionId: "chat" }]));
-  await archive(true);
-  archiveAnswers.push(blocked([{ kind: "keep_live", sessionId: "chat" }]));
-  shown[0]!.options!.action!.onClick();
-  await flush();
-  expect(((await runs[0]) as Error).message).toBe(KEPT_ACTIVE_SENTENCE);
-  await flush();
-  expect(shown).toHaveLength(1);
-  expect(retention).toEqual([
-    { sessionId: "chat", keepLive: false },
-    { sessionId: "chat", keepLive: true },
-  ]);
-});
-
-test("other refusals are the server's plain sentence, and a failed turn-off archives nothing", async () => {
-  const { reruns, archive: archiveAs } = caller();
-  const archive = () => archiveAs(true);
-  const sentence =
-    "This chat can't be archived. A scheduled task runs in this chat. Delete the task or let it start new chats first. Imported chats are already stored read-only.";
-  const mixed = blocked(
-    [
-      { kind: "scheduled_task", sessionId: "chat" },
-      { kind: "imported", sessionId: "chat" },
-    ],
-    sentence,
-  );
-  archiveAnswers.push(mixed);
-  const refusal = await archive().catch((error: unknown) => error);
-  expect(refusal).toBeInstanceOf(Error);
-  expect((refusal as Error).message).toBe(sentence);
-  expect((refusal as Error).cause).toBe(mixed);
-  expect(shown).toEqual([]);
-
-  retentionFailures.add("chat");
-  archiveAnswers.push(blocked([{ kind: "keep_live", sessionId: "chat" }]));
-  await archive();
-  shown[0]!.options!.action!.onClick();
-  await flush();
-  expect(reruns).toEqual([]);
-  expect(shown.at(-1)).toMatchObject({
-    kind: "error",
-    title: "Couldn't turn off “Keep this chat active”.",
-    options: {
-      description: "You don't have permission to do this. Ask an admin for access.",
-    },
-  });
-});
-
-test("a mix of Keep this chat active and another reason gets the plain sentence, no offer", async () => {
+test("a server that does not know the confirmation answers with its own sentence", async () => {
   const { archive } = caller();
-  const sentence =
-    'This chat can\'t be archived. "Keep this chat active" is on, and a scheduled task runs in this chat.';
   archiveAnswers.push(
-    blocked(
-      [
-        { kind: "keep_live", sessionId: "chat" },
-        { kind: "scheduled_task", sessionId: "chat" },
-      ],
-      sentence,
-    ),
+    blocked([{ kind: "keep_live", sessionId: "chat" }]),
+    blocked([{ kind: "keep_live", sessionId: "chat" }]),
   );
   const refusal = await archive(true).catch((error: unknown) => error);
-  expect((refusal as Error).message).toBe(sentence);
+  expect((refusal as Error).message).toBe(KEPT_SENTENCE);
+  expect(requests).toHaveLength(2);
+  expect(shown).toEqual([]);
+});
+
+test("sub-chats kept or in use are asked about once, together with the chat's own mark", async () => {
+  const { reruns, runs, archive } = caller();
+  archiveAnswers.push(
+    blocked([
+      { kind: "keep_live", sessionId: "chat", title: "Plan" },
+      { kind: "keep_live", sessionId: "kept", title: "Notes" },
+      { kind: "active_sub_chat", sessionId: "busy", title: "Worker", reason: "running" },
+    ]),
+  );
+  expect(await archive(true)).toBeNull();
+  expect(shown[0]!.title).toBe("2 sub-chats are still in use or never archived automatically.");
+  expect(shown[0]!.options?.description).toBe(
+    "“Notes” (never archived automatically) and “Worker” (running). Archiving “Plan” stops them too.",
+  );
+  shown[0]!.options!.action!.onClick();
+  shown[0]!.options!.action!.onClick();
+  await Promise.all(runs);
+  expect(reruns).toEqual([true]);
+  expect(requests.at(-1)!.body).toEqual({
+    archived: true,
+    confirmActiveSubChats: ["busy"],
+    confirmKeepLive: ["chat", "kept"],
+  });
+  expect(shown.at(-1)!.title).toBe("Archived “Plan”");
+});
+
+test("a sub-chat that starts work after Archive all is asked about, and earlier answers stay", async () => {
+  const { runs, archive } = caller();
+  archiveAnswers.push(
+    blocked([{ kind: "keep_live", sessionId: "kept", title: "Notes" }]),
+    blocked([{ kind: "active_sub_chat", sessionId: "busy", title: "Worker", reason: "running" }]),
+  );
+  await archive(true);
+  expect(shown[0]!.title).toBe("A sub-chat is never archived automatically.");
+  expect(shown[0]!.options?.description).toEndWith("Archiving “Plan” archives it too.");
+  shown[0]!.options!.action!.onClick();
+  await Promise.all(runs);
+  expect(shown[1]!.title).toBe("A sub-chat is still in use.");
+  shown[1]!.options!.action!.onClick();
+  await Promise.all(runs);
+  expect(requests.at(-1)!.body).toEqual({
+    archived: true,
+    confirmActiveSubChats: ["busy"],
+    confirmKeepLive: ["kept"],
+  });
+});
+
+test("other refusals are the server's plain sentence, with or without a kept chat", async () => {
+  const { archive } = caller();
+  const sentence = "This chat can't be archived. A scheduled task runs in this chat.";
+  for (const kinds of [["scheduled_task"], ["keep_live", "scheduled_task"]]) {
+    const refused = blocked(
+      kinds.map((kind) => ({ kind, sessionId: "chat" })),
+      sentence,
+    );
+    archiveAnswers.push(refused);
+    const refusal = await archive(true).catch((error: unknown) => error);
+    expect((refusal as Error).message).toBe(sentence);
+    expect((refusal as Error).cause).toBe(refused);
+  }
   expect(shown).toEqual([]);
   expect(retention).toEqual([]);
 });
 
-test("Turn off and archive runs once, however quickly it is clicked again", async () => {
-  const { reruns, runs, archive } = caller();
-  archiveAnswers.push(blocked([{ kind: "keep_live", sessionId: "chat" }]));
-  await archive(true);
-  shown[0]!.options!.action!.onClick();
-  shown[0]!.options!.action!.onClick();
-  await flush();
-  expect(retention).toEqual([{ sessionId: "chat", keepLive: false }]);
-  expect(reruns).toEqual([true]);
-  expect(await runs[0]).toMatchObject({ archived: true });
-});
-
-test("when the archive doesn't start again, the setting goes back on", async () => {
-  // The caller's rerun does nothing: an archive already in flight, say.
-  const reruns: boolean[] = [];
-  const chat = { id: "chat", workspaceId: `ws-${++workspaces}` };
-  const archive = () =>
-    requestSessionArchive(appContext(), chat, true, "Plan", (next) => reruns.push(next));
-  archiveAnswers.push(blocked([{ kind: "keep_live", sessionId: "chat" }]));
-  await archive();
-  shown[0]!.options!.action!.onClick();
-  await flush();
-  expect(reruns).toEqual([true]);
-  expect(retention).toEqual([
-    { sessionId: "chat", keepLive: false },
-    { sessionId: "chat", keepLive: true },
-  ]);
-  // Nothing remembered: a later refusal offers the action again.
-  archiveAnswers.push(blocked([{ kind: "keep_live", sessionId: "chat" }]));
-  await archive();
-  expect(shown.at(-1)!.options?.action?.label).toBe("Turn off and archive");
-});
-
-test("after moving to another workspace, Turn off and archive changes nothing", async () => {
+test("after moving to another workspace, Archive all does nothing", async () => {
   const { reruns, archive } = caller();
-  archiveAnswers.push(blocked([{ kind: "keep_live", sessionId: "chat" }]));
+  archiveAnswers.push(blocked([{ kind: "keep_live", sessionId: "kept", title: "Notes" }]));
   await archive(true);
   ownsWorkspace = false;
   shown[0]!.options!.action!.onClick();
-  await flush();
-  expect(retention).toEqual([]);
   expect(reruns).toEqual([]);
 });
 
-test("Undo says so when Keep this chat active can't be turned back on", async () => {
-  const { runs, archive } = caller();
-  archiveAnswers.push(blocked([{ kind: "keep_live", sessionId: "chat" }]));
-  await archive(true);
-  shown[0]!.options!.action!.onClick();
-  await flush();
-  expect(await runs[0]).toMatchObject({ archived: true });
-  retentionFailures.add("chat");
-  shown.at(-1)!.options!.action!.onClick();
-  // The chat comes back without waiting for the setting.
-  expect(await runs[1]).toMatchObject({ archived: false });
-  await flush();
+test("Never archive automatically is offered only where it means something and may be changed", () => {
+  const chat = {
+    workspaceId: "ws",
+    archived: false,
+    retention: { keepLive: true, archive: null },
+  } as Parameters<typeof neverArchiveChoice>[1];
+  const archives = { sessionArchive: { enabled: true, idleDays: 14 } };
+  const context = (config: object, permissions?: string[]) =>
+    ({ ...appContext(permissions), clientConfig: config }) as unknown as Parameters<
+      typeof neverArchiveChoice
+    >[0];
+  expect(neverArchiveChoice(context(archives), chat)).toBe(true);
   expect(
-    shown.slice(1).map((notice) => [notice.kind, notice.title, notice.options?.description]),
-  ).toEqual([
-    ["plain", "Archived “Plan”", expect.any(String)],
-    [
-      "warning",
-      "Archive undone, but “Keep this chat active” is still off.",
-      "Turn it on in the chat's Settings tab.",
-    ],
-  ]);
+    neverArchiveChoice(context(archives), {
+      ...chat,
+      retention: { keepLive: false, archive: null },
+    }),
+  ).toBe(false);
+  // No automatic archiving, no permission, or archived already.
+  expect(neverArchiveChoice(context({}), chat)).toBeNull();
+  expect(neverArchiveChoice(context(archives, ["sessions:read"]), chat)).toBeNull();
+  expect(neverArchiveChoice(context(archives), { ...chat, archived: true })).toBeNull();
+  // A reader still sees that it is on.
+  expect(neverArchivedAutomatically(context(archives, ["sessions:read"]), chat)).toBe(true);
+  expect(neverArchivedAutomatically(context({}), chat)).toBe(false);
+});
+
+test("saving the choice updates every view of the chat and says what it means", async () => {
+  const heard: unknown[] = [];
+  const stop = subscribeToSessionListChanges((change) => heard.push(change));
+  const context = { ...appContext(), setSession: () => {} } as unknown as Parameters<
+    typeof saveNeverArchive
+  >[0];
+  expect(await saveNeverArchive(context, { id: "chat", workspaceId: "ws" }, true)).toBe(true);
+  stop();
+  expect(retention).toEqual([{ sessionId: "chat", keepLive: true }]);
+  expect(heard).toEqual([{ workspaceId: "ws", sessionId: "chat", retention: { keepLive: true } }]);
+  expect(shown.at(-1)!.title).toBe("This chat is never archived automatically");
 });

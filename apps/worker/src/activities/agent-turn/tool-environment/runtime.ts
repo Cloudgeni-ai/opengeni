@@ -3,6 +3,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   resolveSessionFirstPartyMcpTools,
   retainedImageWorkspaceQuotaBytes,
+  sessionArchiveMaxIdleDays,
 } from "@opengeni/config";
 import {
   AGENT_SETUP_METADATA_KEY,
@@ -1176,11 +1177,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           backend: runSettings.sandboxBackend,
           regions: runSettings.modalRegions ?? null,
         },
-        // Archiving needs object storage; without it the worker never archives.
-        sessionArchiveIdleDays:
-          runSettings.sessionArchiveEnabled && deps.objectStorage
-            ? runSettings.sessionArchiveIdleDays
-            : null,
         preservesProviderItemIds: runSettings.openaiProviderItemIds === "preserve",
       },
       loadLive: async () =>
@@ -1189,6 +1185,15 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
           deploymentEuOnly: runSettings.requiredModelGeography === "eu",
+          // Archiving needs object storage; without it the worker never archives.
+          sessionArchive:
+            runSettings.sessionArchiveEnabled && deps.objectStorage
+              ? {
+                  idleDays: runSettings.sessionArchiveIdleDays,
+                  maxIdleDays: sessionArchiveMaxIdleDays(runSettings),
+                }
+              : null,
+          workspaceSettings,
         }),
     }),
     ...(titleToolPlan.promoteTitleTool

@@ -43,7 +43,7 @@ const context = {
     agentConfig: { enabled: true, defaultForNewSessions: true, capabilities: [] },
   } as {
     agentConfig: { enabled: boolean; defaultForNewSessions: boolean; capabilities: never[] };
-    sessionArchive?: { enabled: true; idleDays: number } | undefined;
+    sessionArchive?: { enabled: true; idleDays: number; maxIdleDays?: number } | undefined;
   },
   managedSelfContext: null,
   workspaceDefaultToolIds: [],
@@ -251,8 +251,8 @@ test("Chat settings from the composer opens the editor on Capabilities", async (
   }
 });
 
-test("Storage keeps a chat active only where the deployment archives idle chats", async () => {
-  const clientConfig = context.clientConfig;
+test("Storage offers Never archive automatically, with the workspace's own time, only where idle chats are archived", async () => {
+  const { clientConfig, workspaces } = context;
   const updateSessionRetention = mock(
     async (_workspace: string, _session: string, request: { keepLive: boolean }) =>
       ({
@@ -277,7 +277,17 @@ test("Storage keeps a chat active only where the deployment archives idle chats"
     await settle();
     expect(storageSection()).toBeNull();
 
-    context.clientConfig = { ...clientConfig, sessionArchive: { enabled: true, idleDays: 30 } };
+    context.clientConfig = {
+      ...clientConfig,
+      sessionArchive: { enabled: true, idleDays: 30, maxIdleDays: 90 },
+    };
+    context.workspaces = [
+      {
+        ...workspaces[0],
+        id: workspaceId,
+        settings: { sessionArchiveIdleDays: 60 },
+      } as (typeof workspaces)[number],
+    ];
     await act(async () =>
       root.render(
         <AgentConfigurationPanel
@@ -288,8 +298,8 @@ test("Storage keeps a chat active only where the deployment archives idle chats"
     );
     await settle();
     const storage = storageSection()!;
-    expect(storage.textContent).toContain("Keep this chat active");
-    expect(storage.textContent).toContain("no activity for 30 days are archived");
+    expect(storage.textContent).toContain("Never archive automatically");
+    expect(storage.textContent).toContain("no activity for 60 days are archived");
     const toggle = storage.querySelector<HTMLButtonElement>('[role="switch"]')!;
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     await act(async () => toggle.click());
@@ -299,7 +309,7 @@ test("Storage keeps a chat active only where the deployment archives idle chats"
     });
     expect(setSession).toHaveBeenCalled();
 
-    // A read-only chat has nothing left to keep active.
+    // An archived chat has nothing left to exempt.
     await act(async () =>
       root.render(
         <AgentConfigurationPanel
@@ -316,6 +326,7 @@ test("Storage keeps a chat active only where the deployment archives idle chats"
     await settle();
     expect(storageSection()).toBeNull();
   } finally {
+    context.workspaces = workspaces;
     context.clientConfig = clientConfig;
     await act(async () => root.unmount());
     container.remove();

@@ -155,7 +155,11 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // property names stay in the bundle: about 68 KB raw (18 KB gzip) here and
     // on the new-chat page, while the first load every page shares is 42 KB raw
     // (13 KB gzip) smaller.
-    measured: { raw: 5_499_780, gzip: 1_604_165, files: 153 },
+    // 23 Dec 2026: the workspace's own archive time and "Never archive
+    // automatically" in the chat's menus add about 4 KB raw (1.6 KB gzip) here
+    // and on the new-chat page. They also shift the entry-aware split, which
+    // gives small shared helpers three chunks of their own.
+    measured: { raw: 5_466_737, gzip: 1_593_259, files: 157 },
   },
   {
     name: "new chat in a workspace",
@@ -166,7 +170,8 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     ],
     // 14 Dec 2026: as chat opened directly, plus the featured agent cards (#8916).
     // 22 Dec 2026: as chat opened directly, the named hooks.
-    measured: { raw: 5_832_826, gzip: 1_712_238, files: 173 },
+    // 23 Dec 2026: as chat opened directly, "Never archive automatically".
+    measured: { raw: 5_813_622, gzip: 1_706_773, files: 179 },
   },
   {
     name: "sign-in page",

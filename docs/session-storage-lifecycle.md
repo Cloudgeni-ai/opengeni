@@ -327,12 +327,40 @@ On by default. Turn it off per deployment to keep every session in PostgreSQL:
 | --- | --- | --- |
 | `OPENGENI_SESSION_ARCHIVE_ENABLED` | `sessionArchive.enabled` | `true` |
 | `OPENGENI_SESSION_ARCHIVE_IDLE_DAYS` | `sessionArchive.idleDays` | `30` |
+| `OPENGENI_SESSION_ARCHIVE_MAX_IDLE_DAYS` | `sessionArchive.maxIdleDays` | the idle days |
 
 The archive requires the deployment's object storage; a deployment without it
 never archives (the worker logs a warning each pass). The same maintenance
 Schedule runs it after content compaction; each pass keeps archiving batches
 of eligible sessions until its ten-minute budget ends or none remain, so a
 backlog drains steadily after the archive is first enabled.
+
+### A workspace's own idle time
+
+The idle days are the deployment's standard. A workspace may choose its own in
+Settings > General > Chats, or with `sessionArchiveIdleDays` in
+`PATCH /v1/workspaces/:workspaceId/settings`, from 1 day to the deployment's
+maximum; the API answers 422 above it. Null, or never set, follows the
+standard, also when that changes. "Never" is not offered for a workspace.
+
+The maximum bounds how much live content a deployment keeps. Unset, it is the
+standard itself, so workspaces can only choose a shorter time until an operator
+raises it. It is applied again whenever a chat is archived: lowering it takes
+effect on the next pass, and stored choices stay as they are.
+
+`opengeni_private.session_archive_candidates` (migration 2156) reads each
+workspace's time once and compares every chat with its own workspace's cutoff,
+both when the worker lists candidates and in the check under the session lock.
+The worker passes its standard as the argument and its maximum in the
+transaction setting `opengeni.session_archive_max_idle_seconds`. Workers from
+before 2156 call the same function without a maximum, so during a rolling
+update they follow longer workspace times too and never archive a chat early.
+The partial index `sessions_archive_candidates_idx` (migration 2157) holds only
+live content, so a listing does not read chats that are already stored.
+
+`GET /v1/workspaces/:workspaceId/session-archive-preview?idleDays=N` counts the
+top-level chats already idle that long (up to 1,000), so the settings page can
+say what a shorter time archives before it is saved.
 
 ### Archiving a chat
 
@@ -588,31 +616,41 @@ turn or a debugger reads; the turn and queued messages the stop step
 cancelled; goals it paused (they stay paused, so the agent does not start
 again on its own); and one-time automations it retired.
 
-### Keep-live
+### Keep-live ("Never archive automatically")
 
 `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/retention` with
 `{ "keepLive": true }`, `keepLive: true` on session create, or the SDK's
-`updateSessionRetention`, exempts a session permanently. It is workspace-wide
-and keeps the chat Archive action from starting. It cannot change once a
-session is archived.
+`updateSessionRetention`, exempts a session from the idle archive until it is
+turned off. It is workspace-wide and cannot change once a session is archived.
+
+It does not stop a person's own Archive. The API answers 409
+`session_archive_blocked` with a `keep_live` blocker, so an agent or script does
+not archive such a chat by accident; repeating the request with
+`confirmKeepLive` listing the chats archives them. The app confirms the chat
+itself at once and asks only about sub-chats that are kept. The mark stays while
+Undo is possible, so Undo returns the chat as it was, and is cleared when the
+chat is stored or restored later.
 
 ### In the web app
 
 - Archive (in a chat's row, menu, header and the command menu) takes the chat
   out of the list at once and shows a notice with Undo for ten seconds, saying
   the chat moves to long-term storage and can be restored from Archived. When
-  sub-chats are still in use, nothing is archived: a notice says how many and
-  names them, and "Archive all" archives them with the chat.
+  sub-chats are still in use or never archived automatically, nothing is
+  archived: a notice says how many and names them, and "Archive all" archives
+  them with the chat.
 - An archived chat opens normally with a notice above its timeline that it is
   archived, a "Restore chat" button for a root chat the person can archive,
   and a "Continue in a new chat" button, which opens a new chat with a message
   pointing at it; the composer is not shown. While a restore runs, the notice
   says the content is coming back, and the chat opens for new messages once
   it is live.
-- The chat's Settings tab has a "Keep this chat active" switch (keep-live) under
-  Storage, shown only when the deployment archives idle sessions
-  (`ClientConfig.sessionArchive`, present when archiving is enabled and object
-  storage is configured).
+- "Never archive automatically" (keep-live) is next to Archive in a chat's menu
+  and right-click menu with a check mark when on, in the command menu, and as a
+  switch under Storage in the chat's Settings tab. A chat that has it on shows a
+  quiet icon beside its title. It is offered only when the deployment archives
+  idle sessions (`ClientConfig.sessionArchive`, present when archiving is enabled
+  and object storage is configured) to people with session control.
 - The session list's view menu links to the Archived page
   (`/workspaces/:id/archived`; the old `read-only-chats` path redirects), which
   lists every archived root chat in the workspace with title search, a project

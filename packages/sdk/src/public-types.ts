@@ -925,6 +925,7 @@ export type {
   UpdateSessionMcpApprovalPolicyRequest,
   UpdateSessionMcpApprovalPolicyResponse,
   UpdateSessionAttentionRequest,
+  SessionArchivePreview,
   UpdateSessionArchiveRequest,
   UpdateSessionRetentionRequest,
   UpdateSessionUnattendedRequest,

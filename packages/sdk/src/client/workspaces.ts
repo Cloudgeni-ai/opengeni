@@ -1,4 +1,5 @@
 import type {
+  SessionArchivePreview,
   AddWorkspaceMemberRequest,
   CreateWorkspaceRequest,
   EnsureWorkspaceRequest,
@@ -194,6 +195,20 @@ export class WorkspacesApi extends WorkspaceEventsApi {
       "PATCH",
       `/v1/workspaces/${workspaceId}/settings`,
       request,
+    );
+  }
+
+  /**
+   * How many live chats have already been idle for `idleDays`, so shortening
+   * the workspace's `sessionArchiveIdleDays` to it would archive them soon.
+   */
+  async previewSessionArchive(
+    workspaceId: string,
+    idleDays: number,
+  ): Promise<SessionArchivePreview> {
+    return await this.requestJson<SessionArchivePreview>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/session-archive-preview?idleDays=${idleDays}`,
     );
   }
 

@@ -1,5 +1,6 @@
 import {
   ArchiveIcon,
+  ArchiveXIcon,
   ChevronRightIcon,
   ChevronsDownUpIcon,
   Columns2Icon,
@@ -40,7 +41,7 @@ import { formatAbsoluteTime } from "../../../../ui/time-format";
 import { useAppContext } from "../../../app-context";
 import { useActionShortcut } from "../../../lib/actions/actions-provider";
 import { useChatOperations } from "../../../lib/actions/chat-operations";
-import { archiveActionLabel } from "../../../lib/archive-session";
+import { archiveActionLabel, NEVER_ARCHIVE_LABEL } from "../../../lib/archive-session";
 import { t } from "../../../lib/console-text";
 import { railRowCreator } from "../../../lib/creator-initials";
 import { useResolvedCreator } from "../../../lib/creator-labels";
@@ -152,6 +153,7 @@ export function SessionRow(props: {
   const [profileOpen, setProfileOpen] = useState(false);
   const contextPinSelection = useRef(false);
   const chatOps = useChatOperations();
+  const neverArchive = chatOps.neverArchive?.(props.session) ?? null;
   const copyLinkKeys = useActionShortcut("chat.copyLink");
   const pinKeys = useActionShortcut("chat.pin");
   const hasChildren = props.hasChildren;
@@ -587,6 +589,17 @@ export function SessionRow(props: {
             {rowArchiveLabel(context, props.session, archiveTarget)}
           </ContextMenuItem>
         ) : null}
+        {neverArchive !== null ? (
+          <ContextMenuItem
+            role="menuitemcheckbox"
+            aria-checked={neverArchive}
+            onSelect={() => void chatOps.setNeverArchive?.(props.session, !neverArchive)}
+          >
+            <ArchiveXIcon className="size-4" />
+            {NEVER_ARCHIVE_LABEL}
+            <DropdownMenuCheck checked={neverArchive} />
+          </ContextMenuItem>
+        ) : null}
         {props.session.parentSessionId === null && props.session.archived ? (
           <ContextMenuItem
             variant="destructive"
@@ -750,6 +763,7 @@ function RowActionsMenu({
   const archiveTarget = useWorkstreamArchiveTarget(session);
   const remountSelection = useRef(false);
   const chatOps = useChatOperations();
+  const neverArchive = chatOps.neverArchive?.(session) ?? null;
   const copyLinkKeys = useActionShortcut("chat.copyLink");
   const pinKeys = useActionShortcut("chat.pin");
   const openToSide = useOpenToSide(session);
@@ -856,6 +870,18 @@ function RowActionsMenu({
           >
             <ArchiveIcon className="size-4" />
             {rowArchiveLabel(archiveContext, session, archiveTarget)}
+          </DropdownMenuItem>
+        ) : null}
+        {neverArchive !== null ? (
+          <DropdownMenuItem
+            role="menuitemcheckbox"
+            aria-checked={neverArchive}
+            onSelect={() => void chatOps.setNeverArchive?.(session, !neverArchive)}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <ArchiveXIcon className="size-4" />
+            {NEVER_ARCHIVE_LABEL}
+            <DropdownMenuCheck checked={neverArchive} />
           </DropdownMenuItem>
         ) : null}
         {session.parentSessionId === null && session.archived ? (

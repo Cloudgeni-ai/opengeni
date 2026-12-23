@@ -177,8 +177,12 @@ create accepts `keepLive: true` too. Sessions carry `retention` (`keepLive` and
 the archive state); messages to an archived session return 409
 `SESSION_ARCHIVED_READ_ONLY`. The session list accepts
 `contentArchivedOnly=true` to list only archived sessions, and
-`GET /v1/config/client` reports `sessionArchive: { enabled, idleDays }` when the
-deployment archives idle sessions. `PUT
+`GET /v1/config/client` reports `sessionArchive: { enabled, idleDays,
+maxIdleDays }` when the deployment archives idle sessions: its standard idle days
+and the most a workspace may choose with `sessionArchiveIdleDays` in its settings
+(422 above it, null follows the standard).
+`GET /v1/workspaces/:workspaceId/session-archive-preview?idleDays=N` counts the
+chats already idle that long. `PUT
 /v1/workspaces/:workspaceId/sessions/:sessionId/archive` with
 `{ "archived": true }` archives a chat for everyone (`sessions:control`; any
 principal with it, including a workspace or organization API key that is not a
@@ -190,7 +194,8 @@ work is settling, 409 `session_archive_restore_root` for a sub-chat). A restored
 chat whose work the Archive stopped is idle and resumed again, so it takes new
 messages. 409 `session_archive_blocked`
 lists what keeps a chat live, including sub-chats still in use
-(`active_sub_chat`), which `confirmActiveSubChats` archives too. See
+(`active_sub_chat`), which `confirmActiveSubChats` archives too, and chats marked
+keep-live (`keep_live`), which `confirmKeepLive` archives anyway. See
 [`session-storage-lifecycle.md`](session-storage-lifecycle.md).
 
 Session create accepts `unattended: true` for a session no person will follow
