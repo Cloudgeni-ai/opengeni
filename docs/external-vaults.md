@@ -350,6 +350,11 @@ This is as good as the provider's field ids:
 - Replacing a file can give it a new id in the provider. Among files that
   share a name, it can then get a new number.
 
+One limit does not depend on ids: same-named fields with titles over about 110
+characters that contain five or more emoji can still trade names when they are
+reordered, because the adapters and the database count an emoji differently
+when they shorten a name.
+
 ## Switching providers
 
 A reference names an item and a field, so it keeps working after a move when

@@ -31,6 +31,9 @@
 --     one that differs only in trailing numbers.
 --   * Names over 112 characters are cut before their trailing numbers, not
 --     through them, so long duplicates are told apart (and mirrored) too.
+--     Limit: the adapters cut at 120 UTF-16 units, where an emoji counts as
+--     two, so same-named fields with titles that long and five or more emoji
+--     can still trade names when reordered.
 --   * The item's own value (a reference without a field) and its one-time
 --     code stay on their field when same-named fields are reordered. When
 --     that field is deleted they follow the item's next one.
