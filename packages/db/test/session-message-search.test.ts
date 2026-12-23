@@ -660,7 +660,9 @@ test("a search reads its own chat's rows, not every match in the workspace or ev
   });
   const { workspaceId: planWorkspaceId, accountId: planAccountId } = access.workspaceGrants[0]!;
   // One long chat, mostly events that are not messages, and 20 short ones.
-  // Every message holds one common phrase; one message holds a rare literal.
+  // Every message is about 1.8 kB and holds one common phrase; one message
+  // holds a rare literal. At that size the planner prefers the trigram index
+  // for the rare literal by far, as it does on a real table.
   const events = 60_000;
   let long = "";
   for (let i = 0; i < 21; i++) {
@@ -684,7 +686,7 @@ test("a search reads its own chat's rows, not every match in the workspace or ev
         select ${planAccountId}, ${planWorkspaceId}, ${session.id}, n,
           case when n % ${every}::int = 0 then 'agent.message.completed' else 'agent.message.delta' end,
           jsonb_build_object('messageId', 'm' || n, 'text',
-            case when n = ${events}::int / 2 then 'only once' else 'the common phrase ' || md5(n::text) end),
+            case when n = ${events}::int / 2 then 'only once' else repeat('the common phrase ', 100) || n end),
           md5(${session.id} || n / (${every}::int * 100))::uuid, 'current'
         from generate_series(1, ${count}::int) n`;
       await tx`insert into session_message_search_texts
@@ -697,7 +699,7 @@ test("a search reads its own chat's rows, not every match in the workspace or ev
   await shared.admin`vacuum analyze session_message_search_texts`;
 
   // PostgreSQL's own count of index entries read, flushed when a client closes.
-  const entriesRead = async (search: (db: typeof client.db) => Promise<unknown>, settings = "") => {
+  const entriesRead = async (search: (db: typeof client.db) => Promise<unknown>) => {
     const read = async () => {
       const rows = await shared.admin<{ name: string; read: number }[]>`
         select indexrelname as name, idx_tup_read::int as read from pg_stat_user_indexes
@@ -705,7 +707,7 @@ test("a search reads its own chat's rows, not every match in the workspace or ev
       return new Map(rows.map((row) => [row.name, row.read]));
     };
     const before = await read();
-    const own = createDb(shared.appUrl + settings, { max: 1 });
+    const own = createDb(shared.appUrl, { max: 1 });
     await search(own.db);
     await own.close();
     // The closed connection's process reports its counts as it exits.
@@ -739,8 +741,7 @@ test("a search reads its own chat's rows, not every match in the workspace or ev
   });
   expect(workspace.all).toBeLessThan(events / 2);
 
-  // The rare-literal lookup can still use the trigram index. On a table this
-  // small another scan may be as cheap, so the connection rules those out.
+  // A rare literal still finds its few candidates through the trigram index.
   const rare = await entriesRead(async (db) => {
     const page = await searchSessionMessagesForSubject(
       db,
@@ -749,7 +750,7 @@ test("a search reads its own chat's rows, not every match in the workspace or ev
       { subjectId: planSubjectId },
     );
     expect(page.matches.map((match) => match.sessionId)).toEqual([long]);
-  }, "?enable_seqscan=off&enable_indexscan=off&enable_indexonlyscan=off");
+  });
   expect(rare.trigram).toBeGreaterThan(0);
 }, 180_000);
 
