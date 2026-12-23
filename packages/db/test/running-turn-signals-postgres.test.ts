@@ -189,15 +189,15 @@ test("each sign that an attempt ended is enough by itself", async () => {
   expect(await ended(replaced)).toBe(true);
 
   const interrupted = await runningChat(ws);
-  const interrupt = (state: string) =>
+  const interrupt = (state: string, attemptId = interrupted.attemptId) =>
     byHand(async (sql) => {
       await sql`delete from session_attempt_interruptions
-          where attempt_id = ${interrupted.attemptId}`;
+          where session_id = ${interrupted.sessionId}`;
       await sql`insert into session_attempt_interruptions
           (account_id, workspace_id, session_id, operation_id, attempt_id, kind,
            control_revision, state, delivered_at, acknowledged_at, settled_at)
         values (${ws.accountId}, ${ws.workspaceId}, ${interrupted.sessionId}, gen_random_uuid(),
-          ${interrupted.attemptId}, 'session_pause', 1, ${state},
+          ${attemptId}, 'session_pause', 1, ${state},
           ${state === "pending" ? null : new Date()},
           ${["acknowledged", "settled"].includes(state) ? new Date() : null},
           ${state === "settled" ? new Date() : null})`;
@@ -207,6 +207,9 @@ test("each sign that an attempt ended is enough by itself", async () => {
     expect({ state, ended: await ended(interrupted) }).toEqual({ state, ended: true });
   }
   await interrupt("settled");
+  expect(await ended(interrupted)).toBe(false);
+  // An interruption of an earlier attempt in the chat is not this one's.
+  await interrupt("pending", crypto.randomUUID());
   expect(await ended(interrupted)).toBe(false);
 });
 
