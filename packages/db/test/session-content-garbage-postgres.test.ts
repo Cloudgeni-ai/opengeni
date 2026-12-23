@@ -242,8 +242,8 @@ async function candidatesAndCatalogReadsIn(
  */
 type Chosen = { candidates: string[]; rows: string; snapshotRows: string; catalogRows: string };
 
-async function choose(sql: postgres.Sql | postgres.TransactionSql, scope: Scope): Promise<Chosen> {
-  const [row] = await sql<Chosen[]>`
+async function choose(db: postgres.Sql | postgres.TransactionSql, scope: Scope): Promise<Chosen> {
+  const [row] = await db<Chosen[]>`
     select candidates, candidate_rows::text as rows, snapshot_rows::text as "snapshotRows",
       catalog_rows::text as "catalogRows"
     from opengeni_private.session_content_garbage_since_v2(
@@ -254,14 +254,14 @@ async function choose(sql: postgres.Sql | postgres.TransactionSql, scope: Scope)
 
 /** Step two, which the collector runs under the content lock. */
 async function deleteChosen(
-  sql: postgres.Sql | postgres.TransactionSql,
+  db: postgres.Sql | postgres.TransactionSql,
   scope: Scope,
   chosen: Chosen,
 ): Promise<number> {
-  const [row] = await sql<{ deleted: number }[]>`
+  const [row] = await db<{ deleted: number }[]>`
     select opengeni_private.delete_session_content_garbage_v3(
       ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid, now() - interval '10 minutes',
-      ${sql.array(chosen.candidates)}::text[], ${chosen.rows}::text::tid[],
+      ${db.array(chosen.candidates)}::text[], ${chosen.rows}::text::tid[],
       ${chosen.snapshotRows}::text::tid[], ${chosen.catalogRows}::text::tid[]) as deleted`;
   return row!.deleted;
 }
@@ -1352,13 +1352,13 @@ describe("session content garbage since an earlier pass", () => {
         await writeBlob(shared.admin, scope, digest, 60);
         const writer = postgres(shared.adminUrl, { max: 1 });
         let found!: Chosen;
-        const write = async (sql: Writer) => {
+        const write = async (own: Writer) => {
           if (kind === "snapshot") {
-            await nameBlob(sql, scope, second, digest, 0);
+            await nameBlob(own, scope, second, digest, 0);
             return;
           }
           const catalog = digestOf(1);
-          await sql`
+          await own`
             insert into session_attempt_tool_catalogs (attempt_id, account_id, workspace_id,
               session_id, turn_id, execution_generation, catalog_version, generation, digest,
               catalog, created_at, content_refs)
