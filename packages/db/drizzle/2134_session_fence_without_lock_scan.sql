@@ -11,14 +11,17 @@
 -- setting opengeni.session_tenancy_fence. When that names this row's
 -- workspace, the trigger takes the shared lock again. A lock this transaction
 -- already holds is granted from its own memory. The setting is only a hint: if
--- it is wrong, the trigger either takes the real fence, which then protects
--- the write until the transaction ends, or fails to and checks pg_locks.
+-- it is wrong, the trigger either takes the real fence, or fails to and checks
+-- pg_locks. A fence first taken here covers the time from the write to the end
+-- of the transaction, not what the transaction read before it. Callers must
+-- still take the fence before they read what the write depends on.
 --
 -- Without the setting (the previous release, routines and tools that take the
--- lock themselves) the check is the same as before, once per transaction and
--- workspace instead of once per row. A savepoint that rolls back undoes the
--- setting together with any lock taken inside it. Session-tenancy locks are
--- always transaction-level, so none is released earlier.
+-- lock themselves) the check is the same as before, once each time the
+-- workspace being written changes instead of once per row. An exclusive holder
+-- others are waiting for is still checked per row. A savepoint that rolls back
+-- undoes the setting together with any lock taken inside it. Session-tenancy
+-- locks are always transaction-level, so none is released earlier.
 --
 -- Rollback: a new migration that restores this function's body from
 -- 0977_baseline_01.sql with the search_path below. The setting is then unused.
