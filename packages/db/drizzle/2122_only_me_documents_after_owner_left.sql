@@ -18,7 +18,7 @@
 -- refusal from the replaced one.
 CREATE OR REPLACE FUNCTION opengeni_private.private_subject(p_account_id uuid, p_workspace_id uuid, p_subject_id text) RETURNS text
     LANGUAGE plpgsql
-    SECURITY INVOKER SET search_path FROM CURRENT
+    SECURITY INVOKER
     AS $$
 DECLARE
   prior_subject text := coalesce(current_setting('opengeni.subject_id', true), '');
@@ -69,6 +69,15 @@ BEGIN
   RETURN CASE WHEN usable THEN p_subject_id END;
 END
 $$;
+-- The document check calls it as the database owner, so the caller's temporary
+-- schema comes last: a temporary table must not stand in for a membership.
+DO $path$
+BEGIN
+  EXECUTE pg_catalog.format(
+    'ALTER FUNCTION opengeni_private.private_subject(uuid, uuid, text) SET search_path = pg_catalog, %I, pg_temp',
+    current_schema()
+  );
+END $path$;
 REVOKE ALL ON FUNCTION opengeni_private.private_subject(uuid, uuid, text) FROM PUBLIC;
 DO $grant$
 DECLARE

@@ -46,17 +46,18 @@ function stableId(): string {
   return crypto.randomUUID().replaceAll("-", "");
 }
 
-async function workspace() {
+async function workspace(owner = `user:${crypto.randomUUID()}`) {
   const accountId = crypto.randomUUID();
   const workspaceId = crypto.randomUUID();
-  const owner = `user:${crypto.randomUUID()}`;
   const colleague = `user:${crypto.randomUUID()}`;
   const admin = `user:${crypto.randomUUID()}`;
   await shared.admin`insert into managed_accounts(id,name) values(${accountId},'Artifact audiences')`;
   await shared.admin`insert into workspaces(id,account_id,name) values(${workspaceId},${accountId},'Team')`;
   const personal = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()] as const;
-  for (const id of personal)
-    await shared.admin`insert into workspaces(id,account_id,name) values(${id},${accountId},'Personal')`;
+  for (const [index, id] of personal.entries())
+    await shared.admin`insert into workspaces(id,account_id,name,external_source,external_id)
+      values(${id},${accountId},'Personal','opengeni:organization-membership',
+        ${`${accountId}:${[owner, colleague, admin][index]}`})`;
   await shared.admin`insert into organization_memberships(account_id,subject_id,role,status,personal_workspace_id)
     values(${accountId},${owner},'member','active',${personal[0]}),
       (${accountId},${colleague},'member','active',${personal[1]}),
@@ -70,7 +71,7 @@ async function workspace() {
         opengeni_private.workspace_member_role_permissions('admin'))`;
   await shared.admin`insert into workspace_inference_controls (account_id, workspace_id)
     values (${accountId}, ${workspaceId}) on conflict (workspace_id) do nothing`;
-  return { accountId, workspaceId, owner, colleague, admin };
+  return { accountId, workspaceId, owner, colleague, admin, ownersPersonalWorkspace: personal[0] };
 }
 
 type Workspace = Awaited<ReturnType<typeof workspace>>;
@@ -363,6 +364,117 @@ test("an agent no longer opens the Only me artifacts of a person who left", asyn
     expect([way, await opens()]).toEqual([way, before]);
     await leave(ws);
     expect([way, await opens()]).toEqual([way, { ...before, theirs: Array(6).fill(false) }]);
+  }
+}, 120_000);
+
+/** The owner of the Only me artifact, in the workspace their agent works in. */
+const people = {
+  "with access": { opens: true, arrange: async () => await workspace() },
+  "in their personal workspace": {
+    opens: true,
+    arrange: async () => {
+      const ws = await workspace();
+      const workspaceId = ws.ownersPersonalWorkspace;
+      await shared.admin`insert into workspace_inference_controls (account_id, workspace_id)
+        values (${ws.accountId}, ${workspaceId}) on conflict (workspace_id) do nothing`;
+      return { ...ws, workspaceId };
+    },
+  },
+  "from another product": { opens: true, arrange: async () => await externalOwner() },
+  "from another product, disabled": {
+    opens: false,
+    arrange: externalOwner,
+    leave: async (ws: Workspace) => {
+      await shared.admin`update external_identities set status = 'disabled'
+        where subject_id = ${ws.owner}`;
+    },
+  },
+  suspended: {
+    opens: false,
+    arrange: async () => await workspace(),
+    leave: async (ws: Workspace) => {
+      await shared.admin`update organization_memberships set status = 'suspended'
+        where account_id = ${ws.accountId} and subject_id = ${ws.owner}`;
+      await shared.admin`delete from workspace_memberships
+        where workspace_id = ${ws.workspaceId} and subject_id = ${ws.owner}`;
+    },
+  },
+  "removed from the workspace": {
+    opens: false,
+    arrange: async () => await workspace(),
+    leave: async (ws: Workspace) => {
+      await shared.admin`delete from workspace_memberships
+        where workspace_id = ${ws.workspaceId} and subject_id = ${ws.owner}`;
+    },
+  },
+} as const;
+
+async function externalOwner(): Promise<Workspace> {
+  const identityId = crypto.randomUUID();
+  const ws = await workspace(`external_user:${identityId}`);
+  await shared.admin`insert into external_identities
+      (id, account_id, source, external_id, subject_id, organization_membership_id,
+       personal_workspace_id)
+    select ${identityId}, account_id, 'product', ${identityId}, subject_id, id,
+      personal_workspace_id
+    from organization_memberships where subject_id = ${ws.owner}`;
+  return ws;
+}
+
+// The check runs as the database owner. The documented one has no BYPASSRLS, so
+// row security could hide the owner's membership from it, and their own agent
+// would lose the artifact although they never left.
+test.each(["nobypassrls", "bypassrls"])(
+  "whether the owner has access is read right when the database owner is %s",
+  async (posture) => {
+    await shared.admin.unsafe(`alter role "${shared.ownerRole}" ${posture}`);
+    const before = app;
+    // A cached plan would keep the posture it was made under.
+    app = createDb(shared.appUrl, { searchPath: shared.schema });
+    try {
+      const opened: Record<string, boolean[]> = {};
+      for (const [name, person] of Object.entries(people)) {
+        const ws = await person.arrange();
+        const id = await artifact(ws, { visibility: "user_private", owner: ws.owner });
+        const turns = [
+          await agentTurn(ws, { initiator: { kind: "subject", subjectId: ws.owner } }),
+          await agentTurn(ws, { initiator: { kind: "service" }, onlyMeChatOf: ws.owner }),
+        ];
+        if ("leave" in person) await person.leave(ws);
+        opened[name] = await Promise.all(turns.map((turn) => allowed(ws, id, turn)));
+      }
+      expect(opened).toEqual(
+        Object.fromEntries(
+          Object.entries(people).map(([name, { opens }]) => [name, [opens, opens]]),
+        ),
+      );
+    } finally {
+      await app.close();
+      app = before;
+      await shared.admin.unsafe(`alter role "${shared.ownerRole}" nobypassrls`);
+    }
+  },
+  120_000,
+);
+
+test("a temporary table of the caller can't say that the owner still has access", async () => {
+  const ws = await workspace();
+  const id = await artifact(ws, { visibility: "user_private", owner: ws.owner });
+  const turn = await agentTurn(ws, { initiator: { kind: "subject", subjectId: ws.owner } });
+  await people["removed from the workspace"].leave(ws);
+  const before = app;
+  app = createDb(shared.appUrl, { max: 1, searchPath: shared.schema });
+  try {
+    await rawRows(
+      app.db,
+      sql`create temporary table workspace_memberships as
+      select ${ws.owner}::text as subject_id, ${ws.workspaceId}::uuid as workspace_id`,
+    );
+    await rawRows(app.db, sql`grant select on pg_temp.workspace_memberships to public`);
+    expect(await allowed(ws, id, turn)).toBe(false);
+  } finally {
+    await app.close();
+    app = before;
   }
 }, 120_000);
 
