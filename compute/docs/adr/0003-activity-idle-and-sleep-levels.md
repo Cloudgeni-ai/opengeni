@@ -26,8 +26,15 @@ traffic rules; one that runs any keeps it running for another idle period.
 So does one whose guest takes no connection when asked: it may have
 stopped, and is ended as a crashed one is if it keeps taking none
 ([10](0010-crash-safety-bar.md)), rather than saved as it is.
-A caller can start one as fire-and-forget, which does not count. Idle means
-none of them. Holds carry a name and a lease the caller renews, so a crashed
+The host also learns of quiet commands ahead of time, for memory pressure
+([4](0004-memory-pressure-evicts.md)): once nobody holds a sandbox and it
+has been quiet for two seconds, its guest is asked the same question every
+three seconds. While it says a command runs, the sandbox is in use, and is
+not due to sleep for being idle either. The question before an idle sleep
+stays: it finds a stopped guest, and covers a command the host has not heard
+of yet.
+A caller can start one as fire-and-forget, which counts for neither. Idle
+means none of them. Holds carry a name and a lease the caller renews, so a crashed
 caller cannot pin a sandbox; the API still accepts a hold without a lease,
 which lasts until released, and that will be removed.
 
