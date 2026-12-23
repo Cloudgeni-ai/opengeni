@@ -8,6 +8,10 @@ export const SIGNUP_CHALLENGE_ACTION = "signup";
 export function runWithSignupChallenge<T>(verified: boolean, operation: () => T): T {
   return admission.run(verified, operation);
 }
+/** Whether the current attempt proved the challenge, or undefined outside one. */
+export function currentSignupChallengeVerified(): boolean | undefined {
+  return admission.getStore();
+}
 export function requireSignupChallenge(settings: Settings): void {
   if (settings.signupChallengeEnabled && admission.getStore() !== true) {
     throw new APIError("FORBIDDEN", {

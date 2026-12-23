@@ -52,8 +52,8 @@ bun scripts/knowledge-retrieval-eval/run.ts --out results/2026-12-15-baseline
 
 It needs the shared test PostgreSQL that the database tests use
 (`acquireSharedTestDatabase`): Docker, or a prestarted pgvector-enabled server selected
-with `OPENGENI_TEST_PG_NATIVE=1` or `OPENGENI_TEST_PG_URL` (see "Verification" in
-`AGENTS.md`). A run takes about half a minute once the migrated template database
+with `OPENGENI_TEST_PG_NATIVE=1` or `OPENGENI_TEST_PG_URL` (see
+`docs/rules/testing.md`). A run takes about half a minute once the migrated template database
 exists; the first run on a machine builds it first. The eval creates its own database
 and drops it at the end.
 

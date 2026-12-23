@@ -1,5 +1,5 @@
 import type { GitHubInstallationAuthorityKind, GitHubRepositoryScope } from "@opengeni/contracts";
-import { and, asc, desc, eq, inArray, isNull, lt, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, lte, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext, withWorkspaceRls } from "../database";
 import {
@@ -98,90 +98,6 @@ export function hasGitHubInstallationOwnerAuthority(installation: GitHubInstalla
         installation.githubActorId === installation.githubAccountId
     : installation.authorityKind === "organization_owner" &&
         installation.accountType === "Organization";
-}
-
-export async function bindGitHubInstallationRepositories(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    installationId: number;
-    accountLogin?: string | null;
-    accountType?: string | null;
-    linkedBySubjectId: string;
-    repositoryIds: number[];
-    /** The deployment's event route secret: GitHub event routes are recomputed with it. */
-    eventRouteSecret: Uint8Array | null;
-  },
-): Promise<GitHubInstallationAccess> {
-  if (!Number.isSafeInteger(input.installationId) || input.installationId <= 0) {
-    throw new Error("GitHub installation id must be a positive safe integer");
-  }
-  const repositoryIds = [...new Set(input.repositoryIds)];
-  if (
-    repositoryIds.length === 0 ||
-    repositoryIds.some((id) => !Number.isSafeInteger(id) || id <= 0)
-  ) {
-    throw new Error("GitHub repository ids must contain at least one positive safe integer");
-  }
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) =>
-      await scopedDb.transaction(async (tx) => {
-        const [row] = await tx
-          .insert(schema.githubInstallations)
-          .values({
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            installationId: input.installationId,
-            accountLogin: input.accountLogin ?? null,
-            accountType: input.accountType ?? null,
-            repositoryScope: "selected",
-            linkedBySubjectId: input.linkedBySubjectId,
-          })
-          .onConflictDoUpdate({
-            target: [
-              schema.githubInstallations.workspaceId,
-              schema.githubInstallations.installationId,
-            ],
-            set: {
-              accountId: input.accountId,
-              accountLogin: input.accountLogin ?? null,
-              accountType: input.accountType ?? null,
-              repositoryScope: "selected",
-              linkedBySubjectId: input.linkedBySubjectId,
-              updatedAt: new Date(),
-            },
-            // Preserve the immutable authority + allowlist audit boundary.
-            setWhere: isNull(schema.githubInstallations.authorityNonce),
-          })
-          .returning();
-        if (!row) {
-          throw new Error("Failed to bind GitHub installation");
-        }
-        await tx
-          .delete(schema.githubInstallationRepositories)
-          .where(
-            and(
-              eq(schema.githubInstallationRepositories.workspaceId, input.workspaceId),
-              eq(schema.githubInstallationRepositories.installationId, input.installationId),
-            ),
-          );
-        for (let offset = 0; offset < repositoryIds.length; offset += 1_000) {
-          await tx.insert(schema.githubInstallationRepositories).values(
-            repositoryIds.slice(offset, offset + 1_000).map((repositoryId) => ({
-              accountId: input.accountId,
-              workspaceId: input.workspaceId,
-              installationId: input.installationId,
-              repositoryId,
-            })),
-          );
-        }
-        await syncGitHubEventRoutes(tx, input.workspaceId, input.eventRouteSecret);
-        return { ...mapGitHubInstallation(row), repositoryIds };
-      }),
-  );
 }
 
 export async function bindAuthorizedGitHubInstallationRepositories(
@@ -424,20 +340,6 @@ async function assertGitHubAuthorityWindowOpen(
   if (result[0]?.valid !== true) {
     throw new GitHubInstallationAuthorityCommitError();
   }
-}
-
-export async function listGitHubInstallationsForWorkspace(
-  db: Database,
-  workspaceId: string,
-): Promise<GitHubInstallation[]> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const rows = await scopedDb
-      .select()
-      .from(schema.githubInstallations)
-      .where(eq(schema.githubInstallations.workspaceId, workspaceId))
-      .orderBy(desc(schema.githubInstallations.updatedAt));
-    return rows.map(mapGitHubInstallation);
-  });
 }
 
 export async function listGitHubInstallationIdsForWorkspace(

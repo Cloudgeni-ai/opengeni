@@ -271,19 +271,6 @@ export async function workspaceSessionToolPolicyContext(
   };
 }
 
-/** Current full runtime registry IDs, including configured static servers. */
-export async function workspaceSessionToolPolicyServerIds(
-  db: Database,
-  workspaceId: string,
-  settings: Settings,
-  subjectId?: string,
-): Promise<string[]> {
-  const runtimeSettings = await settingsWithEnabledCapabilityMcpServers(db, workspaceId, settings, {
-    ...(subjectId ? { subjectId } : {}),
-  });
-  return sortedIds(runtimeSettings.mcpServers.map((server) => server.id));
-}
-
 /** Current omitted-tools defaults: every configured runtime MCP is on. */
 export async function workspaceSessionToolPolicyDefaultServerIds(
   db: Database,

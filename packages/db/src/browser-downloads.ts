@@ -723,43 +723,6 @@ export async function settleBrowserDownloadSaveFromImport(
   );
 }
 
-export async function settleBrowserDownloadSaveFailure(
-  db: Database,
-  inputValue: SaveIdentity & {
-    state: "failed" | "outcome_unknown";
-    errorCode: string;
-  },
-): Promise<void> {
-  const input = parseIdentity(inputValue);
-  const errorCode = requireBoundedString(inputValue.errorCode, "errorCode", 512);
-  await withRlsContext(db, input, async (scopedDb) => {
-    await scopedDb.transaction(async (tx) => {
-      await lockOperation(tx, input.request.operationId);
-      const operation = await requireOperation(tx, input.workspaceId, input.request.operationId);
-      const current = preparation(operation, input, true);
-      if (
-        current.state === "completed" ||
-        current.state === "failed" ||
-        current.state === "outcome_unknown"
-      ) {
-        return;
-      }
-      const [settled] = await tx
-        .update(schema.interactionResourceOperations)
-        .set({ state: inputValue.state, errorCode, settledAt: sql`now()` })
-        .where(
-          and(
-            eq(schema.interactionResourceOperations.operationId, input.request.operationId),
-            eq(schema.interactionResourceOperations.workspaceId, input.workspaceId),
-            sql`${schema.interactionResourceOperations.state} in ('prepared', 'dispatched')`,
-          ),
-        )
-        .returning({ operationId: schema.interactionResourceOperations.operationId });
-      if (!settled) throw new InteractionResourceConflictError("Save failure lost its fence");
-    });
-  });
-}
-
 function parseIdentity(input: SaveIdentity): SaveIdentity {
   const request = BrowserDownloadSaveRequest.parse(input.request);
   return {

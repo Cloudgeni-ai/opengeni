@@ -9,7 +9,6 @@ import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from
 import {
   claimDueScheduledTaskFires,
   claimDueScheduledTaskFiresWithNextDue,
-  compareAndSetScheduledTaskOwner,
   databaseClockMs,
   listScheduledTaskHandoverCandidates,
   lockScheduledTaskFire,
@@ -292,31 +291,17 @@ describe("migration 2015", () => {
     expect(plan!.blocks).toBeLessThan(200);
   });
 
-  test("the owner flips only from the expected backend", async () => {
+  test("handing a task to Temporal mirrors the new owner and the pending handover", async () => {
     if (!shared || !client) return;
     const scope = await workspace();
     const owned = await task(scope);
-    await save(owned);
+    const saved = await save(owned);
+    const handover = { direction: "to_temporal", atMs: 1, fromMs: 1 } as const;
     await withScheduledTaskScope(client.db, scope, async (tx) => {
-      expect(
-        await compareAndSetScheduledTaskOwner(tx, {
-          taskId: owned.id,
-          from: "temporal",
-          to: "postgres",
-          handover: null,
-        }),
-      ).toBe(false);
-      expect(
-        await compareAndSetScheduledTaskOwner(tx, {
-          taskId: owned.id,
-          from: "postgres",
-          to: "temporal",
-          handover: { direction: "to_temporal", atMs: 1, fromMs: 1 },
-        }),
-      ).toBe(true);
+      await saveScheduledTaskOrchestration(tx, { ...saved, backend: "temporal", handover });
       const flipped = await readScheduledTaskOrchestration(tx, owned.id);
       expect(flipped!.backend).toBe("temporal");
-      expect(flipped!.handover).toEqual({ direction: "to_temporal", atMs: 1, fromMs: 1 });
+      expect(flipped!.handover).toEqual(handover);
     });
     const [claims] = await shared.admin<{ backend: string; pending: boolean }[]>`
       select backend, handover_pending as pending from scheduled_task_orchestration_claims

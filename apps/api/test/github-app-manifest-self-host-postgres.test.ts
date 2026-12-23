@@ -13,6 +13,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* A self-hosted (managed) install that opted in with
    OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED lets its organization admins
@@ -75,6 +76,7 @@ describe("creating a self-hosted install's GitHub App (real PostgreSQL)", () => 
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name, email, password }),
       });
+      await settleDeferredManagedAuthEmails();
       await shared.admin`update auth_users set email_verified = true where email = ${email}`;
       const cookie = sessionCookie(
         await app.request("/v1/auth/sign-in/email", {

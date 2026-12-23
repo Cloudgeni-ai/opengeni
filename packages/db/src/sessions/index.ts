@@ -61,7 +61,6 @@ export {
 export {
   countQueuedTurns,
   type SessionRecoveryBacklogState,
-  countSessionRecoveryBacklog,
   type SessionRecoveryBacklogStateSummary,
   summarizeSessionRecoveryBacklog,
   QUEUED_TURN_HOLDS,
@@ -134,7 +133,6 @@ export {
   isSessionCompactionRequested,
 } from "./compaction-requests";
 export {
-  orphanedResultRowIndicesForRepair,
   type ApplyContextCompactionResult,
   applyContextCompaction,
   recordStartedContextCompaction,
@@ -279,7 +277,6 @@ export {
   upsertSessionGoal,
   upsertScheduledSessionGoalForRun,
   upsertSessionGoalWithEvent,
-  updateSessionGoal,
   updateSessionGoalWithEvent,
   recordSessionGoalProgressWithEvent,
 } from "./goals";
@@ -428,13 +425,15 @@ export {
   type FailSessionWorkBeforeAttemptClaimInput,
   type FailSessionWorkBeforeAttemptClaimResult,
   type InterruptedTurnRetirementProof,
-  type RecoverSessionWorkFailedBeforeAttemptClaimInput,
-  type RecoverSessionWorkFailedBeforeAttemptClaimResult,
   failSessionWorkBeforeAttemptClaim,
   retireInterruptedSessionTurn,
   recordRetiredChildNotice,
-  recoverSessionWorkFailedBeforeAttemptClaim,
 } from "./preclaim-failures";
+export {
+  namingRefusedUpdate,
+  type RefusedSystemUpdate,
+  refusedSystemUpdate,
+} from "./update-refusal";
 export {
   updateSessionTitle,
   updateSessionTitleWithEvent,
@@ -450,16 +449,7 @@ export {
   getSessionQueueMonitoringSummary,
   getSessionQueueSnapshot,
 } from "./queue";
-export {
-  type SessionRecordingState,
-  type SessionRecordingMode,
-  type SessionRecordingCodec,
-  type SessionRecordingRow,
-  insertRecording,
-  deleteRecording,
-  abandonRecordingForTurnAttempt,
-  getSessionRecording,
-} from "./recordings";
+export { deleteRecording } from "./recordings";
 export { retryFailedSessionInTransaction } from "./retry-failed";
 export type { SessionWithoutSkills, SessionSkillsRead } from "./row-types";
 export {
@@ -471,7 +461,6 @@ export {
   type ApprovalRunStateMaterializationLimits,
   type ApprovalRunStateLimitKind,
   ApprovalRunStateLimitExceededError,
-  getLatestRunState,
   saveRunState,
 } from "./run-state";
 export {
@@ -511,7 +500,6 @@ export {
   type SessionSpawnDenial,
   type NestedAgentDepthDeploymentPolicy,
   getNestedAgentDepthDeploymentPolicy,
-  getSessionSpawnDenialByIdempotencyKey,
 } from "./spawn-depth";
 export {
   type SessionWorkTrigger,

@@ -1,12 +1,7 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 import * as schema from "../schema";
-import {
-  type Database,
-  rawRows,
-  withSessionActivityRlsContext,
-  withWorkspaceRls,
-} from "../database";
+import { type Database, rawRows, withSessionActivityRlsContext } from "../database";
 
 export type MachineRemovalOutcome = (typeof schema.machineRemovalOperationOutcomeValues)[number];
 
@@ -524,65 +519,4 @@ export async function revokeEnrollment(
     operationKey: `legacy-revoke:${randomUUID()}`,
   });
   return { revoked: result?.removed === true };
-}
-
-// Self-revoke is credential-family scoped, unlike the administrator revoke above.
-// The row is locked before checking generation/status so a concurrent re-enroll
-// cannot slip between validation and mutation. A revoked row is an idempotent
-// success only for the SAME generation (lost-response retry); an old bearer after
-// re-enrollment returns matched:false and cannot revoke the new credential family.
-export async function revokeEnrollmentByGeneration(
-  db: Database,
-  input: {
-    workspaceId: string;
-    enrollmentId: string;
-    credentialGeneration: number;
-  },
-): Promise<{ matched: boolean; revoked: boolean }> {
-  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        status: schema.enrollments.status,
-        credentialGeneration: schema.enrollments.credentialGeneration,
-      })
-      .from(schema.enrollments)
-      .where(
-        and(
-          eq(schema.enrollments.workspaceId, input.workspaceId),
-          eq(schema.enrollments.id, input.enrollmentId),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (!row || Number(row.credentialGeneration) !== input.credentialGeneration) {
-      return { matched: false, revoked: false };
-    }
-    if (row.status === "revoked") {
-      return { matched: true, revoked: false };
-    }
-    if (row.status !== "active") {
-      return { matched: false, revoked: false };
-    }
-    const updated = await scopedDb
-      .update(schema.enrollments)
-      .set({
-        status: "revoked",
-        revokedAt: new Date(),
-        generation: sql`${schema.enrollments.generation} + 1`,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(schema.enrollments.workspaceId, input.workspaceId),
-          eq(schema.enrollments.id, input.enrollmentId),
-          eq(schema.enrollments.status, "active"),
-          eq(schema.enrollments.credentialGeneration, input.credentialGeneration),
-        ),
-      )
-      .returning({ id: schema.enrollments.id });
-    if (updated.length !== 1) {
-      throw new Error("Enrollment generation changed while row lock was held");
-    }
-    return { matched: true, revoked: true };
-  });
 }

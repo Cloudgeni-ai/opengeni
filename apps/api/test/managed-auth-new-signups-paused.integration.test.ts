@@ -5,7 +5,6 @@ import {
   createDb,
   createOrganizationInvitation,
   ensureManagedAccessForUserWithOrganizationMemberships,
-  ensureOrganizationUserSetupIntent,
   listSelfOrganizationMemberships,
   type DbClient,
 } from "@opengeni/db";
@@ -20,6 +19,7 @@ import {
 } from "../src/auth/managed-auth";
 import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { deriveOrganizationUserSetupToken } from "../src/auth/organization-user-setup";
+import { ensureOrganizationUserSetupIntent } from "../../../packages/db/test/helpers/workspace-rows";
 
 // The launch-load safety switch must refuse every new account while existing
 // humans keep working. Each case runs twice: through the operator runtime
@@ -162,6 +162,7 @@ async function verifiedEmailUser(h: Harness, email: string, password: string): P
     headers: requestHeaders(),
     body: JSON.stringify({ name: "Existing Human", email, password }),
   });
+  await settleDeferredManagedAuthEmails();
   expect(signUp.status).toBeLessThan(300);
   const verification = linkIn(
     mail.findLast((message) => message.kind === "email_verification" && message.to === email),
@@ -294,6 +295,7 @@ describe("paused new account sign-ups", () => {
             headers: requestHeaders(),
             body: JSON.stringify({ name: "New Human", email, password: "new-password-123" }),
           });
+          await settleDeferredManagedAuthEmails();
           // Same answer for a new and an existing address: no account enumeration.
           expect(refused.status).toBe(403);
           expect(refused.headers.get("cache-control")).toBe("no-store");
@@ -378,6 +380,7 @@ describe("paused new account sign-ups", () => {
             password: "unverified-pass-1",
           }),
         });
+        await settleDeferredManagedAuthEmails();
         expect(unverifiedSignUp.status).toBeLessThan(300);
 
         const paused = await pause();
@@ -511,6 +514,7 @@ describe("paused new account sign-ups", () => {
           headers: requestHeaders(),
           body: JSON.stringify({ name: "Invited", email: invitedEmail, password: "password1234" }),
         });
+        await settleDeferredManagedAuthEmails();
         expect(refused.status).toBe(403);
 
         // ...but the invitation-bound setup creates the account and joins.

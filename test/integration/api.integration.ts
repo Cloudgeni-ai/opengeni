@@ -12,7 +12,6 @@ import {
   bootstrapWorkspace,
   bindAuthorizedGitHubInstallationRepositories,
   applyGitHubInstallationRepositoryObservation,
-  bindGitHubInstallationRepositories,
   buildConnectionTokenResolver,
   claimCodemodeOperation,
   claimSessionWorkForAttempt,
@@ -68,6 +67,7 @@ import {
   type ScheduledTask,
 } from "@opengeni/contracts";
 import { createApp, type SessionWorkflowClient } from "../../apps/api/src/app";
+import { settleDeferredManagedAuthEmails } from "../../apps/api/src/auth/managed-auth-deferred-email";
 import { buildOpenGeniMcpServer } from "../../apps/api/src/mcp/server";
 import { createTemporalScheduleSynchronizer } from "../../apps/api/src/temporal-schedule-sync";
 import { drainTemporalScheduleCleanupOutbox } from "../../apps/api/src/temporal-schedule-cleanup";
@@ -98,6 +98,7 @@ import { createAttemptToolEnvironment } from "@opengeni/codemode";
 import { buildTimeline } from "../../packages/react/src/timeline";
 import { createOpenGeniText } from "../../packages/react/src/messages/runtime";
 import { submitTestHumanPrompt } from "./helpers/session-control";
+import { bindGitHubInstallationRepositories } from "../../packages/db/test/helpers/workspace-rows";
 
 async function setSessionStatus(
   db: Database,
@@ -1513,6 +1514,8 @@ describe("API component integration", () => {
     });
     expect(signup.status).toBeGreaterThanOrEqual(200);
     expect(signup.status).toBeLessThan(300);
+    // The account is created just after the answer.
+    await settleDeferredManagedAuthEmails();
     await dbClient.db.execute(
       dbSql`update auth_users set email_verified = true where email = ${email}`,
     );

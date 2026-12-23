@@ -14,6 +14,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* End to end through the real app and PostgreSQL: an organization admin, like
    the owner, sees everyone's connected agents and can disconnect them (except
@@ -79,6 +80,7 @@ describe("organization admins and connected agents", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name, email, password }),
       });
+      await settleDeferredManagedAuthEmails();
       await shared.admin`update auth_users set email_verified = true where email = ${email}`;
       const cookie = sessionCookie(
         await app.request("/v1/auth/sign-in/email", {

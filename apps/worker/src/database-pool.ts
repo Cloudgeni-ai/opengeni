@@ -6,15 +6,14 @@ export { observeDatabasePool } from "@opengeni/db";
 /**
  * Turn workers keep enough warm connections for one claim's parallel reads.
  *
- * After the claim commits, its reads start together, each in its own
- * transaction on its own connection: the connected-apps designation, the
- * session, the capability settings (which run two list reads at once), the
- * provider inputs, the turn's execution policy and its trigger. That is seven
- * connections; a Codex subscription turn's entitlement read is the eighth. A
- * read that finds no idle connection waits for a new one (TLS and login, 50 to
- * 100 ms in production) before its first statement, and the policy read is on
- * the path to `turn.started`. test/claim-warm-pool-postgres.test.ts runs a
- * real claim against a pool of this size.
+ * After the claim commits, its reads start together, and those of the same
+ * scope share a transaction. They need five connections at once, a Codex
+ * subscription turn's entitlement read one more, and the rest is spare for
+ * turns that start together. A read that finds no idle connection waits for a
+ * new one (TLS and login, 50 to 100 ms in production) before its first
+ * statement, and those reads are on the path to `turn.started`.
+ * test/claim-warm-pool-postgres.test.ts runs a real claim and checks the
+ * number.
  */
 export const TURN_WORKER_DATABASE_WARM_CONNECTIONS = 8;
 

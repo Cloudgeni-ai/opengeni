@@ -40,12 +40,9 @@ const personalRepo = (credentialBindingId: string): ResourceRef => ({
 
 // mock.module is process-wide: only this file's sessions get the fixtures.
 const fixtureResources = new Map<string, ResourceRef[]>();
-const realGetSessionRootId = realDb.getSessionRootId;
 const realGetSessionResourcesForAuthority = realDb.getSessionResourcesForAuthority;
 mock.module("@opengeni/db", () => ({
   ...realDb,
-  getSessionRootId: async (...args: Parameters<typeof realGetSessionRootId>) =>
-    fixtureResources.has(args[2]) ? args[2] : await realGetSessionRootId(...args),
   getSessionResourcesForAuthority: async (
     ...args: Parameters<typeof realGetSessionResourcesForAuthority>
   ) => fixtureResources.get(args[2]) ?? (await realGetSessionResourcesForAuthority(...args)),
@@ -102,7 +99,7 @@ async function prepare(
       initiator: { kind: "subject", subjectId: "user:bendik", label: "Bendik" },
       initiatorContext: {},
     },
-    session: { id: sessionId, mcpServers: [], metadata: {} },
+    session: { id: sessionId, rootSessionId: sessionId, mcpServers: [], metadata: {} },
     turnExecutionPolicy: policy,
     fileAuthoritySubjectId: null,
     runSettings,

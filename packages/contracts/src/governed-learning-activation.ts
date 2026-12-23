@@ -115,19 +115,6 @@ export const GovernedLearningActivationReceipt = /* @__PURE__ */ defineSchema(()
 );
 export type GovernedLearningActivationReceipt = z.infer<typeof GovernedLearningActivationReceipt>;
 
-export const ActivateHumanConfirmedLearningDecisionRequest = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      operationId: primitives.uuid,
-      decisionReceiptId: primitives.uuid,
-      humanInputRequestId: primitives.uuid,
-    })
-    .strict(),
-);
-export type ActivateHumanConfirmedLearningDecisionRequest = z.infer<
-  typeof ActivateHumanConfirmedLearningDecisionRequest
->;
-
 /** Append-only compensation proof. Undo never deletes prior evidence. */
 export const GovernedLearningActivationUndoReceipt = /* @__PURE__ */ defineSchema(() =>
   z
@@ -161,53 +148,4 @@ export const GovernedLearningActivationUndoReceipt = /* @__PURE__ */ defineSchem
 );
 export type GovernedLearningActivationUndoReceipt = z.infer<
   typeof GovernedLearningActivationUndoReceipt
->;
-
-/**
- * Immutable content-free proof that the exact initiating human confirmed a
- * user-directed Knowledge claim (`remember` with lane `knowledge`) through the
- * bound structured human-input question, after which the claim's latest
- * `proposed` review was superseded by an `approved` service review.
- */
-export const RememberKnowledgeConfirmationReceipt = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      id: primitives.uuid,
-      operationId: primitives.uuid,
-      inputHash: sha256,
-      accountId: primitives.uuid,
-      workspaceId: primitives.uuid,
-      sessionId: primitives.uuid,
-      turnId: primitives.uuid,
-      executionGeneration: primitives.positiveInteger,
-      initiatingHumanSubjectId: boundedActor,
-      serviceActorSubjectId: boundedActor,
-      claimId: primitives.uuid,
-      evidenceId: primitives.uuid,
-      taskNoteId: primitives.uuid,
-      taskNoteTextHash: sha256,
-      humanInputRequestId: primitives.uuid,
-      previousReviewId: primitives.uuid,
-      previousReviewRevision: primitives.positiveInteger,
-      approvalReviewId: primitives.uuid,
-      approvalReviewRevision: primitives.positiveInteger,
-      createdAt: primitives.dateTime,
-    })
-    .strict(),
-);
-export type RememberKnowledgeConfirmationReceipt = z.infer<
-  typeof RememberKnowledgeConfirmationReceipt
->;
-
-export const ConfirmRememberKnowledgeClaimRequest = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      operationId: primitives.uuid,
-      claimId: primitives.uuid,
-      humanInputRequestId: primitives.uuid,
-    })
-    .strict(),
-);
-export type ConfirmRememberKnowledgeClaimRequest = z.infer<
-  typeof ConfirmRememberKnowledgeClaimRequest
 >;

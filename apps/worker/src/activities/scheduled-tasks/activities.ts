@@ -1806,8 +1806,11 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                     kind: "block",
                     state: "notified",
                     reason: SCHEDULED_TASK_DISPATCH_EXHAUSTED,
-                    message:
-                      "Opengeni could not start this run after several attempts. Open the automation to see the failed run.",
+                    message: `Opengeni could not start this run after several attempts. Open the automation to see the failed run.${
+                      input.triggerType === "event"
+                        ? " The event that started it wasn't handled and isn't tried again."
+                        : ""
+                    }`,
                     blockedRunId: run.id,
                     blockedSince: new Date(run.createdAt),
                     reviewedRunId: run.id,

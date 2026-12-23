@@ -11,7 +11,6 @@ import {
   createEnrollment,
   getEnrollment,
   releaseEnrollmentConnection,
-  setEnrollmentWentOffline,
   type Database,
   type DbClient,
 } from "@opengeni/db";
@@ -26,6 +25,7 @@ import {
   refreshEnrollmentOpStream,
   startHelloIngestion,
 } from "../src/sandbox/metrics-ingestion";
+import { setEnrollmentWentOffline } from "../../../packages/db/test/helpers/workspace-rows";
 
 // The connect-Hello DISPLAY-REFRESH consumer: an agent's Hello carries its LIVE
 // capabilities, and consuming it reconciles `enrollments.has_display` to reality

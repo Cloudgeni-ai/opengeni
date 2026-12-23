@@ -6,7 +6,6 @@ import {
   type ScheduledTaskRun,
   ScheduledTaskRunAcceptedExecution,
   type ScheduledTaskRunAcceptedExecution as ScheduledTaskRunAcceptedExecutionType,
-  type ScheduledTaskRunStatus,
   type ScheduledTaskTriggerType,
   type SessionEvent,
   stableJson,
@@ -1285,53 +1284,6 @@ export async function validateScheduledTargetExecutionAtClaim(
     target.effectiveMaxNestedAgentDepth !== input.session.effectiveMaxNestedAgentDepth
     ? "scheduled_target_execution_changed"
     : null;
-}
-
-export async function updateScheduledTaskRun(
-  db: Database,
-  workspaceId: string,
-  runId: string,
-  input: Partial<{
-    status: ScheduledTaskRunStatus;
-    sessionId: string | null;
-    triggerEventId: string | null;
-    actionKind: ScheduledTaskActionKind;
-    knowledgeSyncRunId: string | null;
-    knowledgeSummary: Record<string, unknown> | null;
-    completedAt: Date | null;
-    error: string | null;
-  }>,
-): Promise<ScheduledTaskRun> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .update(schema.scheduledTaskRuns)
-      .set({
-        ...(input.status !== undefined ? { status: input.status } : {}),
-        ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
-        ...(input.triggerEventId !== undefined ? { triggerEventId: input.triggerEventId } : {}),
-        ...(input.actionKind !== undefined ? { actionKind: input.actionKind } : {}),
-        ...(input.knowledgeSyncRunId !== undefined
-          ? { knowledgeSyncRunId: input.knowledgeSyncRunId }
-          : {}),
-        ...(input.knowledgeSummary !== undefined
-          ? { knowledgeSummary: input.knowledgeSummary }
-          : {}),
-        ...(input.completedAt !== undefined ? { completedAt: input.completedAt } : {}),
-        ...(input.error !== undefined ? { error: input.error } : {}),
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(schema.scheduledTaskRuns.workspaceId, workspaceId),
-          eq(schema.scheduledTaskRuns.id, runId),
-        ),
-      )
-      .returning();
-    if (!row) {
-      throw new Error(`Scheduled task run not found: ${runId}`);
-    }
-    return mapScheduledTaskRun(row);
-  });
 }
 
 /** DB-only source mutation callback for durable scheduled delivery. */

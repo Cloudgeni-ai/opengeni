@@ -4,7 +4,6 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import {
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
-  countSessionRecoveryBacklog,
   createDb,
   createSession,
   initializeSessionStartAtomically,
@@ -15,6 +14,7 @@ import {
   withWorkspaceSessionActivityRls as withWorkspaceRls,
 } from "../src/index";
 import * as schema from "../src/schema";
+import { countSessionRecoveryBacklog } from "./helpers/session-rows";
 
 // The recovery backlog is a global, cross-workspace aggregate. This file owns
 // its database, so every assertion below is an exact absolute count.

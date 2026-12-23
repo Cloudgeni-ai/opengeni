@@ -58,7 +58,7 @@ const ACTIVITY_SIGNAL_IDS: readonly SessionChromeSignalId[] = ["incoming", "agen
  * timeline's jump buttons.
  */
 const FLOATING_PILL_CLASS =
-  "pointer-events-auto rounded-full border border-og-border bg-og-surface-3/90 shadow-og-md backdrop-blur";
+  "pointer-events-auto rounded-full border border-og-border bg-og-surface-3/90 og-raised shadow-og-md backdrop-blur";
 
 function formatCoarseElapsed(ms: number): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));

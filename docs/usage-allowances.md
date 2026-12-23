@@ -70,7 +70,7 @@ The database suites use the existing shared fixture and its non-superuser
 application/owner roles. Docker remains the default. To use an already-running
 native PostgreSQL with `pgcrypto` and `vector` available, follow the shared
 fixture's `OPENGENI_TEST_PG_NATIVE=1` contract in `packages/testing/src/shared-pg.ts`
-(see `AGENTS.md`); it builds a fingerprinted template and creates an isolated
+(see `docs/rules/testing.md`); it builds a fingerprinted template and creates an isolated
 database for each test file.
 
 ## Units and enforcement

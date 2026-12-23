@@ -79,6 +79,7 @@ import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/ag
 import { portableCompactionUsesPreparedPrefix } from "../../src/activities/agent-turn/compaction-prep";
 import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
 import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
+import { startTurnStartReads } from "../../src/activities/agent-turn/turn-start-reads";
 import {
   modelInputFileMediaTypesForTurn,
   recordingAudioReplayForTurn,
@@ -1260,7 +1261,16 @@ export function prefixChat(
             ),
           ]
         : []),
-      spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
+      spyOn(db, "getExternalLinkTurnSnapshot").mockResolvedValue(null),
+      // The stored epochs, as a turn reads them at its start: the live
+      // history's, and the newest one on the model whatever its history.
+      spyOn(db, "readSessionPromptEpochs").mockImplementation(async (_db, read) => ({
+        current: epochs.get(epochKey(read.modelKey)) ?? null,
+        latest:
+          [...epochs.values()]
+            .filter((epoch) => epoch.modelKey === read.modelKey)
+            .sort((a, b) => b.generation - a.generation)[0] ?? null,
+      })),
       ...(typeof db.sessionHasToolRouterHistory === "function"
         ? [spyOn(db, "sessionHasToolRouterHistory").mockResolvedValue(state.toolRouterInHistory)]
         : []),
@@ -1404,6 +1414,17 @@ export function prefixChat(
       workspaceId: SCOPE.workspaceId,
       sessionId: SCOPE.sessionId,
     });
+    const turnStartReads = startTurnStartReads({
+      db: {} as db.Database,
+      accountId: SCOPE.accountId,
+      workspaceId: SCOPE.workspaceId,
+      turnId,
+      session,
+      executionGeneration: 1,
+      attemptId,
+      modelKey: contracts.promptEpochModelKey(turnExecutionPolicy),
+      skillSubjectId: null,
+    });
     const promptEpoch = promptEpochs
       ? createPromptEpochBinding({
           db: {} as db.Database,
@@ -1430,7 +1451,8 @@ export function prefixChat(
             epochs.set(key, epoch);
             return epoch;
           },
-          read: async (_db, readInput) => epochs.get(epochKey(readInput.modelKey)) ?? null,
+          // Every request before the first settle reads the turn's early answer.
+          read: async () => (await turnStartReads.promptEpochs.take()).current,
         })
       : null;
     const credentialId = `fixture-${state.credential}-credential`;
@@ -1495,6 +1517,8 @@ export function prefixChat(
         codeSearchEnabled: false,
         throwIfWorkerShuttingDown: () => {},
         throwIfTurnCancelled: () => {},
+        turnStartReads,
+        workspaceSettings: {},
       } as PrepareTurnToolRuntimeDeps);
       recordingTools = toolRuntime.recordingMediaToolNames;
       const built = await buildTurnAgent({
@@ -1515,6 +1539,7 @@ export function prefixChat(
         media: {} as BuildTurnAgentDeps["media"],
         turn: turnRow,
         session,
+        turnStartReads,
         runSettings: settings,
         capabilitySettings: settings,
         nativeImageProviderBinding: null,
