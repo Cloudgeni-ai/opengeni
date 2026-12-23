@@ -350,10 +350,16 @@ This is as good as the provider's field ids:
 - Replacing a file can give it a new id in the provider. Among files that
   share a name, it can then get a new number.
 
-One limit does not depend on ids: same-named fields with titles over about 110
-characters that contain five or more emoji, or accents stored as a letter plus
-a combining mark, can still trade names when they are reordered, because the
-adapters and the database count these differently when they shorten a name.
+Two limits do not depend on ids. They only concern same-named fields with very
+long titles, where numbering has to shorten the title:
+
+- Over about 110 characters (counting each of these as two) with five or more
+  emoji, or accents stored as a letter plus a combining mark, the fields can
+  still trade names when they are reordered, because the adapters and the
+  database count these differently when they shorten a name.
+- Over about 108 characters with a title that itself ends in a number, a new
+  field with that title can take the name of any deleted one, not only of the
+  highest-numbered. A remaining field never takes it.
 
 ## Switching providers
 

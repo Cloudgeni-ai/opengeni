@@ -35,6 +35,10 @@
 --     an emoji, or a letter plus a combining accent, counts as two. So
 --     same-named fields with titles that long and five or more of those can
 --     still trade names when reordered.
+--     Limit: when such a cut goes through a number the title itself ends in,
+--     the numbered fields no longer share a stem with the title. A new field
+--     with that title can then take the name of any deleted one, not only of
+--     the highest-numbered; a remaining field still never does.
 --   * The item's own value (a reference without a field) and its one-time
 --     code stay on their field when same-named fields are reordered. When
 --     that field is deleted they follow the item's next one.
