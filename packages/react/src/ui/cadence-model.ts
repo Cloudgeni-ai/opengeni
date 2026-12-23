@@ -657,14 +657,30 @@ function onceRun(rule: Extract<CadenceRule, { frequency: "once" }>, timeZone: st
   return date && time ? [zonedTimeToUtc(date, time, timeZone)] : [];
 }
 
+/**
+ * The stored anchor, or null without one. A day interval whose `time` (or time
+ * zone) was edited keeps the anchor's local date and moves to the new time.
+ */
+function storedAnchor(
+  rule: Extract<CadenceRule, { frequency: "interval" }>,
+  timeZone: string,
+): string | null {
+  if (!rule.startAt) return null;
+  const start = new Date(rule.startAt);
+  if (Number.isNaN(start.getTime())) return null;
+  const time = rule.unit === "days" && rule.time ? parseTime(rule.time) : null;
+  if (!time) return rule.startAt;
+  const local = zonedParts(start, timeZone);
+  if (local.hour === time.hour && local.minute === time.minute) return rule.startAt;
+  return zonedTimeToUtc(local, time, timeZone).toISOString();
+}
+
 function intervalAnchor(
   rule: Extract<CadenceRule, { frequency: "interval" }>,
   { timeZone, now }: RunFormatOptions,
 ): number {
-  if (rule.startAt) {
-    const start = new Date(rule.startAt).getTime();
-    if (!Number.isNaN(start)) return start;
-  }
+  const stored = storedAnchor(rule, timeZone);
+  if (stored) return new Date(stored).getTime();
   const time = rule.unit === "days" && rule.time ? parseTime(rule.time) : null;
   if (!time) return 0; // Temporal aligns plain intervals to the Unix epoch.
   const today = localDateOf(now, timeZone);
@@ -766,7 +782,8 @@ export function toScheduleSpec(
       return calendar(rule.time, { daysOfMonth: [rule.dayOfMonth] });
     case "interval": {
       const everySeconds = rule.every * UNIT_SECONDS[rule.unit];
-      if (rule.startAt) return { type: "interval", everySeconds, startAt: rule.startAt };
+      const stored = storedAnchor(rule, timeZone);
+      if (stored) return { type: "interval", everySeconds, startAt: stored };
       if (rule.unit === "days" && rule.time) {
         const anchor = intervalAnchor(rule, { timeZone, now });
         return { type: "interval", everySeconds, startAt: new Date(anchor).toISOString() };

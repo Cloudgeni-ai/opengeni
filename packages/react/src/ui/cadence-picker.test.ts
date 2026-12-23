@@ -374,6 +374,32 @@ describe("API schedule spec", () => {
       unit: "days",
     });
   });
+
+  test("a day interval's edited time or time zone moves its stored start", () => {
+    const spec = {
+      type: "interval" as const,
+      everySeconds: 259_200,
+      startAt: "2026-09-20T06:00:00Z",
+    };
+    const { rule } = cadenceFromScheduleSpec(spec, "Europe/Oslo");
+    expect(rule).toMatchObject({ time: "08:00" });
+    // Untouched, or with another number of days, the start stays as it was stored.
+    expect(toScheduleSpec(rule, OSLO)).toEqual(spec);
+    expect(toScheduleSpec({ ...rule, every: 4 } as CadenceRule, OSLO)).toEqual({
+      ...spec,
+      everySeconds: 345_600,
+    });
+
+    const later = { ...rule, time: "17:30" } as CadenceRule;
+    expect(toScheduleSpec(later, OSLO)).toEqual({ ...spec, startAt: "2026-09-20T15:30:00.000Z" });
+    expect(runLabels(later, 2)).toEqual(["Today, 17:30", "Tue 29\u00a0Sep, 17:30"]);
+    expect(cadenceFromScheduleSpec(toScheduleSpec(later, OSLO), "Europe/Oslo").rule).toMatchObject({
+      time: "17:30",
+    });
+
+    const tokyo = { timeZone: "Asia/Tokyo", now: NOW };
+    expect(toScheduleSpec(rule, tokyo)).toEqual({ ...spec, startAt: "2026-09-19T23:00:00.000Z" });
+  });
 });
 
 describe("parseCadence", () => {
