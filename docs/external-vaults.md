@@ -351,9 +351,9 @@ This is as good as the provider's field ids:
   share a name, it can then get a new number.
 
 One limit does not depend on ids: same-named fields with titles over about 110
-characters that contain five or more emoji can still trade names when they are
-reordered, because the adapters and the database count an emoji differently
-when they shorten a name.
+characters that contain five or more emoji, or accents stored as a letter plus
+a combining mark, can still trade names when they are reordered, because the
+adapters and the database count these differently when they shorten a name.
 
 ## Switching providers
 
