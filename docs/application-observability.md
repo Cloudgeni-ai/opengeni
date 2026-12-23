@@ -301,6 +301,18 @@ model and logs `Repository skill folder skipped`). The `not_found` rule is
 shared with the routed metric and applies to every setup `purpose`; for
 purposes other than `repository_skills` a miss may still matter to its caller.
 
+The routed metric, `opengeni_sandbox_operations_total{backend,op,outcome}`, also
+has `outcome="rejected"`: the caller asked for something that cannot be done, and
+the sandbox did not fail. That is a file path the SDK or the box refused, or an
+edit (`editor.createFile`, `editor.updateFile`, `editor.deleteFile`) whose patch
+does not fit the file, whose target file is missing, or that creates a file that
+already exists. Like `not_found`, it counts in neither side of the failure-ratio
+alert. Only typed or coded answers count, never message text, so a timeout, a
+lost connection, a permission error or a vanished sandbox stays `failed`. So does
+a missing edit target where the provider's answer could also mean a vanished
+sandbox (Blaxel, Cloudflare, Runloop, Vercel) or is only command output (an edit
+run as another user on a remote provider).
+
 `opengeni_sandbox_checkpoint_staleness{kind}` (`dirty`, `stale_4h`,
 `stale_12h`) and `opengeni_sandbox_checkpoint_age_max_seconds` are a fresh,
 content-free reaper inventory (`opengeni_private.sandbox_checkpoint_staleness()`,
