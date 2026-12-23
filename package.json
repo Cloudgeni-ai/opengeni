@@ -148,6 +148,7 @@
     "sync:client-skill": "bun scripts/sync-client-skill.ts",
     "check:client-skill": "bun scripts/sync-client-skill.ts --check",
     "check:path-rules": "bun scripts/check-path-rules.ts",
+    "check:code-structure": "bun scripts/check-code-structure.ts",
     "check:docs-refs": "bun scripts/check-docs-refs.ts",
     "check:doc-snippets": "bun scripts/check-doc-snippets.ts",
     "check:model-pricing": "bun scripts/check-model-pricing.ts",
