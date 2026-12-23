@@ -165,7 +165,7 @@ export async function readOrganizationCodexUsage(
       input.signal?.throwIfAborted();
       joinedTransport(fetchImpl);
       // Resolve under current administrator authority, then freeze this exact
-      // identity for reads, refresh locking and generation-fenced writes.
+      // identity for reads, refresh leases and generation-fenced writes.
       const canonical = await scoped(db, (tx) =>
         resolveSubscriptionConnectionId(tx, {
           accountId: input.organizationId,
@@ -485,7 +485,7 @@ export async function findOrganizationCodexConnection(
 /**
  * The bearer of one organization-managed Codex connection (canonical id) for
  * an organization administrator, with the usage path's staleness refresh under
- * the same per-connection refresh lock and generation fence.
+ * the same per-connection refresh lease and generation fence.
  */
 export function buildOrganizationCodexConnectionTokenResolver(
   db: Database,

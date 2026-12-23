@@ -380,10 +380,10 @@ describe.skipIf(!real)("subscription refresh lease", () => {
           subjectId: removed.subjectId,
           connectionId: removed.connectionId,
         }),
-      ).toMatchObject({ kind: "disconnected" });
+      ).toMatchObject({ outcome: "removed" });
       return tokens("2");
     });
-    expect(late.kind).toBe("superseded");
+    expect(late).toEqual({ kind: "superseded" });
     expect(await stored(removed)).toMatchObject({ refreshToken: null, owner: null });
   });
 
