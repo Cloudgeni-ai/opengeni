@@ -24,12 +24,17 @@ describe("XLSX codec", () => {
       "id_x0041_z",
       "_x000d_",
       "_x_x0042_",
+      "end\ufffe\uffff",
     ];
     const workbook = Workbook.create();
-    workbook.worksheets.add("S").getRange("A1:F1").values = [texts];
+    const sheet = workbook.worksheets.add("S");
+    sheet.getRange("A1:G1").values = [texts];
+    sheet.getRange("A3:G4").values = [texts, texts];
+    sheet.tables.add("A3:G4", true, "Texts");
     const exported = await SpreadsheetFile.exportXlsx(workbook);
     const imported = await SpreadsheetFile.importXlsx(exported);
-    expect(imported.worksheets.getItem("S").getRange("A1:F1").values).toEqual([texts]);
+    expect(imported.worksheets.getItem("S").getRange("A1:G1").values).toEqual([texts]);
+    expect(imported.worksheets.getItem("S").getRange("A3:G4").values).toEqual([texts, texts]);
   });
 
   test("imports a sheet without a saved view", async () => {

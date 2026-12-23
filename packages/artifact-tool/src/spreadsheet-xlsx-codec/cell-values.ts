@@ -15,7 +15,7 @@ export function formulaResultForExcel(
 
 /** Characters a plain XML text node loses, and text that already reads as an escape. */
 // eslint-disable-next-line no-control-regex
-const ESCAPED_CELL_TEXT = /[\u0000-\u0008\u000b-\u001f\u007f]|_(?=x[0-9A-Fa-f]{4}_)/g;
+const ESCAPED_CELL_TEXT = /[\u0000-\u0008\u000b-\u001f\u007f\ufffe\uffff]|_(?=x[0-9A-Fa-f]{4}_)/g;
 
 /** Writes text the way Excel does: `_xHHHH_` for characters XML cannot carry. */
 export function exportCellValue(value: CellValue): ExcelJS.CellValue {
