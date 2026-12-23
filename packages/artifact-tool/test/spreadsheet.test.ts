@@ -257,6 +257,19 @@ describe("spreadsheet range mutations", () => {
       ["beta", 2],
     ]);
 
+    const marked = await Workbook.fromCSV('\ufeff"Name",Total\nA,1');
+    expect(marked.worksheets.getActiveWorksheet().getRange("A1:B2").values).toEqual([
+      ["Name", "Total"],
+      ["A", 1],
+    ]);
+
+    const identifiers = await Workbook.fromCSV(
+      "12345678901234567890,-9007199254740993,1e999,9007199254740992,1e21,0.1",
+    );
+    expect(identifiers.worksheets.getActiveWorksheet().getRange("A1:F1").values).toEqual([
+      ["12345678901234567890", "-9007199254740993", "1e999", 9007199254740992, 1e21, 0.1],
+    ]);
+
     const empty = await Workbook.fromCSV("");
     expect(empty.worksheets.getActiveWorksheet().getUsedRange()).toBeNull();
   });
