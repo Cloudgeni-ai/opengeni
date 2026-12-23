@@ -54,11 +54,13 @@ import type {
   ComposerTranscriptionControlProps,
   ComposerVoiceInputOptions,
 } from "./composer-transcription-control";
-import { SessionChrome, type SessionChromeProps } from "./session-chrome";
+import { SessionChrome } from "./session-chrome";
+import { type SessionChromeProps } from "./session-chrome/types";
 import { HumanInputSurface, type HumanInputSurfaceProps } from "./human-input-surface";
 import { AuthNeededRow } from "./auth-needed-row";
 import { capabilityReconnectConnectionId } from "../auth-needed-presentation";
-import { MessageTimeline, type MessageTimelineProps } from "./message-timeline";
+import { MessageTimeline } from "./message-timeline";
+import { type MessageTimelineProps } from "./message-timeline/types";
 import {
   inChatConnectDecision,
   isAgentCapabilityRequest,

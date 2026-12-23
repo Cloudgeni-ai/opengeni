@@ -14,7 +14,8 @@ import {
   type SteerMessageResult,
 } from "@opengeni/sdk";
 
-import { useComposer, type UseComposerOptions } from "../src/hooks/use-composer";
+import { useComposer } from "../src/hooks/use-composer";
+import { type UseComposerOptions } from "../src/hooks/use-composer/types";
 import { ConversationSendProvider, useConversationSend } from "../src/lib/conversation-send";
 import { SessionConversation } from "../src/components/session-conversation";
 import { fakeClient, fakeTurn, SESSION_ID, WORKSPACE_ID } from "./fake-client";

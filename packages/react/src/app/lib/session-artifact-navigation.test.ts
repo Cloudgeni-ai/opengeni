@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { moduleSource } from "../../../../testing/src/module-source";
 import { artifactReturnSearch } from "./routes";
 import { sessionArtifactFromHref } from "./session-artifact-navigation";
 import { isEditableArtifactKind } from "./artifact-catalog";
@@ -133,7 +134,7 @@ function* astNodes(value: unknown): Generator<Record<string, unknown>> {
 
 /** Exercise the exact production callback without mounting the session runtime. */
 async function sessionOpenCallback(artifacts: { id: string; modality: string }[]) {
-  const source = await Bun.file(new URL("../routes/session.tsx", import.meta.url)).text();
+  const source = moduleSource("packages/react/src/app/routes/session.tsx");
   const { program } = parseSync("session.tsx", source);
   const boundary = [...astNodes(program)].find(
     (node) =>

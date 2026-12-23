@@ -31,7 +31,8 @@ import { inertProps } from "../../../lib/inert";
 import { useWindowLayerIsOpen } from "../../../lib/window-layer";
 import { RAIL_DEFAULT_WIDTH, RAIL_MAX_WIDTH, RAIL_MIN_WIDTH, useRail } from "./rail-context";
 import { RailSurface, ShellRail } from "./rail-surface";
-import { CollapsedSessionsButton, SessionList } from "./session-list";
+import { CollapsedSessionsButton } from "./session-list/empty-states";
+import { SessionList } from "./session-list";
 import {
   PrimaryNav,
   RailHeader,

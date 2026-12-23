@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
-import { buildTimeline, groupTimeline } from "../src/timeline/projection";
+import { buildTimeline } from "../src/timeline/projection";
+import { groupTimeline } from "../src/timeline/projection/grouping";
 import { toolRowPresentation } from "../src/timeline/tool-presentation";
 import {
   approvalHistoryTitle,

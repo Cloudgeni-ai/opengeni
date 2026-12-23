@@ -50,7 +50,7 @@ import {
   WrenchIcon,
   type LucideIcon,
 } from "lucide-react";
-import type { ToolIconKind } from "./tool-presentation";
+import type { ToolIconKind } from "./tool-presentation/types";
 
 /**
  * The icon for a presentation kind, looked up when a row renders. A module-level

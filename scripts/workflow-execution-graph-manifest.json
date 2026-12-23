@@ -50,7 +50,7 @@
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
-      "sha256": "79e62308e7addd3147835abe9a6c5c874ac7e6fe4dac5933c09e9ebbd94b35fa"
+      "sha256": "bed97482b9ba2af12105e4db225554d3e7c93ce93e38960e2f02a558e79be08a"
     },
     {
       "path": ".github/workflows/compute-ci.yml",

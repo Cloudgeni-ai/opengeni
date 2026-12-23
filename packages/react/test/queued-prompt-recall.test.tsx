@@ -19,7 +19,7 @@ import {
   type QueuedPromptRecallOutcome,
 } from "../src/hooks/use-queued-prompt-recall";
 import { useTurnQueue, type UseTurnQueueResult } from "../src/hooks/use-turn-queue";
-import type { ComposerOptimisticMessage } from "../src/hooks/use-composer";
+import type { ComposerOptimisticMessage } from "../src/hooks/use-composer/operation-memory";
 import type { SlashCommandContext } from "../src/hooks/use-slash-commands";
 import { fakeClient, fakeTurn, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import {
