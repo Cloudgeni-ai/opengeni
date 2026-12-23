@@ -11,6 +11,7 @@
 //! host; [`PostgresStore`] is the store a fleet runs on. Both decide with
 //! the same rules ([`admits`] and [`rule`]).
 
+mod arriving;
 mod capacity;
 use capacity::combined_floor;
 mod lost;
@@ -23,7 +24,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use compute_fleet::{
-    Change, HostEpoch, HostId, HostState, OwnerEpoch, Ownership, Sends, Stamp, Verdict,
+    Change, Demand, HostEpoch, HostId, HostState, OwnerEpoch, Ownership, Sends, Stamp, Verdict,
 };
 use compute_protocol::fleet::Verdict as Wire;
 use compute_protocol::fleet::{Boot, Capacity, Held, HostInfo, Register, Renew, Report, Ruling};
@@ -32,6 +33,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::e2b::lifecycle::Record;
 
+pub use arriving::Arriving;
+pub(crate) use arriving::take;
 pub use lost::{Forsaken, Gone, LostCopy, notice, rfc3339};
 pub use memory::{Called, MemoryStore};
 pub use pointers::{Found, Import, Imported, PointerRow};
@@ -77,6 +80,22 @@ pub trait PlacementStore: Send + Sync {
         &self,
         row: &SandboxRow,
     ) -> impl Future<Output = Result<Option<Write>>> + Send;
+    /// Keeps a place on `host` for `place.sandbox`, which needs `demand`,
+    /// if the host is live and has room by its last report beside the
+    /// places it keeps already, whichever replica they were kept by. The
+    /// host's row with the place, or `None` if it keeps none.
+    fn keep_place(
+        &self,
+        host: HostId,
+        demand: &Demand,
+        place: Arriving,
+        now_ms: u64,
+    ) -> impl Future<Output = Result<Option<HostRow>>> + Send;
+    /// Gives up the places kept for `sandbox` that the wake `by` was the
+    /// last to ask for.
+    fn give_up_place(&self, sandbox: Id, by: u64) -> impl Future<Output = Result<()>> + Send;
+    /// Keeps the places kept for `sandbox` until `until_ms` at most.
+    fn end_place(&self, sandbox: Id, until_ms: u64) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// A pending VM deletion, including requests whose outcome is unknown.
@@ -156,6 +175,10 @@ pub struct HostRow {
     /// took it back leaves it be as long. `None` once anyone drains or
     /// undrains it again.
     pub taken_back_ms: Option<u64>,
+    /// Places kept on it for sandboxes leaving a draining host
+    /// ([`PlacementStore::keep_place`]), some lapsed perhaps. Kept across
+    /// its registrations.
+    pub arriving: Vec<Arriving>,
 }
 
 impl HostRow {

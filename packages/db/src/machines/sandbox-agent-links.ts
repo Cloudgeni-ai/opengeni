@@ -386,9 +386,9 @@ export async function renewSandboxAgentLinks(
  * sandbox handed off as reconnecting for as long. An agent that does not
  * answer after these three minutes of such a drain is first woken, which
  * waits for the hand-off, and only then a restart is asked for. The host
- * refuses that as busy, and it counts as the turn's one restart. Should the
- * hand-off end just before it, the restart boots the sandbox from its files,
- * as any restart does. */
+ * refuses that as busy, and so does the compute service once the hand-off is
+ * over and no host has the sandbox yet: nothing is restarted, and the command
+ * says that the machine is being moved. */
 export const COMPUTE_HAND_OFF_UNWAKEABLE_MS = 3 * 60_000;
 
 /** Whether the host of a compute lease's sandbox reported handing it off

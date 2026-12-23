@@ -31,7 +31,7 @@ const HAND_OFF_WAIT: Duration = Duration::from_secs(300);
 /// How long a host being emptied may take to: longer than it refuses wakes
 /// for the hand-off, which ends by then or is cancelled by the next wake,
 /// so a drain counts what became of it.
-const LEAVING_WAIT: Duration = Duration::from_secs(660);
+pub(super) const LEAVING_WAIT: Duration = Duration::from_secs(660);
 /// How long a failed move waits on undoing its adopt before it answers.
 /// The undo is best effort: an answer lost to this bound is an ordinary
 /// lost answer, which the sandbox's next wake or a drain settles.
@@ -372,10 +372,16 @@ impl<S: Store> Service<S> {
     /// never holds a restart up. An owner from before that request hands it
     /// off instead, as in [`Self::resize`] (even while it is awake), and
     /// the service takes it anew with its copy's files only. One nobody
-    /// owns is taken anew at once. Its running programs end. This recovers
-    /// a machine whose running system is broken (for example its
-    /// `/dev/null` was removed) or stuck while its files are fine.
+    /// owns is taken anew at once, unless its stored copy is whole, as after
+    /// a hand-off: it is only between hosts, not stuck, and a restart would
+    /// end the programs its next wake brings back. That one is refused as
+    /// busy; once woken it is restarted where it runs. Its running programs
+    /// end. This recovers a machine whose running system is broken (for
+    /// example its `/dev/null` was removed) or stuck while its files are
+    /// fine.
     pub async fn restart(&self, team: &str, id: Id) -> Result<SandboxRow, Failure> {
+        // Handed off for this restart: whole, and to be booted all the same.
+        let mut handed_off = false;
         for _ in 0..RESIZE_TRIES {
             let mut row = self.get(team, id).await?;
             if let Some(host) = row.ownership.owner {
@@ -384,7 +390,15 @@ impl<S: Store> Service<S> {
                     return self.get(team, id).await;
                 }
                 self.hand_off(&row, host, true).await?;
+                handed_off = true;
                 continue;
+            }
+            if row.ownership.whole_copy() && !handed_off {
+                return Err(Failure::Busy(
+                    "it is between hosts, stored with its running programs, which a restart \
+                     would end; wake it instead"
+                        .into(),
+                ));
             }
             row.ownership = row.ownership.retake(false).set;
             if self.store.respec(&row).await? {

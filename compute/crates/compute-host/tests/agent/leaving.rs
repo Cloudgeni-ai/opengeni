@@ -174,6 +174,104 @@ async fn a_sandbox_never_stored_is_let_go_by_a_wake_now_and_then() {
     .expect("the hand-offs end");
 }
 
+/// A sandbox nobody has asked for in a while, as after its host was taken
+/// back, is not stored at every sleep for having been told to leave once:
+/// it sleeps as its rules say again. Asked for again, it is stored again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_no_longer_asked_for_sleeps_as_its_rules_say_again() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let archives = Arc::new(Semaphore::new(0));
+        let within = Duration::from_secs(2);
+        let one = gated(&archives, |config| config.leaves_within = within).await;
+        let sandbox = id(6);
+        one.create(sandbox, PAUSE_SOON).await;
+        one.run(sandbox, &["set kept"]).await;
+        assert_eq!(code(&leave(&one, sandbox).await), Some(ErrorCode::Busy));
+        being_stored(&one, sandbox).await;
+        sleep(within).await;
+        // The upload never ended, and a wake cancels it.
+        for _ in 0..3 {
+            assert_eq!(one.run(sandbox, &["get"]).await, ["kept"]);
+            one.wait_level(sandbox, LevelName::Paused).await;
+            sleep(Duration::from_millis(300)).await;
+            let held = one.current(sandbox).await;
+            assert_eq!((held.level, held.step), (LevelName::Paused, None));
+        }
+        assert_eq!(code(&leave(&one, sandbox).await), Some(ErrorCode::Busy));
+        assert_eq!(one.run(sandbox, &["get"]).await, ["kept"]);
+        being_stored(&one, sandbox).await;
+        archives.add_permits(OPEN);
+        one.wait_level(sandbox, LevelName::Archived).await;
+        one.assert_clean();
+    })
+    .await
+    .expect("nothing waits for the store");
+}
+
+/// A sandbox stored once for having been told to leave is stored no more:
+/// woken on that host again, as after it was taken back, it sleeps as its
+/// rules say, however recently it was asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_all_stored_once_sleeps_as_its_rules_say_again() {
+    let one = gated(&Arc::new(Semaphore::new(OPEN)), |_| {}).await;
+    let sandbox = id(7);
+    one.create(sandbox, PAUSE_SOON).await;
+    one.run(sandbox, &["set kept"]).await;
+    assert_eq!(code(&leave(&one, sandbox).await), Some(ErrorCode::Busy));
+    one.wait_until("it to be all stored", |status| {
+        let held = Lab::sandbox(status, sandbox);
+        held.level == LevelName::Archived && held.step.is_none()
+    })
+    .await;
+    assert_eq!(one.run(sandbox, &["get"]).await, ["kept"]);
+    one.wait_level(sandbox, LevelName::Paused).await;
+    sleep(Duration::from_millis(300)).await;
+    let held = one.current(sandbox).await;
+    assert_eq!((held.level, held.step), (LevelName::Paused, None));
+    one.assert_clean();
+}
+
+/// What a hand-off stores while it is under way does not count as the
+/// host's own try to make a sandbox ready: one whose hand-off a wake
+/// cancels, however late, is stored when it next sleeps, to go at a wake
+/// after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_whose_hand_off_a_wake_cancels_is_stored_when_it_next_sleeps() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let archives = Arc::new(Semaphore::new(0));
+        let within = Duration::from_secs(2);
+        let one = gated(&archives, |config| {
+            config.hand_off_unwakeable = Duration::from_millis(100);
+            config.leaves_within = within;
+        })
+        .await;
+        let sandbox = id(8);
+        one.create(sandbox, PAUSE_SOON).await;
+        one.run(sandbox, &["set kept"]).await;
+        one.wait_level(sandbox, LevelName::Paused).await;
+        assert_eq!(code(&leave(&one, sandbox).await), Some(ErrorCode::Busy));
+        // Overdue now, it goes with all of it left to store.
+        sleep(within).await;
+        let taken_back = async {
+            being_stored(&one, sandbox).await;
+            sleep(within).await;
+            assert!(matches!(one.wake(sandbox).await, Reply::Woken { .. }));
+        };
+        let (left, ()) = tokio::join!(leave(&one, sandbox), taken_back);
+        assert!(
+            matches!(&left, Reply::Error { message, .. } if message.contains("was cancelled")),
+            "it went, until a wake cancelled that: {left:?}"
+        );
+        being_stored(&one, sandbox).await;
+        archives.add_permits(OPEN);
+        one.wait_level(sandbox, LevelName::Archived).await;
+        assert_eq!(leave(&one, sandbox).await, Reply::Done);
+        one.assert_clean();
+    })
+    .await
+    .expect("the hand-off ends");
+}
+
 /// A sandbox taken off a draining host even while it is awake is not taken
 /// back by a wake as soon as in another hand-off: the wake is refused past
 /// that time too, and so when only one joining it asks so. A hand-off asked

@@ -444,6 +444,32 @@ impl Fleet {
         }
     }
 
+    /// Another replica of the service, over the same store and archive.
+    pub async fn replica(&self) -> Running<MemoryStore> {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        compute_control::start(
+            Arc::clone(&self.store),
+            Config {
+                api: loopback,
+                api_tls: None,
+                hosts: loopback,
+                tls: self.pki.service(),
+                identity: None,
+                archive: Some(self.objects.clone()),
+                settings: self.running.service.settings().clone(),
+                operator: "operator".into(),
+                scaling: None,
+                seed: 8,
+                e2b: None,
+                metrics: None,
+                host_metrics: None,
+                image_sources: BTreeMap::new(),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
     fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.running.api)
     }

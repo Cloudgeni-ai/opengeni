@@ -9,9 +9,7 @@ use std::str::FromStr as _;
 use std::time::Duration;
 
 use compute_fleet::{AnsweredAt, HostEpoch, HostId, HostState, OwnerEpoch, Ownership, Sends};
-use compute_protocol::fleet::{
-    Capacity, HostInfo, Register, Renew, Report, Ruling, Verdict as Wire,
-};
+use compute_protocol::fleet::{Capacity, Register, Renew, Report, Ruling, Verdict as Wire};
 use compute_protocol::host::{Id, ImageId};
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use serde_json::Value;
@@ -24,8 +22,10 @@ use super::{
     Spec, Store, StoreError, TEMPLATE_PREFIX, TemplateRow, Write, admits, rule,
 };
 
+mod arriving;
 mod connect;
 mod drains;
+mod hosts;
 mod images;
 mod leadership;
 mod lifecycles;
@@ -36,6 +36,7 @@ mod schema;
 mod templates;
 
 use connect::{OPEN_WITHIN, bounded};
+use hosts::{HOST_COLUMNS, host_row, state_of};
 pub use leadership::{PostgresDrain, PostgresLead};
 
 /// The advisory lock the leader holds for as long as its connection lives.
@@ -49,13 +50,6 @@ const SANDBOX_COLUMNS: &str = "id, team, spec, metadata, owner, epoch, taken, \
 const SANDBOX_READ: &str = "id, team, spec, metadata, owner, epoch, taken, \
      unanswered_epoch, unanswered_stamp, landed_epoch, landed_host_epoch, landed_seq, \
      class, created_ms, version, whole_epoch, lost";
-
-/// A host's row as read, with when the leader drained it while it does
-/// ([`HostRow::leader_drained_ms`]), and when it took it back as too slow
-/// to drain ([`HostRow::taken_back_ms`]; `drains.rs` writes it).
-const HOST_COLUMNS: &str = "id, info, epoch, state, renewals, seq, capacity, run, restarts, \
-     changed, case when state = 'draining' and drained_by = 'leader' then drained_at end \
-     as leader_drained, case when drained_by = 'taken_back' then drained_at end as taken_back";
 
 /// Whether the owner a sandbox write names, its parameter `param`, is
 /// lost: given up on, or not a host the store has (one given up on and
@@ -182,42 +176,6 @@ fn nonce(attempt: u64) -> i64 {
 /// A stored attempt back as the nonce it was.
 fn nonce_of(stored: i64) -> u64 {
     u64::from_ne_bytes(stored.to_ne_bytes())
-}
-
-fn state_name(state: HostState) -> &'static str {
-    match state {
-        HostState::Live => "live",
-        HostState::Draining => "draining",
-        HostState::Lost => "lost",
-    }
-}
-
-fn state_of(name: &str) -> Result<HostState> {
-    match name {
-        "live" => Ok(HostState::Live),
-        "draining" => Ok(HostState::Draining),
-        "lost" => Ok(HostState::Lost),
-        other => Err(corrupt(format!("host state {other}"))),
-    }
-}
-
-fn host_row(row: &Row) -> Result<HostRow> {
-    let Json(info): Json<HostInfo> = row.try_get("info").map_err(corrupt)?;
-    let Json(capacity): Json<Capacity> = row.try_get("capacity").map_err(corrupt)?;
-    Ok(HostRow {
-        id: HostId(small(row.try_get("id").map_err(corrupt)?)?),
-        info,
-        epoch: HostEpoch(small(row.try_get("epoch").map_err(corrupt)?)?),
-        state: state_of(row.try_get("state").map_err(corrupt)?)?,
-        renewals: small(row.try_get("renewals").map_err(corrupt)?)?,
-        seq: small(row.try_get("seq").map_err(corrupt)?)?,
-        capacity,
-        run: optional(row, "run")?,
-        restarts: small(row.try_get("restarts").map_err(corrupt)?)?,
-        changed: small(row.try_get("changed").map_err(corrupt)?)?,
-        leader_drained_ms: optional(row, "leader_drained")?,
-        taken_back_ms: optional(row, "taken_back")?,
-    })
 }
 
 fn optional(row: &Row, column: &str) -> Result<Option<u64>> {

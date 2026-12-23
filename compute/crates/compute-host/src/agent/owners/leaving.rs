@@ -11,7 +11,10 @@
 //! [`HostConfig::leaves_within`].
 //!
 //! All of this is in the agent's memory alone: an agent that restarts is
-//! told again by the next wake.
+//! told again by the next wake. Nothing tells a host that it is no longer on
+//! its way out, but nobody asks it for its sandboxes then either: a sandbox
+//! not asked for in as long is stored so no more, once that was tried
+//! since it was last asked for.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
@@ -40,9 +43,8 @@ pub(in crate::agent) struct HandOffTerms {
     leaving_unwakeable: Duration,
     /// [`HostConfig::leaves_within`].
     leaves_within: Duration,
-    /// Sandboxes told to leave and not all stored since, with when they
-    /// were first told, or last let go with something left to store.
-    leaving: HashMap<SandboxId, Instant>,
+    /// Sandboxes told to leave and not all stored since.
+    leaving: HashMap<SandboxId, Told>,
     /// The epoch each sandbox was last handed off under, for the latest
     /// [`HANDED_OFF_KEPT`] of them since the agent started: one asked for
     /// again, by a wake that found the hand-off under way or a service
@@ -50,6 +52,28 @@ pub(in crate::agent) struct HandOffTerms {
     /// holds nothing, which would not vouch for the store's copy.
     under: HashMap<SandboxId, OwnerEpoch>,
     oldest: VecDeque<SandboxId>,
+}
+
+/// A sandbox told to leave.
+#[derive(Clone, Copy, Debug)]
+struct Told {
+    /// When it was first told, or last let go with something left to store.
+    first: Instant,
+    /// When it was last told.
+    last: Instant,
+    /// Whether it was put to sleep to be stored since it was last told.
+    tried: bool,
+}
+
+impl Told {
+    fn now() -> Self {
+        let now = Instant::now();
+        Self {
+            first: now,
+            last: now,
+            tried: false,
+        }
+    }
 }
 
 impl HandOffTerms {
@@ -99,7 +123,38 @@ impl HandOffTerms {
     fn overdue(&self, id: SandboxId) -> bool {
         self.leaving
             .get(&id)
-            .is_some_and(|since| since.elapsed() >= self.leaves_within)
+            .is_some_and(|told| told.first.elapsed() >= self.leaves_within)
+    }
+
+    /// Sandbox `id` is told to leave. Whether it was not on its way yet.
+    fn tell(&mut self, id: SandboxId) -> bool {
+        let known = self.leaving.get_mut(&id);
+        let first = known.is_none();
+        match known {
+            Some(told) => {
+                told.last = Instant::now();
+                told.tried = false;
+            }
+            None => {
+                self.leaving.insert(id, Told::now());
+            }
+        }
+        first
+    }
+
+    /// Whether sandbox `id`, asleep, is to be stored now to leave. One not
+    /// told so for as long as it has to leave, and stored or tried to be
+    /// since, is forgotten: the host is most likely no longer on its way out.
+    fn store_now(&mut self, id: SandboxId) -> bool {
+        let Some(told) = self.leaving.get_mut(&id) else {
+            return false;
+        };
+        if told.tried && told.last.elapsed() >= self.leaves_within {
+            self.leaving.remove(&id);
+            return false;
+        }
+        told.tried = true;
+        true
     }
 }
 
@@ -121,8 +176,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         } else {
             return Ok(());
         };
-        if going.leaving && !self.hand_off_terms.leaving.contains_key(&id.0) {
-            self.hand_off_terms.leaving.insert(id.0, Instant::now());
+        if going.leaving && self.hand_off_terms.tell(id.0) {
             self.input(Input::Checkpoint { sandbox: id.0 });
         }
         Err(refused)
@@ -133,7 +187,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     /// enough has as long again if a wake cancels this.
     pub(super) fn begin_hand_off(&mut self, id: Id, going: Going, stored: bool, reply: Reply<()>) {
         if going.once_stored && !stored {
-            self.hand_off_terms.leaving.insert(id.0, Instant::now());
+            self.hand_off_terms.leaving.insert(id.0, Told::now());
         }
         self.handing_off.insert(id.0, HandOff::new(going, reply));
         self.tell_link(id);
@@ -154,6 +208,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         }
         if view.state.level >= Level::Archived {
             self.hand_off_terms.gone(id.0);
+            return;
+        }
+        if !self.hand_off_terms.store_now(id.0) {
             return;
         }
         // One whose save only the next disk reading can admit is looked at

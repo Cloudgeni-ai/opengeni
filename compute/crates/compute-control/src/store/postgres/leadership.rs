@@ -1,9 +1,11 @@
 //! Leader election and short-lived demand shared by all placement replicas.
-use compute_fleet::HostId;
+use compute_fleet::{Demand, HostId};
+use compute_protocol::host::Id;
 
 use deadpool_postgres::ClientWrapper;
 
-use super::{LEADER_LOCK, PostgresStore, Result, corrupt, database};
+use super::{HostRow, LEADER_LOCK, PostgresStore, Result, corrupt, database};
+use crate::store::Arriving;
 
 /// The first key of the advisory lock a drain of a host holds, the second
 /// being the host. Postgres keeps two-key locks apart from [`LEADER_LOCK`]'s
@@ -157,6 +159,27 @@ impl crate::store::PlacementStore for PostgresStore {
         let (write, live) = self.insert_for(row, None, true).await?;
         Ok(live.then_some(write))
     }
+
+    async fn keep_place(
+        &self,
+        host: HostId,
+        demand: &Demand,
+        place: Arriving,
+        now_ms: u64,
+    ) -> Result<Option<HostRow>> {
+        self.keep_place_now(host, demand, place, now_ms).await
+    }
+
+    async fn give_up_place(&self, sandbox: Id, by: u64) -> Result<()> {
+        self.change_places(sandbox, move |row| row.give_up_place(sandbox, by))
+            .await
+    }
+
+    async fn end_place(&self, sandbox: Id, until_ms: u64) -> Result<()> {
+        self.change_places(sandbox, move |row| row.end_place(sandbox, until_ms))
+            .await
+    }
+
     async fn request_capacity(
         &self,
         key: &str,

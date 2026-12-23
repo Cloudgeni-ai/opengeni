@@ -145,6 +145,23 @@ struct Truth {
 }
 
 impl Truth {
+    /// Whether a checkpoint may start: only once its running time since the
+    /// later of its newest copy and its wake is long enough, or once asked
+    /// for with no copy since.
+    fn checkpoint_due(&self, now: At) -> bool {
+        let after = self
+            .policy
+            .checkpoint_after(self.copied.is_some())
+            .expect("checkpointed without the rule");
+        let from = self
+            .copied
+            .map_or(self.running_since, |at| at.max(self.running_since));
+        let asked = self
+            .copy_asked
+            .is_some_and(|asked| self.copied.is_none_or(|copied| copied < asked));
+        asked || now >= from + after
+    }
+
     /// Whether it is in use by a command its guest told of.
     fn runs_command(&self) -> bool {
         self.command && self.state.level == Level::Running
@@ -352,21 +369,8 @@ impl World {
                     // Nothing may keep or bring back its programs.
                     assert_eq!(step, Step::Forget, "{sandbox:?} restarting");
                 } else if step == Step::Checkpoint {
-                    // Only once due: its running time since the later of
-                    // its newest copy and its wake, or once asked for with
-                    // no copy since.
-                    let after = truth
-                        .policy
-                        .checkpoint_after(truth.copied.is_some())
-                        .expect("checkpointed without the rule");
-                    let from = truth
-                        .copied
-                        .map_or(truth.running_since, |at| at.max(truth.running_since));
-                    let asked = truth
-                        .copy_asked
-                        .is_some_and(|asked| truth.copied.is_none_or(|copied| copied < asked));
                     assert!(
-                        asked || now >= from + after,
+                        truth.checkpoint_due(now),
                         "checkpoint for {sandbox:?} before it was due"
                     );
                 } else if !step.wakes() {
