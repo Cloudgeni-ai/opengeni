@@ -32,6 +32,7 @@ import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import { viewerPath } from "@/artifacts";
 import { chatParentTitle, rankChatSearch, workspacesToSearch } from "@/chat-search";
+import { SessionRowPlaceholders } from "@/session-row-placeholders";
 import { ShowMoreRow } from "@/show-more-row";
 import { useChatParentTitles } from "@/use-chat-parent-titles";
 import {
@@ -43,6 +44,7 @@ import {
   projectKeyOf,
   projectMore,
   projectsToPreview,
+  projectWindow,
   readProjectWindow,
   serialReads,
   withProjectChats,
@@ -74,8 +76,8 @@ import { WorkspaceSwitcherBlock } from "@/workspace-switcher";
    sidebar links (docs/sidebar-layout.md), the person's pinned chats, then
    the workspace's projects in their server order (running
    sessions first in each), then Default for unfiled sessions (shared grouping
-   rules). Each project counts all of its chats and reads the rest of them
-   with Show more (project-chats.ts). A long press on a row pins or unpins
+   rules). Each project counts all of its chats, shows its newest few and reads
+   the rest of them with Show more (project-chats.ts). A long press on a row pins or unpins
    it, as on the web. Typing
    searches chat titles in all of the person's workspaces, as ⌘K does on the
    web: matching workspaces to switch to, then the chats, this workspace's
@@ -137,6 +139,8 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
     () => cachedLists(workspaceId).projects ?? [],
   );
   const [loaded, setLoaded] = useState(() => cachedLists(workspaceId).sessions !== undefined);
+  // The lists are being read, so chats counted but not here yet are on their way.
+  const [reading, setReading] = useState(true);
   const [chatCounts, setChatCounts] = useState<ProjectChatCounts | null>(
     () => cachedLists(workspaceId).chatCounts ?? null,
   );
@@ -252,6 +256,22 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
     );
     let next = withProjectChats({ pinned: page.pinned, sessions: page.sessions }, kept);
     const { counts, complete } = newestPageFacts(page);
+    const show = (sessions: SessionLists) => {
+      rememberLists(workspaceId, {
+        sessions,
+        projects: channels,
+        chatCounts: counts,
+        sessionsComplete: complete,
+      });
+      setLists(sessions);
+      setProjects(channels);
+      setChatCounts(counts);
+      setSessionsComplete(complete);
+      setLoaded(true);
+    };
+    // Nothing on screen yet: the newest chats and every count show now, and
+    // quieter projects hold their rows' places while their own reads run.
+    if (cachedLists(workspaceId).sessions === undefined) show(next);
     // Projects without their newest chats among the newest overall read them.
     const previews = projectsToPreview(
       projectChatSections({ sessions: next.sessions, projects: channels, counts, complete }),
@@ -269,7 +289,12 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
     if (superseded()) return ended();
     next = withProjectChats(
       next,
-      previewed.flatMap((preview) => preview?.sessions ?? []),
+      // One that failed to read keeps the rows it showed, too.
+      previewed.flatMap(
+        (preview, index) =>
+          preview?.sessions ??
+          shown.filter((session) => projectKeyOf(session, known) === previews[index]?.key),
+      ),
     );
     // Cursors first: a menu that hears of the rows takes the cursors with them.
     updatePages(workspaceId, (pages) => {
@@ -290,16 +315,7 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
       });
       return updated;
     });
-    rememberLists(workspaceId, {
-      sessions: next,
-      projects: channels,
-      chatCounts: counts,
-      sessionsComplete: complete,
-    });
-    setLists(next);
-    setProjects(channels);
-    setChatCounts(counts);
-    setSessionsComplete(complete);
+    show(next);
     return true;
   }, [client, recheckingIn, updatePages, workspaceId, cachedLists, rememberLists]);
   const loadOnceRef = useRef(loadOnce);
@@ -318,10 +334,13 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
     if (!loader) {
       loader = serialReads(async () => {
         if (workspaceRef.current !== workspace) return true;
+        setReading(true);
+        let done = true;
         try {
-          return await loadOnceRef.current();
+          done = await loadOnceRef.current();
+          return done;
         } finally {
-          if (workspaceRef.current === workspace) setLoaded(true);
+          if (done && workspaceRef.current === workspace) setReading(false);
         }
       });
       loaders.current.set(workspace, loader);
@@ -440,15 +459,18 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
         ? { pinned: [], sections: [] }
         : {
             pinned: lists.pinned,
-            // As on web, projects show even when empty, so a new one is visible at once.
-            sections: projectChatSections({
-              sessions: lists.sessions,
-              projects,
-              counts: chatCounts,
-              complete: sessionsComplete,
-            }),
+            // As on web, projects show even when empty, so a new one is visible at
+            // once; before the first read nothing says what they hold.
+            sections: loaded
+              ? projectChatSections({
+                  sessions: lists.sessions,
+                  projects,
+                  counts: chatCounts,
+                  complete: sessionsComplete,
+                }).map((section) => projectWindow(section, projectPages.get(section.key), reading))
+              : [],
           },
-    [lists, projects, searching, chatCounts, sessionsComplete],
+    [lists, projects, projectPages, searching, chatCounts, sessionsComplete, loaded, reading],
   );
   const directory = searching ? chatLists.directory : undefined;
   const searchedWorkspaces = workspacesToSearch(
@@ -552,13 +574,14 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
           />
         }
         contentContainerStyle={{
-          paddingHorizontal: 12,
+          // Rows press 8 wider than their text, so everything lines up at 16.
+          paddingHorizontal: 8,
           paddingTop: props.topInset ?? 0,
           paddingBottom: insets.bottom + 24,
         }}
       >
         {props.header}
-        <View style={{ marginTop: 4, marginHorizontal: -4 }}>
+        <View style={{ marginTop: 4 }}>
           <WorkspaceSwitcherBlock />
         </View>
         <View
@@ -566,11 +589,12 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
             flexDirection: "row",
             alignItems: "center",
             gap: 8,
-            minHeight: 40,
+            minHeight: 44,
             paddingVertical: 6,
             paddingHorizontal: 12,
+            marginHorizontal: 8,
             marginTop: 8,
-            marginBottom: 12,
+            marginBottom: 8,
             borderRadius: theme.radius.md,
             borderWidth: 1,
             borderColor: c.border,
@@ -641,6 +665,7 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
               <View style={{ marginTop: results.workspaces.length > 0 ? 16 : 4 }}>
                 <SectionHeader icon="message-square" name="Chats" count={results.chats.length} />
                 <SessionRowList
+                  variant="plain"
                   sessions={results.chats.map((hit) => hit.session)}
                   models={models}
                   avatarClient={client}
@@ -662,6 +687,7 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
                   count={results.subagentChats.length}
                 />
                 <SessionRowList
+                  variant="plain"
                   sessions={results.subagentChats.map((hit) => hit.session)}
                   models={models}
                   avatarClient={client}
@@ -691,9 +717,10 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
           </>
         ) : null}
         {pinned.length > 0 ? (
-          <View style={{ marginTop: 16 }}>
+          <View style={{ marginTop: 20 }}>
             <SectionHeader icon="pin" name="Pinned" count={pinned.length} />
             <SessionRowList
+              variant="plain"
               sessions={pinned}
               models={models}
               avatarClient={client}
@@ -706,7 +733,7 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
           const page = projectPages.get(section.key);
           const more = projectMore(section, page, !sessionsComplete);
           return (
-            <View key={section.key} style={{ marginTop: 16 }}>
+            <View key={section.key} style={{ marginTop: 20 }}>
               <SectionHeader
                 icon="folder"
                 name={section.name}
@@ -715,6 +742,7 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
                 client={client}
               />
               <SessionRowList
+                variant="plain"
                 sessions={section.sessions}
                 models={models}
                 avatarClient={client}
@@ -722,8 +750,15 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
                 onTogglePin={onTogglePin}
                 onShowRuns={showRuns}
               />
+              {section.placeholders > 0 ? (
+                <SessionRowPlaceholders
+                  count={section.placeholders}
+                  label={`Loading chats in ${section.name}`}
+                />
+              ) : null}
               {more ? (
                 <ShowMoreRow
+                  align="start"
                   what={`chats in ${section.name}`}
                   reveal={more.reveal}
                   loading={page?.loading === true}
@@ -734,8 +769,30 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
             </View>
           );
         })}
-        {searching ? null : !loaded ? (
-          <ActivityIndicator style={{ marginTop: 32 }} color={c["fg-muted"]} />
+        {searching ? null : !loaded && reading ? (
+          <View style={{ marginTop: 20 }}>
+            <SessionRowPlaceholders count={6} label="Loading chats" />
+          </View>
+        ) : !loaded ? (
+          <View style={{ marginTop: 32 }}>
+            <Text
+              style={{
+                ...fontStyle(theme),
+                fontSize: 13,
+                color: c["fg-muted"],
+                textAlign: "center",
+              }}
+            >
+              Couldn't load chats
+            </Text>
+            <ShowMoreRow
+              what="chats"
+              reveal={undefined}
+              loading={false}
+              failed
+              onPress={() => void load().catch(() => undefined)}
+            />
+          </View>
         ) : sections.length === 0 && pinned.length === 0 ? (
           <Text
             style={{
@@ -770,8 +827,9 @@ function WorkspaceResultRow(props: {
         flexDirection: "row",
         alignItems: "center",
         gap: 10,
-        paddingHorizontal: 4,
-        paddingVertical: 10,
+        minHeight: 44,
+        paddingHorizontal: 8,
+        paddingVertical: 8,
         borderRadius: theme.radius.md,
         backgroundColor: pressed ? c.hover : "transparent",
       })}
@@ -824,10 +882,9 @@ function RailRow(props: { icon: "zap"; label: string; onPress: () => void }) {
         flexDirection: "row",
         alignItems: "center",
         gap: 10,
-        minHeight: 40,
+        minHeight: 44,
         paddingVertical: 8,
         paddingHorizontal: 8,
-        marginBottom: 4,
         borderRadius: theme.radius.md,
         backgroundColor: pressed ? c.hover : "transparent",
       })}
@@ -851,7 +908,7 @@ function restoredPages(
   return pages;
 }
 
-/** A project's next chats, as the web rail's "Show N more" under a project. */
+/** A section's name and how many chats it holds, its name in line with its chats' titles. */
 function SectionHeader(props: {
   icon: "pin" | "folder" | "message-square" | "bot";
   name: string;
@@ -870,7 +927,7 @@ function SectionHeader(props: {
         flexDirection: "row",
         alignItems: "center",
         gap: 6,
-        paddingHorizontal: 4,
+        paddingHorizontal: 8,
         marginBottom: 4,
       }}
     >
@@ -884,23 +941,31 @@ function SectionHeader(props: {
           client={props.client}
         />
       ) : (
-        <Icon scaleWithText name={props.icon} size={13} color={c["fg-subtle"]} />
+        <Icon scaleWithText name={props.icon} size={14} color={c["fg-muted"]} />
       )}
       <Text
         accessibilityRole="header"
         numberOfLines={1}
         style={{
           ...fontStyle(theme, 600),
-          fontSize: 12,
-          lineHeight: 16,
-          color: c["fg-muted"],
+          fontSize: 13,
+          lineHeight: 18,
+          color: c.fg,
           flexShrink: 1,
         }}
       >
         {props.name}
       </Text>
       {props.count === undefined ? null : (
-        <Text style={{ ...fontStyle(theme), fontSize: 11, color: c["fg-subtle"] }}>
+        <Text
+          style={{
+            ...fontStyle(theme),
+            fontSize: 12,
+            lineHeight: 18,
+            color: c["fg-subtle"],
+            fontVariant: ["tabular-nums"],
+          }}
+        >
           {props.count}
         </Text>
       )}

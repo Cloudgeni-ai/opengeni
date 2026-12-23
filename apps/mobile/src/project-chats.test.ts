@@ -13,6 +13,7 @@ import {
   projectKeyOf,
   projectMore,
   projectsToPreview,
+  projectWindow,
   readAfterShowMore,
   readProjectWindow,
   readShowMore,
@@ -434,6 +435,121 @@ test("a project missing its newest chats from the newest page reads a few of the
     complete: false,
   });
   expect(projectsToPreview(unknown, new Set())).toEqual([]);
+});
+
+/** The menu's sections, as it shows them. */
+const shownSections = (input: {
+  sessions: Session[];
+  counts: ReturnType<typeof projectChatCounts>;
+  complete?: boolean;
+  pages?: Record<
+    string,
+    { cursor?: string | null; read?: number; loading?: boolean; failed?: boolean }
+  >;
+  reading?: boolean;
+}) =>
+  new Map(
+    projectChatSections({
+      sessions: input.sessions,
+      projects,
+      counts: input.counts,
+      complete: input.complete ?? false,
+    }).map((section) => {
+      const page = input.pages?.[section.key];
+      return [
+        section.key,
+        projectWindow(
+          section,
+          page && { cursor: undefined, read: 0, loading: false, failed: false, ...page },
+          input.reading ?? false,
+        ),
+      ] as const;
+    }),
+  );
+/** Newest first, a minute apart. */
+const chatsIn = (channelId: string | null, count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    row(`${channelId}-${index}`, {
+      channelId,
+      updatedAt: new Date(Date.UTC(2026, 11, 1) - index * 60_000).toISOString(),
+    }),
+  );
+
+test("a busy project shows its newest few chats, so the projects after it stay in reach", () => {
+  // The newest page is a hundred Research chats; UI/UX read its own newest four.
+  const input = {
+    sessions: [...chatsIn("research", 100), ...chatsIn("ui", 4)],
+    counts: projectChatCounts(totals(group("research", 120), group("ui", 12))),
+  };
+  const shown = shownSections(input);
+  const research = shown.get("research")!;
+  expect(research.sessions.map((session) => session.id)).toEqual(
+    chatsIn("research", PROJECT_PREVIEW).map((session) => session.id),
+  );
+  expect(research).toMatchObject({ count: 120, listed: 4, hidden: 116, placeholders: 0 });
+  expect(projectMore(research, undefined, true)).toEqual({ reveal: PROJECT_CHATS_STEP });
+  expect(shown.get("ui")).toMatchObject({ count: 12, listed: 4, hidden: 8 });
+  // Show more: those already loaded show at once, and stay if its read fails.
+  for (const page of [{ loading: true }, { failed: true }])
+    expect(shownSections({ ...input, pages: { research: page } }).get("research")).toMatchObject({
+      listed: 29,
+      hidden: 91,
+    });
+  // Read as far as 29, a refresh with a hundred loaded keeps showing 29.
+  expect(
+    shownSections({ ...input, pages: { research: { cursor: "29", read: 29 } } }).get("research"),
+  ).toMatchObject({ listed: 29, hidden: 91 });
+  // Read to its end, nothing is held back.
+  const whole = shownSections({
+    sessions: chatsIn("research", 120),
+    counts: input.counts,
+    pages: { research: { cursor: null, read: 120 } },
+  }).get("research")!;
+  expect([whole.sessions.length, whole.hidden]).toEqual([120, 0]);
+});
+
+test("loaded chats past the window are offered without server counts, too", () => {
+  const sessions = chatsIn("research", 10);
+  const partial = shownSections({ sessions, counts: null }).get("research")!;
+  expect([partial.sessions.length, partial.count]).toEqual([4, undefined]);
+  expect(projectMore(partial, undefined, true)).toEqual({ reveal: undefined });
+  const whole = shownSections({ sessions, counts: null, complete: true }).get("research")!;
+  expect([whole.sessions.length, whole.count]).toEqual([4, 10]);
+  expect(projectMore(whole, undefined, false)).toEqual({ reveal: 6 });
+});
+
+test("Default's chats from projects the menu doesn't know stay reachable past its window", () => {
+  const input = {
+    sessions: [...chatsIn("gone", 9), ...chatsIn(null, 2)],
+    counts: projectChatCounts(totals(group("gone", 9), group(null, 2))),
+  };
+  const fallback = shownSections(input).get("default")!;
+  expect(fallback.sessions).toHaveLength(4);
+  expect(projectMore(fallback, undefined, true)).toEqual({ reveal: 7 });
+  const read = shownSections({ ...input, pages: { default: { cursor: null, read: 2 } } });
+  expect(read.get("default")!.sessions).toHaveLength(11);
+  expect(projectMore(read.get("default")!, undefined, true)).toBeNull();
+});
+
+test("a counted project whose chats are still being read holds their places, never empty", () => {
+  const input = {
+    sessions: [row("r", { channelId: "research" })],
+    counts: projectChatCounts(totals(group("research", 94), group("ui", 2))),
+  };
+  const reading = shownSections({ ...input, reading: true });
+  expect(reading.get("research")).toMatchObject({ count: 94, placeholders: 3, hidden: 90 });
+  expect(reading.get("ui")).toMatchObject({ count: 2, placeholders: 2, hidden: 0 });
+  // Its read failed: Show more offers them instead.
+  const settled = shownSections(input).get("ui")!;
+  expect(settled.placeholders).toBe(0);
+  expect(projectMore(settled, undefined, true)).toEqual({ reveal: 2 });
+  // A project that really is empty, or shows its newest few, waits for nothing.
+  const full = shownSections({
+    sessions: chatsIn("research", 5),
+    counts: projectChatCounts(totals(group("research", 94))),
+    reading: true,
+  });
+  expect([...full.values()].map((section) => section.placeholders)).toEqual([0, 0]);
 });
 
 test("chats in a project the menu doesn't know count in Default but hide nothing there", () => {

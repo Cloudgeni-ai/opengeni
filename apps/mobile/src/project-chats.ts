@@ -161,6 +161,56 @@ export function projectMore(
   return recentTruncated ? { reveal: undefined } : null;
 }
 
+/** A section as the menu shows it: its newest chats up to its window. */
+type ProjectChatWindow = ProjectChatSection & {
+  /** Rows still being read, held open so nothing below them moves when they land. */
+  placeholders: number;
+};
+
+/**
+ * The chats a section shows: its newest few, then as many as Show more read,
+ * as the web rail's project sections do. The newest page can hold a hundred
+ * chats of one busy project; listing them all would push every other project
+ * out of reach. Those already loaded show at once while Show more reads, and
+ * once a project is read to its end everything loaded shows, Default's chats
+ * from projects the menu doesn't know included. While the lists are being read
+ * (`reading`), newest chats that are counted but not here yet are placeholders.
+ */
+export function projectWindow(
+  section: ProjectChatSection,
+  page: ProjectPage | undefined,
+  reading: boolean,
+): ProjectChatWindow {
+  const loaded = section.sessions.length;
+  const pending = page && page.cursor !== null && (page.loading || page.failed);
+  const limit =
+    page?.cursor === null
+      ? loaded
+      : Math.max(PROJECT_PREVIEW, page?.read ?? 0) + (pending ? PROJECT_CHATS_STEP : 0);
+  const sessions = loaded > limit ? section.sessions.slice(0, limit) : section.sessions;
+  const listed =
+    section.channelId === null
+      ? sessions.filter((session) => !session.channelId).length
+      : sessions.length;
+  // `listed + hidden` is what the project's own page lists; Default can hold
+  // loaded rows beyond that, from unknown projects.
+  const hidden =
+    section.hidden === undefined
+      ? undefined
+      : Math.max(section.listed + section.hidden - listed, loaded - sessions.length);
+  const placeholders =
+    reading && projectsToPreview([section], new Set()).length > 0
+      ? Math.max(0, Math.min(PROJECT_PREVIEW, section.listed + (section.hidden ?? 0)) - listed)
+      : 0;
+  return {
+    ...section,
+    sessions,
+    listed,
+    hidden: hidden === undefined ? undefined : hidden - placeholders,
+    placeholders,
+  };
+}
+
 /**
  * Sections that show fewer than their newest few chats although the server
  * counts more, so the menu reads those first. Projects read further with
