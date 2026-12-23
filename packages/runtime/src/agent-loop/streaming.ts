@@ -1,7 +1,5 @@
 import {
   RunCompactionItem,
-  RunHandoffCallItem,
-  RunHandoffOutputItem,
   RunItemStreamEvent,
   RunMessageOutputItem,
   RunReasoningItem,
@@ -12,20 +10,12 @@ import {
   RunToolSearchOutputItem,
   type RunItem,
 } from "@openai/agents-core";
-import { isAbortError, logger, type RunItemStreamEventName } from "@openai/agents-core/internal";
-import { StreamedRunResult } from "./result";
-
-export { isAbortError };
+import { logger, type RunItemStreamEventName } from "@openai/agents-core/internal";
+import type { StreamedRunResult } from "./result";
 
 function getRunItemStreamEventName(item: RunItem): RunItemStreamEventName | undefined {
   if (item instanceof RunMessageOutputItem) {
     return "message_output_created";
-  }
-  if (item instanceof RunHandoffCallItem) {
-    return "handoff_requested";
-  }
-  if (item instanceof RunHandoffOutputItem) {
-    return "handoff_occurred";
   }
   // tool_search uses dedicated run items because its payload shape and
   // downstream UI correlation differ from generic tool call/output events.
@@ -53,38 +43,13 @@ function getRunItemStreamEventName(item: RunItem): RunItemStreamEventName | unde
   return undefined;
 }
 
-function enqueueRunItemStreamEvent(result: StreamedRunResult<any, any>, item: RunItem): void {
-  const itemName = getRunItemStreamEventName(item);
-  if (!itemName) {
-    if (logger.dontLogModelData || logger.dontLogToolData) {
-      logger.warn("Unknown item type. Item data is redacted.");
-    } else {
-      logger.warn("Unknown item type: ", item);
-    }
-    return;
-  }
-  result._addItem(new RunItemStreamEvent(itemName, item));
-}
-
-export function streamStepItemsToRunResult(
-  result: StreamedRunResult<any, any>,
-  items: RunItem[],
-): void {
+export function streamRunItems(result: StreamedRunResult, items: Iterable<RunItem>): void {
   for (const item of items) {
-    enqueueRunItemStreamEvent(result, item);
-  }
-}
-
-export function addStepToRunResult(
-  result: StreamedRunResult<any, any>,
-  step: { newStepItems: RunItem[] },
-  options?: { skipItems?: Set<RunItem> },
-): void {
-  const skippedItems = options?.skipItems;
-  for (const item of step.newStepItems) {
-    if (skippedItems?.has(item)) {
-      continue;
+    const name = getRunItemStreamEventName(item);
+    if (name) {
+      result._addItem(new RunItemStreamEvent(name, item));
+    } else {
+      logger.warn("Unknown item type. Item data is redacted.");
     }
-    enqueueRunItemStreamEvent(result, item);
   }
 }

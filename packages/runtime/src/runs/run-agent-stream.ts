@@ -1,4 +1,4 @@
-import type { Agent } from "@openai/agents";
+import type { Agent, CallModelInputFilter } from "@openai/agents";
 import type {
   Manifest,
   SandboxClient,
@@ -18,9 +18,8 @@ import {
   agentInstructionInspection,
   sandboxFileDownloadsForAgent,
 } from "../agent/agent-state";
-import type { CallModelInputFilter } from "../agent-loop/conversation";
-import { type ResolveMissingFunctionTool, Runner, type run } from "../agent-loop/run";
-import { RunState } from "../agent-loop/runState";
+import type { ResolveMissingFunctionTool } from "../agent-loop/modelOutputs";
+import { Runner, type RunOptions } from "../agent-loop/run";
 import { commandCompletionModelCallFilter } from "../command-completion-delivery";
 import { contentlessModelResponseGuard } from "../contentless-model-response";
 import type { InputWaitYieldStream } from "../input-wait-yield";
@@ -436,12 +435,8 @@ async function runAgentStreamInternal(
         inputWaitYield?.modelDispatchFilter,
       ].filter((f): f is CallModelInputFilter => Boolean(f)),
     );
-    const ownedRunOptions: Parameters<typeof run>[2] = {
-      stream: true,
+    const ownedRunOptions: RunOptions = {
       maxTurns: settings.agentMaxModelCallsPerTurn,
-      historyOwnership: "external",
-      modelResponseRetention: "last",
-      toolExecution: { preApprovalInputGuardrails: true },
       ...lazyToolRunBindings(agent, overrides.onToolCallTiming),
       callModelInputFilter: ownedFilter,
       errorHandlers: withModelStepHandover(inputWaitYield?.errorHandlers),
@@ -633,12 +628,8 @@ async function runAgentStreamInternal(
       inputWaitYield?.modelDispatchFilter,
     ].filter((f): f is CallModelInputFilter => Boolean(f)),
   );
-  const runOptions: Parameters<typeof run>[2] = {
-    stream: true,
+  const runOptions: RunOptions = {
     maxTurns: settings.agentMaxModelCallsPerTurn,
-    historyOwnership: "external",
-    modelResponseRetention: "last",
-    toolExecution: { preApprovalInputGuardrails: true },
     ...lazyToolRunBindings(agent, overrides.onToolCallTiming),
     // Built-in per-call guard chain: normalize computer calls, optionally strip
     // provider ids, trim to the input budget on the client-compaction path, and

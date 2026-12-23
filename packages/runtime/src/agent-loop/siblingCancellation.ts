@@ -4,88 +4,44 @@ import {
   isAbortError,
 } from "@openai/agents-core/internal";
 
-type ConcurrentTask<T> = (
-  signal?: AbortSignal,
-  reserveFailure?: (error?: unknown) => void,
-) => Promise<T>;
-
-export async function runWithSiblingCancellation<TFirst, TSecond>(
-  tasks: readonly [ConcurrentTask<TFirst>, ConcurrentTask<TSecond>],
-  parentSignal?: AbortSignal,
-  onFirstFailure?: () => void,
-): Promise<[TFirst, TSecond]>;
+/**
+ * Runs tasks side by side. The first failure cancels the others, and is thrown
+ * once every task has stopped, so none keeps working after the run has failed.
+ */
 export async function runWithSiblingCancellation<T>(
-  tasks: readonly ConcurrentTask<T>[],
-  parentSignal?: AbortSignal,
-  onFirstFailure?: () => void,
-): Promise<T[]>;
-export async function runWithSiblingCancellation(
-  tasks: readonly ConcurrentTask<unknown>[],
-  parentSignal?: AbortSignal,
-  onFirstFailure?: () => void,
-): Promise<unknown[]> {
+  tasks: ((signal: AbortSignal) => Promise<T>)[],
+  parentSignal: AbortSignal,
+): Promise<T[]> {
   if (tasks.length <= 1) {
     return Promise.all(tasks.map((task) => task(parentSignal)));
   }
 
-  const siblingController = new AbortController();
-  const { signal, cleanup } = combineAbortSignals(parentSignal, siblingController.signal);
-  let firstFailureOwner: number | undefined;
-  let firstFailureParentWasAborted = false;
-  let firstFailure: { value: unknown } | undefined;
-  const siblingFailureReason = createSiblingCancellationError();
-  const cancelSiblings = () => {
-    if (!siblingController.signal.aborted) {
-      siblingController.abort(siblingFailureReason);
-    }
-  };
-  const reserveFailure = (owner: number, hasFailure: boolean, error?: unknown) => {
-    const newlyReserved = firstFailureOwner === undefined;
-    if (firstFailureOwner === undefined) {
-      firstFailureOwner = owner;
-      firstFailureParentWasAborted = parentSignal?.aborted ?? false;
-    }
-    if (firstFailureOwner === owner && hasFailure && firstFailure === undefined) {
-      const parentReason = parentSignal?.reason;
-      const failure =
-        firstFailureParentWasAborted && (error === parentReason || isAbortError(error))
-          ? parentReason
-          : error;
-      firstFailure = { value: failure };
-    }
-    if (newlyReserved) {
-      try {
-        onFirstFailure?.();
-      } finally {
-        cancelSiblings();
-      }
-    }
-  };
-
-  const pendingTasks = tasks.map(async (task, index) => {
+  const siblings = new AbortController();
+  const { signal = parentSignal, cleanup } = combineAbortSignals(parentSignal, siblings.signal);
+  const failures: unknown[] = [];
+  const running = tasks.map(async (task) => {
     try {
-      return await task(signal, (...errors: [error?: unknown]) =>
-        reserveFailure(index, errors.length > 0, errors[0]),
-      );
+      return await task(signal);
     } catch (error) {
-      reserveFailure(index, true, error);
+      const parentReason: unknown = parentSignal.reason;
+      failures.push(
+        parentSignal.aborted && (error === parentReason || isAbortError(error))
+          ? parentReason
+          : error,
+      );
+      if (!siblings.signal.aborted) {
+        siblings.abort(createSiblingCancellationError());
+      }
       throw error;
     }
   });
 
   try {
-    const settledTasks = await Promise.allSettled(pendingTasks);
-    if (firstFailureOwner !== undefined) {
-      if (firstFailure === undefined) {
-        const ownerResult = settledTasks[firstFailureOwner];
-        if (ownerResult?.status === "rejected") {
-          throw ownerResult.reason;
-        }
-        throw new Error("The task that reserved failure ownership completed.");
-      }
-      throw firstFailure.value;
+    const settled = await Promise.allSettled(running);
+    if (failures.length > 0) {
+      throw failures[0];
     }
-    return settledTasks.map((result) => (result as PromiseFulfilledResult<unknown>).value);
+    return settled.map((result) => (result as PromiseFulfilledResult<T>).value);
   } finally {
     cleanup();
   }

@@ -1,38 +1,13 @@
-import { type AgentInputItem, type ModelResponse, type RunItem } from "@openai/agents-core";
-import { z } from "zod";
-import type { FinalOutputSource } from "./runState";
+import type { RunItem, RunToolApprovalItem } from "@openai/agents-core";
 
-export const nextStepSchema = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("next_step_handoff"),
-    newAgent: z.any(),
-  }),
-  z.object({
-    type: z.literal("next_step_final_output"),
-    output: z.string(),
-  }),
-  z.object({
-    type: z.literal("next_step_run_again"),
-  }),
-  z.object({
-    type: z.literal("next_step_interruption"),
-    data: z.record(z.string(), z.any()),
-  }),
-]);
+/** What the loop does after a model response and its tool calls. */
+export type NextStep =
+  | { type: "next_step_run_again" }
+  | { type: "next_step_final_output"; output: string }
+  | { type: "next_step_interruption"; data: { interruptions: RunToolApprovalItem[] } };
 
-export type NextStep = z.infer<typeof nextStepSchema>;
-
-export class SingleStepResult {
-  constructor(
-    public originalInput: string | AgentInputItem[],
-    public modelResponse: ModelResponse,
-    public preStepItems: RunItem[],
-    public newStepItems: RunItem[],
-    public nextStep: NextStep,
-    public finalOutputSource?: FinalOutputSource,
-  ) {}
-
-  get generatedItems(): RunItem[] {
-    return this.preStepItems.concat(this.newStepItems);
-  }
-}
+export type SingleStepResult = {
+  /** The response's own items, then the results of its calls. */
+  newStepItems: RunItem[];
+  nextStep: NextStep;
+};

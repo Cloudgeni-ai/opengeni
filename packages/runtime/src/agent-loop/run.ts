@@ -1,2593 +1,347 @@
+import { EventEmitter } from "node:events";
 import {
-  Agent,
-  AgentsError,
-  Handoff,
-  ModelBehaviorError,
-  NoopTrace,
-  OutputGuardrailTripwireTriggered,
-  RunAgentUpdatedStreamEvent,
+  MaxTurnsExceededError,
   RunContext,
-  RunRawModelStreamEvent,
-  Usage,
   UserError,
-  defineOutputGuardrail,
-  getCurrentTrace,
   getCurrentTraceContext,
   resetCurrentSpan,
-  setCurrentSpan,
   withTrace,
   withTraceContext,
+  type Agent,
   type AgentInputItem,
-  type AgentOutputType,
-  type InputGuardrail,
-  type InputGuardrailResult,
-  type Model,
+  type CallModelInputFilter,
   type ModelProvider,
-  type ModelResponse,
-  type ModelSettings,
-  type OutputGuardrail,
-  type OutputGuardrailDefinition,
-  type OutputGuardrailMetadata,
   type RunItem,
-  type Session,
-  type SessionInputCallback,
-  type TracingConfig,
+  type Span,
+  type Tool,
+  type Trace,
+  type protocol,
 } from "@openai/agents-core";
 import {
   NOOP_TRACE_OR_SPAN_ID,
-  RunHooks,
   SandboxRuntimeManager,
-  StreamEventResponseCompleted,
-  convertAgentOutputTypeToSerializable,
-  defineInputGuardrail,
-  getDefaultModelProvider,
-  includeTaskAndTurnSpans,
-  logModelAndToolActionDebug,
-  logger,
-  mergeTracingConfig,
+  isSandboxAgent,
   withNewSpanContext,
-  type HandoffInputFilter,
-  type InputGuardrailDefinition,
   type SandboxRunConfig,
   type SandboxRuntimeModel,
-  type Span,
   type TaskSpanData,
-  type Trace,
+  type TurnSpanData,
 } from "@openai/agents-core/internal";
-import { RunResult, StreamedRunResult } from "./result";
-import { RunState } from "./runState";
-import { DEFAULT_MAX_TURNS } from "./constants";
-import { ServerConversationTracker, applyCallModelInputFilter } from "./conversation";
-import { createGuardrailTracker, runOutputGuardrails } from "./guardrails";
+import { finishWithErrorHandler, type RunErrorHandlers } from "./errorHandlers";
+import { getTurnInput } from "./items";
+import { prepareModelCall, streamModelCall } from "./modelCall";
 import {
-  adjustModelSettingsForNonGPT5RunnerModel,
-  mergeModelSettings,
-  maybeResetToolChoice,
-  selectModel,
-} from "./modelSettings";
-import { getResponseWithRetry, getStreamedResponseWithRetry } from "./modelRetry";
-import { processModelResponseAsync } from "./modelOutputs";
-import { addStepToRunResult, streamStepItemsToRunResult, isAbortError } from "./streaming";
+  processModelResponse,
+  type ResolveMissingFunctionTool,
+  type ToolNotFoundBehavior,
+} from "./modelOutputs";
+import { resolveModel } from "./modelSettings";
+import { StreamedRunResult } from "./result";
+import { RunState, asSdkRunState } from "./runState";
+import { streamRunItems } from "./streaming";
 import {
-  createSessionPersistenceTracker,
-  captureSessionHistoryTransactionInputItems,
-  markSessionHistoryTransactionInputPersisted,
-  prepareSessionHistoryTransactionsForRun,
-  releaseProvisionalSessionHistoryTransactionBinding,
-  releaseUnusedSessionHistoryTransactionBinding,
-  prepareInputItemsWithSession,
-  saveStreamInputToSession,
-  saveStreamResultToSession,
-  saveToSession,
-  type SessionPersistenceOptions,
-} from "./sessionPersistence";
-import { resolveTurnAfterModelResponse } from "./turnResolution";
-import { hasBlockedOutputExecutionEffect } from "./blockedOutputPersistence";
-import { prepareTurn } from "./turnPreparation";
-import { prepareAgentArtifacts } from "./modelPreparation";
-import { applyTurnResult, handleInterruptedOutcome, resumeInterruptedTurn } from "./runLoop";
-import {
-  applyTraceOverrides,
-  ensureActiveAgentSpanForInterruptedResume,
-  ensureTurnSpan,
   finishRunnerSpan,
-  getRunnerSpanErrorDetails,
-  getTracing,
-  setRunnerSpanError,
-  startRunnerInvocationSpans,
-  startTurnSpan,
   recordRunnerSpanUsage,
-  type RunnerSpanLifecycle,
+  setRunSpanError,
+  startAgentSpan,
+  startTaskSpan,
+  startTurnSpan,
+  type RunnerSpan,
 } from "./tracing";
-import { getRunnerParentUsageRecorder, setRunStateUsageRecorder } from "./usageTracking";
-import {
-  getRunnerInvocationSpanParent,
-  getRunStateTurnSpanParent,
-  setRunStateTurnSpanParent,
-} from "./invocationContext";
-import {
-  assertValidCompactionItems,
-  CompactionItemValidationError,
-  type ReasoningItemIdPolicy,
-} from "./items";
-import type { AgentArtifacts, CallModelInputFilter, PreparedModelCall } from "./types";
-import { attachRunStateToError, prepareRunErrorFinalOutput } from "./errorHandlers";
-import type { RunErrorHandlers } from "./errorHandlers";
-import {
-  finalizeSandboxRuntime,
-  isSandboxRuntimeAgent,
-  prepareSandboxInterruptedTurnResume,
-  type SandboxMemoryPersistenceContext,
-} from "./sandbox";
-import {
-  buildAbortReconciliationInput,
-  createStreamAbortReconciliationState,
-  getAbortReconciliationPreviousResponseId,
-  markAbortReconciliationComplete,
-  recordStreamEventForAbortReconciliation,
-  shouldReconcileStreamAbort,
-} from "./streamReconciliation";
-import {
-  getImplicitModelSettingsForResolvedModel,
-  validateToolExecutionConfig,
-  validateToolNameCollisionPolicy,
-  type ToolExecutionConfig,
-  type ToolNameCollisionPolicy,
-} from "./runConfig";
-export type { ToolExecutionConfig, ToolNameCollisionPolicy } from "./runConfig";
+import { resolveTurnAfterModelResponse, type ToolErrorFormatter } from "./turnResolution";
 
-function hasPersistedToolOutput(state: RunState<any, any>): boolean {
-  return state._generatedItems
-    .slice(0, state._currentTurnPersistedItemCount)
-    .some((item) => item.type === "tool_call_output_item");
-}
+const WORKFLOW_NAME = "Agent workflow";
 
-function hasRetainableBlockedOutputEffect(state: RunState<any, any>): boolean {
-  return hasBlockedOutputExecutionEffect(
-    state._generatedItems,
-    state._currentTurnPersistedItemCount,
-  );
-}
-
-export type { CallModelInputFilter, CallModelInputFilterArgs, ModelInputData } from "./types";
-export type {
-  RunErrorData,
-  RunErrorHandler,
-  RunErrorHandlerInput,
-  RunErrorHandlerResult,
-  RunErrorHandlers,
-  RunErrorKind,
-} from "./errorHandlers";
-export { getTracing } from "./tracing";
-export { selectModel } from "./modelSettings";
-export { getTurnInput } from "./items";
-export type { ReasoningItemIdPolicy } from "./items";
-
-// Maintenance: keep helper utilities (e.g., GuardrailTracker) in runner/* modules so run.ts stays orchestration-only.
-
-// --------------------------------------------------------------
-//  Configuration
-// --------------------------------------------------------------
-
-export type ToolErrorKind = "approval_rejected" | "tool_not_found";
-
-export type ToolErrorFormatterArgs<
-  TContext = unknown,
-  TKind extends ToolErrorKind = ToolErrorKind,
-> = {
-  /**
-   * The category of tool error being formatted.
-   */
-  kind: TKind;
-  /**
-   * The tool runtime that produced the error.
-   */
-  toolType: "function" | "computer" | "shell" | "apply_patch";
-  /**
-   * The name of the tool that produced the error.
-   */
-  toolName: string;
-  /**
-   * The unique tool call identifier.
-   */
-  callId: string;
-  /**
-   * The SDK's default message for this error kind.
-   */
-  defaultMessage: string;
-  /**
-   * The active run context for the current execution.
-   */
-  runContext: RunContext<TContext>;
+export type RunOptions = {
+  /** The most model calls the run may make; `null` means no limit. */
+  maxTurns: number | null;
+  /** Changes what a model call sends, without changing the history. */
+  callModelInputFilter?: CallModelInputFilter<any> | undefined;
+  errorHandlers?: RunErrorHandlers | undefined;
+  /** What happens to a call of a tool that doesn't exist. Default: the run fails. */
+  toolNotFoundBehavior?: ToolNotFoundBehavior | undefined;
+  resolveMissingFunctionTool?: ResolveMissingFunctionTool | undefined;
+  /** Awaited after a response's items are streamed and before any of its tools runs. */
+  beforeToolExecution?:
+    | ((args: { agent: Agent<any, any>; items: RunItem[] }) => Promise<void> | void)
+    | undefined;
+  /** Where a sandbox agent works. */
+  sandbox?: SandboxRunConfig | undefined;
+  signal?: AbortSignal | undefined;
 };
 
-export type ToolErrorFormatter<TContext = unknown> = (
-  args: ToolErrorFormatterArgs<TContext>,
-) => Promise<string | undefined> | string | undefined;
+/** What a runner tells its listeners. */
+export type RunEvents = {
+  agent_tool_start: [
+    context: RunContext<any>,
+    agent: Agent<any, any>,
+    tool: Tool<any>,
+    details: { toolCall: protocol.ToolCallItem },
+  ];
+  agent_tool_end: [
+    context: RunContext<any>,
+    agent: Agent<any, any>,
+    tool: Tool<any>,
+    output: string,
+    details: { toolCall: protocol.ToolCallItem },
+  ];
+  /** The run has its final output. It doesn't come when a run pauses, stops or fails. */
+  agent_end: [context: RunContext<any>, agent: Agent<any, any>, output: string];
+};
 
-/**
- * SDK-side execution settings for local tool calls.
- */
-export type ToolNotFoundBehavior = "raise_error" | "return_error_to_model";
-
-/**
- * Resolves a function tool that is not on the current configured Agent list.
- * Used for progressive disclosure: deferred tools stay off the first-request
- * schema but remain executable when the model names them.
- */
-export type ResolveMissingFunctionTool = (args: {
-  name: string;
+/** One run while its loop works. */
+type ActiveRun = {
   agent: Agent<any, any>;
-  toolCall: unknown;
-}) => Promise<FunctionTool | null | undefined> | FunctionTool | null | undefined;
-
-/**
- * Awaited after a model response's items are processed (and, when streaming,
- * enqueued as run item events) and before any of its tools, handoffs or
- * approvals run. A host makes the calls durable here; a rejection fails the
- * run before any tool starts.
- */
-export type BeforeToolExecution = (args: {
-  agent: Agent<any, any>;
-  items: readonly RunItem[];
-}) => Promise<void> | void;
-
-/**
- * Selects the owner of conversation history supplied to a run.
- *
- * - `sdk` preserves the default Session and server-continuation behavior.
- * - `external` borrows explicit application-owned history as immutable input.
- *   It avoids deep history/session snapshots while preserving RunState
- *   interruption/resume state. Callers and input filters must not mutate it.
- */
-export type HistoryOwnership = "sdk" | "external";
-
-/** Controls how many raw ModelResponse objects a run retains. */
-export type ModelResponseRetention = "all" | "last";
-
-/**
- * Configures settings for the entire agent run.
- */
-export type RunConfig = {
-  /**
-   * The model to use for the entire agent run. If set, will override the model set on every
-   * agent. String model names are resolved with the configured modelProvider, or the default
-   * model provider if no explicit provider is configured.
-   */
-  model?: string | Model;
-
-  /**
-   * The model provider to use when looking up string model names. Defaults to OpenAI.
-   */
-  modelProvider?: ModelProvider;
-
-  /**
-   * Configure global model settings. Any non-null values will override the agent-specific model
-   * settings.
-   */
-  modelSettings?: ModelSettings;
-
-  /**
-   * A global input filter to apply to all handoffs. If `Handoff.inputFilter` is set, then that
-   * will take precedence. The input filter allows you to edit the inputs that are sent to the new
-   * agent. See the documentation in `Handoff.inputFilter` for more details.
-   */
-  handoffInputFilter?: HandoffInputFilter;
-
-  /**
-   * A list of input guardrails to run on the initial run input.
-   */
-  inputGuardrails?: InputGuardrail[];
-
-  /**
-   * A list of output guardrails to run on the final output of the run.
-   */
-  outputGuardrails?: OutputGuardrail<AgentOutputType<unknown>>[];
-
-  /**
-   * Whether tracing is disabled for the agent run. If disabled, we will not trace the agent run.
-   */
-  tracingDisabled: boolean;
-
-  /**
-   * Whether we include potentially sensitive data (for example: inputs/outputs of tool calls or
-   * LLM generations) in traces. If false, we'll still create spans for these events, but the
-   * sensitive data will not be included.
-   */
-  traceIncludeSensitiveData: boolean;
-
-  /**
-   * The name of the run, used for tracing. Should be a logical name for the run, like
-   * "Code generation workflow" or "Customer support agent".
-   */
-  workflowName?: string;
-
-  /**
-   * A custom trace ID to use for tracing. If not provided, we will generate a new trace ID.
-   */
-  traceId?: string;
-
-  /**
-   * A grouping identifier to use for tracing, to link multiple traces from the same conversation
-   * or process. For example, you might use a chat thread ID.
-   */
-  groupId?: string;
-
-  /**
-   * An optional dictionary of additional metadata to include with the trace.
-   */
-  traceMetadata?: Record<string, string>;
-
-  /**
-   * Tracing configuration for this run. Use this to override the API key used when exporting traces.
-   */
-  tracing?: TracingConfig;
-
-  /**
-   * Sandbox runtime configuration used when execution reaches a sandbox agent.
-   */
-  sandbox?: SandboxRunConfig;
-
-  /**
-   * SDK-side execution settings for local tool calls.
-   */
-  toolExecution?: ToolExecutionConfig;
-
-  /**
-   * Controls unresolved function tool calls emitted by the model.
-   *
-   * - `raise_error` preserves the default behavior and raises a `ModelBehaviorError`.
-   * - `return_error_to_model` returns a model-visible tool error and lets the run continue.
-   */
-  toolNotFoundBehavior?: ToolNotFoundBehavior;
-
-  /**
-   * Controls collisions between enabled function tool and handoff names.
-   *
-   * - `warn` logs an actionable warning and exposes only the current dispatch winner.
-   * - `error` raises `UserError` before the model is called.
-   *
-   * Defaults to `warn`. Existing strict validation for namespaced and deferred tools is unchanged.
-   */
-  toolNameCollisionPolicy?: ToolNameCollisionPolicy;
-
-  /**
-   * Customizes how session history is combined with the current turn's input.
-   * When omitted, history items are appended before the new input.
-   */
-  sessionInputCallback?: SessionInputCallback;
-
-  /**
-   * Invoked immediately before calling the model, allowing callers to edit the
-   * system instructions or input items that will be sent to the model.
-   */
-  callModelInputFilter?: CallModelInputFilter;
-
-  /**
-   * Selects SDK-managed or explicit application-owned conversation history.
-   * External ownership cannot be combined with Session, session callbacks,
-   * previousResponseId, or conversationId. The supplied history is borrowed
-   * immutable input; callers and filters must return projections, not mutate it.
-   */
-  historyOwnership?: HistoryOwnership;
-
-  /**
-   * Retain every raw model response (default) or only the latest one.
-   * Generated items, aggregate usage, model behavior, and recovery remain complete.
-   */
-  modelResponseRetention?: ModelResponseRetention;
-
-  /**
-   * Formats tool error messages that are returned to the model.
-   * Returning `undefined` falls back to the SDK default message.
-   */
-  toolErrorFormatter?: ToolErrorFormatter;
-
-  /**
-   * Controls how run items are converted into model input for subsequent turns.
-   */
-  reasoningItemIdPolicy?: ReasoningItemIdPolicy;
-
-  /**
-   * Optional resolver for function calls whose name is missing from the
-   * current configured tool list. Unset preserves raise/return-error behavior.
-   */
-  resolveMissingFunctionTool?: ResolveMissingFunctionTool;
+  options: RunOptions;
+  state: RunState;
+  result: StreamedRunResult;
+  sandboxRuntime: SandboxRuntimeManager<any>;
+  taskSpan: RunnerSpan<TaskSpanData>;
+  turnSpan: RunnerSpan<TurnSpanData> | undefined;
 };
 
 /**
- * Common run options shared between streaming and non-streaming execution pathways.
+ * Runs an agent: calls the model, runs the tools it asks for, and goes on until
+ * the model answers, a tool ends the run, or a call needs a person's approval.
  */
-type SharedRunOptions<TContext = undefined, TAgent extends Agent<any, any> = Agent<any, any>> = {
-  context?: TContext | RunContext<TContext>;
-  maxTurns?: number | null;
-  signal?: AbortSignal;
-  previousResponseId?: string;
-  conversationId?: string;
-  session?: Session;
-  sessionInputCallback?: SessionInputCallback;
-  callModelInputFilter?: CallModelInputFilter;
-  historyOwnership?: HistoryOwnership;
-  modelResponseRetention?: ModelResponseRetention;
-  toolErrorFormatter?: ToolErrorFormatter;
-  reasoningItemIdPolicy?: ReasoningItemIdPolicy;
-  tracing?: TracingConfig;
-  sandbox?: SandboxRunConfig;
-  toolExecution?: ToolExecutionConfig;
-  toolNotFoundBehavior?: ToolNotFoundBehavior;
-  resolveMissingFunctionTool?: ResolveMissingFunctionTool;
-  beforeToolExecution?: BeforeToolExecution;
-  toolNameCollisionPolicy?: ToolNameCollisionPolicy;
-  /**
-   * Error handlers keyed by error kind.
-   */
-  errorHandlers?: RunErrorHandlers<TContext, TAgent>;
-};
+export class Runner extends EventEmitter<RunEvents> {
+  readonly modelProvider: ModelProvider;
+  readonly toolErrorFormatter: ToolErrorFormatter | undefined;
 
-/**
- * Options for runs that stream incremental events as the model responds.
- */
-export type StreamRunOptions<
-  TContext = undefined,
-  TAgent extends Agent<any, any> = Agent<any, any>,
-> = SharedRunOptions<TContext, TAgent> & {
-  /**
-   * Whether to stream the run. If true, the run will emit events as the model responds.
-   */
-  stream: true;
-};
-
-/**
- * Options for runs that collect the full model response before returning.
- */
-export type NonStreamRunOptions<
-  TContext = undefined,
-  TAgent extends Agent<any, any> = Agent<any, any>,
-> = SharedRunOptions<TContext, TAgent> & {
-  /**
-   * Run to completion without streaming incremental events; leave undefined or set to `false`.
-   */
-  stream?: false;
-};
-
-/**
- * Options polymorphic over streaming or non-streaming execution modes.
- */
-export type IndividualRunOptions<
-  TContext = undefined,
-  TAgent extends Agent<any, any> = Agent<any, any>,
-> = StreamRunOptions<TContext, TAgent> | NonStreamRunOptions<TContext, TAgent>;
-
-type RunnerConfig = RunConfig & {
-  modelProvider: ModelProvider;
-};
-
-class LazyDefaultModelProvider implements ModelProvider {
-  #modelProvider: ModelProvider | undefined;
-
-  getModel(modelName?: string): Promise<Model> | Model {
-    const modelProvider = this.#modelProvider ?? getDefaultModelProvider();
-    this.#modelProvider = modelProvider;
-    return modelProvider.getModel(modelName);
-  }
-}
-
-function isNoopTrace(trace: Trace | null | undefined): boolean {
-  return trace instanceof NoopTrace || trace?.traceId === NOOP_TRACE_OR_SPAN_ID;
-}
-
-function resolveHistoryOwnership(value: HistoryOwnership | undefined): HistoryOwnership {
-  const resolved = value ?? "sdk";
-  if (resolved !== "sdk" && resolved !== "external") {
-    throw new UserError("historyOwnership must be either 'sdk' or 'external'.");
-  }
-  return resolved;
-}
-
-function resolveModelResponseRetention(
-  value: ModelResponseRetention | undefined,
-): ModelResponseRetention {
-  const resolved = value ?? "all";
-  if (resolved !== "all" && resolved !== "last") {
-    throw new UserError("modelResponseRetention must be either 'all' or 'last'.");
-  }
-  return resolved;
-}
-
-// --------------------------------------------------------------
-//  Runner
-// --------------------------------------------------------------
-
-/**
- * Executes an agent workflow with the shared default `Runner` instance.
- *
- * @param agent - The entry agent to invoke.
- * @param input - A string utterance, structured input items, or a resumed `RunState`.
- * @param options - Controls streaming mode, context, session handling, and turn limits.
- * @returns A `RunResult` when `stream` is false, otherwise a `StreamedRunResult`.
- */
-export async function run<TAgent extends Agent<any, any>, TContext = undefined>(
-  agent: TAgent,
-  input: string | AgentInputItem[] | RunState<TContext, TAgent>,
-  options?: NonStreamRunOptions<TContext, TAgent>,
-): Promise<RunResult<TContext, TAgent>>;
-export async function run<TAgent extends Agent<any, any>, TContext = undefined>(
-  agent: TAgent,
-  input: string | AgentInputItem[] | RunState<TContext, TAgent>,
-  options?: StreamRunOptions<TContext, TAgent>,
-): Promise<StreamedRunResult<TContext, TAgent>>;
-export async function run<TAgent extends Agent<any, any>, TContext = undefined>(
-  agent: TAgent,
-  input: string | AgentInputItem[] | RunState<TContext, TAgent>,
-  options?: StreamRunOptions<TContext, TAgent> | NonStreamRunOptions<TContext, TAgent>,
-): Promise<RunResult<TContext, TAgent> | StreamedRunResult<TContext, TAgent>> {
-  const runner = getDefaultRunner();
-  if (options?.stream) {
-    return await runner.run(agent, input, options);
-  } else {
-    return await runner.run(agent, input, options);
-  }
-}
-
-/**
- * Orchestrates agent execution, including guardrails, tool calls, session persistence, and
- * tracing. Reuse a `Runner` instance when you want consistent configuration across multiple runs.
- */
-export class Runner extends RunHooks<any, AgentOutputType<unknown>> {
-  public readonly config: RunnerConfig;
-  private readonly traceOverrides: {
-    traceId?: string;
-    workflowName?: string;
-    groupId?: string;
-    traceMetadata?: Record<string, string>;
-    tracingApiKey?: string;
-  };
-
-  /**
-   * Creates a runner with optional defaults that apply to every subsequent run invocation.
-   *
-   * @param config - Overrides for models, guardrails, tracing, or session behavior.
-   */
-  constructor(config: Partial<RunConfig> = {}) {
+  constructor(config: {
+    modelProvider: ModelProvider;
+    toolErrorFormatter?: ToolErrorFormatter | undefined;
+  }) {
     super();
-    this.config = {
-      modelProvider: config.modelProvider ?? new LazyDefaultModelProvider(),
-      model: config.model,
-      modelSettings: config.modelSettings,
-      handoffInputFilter: config.handoffInputFilter,
-      inputGuardrails: config.inputGuardrails,
-      outputGuardrails: config.outputGuardrails,
-      tracingDisabled: config.tracingDisabled ?? false,
-      traceIncludeSensitiveData: config.traceIncludeSensitiveData ?? true,
-      workflowName: config.workflowName ?? "Agent workflow",
-      traceId: config.traceId,
-      groupId: config.groupId,
-      traceMetadata: config.traceMetadata,
-      tracing: config.tracing,
-      sandbox: config.sandbox,
-      toolExecution: validateToolExecutionConfig(config.toolExecution),
-      toolNotFoundBehavior: config.toolNotFoundBehavior ?? "raise_error",
-      resolveMissingFunctionTool: config.resolveMissingFunctionTool,
-      toolNameCollisionPolicy: validateToolNameCollisionPolicy(config.toolNameCollisionPolicy),
-      sessionInputCallback: config.sessionInputCallback,
-      callModelInputFilter: config.callModelInputFilter,
-      historyOwnership: resolveHistoryOwnership(config.historyOwnership),
-      modelResponseRetention: resolveModelResponseRetention(config.modelResponseRetention),
-      toolErrorFormatter: config.toolErrorFormatter,
-      reasoningItemIdPolicy: config.reasoningItemIdPolicy,
-    };
-    this.traceOverrides = {
-      ...(config.traceId !== undefined ? { traceId: config.traceId } : {}),
-      ...(config.workflowName !== undefined ? { workflowName: config.workflowName } : {}),
-      ...(config.groupId !== undefined ? { groupId: config.groupId } : {}),
-      ...(config.traceMetadata !== undefined ? { traceMetadata: config.traceMetadata } : {}),
-      ...(config.tracing?.apiKey !== undefined ? { tracingApiKey: config.tracing.apiKey } : {}),
-    };
-    this.inputGuardrailDefs = (config.inputGuardrails ?? []).map(defineInputGuardrail);
-    this.outputGuardrailDefs = (config.outputGuardrails ?? []).map(defineOutputGuardrail);
+    this.modelProvider = config.modelProvider;
+    this.toolErrorFormatter = config.toolErrorFormatter;
   }
 
-  /**
-   * Run a workflow starting at the given agent. The agent will run in a loop until a final
-   * output is generated. The loop runs like so:
-   * 1. The agent is invoked with the given input.
-   * 2. If there is a final output (i.e. the agent produces something of type
-   *    `agent.outputType`, the loop terminates.
-   * 3. If there's a handoff, we run the loop again, with the new agent.
-   * 4. Else, we run tool calls (if any), and re-run the loop.
-   *
-   * In two cases, the agent may raise an exception:
-   * 1. If the maxTurns is exceeded, a MaxTurnsExceeded exception is raised unless handled.
-   * 2. If a guardrail tripwire is triggered, a GuardrailTripwireTriggered exception is raised.
-   *
-   * Note that only the first agent's input guardrails are run.
-   *
-   * @param agent - The starting agent to run.
-   * @param input - The initial input to the agent. You can pass a string or an array of
-   * `AgentInputItem`.
-   * @param options - Options for the run, including streaming behavior, execution context, and the
-   * maximum number of turns.
-   * @returns The result of the run.
-   */
-  run<TAgent extends Agent<any, any>, TContext = undefined>(
-    agent: TAgent,
-    input: string | AgentInputItem[] | RunState<TContext, TAgent>,
-    options?: NonStreamRunOptions<TContext, TAgent>,
-  ): Promise<RunResult<TContext, TAgent>>;
-  run<TAgent extends Agent<any, any>, TContext = undefined>(
-    agent: TAgent,
-    input: string | AgentInputItem[] | RunState<TContext, TAgent>,
-    options?: StreamRunOptions<TContext, TAgent>,
-  ): Promise<StreamedRunResult<TContext, TAgent>>;
-  async run<TAgent extends Agent<any, any>, TContext = undefined>(
-    agent: TAgent,
-    input: string | AgentInputItem[] | RunState<TContext, TAgent>,
-    options: IndividualRunOptions<TContext, TAgent> = {
-      stream: false,
-      context: undefined,
-    } as IndividualRunOptions<TContext, TAgent>,
-  ): Promise<RunResult<TContext, TAgent> | StreamedRunResult<TContext, TAgent>> {
-    if (input instanceof RunState) {
-      if (isNoopTrace(input._trace)) {
-        input._trace = null;
-      }
-      if (input._currentAgentSpan?.spanId === NOOP_TRACE_OR_SPAN_ID) {
-        input.setCurrentAgentSpan(undefined);
-      }
+  /** Starts a run. The caller reads its events from the result while the run works. */
+  async run(
+    agent: Agent<any, any>,
+    input: string | AgentInputItem[],
+    options: RunOptions,
+  ): Promise<StreamedRunResult> {
+    assertSupportedAgent(agent);
+    const start = (parent: Span<any> | Trace) =>
+      withNewSpanContext(async () => this.#start(agent, input, options, parent));
+
+    const surrounding = getCurrentTraceContext();
+    if (surrounding && surrounding.trace.traceId !== NOOP_TRACE_OR_SPAN_ID) {
+      return withTraceContext(surrounding, () => start(surrounding.span ?? surrounding.trace));
     }
-    const taskSpanName = this.#getTaskSpanName(
-      input instanceof RunState ? input._trace?.name : undefined,
-    );
-    const capturedInvocationTraceContext = getCurrentTraceContext();
-    const invocationTraceContext = isNoopTrace(capturedInvocationTraceContext?.trace)
-      ? undefined
-      : capturedInvocationTraceContext;
-    const configuredInvocationSpanParent = getRunnerInvocationSpanParent(this);
-    const invocationSpanParent: Span<any> | Trace | undefined =
-      configuredInvocationSpanParent ??
-      (input instanceof RunState && input._trace
-        ? input._trace
-        : (invocationTraceContext?.span ?? invocationTraceContext?.trace));
-    const resolvedOptions = options ?? { stream: false, context: undefined };
-    // Per-run options take precedence over runner defaults for session memory behavior.
-    const sessionInputCallback =
-      resolvedOptions.sessionInputCallback ?? this.config.sessionInputCallback;
-    // Likewise allow callers to override callModelInputFilter on individual runs.
-    const callModelInputFilter =
-      resolvedOptions.callModelInputFilter ?? this.config.callModelInputFilter;
-    const historyOwnership = resolveHistoryOwnership(
-      resolvedOptions.historyOwnership ?? this.config.historyOwnership,
-    );
-    const modelResponseRetention = resolveModelResponseRetention(
-      resolvedOptions.modelResponseRetention ?? this.config.modelResponseRetention,
-    );
-    // Per-run callback can override runner-level tool error formatting defaults.
-    const toolErrorFormatter = resolvedOptions.toolErrorFormatter ?? this.config.toolErrorFormatter;
-    const reasoningItemIdPolicy =
-      resolvedOptions.reasoningItemIdPolicy ??
-      (input instanceof RunState ? input._reasoningItemIdPolicy : undefined) ??
-      this.config.reasoningItemIdPolicy;
-    const toolExecution = validateToolExecutionConfig(
-      resolvedOptions.toolExecution ?? this.config.toolExecution,
-    );
-    const toolNotFoundBehavior =
-      resolvedOptions.toolNotFoundBehavior ?? this.config.toolNotFoundBehavior;
-    const resolveMissingFunctionTool =
-      resolvedOptions.resolveMissingFunctionTool ?? this.config.resolveMissingFunctionTool;
-    const toolNameCollisionPolicy = validateToolNameCollisionPolicy(
-      resolvedOptions.toolNameCollisionPolicy === undefined
-        ? this.config.toolNameCollisionPolicy
-        : resolvedOptions.toolNameCollisionPolicy,
-    );
-    const hasCallModelInputFilter = Boolean(callModelInputFilter);
-    const tracingConfig = mergeTracingConfig(this.config.tracing, resolvedOptions.tracing);
-    const traceOverrides = {
-      ...this.traceOverrides,
-      ...(resolvedOptions.tracing?.apiKey !== undefined
-        ? { tracingApiKey: resolvedOptions.tracing.apiKey }
-        : {}),
-    };
-    const effectiveOptions = {
-      ...resolvedOptions,
-      sessionInputCallback,
-      callModelInputFilter,
-      historyOwnership,
-      modelResponseRetention,
-      toolErrorFormatter,
-      reasoningItemIdPolicy,
-      toolExecution,
-      toolNotFoundBehavior,
-      resolveMissingFunctionTool,
-      toolNameCollisionPolicy,
-      tracing: tracingConfig,
-    };
-    const useTaskAndTurnSpans =
-      !this.config.tracingDisabled && includeTaskAndTurnSpans(tracingConfig);
-    const resumingFromState = input instanceof RunState;
-    // A resumed turn may be inactive but already have persisted items.
-    const preserveTurnPersistenceOnResume =
-      resumingFromState &&
-      ((input as RunState<TContext, TAgent>)._currentTurnInProgress === true ||
-        (input as RunState<TContext, TAgent>)._currentTurnPersistedItemCount > 0);
-    const resumedConversationId = resumingFromState
-      ? (input as RunState<TContext, TAgent>)._conversationId
-      : undefined;
-    const resumedPreviousResponseId = resumingFromState
-      ? (input as RunState<TContext, TAgent>)._previousResponseId
-      : undefined;
-    const serverManagesConversation =
-      Boolean(effectiveOptions.conversationId ?? resumedConversationId) ||
-      Boolean(effectiveOptions.previousResponseId ?? resumedPreviousResponseId);
-    // When the server tracks conversation history we defer to it for previous turns so local session
-    // persistence can focus solely on the new delta being generated in this process.
-    const session = effectiveOptions.session;
-    if (
-      historyOwnership === "external" &&
-      (session !== undefined || sessionInputCallback !== undefined || serverManagesConversation)
-    ) {
-      throw new UserError(
-        "External history ownership cannot be combined with Session, sessionInputCallback, previousResponseId, or conversationId.",
-      );
-    }
-    let provisionalSessionHistoryTransactionSessionId: string | undefined;
-    let provisionalSessionHistoryTransactionInputItems: AgentInputItem[] | undefined;
-    if (resumingFromState) {
-      const resumedState = input as RunState<TContext, TAgent>;
-      if (
-        historyOwnership === "external" &&
-        (resumedState._currentTurnSessionHistoryTransactionSessionId !== undefined ||
-          resumedState._pendingSessionHistoryTransaction !== undefined ||
-          resumedState._pendingLegacyCompactionSessionItems !== undefined)
-      ) {
-        throw new UserError(
-          "External history ownership cannot resume RunState that is bound to SDK Session persistence.",
-        );
-      }
-      resumedState.setReasoningItemIdPolicy(reasoningItemIdPolicy);
-      resumedState.setModelResponseRetention(modelResponseRetention);
-      if (historyOwnership !== "external") {
-        const hadSessionBinding =
-          resumedState._currentTurnSessionHistoryTransactionSessionId !== undefined;
-        const portableInputItems = resumedState._currentTurnSessionHistoryTransactionInputItems;
-        await prepareSessionHistoryTransactionsForRun(session, resumedState, {
-          serverManagesConversation,
-        });
-        if (!hadSessionBinding) {
-          provisionalSessionHistoryTransactionSessionId =
-            resumedState._currentTurnSessionHistoryTransactionSessionId;
-          provisionalSessionHistoryTransactionInputItems = portableInputItems;
-        }
-      }
-    }
-    if (resumingFromState)
-      (input as RunState<TContext, TAgent>)._historyOwnership = historyOwnership;
-    const sessionPersistence =
-      historyOwnership === "external"
-        ? undefined
-        : createSessionPersistenceTracker({
-            session,
-            hasCallModelInputFilter,
-            persistInput: saveStreamInputToSession,
-            resumingFromState,
-            resumedSessionInputItems: resumingFromState
-              ? (input as RunState<TContext, TAgent>)
-                  ._currentTurnSessionHistoryTransactionInputItems
-              : undefined,
-          });
-
-    let preparedInput: typeof input = input;
-    if (!(preparedInput instanceof RunState)) {
-      const prepared = await prepareInputItemsWithSession(
-        preparedInput,
-        session,
-        sessionInputCallback,
-        {
-          // When the server tracks conversation state we only send the new turn inputs;
-          // previous messages are recovered via conversationId/previousResponseId.
-          includeHistoryInPreparedInput: !serverManagesConversation,
-          preserveDroppedNewItems: serverManagesConversation,
-          reasoningItemIdPolicy,
-        },
-      );
-      if (serverManagesConversation && session) {
-        // When the server manages memory we only persist the new turn inputs locally so the
-        // conversation service stays the single source of truth for prior exchanges.
-        const sessionItems = prepared.sessionItems;
-        if (sessionItems && sessionItems.length > 0) {
-          preparedInput = sessionItems;
-        } else {
-          preparedInput = prepared.preparedInput;
-        }
-      } else {
-        preparedInput = prepared.preparedInput;
-      }
-      sessionPersistence?.setPreparedItems(prepared.sessionItems, prepared.preparedInput);
-    }
-    // Streaming runs persist the input asynchronously, so track a one-shot helper
-    // that can be awaited from multiple branches without double-writing.
-    const ensureStreamInputPersisted =
-      sessionPersistence?.buildPersistInputOnce(serverManagesConversation);
-
-    const executeRun = async (effectiveInvocationSpanParent = invocationSpanParent) => {
-      if (effectiveOptions.stream) {
-        const streamResult = await this.#runIndividualStream(
-          agent,
-          preparedInput,
-          taskSpanName,
-          effectiveOptions,
-          ensureStreamInputPersisted,
-          sessionPersistence?.setPreparedTurnItems,
-          sessionPersistence?.recordTurnItems,
-          sessionPersistence?.getItemsForPersistence,
-          preserveTurnPersistenceOnResume,
-          provisionalSessionHistoryTransactionSessionId,
-          provisionalSessionHistoryTransactionInputItems,
-          {
-            sdkSessionId: async () => await session?.getSessionId(),
-            inputOverride: () =>
-              session ? sessionPersistence?.getItemsForPersistence() : undefined,
-          },
-          effectiveInvocationSpanParent,
-        );
-        return streamResult;
-      }
-      const runResult = await this.#runIndividualNonStream(
-        agent,
-        preparedInput,
-        effectiveOptions,
-        taskSpanName,
-        sessionPersistence?.setPreparedTurnItems,
-        sessionPersistence?.recordTurnItems,
-        sessionPersistence?.getItemsForPersistence,
-        preserveTurnPersistenceOnResume,
-        provisionalSessionHistoryTransactionSessionId,
-        provisionalSessionHistoryTransactionInputItems,
-        {
-          sdkSessionId: async () => await session?.getSessionId(),
-          inputOverride: () => (session ? sessionPersistence?.getItemsForPersistence() : undefined),
-        },
-        effectiveInvocationSpanParent,
-        session && sessionPersistence && !serverManagesConversation
-          ? async (result, persistenceOptions) => {
-              await saveToSession(
-                session,
-                sessionPersistence.getItemsForPersistence(),
-                result,
-                persistenceOptions,
-              );
-            }
-          : undefined,
-      );
-      return runResult;
-    };
-
-    if (this.config.tracingDisabled) {
-      const disabledTrace = new NoopTrace();
-      if (preparedInput instanceof RunState) {
-        preparedInput._currentAgentSpan?.end();
-        preparedInput._trace = null;
-        preparedInput.setCurrentAgentSpan(undefined);
-      }
-      return withTrace(disabledTrace, async () => {
-        try {
-          const result = await executeRun(disabledTrace);
-          const clearDisabledTraceState = () => {
-            result.state._trace = null;
-            result.state.setCurrentAgentSpan(undefined);
-          };
-          if (result instanceof StreamedRunResult) {
-            void result.completed.then(clearDisabledTraceState, clearDisabledTraceState);
-          } else {
-            clearDisabledTraceState();
-          }
-          return result;
-        } catch (error) {
-          if (error instanceof AgentsError && error.state) {
-            error.state._trace = null;
-            error.state.setCurrentAgentSpan(undefined);
-          }
-          throw error;
-        }
-      });
-    }
-
-    if (preparedInput instanceof RunState && preparedInput._trace) {
-      const applied = applyTraceOverrides(
-        preparedInput._trace,
-        preparedInput._currentAgentSpan,
-        traceOverrides,
-      );
-      preparedInput._trace = applied.trace;
-      preparedInput._currentAgentSpan = applied.currentSpan;
-      return withTrace(preparedInput._trace, async () => {
-        if (preparedInput._currentAgentSpan && !useTaskAndTurnSpans) {
-          setCurrentSpan(preparedInput._currentAgentSpan);
-        }
-        return executeRun();
-      });
-    }
-    const executeInInvocationTrace = async (
-      effectiveInvocationSpanParent = invocationSpanParent,
-    ) => {
-      if (preparedInput instanceof RunState && !preparedInput._trace) {
-        preparedInput._trace = getCurrentTrace();
-      }
-      return executeRun(effectiveInvocationSpanParent);
-    };
-    if (invocationTraceContext) {
-      return withTraceContext(invocationTraceContext, executeInInvocationTrace);
-    }
-    return withTrace(
-      this.config.workflowName ?? "Agent workflow",
-      async (trace) => executeInInvocationTrace(trace),
-      {
-        traceId: this.config.traceId,
-        groupId: this.config.groupId,
-        metadata: this.config.traceMetadata,
-        // Per-run tracing config overrides exporter defaults such as environment API key.
-        tracingApiKey: tracingConfig?.apiKey,
-      },
-    );
-  }
-
-  // --------------------------------------------------------------
-  //  Internals
-  // --------------------------------------------------------------
-
-  #getTaskSpanName(restoredWorkflowName?: string): string {
-    return (
-      this.traceOverrides.workflowName ??
-      restoredWorkflowName ??
-      this.config.workflowName ??
-      "Agent workflow"
-    );
-  }
-
-  private readonly inputGuardrailDefs: InputGuardrailDefinition[];
-
-  private readonly outputGuardrailDefs: OutputGuardrailDefinition<
-    OutputGuardrailMetadata,
-    AgentOutputType<unknown>
-  >[];
-
-  /**
-   * @internal
-   * Resolves the effective model once so both run loops obey the same precedence rules.
-   */
-  async #resolveModelForAgent<TContext>(agent: Agent<TContext, AgentOutputType>): Promise<{
-    model: Model;
-    explicitlyModelSet: boolean;
-    resolvedModelName?: string;
-  }> {
-    const explicitlyModelSet =
-      (agent.model !== undefined && agent.model !== Agent.DEFAULT_MODEL_PLACEHOLDER) ||
-      (this.config.model !== undefined && this.config.model !== Agent.DEFAULT_MODEL_PLACEHOLDER);
-    const selectedModel = selectModel(agent.model, this.config.model);
-    const resolvedModelName = typeof selectedModel === "string" ? selectedModel : undefined;
-    const resolvedModel =
-      typeof selectedModel === "string"
-        ? await this.config.modelProvider.getModel(selectedModel)
-        : selectedModel;
-    return { model: resolvedModel, explicitlyModelSet, resolvedModelName };
-  }
-
-  async #resolveSandboxRuntimeModelForAgent<TContext>(
-    agent: Agent<TContext, AgentOutputType>,
-  ): Promise<SandboxRuntimeModel | undefined> {
-    if (!isSandboxRuntimeAgent(agent)) {
-      return this.config.model;
-    }
-
-    const resolved = await this.#resolveModelForAgent(agent);
-    if (resolved.resolvedModelName && resolved.resolvedModelName.trim().length > 0) {
-      return {
-        model: resolved.resolvedModelName,
-        modelInstance: resolved.model,
-      };
-    }
-
-    return resolved.model;
-  }
-
-  #getAgentToolParentRunConfig<TContext, TAgent extends Agent<TContext, AgentOutputType>>(
-    options: SharedRunOptions<TContext, TAgent>,
-  ): Partial<RunConfig> {
-    const hasSandboxOverride = typeof options.sandbox !== "undefined";
-    const hasToolExecutionOverride = typeof options.toolExecution !== "undefined";
-    const hasToolNotFoundBehaviorOverride = typeof options.toolNotFoundBehavior !== "undefined";
-    const hasResolveMissingFunctionToolOverride =
-      typeof options.resolveMissingFunctionTool !== "undefined";
-    const hasToolNameCollisionPolicyOverride =
-      typeof options.toolNameCollisionPolicy !== "undefined";
-    const hasTracingOverride = typeof options.tracing !== "undefined";
-    if (
-      !hasSandboxOverride &&
-      !hasToolExecutionOverride &&
-      !hasToolNotFoundBehaviorOverride &&
-      !hasResolveMissingFunctionToolOverride &&
-      !hasToolNameCollisionPolicyOverride &&
-      !hasTracingOverride
-    ) {
-      return this.config;
-    }
-    return {
-      ...this.config,
-      ...(hasSandboxOverride ? { sandbox: options.sandbox } : {}),
-      ...(hasToolExecutionOverride ? { toolExecution: options.toolExecution } : {}),
-      ...(hasToolNotFoundBehaviorOverride
-        ? { toolNotFoundBehavior: options.toolNotFoundBehavior }
-        : {}),
-      ...(hasResolveMissingFunctionToolOverride
-        ? { resolveMissingFunctionTool: options.resolveMissingFunctionTool }
-        : {}),
-      ...(hasToolNameCollisionPolicyOverride
-        ? { toolNameCollisionPolicy: options.toolNameCollisionPolicy }
-        : {}),
-      ...(hasTracingOverride ? { tracing: options.tracing } : {}),
-    };
-  }
-
-  /**
-   * @internal
-   */
-  async #runIndividualNonStream<
-    TContext,
-    TAgent extends Agent<TContext, AgentOutputType>,
-    _THandoffs extends (Agent<any, any> | Handoff<any>)[] = any[],
-  >(
-    startingAgent: TAgent,
-    input: string | AgentInputItem[] | RunState<TContext, TAgent>,
-    options: NonStreamRunOptions<TContext, TAgent>,
-    taskSpanName: string,
-    sessionTurnInputUpdate?: (
-      preparedInput: AgentInputItem[],
-      processedInput: AgentInputItem[],
-    ) => void,
-    // sessionInputUpdate lets the caller adjust queued session items after filters run so we
-    // persist exactly what we send to the model (e.g., after redactions or truncation).
-    sessionInputUpdate?: (
-      sourceItems: (AgentInputItem | undefined)[],
-      filteredItems?: AgentInputItem[],
-    ) => void,
-    getSessionInputForPersistence?: () => AgentInputItem[] | undefined,
-    preserveTurnPersistenceOnResume?: boolean,
-    provisionalSessionHistoryTransactionSessionId?: string,
-    provisionalSessionHistoryTransactionInputItems?: AgentInputItem[],
-    sandboxMemoryRunContext?: SandboxMemoryPersistenceContext,
-    invocationSpanParent?: Span<any> | Trace,
-    persistResult?: (
-      result: RunResult<TContext, TAgent>,
-      options?: SessionPersistenceOptions,
-    ) => Promise<void>,
-  ): Promise<RunResult<TContext, TAgent>> {
-    return withNewSpanContext(async () => {
-      // if we have a saved state we use that one, otherwise we create a new one
-      const isResumedState = input instanceof RunState;
-      const state = isResumedState
-        ? input
-        : new RunState(
-            options.context instanceof RunContext
-              ? options.context
-              : new RunContext(options.context),
-            input,
-            startingAgent,
-            options.maxTurns === undefined ? DEFAULT_MAX_TURNS : options.maxTurns,
-            {
-              historyOwnership: options.historyOwnership,
-              modelResponseRetention: options.modelResponseRetention,
-            },
-          );
-      if (isResumedState) {
-        state._agentToolInvocation = undefined;
-        if (options.maxTurns !== undefined) {
-          state._maxTurns = options.maxTurns;
-        }
-      }
-      const sandboxRuntime = new SandboxRuntimeManager<TContext>({
-        startingAgent,
-        sandboxConfig: options.sandbox ?? this.config.sandbox,
-        runState: isResumedState
-          ? (state as RunState<TContext, Agent<TContext, AgentOutputType>>)
-          : undefined,
-      });
-      const agentToolParentRunConfig = this.#getAgentToolParentRunConfig(options);
-      const resolvedReasoningItemIdPolicy =
-        options.reasoningItemIdPolicy ??
-        (isResumedState ? state._reasoningItemIdPolicy : undefined) ??
-        this.config.reasoningItemIdPolicy;
-      state.setReasoningItemIdPolicy(resolvedReasoningItemIdPolicy);
-
-      const resolvedConversationId =
-        options.conversationId ?? (isResumedState ? state._conversationId : undefined);
-      const resolvedPreviousResponseId =
-        options.previousResponseId ?? (isResumedState ? state._previousResponseId : undefined);
-
-      if (!isResumedState) {
-        await prepareSessionHistoryTransactionsForRun(options.session, state, {
-          serverManagesConversation: Boolean(resolvedConversationId || resolvedPreviousResponseId),
-        });
-      }
-
-      if (!isResumedState) {
-        state.setConversationContext(resolvedConversationId, resolvedPreviousResponseId);
-      }
-
-      const serverConversationTracker =
-        resolvedConversationId || resolvedPreviousResponseId
-          ? new ServerConversationTracker({
-              conversationId: resolvedConversationId,
-              previousResponseId: resolvedPreviousResponseId,
-              reasoningItemIdPolicy: resolvedReasoningItemIdPolicy,
-            })
-          : undefined;
-
-      if (serverConversationTracker && isResumedState) {
-        serverConversationTracker.primeFromState({
-          originalInput: state._originalInput,
-          generatedItems: state._generatedItems,
-          modelResponses: state._modelResponses,
-        });
-        state.setConversationContext(
-          serverConversationTracker.conversationId,
-          serverConversationTracker.previousResponseId,
-        );
-      }
-      const toolErrorFormatter = options.toolErrorFormatter ?? this.config.toolErrorFormatter;
-
-      const useTaskAndTurnSpans =
-        !this.config.tracingDisabled && includeTaskAndTurnSpans(options.tracing);
-      const resumingInterruptedTurn =
-        isResumedState && state._currentStep?.type === "next_step_interruption";
-      const invocationSpans = useTaskAndTurnSpans
-        ? startRunnerInvocationSpans({
-            name: taskSpanName,
-            agent: state._currentAgent,
-            restoredAgentSpan: isResumedState ? state._currentAgentSpan : undefined,
-            resumeInterruptedTurn: resumingInterruptedTurn,
-            parent: invocationSpanParent,
-          })
-        : undefined;
-      const taskSpan = invocationSpans?.taskSpan;
-      const optOutResumeAgentSpan =
-        resumingInterruptedTurn && !useTaskAndTurnSpans
-          ? ensureActiveAgentSpanForInterruptedResume({
-              agent: state._currentAgent,
-              restoredAgentSpan: isResumedState ? state._currentAgentSpan : undefined,
-              parent: invocationSpanParent ?? getCurrentTrace() ?? undefined,
-            })
-          : undefined;
-      if (useTaskAndTurnSpans && isResumedState) {
-        state.setCurrentAgentSpan(invocationSpans?.agentSpan);
-      } else if (optOutResumeAgentSpan) {
-        state.setCurrentAgentSpan(optOutResumeAgentSpan);
-      }
-
-      // Tracks when we resume an approval interruption so the next run-again step stays in the same turn.
-      let continuingInterruptedTurn = false;
-      let runError: unknown;
-      let currentTurnSpan: ReturnType<typeof startTurnSpan> | undefined;
-      const parentUsageRecorder = getRunnerParentUsageRecorder(this);
-      const recordUsage = (usage: Usage) => {
-        recordRunnerSpanUsage(taskSpan, usage);
-        recordRunnerSpanUsage(currentTurnSpan, usage);
-        parentUsageRecorder?.(usage);
-      };
-      setRunStateUsageRecorder(state, recordUsage);
-      let completedResult: RunResult<TContext, TAgent> | undefined;
-      let persistenceCheckpoint: RunResult<TContext, TAgent> | undefined;
-      let approvedToolCheckpointCompacted = false;
-      let approvedToolCheckpointRequiresLocalInputCompaction =
-        isResumedState && hasPersistedToolOutput(state);
-      let approvedToolCheckpointModelResponseCount = state._modelResponseCount;
-      let completedResultPersisted = false;
-      const completeResult = (result: RunResult<TContext, TAgent>) => {
-        completedResult = result;
-        return result;
-      };
-      const persistNonStreamingResult = async (result: RunResult<TContext, TAgent>) => {
-        const hasUnpersistedItems = result.newItems.length > state._currentTurnPersistedItemCount;
-        const modelResponseAdvanced =
-          result.state._modelResponseCount > approvedToolCheckpointModelResponseCount;
-        const persistenceOptions = approvedToolCheckpointRequiresLocalInputCompaction
-          ? approvedToolCheckpointCompacted && !hasUnpersistedItems && !modelResponseAdvanced
-            ? { runCompaction: false }
-            : { compactionMode: "input" as const }
-          : undefined;
-        await persistResult?.(result, persistenceOptions);
-      };
-      const recordNonStreamingError = (error: unknown) => {
-        if (state._currentAgentSpan) {
-          state._currentAgentSpan.setError({
-            message: "Error in agent run",
-            data: {
-              error: getRunnerSpanErrorDetails(error, this.config.traceIncludeSensitiveData),
-            },
-          });
-        }
-        setRunnerSpanError(currentTurnSpan, error, this.config.traceIncludeSensitiveData);
-        setRunnerSpanError(taskSpan, error, this.config.traceIncludeSensitiveData);
-        runError = error;
-      };
-      const finalizeCurrentOutput = async (): Promise<RunResult<TContext, TAgent>> => {
-        const currentStep = state._currentStep;
-        if (currentStep?.type !== "next_step_final_output") {
-          throw new ModelBehaviorError(
-            "Expected a final output step while finalizing the run.",
-            state,
-          );
-        }
-        try {
-          await runOutputGuardrails(state, this.outputGuardrailDefs, currentStep.output);
-        } catch (error) {
-          if (error instanceof OutputGuardrailTripwireTriggered && persistResult) {
-            try {
-              await persistResult(new RunResult<TContext, TAgent>(state), {
-                outputBlocked: true,
-              });
-            } catch (persistenceError) {
-              error.state ??= state;
-              (error as Error & { cause?: unknown }).cause = persistenceError;
-            }
-            releaseUnusedSessionHistoryTransactionBinding(state);
-          } else if (error instanceof OutputGuardrailTripwireTriggered) {
-            releaseUnusedSessionHistoryTransactionBinding(state);
-          } else {
-            try {
-              await persistNonStreamingResult(new RunResult<TContext, TAgent>(state));
-              completedResultPersisted = true;
-            } catch (persistenceError) {
-              (error as Error & { cause?: unknown }).cause = persistenceError;
-            }
-          }
-          throw error;
-        }
-        if (
-          state._serializedCurrentStep === currentStep &&
-          hasRetainableBlockedOutputEffect(state)
-        ) {
-          releaseProvisionalSessionHistoryTransactionBinding(
-            state,
-            provisionalSessionHistoryTransactionSessionId,
-            provisionalSessionHistoryTransactionInputItems,
-          );
-          throw new UserError(
-            "Accepted final output cannot be resumed directly from serialized terminal state. Start a new run from persisted session history.",
-          );
-        }
-        finishRunnerSpan(currentTurnSpan);
-        setRunStateTurnSpanParent(state, undefined);
-        currentTurnSpan = undefined;
-        const result = new RunResult<TContext, TAgent>(state);
-        await persistNonStreamingResult(result);
-        completedResultPersisted = true;
-        state._currentTurnInProgress = false;
-        this.emit("agent_end", state._context, state._currentAgent, currentStep.output);
-        state._currentAgent.emit("agent_end", state._context, currentStep.output);
-        return completeResult(result);
-      };
-
-      try {
-        while (true) {
-          // if we don't have a current step, we treat this as a new run
-          state._currentStep = state._currentStep ?? {
-            type: "next_step_run_again",
-          };
-
-          if (state._currentStep.type === "next_step_interruption") {
-            await prepareSandboxInterruptedTurnResume({
-              startingAgent,
-              state,
-              sandboxRuntime,
-              runConfigModel: await this.#resolveSandboxRuntimeModelForAgent(state._currentAgent),
-              toolNameCollisionPolicy: options.toolNameCollisionPolicy,
-              tracingParent: getRunStateTurnSpanParent(state) ?? state._currentAgentSpan,
-            });
-
-            if (useTaskAndTurnSpans) {
-              currentTurnSpan = ensureTurnSpan(
-                currentTurnSpan,
-                state._currentTurn,
-                state._currentAgent.name,
-                state._currentAgentSpan,
-              );
-              setRunStateTurnSpanParent(state, currentTurnSpan.span);
-            }
-
-            const interruptedOutcome = await resumeInterruptedTurn({
-              state,
-              runner: this,
-              toolErrorFormatter,
-              agentToolParentRunConfig,
-              signal: options.signal,
-            });
-            if (interruptedOutcome.approvedToolResumed && persistResult) {
-              const approvedToolResult = new RunResult<TContext, TAgent>(state);
-              approvedToolCheckpointRequiresLocalInputCompaction = true;
-              await persistResult(approvedToolResult, {
-                compactionMode: "input",
-              });
-              approvedToolCheckpointCompacted = true;
-              approvedToolCheckpointModelResponseCount =
-                approvedToolResult.state._modelResponseCount;
-            }
-            if (options.signal?.aborted) {
-              persistenceCheckpoint = new RunResult<TContext, TAgent>(state);
-            }
-            options.signal?.throwIfAborted();
-
-            // Don't reset counter here - resolveInterruptedTurn already adjusted it via rewind logic
-            // The counter will be reset when _currentTurn is incremented (starting a new turn)
-
-            const { shouldReturn, shouldContinue } = handleInterruptedOutcome({
-              state,
-              outcome: interruptedOutcome,
-              setContinuingInterruptedTurn: (value) => {
-                continuingInterruptedTurn = value;
-              },
-            });
-            if (!shouldContinue) {
-              finishRunnerSpan(currentTurnSpan);
-              setRunStateTurnSpanParent(state, undefined);
-              currentTurnSpan = undefined;
-            }
-            if (shouldReturn) {
-              // we are still in an interruption, so we need to avoid an infinite loop
-              return completeResult(new RunResult<TContext, TAgent>(state));
-            }
-            if (shouldContinue) {
-              continue;
-            }
-          }
-
-          if (state._currentStep.type === "next_step_run_again") {
-            if (
-              approvedToolCheckpointCompacted &&
-              state._currentTurnSessionHistoryTransactionSessionId === undefined
-            ) {
-              await prepareSessionHistoryTransactionsForRun(options.session, state, {
-                serverManagesConversation: false,
-              });
-            }
-            const wasContinuingInterruptedTurn = continuingInterruptedTurn;
-            continuingInterruptedTurn = false;
-            const guardrailTracker = createGuardrailTracker();
-            const previousTurn = state._currentTurn;
-            const previousPersistedCount = state._currentTurnPersistedItemCount;
-            const previousGeneratedCount = state._generatedItems.length;
-            const { turnInput, parallelGuardrailPromise } = await prepareTurn({
-              state,
-              input: state._originalInput,
-              generatedItems: state._generatedItems,
-              isResumedState,
-              preserveTurnPersistenceOnResume,
-              continuingInterruptedTurn: wasContinuingInterruptedTurn,
-              serverConversationTracker,
-              inputGuardrailDefs: this.inputGuardrailDefs,
-              guardrailHandlers: {
-                onParallelStart: guardrailTracker.markPending,
-                onParallelError: guardrailTracker.setError,
-              },
-              emitAgentStart: (context, agent, inputItems) => {
-                this.emit("agent_start", context, agent, inputItems);
-              },
-              onAgentSpanReady: useTaskAndTurnSpans
-                ? (turn, agentName) => {
-                    currentTurnSpan = ensureTurnSpan(
-                      currentTurnSpan,
-                      turn,
-                      agentName,
-                      state._currentAgentSpan,
-                    );
-                    setRunStateTurnSpanParent(state, currentTurnSpan.span);
-                  }
-                : undefined,
-              agentSpanParent: taskSpan?.span ?? invocationSpanParent,
-            });
-            if (
-              preserveTurnPersistenceOnResume &&
-              state._currentTurn > previousTurn &&
-              previousPersistedCount <= previousGeneratedCount
-            ) {
-              // Preserve persisted offsets from a resumed run to avoid re-saving prior items.
-              state._currentTurnPersistedItemCount = previousPersistedCount;
-            }
-
-            guardrailTracker.setPromise(parallelGuardrailPromise);
-            const sessionPreparedTurnInput = [...turnInput];
-            const preparedSandboxAgent = await sandboxRuntime.prepareAgent({
-              currentAgent: state._currentAgent,
-              turnInput,
-              runConfigModel: await this.#resolveSandboxRuntimeModelForAgent(state._currentAgent),
-              tracingParent: currentTurnSpan?.span ?? state._currentAgentSpan,
-            });
-            sessionTurnInputUpdate?.(sessionPreparedTurnInput, preparedSandboxAgent.turnInput);
-            const artifacts = await prepareAgentArtifacts(
-              state,
-              preparedSandboxAgent.executionAgent,
-              options.toolNameCollisionPolicy,
-            );
-            const preparedCall = await this.#prepareModelCall(
-              state,
-              preparedSandboxAgent.executionAgent,
-              options,
-              artifacts,
-              preparedSandboxAgent.turnInput,
-              serverConversationTracker,
-              sessionInputUpdate,
-            );
-            if (options.historyOwnership !== "external") {
-              captureSessionHistoryTransactionInputItems(
-                options.session,
-                state,
-                getSessionInputForPersistence?.(),
-              );
-            }
-
-            await guardrailTracker.throwIfError();
-
-            state._lastTurnResponse = await getResponseWithRetry(preparedCall.model, {
-              systemInstructions: preparedCall.modelInput.instructions,
-              prompt: preparedCall.prompt,
-              // Explicit agent/run config models should take precedence over prompt defaults.
-              ...(preparedCall.explicitlyModelSet ? { overridePromptModel: true } : {}),
-              input: preparedCall.modelInput.input,
-              previousResponseId: preparedCall.previousResponseId,
-              conversationId: preparedCall.conversationId,
-              modelSettings: preparedCall.modelSettings,
-              _internal: preparedCall.modelRequestInternal,
-              tools: preparedCall.serializedTools,
-              toolsExplicitlyProvided: preparedCall.toolsExplicitlyProvided,
-              outputType: convertAgentOutputTypeToSerializable(state._currentAgent.outputType),
-              handoffs: preparedCall.serializedHandoffs,
-              tracing: getTracing(
-                this.config.tracingDisabled,
-                this.config.traceIncludeSensitiveData,
-              ),
-              signal: options.signal,
-            });
-            if (serverConversationTracker) {
-              serverConversationTracker.markInputAsSent(
-                preparedCall.filterApplied ? preparedCall.sourceItems : preparedCall.turnInput,
-                {
-                  filterApplied: preparedCall.filterApplied,
-                  allTurnItems: preparedCall.turnInput,
-                },
-              );
-            }
-            state.recordModelResponse(state._lastTurnResponse);
-            state._context.usage.add(state._lastTurnResponse.usage);
-            recordUsage(state._lastTurnResponse.usage);
-            state._noActiveAgentRun = false;
-
-            // After each turn record the items echoed by the server so future requests only
-            // include the incremental inputs that have not yet been acknowledged.
-            serverConversationTracker?.trackServerItems(state._lastTurnResponse);
-            if (serverConversationTracker) {
-              state.setConversationContext(
-                serverConversationTracker.conversationId,
-                serverConversationTracker.previousResponseId,
-              );
-            }
-
-            const processedResponse = await processModelResponseAsync(
-              state._lastTurnResponse,
-              state._currentAgent,
-              preparedCall.tools,
-              preparedCall.handoffs,
-              state,
-              [...preparedCall.turnInput, ...state._generatedItems],
-              options.toolNotFoundBehavior,
-              {
-                allowPromptSuppliedTools: preparedCall.allowPromptSuppliedTools,
-                resolveMissingFunctionTool: options.resolveMissingFunctionTool,
-              },
-            );
-
-            state._lastProcessedResponse = processedResponse;
-
-            await guardrailTracker.awaitCompletion();
-
-            // Host durability gate: every call of this response is
-            // recorded before any of its tools runs.
-            await options.beforeToolExecution?.({
-              agent: state._currentAgent,
-              items: processedResponse.newItems,
-            });
-            const turnResult = await resolveTurnAfterModelResponse(
-              state._currentAgent,
-              state._originalInput,
-              state._generatedItems,
-              state._lastTurnResponse,
-              state._lastProcessedResponse!,
-              this,
-              state,
-              toolErrorFormatter,
-              agentToolParentRunConfig,
-              options.errorHandlers,
-              options.signal,
-            );
-
-            applyTurnResult({
-              state,
-              turnResult,
-              agent: state._currentAgent,
-              toolsUsed: state._lastProcessedResponse?.toolsUsed ?? [],
-              resetTurnPersistence: !isResumedState,
-            });
-            if (options.signal?.aborted) {
-              persistenceCheckpoint = new RunResult<TContext, TAgent>(state);
-            }
-            options.signal?.throwIfAborted();
-            if (turnResult.nextStep.type !== "next_step_final_output") {
-              finishRunnerSpan(currentTurnSpan);
-              setRunStateTurnSpanParent(state, undefined);
-              currentTurnSpan = undefined;
-            }
-          }
-
-          const currentStep = state._currentStep;
-          if (!currentStep) {
-            logger.debug("Running next loop");
-            continue;
-          }
-
-          switch (currentStep.type) {
-            case "next_step_final_output":
-              if (options.signal?.aborted) {
-                releaseProvisionalSessionHistoryTransactionBinding(
-                  state,
-                  provisionalSessionHistoryTransactionSessionId,
-                  provisionalSessionHistoryTransactionInputItems,
-                );
-              }
-              options.signal?.throwIfAborted();
-              return await finalizeCurrentOutput();
-            case "next_step_handoff":
-              state.setCurrentAgent(currentStep.newAgent as TAgent);
-              if (state._currentAgentSpan) {
-                state._currentAgentSpan.end();
-                resetCurrentSpan();
-                state.setCurrentAgentSpan(undefined);
-              }
-              state._noActiveAgentRun = true;
-              state._currentTurnInProgress = false;
-
-              // We've processed the handoff, so we need to run the loop again.
-              state._currentStep = { type: "next_step_run_again" };
-              break;
-            case "next_step_interruption":
-              // Interrupted. Don't run any guardrails.
-              return completeResult(new RunResult<TContext, TAgent>(state));
-            case "next_step_run_again":
-              state._currentTurnInProgress = false;
-              logger.debug("Running next loop");
-              break;
-            default:
-              logger.debug("Running next loop");
-          }
-        }
-      } catch (err) {
-        state._currentTurnInProgress = false;
-        attachRunStateToError(err, state);
-        releaseUnusedSessionHistoryTransactionBinding(state);
-        const errorHandled = await prepareRunErrorFinalOutput({
-          error: err,
-          state,
-          errorHandlers: options.errorHandlers,
-        });
-        if (errorHandled) {
-          try {
-            return await finalizeCurrentOutput();
-          } catch (finalizationError) {
-            recordNonStreamingError(finalizationError);
-            throw finalizationError;
-          }
-        }
-        recordNonStreamingError(err);
-        throw err;
-      } finally {
-        finishRunnerSpan(currentTurnSpan);
-        setRunStateTurnSpanParent(state, undefined);
-        const preserveSandboxSessions = state._currentStep?.type === "next_step_interruption";
-        try {
-          try {
-            await finalizeSandboxRuntime({
-              state: state as RunState<TContext, Agent<TContext, AgentOutputType>>,
-              sandboxRuntime,
-              preserveSessionsForInterruption: preserveSandboxSessions,
-              finishAgentSpanForInterruption: Boolean(taskSpan) || runError !== undefined,
-              runError,
-              groupId: this.config.groupId,
-              memoryContext: sandboxMemoryRunContext,
-              runAgent: async (agent, input, runOptions) =>
-                await this.run(agent, input, runOptions),
-              tracingParent: taskSpan?.span ?? state._currentAgentSpan ?? invocationSpanParent,
-            });
-          } catch (error) {
-            setRunnerSpanError(taskSpan, error, this.config.traceIncludeSensitiveData);
-            await Promise.reject(error);
-          }
-          const resultToPersist = completedResult ?? persistenceCheckpoint;
-          if (resultToPersist && !completedResultPersisted) {
-            try {
-              await persistNonStreamingResult(resultToPersist);
-            } catch (error) {
-              setRunnerSpanError(taskSpan, error, this.config.traceIncludeSensitiveData);
-              await Promise.reject(error);
-            }
-          }
-        } finally {
-          finishRunnerSpan(taskSpan);
-        }
-      }
+    return new Promise((resolve, reject) => {
+      withTrace(WORKFLOW_NAME, async (trace) => {
+        const result = await start(trace);
+        resolve(result);
+        // The trace ends with the run. The caller gets a failure from the result.
+        await result.completed.catch(() => undefined);
+      }).catch(reject);
     });
   }
 
-  /**
-   * @internal
-   */
-  async #runStreamLoop<TContext, TAgent extends Agent<TContext, AgentOutputType>>(
-    result: StreamedRunResult<TContext, TAgent>,
-    startingAgent: TAgent,
-    sandboxRuntime: SandboxRuntimeManager<TContext>,
-    options: StreamRunOptions<TContext, TAgent>,
-    isResumedState: boolean,
-    ensureStreamInputPersisted?: () => Promise<void>,
-    sessionTurnInputUpdate?: (
-      preparedInput: AgentInputItem[],
-      processedInput: AgentInputItem[],
-    ) => void,
-    sessionInputUpdate?: (
-      sourceItems: (AgentInputItem | undefined)[],
-      filteredItems?: AgentInputItem[],
-    ) => void,
-    getStreamInputForPersistence?: () => AgentInputItem[] | undefined,
-    preserveTurnPersistenceOnResume?: boolean,
-    provisionalSessionHistoryTransactionSessionId?: string,
-    provisionalSessionHistoryTransactionInputItems?: AgentInputItem[],
-    sandboxMemoryRunContext?: SandboxMemoryPersistenceContext,
-    taskSpan?: RunnerSpanLifecycle<TaskSpanData>,
-    invocationSpanParent?: Span<any> | Trace,
-  ): Promise<void> {
-    const resolvedReasoningItemIdPolicy =
-      options.reasoningItemIdPolicy ??
-      (isResumedState ? result.state._reasoningItemIdPolicy : undefined) ??
-      this.config.reasoningItemIdPolicy;
-    result.state.setReasoningItemIdPolicy(resolvedReasoningItemIdPolicy);
-    const resolvedConversationId = options.conversationId ?? result.state._conversationId;
-    const resolvedPreviousResponseId =
-      options.previousResponseId ?? result.state._previousResponseId;
-    const serverManagesConversation =
-      Boolean(resolvedConversationId) || Boolean(resolvedPreviousResponseId);
-    const serverConversationTracker = serverManagesConversation
-      ? new ServerConversationTracker({
-          conversationId: resolvedConversationId,
-          previousResponseId: resolvedPreviousResponseId,
-          reasoningItemIdPolicy: resolvedReasoningItemIdPolicy,
-        })
-      : undefined;
-    if (serverConversationTracker) {
-      result.state.setConversationContext(
-        serverConversationTracker.conversationId,
-        serverConversationTracker.previousResponseId,
-      );
-    }
+  #start(
+    agent: Agent<any, any>,
+    input: string | AgentInputItem[],
+    options: RunOptions,
+    parent: Span<any> | Trace,
+  ): StreamedRunResult {
+    const state = new RunState(
+      new RunContext(),
+      typeof input === "string"
+        ? [{ type: "message", role: "user", content: input }]
+        : input.slice(),
+      agent,
+      options.maxTurns,
+    );
+    const taskSpan = startTaskSpan(WORKFLOW_NAME, parent);
+    const result = new StreamedRunResult(state, options.signal);
+    void this.#runLoop({
+      agent,
+      options,
+      state,
+      result,
+      sandboxRuntime: new SandboxRuntimeManager({
+        startingAgent: agent,
+        ...(options.sandbox ? { sandboxConfig: options.sandbox } : {}),
+      }),
+      taskSpan,
+      turnSpan: undefined,
+    }).then(
+      () => result._done(),
+      (error) => result._raiseError(error),
+    );
+    return result;
+  }
 
-    let sentInputToModel = false;
-    let streamInputPersisted = false;
-    let guardrailTracker = createGuardrailTracker();
-    const persistStreamInputIfNeeded = async () => {
-      if (streamInputPersisted || !ensureStreamInputPersisted) {
-        return;
-      }
-      // Both success and error paths call this helper, so guard against multiple writes.
-      await ensureStreamInputPersisted();
-      streamInputPersisted = true;
-      markSessionHistoryTransactionInputPersisted(result.state);
-    };
-    let parallelGuardrailPromise: Promise<InputGuardrailResult[]> | undefined;
-    const awaitInputGuardrails = async () => {
-      await guardrailTracker.awaitCompletion();
-      if (guardrailTracker.failed) {
-        throw guardrailTracker.error;
-      }
-    };
-
-    if (serverConversationTracker && isResumedState) {
-      serverConversationTracker.primeFromState({
-        originalInput: result.state._originalInput,
-        generatedItems: result.state._generatedItems,
-        modelResponses: result.state._modelResponses,
-      });
-      result.state.setConversationContext(
-        serverConversationTracker.conversationId,
-        serverConversationTracker.previousResponseId,
-      );
-    }
-    const toolErrorFormatter = options.toolErrorFormatter ?? this.config.toolErrorFormatter;
-    const agentToolParentRunConfig = this.#getAgentToolParentRunConfig(options);
-    const useTaskAndTurnSpans =
-      !this.config.tracingDisabled && includeTaskAndTurnSpans(options.tracing);
-
-    // Tracks when we resume an approval interruption so the next run-again step stays in the same turn.
-    let continuingInterruptedTurn = false;
-    let runError: unknown;
-    let suppressStreamInputPersistence = false;
-    let approvedToolCheckpointCompacted = false;
-    let approvedToolCheckpointRequiresLocalInputCompaction =
-      isResumedState && hasPersistedToolOutput(result.state);
-    let approvedToolCheckpointModelResponseCount = result.state._modelResponseCount;
-    let currentTurnSpan: ReturnType<typeof startTurnSpan> | undefined;
-    const parentUsageRecorder = getRunnerParentUsageRecorder(this);
-    const recordUsage = (usage: Usage) => {
-      recordRunnerSpanUsage(taskSpan, usage);
-      recordRunnerSpanUsage(currentTurnSpan, usage);
-      parentUsageRecorder?.(usage);
-    };
-    setRunStateUsageRecorder(result.state, recordUsage);
-    const saveStreamResultWithCompactionOwnership = async (
-      overrideOptions?: SessionPersistenceOptions,
-    ) => {
-      const hasUnpersistedItems =
-        result.newItems.length > result.state._currentTurnPersistedItemCount;
-      const modelResponseAdvanced =
-        result.state._modelResponseCount > approvedToolCheckpointModelResponseCount;
-      const persistenceOptions =
-        overrideOptions ??
-        (approvedToolCheckpointRequiresLocalInputCompaction
-          ? approvedToolCheckpointCompacted && !hasUnpersistedItems && !modelResponseAdvanced
-            ? { runCompaction: false }
-            : { compactionMode: "input" as const }
-          : undefined);
-      const sessionInputItems = streamInputPersisted ? undefined : getStreamInputForPersistence?.();
-      // A remote session may commit addItems before rejecting, and compaction happens after the
-      // append. Once the combined save starts, retrying the input is therefore unsafe.
-      streamInputPersisted = true;
-      await saveStreamResultToSession(
-        options.session,
-        result,
-        persistenceOptions,
-        sessionInputItems,
-      );
-    };
-    const recordStreamingError = (error: unknown) => {
-      if (result.state._currentAgentSpan) {
-        result.state._currentAgentSpan.setError({
-          message: "Error in agent run",
-          data: {
-            error: getRunnerSpanErrorDetails(error, this.config.traceIncludeSensitiveData),
-          },
-        });
-      }
-      setRunnerSpanError(currentTurnSpan, error, this.config.traceIncludeSensitiveData);
-      setRunnerSpanError(taskSpan, error, this.config.traceIncludeSensitiveData);
-      runError = error;
-    };
-    const finalizeStreamOutput = async (): Promise<void> => {
-      const currentStep = result.state._currentStep;
-      if (currentStep?.type !== "next_step_final_output") {
-        throw new ModelBehaviorError(
-          "Expected a final output step while finalizing the run.",
-          result.state,
-        );
-      }
-      result._hideFinalOutput();
-      try {
-        await runOutputGuardrails(result.state, this.outputGuardrailDefs, currentStep.output);
-      } catch (error) {
-        if (error instanceof OutputGuardrailTripwireTriggered && !serverManagesConversation) {
-          try {
-            await saveStreamResultWithCompactionOwnership({
-              outputBlocked: true,
-            });
-          } catch (persistenceError) {
-            error.state ??= result.state;
-            (error as Error & { cause?: unknown }).cause = persistenceError;
-          }
-          releaseUnusedSessionHistoryTransactionBinding(result.state);
-        } else if (error instanceof OutputGuardrailTripwireTriggered) {
-          releaseUnusedSessionHistoryTransactionBinding(result.state);
-        } else if (!serverManagesConversation) {
-          try {
-            await saveStreamResultWithCompactionOwnership();
-          } catch (persistenceError) {
-            (error as Error & { cause?: unknown }).cause = persistenceError;
-          }
-        }
-        throw error;
-      }
-      if (
-        result.state._serializedCurrentStep === currentStep &&
-        hasRetainableBlockedOutputEffect(result.state)
-      ) {
-        releaseProvisionalSessionHistoryTransactionBinding(
-          result.state,
-          provisionalSessionHistoryTransactionSessionId,
-          provisionalSessionHistoryTransactionInputItems,
-        );
-        throw new UserError(
-          "Accepted final output cannot be resumed directly from serialized terminal state. Start a new run from persisted session history.",
-        );
-      }
-      finishRunnerSpan(currentTurnSpan);
-      setRunStateTurnSpanParent(result.state, undefined);
-      currentTurnSpan = undefined;
-      result.state._currentTurnInProgress = false;
-      // Guardrails must succeed before persisting session memory to avoid storing blocked outputs.
-      if (!serverManagesConversation) {
-        await saveStreamResultWithCompactionOwnership();
-      }
-      result._revealFinalOutput();
-      this.emit("agent_end", result.state._context, result.state._currentAgent, currentStep.output);
-      result.state._currentAgent.emit("agent_end", result.state._context, currentStep.output);
-    };
-
+  async #runLoop(run: ActiveRun): Promise<void> {
+    const { state, result, taskSpan } = run;
+    let failed = false;
     try {
-      while (true) {
-        // Let the current action batch settle, but never start new work after
-        // cancellation once a turn has already begun. Preserve the existing
-        // first-request behavior for an initially aborted stream.
-        if (
-          result.cancelled &&
-          (result.state._currentTurn > 0 ||
-            result.state._currentStep?.type === "next_step_final_output")
-        ) {
-          if (result.state._currentStep?.type === "next_step_final_output") {
-            releaseProvisionalSessionHistoryTransactionBinding(
-              result.state,
-              provisionalSessionHistoryTransactionSessionId,
-              provisionalSessionHistoryTransactionInputItems,
-            );
-          }
-          return;
+      try {
+        while (await this.#runTurn(run)) {
+          endTurnSpan(run);
         }
-
-        const currentAgent = result.state._currentAgent;
-
-        result.state._currentStep = result.state._currentStep ?? {
-          type: "next_step_run_again",
-        };
-
-        if (result.state._currentStep.type === "next_step_interruption") {
-          await prepareSandboxInterruptedTurnResume({
-            startingAgent,
-            state: result.state,
-            sandboxRuntime,
-            runConfigModel: await this.#resolveSandboxRuntimeModelForAgent(
-              result.state._currentAgent,
-            ),
-            toolNameCollisionPolicy: options.toolNameCollisionPolicy,
-            tracingParent:
-              getRunStateTurnSpanParent(result.state) ?? result.state._currentAgentSpan,
-          });
-
-          if (useTaskAndTurnSpans) {
-            currentTurnSpan = ensureTurnSpan(
-              currentTurnSpan,
-              result.state._currentTurn,
-              result.state._currentAgent.name,
-              result.state._currentAgentSpan,
-            );
-            setRunStateTurnSpanParent(result.state, currentTurnSpan.span);
-          }
-
-          const interruptedOutcome = await resumeInterruptedTurn({
-            state: result.state,
-            runner: this,
-            toolErrorFormatter,
-            agentToolParentRunConfig,
-            signal: options.signal,
-            onStepItems: (turnResult) => {
-              addStepToRunResult(result, turnResult);
-            },
-          });
-          if (
-            interruptedOutcome.approvedToolResumed &&
-            !serverManagesConversation &&
-            options.session
-          ) {
-            approvedToolCheckpointRequiresLocalInputCompaction = true;
-            await saveStreamResultToSession(options.session, result, {
-              compactionMode: "input",
-            });
-            approvedToolCheckpointCompacted = true;
-            approvedToolCheckpointModelResponseCount = result.state._modelResponseCount;
-          }
-
-          // Don't reset counter here - resolveInterruptedTurn already adjusted it via rewind logic
-          // The counter will be reset when _currentTurn is incremented (starting a new turn)
-
-          const { shouldReturn, shouldContinue } = handleInterruptedOutcome({
-            state: result.state,
-            outcome: interruptedOutcome,
-            setContinuingInterruptedTurn: (value) => {
-              continuingInterruptedTurn = value;
-            },
-          });
-          if (!shouldContinue) {
-            finishRunnerSpan(currentTurnSpan);
-            setRunStateTurnSpanParent(result.state, undefined);
-            currentTurnSpan = undefined;
-          }
-          if (shouldReturn) {
-            // we are still in an interruption, so we need to avoid an infinite loop
-            return;
-          }
-          if (shouldContinue) {
-            continue;
-          }
+      } catch (error) {
+        if (!(await finishWithErrorHandler(error, result, run.options.errorHandlers))) {
+          throw error;
         }
-
-        if (result.state._currentStep.type === "next_step_run_again") {
-          if (
-            approvedToolCheckpointCompacted &&
-            result.state._currentTurnSessionHistoryTransactionSessionId === undefined
-          ) {
-            await prepareSessionHistoryTransactionsForRun(options.session, result.state, {
-              serverManagesConversation: false,
-            });
-          }
-          parallelGuardrailPromise = undefined;
-          guardrailTracker = createGuardrailTracker();
-          const wasContinuingInterruptedTurn = continuingInterruptedTurn;
-          continuingInterruptedTurn = false;
-          const previousTurn = result.state._currentTurn;
-          const previousPersistedCount = result.state._currentTurnPersistedItemCount;
-          const previousGeneratedCount = result.state._generatedItems.length;
-          const preparedTurn = await prepareTurn({
-            state: result.state,
-            input: result.input,
-            generatedItems: result.newItems,
-            isResumedState,
-            preserveTurnPersistenceOnResume,
-            continuingInterruptedTurn: wasContinuingInterruptedTurn,
-            serverConversationTracker,
-            inputGuardrailDefs: this.inputGuardrailDefs,
-            guardrailHandlers: {
-              onParallelStart: () => {
-                guardrailTracker.markPending();
-              },
-              onParallelError: (err) => {
-                guardrailTracker.setError(err);
-              },
-            },
-            emitAgentStart: (context, agent, inputItems) => {
-              this.emit("agent_start", context, agent, inputItems);
-            },
-            onAgentSpanReady: useTaskAndTurnSpans
-              ? (turn, agentName) => {
-                  currentTurnSpan = ensureTurnSpan(
-                    currentTurnSpan,
-                    turn,
-                    agentName,
-                    result.state._currentAgentSpan,
-                  );
-                  setRunStateTurnSpanParent(result.state, currentTurnSpan.span);
-                }
-              : undefined,
-            agentSpanParent: taskSpan?.span ?? invocationSpanParent,
-          });
-          if (
-            preserveTurnPersistenceOnResume &&
-            result.state._currentTurn > previousTurn &&
-            previousPersistedCount <= previousGeneratedCount
-          ) {
-            // Preserve persisted offsets from a resumed run to avoid re-saving prior items.
-            result.state._currentTurnPersistedItemCount = previousPersistedCount;
-          }
-          const { turnInput } = preparedTurn;
-          parallelGuardrailPromise = preparedTurn.parallelGuardrailPromise;
-          guardrailTracker.setPromise(parallelGuardrailPromise);
-          // If guardrails are still running, defer input persistence until they finish.
-          const sessionPreparedTurnInput = [...turnInput];
-          const preparedSandboxAgent = await sandboxRuntime.prepareAgent({
-            currentAgent: result.state._currentAgent,
-            turnInput,
-            runConfigModel: await this.#resolveSandboxRuntimeModelForAgent(
-              result.state._currentAgent,
-            ),
-            tracingParent: currentTurnSpan?.span ?? result.state._currentAgentSpan,
-          });
-          sessionTurnInputUpdate?.(sessionPreparedTurnInput, preparedSandboxAgent.turnInput);
-          const artifacts = await prepareAgentArtifacts(
-            result.state,
-            preparedSandboxAgent.executionAgent,
-            options.toolNameCollisionPolicy,
-          );
-
-          const preparedCall = await this.#prepareModelCall(
-            result.state,
-            preparedSandboxAgent.executionAgent,
-            options,
-            artifacts,
-            preparedSandboxAgent.turnInput,
-            serverConversationTracker,
-            sessionInputUpdate,
-          );
-          if (options.historyOwnership !== "external") {
-            captureSessionHistoryTransactionInputItems(
-              options.session,
-              result.state,
-              getStreamInputForPersistence?.(),
-            );
-          }
-
-          await guardrailTracker.throwIfError();
-
-          // Initial request and session-persistence ordering remain unchanged.
-          // Once a logical turn is established, do not start another model
-          // request if cancellation arrives during asynchronous preparation.
-          if ((sentInputToModel || isResumedState) && result.cancelled) {
-            return;
-          }
-
-          let finalResponse: ModelResponse | undefined = undefined;
-          const abortReconciliationState = createStreamAbortReconciliationState();
-          let inputMarked = false;
-          const markInputOnce = () => {
-            if (inputMarked || !serverConversationTracker) {
-              return;
-            }
-            // We only mark inputs as sent after receiving the first stream event,
-            // which is the earliest reliable confirmation that the server accepted
-            // the request. If the stream fails before any events, leave inputs
-            // unmarked so a retry can resend safely.
-            // Record the exact input that was sent so the server tracker can advance safely.
-            serverConversationTracker.markInputAsSent(
-              preparedCall.filterApplied ? preparedCall.sourceItems : preparedCall.turnInput,
-              {
-                filterApplied: preparedCall.filterApplied,
-                allTurnItems: preparedCall.turnInput,
-              },
-            );
-            inputMarked = true;
-          };
-          const reconcileStreamAbortIfNeeded = async () => {
-            if (
-              !serverConversationTracker ||
-              !shouldReconcileStreamAbort(abortReconciliationState)
-            ) {
-              return;
-            }
-
-            const reconciliationInput = buildAbortReconciliationInput(abortReconciliationState);
-            try {
-              const reconciliationResponse = await getResponseWithRetry(preparedCall.model, {
-                systemInstructions: preparedCall.modelInput.instructions,
-                prompt: preparedCall.prompt,
-                ...(preparedCall.explicitlyModelSet ? { overridePromptModel: true } : {}),
-                input: reconciliationInput,
-                previousResponseId: getAbortReconciliationPreviousResponseId(
-                  abortReconciliationState,
-                  preparedCall,
-                ),
-                conversationId: preparedCall.conversationId,
-                modelSettings: preparedCall.modelSettings,
-                _internal: preparedCall.modelRequestInternal,
-                tools: preparedCall.serializedTools,
-                toolsExplicitlyProvided: preparedCall.toolsExplicitlyProvided,
-                handoffs: preparedCall.serializedHandoffs,
-                outputType: convertAgentOutputTypeToSerializable(currentAgent.outputType),
-                tracing: getTracing(
-                  this.config.tracingDisabled,
-                  this.config.traceIncludeSensitiveData,
-                ),
-              });
-              markAbortReconciliationComplete(abortReconciliationState, reconciliationResponse);
-              result.state._context.usage.add(reconciliationResponse.usage);
-              recordUsage(reconciliationResponse.usage);
-              serverConversationTracker.trackServerItems(reconciliationResponse);
-              result.state.setConversationContext(
-                serverConversationTracker.conversationId,
-                serverConversationTracker.previousResponseId,
-              );
-            } catch (error) {
-              logModelAndToolActionDebug(
-                logger,
-                "Failed to reconcile streamed tool calls after abort.",
-                error,
-              );
-            }
-          };
-
-          sentInputToModel = true;
-          try {
-            for await (const event of getStreamedResponseWithRetry(preparedCall.model, {
-              systemInstructions: preparedCall.modelInput.instructions,
-              prompt: preparedCall.prompt,
-              // Streaming requests should also honor explicitly chosen models.
-              ...(preparedCall.explicitlyModelSet ? { overridePromptModel: true } : {}),
-              input: preparedCall.modelInput.input,
-              previousResponseId: preparedCall.previousResponseId,
-              conversationId: preparedCall.conversationId,
-              modelSettings: preparedCall.modelSettings,
-              _internal: preparedCall.modelRequestInternal,
-              tools: preparedCall.serializedTools,
-              toolsExplicitlyProvided: preparedCall.toolsExplicitlyProvided,
-              handoffs: preparedCall.serializedHandoffs,
-              outputType: convertAgentOutputTypeToSerializable(currentAgent.outputType),
-              tracing: getTracing(
-                this.config.tracingDisabled,
-                this.config.traceIncludeSensitiveData,
-              ),
-              signal: options.signal,
-            })) {
-              await guardrailTracker.throwIfError();
-              markInputOnce();
-              recordStreamEventForAbortReconciliation(abortReconciliationState, event);
-              if (event.type === "response_done") {
-                assertValidCompactionItems(event.response.output);
-                const parsed = StreamEventResponseCompleted.parse(event);
-                finalResponse = {
-                  usage: new Usage(parsed.response.usage),
-                  output: parsed.response.output,
-                  responseId: parsed.response.id,
-                  requestId: parsed.response.requestId,
-                };
-                result.state._context.usage.add(finalResponse.usage);
-                recordUsage(finalResponse.usage);
-              }
-              if (result.cancelled) {
-                // When the user's code exits a loop to consume the stream, we need to break
-                // this loop to prevent internal false errors and unnecessary processing
-                await awaitInputGuardrails();
-                await reconcileStreamAbortIfNeeded();
-                return;
-              }
-              result._addItem(new RunRawModelStreamEvent(event));
-            }
-          } catch (error) {
-            if (isAbortError(error)) {
-              if (sentInputToModel) {
-                markInputOnce();
-              }
-              await awaitInputGuardrails();
-              await reconcileStreamAbortIfNeeded();
-              return;
-            }
-            throw error;
-          }
-
-          if (finalResponse) {
-            markInputOnce();
-          }
-
-          await awaitInputGuardrails();
-
-          if (result.cancelled) {
-            return;
-          }
-
-          result.state._noActiveAgentRun = false;
-
-          if (!finalResponse) {
-            throw new ModelBehaviorError("Model did not produce a final response!", result.state);
-          }
-
-          result.state._lastTurnResponse = finalResponse;
-          // Keep the tracker in sync with the streamed response so reconnections remain accurate.
-          serverConversationTracker?.trackServerItems(finalResponse);
-          if (serverConversationTracker) {
-            result.state.setConversationContext(
-              serverConversationTracker.conversationId,
-              serverConversationTracker.previousResponseId,
-            );
-          }
-          result.state.recordModelResponse(result.state._lastTurnResponse);
-          const processedResponse = await processModelResponseAsync(
-            result.state._lastTurnResponse,
-            currentAgent,
-            preparedCall.tools,
-            preparedCall.handoffs,
-            result.state,
-            [...preparedCall.turnInput, ...result.state._generatedItems],
-            options.toolNotFoundBehavior,
-            {
-              allowPromptSuppliedTools: preparedCall.allowPromptSuppliedTools,
-              resolveMissingFunctionTool: options.resolveMissingFunctionTool,
-            },
-          );
-
-          result.state._lastProcessedResponse = processedResponse;
-
-          // Record the items emitted directly from the model response so we do not
-          // stream them again after tools and other side effects finish.
-          const preToolItems = new Set<RunItem>(processedResponse.newItems);
-          if (preToolItems.size > 0) {
-            streamStepItemsToRunResult(result, processedResponse.newItems);
-          }
-
-          // Host durability gate: the streamed call items above are
-          // recorded before any of this response's tools runs.
-          await options.beforeToolExecution?.({
-            agent: currentAgent,
-            items: processedResponse.newItems,
-          });
-
-          const turnResult = await resolveTurnAfterModelResponse(
-            currentAgent,
-            result.state._originalInput,
-            result.state._generatedItems,
-            result.state._lastTurnResponse,
-            result.state._lastProcessedResponse!,
-            this,
-            result.state,
-            toolErrorFormatter,
-            agentToolParentRunConfig,
-            options.errorHandlers,
-            options.signal,
-          );
-
-          applyTurnResult({
-            state: result.state,
-            turnResult,
-            agent: currentAgent,
-            toolsUsed: processedResponse.toolsUsed,
-            resetTurnPersistence: !isResumedState,
-            onStepItems: (step) => {
-              addStepToRunResult(result, step, { skipItems: preToolItems });
-            },
-          });
-          if (turnResult.nextStep.type !== "next_step_final_output") {
-            finishRunnerSpan(currentTurnSpan);
-            setRunStateTurnSpanParent(result.state, undefined);
-            currentTurnSpan = undefined;
-          }
-        }
-
-        const currentStep = result.state._currentStep;
-        switch (currentStep.type) {
-          case "next_step_final_output":
-            await finalizeStreamOutput();
-            return;
-          case "next_step_interruption":
-            // We are done for now. Don't run any output guardrails.
-            if (!serverManagesConversation) {
-              await saveStreamResultWithCompactionOwnership();
-            }
-            return;
-          case "next_step_handoff":
-            result.state.setCurrentAgent(currentStep.newAgent as TAgent);
-            if (result.state._currentAgentSpan) {
-              result.state._currentAgentSpan.end();
-              resetCurrentSpan();
-            }
-            result.state.setCurrentAgentSpan(undefined);
-            result._addItem(new RunAgentUpdatedStreamEvent(result.state._currentAgent));
-            result.state._noActiveAgentRun = true;
-            result.state._currentTurnInProgress = false;
-
-            // We've processed the handoff, so we need to run the loop again.
-            result.state._currentStep = {
-              type: "next_step_run_again",
-            };
-            break;
-          case "next_step_run_again":
-            result.state._currentTurnInProgress = false;
-            logger.debug("Running next loop");
-            break;
-          default:
-            logger.debug("Running next loop");
-        }
+      }
+      if (state._currentStep?.type === "next_step_final_output") {
+        endTurnSpan(run);
+        this.emit("agent_end", state._context, run.agent, state._currentStep.output);
       }
     } catch (error) {
-      result.state._currentTurnInProgress = false;
-      attachRunStateToError(error, result.state);
-      releaseUnusedSessionHistoryTransactionBinding(result.state);
-      suppressStreamInputPersistence = error instanceof CompactionItemValidationError;
-      if (guardrailTracker.pending) {
-        await guardrailTracker.awaitCompletion({ suppressErrors: true });
+      failed = true;
+      for (const span of [state._currentAgentSpan, run.turnSpan?.span, taskSpan.span]) {
+        setRunSpanError(span, error);
       }
-      const errorHandled = await prepareRunErrorFinalOutput({
-        error,
-        state: result.state,
-        errorHandlers: options.errorHandlers,
-        streamResult: result,
-      });
-      if (errorHandled) {
-        try {
-          await finalizeStreamOutput();
-          return;
-        } catch (finalizationError) {
-          recordStreamingError(finalizationError);
-          throw finalizationError;
-        }
-      }
-      recordStreamingError(error);
       throw error;
     } finally {
-      finishRunnerSpan(currentTurnSpan);
-      setRunStateTurnSpanParent(result.state, undefined);
-      if (guardrailTracker.pending) {
-        await guardrailTracker.awaitCompletion({ suppressErrors: true });
-      }
-      if (
-        sentInputToModel &&
-        !streamInputPersisted &&
-        !guardrailTracker.failed &&
-        !suppressStreamInputPersistence
-      ) {
-        await persistStreamInputIfNeeded();
-      }
-      const preserveSandboxSessions =
-        result.state._currentStep?.type === "next_step_interruption" ||
-        (result.cancelled &&
-          result.state._currentStep?.type !== "next_step_final_output" &&
-          runError === undefined);
-      try {
-        try {
-          await finalizeSandboxRuntime({
-            state: result.state as RunState<TContext, Agent<TContext, AgentOutputType>>,
-            sandboxRuntime,
-            preserveSessionsForInterruption: preserveSandboxSessions,
-            finishAgentSpanForInterruption: Boolean(taskSpan) || runError !== undefined,
-            runError,
-            groupId: this.config.groupId,
-            memoryContext: sandboxMemoryRunContext,
-            runAgent: async (agent, input, runOptions) => await this.run(agent, input, runOptions),
-            tracingParent: taskSpan?.span ?? result.state._currentAgentSpan ?? invocationSpanParent,
-          });
-        } catch (error) {
-          setRunnerSpanError(taskSpan, error, this.config.traceIncludeSensitiveData);
-          await Promise.reject(error);
-        }
-      } finally {
-        finishRunnerSpan(taskSpan);
-      }
+      endTurnSpan(run);
+      await closeRun(run, failed);
     }
   }
 
   /**
-   * @internal
+   * Makes one model call and runs the tools it asks for.
+   *
+   * @returns whether the run goes on with another model call
    */
-  async #runIndividualStream<TContext, TAgent extends Agent<TContext, AgentOutputType>>(
-    agent: TAgent,
-    input: string | AgentInputItem[] | RunState<TContext, TAgent>,
-    taskSpanName: string,
-    options?: StreamRunOptions<TContext, TAgent>,
-    ensureStreamInputPersisted?: () => Promise<void>,
-    sessionTurnInputUpdate?: (
-      preparedInput: AgentInputItem[],
-      processedInput: AgentInputItem[],
-    ) => void,
-    sessionInputUpdate?: (
-      sourceItems: (AgentInputItem | undefined)[],
-      filteredItems?: AgentInputItem[],
-    ) => void,
-    getStreamInputForPersistence?: () => AgentInputItem[] | undefined,
-    preserveTurnPersistenceOnResume?: boolean,
-    provisionalSessionHistoryTransactionSessionId?: string,
-    provisionalSessionHistoryTransactionInputItems?: AgentInputItem[],
-    sandboxMemoryRunContext?: SandboxMemoryPersistenceContext,
-    invocationSpanParent?: Span<any> | Trace,
-  ): Promise<StreamedRunResult<TContext, TAgent>> {
-    options = options ?? ({} as StreamRunOptions<TContext>);
-    return withNewSpanContext(async () => {
-      // Initialize or reuse existing state
-      const isResumedState = input instanceof RunState;
-      const state: RunState<TContext, TAgent> = isResumedState
-        ? input
-        : new RunState(
-            options.context instanceof RunContext
-              ? options.context
-              : new RunContext(options.context),
-            input as string | AgentInputItem[],
-            agent,
-            options.maxTurns === undefined ? DEFAULT_MAX_TURNS : options.maxTurns,
-            {
-              historyOwnership: options.historyOwnership,
-              modelResponseRetention: options.modelResponseRetention,
-            },
-          );
-      if (isResumedState) {
-        state._agentToolInvocation = undefined;
-        if (options.maxTurns !== undefined) {
-          state._maxTurns = options.maxTurns;
-        }
-      }
-      const resolvedReasoningItemIdPolicy =
-        options.reasoningItemIdPolicy ??
-        (isResumedState ? state._reasoningItemIdPolicy : undefined) ??
-        this.config.reasoningItemIdPolicy;
-      state.setReasoningItemIdPolicy(resolvedReasoningItemIdPolicy);
-      const resolvedConversationId =
-        options.conversationId ?? (isResumedState ? state._conversationId : undefined);
-      const resolvedPreviousResponseId =
-        options.previousResponseId ?? (isResumedState ? state._previousResponseId : undefined);
-      if (!isResumedState) {
-        await prepareSessionHistoryTransactionsForRun(options.session, state, {
-          serverManagesConversation: Boolean(resolvedConversationId || resolvedPreviousResponseId),
-        });
-      }
-      const useTaskAndTurnSpans =
-        !this.config.tracingDisabled && includeTaskAndTurnSpans(options.tracing);
-      const resumingInterruptedTurn =
-        isResumedState && state._currentStep?.type === "next_step_interruption";
-      const invocationSpans = useTaskAndTurnSpans
-        ? startRunnerInvocationSpans({
-            name: taskSpanName,
-            agent: state._currentAgent,
-            restoredAgentSpan: isResumedState ? state._currentAgentSpan : undefined,
-            resumeInterruptedTurn: resumingInterruptedTurn,
-            parent: invocationSpanParent,
-          })
-        : undefined;
-      const taskSpan = invocationSpans?.taskSpan;
-      const optOutResumeAgentSpan =
-        resumingInterruptedTurn && !useTaskAndTurnSpans
-          ? ensureActiveAgentSpanForInterruptedResume({
-              agent: state._currentAgent,
-              restoredAgentSpan: isResumedState ? state._currentAgentSpan : undefined,
-              parent: invocationSpanParent ?? getCurrentTrace() ?? undefined,
-            })
-          : undefined;
-      if (useTaskAndTurnSpans && isResumedState) {
-        state.setCurrentAgentSpan(invocationSpans?.agentSpan);
-      } else if (optOutResumeAgentSpan) {
-        state.setCurrentAgentSpan(optOutResumeAgentSpan);
-      }
-      const sandboxRuntime = new SandboxRuntimeManager<TContext>({
-        startingAgent: agent,
-        sandboxConfig: options.sandbox ?? this.config.sandbox,
-        runState: isResumedState
-          ? (state as RunState<TContext, Agent<TContext, AgentOutputType>>)
-          : undefined,
-      });
-      if (!isResumedState) {
-        state.setConversationContext(resolvedConversationId, resolvedPreviousResponseId);
-      }
+  async #runTurn(run: ActiveRun): Promise<boolean> {
+    const { agent, options, state, result } = run;
+    // A run that is stopped before it began still makes its first call, which ends at once.
+    if (result.cancelled && state._currentTurn > 0) {
+      return false;
+    }
+    this.#startTurn(run);
 
-      // Initialize the streamed result with existing state
-      const result = new StreamedRunResult<TContext, TAgent>({
-        signal: options.signal,
-        state,
-      });
-      const streamOptions: StreamRunOptions<TContext, TAgent> = {
-        ...options,
-        signal: result._getAbortSignal(),
-      };
-
-      // Setup defaults
-      result.maxTurns = state._maxTurns;
-
-      // Continue the stream loop without blocking
-      const streamLoopPromise = this.#runStreamLoop(
-        result,
-        agent,
-        sandboxRuntime,
-        streamOptions,
-        isResumedState,
-        ensureStreamInputPersisted,
-        sessionTurnInputUpdate,
-        sessionInputUpdate,
-        getStreamInputForPersistence,
-        preserveTurnPersistenceOnResume,
-        provisionalSessionHistoryTransactionSessionId,
-        provisionalSessionHistoryTransactionInputItems,
-        sandboxMemoryRunContext,
-        taskSpan,
-        invocationSpanParent,
-      ).then(
-        () => {
-          result._done();
-        },
-        (err) => {
-          result._raiseError(err);
-        },
-      );
-
-      // Attach the stream loop promise so trace end waits for the loop to complete
-      result._setStreamLoopPromise(streamLoopPromise);
-
-      return result;
+    const sandboxModel = await this.#resolveSandboxModel(agent);
+    const { executionAgent, turnInput } = await run.sandboxRuntime.prepareAgent({
+      currentAgent: agent,
+      turnInput: getTurnInput(state._originalInput, state._generatedItems),
+      ...(sandboxModel ? { runConfigModel: sandboxModel } : {}),
+      ...(state._currentTurnSpan ? { tracingParent: state._currentTurnSpan } : {}),
     });
-  }
-
-  /**
-   * @internal
-   * Applies call-level filters and merges session updates so the model request mirrors exactly
-   * what we persisted for history.
-   */
-  async #prepareModelCall<TContext, TAgent extends Agent<TContext, AgentOutputType>>(
-    state: RunState<TContext, TAgent>,
-    executionAgent: Agent<TContext, AgentOutputType>,
-    options: SharedRunOptions<TContext, TAgent>,
-    artifacts: AgentArtifacts<TContext>,
-    turnInput: AgentInputItem[],
-    serverConversationTracker?: ServerConversationTracker,
-    sessionInputUpdate?: (
-      sourceItems: (AgentInputItem | undefined)[],
-      filteredItems?: AgentInputItem[],
-    ) => void,
-  ): Promise<PreparedModelCall<TContext>> {
-    const { model, explicitlyModelSet, resolvedModelName } =
-      await this.#resolveModelForAgent(executionAgent);
-
-    const hasExplicitAgentModelSettings = executionAgent.hasExplicitModelSettings();
-    const agentModelSettings = hasExplicitAgentModelSettings
-      ? executionAgent.modelSettings
-      : undefined;
-    const implicitModelSettings = hasExplicitAgentModelSettings
-      ? undefined
-      : getImplicitModelSettingsForResolvedModel(explicitlyModelSet, resolvedModelName);
-    const modelRequestInternal = {
-      reasoningEffortImplicit:
-        implicitModelSettings?.reasoning?.effort !== undefined &&
-        !hasExplicitTopLevelReasoningEffort(this.config.modelSettings) &&
-        !hasExplicitTopLevelReasoningEffort(agentModelSettings),
-      tracingParent: getRunStateTurnSpanParent(state) ?? state._currentAgentSpan,
-      toolNameCollisionPolicy: options.toolNameCollisionPolicy ?? "warn",
-    };
-
-    let modelSettings = mergeModelSettings(implicitModelSettings, this.config.modelSettings);
-    modelSettings = mergeModelSettings(modelSettings, agentModelSettings);
-    modelSettings = adjustModelSettingsForNonGPT5RunnerModel(
-      explicitlyModelSet,
-      agentModelSettings ?? implicitModelSettings ?? {},
-      model,
-      modelSettings,
-      resolvedModelName,
-    );
-    modelSettings = maybeResetToolChoice(state._currentAgent, state._toolUseTracker, modelSettings);
-    state._lastModelSettings = modelSettings;
-
-    const systemInstructions = await executionAgent.getSystemPrompt(state._context);
-    const prompt = await executionAgent.getPrompt(state._context);
-    const allowPromptSuppliedTools =
-      Boolean(prompt) &&
-      !(
-        artifacts.toolsExplicitlyProvided &&
-        artifacts.serializedTools.length === 0 &&
-        artifacts.serializedHandoffs.length === 0
-      );
-
-    const { modelInput, sourceItems, persistedItems, filterApplied } =
-      await applyCallModelInputFilter(
-        state._currentAgent,
-        options.callModelInputFilter,
-        state._context,
-        turnInput,
-        systemInstructions,
-        { historyOwnership: options.historyOwnership },
-      );
-
-    // Persist normalized clones so session history mirrors the exact model payload. An empty array
-    // is intentional when a filter removes everything.
-    sessionInputUpdate?.(sourceItems, persistedItems);
-
-    const previousResponseId =
-      serverConversationTracker?.previousResponseId ?? options.previousResponseId;
-    const conversationId = serverConversationTracker?.conversationId ?? options.conversationId;
-
-    return {
-      ...artifacts,
-      model,
-      explicitlyModelSet,
-      modelRequestInternal,
-      modelSettings,
-      modelInput,
-      prompt,
-      allowPromptSuppliedTools,
-      previousResponseId,
-      conversationId,
-      sourceItems,
-      filterApplied,
+    const call = await prepareModelCall({
+      runner: this,
+      state,
+      executionAgent,
       turnInput,
-    };
+      callModelInputFilter: options.callModelInputFilter,
+      signal: result.signal,
+    });
+    if (result.cancelled && state._currentTurn > 1) {
+      return false;
+    }
+
+    const response = await streamModelCall(call, result, (usage) => {
+      state._context.usage.add(usage);
+      recordRunnerSpanUsage([run.taskSpan, run.turnSpan], usage);
+    });
+    if (!response) {
+      return false;
+    }
+    state._lastTurnResponse = response;
+
+    const processed = await processModelResponse({
+      response,
+      tools: call.tools,
+      state,
+      toolNotFoundBehavior: options.toolNotFoundBehavior,
+      resolveMissingFunctionTool: options.resolveMissingFunctionTool,
+    });
+    streamRunItems(result, processed.newItems);
+    await options.beforeToolExecution?.({ agent, items: processed.newItems });
+
+    const { newStepItems, nextStep } = await resolveTurnAfterModelResponse(
+      processed,
+      this,
+      state,
+      result.signal,
+    );
+    streamRunItems(result, newStepItems.slice(processed.newItems.length));
+    state._generatedItems = [...state._generatedItems, ...newStepItems];
+    state._currentStep = nextStep;
+    return nextStep.type === "next_step_run_again";
+  }
+
+  #startTurn(run: ActiveRun): void {
+    const { agent, state } = run;
+    state._currentTurn++;
+    if (state._maxTurns !== null && state._currentTurn > state._maxTurns) {
+      state._currentAgentSpan?.setError({
+        message: "Max turns exceeded",
+        data: { max_turns: state._maxTurns },
+      });
+      throw new MaxTurnsExceededError(
+        `Max turns (${state._maxTurns}) exceeded`,
+        asSdkRunState(state),
+      );
+    }
+    state._currentAgentSpan ??= startAgentSpan(agent, run.taskSpan.span);
+    run.turnSpan = startTurnSpan(state._currentTurn, agent.name, state._currentAgentSpan);
+    state._currentTurnSpan = run.turnSpan.span;
+  }
+
+  /** The model as the agent's sandbox capabilities see it. */
+  async #resolveSandboxModel(agent: Agent<any, any>): Promise<SandboxRuntimeModel | undefined> {
+    if (!isSandboxAgent(agent)) {
+      return undefined;
+    }
+    const { model, resolvedModelName } = await resolveModel(agent, this.modelProvider);
+    return resolvedModelName && resolvedModelName.trim().length > 0
+      ? { model: resolvedModelName, modelInstance: model }
+      : model;
   }
 }
 
-// internal helpers and constants
-
-let defaultRunner: Runner | undefined;
-
-function hasExplicitTopLevelReasoningEffort(settings?: ModelSettings): boolean {
-  return settings?.reasoning?.effort !== undefined;
+function endTurnSpan(run: ActiveRun): void {
+  finishRunnerSpan(run.turnSpan);
+  run.turnSpan = undefined;
+  run.state._currentTurnSpan = undefined;
 }
 
-const getDefaultRunner = (): Runner => {
-  if (!defaultRunner) {
-    defaultRunner = new Runner();
+async function closeRun(run: ActiveRun, failed: boolean): Promise<void> {
+  const { state, taskSpan } = run;
+  const step = state._currentStep?.type;
+  // A paused or stopped run goes on in the same sandbox later.
+  const goesOnLater =
+    step === "next_step_interruption" ||
+    (run.result.cancelled && step !== "next_step_final_output" && !failed);
+  try {
+    await run.sandboxRuntime.cleanup(asSdkRunState(state), {
+      preserveOwnedSessions: goesOnLater,
+      tracingParent: taskSpan.span,
+    });
+  } catch (error) {
+    setRunSpanError(taskSpan.span, error);
+    throw error;
+  } finally {
+    if (state._currentAgentSpan) {
+      state._currentAgentSpan.end();
+      resetCurrentSpan();
+    }
+    finishRunnerSpan(taskSpan);
   }
-  return defaultRunner;
-};
+}
+
+/** Refuses what an `@openai/agents` agent can ask for and this loop doesn't do. */
+function assertSupportedAgent(agent: Agent<any, any>): void {
+  const unsupported = [
+    agent.handoffs.length > 0 && "handoffs",
+    agent.inputGuardrails.length > 0 && "input guardrails",
+    agent.outputGuardrails.length > 0 && "output guardrails",
+    agent.outputType !== "text" && "an output type",
+    agent.prompt !== undefined && "a stored prompt",
+    typeof agent.toolUseBehavior !== "function" &&
+      agent.toolUseBehavior !== "run_llm_again" &&
+      "stopping at a tool by name",
+  ].filter((feature) => feature !== false);
+  if (unsupported.length > 0) {
+    throw new UserError(
+      `Agent ${agent.name} uses ${unsupported.join(", ")}, which isn't supported.`,
+    );
+  }
+}

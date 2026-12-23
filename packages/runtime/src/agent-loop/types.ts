@@ -1,136 +1,26 @@
-import {
-  protocol,
-  type AgentInputItem,
-  type ApplyPatchTool,
-  type ComputerTool,
-  type FunctionTool,
-  type Handoff,
-  type HostedMCPTool,
-  type Model,
-  type ModelSettings,
-  type RunItem,
-  type RunToolApprovalItem,
-  type SerializedHandoff,
-  type SerializedTool,
-  type ShellTool,
-  type Tool,
-  type UnknownContext,
-} from "@openai/agents-core";
-import { type Prompt, type Span, type Trace } from "@openai/agents-core/internal";
-import type { ModelInputData } from "./conversation";
-import type { ToolNameCollisionPolicy } from "./runConfig";
+import type { ApplyPatchTool, FunctionTool, RunItem, protocol } from "@openai/agents-core";
 
-export type ToolRunHandoff = {
+export type FunctionCall = {
   toolCall: protocol.FunctionCallItem;
-  handoff: Handoff<any, any>;
+  tool: FunctionTool<any>;
 };
 
-export type ToolRunFunction<TContext = UnknownContext> = {
-  toolCall: protocol.FunctionCallItem;
-  tool: FunctionTool<TContext>;
-  /** @internal Exact prepared function-tool snapshot used to resolve this call. */
-  availableFunctionTools?: FunctionTool<TContext>[];
-  /** @internal Preserve a trusted runtime-loaded handler during sandbox tool rebinding. */
-  preserveToolOnExecutionRehydration?: boolean;
-};
-
-/** @internal */
-export function createToolRunFunction<TContext>(args: {
-  toolCall: protocol.FunctionCallItem;
-  tool: FunctionTool<TContext>;
-  availableFunctionTools: FunctionTool<TContext>[];
-  preserveToolOnExecutionRehydration?: boolean;
-}): ToolRunFunction<TContext> {
-  const toolRun: ToolRunFunction<TContext> = {
-    toolCall: args.toolCall,
-    tool: args.tool,
-  };
-  Object.defineProperty(toolRun, "availableFunctionTools", {
-    value: args.availableFunctionTools,
-    enumerable: false,
-  });
-  if (args.preserveToolOnExecutionRehydration) {
-    Object.defineProperty(toolRun, "preserveToolOnExecutionRehydration", {
-      value: true,
-      enumerable: false,
-    });
-  }
-  return toolRun;
-}
-
-export type ToolRunFunctionNotFound = {
+export type UnknownFunctionCall = {
   toolCall: protocol.FunctionCallItem;
   toolName: string;
 };
 
-export type ToolRunComputer = {
-  toolCall: protocol.ComputerUseCallItem;
-  computer: ComputerTool<any, any>;
-};
-
-export type ToolRunShell = {
-  toolCall: protocol.ShellCallItem;
-  shell: ShellTool;
-};
-
-export type ToolRunApplyPatch = {
+export type ApplyPatchCall = {
   toolCall: protocol.ApplyPatchCallItem;
-  applyPatch: ApplyPatchTool;
+  tool: ApplyPatchTool;
 };
 
-export type ToolRunMCPApprovalRequest = {
-  requestItem: RunToolApprovalItem;
-  mcpTool: HostedMCPTool;
-};
-
-export type ProcessedResponse<TContext = UnknownContext> = {
+/** A model response sorted into its items and the calls it asks for. */
+export type ProcessedResponse = {
   newItems: RunItem[];
-  handoffs: ToolRunHandoff[];
-  functions: ToolRunFunction<TContext>[];
-  functionToolsNotFound?: ToolRunFunctionNotFound[];
-  computerActions: ToolRunComputer[];
-  shellActions: ToolRunShell[];
-  applyPatchActions: ToolRunApplyPatch[];
-  mcpApprovalRequests: ToolRunMCPApprovalRequest[];
-  toolsUsed: string[];
-  hasToolsOrApprovalsToRun(): boolean;
+  functionCalls: FunctionCall[];
+  unknownFunctionCalls: UnknownFunctionCall[];
+  applyPatchCalls: ApplyPatchCall[];
+  /** The response asked for something whose result the model has to see. */
+  hasToolResults: boolean;
 };
-
-export type AgentArtifacts<TContext = UnknownContext> = {
-  handoffs: Handoff<any, any>[];
-  tools: Tool<TContext>[];
-  serializedHandoffs: SerializedHandoff[];
-  serializedTools: SerializedTool[];
-  toolsExplicitlyProvided: boolean;
-};
-
-export type PreparedModelCall<TContext = UnknownContext> = AgentArtifacts<TContext> & {
-  model: Model;
-  explicitlyModelSet: boolean;
-  modelRequestInternal: {
-    reasoningEffortImplicit: boolean;
-    tracingParent?: Span<any> | Trace;
-    toolNameCollisionPolicy: ToolNameCollisionPolicy;
-  };
-  modelSettings: ModelSettings;
-  modelInput: ModelInputData;
-  prompt?: Prompt;
-  allowPromptSuppliedTools: boolean;
-  previousResponseId?: string;
-  conversationId?: string;
-  sourceItems: (AgentInputItem | undefined)[];
-  filterApplied: boolean;
-  turnInput: AgentInputItem[];
-};
-
-export type {
-  CallModelInputFilter,
-  CallModelInputFilterArgs,
-  FilterApplicationResult,
-} from "./conversation";
-export type { ModelInputData };
-export type { AgentInputItemPool } from "./items";
-export type {
-  PreparedInputWithSessionResult,
-  SessionPersistenceTracker,
-} from "./sessionPersistence";
