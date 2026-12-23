@@ -211,7 +211,7 @@ async function open(
     path: "/workspaces/$workspaceId/inbox",
     validateSearch: (raw: Record<string, unknown>) => raw as typeof search,
     component: function Inbox() {
-      return <InboxRoute workspaceId={workspaceId} {...inbox.useSearch()} />;
+      return <InboxRoute {...inbox.useSearch()} workspaceId={workspaceId} />;
     },
   });
   const address = `/workspaces/${workspaceId}/inbox?${new URLSearchParams(search)}`;
