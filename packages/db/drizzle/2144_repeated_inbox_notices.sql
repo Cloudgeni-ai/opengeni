@@ -16,7 +16,7 @@
 -- An item that opens again drops an old snooze, so what alerts is visible.
 --
 -- The projection leaves a posted notification's outcome in the
--- transaction-local setting `opengeni.inbox_notice_outcome`, which the
+-- transaction-local setting `opengeni_inbox.notice_outcome`, which the
 -- posting tool reads before it commits. App notices, which have no chat,
 -- follow the same rule. Notices Opengeni keeps in step with a state by
 -- itself (sign-in needed, subscription running out, blocked schedules, setup
@@ -32,7 +32,7 @@ CREATE FUNCTION opengeni_private.inbox_item_reopens_v1(
   p_status text, p_urgency text, p_next_urgency text, p_content jsonb, p_next_content jsonb
 ) RETURNS boolean
     LANGUAGE sql IMMUTABLE
-    SET search_path TO 'pg_catalog'
+    SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
   SELECT p_status IN ('resolved', 'withdrawn')
     OR (p_status = 'dismissed' AND (
@@ -49,7 +49,7 @@ CREATE FUNCTION opengeni_private.open_inbox_item_v2(
   p_details jsonb
 ) RETURNS text
     LANGUAGE plpgsql
-    SET search_path TO 'pg_catalog'
+    SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
   v_title text := left(coalesce(nullif(btrim(p_title), ''), 'Needs you'), 200);
@@ -887,7 +887,7 @@ BEGIN
       END IF;
       -- 2144: what became of this post, for the poster to read in this
       -- transaction: '<event id>:<outcome>'.
-      PERFORM set_config('opengeni.inbox_notice_outcome', NEW.id::text || ':'
+      PERFORM set_config('opengeni_inbox.notice_outcome', NEW.id::text || ':'
         || CASE WHEN v_new AND NOT v_push THEN 'opened_quietly' ELSE v_outcome END, true);
     WHEN 'session.notification.withdrawn' THEN
       -- 1957: a thread's note is withdrawn under its thread's lock, taken

@@ -1876,7 +1876,7 @@ with its alert, exactly when there is something new to read or it became
 time-sensitive; an unchanged repeat stays dismissed; an open item changes in
 place without an alert. The database decides under the item's row lock and
 leaves the outcome of a posted notification in the transaction-local setting
-`opengeni.inbox_notice_outcome`, which `notify_user` reads before the post
+`opengeni_inbox.notice_outcome`, which `notify_user` reads before the post
 commits, so an agent is never told that a hidden post was delivered. Each reply
 is a new message, even in the same words.
 

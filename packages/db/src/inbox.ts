@@ -375,7 +375,7 @@ export async function readInboxNoticeOutcome(
 ): Promise<InboxNoticeOutcome | null> {
   const [row] = await rawRows<{ value: string | null }>(
     tx,
-    sql`select current_setting('opengeni.inbox_notice_outcome', true) as value`,
+    sql`select current_setting('opengeni_inbox.notice_outcome', true) as value`,
   );
   const [postedId, outcome] = (row?.value ?? "").split(":");
   return postedId === eventId && outcome && INBOX_NOTICE_OUTCOMES.has(outcome)
