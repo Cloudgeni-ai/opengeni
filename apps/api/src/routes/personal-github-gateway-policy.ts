@@ -508,7 +508,7 @@ async function readPush(
   if (!request || !raw) {
     // A compressed push is inflated only as far as its first bytes.
     const head = raw
-      ? Uint8Array.from(raw.subarray(0, PUSH_HEAD_BYTES))
+      ? new Uint8Array(raw.subarray(0, PUSH_HEAD_BYTES))
       : await gunzipHead(body.bytes, PUSH_HEAD_BYTES);
     return { request: null, head };
   }
