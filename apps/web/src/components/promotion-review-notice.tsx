@@ -96,9 +96,9 @@ export function PromotionReviewNotice({
               card.canVerify
                 ? "Add your own credit or debit card to lift it."
                 : "Ask the organization owner to add their credit or debit card to lift it."
-            } Nothing is charged, and purchased credit isn't affected. A person or card can use Free credit in one organization.`
+            } Enter the number of the physical card: Apple Pay, Google Pay and Link don't lift the hold. Nothing is charged, and purchased credit isn't affected. A person or card can use Free credit in one organization.`
           : !review && cardVerified
-            ? "The card is verified, but it didn't lift the hold on Free credit. The card or its owner may already have used Free credit in another organization. You can buy credit, or request a review."
+            ? "The card is verified, but it didn't lift the hold on Free credit. The card or its owner may already have used Free credit in another organization, or this hold needs a review. You can buy credit, or request a review."
             : `${
                 review
                   ? "Free credit is restricted because repeated claims are suspected. This may be a mistake; you can request a review."
