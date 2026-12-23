@@ -88,8 +88,8 @@ describe("interaction resource routes", () => {
     );
     const route = source.slice(start, source.indexOf("\n  );", start));
     expect(route).toContain("getInteractionInterventionApprovalTarget");
-    expect(route).toContain(
-      'authorizeSession(deps, grant, approvalTarget.sessionId, "session.approval.write")',
+    expect(route).toMatch(
+      /await authorizeSourceSession\(\s*deps,\s*grant,\s*approvalTarget\.sessionId,\s*"session\.approval\.write",?\s*\)/,
     );
     expect(route).toContain("acceptSessionApprovalDecision");
     expect(route).toContain("interactionIntervention:");
