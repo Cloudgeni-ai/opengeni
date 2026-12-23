@@ -99,19 +99,17 @@ Run these on the VM, as a user that can use `sudo`.
    If the ClusterIssuer is refused with a webhook error, cert-manager is still
    starting: wait a minute and apply it again.
 
-3. Download the newest chart. It contains the profiles used below.
+3. Download the newest canary chart, which is built from the main branch. It
+   contains the profiles used below. The newest stable chart (0.23.21)
+   predates this guide and doesn't have them.
 
    ```bash
-   helm pull oci://ghcr.io/cloudgeni-ai/charts/opengeni/opengeni \
+   helm pull oci://ghcr.io/cloudgeni-ai/charts/opengeni/opengeni --devel \
      --untar --untardir opengeni-chart
    CHART=opengeni-chart/opengeni
    helm show chart "$CHART" | grep '^version'   # note it for upgrades
    ls "$CHART/values.self-host.yaml"
    ```
-
-   If `values.self-host.yaml` is missing, that release predates this guide:
-   delete `opengeni-chart` and pull again with `--devel`, which takes the
-   newest canary chart (built from the main branch) instead.
 
 4. Write your settings to `my-values.yaml`. These two are the only required
    ones:
@@ -549,6 +547,11 @@ sign-in rate limit; wait a few minutes and run it again.
 
 ## Upgrade and roll back
 
+An install of 0.23.21 or earlier can't be upgraded directly to a current
+chart: the database migration refuses to start, because it needs a version in
+between first. There is no tested path yet, so stay on your version or set up
+a new install.
+
 Before an upgrade, check the [deployment guide](deployment.md) for notes on
 the new version, such as a maintenance window. Then save the Secrets (see
 [Back up](#back-up)) and the database:
@@ -559,9 +562,8 @@ kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
 ```
 
 1. Delete `opengeni-chart` and download the new chart (step 3 of the
-   install; `--version <version>` picks a given one). If you installed a
-   canary chart with `--devel`, pass `--devel` again until a stable release
-   has the profile.
+   install; replace `--devel` with `--version <version>` to pick a given
+   one).
 2. Run the same install command (step 5). Always pass all three values
    files, in the same order: the chart refuses an upgrade that would leave
    out the profile and delete the database.
