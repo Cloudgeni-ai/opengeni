@@ -1832,26 +1832,30 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // Reuse the blocker receipt and its owner inbox notice. Commit
             // them with the run, so a later fire or an older API reviewer
             // cannot supersede the failure before the owner is told.
-            await reviewScheduledTaskBlockers(tx, run.workspaceId, run.taskId, ({ review, runs }) =>
-              // An event that came back is tried again; its owner hears if that ends.
-              (review && review.state !== "clear") ||
-              runs.some((listed) => listed.id === run.id && listed.gaveBack)
-                ? { kind: "none", reviewedRunId: review?.state === "notified" ? run.id : null }
-                : {
-                    kind: "block",
-                    state: "notified",
-                    reason: SCHEDULED_TASK_DISPATCH_EXHAUSTED,
-                    message: `Opengeni could not start this run after several attempts. Open the automation to see the failed run.${
-                      input.triggerType === "event"
-                        ? " The event that started it wasn't handled and isn't tried again."
-                        : ""
-                    }`,
-                    blockedRunId: run.id,
-                    blockedSince: new Date(run.createdAt),
-                    reviewedRunId: run.id,
-                    notice: null,
-                    requireInboxNotice: true,
-                  },
+            await reviewScheduledTaskBlockers(
+              tx,
+              run.workspaceId,
+              run.taskId,
+              ({ review, runs }) =>
+                // An event that came back is tried again; its owner hears if that ends.
+                (review && review.state !== "clear") ||
+                runs.some((listed) => listed.id === run.id && listed.gaveBack)
+                  ? { kind: "none", reviewedRunId: review?.state === "notified" ? run.id : null }
+                  : {
+                      kind: "block",
+                      state: "notified",
+                      reason: SCHEDULED_TASK_DISPATCH_EXHAUSTED,
+                      message: `Opengeni could not start this run after several attempts. Open the automation to see the failed run.${
+                        input.triggerType === "event"
+                          ? " The event that started it wasn't handled and isn't tried again."
+                          : ""
+                      }`,
+                      blockedRunId: run.id,
+                      blockedSince: new Date(run.createdAt),
+                      reviewedRunId: run.id,
+                      notice: null,
+                      requireInboxNotice: true,
+                    },
             );
           },
         });
