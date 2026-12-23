@@ -60,6 +60,12 @@ export type ConnectorActionInvocation = {
    * the rejected round of a request that asked.
    */
   deliversDecline?: true;
+  /**
+   * This execution carries the person's answer to the question the provider
+   * asked in this round (MCP elicitation). Its outcome can be lost between
+   * attempts, so it is always recorded and runs once.
+   */
+  answersInputRound?: number;
 };
 
 export type PrepareConnectorActionApprovalResult =
@@ -415,6 +421,8 @@ async function insertConnectorActionRequest(
     invocation: ReturnType<typeof durableConnectorActionInvocation>;
     resolved: Exclude<ResolvedConnectorActionPolicy, { managed: false }>;
     status: "pending" | "blocked" | "executing";
+    /** The provider question this first recorded execution answers. */
+    inputRound?: number;
   },
 ): Promise<{
   row: typeof schema.connectorActionRequests.$inferSelect;
@@ -452,6 +460,7 @@ async function insertConnectorActionRequest(
       status: input.status,
       ...(input.status === "executing"
         ? {
+            inputRound: input.inputRound ?? 0,
             executionAttemptId: input.identity.attemptId,
             executionAttemptGeneration: input.identity.executionGeneration,
             executionStartedAt: new Date(),
@@ -1127,7 +1136,10 @@ export async function beginConnectorActionExecution(
         // A recommended Allow with no explicit rule is ordinary tool use, not
         // a reviewed action: no ledger row, audit pair, or row lock. Every Ask,
         // Block, explicit rule, and connector write keeps its execute-once record.
+        // So does a call that carries the person's answer: a later attempt
+        // resumes it, and must not send an answered action twice.
         if (
+          invocation.answersInputRound === undefined &&
           resolved.source === "default" &&
           connectorActionPolicyDecision(resolved) === "allow" &&
           normalized.approvalMode === "connector"
@@ -1156,6 +1168,9 @@ export async function beginConnectorActionExecution(
           invocation: durable,
           resolved,
           status: decision === "ask" ? "pending" : decision === "block" ? "blocked" : "executing",
+          ...(invocation.answersInputRound !== undefined
+            ? { inputRound: invocation.answersInputRound }
+            : {}),
         });
         row = created.row;
         inserted = created.inserted;
@@ -1169,7 +1184,15 @@ export async function beginConnectorActionExecution(
                   ? "connector.action.blocked"
                   : "connector.action.execution_started",
             subjectId: identity.initiator.subjectId,
-            extra: { outcome: decision === "allow" ? "started" : decision },
+            extra: {
+              outcome:
+                decision !== "allow"
+                  ? decision
+                  : invocation.deliversDecline
+                    ? "decline_delivery"
+                    : "started",
+              ...(row.inputRound > 0 ? { inputRound: row.inputRound } : {}),
+            },
           });
         }
       }

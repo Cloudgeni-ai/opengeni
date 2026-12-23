@@ -596,6 +596,23 @@ async function personalGitHubAllRepositoriesDelegation(input: {
   return delegations.length === 1 ? delegations[0]! : null;
 }
 
+/**
+ * The person's own GitHub account can't be used for what the work names, and
+ * stays that way until a person acts: no active account matches its
+ * repositories ("account_inactive"), or what they chose no longer covers it
+ * ("selection_unavailable"). Read from the database only, so
+ * GitHub being unreachable never ends up here.
+ */
+export class PersonalGitHubAccountUnavailableError extends Error {
+  override name = "PersonalGitHubAccountUnavailableError";
+  constructor(
+    message: string,
+    readonly reason: "account_inactive" | "selection_unavailable",
+  ) {
+    super(message);
+  }
+}
+
 async function personalGitHubDelegationFromVisibleConnections(input: {
   db: Database;
   accountId: string;
@@ -622,7 +639,10 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
       ...(input.authoritySelection ? { authoritySelection: input.authoritySelection } : {}),
     });
     if (!all && input.authoritySelection) {
-      throw new Error("personal GitHub connection authority requires selected repositories");
+      throw new PersonalGitHubAccountUnavailableError(
+        "personal GitHub connection authority requires selected repositories",
+        "selection_unavailable",
+      );
     }
     return all;
   }
@@ -662,7 +682,10 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
         },
       );
     }
-    throw new Error("personal GitHub connection authority selection is unavailable");
+    throw new PersonalGitHubAccountUnavailableError(
+      "personal GitHub connection authority selection is unavailable",
+      "account_inactive",
+    );
   }
   const metadata = PersonalGitHubConnectionMetadata.parse(connection.metadata);
   if (metadata.credentialBindingId !== credentialBindingId) {
@@ -680,7 +703,10 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
     selection.credentialBindingId !== credentialBindingId ||
     selection.providerPrincipalId !== metadata.providerPrincipalId
   ) {
-    throw new Error("personal GitHub repository selection changed or is unavailable");
+    throw new PersonalGitHubAccountUnavailableError(
+      "personal GitHub repository selection changed or is unavailable",
+      "selection_unavailable",
+    );
   }
   const selectedById = new Map(
     selection.repositories.map((repository) => [repository.repositoryId, repository]),
@@ -694,7 +720,10 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
       // credentials and tools recheck it live), so admission does not wait
       // on GitHub here.
       if (resource.access === "write" && allRepositoriesAccess !== "write") {
-        throw new Error("personal GitHub repository resource is outside the selected authority");
+        throw new PersonalGitHubAccountUnavailableError(
+          "personal GitHub repository resource is outside the selected authority",
+          "selection_unavailable",
+        );
       }
       const selected = selectedById.get(resource.repositoryId);
       return {
@@ -715,7 +744,10 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
       selected.canonicalUrl !== resource.uri ||
       (resource.access === "write" && selected.selectedAccess !== "write")
     ) {
-      throw new Error("personal GitHub repository resource is outside the selected authority");
+      throw new PersonalGitHubAccountUnavailableError(
+        "personal GitHub repository resource is outside the selected authority",
+        "selection_unavailable",
+      );
     }
     return {
       repositoryId: selected.repositoryId,

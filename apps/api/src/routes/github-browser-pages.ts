@@ -151,6 +151,7 @@ export type GitHubConnectFailure =
   | "forbidden"
   | "policy_denied"
   | "signed_out"
+  | "browser_mismatch"
   | "failed";
 
 const GITHUB_CONNECT_FAILURE_COPY: Record<GitHubConnectFailure, { title: string; body: string }> = {
@@ -177,6 +178,10 @@ const GITHUB_CONNECT_FAILURE_COPY: Record<GitHubConnectFailure, { title: string;
   signed_out: {
     title: "Sign in to continue",
     body: "Your Opengeni sign-in wasn't available when GitHub sent you back. Sign in to Opengeni and select Connect again.",
+  },
+  browser_mismatch: {
+    title: "This connection was started by someone else",
+    body: "It was started in another browser, or this browser is signed in to Opengeni as a different person, so nothing was connected. Sign in as yourself and select Connect again.",
   },
   failed: {
     title: "GitHub couldn't finish connecting",

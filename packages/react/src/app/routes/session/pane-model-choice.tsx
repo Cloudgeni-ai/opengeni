@@ -15,6 +15,7 @@ import {
 } from "../../lib/failed-session-retry";
 import { coveredModelChoice, freeCreditGap } from "../../lib/free-credit-gap";
 import { findPickerRow } from "../../lib/model-policy";
+import { usePublishNextTurnModel } from "../../lib/next-turn-model";
 import { useSessionComposerDelivery } from "../../lib/session-composer-readiness";
 import { bannerFailureEventIds } from "../../lib/timeline-failure-owner";
 import {
@@ -95,6 +96,11 @@ export function usePaneModelChoice({
     [context.client, props.session.workspaceId, props.session.id],
   );
   const composerDraftLoading = composer.draftLoading;
+  // The header's account menu follows this choice.
+  usePublishNextTurnModel(
+    props.session.id,
+    composerDraftLoading ? null : (composerPolicy?.model ?? undefined),
+  );
   const setComposerModel = composer.setModel;
   const setComposerReasoningEffort = composer.setReasoningEffort;
   const setComposerLatencyMode = composer.setLatencyMode;
