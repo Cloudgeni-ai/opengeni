@@ -499,6 +499,57 @@ describe.each(variants)("%s driver over %s", (_build, transport, postgres) => {
       expect(next).toEqual({ value: 1 });
     });
   }, 10_000);
+
+  test("a statement waiting in a transaction settles when its connection dies", async () => {
+    await withDriver(1, async (sql) => {
+      let waiting: Promise<Settled> | undefined;
+      const transaction = sql
+        .begin(async (tx) => {
+          const [{ pid }] = (await tx`select pg_backend_pid() as pid`) as unknown as [
+            { pid: number },
+          ];
+          // Described before it runs, so the next one waits in the transaction.
+          const running = settled(tx`select pg_sleep(1), ${1}::int`);
+          waiting = settled(tx`select 2`);
+          await sent();
+          await shared.admin`select pg_terminate_backend(${pid})`;
+          await running;
+        })
+        .catch((error: { code?: unknown }) => error.code);
+      expect(await transaction).toBe("CONNECTION_CLOSED");
+      expect(await Promise.race([waiting!, pause(2_000).then(() => "pending")])).toHaveProperty(
+        "code",
+      );
+      expect(await settled(sql`select 3`)).toEqual({ value: 3 });
+    });
+  }, 10_000);
+
+  test("a savepoint inside one that ended sends nothing more", async () => {
+    const ended = { code: "TRANSACTION_ENDED" };
+    await withDriver(1, async (sql) => {
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let inner: Promise<unknown> | undefined;
+      const count = await sql.begin(async (tx) => {
+        await tx`create temporary table driver_queue_nested (value int) on commit drop`;
+        await tx
+          .savepoint(async (middle) => {
+            inner = middle.savepoint(async (sp) => {
+              await gate;
+              await sp`insert into driver_queue_nested values (99)`;
+            });
+            inner.catch(() => {});
+            await pause(20);
+            throw new Error("the middle savepoint gave up");
+          })
+          .catch(() => {});
+        release();
+        await expect(inner).rejects.toMatchObject(ended);
+        return settled(tx`select count(*)::int from driver_queue_nested`);
+      });
+      expect(count).toEqual({ value: 0 });
+    });
+  }, 10_000);
 });
 
 test("a caller that gave up gets its own reason, also when its cancel was never sent", async () => {

@@ -504,7 +504,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
    }
  
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c7e998f411560b95c9a8e1ed6a97972c11..713e1b284aa1cc5da8a35bda82e8b03a6ff309e8 100644
+index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c71ab9d1990f4add1a55343b6c15ee6be276c4a9 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -552,7 +552,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..713e1b284aa1cc5da8a35bda82e8b03a
        c.reserved = null
        onopen(c)
      }
-@@ -225,27 +234,41 @@ function Postgres(a, b) {
+@@ -225,35 +234,60 @@ function Postgres(a, b) {
      return sql
  
      function handler(q) {
@@ -584,6 +584,12 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..713e1b284aa1cc5da8a35bda82e8b03a
 -        new Promise((_, reject) => connection.onclose = reject)
 +        new Promise((_, reject) => connection.onclose = closeHandler = err => {
 +          connectionError = err
++          // Statements still waiting here never reach a backend now.
++          while (queries.length) {
++            const q = queries.shift()
++            q.cancelled && q.cancelled.resolve && q.cancelled.resolve()
++            q.reject(err)
++          }
 +          reject(err)
 +        })
        ])
@@ -596,20 +602,22 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..713e1b284aa1cc5da8a35bda82e8b03a
 +      connection && connection.onclose === closeHandler && (connection.onclose = null)
      }
  
-     async function scope(c, fn, name) {
-@@ -254,6 +277,11 @@ function Postgres(a, b) {
+-    async function scope(c, fn, name) {
++    async function scope(c, fn, name, parent) {
+       const sql = Sql(handler)
+       sql.savepoint = savepoint
        sql.prepare = x => prepare = x.replace(/[^a-z0-9$-_. ]/gi)
        let uncaughtError
          , result
-+        // Once its callback settled, a scope sends only the statement that ends
-+        // it. Anything later would run after that, outside this transaction or
-+        // savepoint, on a connection that may serve another caller by then.
-+        , ended = false
 +        , closing = null
++      // Once its callback settled, a scope sends only the statement that ends
++      // it. Anything later would run after that, outside this transaction or
++      // savepoint, on a connection that may serve another caller by then.
++      const self = { ended: false, parent }
  
        name && await sql`savepoint ${ sql(name) }`
        try {
-@@ -262,10 +290,12 @@ function Postgres(a, b) {
+@@ -262,10 +296,12 @@ function Postgres(a, b) {
            Promise.resolve(Array.isArray(x) ? Promise.all(x) : x).then(resolve, reject)
          })
  
@@ -623,7 +631,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..713e1b284aa1cc5da8a35bda82e8b03a
            ? sql`rollback to ${ sql(name) }`
            : sql`rollback`
          )
-@@ -273,14 +303,23 @@ function Postgres(a, b) {
+@@ -273,23 +309,46 @@ function Postgres(a, b) {
        }
  
        if (!name) {
@@ -639,18 +647,27 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..713e1b284aa1cc5da8a35bda82e8b03a
        return result
  
 +      function end() {
-+        ended = true
++        self.ended = true
 +        name || (finished = true)
 +      }
 +
++      // A scope inside one that ended was already rolled back or left with it.
++      function within() {
++        for (let s = parent; s; s = s.parent)
++          if (s.ended) return false
++        return true
++      }
++
        function savepoint(name, fn) {
-+        if (ended || finished)
++        if (self.ended || finished || !within())
 +          return Promise.reject(transactionEnded())
 +
          if (name && Array.isArray(name.raw))
            return savepoint(sql => sql.apply(sql, arguments))
  
-@@ -289,7 +328,14 @@ function Postgres(a, b) {
+         arguments.length === 1 && (fn = name, name = null)
+-        return scope(c, fn, 's' + savepoints++ + (name ? '_' + name : ''))
++        return scope(c, fn, 's' + savepoints++ + (name ? '_' + name : ''), self)
        }
  
        function handler(q) {
@@ -658,14 +675,14 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..713e1b284aa1cc5da8a35bda82e8b03a
 +        // connection has been reused. Never send its rollback/commit there.
 +        if (connectionError) return q.reject(connectionError)
 +        // A savepoint's own end no longer runs once its transaction finished.
-+        if (finished ? !(q === closing && !name) : ended && q !== closing)
++        if (finished ? !(q === closing && !name) : !within() || self.ended && q !== closing)
 +          return q.reject(transactionEnded())
          q.catch(e => uncaughtError || (uncaughtError = e))
 +        if (q.cancelled) return
          c.queue === full
            ? queries.push(q)
            : c.execute(q) || move(c, full)
-@@ -298,11 +344,31 @@ function Postgres(a, b) {
+@@ -298,11 +357,31 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
@@ -700,7 +717,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..713e1b284aa1cc5da8a35bda82e8b03a
    }
  
    function move(c, queue) {
-@@ -330,8 +396,18 @@ function Postgres(a, b) {
+@@ -330,8 +409,18 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -720,7 +737,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..713e1b284aa1cc5da8a35bda82e8b03a
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -341,6 +417,15 @@ function Postgres(a, b) {
+@@ -341,6 +430,15 @@ function Postgres(a, b) {
        : queries.push(query)
    }
  
@@ -736,7 +753,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..713e1b284aa1cc5da8a35bda82e8b03a
    function go(c, query) {
      return c.execute(query)
        ? move(c, busy)
-@@ -349,10 +434,14 @@ function Postgres(a, b) {
+@@ -349,10 +447,14 @@ function Postgres(a, b) {
  
    function cancel(query) {
      return new Promise((resolve, reject) => {
@@ -755,7 +772,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..713e1b284aa1cc5da8a35bda82e8b03a
          : (
            queries.remove(query),
            query.cancelled = true,
-@@ -492,6 +581,7 @@ function parseOptions(a, b) {
+@@ -492,6 +594,7 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -1335,7 +1352,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
    }
  
 diff --git a/src/index.js b/src/index.js
-index c7fba3dace20173f4cb13f3f138bb6d213b43683..ca375e017aae63316853b06d02a6110e03102a9a 100644
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..cdf9927e8ad7133e637a2e8b584d1574200e8355 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -1383,7 +1400,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..ca375e017aae63316853b06d02a6110e
        c.reserved = null
        onopen(c)
      }
-@@ -225,27 +234,41 @@ function Postgres(a, b) {
+@@ -225,35 +234,60 @@ function Postgres(a, b) {
      return sql
  
      function handler(q) {
@@ -1415,6 +1432,12 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..ca375e017aae63316853b06d02a6110e
 -        new Promise((_, reject) => connection.onclose = reject)
 +        new Promise((_, reject) => connection.onclose = closeHandler = err => {
 +          connectionError = err
++          // Statements still waiting here never reach a backend now.
++          while (queries.length) {
++            const q = queries.shift()
++            q.cancelled && q.cancelled.resolve && q.cancelled.resolve()
++            q.reject(err)
++          }
 +          reject(err)
 +        })
        ])
@@ -1427,20 +1450,22 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..ca375e017aae63316853b06d02a6110e
 +      connection && connection.onclose === closeHandler && (connection.onclose = null)
      }
  
-     async function scope(c, fn, name) {
-@@ -254,6 +277,11 @@ function Postgres(a, b) {
+-    async function scope(c, fn, name) {
++    async function scope(c, fn, name, parent) {
+       const sql = Sql(handler)
+       sql.savepoint = savepoint
        sql.prepare = x => prepare = x.replace(/[^a-z0-9$-_. ]/gi)
        let uncaughtError
          , result
-+        // Once its callback settled, a scope sends only the statement that ends
-+        // it. Anything later would run after that, outside this transaction or
-+        // savepoint, on a connection that may serve another caller by then.
-+        , ended = false
 +        , closing = null
++      // Once its callback settled, a scope sends only the statement that ends
++      // it. Anything later would run after that, outside this transaction or
++      // savepoint, on a connection that may serve another caller by then.
++      const self = { ended: false, parent }
  
        name && await sql`savepoint ${ sql(name) }`
        try {
-@@ -262,10 +290,12 @@ function Postgres(a, b) {
+@@ -262,10 +296,12 @@ function Postgres(a, b) {
            Promise.resolve(Array.isArray(x) ? Promise.all(x) : x).then(resolve, reject)
          })
  
@@ -1454,7 +1479,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..ca375e017aae63316853b06d02a6110e
            ? sql`rollback to ${ sql(name) }`
            : sql`rollback`
          )
-@@ -273,14 +303,23 @@ function Postgres(a, b) {
+@@ -273,23 +309,46 @@ function Postgres(a, b) {
        }
  
        if (!name) {
@@ -1470,18 +1495,27 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..ca375e017aae63316853b06d02a6110e
        return result
  
 +      function end() {
-+        ended = true
++        self.ended = true
 +        name || (finished = true)
 +      }
 +
++      // A scope inside one that ended was already rolled back or left with it.
++      function within() {
++        for (let s = parent; s; s = s.parent)
++          if (s.ended) return false
++        return true
++      }
++
        function savepoint(name, fn) {
-+        if (ended || finished)
++        if (self.ended || finished || !within())
 +          return Promise.reject(transactionEnded())
 +
          if (name && Array.isArray(name.raw))
            return savepoint(sql => sql.apply(sql, arguments))
  
-@@ -289,7 +328,14 @@ function Postgres(a, b) {
+         arguments.length === 1 && (fn = name, name = null)
+-        return scope(c, fn, 's' + savepoints++ + (name ? '_' + name : ''))
++        return scope(c, fn, 's' + savepoints++ + (name ? '_' + name : ''), self)
        }
  
        function handler(q) {
@@ -1489,14 +1523,14 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..ca375e017aae63316853b06d02a6110e
 +        // connection has been reused. Never send its rollback/commit there.
 +        if (connectionError) return q.reject(connectionError)
 +        // A savepoint's own end no longer runs once its transaction finished.
-+        if (finished ? !(q === closing && !name) : ended && q !== closing)
++        if (finished ? !(q === closing && !name) : !within() || self.ended && q !== closing)
 +          return q.reject(transactionEnded())
          q.catch(e => uncaughtError || (uncaughtError = e))
 +        if (q.cancelled) return
          c.queue === full
            ? queries.push(q)
            : c.execute(q) || move(c, full)
-@@ -298,11 +344,31 @@ function Postgres(a, b) {
+@@ -298,11 +357,31 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
@@ -1531,7 +1565,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..ca375e017aae63316853b06d02a6110e
    }
  
    function move(c, queue) {
-@@ -330,8 +396,18 @@ function Postgres(a, b) {
+@@ -330,8 +409,18 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -1551,7 +1585,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..ca375e017aae63316853b06d02a6110e
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -341,6 +417,15 @@ function Postgres(a, b) {
+@@ -341,6 +430,15 @@ function Postgres(a, b) {
        : queries.push(query)
    }
  
@@ -1567,7 +1601,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..ca375e017aae63316853b06d02a6110e
    function go(c, query) {
      return c.execute(query)
        ? move(c, busy)
-@@ -349,10 +434,14 @@ function Postgres(a, b) {
+@@ -349,10 +447,14 @@ function Postgres(a, b) {
  
    function cancel(query) {
      return new Promise((resolve, reject) => {
@@ -1586,7 +1620,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..ca375e017aae63316853b06d02a6110e
          : (
            queries.remove(query),
            query.cancelled = true,
-@@ -492,6 +581,7 @@ function parseOptions(a, b) {
+@@ -492,6 +594,7 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
