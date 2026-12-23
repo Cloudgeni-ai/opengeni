@@ -1,17 +1,14 @@
-# Scoped knowledge provenance foundation
+# Knowledge scopes and Document authority
 
-> **After migration 0461:** Provider/source/object/version and ACL records still bound connector retention. The separate entity/claim authoring lane is historical; canonical Knowledge entries own new retained content and relationships. See [Knowledge and Agent learning](knowledge.md) for the current runtime. The older model below documents historical storage and receipts.
-
-This internal, provider-neutral persistence foundation records durable
-source/version provenance and normalized claims. It is **not** a connector,
-document API, second memory system, policy engine, or prompt-composition path.
+Who may see a Document and its chunks. Knowledge entries have their own page,
+[Knowledge and Agent learning](knowledge.md). The first Knowledge store, which
+kept sources, claims and reviews in tables of its own under the same scopes, is
+gone (migration 2153).
 
 Canonical implementation:
 
 - scope contract: `packages/contracts/src/scoped-knowledge.ts`
-- Drizzle declarations: `packages/db/src/scoped-knowledge-schema.ts`
-- PostgreSQL invariants: the `opengeni_private.scoped_knowledge_scope_*`
-  functions in the migration baseline
+- PostgreSQL predicate: `opengeni_private.scoped_knowledge_scope_visible`
 
 ## Authority boundaries
 
@@ -23,25 +20,21 @@ Three scope tuples are supported:
   anchored to the current workspace.
 
 These are the only authority boundaries. Document bases and user-created
-collections are optional organization only, never security scopes. Every
-future upload or connector ingestion must choose exactly one of the three
-authorities; the shared parsing/chunking/embedding pipeline does not create a
-fourth authority.
+collections are optional organization only, never security scopes. Every upload
+chooses exactly one of the three authorities; the shared
+parsing/chunking/embedding pipeline does not create a fourth authority.
 
-Every new tenant table uses the existing transaction-local
-`opengeni.account_id`, `opengeni.workspace_id`, and `opengeni.subject_id` GUCs.
-All are `FORCE ROW LEVEL SECURITY`. Missing or wrong GUCs fail closed. A worker,
-connector, MCP server, or service identity never substitutes for the initiating
-human on personal reads or writes. Insert policies bind human provenance to the
-current subject and allow service-only organization/workspace writes only when
-no initiating subject is present. Composite account/workspace foreign keys
-prevent cross-organization workspace anchors even for malformed direct SQL.
+The predicate reads the transaction-local `opengeni.account_id`,
+`opengeni.workspace_id`, and `opengeni.subject_id` GUCs, and the tables it
+protects have `FORCE ROW LEVEL SECURITY`. Missing or wrong GUCs fail closed. A
+worker, MCP server, or service identity never substitutes for the initiating
+human on personal reads or writes.
 
 `documents.acl_tags` remain caller-supplied retrieval filters. They are not read
-or stored by this foundation and confer no authorization.
+by the predicate and confer no authorization.
 
-Migration 0165 projects this same authority tuple onto `documents` and
-`document_chunks`. Legacy workspace documents deterministically remain
+Migration 0165 put this authority tuple on `documents` and `document_chunks`.
+Legacy workspace documents deterministically remain
 workspace authority. Legacy private documents become personal authority bound
 to their original workspace and existing creator; migration 0126 already
 rejects an empty private creator, so ambiguous rows never widen. New document
@@ -66,78 +59,6 @@ an organization-authority document requires organization administration: an
 exact `account:admin` account grant, or an active organization owner or admin
 proven by the canonical human session; workspace-admin permission expansion is
 not account-wide publication authority.
-
-## Source and lifecycle ledgers
-
-The source side records:
-
-- `knowledge_providers`: immutable provider/external-tenant identity;
-- `knowledge_sources`: immutable external source identity plus current ACL,
-  sync, and lifecycle generations;
-- `knowledge_source_acl_versions`: append-only evidence-time ACL snapshots;
-- `knowledge_sync_runs`: idempotent started/succeeded/failed sync receipts;
-- `knowledge_source_objects`: stable external object identity and tombstone;
-- `knowledge_document_versions`: immutable content/version observations;
-- `knowledge_lifecycle_events`: append-only delete, revoke, restore, ACL, sync,
-  and version-pointer evidence.
-
-Integration Knowledge sync was removed (see [Knowledge](knowledge.md)), so no
-provider writes new source or sync rows. The ledgers stay so imported
-documents keep their provenance, ACL evidence and lifecycle history.
-
-Mutable heads are not directly updateable by `opengeni_app`. Target-schema
-security-definer functions lock the exact row, recheck live GUC authority,
-apply expected-generation compare-and-swap, and append the lifecycle evidence in
-the same transaction. Head triggers also require the active writer to be the
-exact security-definer function owner, so a caller cannot forge the local
-mutation GUCs even if table privileges are accidentally broadened. Runtime
-privileges remain `SELECT, INSERT` for ordinary
-foundation tables and `SELECT` only for lifecycle events; no new table grants
-runtime `UPDATE` or `DELETE`.
-
-Insert-time triggers also lock the referenced source/object and require the
-next exact ACL, sync, or document-version generation. A direct insert cannot
-reserve a future generation, start from a tombstone, or create a stale orphan
-that blocks the canonical writer.
-
-Deletion and revocation are tombstones. Ordinary upsert and stale generation
-writers cannot reactivate them. Restore is an explicit lifecycle transition
-that advances the generation; old versions and evidence remain immutable.
-
-## Normalized knowledge
-
-The normalized side records:
-
-- typed entities and collision-safe aliases;
-- canonical facts (subject, predicate, object hash);
-- immutable explicit/inferred claims with confidence and effective time;
-- append-only supersession/conflict links;
-- append-only supporting/contradicting document-version evidence;
-- append-only proposed/approved/rejected/revoked human review events;
-- immutable policy/preference **proposals**.
-
-Facts are identity, not authority. Claims are not directly model-visible. A
-change proposal cannot activate a workspace instruction-policy head, create an
-active preference registry head, or write an active `knowledge_memories` row.
-The governed workspace write adapter may materialize it as an **inactive**
-instruction-policy or preference proposal, retaining the proposal UUID as
-provenance. A later separately authorized human flow must review and activate
-the exact immutable destination revision through its existing lifecycle.
-
-Documents, claims, and proposals remain RAG/governance evidence. None is
-automatically composed into a system prompt.
-
-## Writes
-
-No product code writes these tables any more, apart from the lifecycle and
-connector retention routines in the database. Rows that exist stay readable
-under their scope, and every retained row carries its operation identity and
-input hash. `knowledge_operation_receipts` holds the accepted operation ids
-from the time of the repository API, which has been removed.
-
-Migration 0154 is maintenance-only because it expands the exact runtime-role
-table and grant contract; old application sessions must be stopped for the
-cutover.
 
 ## Document authority
 

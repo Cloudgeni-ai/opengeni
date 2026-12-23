@@ -60,7 +60,6 @@ export const LEARNING_REFUSAL_MESSAGES: ReadonlyMap<string, LearningRefusalClass
   ["Knowledge learning is Off for this task", LEARNING_OFF],
   ["Instruction learning is Off", LEARNING_OFF],
   ["Learning is Off; durable Skill changes are refused", LEARNING_OFF],
-  ["governed-learning source is off", LEARNING_OFF],
 
   // Genuine authority refusals.
   ["Agents cannot approve their own Knowledge", NOT_PERMITTED],
@@ -87,14 +86,11 @@ export const LEARNING_REFUSAL_MESSAGES: ReadonlyMap<string, LearningRefusalClass
   ["organization workspace inventory authority required", NOT_PERMITTED],
   ["Skill has another distribution owner; release it before permanent removal", NOT_PERMITTED],
   ["Removal requires explicit exact deletion approval", NOT_PERMITTED],
-  ["governed-learning Task-note authority was revoked", NOT_PERMITTED],
-  ["governed-learning document authority was revoked", NOT_PERMITTED],
   // Internal guards no ordinary agent call reaches. If one ever fires it is
   // shown, so the defect is visible rather than retried forever.
   ["Source preparation is limited to its retained original", NOT_PERMITTED],
   ["A removal proposal cannot be activated as Skill content", NOT_PERMITTED],
   ["instruction-policy head deletion requires governed-learning capability", NOT_PERMITTED],
-  ["service Knowledge review requires exact governed-learning capability", NOT_PERMITTED],
 
   // Corrections: cited evidence readers of the destination couldn't see.
   ["Knowledge evidence has not been published", correction("evidence_not_shared")],
@@ -115,32 +111,10 @@ export const LEARNING_REFUSAL_MESSAGES: ReadonlyMap<string, LearningRefusalClass
     "Task-note promotion requires an exact agent and note version",
     correction("reference_unavailable"),
   ],
-  ["Exact human confirmation unavailable", correction("reference_unavailable")],
-  ["Migrated confirmation content unavailable", correction("reference_unavailable")],
-  ["Migrated confirmation evidence changed", correction("reference_unavailable")],
-  ["Migrated confirmation evidence unavailable", correction("reference_unavailable")],
-  ["No migrated Knowledge confirmation matches this claim", correction("reference_unavailable")],
-  ["No imported instruction matches this confirmation", correction("reference_unavailable")],
-  ["governed-learning Knowledge claim is unavailable", correction("reference_unavailable")],
-  [
-    "governed-learning instruction-policy draft is unavailable",
-    correction("reference_unavailable"),
-  ],
   [
     "governed-learning instruction-policy proposal is unavailable",
     correction("reference_unavailable"),
   ],
-  ["governed-learning preference proposal is unavailable", correction("reference_unavailable")],
-  ["governed-learning preference revision is unavailable", correction("reference_unavailable")],
-  ["governed-learning rollback target is unavailable", correction("reference_unavailable")],
-  ["confirmable evaluator receipt is unavailable", correction("reference_unavailable")],
-  [
-    "exact inactive instruction-policy proposal is unavailable",
-    correction("reference_unavailable"),
-  ],
-  ["exact inactive preference proposal is unavailable", correction("reference_unavailable")],
-  ["human confirmation for this proposal is unavailable", correction("reference_unavailable")],
-  ["human confirmation requires exact Task-note evidence", correction("reference_unavailable")],
   ["Skill revision unavailable", correction("reference_unavailable")],
   ["Skill confirmation source unavailable", correction("reference_unavailable")],
   ["Skill source is not installed in this workspace", correction("reference_unavailable")],
@@ -167,8 +141,6 @@ export const LEARNING_REFUSAL_MESSAGES: ReadonlyMap<string, LearningRefusalClass
   ["Learning accepted turn unavailable", FENCE],
   ["Learning session unavailable", FENCE],
   ["Learning scheduled run unavailable", FENCE],
-  ["Legacy confirmation requires an exact agent attempt", FENCE],
-  ["Legacy instruction confirmation requires exact tenant and agent authority", FENCE],
   ["Instruction changes require exact tenant scope", FENCE],
   ["Skill lifecycle requires exact tenant context", FENCE],
   ["Skill workspace unavailable", FENCE],
@@ -189,11 +161,6 @@ export const LEARNING_REFUSAL_MESSAGES: ReadonlyMap<string, LearningRefusalClass
   ["personal document resolve initiating human mismatch", FENCE],
   ["personal document resolve scope mismatch", FENCE],
   ["personal document snapshot collection is incomplete", FENCE],
-  ["governed-learning activation requires exact tenant authority", FENCE],
-  ["governed-learning activation attempt is unavailable", FENCE],
-  ["governed-learning activation session is unavailable", FENCE],
-  ["governed-learning activation turn is unavailable", FENCE],
-  ["governed-learning proposal lineage changed after evaluation", FENCE],
   ["governed-learning workspace is unavailable", FENCE],
   ["workspace kind authority required", FENCE],
 ]);

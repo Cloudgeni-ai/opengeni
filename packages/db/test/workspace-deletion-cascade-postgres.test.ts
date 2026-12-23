@@ -324,32 +324,12 @@ describe("deleting a workspace", () => {
     ).rejects.toBe(rollback);
   }, 120_000);
 
-  test("removes retained scoped knowledge and Memory history", async () => {
-    const { accountId, workspaceId } = await seedAccount("retained knowledge");
-    const scopeKey = `workspace:${workspaceId}:-`;
+  test("removes retained Memory history", async () => {
+    const { accountId, workspaceId } = await seedAccount("retained Memory");
     const hash = "c".repeat(64);
-    const entityId = crypto.randomUUID();
     const memoryId = crypto.randomUUID();
     const relatedMemoryId = crypto.randomUUID();
     const eventId = crypto.randomUUID();
-    await shared.admin`
-      insert into knowledge_entities (
-        id, account_id, scope_kind, scope_workspace_id, scope_key, entity_type,
-        normalized_key, display_name, operation_id, input_hash, actor_kind, actor_subject_id
-      ) values (
-        ${entityId}, ${accountId}, 'workspace', ${workspaceId}, ${scopeKey}, 'project',
-        'apollo', 'Apollo', ${`entity-${entityId}`}, ${hash}, 'service', 'service:test'
-      )`;
-    await shared.admin`
-      insert into knowledge_facts (
-        account_id, scope_kind, scope_workspace_id, scope_key, subject_entity_id,
-        predicate_key, object_kind, object_value, object_hash, operation_id, input_hash,
-        actor_kind, actor_subject_id
-      ) values (
-        ${accountId}, 'workspace', ${workspaceId}, ${scopeKey}, ${entityId},
-        'status', 'text', '"active"'::jsonb, ${hash}, ${`fact-${entityId}`}, ${hash},
-        'service', 'service:test'
-      )`;
     // Memory history is no longer written by any release; seed it the way an
     // older release left it, without the guards that now reject new rows.
     await shared.admin.begin(async (sql) => {
@@ -377,9 +357,6 @@ describe("deleting a workspace", () => {
 
     // Retained history stays immutable outside a workspace deletion.
     await expect(
-      shared.admin`delete from knowledge_entities where id = ${entityId}`,
-    ).rejects.toMatchObject({ code: "55000" });
-    await expect(
       shared.admin`delete from knowledge_memory_lifecycle_events where id = ${eventId}`,
     ).rejects.toMatchObject({ code: "55000" });
 
@@ -391,9 +368,7 @@ describe("deleting a workspace", () => {
     expect(await workspaceRowCount(workspaceId)).toBe(0);
     const [remaining] = await shared.admin<Array<{ count: number }>>`
       select
-        (select count(*) from knowledge_entities where scope_workspace_id = ${workspaceId})
-        + (select count(*) from knowledge_facts where scope_workspace_id = ${workspaceId})
-        + (select count(*) from knowledge_memories where workspace_id = ${workspaceId})
+        (select count(*) from knowledge_memories where workspace_id = ${workspaceId})
         + (select count(*) from knowledge_memory_lifecycle_events where workspace_id = ${workspaceId})
         + (select count(*) from knowledge_memory_relationships where workspace_id = ${workspaceId})
         AS count`;

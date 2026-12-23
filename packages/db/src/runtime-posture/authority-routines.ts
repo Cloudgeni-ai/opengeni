@@ -583,7 +583,7 @@ export const RETIRING_SUBSCRIPTION_TARGET_ROUTINES: ReadonlySet<string> = new Se
   "capture_legacy_codex_turn_sources(uuid, uuid)",
 ]);
 
-/** They go together with the tables of the first Knowledge store. Nothing calls them since 2152. */
+/** 2153 drops them together with the tables of the first Knowledge store. */
 export const RETIRING_SCOPED_KNOWLEDGE_ROUTINES: ReadonlySet<string> = new Set([
   "knowledge_entry_confirm_legacy(uuid, uuid, jsonb, jsonb)",
   "knowledge_source_sync_lock_authority(uuid, uuid, uuid)",

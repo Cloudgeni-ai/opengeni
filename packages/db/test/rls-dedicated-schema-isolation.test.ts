@@ -32,10 +32,8 @@ import {
   RUNTIME_TARGET_SCHEMA_PUBLIC_POLICY_PREDICATE_ROUTINES,
   rlsStrategyFor,
   resolveCompanyBrainContextSelection,
-  setSubjectRlsContext,
   transitionSessionVisibility,
   updateOrganizationPrivateSessionSettings,
-  withRlsContext,
   withSessionRlsActorContext,
   withWorkspaceRls,
   type Database,
@@ -43,11 +41,8 @@ import {
 } from "../src/index";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import {
-  insertKnowledgeSource,
-  insertKnowledgeSourceObject,
-} from "./helpers/scoped-knowledge-rows";
 import { RETIRING_FEATURE_TABLES } from "../src/runtime-posture/retiring-features";
+import { RETIRING_SCOPED_KNOWLEDGE_ROUTINES } from "../src/runtime-posture/authority-routines";
 
 // The decisive migration-replay and RLS-isolation proof that the existing
 // suites do NOT cover: a NON-OWNER role (`opengeni_app`) under FORCE RLS, in a
@@ -634,6 +629,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
       ...RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES.filter(
         (name) =>
           !name.includes("variable_set") &&
+          !RETIRING_SCOPED_KNOWLEDGE_ROUTINES.has(name) &&
           name !== "resolve_workspace_codex_subscription_source(uuid, uuid)" &&
           name !== "capture_legacy_codex_turn_sources(uuid, uuid)",
       ).map((name) => ({
@@ -753,36 +749,12 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
       delete: false,
     });
     for (const tableName of [
-      "knowledge_lifecycle_events",
       "knowledge_memory_lifecycle_events",
       "knowledge_memory_relationships",
     ]) {
       expect(posture.tables.find((table) => table.name === tableName)).toMatchObject({
         select: true,
         insert: false,
-        update: false,
-        delete: false,
-      });
-    }
-    for (const tableName of [
-      "knowledge_change_proposals",
-      "knowledge_claim_evidence",
-      "knowledge_claim_relations",
-      "knowledge_claim_reviews",
-      "knowledge_claims",
-      "knowledge_document_versions",
-      "knowledge_entities",
-      "knowledge_entity_aliases",
-      "knowledge_facts",
-      "knowledge_providers",
-      "knowledge_source_acl_versions",
-      "knowledge_source_objects",
-      "knowledge_sources",
-      "knowledge_sync_runs",
-    ]) {
-      expect(posture.tables.find((table) => table.name === tableName)).toMatchObject({
-        select: true,
-        insert: true,
         update: false,
         delete: false,
       });
@@ -851,46 +823,6 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
       lifecycle_execute: true,
       snapshot_execute: true,
     });
-
-    const knowledgeFunctions = await admin<
-      Array<{
-        name: string;
-        security_definer: boolean;
-        app_execute: boolean;
-        public_execute: boolean;
-        settings: string[] | null;
-      }>
-    >`
-      SELECT
-        procedure.proname AS name,
-        procedure.prosecdef AS security_definer,
-        has_function_privilege('opengeni_app', procedure.oid, 'EXECUTE') AS app_execute,
-        exists (
-          select 1
-          from aclexplode(coalesce(procedure.proacl, acldefault('f', procedure.proowner))) acl
-          where acl.grantee = 0 and acl.privilege_type = 'EXECUTE'
-        ) AS public_execute,
-        procedure.proconfig AS settings
-      FROM pg_proc procedure
-      JOIN pg_namespace namespace ON namespace.oid = procedure.pronamespace
-      WHERE namespace.nspname = ${SCHEMA}
-        AND procedure.proname IN (
-          'scoped_knowledge_apply_lifecycle',
-          'scoped_knowledge_advance_source_acl',
-          'scoped_knowledge_complete_sync',
-          'scoped_knowledge_advance_object_version',
-          'scoped_knowledge_guard_acl_insert',
-          'scoped_knowledge_guard_sync_insert',
-          'scoped_knowledge_guard_version_insert'
-        )
-      ORDER BY procedure.proname`;
-    expect(knowledgeFunctions).toHaveLength(7);
-    for (const routine of knowledgeFunctions) {
-      expect(routine.security_definer).toBe(true);
-      expect(routine.public_execute).toBe(false);
-      expect(routine.settings).toContain(`search_path=${SCHEMA}, pg_catalog, pg_temp`);
-      expect(routine.app_execute).toBe(!routine.name.includes("_guard_"));
-    }
 
     const taskNoteFunctions = await admin<
       Array<{
@@ -1189,68 +1121,6 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
       await app.end();
     }
   }, 180_000);
-
-  test("migrate-then-provision grants the exact target-schema knowledge authority lock", async () => {
-    if (!available) return;
-    expect(appRoleExistedBeforeMigration).toBe(false);
-
-    const [routine] = await admin<
-      Array<{
-        arguments: string;
-        securityDefiner: boolean;
-        appExecute: boolean;
-        publicExecute: boolean;
-        settings: string[] | null;
-      }>
-    >`
-      SELECT
-        pg_catalog.oidvectortypes(procedure.proargtypes) AS arguments,
-        procedure.prosecdef AS "securityDefiner",
-        has_function_privilege('opengeni_app', procedure.oid, 'EXECUTE') AS "appExecute",
-        exists (
-          SELECT 1
-          FROM aclexplode(coalesce(procedure.proacl, acldefault('f', procedure.proowner))) acl
-          WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
-        ) AS "publicExecute",
-        procedure.proconfig AS settings
-      FROM pg_proc procedure
-      JOIN pg_namespace namespace ON namespace.oid = procedure.pronamespace
-      WHERE namespace.nspname = ${SCHEMA}
-        AND procedure.proname = 'knowledge_source_sync_lock_authority'`;
-    expect(routine).toEqual({
-      arguments: "uuid, uuid, uuid",
-      securityDefiner: true,
-      appExecute: true,
-      publicExecute: false,
-      settings: [`search_path=${SCHEMA}, pg_catalog, pg_temp`],
-    });
-
-    const workspace = await freshWorkspace();
-    const subjectId = `knowledge-lock-${crypto.randomUUID()}`;
-    const context = {
-      ...workspace,
-      actor: { kind: "human" as const, subjectId, initiatingHumanSubjectId: subjectId },
-    };
-    const label = crypto.randomUUID();
-    const { source } = await insertKnowledgeSource(db, context, {
-      label,
-      scope: { kind: "workspace", workspaceId: workspace.workspaceId, subjectId: null },
-      providerKey: "google-drive",
-      sourceKind: "google-drive",
-    });
-    const object = await insertKnowledgeSourceObject(db, context, { label, source });
-
-    await withRlsContext(db, workspace, async (scopedDb) => {
-      await setSubjectRlsContext(scopedDb, subjectId);
-      await scopedDb.execute(sql`
-        SELECT knowledge_source_sync_lock_authority(
-          ${workspace.accountId}::uuid,
-          ${source.id}::uuid,
-          ${object.id}::uuid
-        )
-      `);
-    });
-  });
 
   test("migrate-then-provision lets the runtime manage a workspace's own members", async () => {
     if (!available) return;

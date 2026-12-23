@@ -1,4 +1,5 @@
 import type postgres from "postgres";
+import { installLegacyVersionVisible } from "./first-knowledge-store";
 import { historicalKnowledgeSql } from "./knowledge-historical";
 
 /** Capture the real pre-batch reader in a rolled-back disposable-fixture repair. */
@@ -7,6 +8,7 @@ export async function installPreBatchKnowledgeBaseline(admin: postgres.Sql, appU
   const start = unified.indexOf("CREATE FUNCTION knowledge_entry_read(");
   const end = unified.indexOf("\nEND $$;", start);
   if (start < 0 || end < 0) throw new Error("Original Knowledge reader missing");
+  await installLegacyVersionVisible(admin);
   const [metadata] = await admin`SELECT pg_get_userbyid(p.proowner) AS owner,n.nspname AS schema
     FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
     WHERE p.oid='knowledge_entry_read(uuid,uuid,jsonb,jsonb)'::regprocedure`;

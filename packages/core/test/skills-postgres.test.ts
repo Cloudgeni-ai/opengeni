@@ -56,14 +56,6 @@ import {
   saveSkill,
 } from "../src/domain/skills";
 import { serializeHumanInputRequests } from "../../runtime/src/run-events";
-import {
-  advanceKnowledgeObjectVersion,
-  advanceKnowledgeSourceAcl,
-  insertKnowledgeChangeProposal,
-  insertKnowledgeClaimWithEvidence,
-  insertKnowledgeSource,
-  insertKnowledgeSourceObject,
-} from "../../db/test/helpers/scoped-knowledge-rows";
 
 let shared: SharedTestDatabase | null = null;
 let adminClient: DbClient | null = null;
@@ -112,8 +104,7 @@ async function expectDatabaseGuard(operation: Promise<unknown>, message: string)
   expect(rejected).toBe(true);
 }
 
-async function seedOrgScopedCompanyBrainReceipt(
-  db: Database,
+async function seedCompanyBrainReceipt(
   admin: postgres.Sql,
   input: {
     accountId: string;
@@ -126,59 +117,22 @@ async function seedOrgScopedCompanyBrainReceipt(
     attemptId: string;
   },
 ) {
-  const scope = { kind: "organization" as const, workspaceId: null, subjectId: null };
-  const context = {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    actor: {
-      kind: "human" as const,
-      subjectId: input.actorSubjectId,
-      initiatingHumanSubjectId: input.actorSubjectId,
-    },
-  };
-  const label = `receipt-${crypto.randomUUID()}`;
-  const { source } = await insertKnowledgeSource(db, context, { label, scope });
-  const acl = await advanceKnowledgeSourceAcl(db, context, {
-    operationId: `${label}-acl`,
-    source,
-    audience: scope,
-    expectedAclGeneration: 0,
-  });
-  const object = await insertKnowledgeSourceObject(db, context, { label, source });
-  const version = await advanceKnowledgeObjectVersion(db, context, {
-    operationId: `${label}-version`,
-    object,
-    acl,
-    expectedVersionGeneration: 0,
-  });
-  const { claim, evidence } = await insertKnowledgeClaimWithEvidence(db, context, {
-    label,
-    scope,
-    version,
-  });
-  const proposal = await insertKnowledgeChangeProposal(db, context, {
-    label,
-    claim,
-    evidence,
-    targetKind: "preference",
-    targetScope: "organization",
-    targetKey: "legacy-company-brain",
-    content: "Historical company-brain preference proposal",
-  });
   const [event] =
     await admin`SELECT id FROM preference_registry_events WHERE preference_id=${input.preferenceId} AND type='proposal_created'`;
   if (!event) throw new Error("expected proposal_created event");
   const receiptId = crypto.randomUUID();
+  // The proposal it names went with the first Knowledge store (2153).
+  const proposalId = crypto.randomUUID();
   await admin`INSERT INTO company_brain_preference_proposal_receipts (
       id, account_id, workspace_id, operation_id, input_hash, knowledge_proposal_id,
       preference_id, revision_id, creation_event_id, session_id, turn_id, attempt_id,
       execution_generation, actor_subject_id, initiating_human_subject_id)
     VALUES (
-      ${receiptId}, ${input.accountId}, ${input.workspaceId}, ${crypto.randomUUID()}, ${version.contentSha256},
-      ${proposal.id}, ${input.preferenceId}, ${input.revisionId}, ${event.id},
+      ${receiptId}, ${input.accountId}, ${input.workspaceId}, ${crypto.randomUUID()}, ${"d".repeat(64)},
+      ${proposalId}, ${input.preferenceId}, ${input.revisionId}, ${event.id},
       ${input.sessionId}, ${input.turnId}, ${input.attemptId}, 1,
       ${input.actorSubjectId}, ${input.actorSubjectId})`;
-  return { receiptId, proposalId: proposal.id };
+  return { receiptId };
 }
 beforeAll(async () => {
   const adminUrl = process.env.OPENGENI_SKILLS_TEST_ADMIN_URL;
@@ -2153,10 +2107,7 @@ describe("unified Skill real PostgreSQL lifecycle", () => {
       shared!
         .admin`DELETE FROM skill_config_conversion_receipts WHERE workspace_id=${human.workspaceId}`.execute(),
     ).rejects.toThrow("immutable");
-    // Workspace-scoped knowledge_change_proposals still RESTRICT workspace
-    // delete (pre-Skill residual, not widened). Bind the historical receipt to
-    // an organization-scoped proposal so 0431 CASCADE can remove it.
-    const companyBrain = await seedOrgScopedCompanyBrainReceipt(client.db, shared!.admin, {
+    const companyBrain = await seedCompanyBrainReceipt(shared!.admin, {
       accountId: human.accountId,
       workspaceId: human.workspaceId,
       actorSubjectId: human.actor.subjectId,
@@ -2242,10 +2193,6 @@ describe("unified Skill real PostgreSQL lifecycle", () => {
       await shared!
         .admin`SELECT id FROM company_brain_preference_proposal_receipts WHERE id=${companyBrain.receiptId}`,
     ).toHaveLength(0);
-    expect(
-      await shared!
-        .admin`SELECT id FROM knowledge_change_proposals WHERE id=${companyBrain.proposalId}`,
-    ).toHaveLength(1);
     expect(
       await shared!
         .admin`SELECT id FROM preference_registry_preferences WHERE id=${sibling.skillId}`,

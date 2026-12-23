@@ -16,8 +16,6 @@ import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture/maintenance-p
 const WRITE_ROUTINES = [
   "knowledge_entry_apply",
   "knowledge_entry_prepare_file",
-  "knowledge_entry_confirm_legacy",
-  "knowledge_instruction_confirm_legacy",
   "agent_instruction_apply",
   "skill_apply_lifecycle",
 ];

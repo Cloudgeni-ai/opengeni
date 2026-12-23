@@ -789,7 +789,9 @@ legacy Memory content and IDs, restrictive scopes, source versions, provenance,
 relationships and lifecycle evidence. Resolved legacy sources and claims become
 canonical source/finding/group records. Unresolved authority does not become a
 shared record. Old Memory authoring and competing retrieval endpoints are retired;
-old tables remain immutable historical evidence and compatibility references.
+the old Memory tables remain immutable historical evidence. The tables of the
+first Knowledge store (sources, claims, reviews and proposals) are gone since
+migration 2153.
 
 Legacy workspace learning mode maps to instruction/Skill defaults. Explicit
 Memory opt-outs map to Knowledge Off. Historical per-record learning source
@@ -834,6 +836,74 @@ ALTER TABLE knowledge_document_versions
   ENABLE TRIGGER knowledge_document_versions_immutable;
 ALTER TABLE knowledge_document_versions FORCE ROW LEVEL SECURITY;
 ALTER TABLE knowledge_entries FORCE ROW LEVEL SECURITY;
+COMMIT;
+```
+
+Run the migrations again afterwards.
+
+### Claims that exist nowhere else
+
+The first Knowledge store kept claims with their reviews. Approved claims became
+Knowledge entries, Skills or instructions. Migration 2153 drops that store and
+keeps the receipts. It stops with two numbers, and nothing changes, when a claim
+would be lost: one that was applied to a Skill or an instruction that is gone
+without a removal receipt, or one that was approved but neither applied nor moved
+to an entry.
+
+List them as the owner of the database's tables, with the text each one holds:
+
+```sql
+BEGIN;
+ALTER TABLE knowledge_claims NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_claim_reviews NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_facts NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_change_proposals NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_entries NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE governed_learning_activation_receipts NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE preference_registry_revisions NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE workspace_instruction_policy_revisions NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE skill_write_receipts NO FORCE ROW LEVEL SECURITY;
+SELECT claim.id, claim.scope_kind, claim.scope_workspace_id, applied.destination,
+  fact.predicate_key, fact.object_value, proposal.content
+FROM knowledge_claims claim
+LEFT JOIN knowledge_facts fact ON fact.id = claim.fact_id
+LEFT JOIN knowledge_change_proposals proposal ON proposal.claim_id = claim.id
+LEFT JOIN governed_learning_activation_receipts applied ON applied.claim_id = claim.id
+WHERE (
+    SELECT review.state FROM knowledge_claim_reviews review
+    WHERE review.claim_id = claim.id ORDER BY review.review_revision DESC LIMIT 1
+  ) = 'approved'
+  AND (applied.id IS NOT NULL OR NOT EXISTS (
+    SELECT 1 FROM knowledge_entries WHERE legacy_claim_id = claim.id))
+  AND NOT EXISTS (
+    SELECT 1 FROM preference_registry_revisions WHERE id = applied.destination_revision_id)
+  AND NOT EXISTS (
+    SELECT 1 FROM workspace_instruction_policy_revisions
+    WHERE id = applied.destination_revision_id)
+  AND NOT EXISTS (
+    SELECT 1 FROM skill_write_receipts removal
+    WHERE removal.account_id = claim.account_id AND removal.receipt ->> 'removed' = 'true'
+      AND removal.receipt ->> 'skillId' = applied.destination_proposal_id::text);
+ROLLBACK;
+```
+
+Save what you want to keep as an ordinary Knowledge entry, Skill or instruction.
+Then record for every listed claim that the old copy is no longer wanted, with
+your own user in place of `user:you`:
+
+```sql
+BEGIN;
+ALTER TABLE knowledge_claims NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_claim_reviews NO FORCE ROW LEVEL SECURITY;
+INSERT INTO knowledge_claim_reviews (account_id, scope_kind, scope_workspace_id,
+  scope_subject_id, scope_key, claim_id, state, reason, operation_id, input_hash,
+  actor_kind, actor_subject_id, initiating_human_subject_id)
+SELECT account_id, scope_kind, scope_workspace_id, scope_subject_id, scope_key, id,
+  'revoked', 'Read before the first Knowledge store was dropped, and not kept.',
+  'drop-first-knowledge-store:' || id, input_hash, 'human', 'user:you', 'user:you'
+FROM knowledge_claims WHERE id IN ('00000000-0000-0000-0000-000000000000');
+ALTER TABLE knowledge_claim_reviews FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_claims FORCE ROW LEVEL SECURITY;
 COMMIT;
 ```
 
