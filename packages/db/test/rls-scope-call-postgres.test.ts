@@ -132,6 +132,40 @@ test("a call runs in its tenant and actor scope with one statement and one wait"
   expect((await callInRlsScope<Seen>(db, tenantB, probe()))?.workspace).toBe(tenantB.workspaceId);
 });
 
+test("a call refused as stale runs in its own tenant, not in a transaction queued behind it", async () => {
+  // Another result type makes the statement stale on connections that prepared it.
+  const returning = async (type: string) => {
+    await shared.admin.unsafe(`
+      drop function if exists scope_call_probe_workspace();
+      create function scope_call_probe_workspace() returns ${type} language sql volatile
+        as $$ select to_json(current_setting('opengeni.workspace_id', true))::${type} $$;
+      grant execute on function scope_call_probe_workspace() to opengeni_app;`);
+  };
+  const call = () => callInRlsScope<string>(db, tenantA, sql`scope_call_probe_workspace()`);
+  const transaction = () =>
+    withRlsContext(db, tenantB, async (tx) => {
+      const [seen] = await rawRows<{ workspace: string }>(
+        tx,
+        sql`select current_setting('opengeni.workspace_id') as workspace`,
+      );
+      return seen!.workspace;
+    });
+  await returning("json");
+  await call();
+  await transaction();
+  await returning("jsonb");
+  // One connection, so BEGIN and its scope are sent before the call is refused.
+  proxy.reset();
+  const calling = call();
+  for (let step = 0; step < 20; step += 1) await Promise.resolve();
+  const running = transaction();
+  const [called, seen] = await Promise.all([calling, running]);
+  expect(proxy.statements()[0]).toContain("scope_call_probe_workspace()");
+  expect(proxy.statements()[1]).toStartWith("begin");
+  expect(seen).toBe(tenantB.workspaceId);
+  expect(called).toBe(tenantA.workspaceId);
+});
+
 test("a call leaves no tenant or actor behind on its connection", async () => {
   await withSessionRlsActorContext({ subjectId: "service:probe" }, () =>
     callInRlsScope<Seen>(db, tenantA, probe()),
