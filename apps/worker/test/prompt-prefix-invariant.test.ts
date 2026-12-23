@@ -1156,6 +1156,28 @@ for (const wire of WIRES) {
         ]);
       }, 60_000);
     }
+    if (["codex-subscription", "openai", "azure-openai", "xai-subscription"].includes(wire.name)) {
+      test("a Responses checkpoint changes nothing in the previous body but appended input and the answer's settings", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const [previous, checkpoint] = chat.requests.slice(-2).map((request) => request.body);
+        // How the answer is produced and returned, not what the model reads:
+        // the tools stay declared and none may be called.
+        const answer = ["max_output_tokens", "tool_choice", "stream", "store"];
+        const changed = [...new Set([...Object.keys(previous!), ...Object.keys(checkpoint!)])]
+          .filter((key) => JSON.stringify(previous![key]) !== JSON.stringify(checkpoint![key]))
+          .filter((key) => !answer.includes(key));
+        expect(changed).toEqual(["input"]);
+        expect(checkpoint!.tool_choice).toBe("none");
+        const before = previous!.input as unknown[];
+        expect(JSON.stringify((checkpoint!.input as unknown[]).slice(0, before.length))).toBe(
+          JSON.stringify(before),
+        );
+      }, 60_000);
+    }
     for (const [name, earlierPrompt] of [
       ["a compaction checkpoint extends the previous request", false],
       [
