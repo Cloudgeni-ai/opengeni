@@ -36,6 +36,32 @@ export function withSubscriptionAccountAdministrators<T>(
   return accountAdministratorResolver.run(resolver, fn);
 }
 
+declare const resolvedBeforeTransaction: unique symbol;
+
+/** Who administers, with the request's account:admin proof for them, if any. */
+export type SubscriptionAdministration = Readonly<{
+  accountId: string;
+  subjectId: string;
+  stamp: SubscriptionAccountAdministratorStamp | null;
+  /** Only `resolveSubscriptionAdministration` makes one. */
+  [resolvedBeforeTransaction]: true;
+}>;
+
+/**
+ * Ask the request for its account:admin proof. Call it before opening the
+ * administration transaction: the resolver may read the caller's access on
+ * the pool, and a transaction that waits for a second connection can leave
+ * every connection waiting for another one.
+ */
+export async function resolveSubscriptionAdministration(input: {
+  accountId: string;
+  subjectId: string;
+}): Promise<SubscriptionAdministration> {
+  const { accountId, subjectId } = input;
+  const stamp = (await accountAdministratorResolver.getStore()?.({ accountId, subjectId })) ?? null;
+  return Object.freeze({ accountId, subjectId, stamp }) as SubscriptionAdministration;
+}
+
 /**
  * Set the acting subject of a subscription administration transaction and,
  * when the request proves account:admin for exactly this account and subject,
@@ -46,10 +72,10 @@ export function withSubscriptionAccountAdministrators<T>(
  */
 export async function setSubscriptionAdministrationSubject(
   tx: Database,
-  input: { accountId: string; subjectId: string },
+  administration: SubscriptionAdministration,
 ): Promise<boolean> {
-  await setSubjectRlsContext(tx, input.subjectId);
-  return await recordSubscriptionAccountAdministrator(tx, input);
+  await setSubjectRlsContext(tx, administration.subjectId);
+  return await recordSubscriptionAccountAdministrator(tx, administration);
 }
 
 /**
@@ -58,16 +84,13 @@ export async function setSubscriptionAdministrationSubject(
  */
 export async function recordSubscriptionAccountAdministrator(
   tx: Database,
-  input: { accountId: string; subjectId: string },
+  { accountId, subjectId, stamp }: SubscriptionAdministration,
 ): Promise<boolean> {
-  const resolver = accountAdministratorResolver.getStore();
-  if (!resolver) return false;
-  const stamp = await resolver({ accountId: input.accountId, subjectId: input.subjectId });
   if (
     !stamp ||
     stamp.permission !== "account:admin" ||
-    stamp.accountId !== input.accountId ||
-    stamp.actorSubjectId !== input.subjectId
+    stamp.accountId !== accountId ||
+    stamp.actorSubjectId !== subjectId
   ) {
     return false;
   }

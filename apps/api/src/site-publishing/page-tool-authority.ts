@@ -1,6 +1,7 @@
 import type { AccessGrant } from "@opengeni/contracts";
 import { hasPermission, type ApiRouteDeps, type SiteSessionOrigin } from "@opengeni/core";
 import {
+  type Database,
   getPublishedSiteVersion,
   getWorkspaceGrant,
   subjectHasLiveWorkspaceAuthorityInScope,
@@ -53,13 +54,15 @@ export async function authorizePublishedSiteTools(
 ): Promise<PublishedSiteToolAuthorization> {
   const denied = () =>
     siteNotAvailableForViewer("workspace_tools", "Workspace tools require workspace membership");
-  const read = async () => {
-    const host = await requireServedSiteRuntimeHost(deps, domain, fields.host);
-    const viewer = await resolveSiteRuntimeViewer(deps, host, fields);
+  // On `db` alone: inside a caller's transaction every read uses its connection.
+  const read = async (db: Database) => {
+    const live = { ...deps, db };
+    const host = await requireServedSiteRuntimeHost(live, domain, fields.host);
+    const viewer = await resolveSiteRuntimeViewer(live, host, fields);
     if (viewer.kind !== "member" || !viewer.subjectId || !viewer.sessionId) throw denied();
     const scope = { ...host.scope, subjectId: viewer.subjectId };
     const grant = await withWorkspaceSubjectRls(
-      deps.db,
+      db,
       scope.workspaceId,
       scope.subjectId,
       async (tx) => {
@@ -73,12 +76,12 @@ export async function authorizePublishedSiteTools(
     if (!grant || !hasPermission(grant.permissions, "workspace:read")) throw denied();
     return { host, viewer, grant };
   };
-  const initial = await read();
+  const initial = await read(deps.db);
   const { host, grant } = initial;
   const version = await getPublishedSiteVersion(deps.db, host.scope, host.site.id, host.versionId);
   if (!version) throw new HTTPException(403, { message: "site_tool_not_authorized" });
-  const reauthorize = async () => {
-    const live = await read();
+  const reauthorize = async (db: Database = deps.db) => {
+    const live = await read(db);
     if (
       live.host.site.id !== host.site.id ||
       live.host.versionId !== version.id ||
@@ -99,11 +102,11 @@ export async function authorizePublishedSiteTools(
   authorities.set(authorization, {
     requestedTools: version.requestedTools,
     origin: { siteId: host.site.id, versionId: version.id, title: host.site.title },
-    reauthorize,
-    readVersion: async (_db, caller, siteId, versionId) => {
+    reauthorize: () => reauthorize(),
+    readVersion: async (db, caller, siteId, versionId) => {
       if (caller !== grant || siteId !== host.site.id || versionId !== version.id)
         throw new HTTPException(403, { message: "site_tool_not_authorized" });
-      await reauthorize();
+      await reauthorize(db);
       return { status: "active", version };
     },
   });

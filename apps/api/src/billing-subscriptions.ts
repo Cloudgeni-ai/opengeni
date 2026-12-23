@@ -168,8 +168,8 @@ export class StripeSubscriptions {
     }
   }
 
-  private async paidPlan(key: string) {
-    const { plans } = await this.store.catalog();
+  private async paidPlan(store: Pick<SubscriptionStore, "catalog">, key: string) {
+    const { plans } = await store.catalog();
     const plan = plans.find((candidate) => candidate.key === key && selfServicePlan(candidate));
     if (!plan) throw new HTTPException(422, { message: "plan is not available for self-service" });
     const price = await this.stripe.prices.retrieve(plan.stripePriceId!);
@@ -237,7 +237,7 @@ export class StripeSubscriptions {
     promotionCode?: string | undefined;
   }) {
     this.requireEnabled();
-    const plan = await this.paidPlan(input.planKey);
+    const plan = await this.paidPlan(this.store, input.planKey);
     const promotionCodeId = input.promotionCode
       ? await this.planPromotionCode(input.promotionCode, plan.stripeProductId)
       : undefined;
@@ -437,10 +437,10 @@ export class StripeSubscriptions {
       "upgrade",
       input,
       async (tx) => {
-        const target = await this.paidPlan(input.planKey);
+        const target = await this.paidPlan(tx, input.planKey);
         const subscription = await this.current(tx, input.accountId);
         const item = subscriptionItem(subscription);
-        const previous = planForExistingPrice((await this.store.catalog()).plans, item.price.id);
+        const previous = planForExistingPrice((await tx.catalog()).plans, item.price.id);
         if (!previous || target.monthlyPriceMicros! <= previous.monthlyPriceMicros!) {
           throw new HTTPException(422, { message: "upgrade requires a higher-priced plan" });
         }
@@ -508,10 +508,10 @@ export class StripeSubscriptions {
       "change",
       input,
       async (tx) => {
-        const target = await this.paidPlan(input.planKey);
+        const target = await this.paidPlan(tx, input.planKey);
         const subscription = await this.current(tx, input.accountId);
         const item = subscriptionItem(subscription);
-        const previous = planForExistingPrice((await this.store.catalog()).plans, item.price.id);
+        const previous = planForExistingPrice((await tx.catalog()).plans, item.price.id);
         if (
           !previous ||
           target.monthlyPriceMicros! >= previous.monthlyPriceMicros! ||
@@ -726,7 +726,7 @@ export class StripeSubscriptions {
     // checkout. Later invoice.paid re-reads the active provider state normally.
     if (subscription.status === "incomplete") return;
     const item = subscriptionItem(subscription);
-    const plan = planForExistingPrice((await this.store.catalog()).plans, item.price.id);
+    const plan = planForExistingPrice((await tx.catalog()).plans, item.price.id);
     if (!plan)
       throw new Error(`Subscription ${subscription.id} price is not in the self-service catalog`);
     if (

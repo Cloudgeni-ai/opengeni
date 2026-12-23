@@ -407,6 +407,11 @@ Settled-owner recovery re-inspects original dispatch and atomically closes
 only the exact current owner under control and physical/inference writer fences,
 committing quiescence receipt, same-turn recovery and durable wake.
 
+A transaction uses one connection for all its work. Code inside it reads
+through its handle, or gets what it needs before the transaction opens; it
+never waits for a read on the pool. Enough transactions that each hold one
+connection and wait for a second would block each other.
+
 Idle [omits grace](run-lifecycle.md), retaining durable fences.
 
 ### 3.3 Logical turns and physical attempts are different

@@ -18,6 +18,7 @@ import {
   readOrgAgentPublishedVersion,
   readOrgAgentPublishOperation,
   readOrgAgentVersion,
+  type OrgAgentRuntimeVersion,
   updateOrgAgentPublishOperation,
 } from "@opengeni/db";
 import { recordOrgAgentPublishMove } from "@opengeni/observability";
@@ -111,14 +112,12 @@ export function createOrgAgentPublishMoveActivities(
       if (!to) return { ...result, done: true, superseded: true };
       const toConfig = parseOrgAgentVersionConfig(to.config);
       const fromConfigs = new Map<number, OrgAgentVersionConfig | null>();
-      const fromConfig = async (version: number) => {
+      const fromConfig = async (
+        version: number,
+        read: (version: number) => Promise<OrgAgentRuntimeVersion | null>,
+      ) => {
         if (!fromConfigs.has(version)) {
-          const row = await readOrgAgentVersion(db, {
-            accountId: input.accountId,
-            workspaceId: null,
-            agentId: input.agentId,
-            version,
-          });
+          const row = await read(version);
           let config: OrgAgentVersionConfig | null = null;
           try {
             config = row ? parseOrgAgentVersionConfig(row.config) : null;

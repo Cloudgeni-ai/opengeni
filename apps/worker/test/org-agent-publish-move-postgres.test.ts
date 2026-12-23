@@ -28,7 +28,8 @@ beforeAll(async () => {
   const db = await acquireSharedTestDatabase("org-agent-publish-move");
   if (!db) throw new Error("test postgres unavailable");
   shared = db;
-  client = createDb(db.appUrl);
+  // One connection: a transaction that waits for a second one hangs its test.
+  client = createDb(db.appUrl, { max: 1 });
 }, 180_000);
 afterAll(async () => {
   await client?.close();

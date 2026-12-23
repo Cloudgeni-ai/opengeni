@@ -87,7 +87,8 @@ beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("published-sites");
   if (!acquired) throw new Error("Published Sites tests require real PostgreSQL");
   shared = acquired;
-  db = createDb(shared.appUrl);
+  // One connection: a transaction that waits for a second one hangs its test.
+  db = createDb(shared.appUrl, { max: 1 });
 }, 180_000);
 afterAll(async () => {
   await db?.close();
