@@ -720,8 +720,9 @@ permissions. A name collision or invalid definition is not a capacity hit.
 connected but whose whole tool list was unavailable, at most once per server and
 turn attempt, required servers included. `reason` is one of `auth_needed`,
 `destination_blocked`, `too_large`, `timeout`, `unreachable`, `invalid_result`,
-`server_error` or `other`; `origin` is `platform` or `customer`. A failure to connect
-is `mcp_connect_failed`, not a lost list.
+`server_error` or `other`; a list that fails after its first page can count as
+`other`, because the Agents SDK drops the cause. `origin` is `platform` or
+`customer`. A failure to connect is `mcp_connect_failed`, not a lost list.
 
 Each count has one `mcp tool list unavailable` log line with `reason`,
 `mcpServerOrigin`, `mcpServerKey` and `turnKey`. Both keys are one-way hashes and

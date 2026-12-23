@@ -68,7 +68,7 @@ const ENTRIES: Record<string, unknown> = {
 };
 
 function startServer(modern: boolean) {
-  const state = { pages: [[]] as unknown[][], handshakes: 0 };
+  const state = { pages: [[]] as unknown[][], handshakes: 0, eventStream: false };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -104,10 +104,14 @@ function startServer(modern: boolean) {
       }
       if (body.method === "tools/list") {
         const page = Number(body.params?.cursor ?? 0);
-        return reply({
+        const answer = reply({
           tools: state.pages[page],
           ...(modern ? { ttlMs: 0, cacheScope: "private" } : {}),
           ...(page + 1 < state.pages.length ? { nextCursor: String(page + 1) } : {}),
+        });
+        if (!state.eventStream) return answer;
+        return new Response(`event: message\ndata: ${await answer.text()}\n\n`, {
+          headers: { "content-type": "text/event-stream" },
         });
       }
       return Response.json({
@@ -211,5 +215,47 @@ for (const [era, server] of Object.entries(servers)) {
     expect(await throughOpengeni(server.url)).toEqual([]);
     server.state.pages = [[FIRST], [{ name: 7 }], [LAST]];
     expect(JSON.stringify(await throughOpengeni(server.url))).toBe(JSON.stringify([FIRST, LAST]));
+    for (const pages of [
+      [[], [FIRST, LAST]],
+      [[null], [FIRST, LAST]],
+      [[FIRST, LAST], [null]],
+      [[FIRST, LAST], [null], []],
+    ]) {
+      server.state.pages = pages;
+      expect(JSON.stringify(await throughOpengeni(server.url))).toBe(JSON.stringify([FIRST, LAST]));
+    }
+    server.state.pages = [[], []];
+    expect(await throughOpengeni(server.url)).toEqual([]);
+  });
+
+  test(`${era} era: a paged list with malformed tools and no valid one fails, wherever they are`, async () => {
+    const bad = { name: 7 };
+    for (const pages of [
+      [[bad], [bad]],
+      [[bad], []],
+      [[], [bad]],
+      [[bad], [], []],
+    ]) {
+      server.state.pages = pages;
+      await expect(throughOpengeni(server.url)).rejects.toThrow();
+    }
+  });
+
+  test(`${era} era: a schema too deep to check costs only its own tool, over an event stream too`, async () => {
+    let schema: Record<string, unknown> = { type: "object" };
+    for (let depth = 0; depth < 5_000; depth += 1)
+      schema = { type: "object", properties: { a: schema } };
+    server.state.pages = [[FIRST, { name: "deep", inputSchema: schema }, LAST]];
+    for (const eventStream of [false, true]) {
+      server.state.eventStream = eventStream;
+      try {
+        const listed = (await throughOpengeni(server.url)) as { name: string }[];
+        // The 2026 check does not look inside a schema, so it keeps the tool.
+        const names = listed.map((tool) => tool.name);
+        expect(names).toEqual(era === "2025" ? ["first", "last"] : ["first", "deep", "last"]);
+      } finally {
+        server.state.eventStream = false;
+      }
+    }
   });
 }
