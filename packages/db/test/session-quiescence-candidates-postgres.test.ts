@@ -11,7 +11,10 @@ import {
 } from "../src";
 import {
   sessionAttemptPendingWritersSql,
+  sessionMayAwaitQuiescenceSql,
+  sessionMayHaveClosedAttemptAwaitingQuiescenceSql,
   sessionPendingWriterAttemptIdsSql,
+  sessionQuiescenceCandidateAttemptIdsSql,
 } from "../src/session-attempt-writers";
 import { sqlParameterLiteral } from "./helpers/sql-literal";
 
@@ -302,6 +305,110 @@ type PlanNode = Record<string, unknown> & { Plans?: PlanNode[] };
 function nodes(root: PlanNode): PlanNode[] {
   return [root, ...(root.Plans ?? []).flatMap(nodes)];
 }
+
+/** The gate spelled out from the two documented fragments: a closed,
+ * unquiesced candidate exists, and the session may await a receipt. */
+function composedGateSql(scope: Fixture["scope"]) {
+  return sql`select exists (
+      select 1
+      from ${sessionQuiescenceCandidateAttemptIdsSql(scope)} as candidate(id)
+      join session_turn_attempts closed_attempt on closed_attempt.id = candidate.id
+      where closed_attempt.workspace_id = ${scope.workspaceId}
+        and closed_attempt.session_id = ${scope.sessionId}
+        and closed_attempt.state = 'closed'
+        and closed_attempt.quiesced_at is null
+    ) and ${sessionMayAwaitQuiescenceSql(scope)} as possible`;
+}
+
+test("the receipt gate agrees with its two fragments in every combination of session state", async () => {
+  const possible = { true: 0, false: 0 };
+  for (const writerKind of [null, "attempt", "process-admission", "active-process"] as const) {
+    const ctx = await fixture();
+    if (writerKind) await writer(ctx, writerKind);
+    const oldest = ctx.rows[0]!.id;
+    const newest = ctx.rows.at(-1)!.id;
+    for (const interruption of [null, "pending", "settled", "rejected_stale"] as const) {
+      for (const newestState of ["running", "closed"] as const) {
+        for (const outcome of ["completed", "interrupted_recoverable"] as const) {
+          for (const quiesced of ["none", "oldest", "newest", "all"] as const) {
+            await shared.admin.begin(async (tx) => {
+              await tx`set local session_replication_role = replica`;
+              await tx`delete from session_attempt_interruptions where session_id = ${ctx.session.id}`;
+              if (interruption) {
+                await tx`insert into session_attempt_interruptions ${tx({
+                  account_id: ctx.grant.accountId,
+                  workspace_id: ctx.grant.workspaceId,
+                  session_id: ctx.session.id,
+                  operation_id: crypto.randomUUID(),
+                  attempt_id: oldest,
+                  kind: "steer",
+                  control_revision: 0,
+                  state: interruption,
+                })}`;
+              }
+              await tx`update session_turn_attempts set quiesced_at = case
+                  when ${quiesced} = 'all' or (${quiesced} = 'oldest' and id = ${oldest})
+                    or (${quiesced} = 'newest' and id = ${newest}) then now() end
+                where session_id = ${ctx.session.id}`;
+              await tx`update session_turn_attempts set state = ${newestState},
+                  outcome = ${newestState === "closed" ? outcome : null},
+                  closed_at = case when ${newestState} = 'closed' then now() end,
+                  quiesced_at = case when ${newestState} = 'closed' then quiesced_at end
+                where id = ${newest}`;
+            });
+            const [gate, composed] = await withWorkspaceSubjectRls(
+              client.db,
+              ctx.grant.workspaceId,
+              ctx.grant.subjectId,
+              async (db) => [
+                (await db.execute(sessionMayHaveClosedAttemptAwaitingQuiescenceSql(ctx.scope)))[0],
+                (await db.execute(composedGateSql(ctx.scope)))[0],
+              ],
+            );
+            expect({ writerKind, interruption, newestState, outcome, quiesced, ...gate }).toEqual({
+              writerKind,
+              interruption,
+              newestState,
+              outcome,
+              quiesced,
+              ...composed,
+            });
+            possible[String(gate!.possible) as "true" | "false"] += 1;
+          }
+        }
+      }
+    }
+  }
+  // Both answers must occur often, or the comparison proves nothing.
+  expect(possible.true).toBeGreaterThan(20);
+  expect(possible.false).toBeGreaterThan(20);
+}, 180_000);
+
+test("the receipt gate reads each protected row set once", async () => {
+  const ctx = await fixture();
+  const gateQueries: { query: string; parameters: unknown[] }[] = [];
+  const driver = (client.db as unknown as { $client: postgres.Sql }).$client;
+  const previous = driver.options.debug;
+  driver.options.debug = (_id, query, parameters) => {
+    if (query.includes("as possible")) gateQueries.push({ query, parameters });
+  };
+  try {
+    expect(await observe(ctx)).toEqual({ kind: "idle" });
+  } finally {
+    driver.options.debug = previous;
+  }
+  expect(gateQueries).toHaveLength(1);
+  // Every reference repeats the table's row-security policies in the plan, and
+  // planning them is most of this query's cost.
+  const references = (table: string) =>
+    gateQueries[0]!.query.match(new RegExp(`(from|join) ${table}\\b`, "g"))?.length ?? 0;
+  expect({
+    attempts: references("session_turn_attempts"),
+    interruptions: references("session_attempt_interruptions"),
+    admissions: references("sandbox_workspace_mutation_admissions"),
+    processes: references("sandbox_retained_processes"),
+  }).toEqual({ attempts: 2, interruptions: 1, admissions: 2, processes: 2 });
+});
 
 test("the real work peek evaluates writer subqueries only for candidates in a long idle session", async () => {
   const ctx = await fixture(1200);
