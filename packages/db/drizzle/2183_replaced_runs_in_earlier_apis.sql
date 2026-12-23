@@ -11,7 +11,8 @@
 --   thread, so the newer run's answer never reaches it.
 --
 -- Both rules hold here for every release's write. The current release already
--- leaves these runs out by itself, so neither trigger changes what it writes.
+-- leaves these runs out by itself, so the triggers don't change what it writes,
+-- except that a thread whose chat became private stays open too.
 -- The triggers are SECURITY INVOKER, read only what the writing statement
 -- could read under its own row security, and never fail the write. JIT is off:
 -- row security inflates the cost estimate, and compiling would take far longer
@@ -116,7 +117,7 @@ BEGIN
       AND done.sequence > OLD.last_delivered_session_event_sequence
       AND done.sequence <= NEW.last_delivered_session_event_sequence
       AND (done.type IN ('turn.failed', 'turn.cancelled')
-        OR (done.type = 'turn.completed' AND btrim(coalesce(done.payload ->> 'output', '')) <> ''))
+        OR (done.type = 'turn.completed' AND coalesce(done.payload ->> 'output', '') ~ '\S'))
       AND (done.turn_association IS NULL OR done.turn_association = 'current')
       AND done.duplicate_of_event_id IS NULL
   ) ended;

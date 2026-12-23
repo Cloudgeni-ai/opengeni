@@ -233,6 +233,37 @@ test("real failures and stops among replaced runs still tell the owner and close
   }
 });
 
+test("only a turn that answered with text closes the thread beside a replaced run", async () => {
+  for (const { db } of writers) {
+    for (const [output, state] of [
+      ["\n", "open"],
+      ["The queue is empty.\n", "cancelled"],
+    ] as const) {
+      const scheduled = await scheduleWithThread();
+      scheduled.sequence += 1;
+      await installed.admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        await sql`
+          insert into session_events (account_id, workspace_id, session_id, turn_id, sequence, type,
+            turn_association, payload)
+          values (${workspace.accountId}, ${workspace.workspaceId},
+            ${scheduled.task.reusableSessionId}, ${crypto.randomUUID()}, ${scheduled.sequence},
+            'turn.completed', 'current', jsonb_build_object('output', ${output}::text))`;
+      });
+      await settleRuns(scheduled, REPLACED);
+      expect(await closeAsEarlierApi(db, scheduled)).toBe(state);
+    }
+  }
+});
+
+test("the triggers never compile their queries", async () => {
+  const functions = await installed.admin<{ jit: boolean }[]>`
+    select 'jit=off' = any(proconfig) as jit from pg_proc
+    where proname in ('blocker_review_leaves_out_replaced_runs_v1',
+      'slack_delivery_stays_open_for_newer_run_v1')`;
+  expect(functions.map(({ jit }) => jit)).toEqual([true, true]);
+});
+
 test("a trigger that can't read what it needs leaves the earlier API's write as it is", async () => {
   // Reviewed while readable by the caller, then hidden from the trigger alone.
   const scheduled = await scheduleWithThread();
