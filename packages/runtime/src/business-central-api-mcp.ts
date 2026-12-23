@@ -1,8 +1,4 @@
-import {
-  MCP_TOOL_RECOMMENDED_PERMISSION_META_KEY,
-  type McpServerConnectionRef,
-  type ToolAuthNeededPayload,
-} from "@opengeni/contracts";
+import { type McpServerConnectionRef, type ToolAuthNeededPayload } from "@opengeni/contracts";
 import {
   businessCentralApiBase,
   businessCentralEnvironment,
@@ -21,6 +17,7 @@ import {
 } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
 import { encodeQueryPath } from "./dataverse-web-api-mcp";
+import { businessRecordTool, type BusinessRecordTool } from "./business-record-tool";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 import { recordList, stringOrEmpty, decodedUriComponent } from "@opengeni/contracts/values";
 import { withoutODataMetadata } from "./odata-rows";
@@ -49,11 +46,6 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u;
 const ENTITY_PATH =
   /^[A-Za-z_][A-Za-z0-9_]{0,127}(?:\([0-9a-fA-F-]{36}\)\/[A-Za-z_][A-Za-z0-9_]{0,127}){0,3}$/u;
 
-type BusinessCentralTool = Awaited<ReturnType<MCPServer["listTools"]>>[number] & {
-  annotations: Record<string, boolean>;
-  _meta?: Record<string, unknown>;
-};
-
 const company = {
   type: "string",
   maxLength: 128,
@@ -75,37 +67,15 @@ const recordShape = {
 };
 const recordId = { type: "string", description: "The record's id (GUID).", pattern: GUID.source };
 
-function tool(
-  name: string,
-  description: string,
-  properties: Record<string, unknown>,
-  required: string[],
-  effect: "read" | "write" | "delete",
-): BusinessCentralTool {
-  return {
-    name,
-    description,
-    inputSchema: { type: "object", properties, required, additionalProperties: false },
-    annotations: {
-      readOnlyHint: effect === "read",
-      destructiveHint: effect === "delete",
-      idempotentHint: effect !== "write",
-      openWorldHint: true,
-    },
-    // Changes to business records ask first unless the workspace chooses otherwise.
-    ...(effect === "read" ? {} : { _meta: { [MCP_TOOL_RECOMMENDED_PERMISSION_META_KEY]: "ask" } }),
-  } as BusinessCentralTool;
-}
-
-export const BUSINESS_CENTRAL_API_TOOLS: readonly BusinessCentralTool[] = Object.freeze([
-  tool(
+export const BUSINESS_CENTRAL_API_TOOLS: readonly BusinessRecordTool[] = Object.freeze([
+  businessRecordTool(
     "business_central_list_companies",
     "Lists the companies in the connected Business Central environment: id, name and display name.",
     {},
     [],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "business_central_list_entities",
     `Lists the entity sets of the Business Central API (customers, vendors, items, salesOrders, salesInvoices, purchaseInvoices, generalLedgerEntries, …). Filter with search; at most ${ENTITY_LIST_LIMIT} are returned.`,
     {
@@ -118,7 +88,7 @@ export const BUSINESS_CENTRAL_API_TOOLS: readonly BusinessCentralTool[] = Object
     [],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "business_central_describe_entity",
     "Describes one entity set: its key, each property's type and length, choice (enum) values, navigation properties for $expand, and the actions a record supports (for example post on salesInvoices).",
     {
@@ -132,7 +102,7 @@ export const BUSINESS_CENTRAL_API_TOOLS: readonly BusinessCentralTool[] = Object
     ["entity"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "business_central_query",
     "Reads Business Central data in one company with an OData query relative to the company, for example customers?$select=number,displayName,balanceDue&$filter=balanceDue gt 0&$orderby=balanceDue desc&$top=10, salesInvoices?$filter=status eq 'Open'&$expand=salesInvoiceLines or items(<id>). Pass a returned nextLink as path to read the next page.",
     {
@@ -153,28 +123,28 @@ export const BUSINESS_CENTRAL_API_TOOLS: readonly BusinessCentralTool[] = Object
     ["path"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "business_central_create_record",
     "Creates a record in one company and returns it.",
     { company, entity: entityPath, record: recordShape },
     ["entity", "record"],
     "write",
   ),
-  tool(
+  businessRecordTool(
     "business_central_update_record",
     "Updates fields of an existing record and returns it. Only the given fields change.",
     { company, entity: entityPath, id: recordId, record: recordShape },
     ["entity", "id", "record"],
     "write",
   ),
-  tool(
+  businessRecordTool(
     "business_central_delete_record",
     "Deletes a record permanently.",
     { company, entity: entityPath, id: recordId },
     ["entity", "id"],
     "delete",
   ),
-  tool(
+  businessRecordTool(
     "business_central_run_action",
     "Runs an action on a record, for example post or send on salesInvoices, shipAndInvoice on salesOrders, or makeInvoice on salesQuotes; business_central_describe_entity lists each entity's actions.",
     {
