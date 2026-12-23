@@ -109,8 +109,12 @@ function writeAtomic(path: string, data: string | Buffer, flush: boolean, keepOl
   } catch (caught) {
     if (kept) {
       // Nothing was replaced, so the old file goes back to having only its own name.
-      if (existsSync(path)) rmSync(keepOld, { force: true });
-      else renameSync(keepOld, path);
+      try {
+        if (existsSync(path)) rmSync(keepOld, { force: true });
+        else renameSync(keepOld, path);
+      } catch {
+        // Another program holds it. The copy stays, and the next try uses the same name.
+      }
     }
     throw caught;
   }
@@ -155,6 +159,8 @@ export class AccountStore {
   private state: AccountsState;
   /** Files that exist but couldn't be read (in full): set aside, never overwritten. */
   private readonly unread = new Set<string>();
+  /** The name each of them is set aside under, the same until that worked. */
+  private readonly copies = new Map<string, string>();
   /** Whether `accounts.json` was read in full or saved since the app started. */
   private listed: boolean;
   /** Accounts removed since the app started, which no file may bring back. */
@@ -384,11 +390,13 @@ export class AccountStore {
 
   private save(file: string, flush: boolean): void {
     const path = join(this.directory, file);
-    const keepOld = this.unread.has(file)
-      ? path.replace(/\.json$/u, `.damaged-${Date.now()}.json`)
-      : undefined;
+    if (this.unread.has(file) && !this.copies.has(file)) {
+      this.copies.set(file, path.replace(/\.json$/u, `.damaged-${Date.now()}.json`));
+    }
+    const keepOld = this.unread.has(file) ? this.copies.get(file) : undefined;
     writeAtomic(path, `${JSON.stringify(this.state, null, 2)}\n`, flush, keepOld);
     this.unread.delete(file);
+    this.copies.delete(file);
   }
 }
 

@@ -321,6 +321,30 @@ describe("an account list that can't be read", () => {
     expect(setAside()).toEqual(["damaged"]);
     expect(open().get(ann.id)?.lastPath).toBe("/c");
   });
+
+  test("a list another program holds gets one copy at most, and the first error is the one thrown", () => {
+    const ann = signIn(open(), "ann");
+    writeFileSync(index(), "damaged");
+    const again = open();
+    const refuse = (code: string) => () => {
+      throw Object.assign(new Error(code), { code });
+    };
+    let clock = 1;
+    const now = spyOn(Date, "now").mockImplementation(() => clock++);
+    const rename = spyOn(fs, "renameSync").mockImplementation(refuse("EPERM"));
+    const remove = spyOn(fs, "rmSync").mockImplementation(refuse("EBUSY"));
+    try {
+      expect(() => again.update(ann.id, { lastPath: "/a" })).toThrow("EPERM");
+      expect(() => again.update(ann.id, { lastPath: "/b" })).toThrow("EPERM");
+    } finally {
+      for (const mock of [remove, rename, now]) mock.mockRestore();
+    }
+    expect(readFileSync(index(), "utf8")).toBe("damaged");
+    expect(setAside()).toEqual(["damaged"]);
+    again.update(ann.id, { lastPath: "/c" });
+    expect(setAside()).toEqual(["damaged"]);
+    expect(open().get(ann.id)?.lastPath).toBe("/c");
+  });
 });
 
 describe("the backup of the account list", () => {
