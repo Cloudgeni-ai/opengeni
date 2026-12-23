@@ -98,12 +98,12 @@ function Rail() {
   return null;
 }
 
-async function show(row: React.ReactNode) {
+async function show(row: React.ReactNode, { rail = true } = {}) {
   const value = context();
   const view = await renderComponent(
     // oxlint-disable-next-line react/jsx-no-constructed-context-values -- one stable fixture created outside React rendering
     <AppContext.Provider value={value}>
-      <Rail />
+      {rail ? <Rail /> : null}
       {row}
     </AppContext.Provider>,
   );
@@ -129,6 +129,17 @@ test("a person without decision cards isn't asked who keeps them", async () => {
   on = false;
   await show(<CardKeeperRow workspaceId={workspaceId} />);
   expect(picker()).toBeNull();
+});
+
+test("settings opened on their own, without the rail, know the cards are on", async () => {
+  await show(<CardKeeperRow workspaceId={workspaceId} />, { rail: false });
+  expect(picker()?.textContent).toContain("Nobody");
+  expect(cardReads).toBe(1);
+});
+
+test("the rail and a page beside it read the cards once between them", async () => {
+  await show(<CardKeeperRow workspaceId={workspaceId} />);
+  expect(cardReads).toBe(1);
 });
 
 test("a chat can keep the person's cards in order, and be let go again", async () => {

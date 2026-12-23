@@ -112,6 +112,23 @@ runs on the UI thread. `react-native-gesture-handler` is a peer dependency of
 that entry point alone. `opengeni://lab-cards` shows the stack over fixture
 data, without a server.
 
+The web Inbox is the same stack
+(`packages/react/src/app/components/decision-cards/`,
+`apps/web/src/routes/inbox.tsx`), with the list beside the cards where there is
+room. It takes keys as well, but none while the person is writing or a dialog
+is open. A finger can swipe, a mouse can't, so text can be selected. The
+sidebar's Inbox count and the desktop app's Dock count are the decisions that
+wait plus what isn't a card yet. The desktop app notifies on the same terms as
+a phone; a click on the notification opens the card. The ui-kit's "Decision
+cards" page shows every state over fixture data.
+
+A chat says in its own timeline what its agent asked and what the person
+answered (`packages/react/src/timeline/projection/decision-cards.ts`), on web and
+phone. The line opens the card while it still waits for the person reading it.
+
+Two settings: a workspace admin turns cards on under the workspace's General
+settings, and each person picks who keeps their order under Preferences.
+
 ## The agent's tool
 
 `decision_card` has five actions: `post`, `move`, `withdraw`, `list` and

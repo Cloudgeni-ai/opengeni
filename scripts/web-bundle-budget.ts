@@ -166,7 +166,10 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     ],
     // 14 Dec 2026: as chat opened directly, plus the featured agent cards (#8916).
     // 22 Dec 2026: as chat opened directly, the named hooks.
-    measured: { raw: 5_832_826, gzip: 1_712_238, files: 173 },
+    // 23 Dec 2026: decision cards add about 1 KB raw (0.3 KB gzip) and one small
+    // shared chunk; main then already loaded 176 files, its whole headroom. Only
+    // the file count is measured again: the sizes stay inside theirs.
+    measured: { raw: 5_832_826, gzip: 1_712_238, files: 177 },
   },
   {
     name: "sign-in page",

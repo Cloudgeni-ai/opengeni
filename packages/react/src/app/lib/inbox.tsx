@@ -227,12 +227,19 @@ export class InboxStore {
     const { cards } = this;
     if (!cards) return;
     const first = this.cardsReadAt === null;
-    if (!now && !first && cards.getSnapshot().enabled === false) {
-      if (Date.now() - this.cardsReadAt! < CARDS_OFF_MS) return;
+    if (!now && this.cardsReadAt !== null) {
+      const age = Date.now() - this.cardsReadAt;
+      if (age < MOUNT_READ_REUSE_MS) return;
+      if (cards.getSnapshot().enabled === false && age < CARDS_OFF_MS) return;
     }
     this.cardsReadAt = Date.now();
     void (first ? cards.start() : cards.refresh());
   }
+
+  /** The first read of the cards, where no inbox is on screen to make it (Settings). */
+  startCards = (): void => {
+    if (this.active && this.cardsReadAt === null) this.readCards(true);
+  };
 
   /**
    * A reader's first read on mount: the rail entry and the Inbox page mount
@@ -552,12 +559,18 @@ export function useInbox(
 const NO_STACK_SUBSCRIPTION = () => () => undefined;
 const NO_STACK = () => null;
 
-/** The person's stack of decision cards; read by whoever uses {@link useInbox}. */
+/** The person's stack of decision cards, kept up to date while {@link useInbox} is on screen. */
 export function useDecisionCards(): {
   store: DecisionStackStore | null;
   stack: DecisionStackSnapshot | null;
 } {
-  const { cards } = inboxStoreFor(useAppContext());
+  const context = useAppContext();
+  const inbox = inboxStoreFor(context);
+  const { cards } = inbox;
+  const person = hasInbox(context.accessContext);
+  useEffect(() => {
+    if (person) inbox.startCards();
+  }, [inbox, person]);
   const stack = useSyncExternalStore<DecisionStackSnapshot | null>(
     cards?.subscribe ?? NO_STACK_SUBSCRIPTION,
     cards?.getSnapshot ?? NO_STACK,
