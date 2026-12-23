@@ -134,4 +134,51 @@ describe("Docker sandboxes and the host's metadata service", () => {
     },
     120_000,
   );
+
+  // Without a network nothing answers on the address, so only the image's
+  // tools decide. Each stand-in fails the way such a tool does.
+  const replace = (path: string, says: string) =>
+    `rm -f ${path}; printf '#!/bin/sh\\necho "${says}" >&2\\nexit 1\\n' > ${path}; chmod +x ${path}`;
+  for (const [name, image, prepare, proven] of [
+    ["a working bash and timeout", IMAGE, "true", true],
+    ["only a busybox nc, which fails without a word", "busybox:1.37", "true", false],
+    ["a bash that fails without a word", IMAGE, replace("/usr/bin/bash", ""), false],
+    [
+      "a bash without /dev/tcp",
+      IMAGE,
+      replace("/usr/bin/bash", "bash: /dev/tcp/127.0.0.1/1: No such file or directory"),
+      false,
+    ],
+    [
+      "a timeout with other options",
+      IMAGE,
+      replace("/usr/bin/timeout", "timeout: unrecognized option"),
+      false,
+    ],
+  ] as const) {
+    test.skipIf(!docker)(
+      `an image with ${name} ${proven ? "proves the block" : "is refused"}`,
+      async () => {
+        const script = `${prepare}; touch /ready; sleep 300`;
+        const started = spawnSync(
+          "docker",
+          ["run", "-d", "--network", "none", image, "/bin/sh", "-c", script],
+          { encoding: "utf8" },
+        );
+        if (started.status !== 0) throw new Error(started.stderr);
+        const id = started.stdout.trim();
+        try {
+          while (spawnSync("docker", ["exec", id, "test", "-e", "/ready"]).status !== 0) {
+            await Bun.sleep(100);
+          }
+          const check = assertDockerMetadataBlocked(id, ["none"]);
+          if (proven) await check;
+          else await expect(check).rejects.toThrow(/Could not check/u);
+        } finally {
+          spawnSync("docker", ["rm", "-f", id], { stdio: "ignore" });
+        }
+      },
+      120_000,
+    );
+  }
 });
