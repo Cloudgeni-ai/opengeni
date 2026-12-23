@@ -697,7 +697,7 @@ export const retainedScreenshotArtifacts = pgTable(
     readyExpiry: index("retained_screenshot_artifacts_ready_expiry_idx")
       .on(table.retentionExpiresAt, table.artifactId)
       .where(sql`${table.status} = 'ready'`),
-    // Migration 2164: the order in which images leave a full workspace.
+    // Migration 2166: the order in which images leave a full workspace.
     workspaceLeaving: index("retained_screenshot_artifacts_workspace_leaving_idx")
       .on(
         table.workspaceId,
