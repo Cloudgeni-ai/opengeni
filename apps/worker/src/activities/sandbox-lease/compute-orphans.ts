@@ -4,6 +4,7 @@ import {
   computeSandboxesInUse,
   endComputeGroupOfArchivedChats,
   listStaleComputeSandboxEnrollments,
+  nestedPostgresMessage,
   revokeSandboxEnrollment,
   revokeStaleComputeSandboxEnrollment,
 } from "@opengeni/db";
@@ -50,6 +51,12 @@ function activityCancellationSignal(): AbortSignal | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Why a query failed, without the query and its parameters the driver's error repeats. */
+function databaseFailureReason(error: unknown): string {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return nestedPostgresMessage(error) ?? errorMessage(cause ?? error);
 }
 
 export async function sweepComputeOrphansForConfiguredBackend(
@@ -106,6 +113,10 @@ export async function sweepComputeOrphansForConfiguredBackend(
   }
   if (!settings.computeApiUrl || !settings.computeApiKey || !settings.computeLinkUrl) return 0;
   if (signal.aborted) return 0;
+  // A failed batch read only costs time (its sandboxes get the exact checks),
+  // so nothing else would show that every pass is paying it.
+  let failedReads = 0;
+  let firstReadError: string | undefined;
   const result = await sweepComputeOrphans({
     // Short requests that all end with the budget: an unreachable control service or a
     // stalled delete must not hold up the rest of the maintenance pass.
@@ -119,8 +130,18 @@ export async function sweepComputeOrphansForConfiguredBackend(
     gateway: settings.computeLinkUrl,
     // One read per batch passes over the sandboxes plainly in use; the checks
     // below decide the rest, each at the moment it is acted on.
-    inUse: async (workspaceId, sandboxes) =>
-      await computeSandboxesInUse(db, { workspaceId, sandboxes }, itemBound(bound)),
+    inUse: async (workspaceId, sandboxes) => {
+      try {
+        return await computeSandboxesInUse(db, { workspaceId, sandboxes }, itemBound(bound));
+      } catch (error) {
+        // A stopped sweep did not fail the read.
+        if (!signal.aborted) {
+          failedReads += 1;
+          firstReadError ??= databaseFailureReason(error);
+        }
+        throw error;
+      }
+    },
     named: async (identity) => await computeSandboxNamed(db, identity, itemBound(bound)),
     // A sandbox every chat of which is archived has no use left: end its
     // group, and the drain deletes it as it does for a deleted chat.
@@ -133,6 +154,12 @@ export async function sweepComputeOrphansForConfiguredBackend(
     signal,
     progress: computeOrphanSweepProgress,
   });
+  if (failedReads > 0) {
+    observability.warn("sandbox reaper: compute sandbox batch reads failed", {
+      failed: failedReads,
+      error: firstReadError,
+    });
+  }
   for (const deleted of result.deleted) {
     observability.warn("sandbox reaper: deleted compute orphan sandbox", { ...deleted });
   }

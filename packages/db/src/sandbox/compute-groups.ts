@@ -1,5 +1,11 @@
 import { Param, type SQL, sql } from "drizzle-orm";
-import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
+import {
+  type Database,
+  keepsPreparedPlans,
+  rawRows,
+  withRlsContext,
+  withWorkspaceRls,
+} from "../database";
 import {
   computeSandboxNamedSql,
   type DatabaseWorkBound,
@@ -291,9 +297,11 @@ export async function computeSandboxesInUse(
       await limit(scopedDb);
       // Index lookups by id whatever the values: keep one plan per connection.
       // Left to choose, PostgreSQL would plan each small page again.
-      await scopedDb.execute(
-        sql`select pg_catalog.set_config('plan_cache_mode', 'force_generic_plan', true)`,
-      );
+      if (keepsPreparedPlans(db)) {
+        await scopedDb.execute(
+          sql`select pg_catalog.set_config('plan_cache_mode', 'force_generic_plan', true)`,
+        );
+      }
       const rows = await rawRows<{ sandbox_id: string }>(
         scopedDb,
         sql`select candidate.sandbox_id
