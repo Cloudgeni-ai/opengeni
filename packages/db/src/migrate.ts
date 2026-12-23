@@ -20,6 +20,7 @@ import {
   ORDINARY_MIGRATION_LOCK_TIMEOUT,
 } from "./migration-lock-plans";
 import { stripComments } from "./migration-sql";
+import { acquireUpgradeLock, assertUpgradeLockHeld } from "./migration-upgrade-lock";
 import {
   RELEASE_DIRECTIVE,
   migrationDeploymentMode,
@@ -719,9 +720,14 @@ export async function migrate(
     (retirementPath
       ? parseInterruptedTurnRetirementManifest(JSON.parse(await readFile(retirementPath, "utf8")))
       : undefined);
-  const sql = postgres(databaseUrl, {
+  const sql: postgres.Sql = postgres(databaseUrl, {
     max: 1,
     ...databaseBootConnectOptions(databaseUrl),
+    // The upgrade lock and the session settings below live on one connection.
+    // Never replace it: not by age, and not after losing it, where the driver
+    // would otherwise carry on in a new session without them.
+    max_lifetime: null,
+    onclose: () => void sql.end({ timeout: 0 }),
     // Named but without the writer receipt: migrations set their own
     // transaction-local markers where a backfill needs one.
     connection: {
@@ -731,7 +737,7 @@ export async function migrate(
   try {
     // Serialize concurrent migrate() runs; the session-level lock is released
     // when the connection closes.
-    await sql`SELECT pg_advisory_lock(727458)`;
+    await acquireUpgradeLock(sql);
     if (schema) {
       assertIdentifier("OPENGENI_DB_SCHEMA", schema);
       await sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
@@ -809,6 +815,7 @@ export async function migrate(
       if (sqlText === undefined) {
         throw new Error(`Pending migration source was not loaded: ${file}`);
       }
+      await assertUpgradeLockHeld(sql);
       // Batched backfills and concurrent index builds are resumable, so their
       // row follows them; ordinary bodies record themselves atomically.
       await executeMigrationFile(sql, file, sqlText, {
@@ -828,7 +835,8 @@ export async function migrate(
       remaining: [...pendingMigrationSources.keys()].filter((file) => !selected.has(file)),
     });
   } finally {
-    await sql.end();
+    // Bounded: a connection that stopped answering never finishes its query.
+    await sql.end({ timeout: 5 });
   }
 }
 
