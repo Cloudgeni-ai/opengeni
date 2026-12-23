@@ -2497,6 +2497,10 @@ share stays internal. `packages/db/src/index.ts` only re-exports. Modules import
 each other directly, never through an `index.ts`, and domain modules have no
 import cycles (`packages/db/test/module-layout.test.ts`).
 
+The rules for every package (one responsibility per file, one home per helper, no
+import cycles) and the guard that keeps them are in
+[code-structure.md](code-structure.md).
+
 ### 6.3 Examples
 
 | Path | Package | Owns |
