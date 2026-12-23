@@ -779,6 +779,54 @@ async function retryingStalePreparedResults<T>(
   }
 }
 
+/** Socket errors of an open connection that went away. */
+const LOST_CONNECTION_CODES = new Set(["CONNECTION_CLOSED", "ECONNRESET", "EPIPE"]);
+/** PgBouncer's last words to a client it moves to another pooler (pooler-agent.ts). */
+const POOLER_GOODBYES = new Set(["client_idle_timeout", "query_wait_timeout"]);
+const REOPEN_ATTEMPTS = 3;
+/** A longer wait means an overloaded or absent server, which another try would not help. */
+const REOPEN_WITHIN_MS = 5_000;
+
+/** Whether `error` says that the server or a pooler closed this connection. */
+function lostConnection(error: unknown): boolean {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return (
+    LOST_CONNECTION_CODES.has(code as string) ||
+    code === "57P01" ||
+    (code === "08P01" && POOLER_GOODBYES.has(message as string))
+  );
+}
+
+/**
+ * Open a pool transaction again when the connection it was given closed before
+ * BEGIN was answered. An idle connection can close at any moment (a pooler or
+ * the server restarts, a network path drops), and the pool learns of it only
+ * from the next statement. The caller's work starts after BEGIN's answer and
+ * what travels with BEGIN leaves nothing behind (see `TransactionOpening`), so
+ * nothing has happened yet and the next connection can start from the top.
+ */
+async function reopeningLostTransaction<T>(open: (entered: () => void) => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    let entered = false;
+    const started = performance.now();
+    try {
+      return await open(() => {
+        entered = true;
+      });
+    } catch (error) {
+      if (
+        entered ||
+        attempt >= REOPEN_ATTEMPTS ||
+        performance.now() - started > REOPEN_WITHIN_MS ||
+        !lostConnection(error)
+      ) {
+        throw error;
+      }
+      databaseQuerySignal.getStore()?.throwIfAborted();
+    }
+  }
+}
+
 /**
  * Drizzle sends every query through `sql.unsafe(text, params)`, and postgres-js
  * never prepares `unsafe` queries unless asked per call, whatever the pool's
@@ -851,7 +899,23 @@ function preparingUnsafe<T extends PostgresSql>(
         const method = Reflect.get(base, property) as unknown;
         if (typeof method !== "function") return method;
         const opening = property === "begin" && !reserved ? transactionBeingOpened() : undefined;
-        const call = (args: unknown[], refusals: StaleResultRefusals | undefined) => {
+        const call = (args: unknown[], refusals: StaleResultRefusals | undefined) =>
+          property === "begin" && !reserved
+            ? reopeningLostTransaction((entered) =>
+                open(
+                  args.map((arg) =>
+                    typeof arg === "function"
+                      ? (scoped: unknown) => {
+                          entered();
+                          return (arg as (scoped: unknown) => unknown)(scoped);
+                        }
+                      : arg,
+                  ),
+                  refusals,
+                ),
+              )
+            : open(args, refusals);
+        const open = (args: unknown[], refusals: StaleResultRefusals | undefined) => {
           if (scope?.ended) return Promise.reject(transactionEnded());
           const inner: TransactionScope = { running: new Set(), ended: false };
           const scopedArgs = wrapScoped(args, refusals, inner);

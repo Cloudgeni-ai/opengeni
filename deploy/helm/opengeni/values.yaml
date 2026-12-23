@@ -305,6 +305,69 @@ runtimeDatabasePasswordFiles:
   # Defaults to the runtime Secret (secret.existingSecret or the chart's Secret).
   secretName: ""
 
+# Optional connection pooler (PgBouncer, transaction mode) between Opengeni and
+# PostgreSQL. Without it every api and worker process keeps its own spare
+# connections, and each PostgreSQL connection holds tens to hundreds of
+# megabytes of plans. With it all of them share poolSize connections, so the
+# number follows the transactions running at once, not the number of processes.
+# Migrations and other jobs, LISTEN and the dedicated services stay on direct
+# connections. Turning it off is the whole way back. See docs/deployment.md,
+# "Connection pooler".
+pgbouncer:
+  enabled: false
+  image:
+    repository: ghcr.io/cloudnative-pg/pgbouncer
+    # At least 1.21 is required: the pooler carries named prepared statements.
+    tag: 1.26.2-trixie
+    digest: ""
+    pullPolicy: IfNotPresent
+  port: 6432
+  metricsPort: 9127
+  # PostgreSQL connections shared by every client. Transactions beyond it wait
+  # for one (opengeni_database_pooler_clients_waiting). During a rollout two
+  # pods exist, so max_connections needs room for twice this number.
+  poolSize: 96
+  # Client connections cost the pooler a few kilobytes each. Keep this above
+  # the sum of all application pools.
+  maxClientConnections: 4000
+  # Prepared statements the pooler keeps on each PostgreSQL connection.
+  maxPreparedStatements: 2000
+  # PostgreSQL connections are replaced at this age, which gives their memory
+  # back, and closed after this long unused.
+  serverLifetimeSeconds: 3600
+  serverIdleTimeoutSeconds: 60
+  # Secret and key with the CA for a database URL with sslmode=verify-ca or
+  # verify-full.
+  serverCaSecret: ""
+  serverCaKey: ca.crt
+  # Optional kubernetes.io/tls Secret: clients then must use TLS to the pooler.
+  clientTlsSecret: ""
+  # A stopping pod moves its clients to the next one within this time.
+  terminationGracePeriodSeconds: 90
+  priorityClassName: ""
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  # The pooler uses one CPU core at most (it has a single thread).
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+  agentResources:
+    requests:
+      cpu: 20m
+      memory: 96Mi
+  nodeSelector: {}
+  affinity: {}
+  tolerations: []
+
 secret:
   create: false
   existingSecret: opengeni-runtime
