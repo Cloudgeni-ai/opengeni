@@ -26,6 +26,13 @@ import { WorkspaceEventsApi } from "./workspace-events";
 /** The largest page the API returns. */
 const WORKSPACE_LIST_PAGE_SIZE = 200;
 
+function workspaceListQuery(options: WorkspaceListPageOptions): Record<string, string> {
+  const query: Record<string, string> = { view: "page" };
+  if (options.limit !== undefined) query.limit = String(options.limit);
+  if (options.cursor !== undefined) query.cursor = options.cursor;
+  return query;
+}
+
 /** A workspace list page; an older API's historical array is its whole list. */
 function workspaceListPage(
   response: WorkspaceListPage | Workspace[],
@@ -54,10 +61,14 @@ export class WorkspacesApi extends WorkspaceEventsApi {
     const workspaces = new Map<string, Workspace>();
     let cursor: string | null = null;
     do {
-      const response: WorkspaceListPage | Workspace[] = await this.requestWorkspaceList({
-        limit: WORKSPACE_LIST_PAGE_SIZE,
-        ...(cursor ? { cursor } : {}),
-      });
+      const response: WorkspaceListPage | Workspace[] = await this.requestJson<
+        WorkspaceListPage | Workspace[]
+      >(
+        "GET",
+        "/v1/workspaces",
+        undefined,
+        workspaceListQuery({ limit: WORKSPACE_LIST_PAGE_SIZE, ...(cursor ? { cursor } : {}) }),
+      );
       if (Array.isArray(response)) return response;
       const page = workspaceListPage(response, undefined);
       for (const workspace of page.workspaces) workspaces.set(workspace.id, workspace);
@@ -72,20 +83,14 @@ export class WorkspacesApi extends WorkspaceEventsApi {
    * API answers with its complete list as a single page.
    */
   async listWorkspacesPage(options: WorkspaceListPageOptions = {}): Promise<WorkspaceListPage> {
-    return workspaceListPage(await this.requestWorkspaceList(options), options.cursor);
-  }
-
-  private async requestWorkspaceList(
-    options: WorkspaceListPageOptions,
-  ): Promise<WorkspaceListPage | Workspace[]> {
-    const query: Record<string, string> = { view: "page" };
-    if (options.limit !== undefined) query.limit = String(options.limit);
-    if (options.cursor !== undefined) query.cursor = options.cursor;
-    return await this.requestJson<WorkspaceListPage | Workspace[]>(
-      "GET",
-      "/v1/workspaces",
-      undefined,
-      query,
+    return workspaceListPage(
+      await this.requestJson<WorkspaceListPage | Workspace[]>(
+        "GET",
+        "/v1/workspaces",
+        undefined,
+        workspaceListQuery(options),
+      ),
+      options.cursor,
     );
   }
 

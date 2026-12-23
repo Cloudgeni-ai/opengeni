@@ -1,7 +1,7 @@
 import type { Workspace } from "@opengeni/contracts";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
+import { type Database, withRlsContext, withWorkspaceRls } from "../database";
 import { joinedWorkspaceIsNotPersonal } from "../personal-workspace-membership";
 import {
   mapWorkspace,
