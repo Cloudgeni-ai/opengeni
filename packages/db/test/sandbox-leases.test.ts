@@ -31,7 +31,6 @@ import {
   failSandboxRematerialization,
   failWarmingToCold,
   getMaterializedSandboxFileResources,
-  heartbeatLeaseHolder,
   heartbeatLeaseHolderStatus,
   markSandboxFileResourcesMaterialized,
   markSandboxCheckpointArtifactDeletePending,
@@ -49,7 +48,6 @@ import {
   releaseSandboxLeaseReaperHold,
   reapStaleLeaseHolders,
   reapStaleLeaseHoldersGlobal,
-  reArmDrainingLease,
   reinstateTurnLeaseHolder,
   releaseWorkspaceArchiveCapture,
   releaseLeaseHolder,
@@ -255,6 +253,13 @@ async function readRow(workspaceId: string, groupId: string) {
     | undefined;
 }
 
+/** Whether the beat extended the lease: false for a stale epoch, a rotation or a lost holder. */
+async function heartbeatLeaseHolder(
+  ...input: Parameters<typeof heartbeatLeaseHolderStatus>
+): Promise<boolean> {
+  return (await heartbeatLeaseHolderStatus(...input)).leaseExtended;
+}
+
 async function assertExpiredDrainFence(
   ids: {
     accountId: string;
@@ -289,15 +294,6 @@ async function assertExpiredDrainFence(
       and l.sandbox_group_id = ${ids.groupId}
       and h.holder_id = ${`successor-${suffix}`}`;
   expect(successorHolder?.n).toBe(0);
-
-  // The standalone re-arm seam honors the same attributed-drain fence.
-  const explicitRearm = await reArmDrainingLease(db, {
-    accountId: ids.accountId,
-    workspaceId: ids.workspaceId,
-    sandboxGroupId: ids.groupId,
-    leaseTtlMs: 45_000,
-  });
-  expect(explicitRearm.rearmed).toBe(false);
 
   // Late old-creator callbacks cannot commit or retire the attributed provider.
   const lateCommit = await commitWarmingToWarm(db, {
@@ -3503,14 +3499,17 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       idleGraceMs: 0,
     });
 
-    expect(
-      await reArmDrainingLease(db, {
-        accountId,
-        workspaceId,
-        sandboxGroupId: groupId,
-        leaseTtlMs: 45_000,
-      }),
-    ).toEqual({ rearmed: true });
+    const admission = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
+      accountId,
+      workspaceId,
+      sandboxGroupId: groupId,
+      kind: "turn",
+      holderId: "stable-identity-successor",
+      backend: "runloop",
+      leaseTtlMs: 45_000,
+    });
+    expect(admission.role).toBe("rearmed");
     expect((await readLease(db, workspaceId, groupId))?.liveness).toBe("warm");
   }, 60_000);
 
@@ -3568,14 +3567,6 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (admission.role === "fenced") {
       expect(admission.reason).toBe("provider_recovery_in_progress");
     }
-    expect(
-      await reArmDrainingLease(db, {
-        accountId,
-        workspaceId,
-        sandboxGroupId: groupId,
-        leaseTtlMs: 45_000,
-      }),
-    ).toEqual({ rearmed: false });
 
     await admin`
       update sandbox_leases set resume_state = ${admin.json({
@@ -3598,14 +3589,6 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       role: "fenced",
       reason: "provider_recovery_in_progress",
     });
-    expect(
-      await reArmDrainingLease(db, {
-        accountId,
-        workspaceId,
-        sandboxGroupId: groupId,
-        leaseTtlMs: 45_000,
-      }),
-    ).toEqual({ rearmed: false });
   }, 60_000);
 
   test("(3-availability) a stale envelope identity cannot re-arm another attributed instance", async () => {
@@ -3658,14 +3641,6 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (admission.role === "fenced") {
       expect(admission.reason).toBe("provider_recovery_in_progress");
     }
-    expect(
-      await reArmDrainingLease(db, {
-        accountId,
-        workspaceId,
-        sandboxGroupId: groupId,
-        leaseTtlMs: 45_000,
-      }),
-    ).toEqual({ rearmed: false });
   }, 60_000);
 
   test("(3-availability) persisted provider identity without authoritative instance fails closed", async () => {
@@ -3698,14 +3673,6 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       role: "fenced",
       reason: "provider_recovery_in_progress",
     });
-    expect(
-      await reArmDrainingLease(db, {
-        accountId,
-        workspaceId,
-        sandboxGroupId: groupId,
-        leaseTtlMs: 45_000,
-      }),
-    ).toEqual({ rearmed: false });
   }, 60_000);
 
   test("(3-availability) the providerless backend can re-arm without an instance identity", async () => {
@@ -8785,7 +8752,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
 
     // Rotation requested: the holder stays alive (last_heartbeat_at advances),
-    // the lease TTL is NOT extended, and the boolean form still says false.
+    // the lease TTL is NOT extended.
     await admin`
       update sandbox_leases set rotation_requested_at = now(), rotation_reason = 'provider_deadline'
       where id = ${leaseId}`;
@@ -8801,7 +8768,6 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const after = await holderRow();
     expect(after.last_heartbeat_at.getTime()).toBeGreaterThan(before.last_heartbeat_at.getTime());
     expect(after.expires_at.getTime()).toBe(before.expires_at.getTime());
-    expect(await heartbeatLeaseHolder(db, { ...base, expectedEpoch: epoch })).toBe(false);
 
     // Draining at the same epoch: alive holder, liveness fence.
     await admin`update sandbox_leases set liveness = 'draining' where id = ${leaseId}`;

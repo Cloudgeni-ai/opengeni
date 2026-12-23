@@ -17,7 +17,6 @@ import {
   createScheduledTask,
   deleteScheduledTask,
   getScheduledTask,
-  readScheduledTaskClockRevision,
   updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
@@ -55,6 +54,7 @@ import {
   scheduleCleanupDeleteInput,
   scheduledTaskRemovalOf,
 } from "../src/temporal-schedule-cleanup";
+import { readScheduledTaskClockRevision } from "../../../packages/db/test/helpers/scheduled-task-rows";
 
 // The API's schedule synchronizer with the Postgres orchestrator as the only
 // engine, on PostgreSQL with real pg-boss jobs (docs/postgres-orchestrator.md §2.4).

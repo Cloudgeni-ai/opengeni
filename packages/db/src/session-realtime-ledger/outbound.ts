@@ -3,21 +3,11 @@ import { and, eq } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
 import { LOSSLESS_CONTENT_CODEC_VERSION } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control/write-lock";
-import { SessionRealtimeConflictError } from "../session-realtime";
 import { mirrorSessionRealtimeContextInTransaction } from "../session-realtime-mirror";
 import { deterministicUuid, sourceEventProvenance } from "./delegation";
-import {
-  SESSION_REALTIME_LEDGER_MAX_TEXT_BYTES,
-  assertBoundedString,
-  assertConnectionEpoch,
-  boundedPayload,
-  mapEntry,
-} from "./rows";
+import { SESSION_REALTIME_LEDGER_MAX_TEXT_BYTES, boundedPayload, mapEntry } from "./rows";
 import { nextLedgerSequence } from "./sync";
 import type {
-  AppendSessionRealtimeOutboundInput,
-  AppendSessionRealtimeOutboundResult,
   ProjectSessionRealtimeDelegationProgressInput,
   SessionRealtimeLedgerEntry,
 } from "./types";
@@ -41,98 +31,6 @@ function utf8Chunks(value: string, maximumBytes: number): string[] {
     start = end;
   }
   return chunks;
-}
-
-export async function appendSessionRealtimeOutboundInTransaction(
-  db: Database,
-  input: AppendSessionRealtimeOutboundInput,
-): Promise<AppendSessionRealtimeOutboundResult> {
-  assertConnectionEpoch(input.connectionEpoch);
-  await lockSessionEventWriteRows(db, {
-    rowProjection: "event",
-    workspaceId: input.workspaceId,
-    controlLock: "share",
-    sessionIds: [input.sessionId],
-  });
-  const [mode] = await db
-    .select()
-    .from(schema.sessionRealtimeModes)
-    .where(
-      and(
-        eq(schema.sessionRealtimeModes.workspaceId, input.workspaceId),
-        eq(schema.sessionRealtimeModes.sessionId, input.sessionId),
-        eq(schema.sessionRealtimeModes.id, input.realtimeId),
-      ),
-    )
-    .for("update")
-    .limit(1);
-  if (
-    !mode ||
-    mode.state !== "active" ||
-    mode.connectionEpoch !== input.connectionEpoch ||
-    mode.leaseExpiresAt <= (input.now ?? new Date())
-  ) {
-    throw new SessionRealtimeConflictError(
-      "REALTIME_CONNECTION_CHANGED",
-      "Realtime connection changed before outbound delivery",
-    );
-  }
-  const [activeConnection] = await db
-    .select({ id: schema.sessionRealtimeConnections.id })
-    .from(schema.sessionRealtimeConnections)
-    .where(
-      and(
-        eq(schema.sessionRealtimeConnections.realtimeId, input.realtimeId),
-        eq(schema.sessionRealtimeConnections.connectionEpoch, input.connectionEpoch),
-        eq(schema.sessionRealtimeConnections.state, "active"),
-      ),
-    )
-    .limit(1);
-  if (!activeConnection) {
-    throw new SessionRealtimeConflictError(
-      "REALTIME_CONNECTION_NOT_FOUND",
-      "Active realtime connection not found",
-    );
-  }
-  const [existing] = await db
-    .select()
-    .from(schema.sessionRealtimeEntries)
-    .where(
-      and(
-        eq(schema.sessionRealtimeEntries.realtimeId, input.realtimeId),
-        eq(schema.sessionRealtimeEntries.operationId, input.operationId),
-      ),
-    )
-    .limit(1);
-  if (existing) return { entry: mapEntry(existing), replay: true };
-  const text = input.text ?? null;
-  assertBoundedString(text, SESSION_REALTIME_LEDGER_MAX_TEXT_BYTES, "Realtime text");
-  const payload = boundedPayload(input.payload);
-  const nextSequence = await nextLedgerSequence(db, input.realtimeId);
-  const now = input.now ?? new Date();
-  const [entry] = await db
-    .insert(schema.sessionRealtimeEntries)
-    .values({
-      accountId: mode.accountId,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      realtimeId: input.realtimeId,
-      operationId: input.operationId,
-      connectionEpoch: input.connectionEpoch,
-      sequence: Number(nextSequence),
-      direction: "provider_out",
-      kind: input.kind,
-      delegationItemId: input.delegationItemId,
-      text,
-      textCodecVersion: LOSSLESS_CONTENT_CODEC_VERSION,
-      payload,
-      payloadCodecVersion: LOSSLESS_CONTENT_CODEC_VERSION,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .returning();
-  if (!entry) throw new Error("Failed to append realtime outbound entry");
-  return { entry: mapEntry(entry), replay: false };
 }
 
 /**

@@ -31,30 +31,6 @@ export async function archiveOrgAgent(
 // ---------------------------------------------------------------------------
 // Reach and the Console test workspace
 
-/**
- * Whether chats in `workspaceId` may use the organization agent: the
- * workspace is one the organization manages (Console test workspace
- * included), or the agent was made available there. Runs in the caller's
- * transaction (account context, or that workspace's context). It does not
- * check that the agent exists, is published or is not archived.
- */
-export async function orgAgentReachableInWorkspace(
-  tx: Database,
-  input: { accountId: string; agentId: string; workspaceId: string },
-): Promise<boolean> {
-  const [row] = await rawRows<{ reachable: boolean }>(
-    tx,
-    sql`select (
-        exists (select 1 from organization_managed_workspaces m
-          where m.account_id = ${input.accountId}::uuid and m.workspace_id = ${input.workspaceId}::uuid)
-        or exists (select 1 from agent_workspace_access x
-          where x.account_id = ${input.accountId}::uuid and x.agent_id = ${input.agentId}::uuid
-            and x.workspace_id = ${input.workspaceId}::uuid)
-      ) as reachable`,
-  );
-  return row?.reachable === true;
-}
-
 export async function findOrgAgentTestWorkspace(
   db: Database,
   accountId: string,

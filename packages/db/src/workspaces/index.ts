@@ -30,7 +30,6 @@ export {
   findWorkspaceByExternalIdentity,
   WorkspaceLimitExceededError,
   ensureWorkspaceByExternalIdentity,
-  createOrganizationSharedWorkspace,
 } from "./creation";
 export {
   deleteWorkspace,
