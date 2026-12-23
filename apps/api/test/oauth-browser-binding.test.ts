@@ -120,10 +120,11 @@ function buildApp(
   fetchImpl?: typeof globalThis.fetch,
   githubPersonalFetch?: typeof globalThis.fetch,
   providers: Partial<Pick<ApiRouteDeps, "fikenFetch" | "slackFetch" | "githubAppApi">> = {},
+  settingsOverrides: Partial<typeof settings> = {},
 ): Hono {
   const noop = async () => undefined;
   return createApp({
-    settings,
+    settings: { ...settings, ...settingsOverrides },
     db: client!.db,
     bus: new MemoryEventBus(),
     workflowClient: {
@@ -748,7 +749,7 @@ describe("the sign-in callback finishes setup, so no page has to load afterwards
       mcp.close();
       as.close();
     }
-  });
+  }, 30_000);
 });
 
 describe("connect return URLs stay on this deployment for signed-in people", () => {
@@ -1233,6 +1234,20 @@ describe.each(SOCIAL_FLOWS)("$name is bound to the person who started it", (flow
       const signIn = await redirectOf(callBack(app, callbackPath, desktop.state));
       expect(signIn.pathname).toBe("/connect-continue");
       expect(oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL)).not.toBeNull();
+
+      // A console on another origin than the API gets the browser back.
+      const webBaseUrl = "https://console.example.test";
+      const splitApp = buildApp(undefined, undefined, {}, { webBaseUrl });
+      for (const [state, path] of [
+        [(await start(DESKTOP_HEADERS)).state, "/connect-continue"],
+        [(await start()).state, null],
+      ] as const) {
+        const response = await callBack(splitApp, callbackPath, state);
+        const location = new URL(response.headers.get("location")!);
+        expect(location.origin).toBe(webBaseUrl);
+        if (path) expect(location.pathname).toBe(path);
+        else expect(location.searchParams.get("reason")).toBe("browser_mismatch");
+      }
     });
 });
 

@@ -165,9 +165,13 @@ export function registerSocialRoutes(app: Hono, deps: ApiRouteDeps): void {
         requestUrl: c.req.url,
       },
     );
-    return result.exactReturn
-      ? new Response(null, { status: 302, headers: { location: result.redirectTo } })
-      : c.redirect(result.redirectTo, 302);
+    if (result.exactReturn)
+      return new Response(null, { status: 302, headers: { location: result.redirectTo } });
+    // The console may be served from another origin than this API.
+    const redirectTo = settings.webBaseUrl
+      ? new URL(result.redirectTo, settings.webBaseUrl).toString()
+      : result.redirectTo;
+    return c.redirect(redirectTo, 302);
   });
 
   app.get("/v1/workspaces/:workspaceId/social/posts", async (c) => {
