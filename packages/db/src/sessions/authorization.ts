@@ -1,4 +1,5 @@
 import type {
+  Permission,
   SessionAgentAccess,
   SessionMemoryScope,
   SessionScopeSubjectId,
@@ -11,6 +12,7 @@ import { type Database, rawRows, withWorkspaceRls, readInWorkspace } from "../da
 import { externalLinkWorkSnapshotIsLive } from "../external-link-work";
 import type { SlackInteraction } from "../slack/installations";
 import { initiatorFromStorage } from "../turn-initiator";
+import { normalizeWorkspaceMembershipPermissions } from "../workspace-membership-permissions";
 
 /** The stored audience of a chat this request can already see, or null. */
 export async function getVisibleSessionTenancyVisibility(
@@ -211,6 +213,12 @@ export type SessionAuthorizationCallerFacts = {
     initiator: TurnInitiator;
     initiatorContext: TurnInitiatorContext;
     initiatingHumanSubjectId: string | null;
+    /**
+     * The person this turn works for, with what their membership of the
+     * workspace lets them do now. Null when the turn works for no person, or
+     * for one without a membership of their own here.
+     */
+    person: { subjectId: string; permissions: Permission[] } | null;
   } | null;
 };
 
@@ -300,6 +308,8 @@ export async function getSessionAuthorizationFactsBatch(
       turn_initiator_context: TurnInitiatorContext | null;
       turn_initiating_human_subject_id: string | null;
       turn_link_snapshot: unknown;
+      person_subject_id: string | null;
+      person_permissions: unknown;
     }>(
       scopedDb,
       sql`
@@ -332,7 +342,9 @@ export async function getSessionAuthorizationFactsBatch(
           turn.initiator_subject_id as turn_initiator_subject_id,
           turn.initiator_context as turn_initiator_context,
           turn.initiating_human_subject_id as turn_initiating_human_subject_id,
-          link.canonical_snapshot as turn_link_snapshot
+          link.canonical_snapshot as turn_link_snapshot,
+          person.subject_id as person_subject_id,
+          person.permissions as person_permissions
         from unnest(array[${sql.join(
           requestedSessionIds.map((id) => sql`${id}`),
           sql`, `,
@@ -370,6 +382,13 @@ export async function getSessionAuthorizationFactsBatch(
           on link.account_id = turn.account_id
           and link.workspace_id = turn.workspace_id
           and link.turn_id = turn.id
+        left join ${schema.workspaceMemberships} person
+          on person.workspace_id = turn.workspace_id
+          and person.subject_id = coalesce(
+            turn.initiating_human_subject_id,
+            case when turn.initiator_kind = 'subject' then turn.initiator_subject_id end
+          )
+          and (person.subject_id like 'user:%' or person.subject_id like 'external\\_user:%')
       `,
     );
     const results = new Map<string, SessionAuthorizationFacts>();
@@ -447,6 +466,12 @@ export async function getSessionAuthorizationFactsBatch(
           ),
           initiatorContext,
           initiatingHumanSubjectId: row.turn_initiating_human_subject_id ?? null,
+          person: row.person_subject_id
+            ? {
+                subjectId: row.person_subject_id,
+                permissions: normalizeWorkspaceMembershipPermissions(row.person_permissions),
+              }
+            : null,
         };
       }
       results.set(requestedSessionId, { target, caller: { session, turn } });

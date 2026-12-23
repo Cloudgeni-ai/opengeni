@@ -23,6 +23,7 @@ import {
   type SessionAuthorizationFacts,
   type SessionRlsActorContext,
 } from "@opengeni/db";
+import type { TurnPerson } from "./access/access-context";
 import type { AppDependencies } from "./dependencies";
 import { currentSiteSessionOrigin } from "./site-session-origin";
 
@@ -143,6 +144,8 @@ type ResolvedSessionAuthorizationActor = {
   callerParentSessionId: string | null;
   /** The caller session's own access facts; null for non-agent principals. */
   callerAccess: SessionAgentAccessFacts | null;
+  /** The person the caller's turn works for; null for non-agent principals. */
+  person: TurnPerson | null;
 };
 
 function sameScopeSubject(
@@ -255,16 +258,28 @@ export async function requireLiveAgentAttemptAuthorization(
   grant: AccessGrant,
   callerSessionId: string,
 ): Promise<Extract<SessionAuthorizationActor, { kind: "agent_attempt" }>> {
+  return (await requireLiveAgentAttempt(db, grant, callerSessionId)).actor;
+}
+
+/** The same proof, with the person the live turn works for. No extra read. */
+export async function requireLiveAgentAttempt(
+  db: Database,
+  grant: AccessGrant,
+  callerSessionId: string,
+): Promise<{
+  actor: Extract<SessionAuthorizationActor, { kind: "agent_attempt" }>;
+  person: TurnPerson | null;
+}> {
   const reads = claimSessionAuthorizationReads();
   const claims = agentAttemptClaims(grant);
   const facts = claims
     ? await readSessionAuthorizationFacts(db, grant, claims.callerSessionId, claims, reads)
     : null;
-  const { actor } = resolveSessionAuthorizationActor(grant, claims, facts);
+  const { actor, person } = resolveSessionAuthorizationActor(grant, claims, facts);
   if (actor.kind !== "agent_attempt" || actor.callerSessionId !== callerSessionId) {
     throw new SessionAuthorizationDeniedError("caller_stale");
   }
-  return actor;
+  return { actor, person };
 }
 
 /**
@@ -635,6 +650,7 @@ function resolveSessionAuthorizationActor(
       }),
       callerParentSessionId: null,
       callerAccess: null,
+      person: null,
     };
   }
   const callerSession = facts?.caller?.session ?? null;
@@ -669,5 +685,6 @@ function resolveSessionAuthorizationActor(
       agentAccess: callerSession.agentAccess,
       scopeSubjectId: callerSession.scopeSubjectId,
     },
+    person: turn.person,
   };
 }

@@ -96,10 +96,14 @@ or from the session Secrets panel.
 | `secrets:list` | See vault and item metadata (names, websites, field names). |
 | `secrets:use` | Let agents resolve references under your authority. On by default for members. Using a value never implies seeing it ([Who can see a value](#who-can-see-a-value)). |
 | `secrets:write` | Create, edit, move and archive items in vaults you can reach. |
+| `secrets:personal` | The same for your own Only me vaults alone: never a shared vault, someone else's login, or moving or copying one of yours into a shared vault. `secrets:write` includes it. Connecting an outside vault keeps needing `secrets:write`. |
 | `secrets:read` | Reveal plaintext through the API (`reveal`, agent `secret_get`). Humans need a verified human session and `secrets:use` instead, and then only for items they may see; API keys need this literal permission. Copying a value into an item with `fromReference` needs the same reveal authority. |
 
 The old `variable-sets:*` permission names are aliases, so stored roles and API
-keys keep working without a rewrite. Viewers can list but not use or reveal.
+keys keep working without a rewrite. Viewers can list but not use or reveal. In a
+chat, all of these follow what the person its turn works for may do at that
+moment ([What a turn may do for its person](organization-tenancy.md#what-a-turn-may-do-for-its-person)),
+also when a command resolves a reference.
 Every reveal and every resolution batch writes an audit row
 (`vault.field.revealed`, `vault.secret.used`); values are never audited.
 
@@ -752,7 +756,8 @@ vault name.
   answers gets a new, suffixed item instead.
 - Only hosted vaults can be the target. Saving to Only me needs a signed-in
   human answering for their own turn. A verified external person using an
-  embedding host's `asUser()` can do the same with `secrets:write`. This saves
+  embedding host's `asUser()` can do the same with `secrets:personal` (which
+  `secrets:write` includes). This saves
   in that external person's own vault, not a linked native user's vault or
   a vault belonging to the host. The card shows only destinations the
   person can save to and the asking turn can read. If saved logins are off
@@ -868,12 +873,17 @@ With the `secrets` capability on, agents get:
 | Tool | Purpose | Needs |
 |---|---|---|
 | `secret_search` | Find or list items by name, website, type or vault, with ready references. The first page lists every reachable vault and its item count; `nextCursor` pages through the rest (up to 1,000 items examined per call). | `secrets:list` |
-| `secret_save` | Create or update an item of any type it names (logins, API keys, notes, cards, identities, SSH keys), optionally with a `category`; fields take a value, a generated password, a new SSH key pair (`generateKey`, for an `ssh_key` item's `private key`), another reference or a version to restore. | `secrets:write` |
+| `secret_save` | Create or update an item of any type it names (logins, API keys, notes, cards, identities, SSH keys), optionally with a `category`; fields take a value, a generated password, a new SSH key pair (`generateKey`, for an `ssh_key` item's `private key`), another reference or a version to restore. | `secrets:write`, or `secrets:personal` for the acting person's own logins |
 | `secret_get` | Reveal a value to the model. Agents do not hold `secrets:read` by default. | `secrets:read` |
-| `secret_move` | Move or copy an item between vaults. | `secrets:write` |
-| `secret_delete` | Archive an item; with `erase: true`, erase for good an item this chat created and nothing else touched ([Deleting items](#deleting-items)). | `secrets:write` |
+| `secret_move` | Move or copy an item between vaults. | `secrets:write`, or `secrets:personal` between the acting person's own vaults |
+| `secret_delete` | Archive an item; with `erase: true`, erase for good an item this chat created and nothing else touched ([Deleting items](#deleting-items)). | `secrets:write`, or `secrets:personal` for the acting person's own logins |
 | `secret_profile_get` | Show the [credential profile](#credential-profiles): this chat's additions and what its commands receive (`scope: "session"`, the default), or the workspace profile. Names and references only. | `secrets:list` |
 | `secret_profile_set` | Replace this chat's profile (inherited by the chats it starts) or, with `scope: "workspace"`, the workspace profile. References are stored as written, never resolved. | `secrets:write`, plus `sessions:control` (chat) or `workspace:admin` (workspace) |
+
+With `secrets:personal` alone, `secret_save` also stores a value in the task
+vault, and changes there only what the same person saved. A save that has no
+person whose vault it could use is refused; it doesn't fall back to the
+workspace vault as it does with `secrets:write`.
 
 Discovery with no filters lists items; an empty query is not required. Keep
 the same filters when following `nextCursor`. Provider freshness is reported

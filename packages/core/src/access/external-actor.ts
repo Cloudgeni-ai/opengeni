@@ -1,4 +1,5 @@
 import type { AccessContext, AccessGrant, Permission, Workspace } from "@opengeni/contracts";
+import { EXTERNAL_CONVERSATION_PERMISSIONS } from "@opengeni/contracts/external-member-defaults";
 import {
   ExternalActorAttribution,
   type ExternalActorContinuation,
@@ -28,20 +29,9 @@ import { isVerifiedDelegatedHumanAuthorization } from "./delegated-human";
 import { rethrowExternalWorkspaceOperation } from "./external-membership-refusal";
 import { hasPermission } from "./permission-checks";
 
-/**
- * Default permissions for a membership created on an external user's first
- * request. Keep equal to `CONVERSATION_PERMISSIONS` in
- * `packages/sdk/src/tenant-workspaces.ts`: conversation use only, no admin.
- */
-export const EXTERNAL_FIRST_USE_MEMBER_PERMISSIONS: readonly Permission[] = [
-  "workspace:read",
-  "sessions:create",
-  "sessions:read",
-  "sessions:control",
-  "files:upload",
-  "files:read",
-  "mcp_servers:attach",
-];
+/** The permissions of a membership created on an external user's first request. */
+export const EXTERNAL_FIRST_USE_MEMBER_PERMISSIONS: readonly Permission[] =
+  EXTERNAL_CONVERSATION_PERMISSIONS;
 
 export function attributionForExternalContext(context: AccessContext): ExternalActorAttribution {
   const external = externalActorContexts.get(context);
@@ -251,12 +241,10 @@ function requireStatedMembershipCeiling(
   permissions: Permission[],
 ): void {
   const key = external.permissions;
-  if (
-    !(
-      key.includes("members:manage") ||
-      (external.permissionMode === "legacy" && key.includes("workspace:admin"))
-    )
-  )
+  if (!(
+    key.includes("members:manage") ||
+    (external.permissionMode === "legacy" && key.includes("workspace:admin"))
+  ))
     throw new HTTPException(403, {
       message: "External membership operation requires an organization service key",
     });

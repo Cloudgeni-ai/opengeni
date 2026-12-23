@@ -103,15 +103,15 @@ async function setMembership(permissions: string[]) {
 async function call(
   method: string,
   path: string,
-  options: { permissions?: string[]; body?: unknown } = {},
+  options: { permissions?: string[]; body?: unknown; service?: string } = {},
 ): Promise<Response> {
   const permissions = options.permissions ?? NARROW;
-  await setMembership(permissions);
+  if (!options.service) await setMembership(permissions);
   const bearer = await signDelegatedAccessToken(DELEGATION_SECRET, {
     accountId,
     workspaceId,
-    subjectId,
-    principalKind: "human_session",
+    subjectId: options.service ?? subjectId,
+    principalKind: options.service ? "service" : "human_session",
     permissions: permissions as never,
     exp: Math.floor(Date.now() / 1_000) + 3_600,
   });
@@ -252,5 +252,160 @@ describe("connections with connections:personal", () => {
     expect(removeShared.status).toBe(403);
     const removeOwn = await call("DELETE", `/connections/${ownConnectionId}`);
     expect(removeOwn.status).toBeLessThan(300);
+  });
+});
+
+// The host app of an embedded product issues a member's tokens itself, so the
+// member saves and renews that sign-in with these exact calls.
+describe("one's own sign-in without a sign-in page, with connections:personal", () => {
+  const productUrl = `https://product.example/${crypto.randomUUID()}/mcp`;
+  const signIn = (token: string, operationId = crypto.randomUUID()) => ({
+    providerDomain: "product.example",
+    kind: "oauth2",
+    ownership: "personal",
+    credential: { access_token: token, refresh_token: `${token}-refresh`, token_type: "Bearer" },
+    grantedScopes: ["mcp:use", "offline_access"],
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    metadata: { mcpUrl: productUrl, resource: productUrl },
+    operationId,
+  });
+  type Saved = { id: string; version: number; subjectId: string | null; status: string };
+  const saved = async (response: Response, status: number): Promise<Saved> => {
+    const text = await response.text();
+    expect({ status: response.status, text }).toMatchObject({ status });
+    return (JSON.parse(text) as { connection: Saved }).connection;
+  };
+  const refused = async (response: Response) => {
+    expect(response.status).toBe(403);
+    expect(await response.text()).toContain("manage connections");
+  };
+  const stored = async (id: string) =>
+    (
+      await shared!.admin`select credential_encrypted, subject_id, provider_domain, kind, metadata,
+        version from connections where id = ${id}`
+    )[0];
+
+  test("a service account turns the server on for everybody without an account of its own", async () => {
+    const productId = `mcp:product-${crypto.randomUUID()}`;
+    await upsertCapabilityCatalogItem(client.db, {
+      accountId,
+      workspaceId,
+      id: productId,
+      kind: "mcp",
+      source: "manual",
+      name: "Product",
+      endpointUrl: productUrl,
+      metadata: { mcpServerId: `product_${crypto.randomUUID().replaceAll("-", "")}` },
+    });
+    const response = await call("POST", enablePath(productId), {
+      service: "service:product-setup",
+      permissions: ["workspace:read", "capabilities:manage"],
+      body: {
+        connectionRef: {
+          providerDomain: "product.example",
+          kind: "oauth2",
+          subjectScope: "subject",
+          scopes: ["mcp:use"],
+          resource: productUrl,
+        },
+      },
+    });
+    const body = await response.text();
+    expect({ status: response.status, body }).toMatchObject({ status: 201 });
+    expect(JSON.parse(body)).toMatchObject({
+      status: "active",
+      config: { connectionRef: { subjectScope: "subject", providerDomain: "product.example" } },
+    });
+  });
+
+  test("saves, reads, renews, renames and removes it", async () => {
+    const operationId = crypto.randomUUID();
+    const created = await saved(
+      await call("POST", "/connections", { body: signIn("first", operationId) }),
+      201,
+    );
+    expect(created.subjectId).toBe(subjectId);
+    expect((await saved(await call("GET", `/connections/${created.id}`), 200)).id).toBe(created.id);
+    expect((await saved(await call("GET", `/connections/operations/${operationId}`), 200)).id).toBe(
+      created.id,
+    );
+
+    const before = await stored(created.id);
+    const renewed = await saved(
+      await call("PATCH", `/connections/${created.id}`, {
+        body: {
+          credential: signIn("second").credential,
+          grantedScopes: ["mcp:use", "offline_access"],
+          expiresAt: new Date(Date.now() + 7_200_000).toISOString(),
+          status: "active",
+          expectedVersion: created.version,
+        },
+      }),
+      200,
+    );
+    expect(renewed.version).toBeGreaterThan(created.version);
+    expect((await stored(created.id))!.credential_encrypted).not.toBe(before!.credential_encrypted);
+    await saved(
+      await call("PATCH", `/connections/${created.id}`, { body: { label: "My product" } }),
+      200,
+    );
+    expect((await saved(await call("DELETE", `/connections/${created.id}`), 200)).status).toBe(
+      "revoked",
+    );
+  });
+
+  test("needs the permission", async () => {
+    await refused(
+      await call("POST", "/connections", {
+        permissions: ["workspace:read", "connections:read"],
+        body: signIn("none"),
+      }),
+    );
+  });
+
+  test("never saves a shared connection, a key, or one for somebody else", async () => {
+    const { ownership: _ownership, ...withoutOwner } = signIn("shared");
+    await refused(await call("POST", "/connections", { body: withoutOwner }));
+    await refused(
+      await call("POST", "/connections", { body: { ...withoutOwner, ownership: "workspace" } }),
+    );
+    await refused(
+      await call("POST", "/connections", {
+        body: { ...signIn("key"), kind: "api_key", credential: { apiKey: "key" } },
+      }),
+    );
+    const other = await call("POST", "/connections", {
+      body: { ...withoutOwner, subjectId: `user:${crypto.randomUUID()}` },
+    });
+    expect(other.status).toBe(403);
+    const [count] = await shared!.admin<{ saved: number }[]>`
+      select count(*)::int as saved from connections where workspace_id = ${workspaceId}
+        and provider_domain = 'product.example' and status = 'active'`;
+    expect(count!.saved).toBe(0);
+  });
+
+  test("never moves where one's own sign-in is sent, and never reaches others' or shared ones", async () => {
+    const own = await saved(await call("POST", "/connections", { body: signIn("mine") }), 201);
+    const unchanged = await stored(own.id);
+    for (const update of [
+      { providerDomain: "elsewhere.example" },
+      { kind: "api_key", credential: { apiKey: "key" } },
+      { metadata: { mcpUrl: "https://elsewhere.example/mcp", resource: productUrl } },
+      { metadata: { mcpUrl: productUrl, resource: "https://elsewhere.example/mcp" } },
+      { metadata: { mcpUrl: productUrl, resource: productUrl, credentialRole: "other" } },
+      { subjectId: null },
+    ])
+      await refused(await call("PATCH", `/connections/${own.id}`, { body: update }));
+    expect(await stored(own.id)).toEqual(unchanged);
+
+    const team = await connection(null, "team");
+    const theirs = await connection(`user:someone-${crypto.randomUUID()}`, "someone");
+    for (const update of [{ credential: signIn("taken").credential }, { label: "Taken" }]) {
+      await refused(await call("PATCH", `/connections/${team.id}`, { body: update }));
+      const hidden = await call("PATCH", `/connections/${theirs.id}`, { body: update });
+      expect(hidden.status).toBe(404);
+    }
+    for (const id of [team.id, theirs.id])
+      expect((await call("GET", `/connections/${id}`)).status).toBe(404);
   });
 });

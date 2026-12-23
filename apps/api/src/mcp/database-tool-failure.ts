@@ -25,6 +25,7 @@ import {
   isSdkToolArgumentRejectionMessage,
   isToolRefusal,
   markToolRefusal,
+  type ToolRefusal,
   toolRefusalResult,
 } from "./tool-refusal";
 
@@ -222,6 +223,8 @@ export class FirstPartyMcpServer extends McpServer {
   constructor(
     serverInfo: Implementation,
     private readonly failureLog: Pick<Observability, "error"> | undefined,
+    /** Asked at every call, before the tool runs: why it may not, or null. */
+    private readonly callRefusal: ((toolName: string) => ToolRefusal | null) | null = null,
   ) {
     super(serverInfo);
     const sdk = this as unknown as {
@@ -272,6 +275,8 @@ export class FirstPartyMcpServer extends McpServer {
       ...(config.outputSchema ? { outputSchema: sharedToolSchema(config.outputSchema) } : {}),
     };
     const registered = super.registerTool(name, shared, (async (...args: unknown[]) => {
+      const refusal = this.callRefusal?.(name);
+      if (refusal) throw refusal;
       try {
         return await handler(...args);
       } catch (error) {

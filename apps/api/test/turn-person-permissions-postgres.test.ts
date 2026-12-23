@@ -1,0 +1,562 @@
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+  DEFAULT_FIRST_PARTY_MCP_TOOLS,
+  formatSecretReference,
+  isSecretReferenceError,
+  parseSecretReference,
+  type Permission,
+  signDelegatedAccessToken,
+  type TurnInitiator,
+} from "@opengeni/contracts";
+import { createSecretResolver, type SessionWorkflowClient } from "@opengeni/core";
+import {
+  bootstrapWorkspace,
+  claimSessionWorkForAttempt,
+  createDb,
+  createSession,
+  createVault,
+  type Database,
+  ensureManagedAccessForUser,
+  initializeSessionStartAtomically,
+} from "@opengeni/db";
+import * as schema from "@opengeni/db/schema";
+import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { testSettings } from "@opengeni/testing/settings";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import { createApp } from "../src/app";
+
+// A chat keeps the permissions it started with. What a call may do is decided
+// when it runs: the person the turn works for must still hold the permission
+// in the workspace. The tools the model is shown never change with it.
+
+setDefaultTimeout(120_000);
+
+const SECRET = "turn-person-permissions-secret";
+const ENCRYPTION_KEY = Buffer.alloc(32, 43);
+const MEMBER: Permission[] = [...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS];
+/** What the SDK gives an external person when the host app states nothing. */
+const EXTERNAL_DEFAULTS: Permission[] = [
+  "workspace:read",
+  "sessions:create",
+  "sessions:read",
+  "sessions:control",
+  "files:upload",
+  "files:read",
+  "mcp_servers:attach",
+];
+const without = (...removed: Permission[]) => MEMBER.filter((held) => !removed.includes(held));
+
+const refusal = (action: string) =>
+  `The person this turn works for doesn't have permission to ${action} in this workspace, so nothing was done. A workspace admin can change that. Don't retry it in this turn.`;
+
+let shared: SharedTestDatabase;
+let client: ReturnType<typeof createDb>;
+let pooled: ReturnType<typeof postgres>;
+const statements: string[] = [];
+
+beforeAll(async () => {
+  const acquired = await acquireSharedTestDatabase("turn-person-permissions");
+  if (!acquired) throw new Error("Turn person permission tests require PostgreSQL");
+  shared = acquired;
+  client = createDb(shared.appUrl);
+  pooled = postgres(shared.appUrl, {
+    max: 8,
+    prepare: false,
+    debug: (_connection, query) => void statements.push(query),
+  });
+  await pooled`select 1`;
+}, 180_000);
+
+afterAll(async () => {
+  await pooled?.end();
+  await client?.close();
+  await shared?.release();
+}, 60_000);
+
+type ToolResult = { isError: boolean; text: string };
+
+async function hostWorkspace(suffix: string) {
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "turn-person",
+    accountExternalId: `account-${suffix}`,
+    accountName: "Turn person",
+    workspaceExternalSource: "turn-person",
+    workspaceExternalId: `workspace-${suffix}`,
+    workspaceName: "Turn person",
+    subjectId: `user:admin-${suffix}`,
+  });
+  const { accountId, workspaceId } = access.workspaceGrants[0]!;
+  return { accountId, workspaceId };
+}
+
+/** A person with an account, in their organization's shared workspace. */
+async function signedUpPerson(userId: string) {
+  const access = await ensureManagedAccessForUser(client.db, {
+    userId,
+    email: `${userId}@example.test`,
+    name: "Turn person",
+  });
+  const workspaceId = access.defaultWorkspaceId!;
+  const { accountId } = access.workspaceGrants.find((held) => held.workspaceId === workspaceId)!;
+  const initiator: TurnInitiator = { kind: "subject", subjectId: `user:${userId}` };
+  return { initiator, accountId, workspaceId };
+}
+
+/** A live turn that works for `initiator`, and its agent's own credential. */
+async function turnFor(input: {
+  initiator?: TurnInitiator;
+  /** What the person's membership says; left out, there is no such membership. */
+  permissions?: Permission[];
+  /** What the chat itself was given. */
+  agentPermissions?: Permission[];
+}) {
+  const suffix = crypto.randomUUID();
+  const { initiator, accountId, workspaceId } = input.initiator
+    ? { initiator: input.initiator, ...(await hostWorkspace(suffix)) }
+    : await signedUpPerson(suffix);
+  const setPermissions = async (permissions: Permission[]) => {
+    await shared.admin`
+      insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+      values (${accountId}, ${workspaceId}, ${initiator.subjectId}, 'custom',
+        ${shared.admin.json(permissions)})
+      on conflict (subject_id, workspace_id)
+        do update set role = excluded.role, permissions = excluded.permissions`;
+  };
+  if (input.permissions) await setPermissions(input.permissions);
+  const settings = testSettings({
+    productAccessMode: "managed",
+    delegationSecret: SECRET,
+    environmentsEncryptionKey: ENCRYPTION_KEY.toString("base64"),
+    sandboxBackend: "none",
+  });
+  const session = await createSession(client.db, {
+    accountId,
+    workspaceId,
+    initialMessage: "turn person",
+    resources: [],
+    tools: [],
+    metadata: {},
+    model: settings.openaiModel,
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+    firstPartyMcpTools: [...DEFAULT_FIRST_PARTY_MCP_TOOLS],
+    firstPartyMcpPermissions: null,
+    createdBy: initiator,
+    createdByContext: {},
+  });
+  const started = await initializeSessionStartAtomically(client.db, {
+    accountId,
+    workspaceId,
+    sessionId: session.id,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+    goal: null,
+  });
+  if (!started.turn) throw new Error("fixture session did not create an initial turn");
+  const attemptId = crypto.randomUUID();
+  const claimed = await claimSessionWorkForAttempt(client.db, workspaceId, {
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  if (claimed.action !== "claimed") throw new Error("fixture attempt was not claimed");
+  const authorization = `Bearer ${await signDelegatedAccessToken(SECRET, {
+    accountId,
+    workspaceId,
+    subjectId: "worker:first-party-mcp",
+    permissions: input.agentPermissions ?? [...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS],
+    principalKind: "agent_attempt",
+    sessionId: session.id,
+    turnId: claimed.turn.id,
+    attemptId,
+    executionGeneration: claimed.turn.executionGeneration,
+    firstPartyMcpTools: [...DEFAULT_FIRST_PARTY_MCP_TOOLS],
+    exp: Math.floor(Date.now() / 1000) + 3_600,
+  })}`;
+  const app = createApp({
+    settings,
+    db: drizzle(pooled, { schema }) as unknown as Database,
+    bus: new MemoryEventBus(),
+    workflowClient: {} as SessionWorkflowClient,
+    sessionAuthorization: null,
+  });
+  const send = async (method: string, path: string, body?: unknown) =>
+    await app.request(
+      new Request(`http://127.0.0.1:8000/v1/workspaces/${workspaceId}/${path}`, {
+        method,
+        headers: {
+          accept: "application/json, text/event-stream",
+          authorization,
+          ...(body ? { "content-type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }),
+    );
+  /** The exact bytes the agent's tool list is read from. */
+  const list = async (path = "mcp"): Promise<string> => {
+    const response = await send("POST", path, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+      params: {},
+    });
+    expect(response.status).toBe(200);
+    return await response.text();
+  };
+  const call = async (name: string, args: unknown = {}, path = "mcp"): Promise<ToolResult> => {
+    const response = await send("POST", path, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+    const body = (await response.json()) as {
+      error?: { message: string };
+      result?: { isError?: boolean; content: { text: string }[] };
+    };
+    if (!body.result) return { isError: true, text: body.error?.message ?? "no result" };
+    return {
+      isError: body.result.isError === true,
+      text: body.result.content.map((part) => part.text).join("\n"),
+    };
+  };
+  const attempt = {
+    accountId,
+    workspaceId,
+    sessionId: session.id,
+    turnId: claimed.turn.id,
+    attemptId,
+    executionGeneration: claimed.turn.executionGeneration,
+  };
+  return {
+    initiator,
+    accountId,
+    workspaceId,
+    sessionId: session.id,
+    attempt,
+    setPermissions,
+    send,
+    list,
+    call,
+  };
+}
+
+const goal = { text: "Keep the list tidy" };
+
+describe("the person a turn works for loses a permission", () => {
+  test("the next call is refused, the tool list stays byte for byte, and giving it back is enough", async () => {
+    const turn = await turnFor({ permissions: MEMBER });
+    const before = await turn.list();
+    expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
+
+    await turn.setPermissions(without("scheduled_tasks:manage", "scheduled_tasks:run"));
+    expect(await turn.list()).toBe(before);
+    expect(before).toContain('"scheduled_tasks_create"');
+    expect(await turn.call("scheduled_tasks_list")).toEqual({
+      isError: true,
+      text: refusal("manage schedules"),
+    });
+    // Everything else keeps working in the same turn.
+    expect((await turn.call("goal_set", goal)).isError).toBe(false);
+
+    await turn.setPermissions(MEMBER);
+    expect(await turn.list()).toBe(before);
+    expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
+  });
+
+  test("a refused call does nothing", async () => {
+    const turn = await turnFor({ permissions: without("goals:manage") });
+    expect(await turn.call("goal_set", goal)).toEqual({
+      isError: true,
+      text: refusal("manage goals"),
+    });
+    const [stored] = await shared.admin<{ goals: number }[]>`
+      select count(*)::int as goals from session_goals where session_id = ${turn.sessionId}`;
+    expect(stored!.goals).toBe(0);
+  });
+
+  test("the chat can still end or pause its own work", async () => {
+    const turn = await turnFor({ permissions: MEMBER });
+    expect((await turn.call("goal_set", goal)).isError).toBe(false);
+    await turn.setPermissions(without("goals:manage", "sessions:control"));
+    expect((await turn.call("goal_resume")).text).toBe(refusal("manage goals"));
+    expect(await turn.call("goal_pause", { rationale: "Waiting for access" })).toMatchObject({
+      isError: false,
+    });
+    expect(await turn.call("goal_complete", { evidence: "Done" })).toMatchObject({
+      isError: false,
+    });
+    expect(
+      await turn.call("wait_for_input", { reason: "Waiting for access.", timeoutSeconds: 60 }),
+    ).toMatchObject({ isError: false });
+  });
+
+  test("files and documents follow it too", async () => {
+    const turn = await turnFor({ permissions: MEMBER });
+    const files = await turn.list("mcp/files");
+    const documents = await turn.list("mcp/docs");
+    const search = { query: "anything" };
+    expect((await turn.call("knowledge_search", search, "mcp/docs")).isError).toBe(false);
+
+    await turn.setPermissions(without("files:read", "documents:search"));
+    expect(await turn.list("mcp/files")).toBe(files);
+    expect(await turn.list("mcp/docs")).toBe(documents);
+    expect(await turn.call("knowledge_search", search, "mcp/docs")).toEqual({
+      isError: true,
+      text: refusal("search documents"),
+    });
+    const [fileTool] = (JSON.parse(files) as { result: { tools: { name: string }[] } }).result
+      .tools;
+    expect(await turn.call(fileTool!.name, { fileId: crypto.randomUUID() }, "mcp/files")).toEqual({
+      isError: true,
+      text: refusal("open files"),
+    });
+  });
+
+  test("routes the agent calls directly refuse with the same sentence", async () => {
+    const turn = await turnFor({ permissions: MEMBER });
+    expect((await turn.send("GET", "scheduled-tasks")).status).toBe(200);
+    await turn.setPermissions(without("scheduled_tasks:manage", "scheduled_tasks:run"));
+    const response = await turn.send("GET", "scheduled-tasks");
+    const body = (await response.json()) as {
+      error: { message: string; details: { permission: string } };
+    };
+    expect(response.status).toBe(403);
+    expect(body.error.message).toBe(refusal("run schedules"));
+    expect(body.error.details.permission).toBe("scheduled_tasks:run");
+  });
+
+  test("starting a chat gives nobody a permission they lack", async () => {
+    // The chat states no permissions, so it starts with the defaults, which
+    // include changing shared secrets. The person holds neither.
+    const turn = await turnFor({ permissions: without("secrets:write") });
+    const [stored] = await shared.admin<{ own: unknown }[]>`
+      select first_party_mcp_permissions as own from sessions where id = ${turn.sessionId}`;
+    expect(stored!.own).toBeNull();
+    expect(
+      await turn.call("secret_save", {
+        item: "Deploy key",
+        field: "password",
+        value: "nothing-is-saved",
+        saveTo: "workspace",
+      }),
+    ).toEqual({ isError: true, text: refusal("change secrets") });
+  });
+});
+
+describe("a turn for somebody who may change only their own private logins", () => {
+  const own: Permission[] = [...without("secrets:write"), "secrets:personal"];
+  const ONLY_OWN =
+    "In this turn you can only save, change, move and delete the private logins of the person it works for (Only me), so nothing was done. Changing anything else needs permission to change secrets in this workspace.";
+  const login = (item: string, value: string) => ({
+    item,
+    fields: [{ name: "password", value }],
+  });
+
+  test("saves, changes, moves and deletes those, and nothing shared", async () => {
+    const turn = await turnFor({ permissions: MEMBER });
+    const list = await turn.list();
+    const person = {
+      kind: "subject" as const,
+      accountId: turn.accountId,
+      workspaceId: turn.workspaceId,
+      subjectId: turn.initiator.subjectId,
+    };
+    const team = await createVault(client.db, person, { name: "Team", ownerKind: "workspace" });
+    const spare = await createVault(client.db, person, { name: "Spare", ownerKind: "user" });
+    const succeed = async (name: string, args: unknown) => {
+      const result = await turn.call(name, args);
+      expect(result).toMatchObject({ isError: false });
+      return JSON.parse(result.text) as { item: { id: string; vaultId: string } };
+    };
+    // Saved by the same person while they could still change shared secrets.
+    const teamItem = await succeed("secret_save", { ...login("Deploy key", "one"), vault: "Team" });
+
+    await turn.setPermissions(own);
+    expect(await turn.list()).toBe(list);
+    const refused = async (name: string, args: unknown) => {
+      const result = await turn.call(name, args);
+      expect(result.isError).toBe(true);
+      expect((JSON.parse(result.text) as { error: unknown }).error).toEqual({
+        code: "vault_permission_denied",
+        message: ONLY_OWN,
+      });
+    };
+
+    const mine = await succeed("secret_save", login("My mail", "first"));
+    expect(mine.item.vaultId).not.toBe(team.id);
+    await succeed("secret_save", { ...login("My mail", "second"), mode: "update" });
+    const myMail = formatSecretReference({ itemId: mine.item.id });
+    const moved = await succeed("secret_move", { reference: myMail, toVault: "Spare" });
+    expect(moved.item.vaultId).toBe(spare.id);
+    const inTask = await succeed("secret_save", { ...login("This task", "x"), saveTo: "task" });
+    await succeed("secret_save", { ...login("This task", "y"), saveTo: "task", mode: "update" });
+
+    const deployKey = formatSecretReference({ itemId: teamItem.item.id });
+    await refused("secret_save", { ...login("New", "x"), saveTo: "workspace" });
+    await refused("secret_save", { ...login("New", "x"), vault: "Team" });
+    await refused("secret_save", { ...login("Deploy key", "two"), vault: "Team" });
+    await refused("secret_move", { reference: deployKey, toVault: "Spare" });
+    await refused("secret_move", { reference: deployKey, toVault: "Spare", mode: "copy" });
+    await refused("secret_delete", { reference: deployKey });
+    for (const mode of ["move", "copy"])
+      await refused("secret_move", {
+        reference: formatSecretReference({ itemId: moved.item.id }),
+        toVault: "Team",
+        mode,
+      });
+    const inTeam = await shared.admin<{ name: string; archived: boolean }[]>`
+      select name, archived_at is not null as archived from vault_items
+      where vault_id = ${team.id}`;
+    expect([...inTeam]).toEqual([{ name: "Deploy key", archived: false }]);
+
+    for (const id of [moved.item.id, inTask.item.id])
+      expect(
+        await turn.call("secret_delete", { reference: formatSecretReference({ itemId: id }) }),
+      ).toMatchObject({ isError: false });
+  });
+
+  test("a turn without a person's vault saves nothing instead of saving it for everybody", async () => {
+    // No acting person, so there is no "Only me" vault. With the right to
+    // change shared secrets the login goes to the workspace's vault.
+    const agentPermissions: Permission[] = [...without("secrets:write"), "secrets:personal"];
+    const initiator: TurnInitiator = { kind: "service", subjectId: "nightly-import" };
+    const narrow = await turnFor({ initiator, agentPermissions });
+    expect((await narrow.call("secret_save", login("Import", "x"))).isError).toBe(true);
+    const [none] = await shared.admin<{ items: number }[]>`
+      select count(*)::int as items from vault_items where account_id = ${narrow.accountId}`;
+    expect(none!.items).toBe(0);
+    const broad = await turnFor({ initiator });
+    expect(await broad.call("secret_save", login("Import", "x"))).toMatchObject({
+      isError: false,
+    });
+  });
+});
+
+test("a command stops getting secrets once the person may no longer use them", async () => {
+  const turn = await turnFor({ permissions: MEMBER });
+  // An organization administrator may use secrets everywhere; this is a member.
+  await shared.admin`update organization_memberships set role = 'member'
+    where account_id = ${turn.accountId}`;
+  const saved = await turn.call("secret_save", {
+    item: "Deploy key",
+    fields: [{ name: "password", value: "handed to a command" }],
+    saveTo: "workspace",
+  });
+  const { item } = JSON.parse(saved.text) as { item: { id: string } };
+  const reference = parseSecretReference(
+    formatSecretReference({ itemId: item.id, field: "password" }),
+  );
+  // What a worker does with a reference in a command, as the same attempt.
+  const inCommand = async () =>
+    await createSecretResolver(
+      { db: client.db, encryptionKey: ENCRYPTION_KEY },
+      { kind: "attempt", ...turn.attempt },
+      { capabilityEnabled: true },
+    ).resolve([reference], { surface: "shell", toolName: "exec_command" });
+  expect([...(await inCommand()).values()][0]!.material).toEqual({
+    type: "text",
+    value: "handed to a command",
+  });
+
+  await turn.setPermissions(without("secrets:use"));
+  let refused: unknown;
+  await inCommand().catch((error: unknown) => (refused = error));
+  expect(isSecretReferenceError(refused) && refused.failures.map(({ code }) => code)).toEqual([
+    "denied",
+  ]);
+});
+
+test("a turn a service started for a person follows that person", async () => {
+  const turn = await turnFor({
+    initiator: { kind: "service", subjectId: "service:slack-interaction" },
+  });
+  expect((await turn.call("goal_set", goal)).isError).toBe(false);
+  // The same turn, with the person the service recorded for it.
+  const person = `external_user:${crypto.randomUUID()}`;
+  await shared.admin`
+    insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+    values (${turn.accountId}, ${turn.workspaceId}, ${person}, 'custom',
+      ${shared.admin.json(without("goals:manage"))})`;
+  // An accepted turn's person never changes, so its trigger is put aside here.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update session_turns set initiating_human_subject_id = ${person}
+      where id = ${turn.attempt.turnId}`;
+  });
+  expect((await turn.call("goal_set", goal)).text).toBe(refusal("manage goals"));
+  expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
+});
+
+describe("whom the check leaves alone", () => {
+  const id = crypto.randomUUID();
+  const nobody: Array<[string, TurnInitiator]> = [
+    ["an API key", { kind: "subject", subjectId: `api_key:${id}` }],
+    ["a service", { kind: "service", subjectId: "nightly-import" }],
+    ["Slack without a linked person", { kind: "service", subjectId: "service:slack-interaction" }],
+    ["a Teams agent", { kind: "subject", subjectId: `teams-agent:${id}` }],
+    ["a visitor of a public Site", { kind: "service", subjectId: `site:${id}` }],
+  ];
+  for (const [name, initiator] of nobody) {
+    test(`a turn for ${name} may do what its chat may do`, async () => {
+      const turn = await turnFor({ initiator });
+      expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
+      expect((await turn.call("goal_set", goal)).isError).toBe(false);
+    });
+  }
+
+  test("the chat's own permissions stay the ceiling for an administrator", async () => {
+    const turn = await turnFor({
+      permissions: ["workspace:admin"],
+      agentPermissions: ["workspace:read", "sessions:read", "sessions:control"],
+    });
+    expect((await turn.send("GET", "scheduled-tasks")).status).toBe(403);
+    expect((await turn.send("GET", `sessions/${turn.sessionId}`)).status).toBe(200);
+  });
+
+  test("an external person nobody chose permissions for keeps the host app's tools", async () => {
+    const initiator = { kind: "subject" as const, subjectId: `external_user:${id}` };
+    for (const defaults of [
+      [...EXTERNAL_DEFAULTS],
+      [...EXTERNAL_DEFAULTS, "connections:personal" as const],
+    ]) {
+      const turn = await turnFor({ initiator, permissions: defaults });
+      expect((await turn.call("goal_set", goal)).isError).toBe(false);
+      expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
+    }
+    // Any other list was chosen for that person, and holds.
+    const chosen = await turnFor({
+      initiator,
+      permissions: [...EXTERNAL_DEFAULTS, "goals:manage"],
+    });
+    expect((await chosen.call("goal_set", goal)).isError).toBe(false);
+    expect((await chosen.call("scheduled_tasks_list")).text).toBe(refusal("manage schedules"));
+  });
+});
+
+test("the check adds no statement to a call", async () => {
+  const count = async (turn: Awaited<ReturnType<typeof turnFor>>) => {
+    // The first call remembers the attempt's learning policy; count the next.
+    await turn.call("scheduled_tasks_list");
+    statements.length = 0;
+    await turn.call("scheduled_tasks_list");
+    return [...statements];
+  };
+  const forPerson = await count(await turnFor({ permissions: MEMBER }));
+  const forNobody = await count(
+    await turnFor({ initiator: { kind: "service", subjectId: "nightly-import" } }),
+  );
+  expect(forPerson.length).toBeGreaterThan(0);
+  expect(forPerson.length).toBe(forNobody.length);
+  // The membership is read inside the statements that prove the attempt live.
+  const reads = forPerson.filter((statement) => statement.includes("person.permissions"));
+  expect(reads.length).toBeGreaterThan(0);
+  for (const read of reads) expect(read).toContain("turn_initiator_subject_id");
+});

@@ -1542,7 +1542,7 @@ inline MCP servers stayed Admin-only after 0555.
 Migration 0865 makes Member a full teammate. It adds `stream:control`,
 `terminal:attach`, `codemode:call`, `files:write` (edit a session's live
 filesystem), `connections:write` (connect one's own Gmail, Slack, GitHub, Drive
-or model subscriptions; it includes `connections:personal`, below), `mcp_servers:attach` (session MCP servers),
+or model subscriptions; it includes `connections:personal`, for one's own accounts only), `mcp_servers:attach` (session MCP servers),
 `rigs:manage` (create and edit Sandbox Environments, which are versioned) and
 `enrollments:read` (see and pick Connected Machines). A Member also manages any
 Site they can see (Site Data, Site SQL, publication settings, takedown and
@@ -1608,6 +1608,49 @@ Grants and revocations of one's own access write the same receipts and
 still never manage human workspace membership: these routes require a managed
 human session (or an agent acting as that person), and the key keeps only its
 existing external-member administration. Personal workspaces stay owner-only.
+
+A custom set may hold the two narrow permissions that cover only a person's
+own things: `connections:personal` (their own connected accounts) and
+`secrets:personal` (their own Only me logins). `connections:write` and
+`secrets:write` include them. Migration
+`2159_member_permissions_for_own_things.sql` (rolling) adds both, and
+`secrets:use`, to the names a stored custom set may hold; no stored set
+changes.
+
+#### What a turn may do for its person
+
+A chat keeps the permission set it started with (`firstPartyMcpPermissions`,
+or the defaults), and its tool list never changes because of the person. What
+each call may do does: every request an agent makes to Opengeni is checked
+against what the person its turn works for may do in the workspace at that
+moment. Narrowing or widening someone's access therefore applies to the next
+call of a running chat and to the next run of a schedule, and starting a chat
+gives nobody a permission they lack.
+
+- The person is the turn's initiating human, or the subject that started it.
+  Their workspace membership is read in the same statement that proves the
+  attempt is live, so the check adds no read to a call.
+- A refused call does nothing and answers with one sentence naming what the
+  person may not do and that a workspace admin can change it.
+- `goal_complete`, `goal_pause` and `wait_for_input` always work, so a chat can
+  still stop cleanly.
+- Resolving a secret in a command follows the person's `secrets:use` as before.
+- A turn that works for no person (an API key, a service, an unlinked Slack or
+  Teams person, a visitor of a public Site) keeps the chat's own permissions.
+- An external user whose membership holds exactly the SDK's defaults (with or
+  without `connections:personal`) keeps the chat's own permissions too: the
+  defaults say how that user chats, and the host chose what the agent may do.
+  Any other permission list was chosen for that user and applies. This leaves
+  one gap: such a user reaches whatever the chat's own permissions allow, for
+  example `secrets:write` in a chat that holds it. A product that wants its
+  users limited gives each of them a list of its own (`memberPermissions`, or
+  `updateExternalWorkspaceMember` for people added earlier); even one more or
+  one fewer permission than the defaults is enough.
+- Calls to connected third-party tools don't pass through a first-party
+  permission; they follow the connection's own access.
+
+`limitGrantToTurnPerson` in `packages/core/src/access/turn-person.ts` is the
+one place that decides this.
 
 Create, rename, grant, and revoke are operation-id idempotent. Renames and
 access replacement/removal are exact-timestamp CAS fenced. Immutable FORCE-RLS

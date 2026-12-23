@@ -53,7 +53,7 @@ describe("access-grant session RLS context", () => {
         return await fn();
       },
     );
-    const liveAttempt = spyOn(core, "requireLiveAgentAttemptAuthorization");
+    const liveAttempt = spyOn(core, "requireLiveAgentAttempt");
 
     const result = await withAccessGrantSessionRlsContext(
       { db: {} } as never,
@@ -85,10 +85,13 @@ describe("access-grant session RLS context", () => {
       defaultScope: "personal",
       subjectId: "user:owner",
     } as never);
-    const liveAttempt = spyOn(core, "requireLiveAgentAttemptAuthorization").mockResolvedValue({
-      subjectId: "worker:first-party-mcp",
-      turnId,
-      initiatingHumanSubjectId: "user:owner",
+    const liveAttempt = spyOn(core, "requireLiveAgentAttempt").mockResolvedValue({
+      person: null,
+      actor: {
+        subjectId: "worker:first-party-mcp",
+        turnId,
+        initiatingHumanSubjectId: "user:owner",
+      },
     } as never);
     const access = grant({
       subjectId: "worker:first-party-mcp",
@@ -130,11 +133,14 @@ describe("access-grant session RLS context", () => {
       subjectId: null,
     } as never);
     slackOwner.mockResolvedValue("user:slack-owner");
-    spyOn(core, "requireLiveAgentAttemptAuthorization").mockResolvedValue({
-      subjectId: "worker:first-party-mcp",
-      callerSessionId: sessionId,
-      turnId,
-      initiatingHumanSubjectId: "user:slack-owner",
+    spyOn(core, "requireLiveAgentAttempt").mockResolvedValue({
+      person: null,
+      actor: {
+        subjectId: "worker:first-party-mcp",
+        callerSessionId: sessionId,
+        turnId,
+        initiatingHumanSubjectId: "user:slack-owner",
+      },
     } as never);
     const access = grant({
       subjectId: "worker:first-party-mcp",
@@ -169,7 +175,7 @@ describe("access-grant session RLS context", () => {
 
   test("names an ended attempt when its credential is reused after the turn", async () => {
     const context = spyOn(db, "withSessionRlsActorContext");
-    spyOn(core, "requireLiveAgentAttemptAuthorization").mockRejectedValue(
+    spyOn(core, "requireLiveAgentAttempt").mockRejectedValue(
       new core.SessionAuthorizationDeniedError("caller_stale"),
     );
     let caught: unknown;
@@ -204,7 +210,7 @@ describe("access-grant session RLS context", () => {
   test.each(["caller_stale", "revoked", "forbidden", "not_found"] as const)(
     "the lightweight attempt gate preserves the typed %s refusal and only explains stale attempts",
     async (reason) => {
-      spyOn(core, "requireLiveAgentAttemptAuthorization").mockRejectedValue(
+      spyOn(core, "requireLiveAgentAttempt").mockRejectedValue(
         new core.SessionAuthorizationDeniedError(reason),
       );
       const error = await requireLiveAgentAttemptGrant(
@@ -231,7 +237,7 @@ describe("access-grant session RLS context", () => {
     spyOn(db, "withSessionRlsActorContext").mockImplementation(async (_actor, fn) => fn());
     const attemptId = "55555555-5555-4555-8555-555555555555";
     let settleLiveness!: (actor: unknown) => void;
-    spyOn(core, "requireLiveAgentAttemptAuthorization").mockReturnValue(
+    spyOn(core, "requireLiveAgentAttempt").mockReturnValue(
       new Promise((settle) => {
         settleLiveness = settle;
       }) as never,
@@ -252,12 +258,15 @@ describe("access-grant session RLS context", () => {
     const claimed = { kind: "agent", sessionId, turnId, attemptId, executionGeneration: 3 };
     expect(policyReads).toEqual([claimed]);
     settleLiveness({
-      subjectId: "worker:first-party-mcp",
-      callerSessionId: sessionId,
-      turnId,
-      attemptId,
-      executionGeneration: 3,
-      initiatingHumanSubjectId: null,
+      person: null,
+      actor: {
+        subjectId: "worker:first-party-mcp",
+        callerSessionId: sessionId,
+        turnId,
+        attemptId,
+        executionGeneration: 3,
+        initiatingHumanSubjectId: null,
+      },
     });
     await expect(result).resolves.toBe("ok");
     // The verified attempt is the claimed one, so the policy is not read again.
@@ -266,7 +275,7 @@ describe("access-grant session RLS context", () => {
 
   test("a refused liveness check is the answer even when the policy read also fails", async () => {
     const context = spyOn(db, "withSessionRlsActorContext");
-    spyOn(core, "requireLiveAgentAttemptAuthorization").mockRejectedValue(
+    spyOn(core, "requireLiveAgentAttempt").mockRejectedValue(
       new core.SessionAuthorizationDeniedError("caller_stale"),
     );
     spyOn(db, "freezeAgentLearningPolicy").mockRejectedValue(new Error("policy unavailable"));
@@ -290,13 +299,16 @@ describe("access-grant session RLS context", () => {
   test("an attempt that goes stale after its liveness check passed is refused as stale, not a fault", async () => {
     const context = spyOn(db, "withSessionRlsActorContext");
     const attemptId = "88888888-8888-4888-8888-888888888888";
-    spyOn(core, "requireLiveAgentAttemptAuthorization").mockResolvedValue({
-      subjectId: "worker:first-party-mcp",
-      callerSessionId: sessionId,
-      turnId,
-      attemptId,
-      executionGeneration: 1,
-      initiatingHumanSubjectId: null,
+    spyOn(core, "requireLiveAgentAttempt").mockResolvedValue({
+      person: null,
+      actor: {
+        subjectId: "worker:first-party-mcp",
+        callerSessionId: sessionId,
+        turnId,
+        attemptId,
+        executionGeneration: 1,
+        initiatingHumanSubjectId: null,
+      },
     } as never);
     // The database's own attempt fence saw the turn after it moved on.
     const fenced = Object.assign(new Error("Failed query: SELECT knowledge_entry_read(...)"), {
@@ -325,13 +337,16 @@ describe("access-grant session RLS context", () => {
 
   test("a policy refusal that is not about the attempt's liveness is not relabelled", async () => {
     const attemptId = "99999999-9999-4999-8999-999999999999";
-    spyOn(core, "requireLiveAgentAttemptAuthorization").mockResolvedValue({
-      subjectId: "worker:first-party-mcp",
-      callerSessionId: sessionId,
-      turnId,
-      attemptId,
-      executionGeneration: 1,
-      initiatingHumanSubjectId: null,
+    spyOn(core, "requireLiveAgentAttempt").mockResolvedValue({
+      person: null,
+      actor: {
+        subjectId: "worker:first-party-mcp",
+        callerSessionId: sessionId,
+        turnId,
+        attemptId,
+        executionGeneration: 1,
+        initiatingHumanSubjectId: null,
+      },
     } as never);
     const refused = Object.assign(new Error("Failed query"), {
       cause: { code: "42501", message: "Knowledge workspace unavailable" },
@@ -426,7 +441,7 @@ describe("access-grant session RLS context", () => {
       executionGeneration: 2,
       initiatingHumanSubjectId: "user:owner",
     });
-    const liveness = spyOn(core, "requireLiveAgentAttemptAuthorization");
+    const liveness = spyOn(core, "requireLiveAgentAttempt");
     const first = "66666666-6666-4666-8666-666666666666";
     const second = "77777777-7777-4777-8777-777777777777";
     const access = (attemptId: string) =>
@@ -438,7 +453,7 @@ describe("access-grant session RLS context", () => {
     const deps = { db: {} } as never;
 
     for (let request = 0; request < 3; request += 1) {
-      liveness.mockResolvedValueOnce(attempt(first) as never);
+      liveness.mockResolvedValueOnce({ person: null, actor: attempt(first) } as never);
       await expect(
         withAccessGrantSessionRlsContext(deps, access(first), async () => "ok"),
       ).resolves.toBe("ok");
@@ -448,7 +463,7 @@ describe("access-grant session RLS context", () => {
     expect(actors.at(-1)).toMatchObject({ privateFileOwnerSubjectId: "user:owner" });
 
     // A different attempt of the same turn reads its own policy.
-    liveness.mockResolvedValueOnce(attempt(second) as never);
+    liveness.mockResolvedValueOnce({ person: null, actor: attempt(second) } as never);
     await withAccessGrantSessionRlsContext(deps, access(second), async () => "ok");
     expect(policyReads).toHaveLength(2);
 
@@ -462,7 +477,7 @@ describe("access-grant session RLS context", () => {
     expect(policyReads).toHaveLength(2);
 
     // Another database (deployment) never shares remembered policies.
-    liveness.mockResolvedValueOnce(attempt(first) as never);
+    liveness.mockResolvedValueOnce({ person: null, actor: attempt(first) } as never);
     await withAccessGrantSessionRlsContext({ db: {} } as never, access(first), async () => "ok");
     expect(policyReads).toHaveLength(3);
   });
@@ -508,9 +523,18 @@ describe("MCP route RLS discipline", () => {
     test(`${route} enters the grant RLS context for OAuth and ordinary grants`, () => {
       const source = readFileSync(resolve(here, "..", "src", "routes", filename), "utf8");
       const handler = routeHandler(source, route);
-      expect(handler.match(/withAccessGrantSessionRlsContext\(/g)).toHaveLength(2);
       expect(handler).toContain("withAccessGrantSessionRlsContext(deps, oauthAccess.grant");
-      expect(handler).toContain("withAccessGrantSessionRlsContext(deps, grant");
+      expect(handler).toContain("withAgentToolSurfaceContext(deps, grant");
+      expect(
+        handler.match(/with(?:AccessGrantSessionRls|AgentToolSurface)Context\(/g),
+      ).toHaveLength(2);
+      // The list is built first, then the turn's person limits the calls.
+      expect(handler.indexOf("limitToTurnPerson();")).toBeGreaterThan(
+        handler.indexOf("const server = build"),
+      );
+      expect(handler.indexOf("limitToTurnPerson();")).toBeLessThan(
+        handler.lastIndexOf("server.connect("),
+      );
     });
   }
 });

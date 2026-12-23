@@ -114,6 +114,7 @@ import {
   assertNotReservedPersonalGitHubMetadata,
   assertNotReservedSlackBotMetadata,
   assertOpperCredential,
+  connectionWriteReach,
   createConnectionRouteHelpers,
   encryptCredentialBundle,
   requireWorkspaceIntegrationAdministration,
@@ -204,7 +205,8 @@ function registerConnectionListRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.get("/v1/workspaces/:workspaceId/connections/operations/:operationId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "connections:read");
+    const grant = await requireAccessGrant(c, deps, workspaceId);
+    const reach = connectionReadReach(grant);
     const operationId = parsePathParam(
       c,
       "operationId",
@@ -216,7 +218,8 @@ function registerConnectionListRoutes(app: Hono, deps: ApiRouteDeps): void {
       subjectId: grant.subjectId,
       operationId,
     });
-    if (!connection) throw new HTTPException(404, { message: "Connection operation not found" });
+    if (!connection || (reach === "own" && connection.subjectId !== grant.subjectId))
+      throw new HTTPException(404, { message: "Connection operation not found" });
     return c.json(ConnectionResponse.parse({ connection }));
   });
 }
@@ -336,14 +339,15 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings } = deps;
   app.get("/v1/workspaces/:workspaceId/connections/:connectionId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "connections:read");
+    const grant = await requireAccessGrant(c, deps, workspaceId);
+    const reach = connectionReadReach(grant);
     const connection = await getConnectionMetadata(
       db,
       workspaceId,
       c.req.param("connectionId"),
       grant.subjectId,
     );
-    if (!connection) {
+    if (!connection || (reach === "own" && connection.subjectId !== grant.subjectId)) {
       throw new HTTPException(404, { message: "connection not found" });
     }
     // Read as the lists read it while a backend is switched. Only a native
@@ -367,13 +371,9 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.patch("/v1/workspaces/:workspaceId/connections/:connectionId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const authorization = await requireAccessGrantAuthorization(
-      c,
-      deps,
-      workspaceId,
-      "connections:write",
-    );
+    const authorization = await requireAccessGrantAuthorization(c, deps, workspaceId);
     const { grant } = authorization;
+    const reach = connectionWriteReach(grant);
     const payload = await parseRequestJson(c, UpdateConnectionRequest);
     if (payload.label !== undefined) {
       // A rename is display only: it changes neither the credential, its
@@ -389,15 +389,26 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
         db,
         workspaceId,
         grant.subjectId,
-        async (tx) =>
-          await updateConnection(tx, {
+        async (tx) => {
+          if (reach === "own") {
+            const renamed = await getConnectionMetadata(
+              tx,
+              workspaceId,
+              c.req.param("connectionId"),
+              grant.subjectId,
+            );
+            if (renamed && renamed.subjectId !== grant.subjectId)
+              throw new MissingPermissionRefusal("connections:write");
+          }
+          return await updateConnection(tx, {
             workspaceId,
             connectionId: c.req.param("connectionId"),
             visibleToSubjectId: grant.subjectId,
             ...(expectedVersion !== undefined ? { expectedVersion } : {}),
             label: normalizeConnectionLabel(payload.label),
             updatedBySubjectId: grant.subjectId,
-          }),
+          });
+        },
       );
       if (!connection) {
         throw new HTTPException(expectedVersion === undefined ? 404 : 409, {
@@ -460,6 +471,17 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
             grant.subjectId,
           );
           assertNotReservedExternalVaultMetadata(existing?.metadata);
+          // The personal permission renews the caller's own sign-in: it stays
+          // theirs, and it keeps being sent where it was.
+          if (
+            reach === "own" &&
+            existing &&
+            (existing.subjectId !== grant.subjectId ||
+              existing.kind !== "oauth2" ||
+              (payload.subjectId !== undefined && payload.subjectId !== grant.subjectId) ||
+              movesCredential(existing, payload))
+          )
+            throw new MissingPermissionRefusal("connections:write");
           if (existing && isOpenGeniSlackBotConnection(existing)) {
             // The workspace Slack bot is workspace configuration, like its install.
             requireWorkspaceIntegrationAdministration(grant);
@@ -738,19 +760,8 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
             payload.subjectId === undefined
               ? undefined
               : writableSubjectId(payload.subjectId, grant.subjectId);
-          // Generic credentials are bound to their destination only by these row
-          // fields, so changing them moves where the stored secret is sent.
           const changesCredentialDestination =
-            existing !== null &&
-            ((payload.providerDomain !== undefined &&
-              canonicalProviderDomain(payload.providerDomain) !== existing.providerDomain) ||
-              (payload.kind !== undefined && payload.kind !== existing.kind) ||
-              (payload.metadata !== undefined &&
-                ["mcpUrl", "resource", "credentialRole"].some(
-                  (field) =>
-                    stableJson(payload.metadata?.[field] ?? null) !==
-                    stableJson(existing.metadata[field] ?? null),
-                )));
+            existing !== null && movesCredential(existing, payload);
           if (
             existing &&
             (payload.credential !== undefined ||
@@ -867,12 +878,7 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
     const isPersonalGitHub =
       existing.subjectId === grant.subjectId && isPersonalGitHubConnection(existing);
     if (isPersonalGitHub) {
-      const access = await requireAccessGrantAuthorization(
-        c,
-        deps,
-        workspaceId,
-        "connections:write",
-      );
+      const access = await requireAccessGrantAuthorization(c, deps, workspaceId);
       assertPersonalConnectionOwnerPrincipal(access, "My GitHub account");
     }
     const workspaceProviderKind = workspaceProviderApiKeyConnectionKind(existing);
@@ -956,6 +962,27 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
   registerConnectorSetupRoutes(app, deps, helpers);
   registerConnectionDetailRoutes(app, deps);
   registerConnectionOAuthRoutes(app, deps, helpers);
+}
+
+/**
+ * Generic credentials are bound to their destination only by these row fields,
+ * so changing them moves where the stored secret is sent.
+ */
+function movesCredential(
+  existing: Pick<ConnectionMetadataRecord, "providerDomain" | "kind" | "metadata">,
+  update: Pick<UpdateConnectionRequest, "providerDomain" | "kind" | "metadata">,
+): boolean {
+  return (
+    (update.providerDomain !== undefined &&
+      canonicalProviderDomain(update.providerDomain) !== existing.providerDomain) ||
+    (update.kind !== undefined && update.kind !== existing.kind) ||
+    (update.metadata !== undefined &&
+      ["mcpUrl", "resource", "credentialRole"].some(
+        (field) =>
+          stableJson(update.metadata?.[field] ?? null) !==
+          stableJson(existing.metadata[field] ?? null),
+      ))
+  );
 }
 
 /**

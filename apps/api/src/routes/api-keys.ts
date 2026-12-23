@@ -388,8 +388,8 @@ function ensureOrganizationPolicyDelegable(
   const requested = legacy
     ? Permission.options.filter((permission) => hasPermission(policy.permissions, permission))
     : policy.permissions;
-  // A source policy stored before `connections:personal` existed covers it
-  // through `connections:write`.
+  // A source policy stored before `connections:personal` or
+  // `secrets:personal` existed covers it through the broad permission.
   if (requested.some((permission) => !permissionSetCovers(source.permissions, permission)))
     throw new HTTPException(403, {
       message: "cannot delegate permissions beyond organization key policy",

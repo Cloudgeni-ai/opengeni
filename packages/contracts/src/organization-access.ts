@@ -95,9 +95,11 @@ export function normalizeOrganizationAccessPolicy(
 ): OrganizationAccessPolicy {
   const parsed = OrganizationAccessPolicyInput.parse(policy);
   const requested = new Set(parsed.permissions.map(canonicalName));
-  // `connections:write` includes connecting one's own accounts, so a policy
-  // saved before the narrow permission existed keeps its exact meaning.
+  // `connections:write` includes one's own accounts and `secrets:write` one's
+  // own logins, so a policy saved before the narrow permissions existed keeps
+  // its exact meaning.
   if (requested.has("connections:write")) requested.add("connections:personal");
+  if (requested.has("secrets:write")) requested.add("secrets:personal");
   const { canonical, readOnly } = sets();
   const permissions = canonical.filter((permission) => requested.has(permission));
   const same = (candidate: readonly Permission[]) =>
