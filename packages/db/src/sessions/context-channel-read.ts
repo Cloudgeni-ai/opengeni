@@ -19,7 +19,7 @@ export type ReadableContextChannel = {
 /**
  * Developer messages, which hold every context channel. This must stay
  * textually identical to the predicate of session_history_items_developer_idx
- * (migration 2137), which finds a session's few developer messages without
+ * (migration 2139), which finds a session's few developer messages without
  * reading the rest of its history.
  *
  * The position limits below cannot narrow the read by themselves: `position`
