@@ -3,6 +3,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { orchestratorJobsSchema } from "../src/orchestrator-jobs";
 import {
   OWNER_CLAIM_ROUTINES_TENANT_ACCESS,
+  OWNER_DEFINERS_ACCESS_ELSEWHERE,
   OWNER_RLS_DEFINERS_REVIEWED,
 } from "./fixtures/owner-rls-definers-reviewed";
 
@@ -22,7 +23,17 @@ import {
 //      and that operation is granted something;
 //   3. one that opens only a maintenance claim or the session tenancy fence
 //      inventory may read and write only what they admit, per command;
-//   4. its search_path is pinned and lists pg_temp once and last, so a
+//   4. every table it names has a policy that admits the owner to read it, and
+//      every table it updates, deletes from or locks rows of one that admits it
+//      to that (a lock, FOR SHARE and the like, needs an UPDATE policy as well):
+//      through the caller's tenant scope, or through an access the routine
+//      itself opens, of a kind the policy accepts. "Runs in the tenant's scope"
+//      is no reason for a table whose policies name no scope. One that relies on
+//      an access somebody else holds is listed in OWNER_DEFINERS_ACCESS_ELSEWHERE.
+//      The rule can't tell that a routine needs rows outside its caller's scope
+//      (another workspace's, a private chat's): run it under both owners for that
+//      (helpers/owner-posture.ts);
+//   5. its search_path is pinned and lists pg_temp once and last, so a
 //      caller's temporary table, view or type cannot stand in for one it
 //      names. This rule also covers every invoker helper and trigger function
 //      the owner owns that pins a path: inside a definer they run as the
@@ -106,9 +117,9 @@ async function catalog() {
               = c.oid))`;
   // Every schema but the system ones: a definer anywhere runs as the owner.
   const routines = await shared.admin<
-    { signature: string; source: string; searchPath: string | null }[]
+    { signature: string; source: string; config: string; searchPath: string | null }[]
   >`
-    select format('%s.%s(%s)',
+    select coalesce(array_to_string(p.proconfig, ';'), '') as config, format('%s.%s(%s)',
         case n.nspname when ${schema} then '<data>' else n.nspname end, p.proname,
         array_to_string(array(select format_type(t, null) from unnest(p.proargtypes) t), ','))
         as signature,
@@ -276,6 +287,296 @@ test("a routine that opens a maintenance claim or the fence reads and writes onl
     ),
   );
 }, 60_000);
+
+/** What a policy asks of the owner beyond a tenant scope: any one of these opens it. */
+type Access = { name: string; kinds: Set<string> | null };
+
+/** The accesses a policy's USING tests, or null when a tenant scope is enough. */
+function accessesOf(qual: string, owner: string): Access[] | null {
+  const found: Access[] = [];
+  const literals = (text: string) =>
+    [...text.matchAll(/'([a-z_0-9]+)'/g)].map((match) => match[1]!);
+  if (qual.includes("organization_tenancy_lifecycle")) {
+    const kinds = [
+      ...qual.matchAll(
+        /organization_tenancy_lifecycle'(?:::text)?, true\) = (?:ANY \(ARRAY\[([^\]]*)\]|('[^']*'))/g,
+      ),
+    ].flatMap((match) => literals(match[1] ?? match[2]!));
+    found.push({ name: "lifecycle", kinds: new Set(kinds) });
+  }
+  for (const [call, name] of qual.matchAll(
+    /\b([a-z_0-9]+?)(?:_policy)?_capability_(?:active|held)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g,
+  )) {
+    const kinds = literals(call).filter((kind) => kind !== owner);
+    found.push({ name: name!, kinds: kinds.length > 0 ? new Set(kinds) : null });
+  }
+  for (const [, name] of qual.matchAll(/\bopengeni_private\.([a-z_]+)_capabilities\b/g))
+    found.push({ name: name!.replace("_runtime", ""), kinds: null });
+  for (const [, name] of qual.matchAll(/\b(subscription_[a-z]+_owner)_membership_held\(/g))
+    found.push({ name: name!, kinds: null });
+  for (const [, grant] of qual.matchAll(/maintenance_claim_active\([^']*'([a-z]+:[^']*)'/g))
+    found.push({ name: "claim", kinds: new Set([grant!]) });
+  if (qual.includes("session_tenancy_fence")) found.push({ name: "fence", kinds: null });
+  // Markers only one tool's own routines ever set.
+  for (const marker of ["lifecycle_backfill_read", "modal_native_origin_member_read"])
+    if (qual.includes(`${marker}_active`)) found.push({ name: marker, kinds: null });
+  if (qual.includes("to_regprocedure")) found.push({ name: "to_regprocedure", kinds: null });
+  return found.length > 0 ? found : null;
+}
+
+/** The accesses a routine opens itself, by name; for some also which kinds. */
+function accessesOpened(
+  source: string,
+  config: string,
+  grants: { operation: string; capability: string }[],
+): Map<string, Set<string> | null> {
+  const opened = new Map<string, Set<string> | null>();
+  const all = (text: string, pattern: RegExp) =>
+    [...text.matchAll(pattern)].map((match) => match[1]!);
+  opened.set(
+    "lifecycle",
+    new Set([
+      ...all(source, /organization_tenancy_lifecycle'\s*,\s*'([a-z_0-9]+)'/g),
+      ...all(config, /organization_tenancy_lifecycle=([a-z_0-9]+)/g),
+    ]),
+  );
+  for (const name of all(source, /insert\s+into\s+(?:[a-z_"]+\.)?([a-z_]+)_capabilities\b/gi))
+    opened.set(name.replace("_runtime", ""), null);
+  for (const name of all(source, /\bgrant_([a-z_]+)_capability\b/g)) opened.set(name, null);
+  if (/\bvault_capability_open\s*\(/.test(source)) opened.set("vault_authority", null);
+  if (FENCE.test(source)) opened.set("fence", null);
+  const operations = all(source, /maintenance_claim_open\('([a-z_0-9]+)'\)/g);
+  opened.set(
+    "claim",
+    new Set(
+      grants
+        .filter((grant) => operations.includes(grant.operation))
+        .map((grant) => grant.capability),
+    ),
+  );
+  return opened;
+}
+
+/** Does a policy admit the owner in the caller's scope or under what the routine opens? */
+function admits(
+  accesses: Access[] | null,
+  opened: Map<string, Set<string> | null>,
+  source: string,
+): boolean {
+  if (accesses === null) return true;
+  return accesses.some(({ name, kinds }) => {
+    const mine = opened.get(name);
+    if (mine === undefined) return false;
+    if (mine !== null) return [...(kinds ?? [])].some((kind) => mine.has(kind));
+    return kinds === null || [...kinds].some((kind) => source.includes(`'${kind}'`));
+  });
+}
+
+/** The tables whose rows a routine locks: those of each query with a FOR clause. */
+function tablesLocked(source: string, tables: Set<string>): string[] {
+  const text = source.toLowerCase().replace(/'(?:[^']|'')*'/g, "''");
+  const locked = new Set<string>();
+  for (const match of text.matchAll(
+    /\bfor\s+(?:no\s+key\s+update|update|key\s+share|share)\b(?:\s+of\s+([a-z_0-9]+(?:\s*,\s*[a-z_0-9]+)*))?/g,
+  )) {
+    // Back to where this query starts: the bracket around it, or a semicolon.
+    let start = match.index - 1;
+    for (let depth = 0; start >= 0; start--) {
+      const character = text[start];
+      if (character === ")") depth++;
+      else if (character === "(" && depth-- === 0) break;
+      else if (character === ";" && depth === 0) break;
+    }
+    let query = text.slice(start + 1, match.index);
+    for (let before = ""; before !== query;) {
+      before = query;
+      query = query.replace(/\([^()]*\)/g, " ");
+    }
+    query = query.slice(Math.max(0, query.lastIndexOf("select")));
+    const only = match[1]?.split(/\s*,\s*/);
+    for (const [, table, alias] of query.matchAll(
+      /(?:\bfrom|\bjoin|,)\s+(?:lateral\s+)?(?:only\s+)?(?:[a-z_"]+\.)?([a-z_0-9]+)(?:\s+(?:as\s+)?(?!(?:on|where|order|limit|for|join|cross|left|inner|using|group)\b)([a-z_0-9]+))?/g,
+    )) {
+      if (tables.has(table!) && (!only || only.includes(alias ?? table!))) locked.add(table!);
+    }
+  }
+  return [...locked].sort();
+}
+
+/** The tables whose rows a routine changes or deletes. */
+function tablesWritten(source: string, tables: Set<string>, command: "delete" | "update") {
+  const start =
+    command === "update"
+      ? /\bupdate\s+(?:only\s+)?(?:[a-z_"]+\.)?([a-z_0-9]+)(?:\s+(?:as\s+)?[a-z_0-9]+)?\s+set\b|\binsert\s+into\s+(?:[a-z_"]+\.)?([a-z_0-9]+)\b[^;]*?\bdo\s+update\s+set\b/g
+      : /\bdelete\s+from\s+(?:only\s+)?(?:[a-z_"]+\.)?([a-z_0-9]+)/g;
+  const text = source.toLowerCase().replace(/'(?:[^']|'')*'/g, "''");
+  const found = [...text.matchAll(start)].map((match) => (match[1] ?? match[2])!);
+  return [...new Set(found.filter((table) => tables.has(table)))].sort();
+}
+
+/** What a routine does that no policy admits the owner to, as `read:table`. */
+function unadmitted(
+  routine: { source: string; config: string },
+  data: Awaited<ReturnType<typeof policies>>,
+): string[] {
+  const source = code(routine.source);
+  const opened = accessesOpened(source, routine.config, data.grants);
+  const missing = (command: "delete" | "lock" | "read" | "update", tables: string[]) =>
+    tables
+      .filter(
+        (table) =>
+          !(data[command === "update" ? "lock" : command].get(table) ?? []).some((accesses) =>
+            admits(accesses, opened, source),
+          ),
+      )
+      .map((table) => `${command}:${table}`);
+  return [
+    ...missing("delete", tablesWritten(source, data.tables, "delete")),
+    ...missing("lock", tablesLocked(source, data.tables)),
+    ...missing("read", hiddenTables(source, data.tables)),
+    ...missing("update", tablesWritten(source, data.tables, "update")),
+  ];
+}
+
+async function policies(schema: string) {
+  const [relation] = await shared.admin<{ owner: string }[]>`
+    select pg_get_userbyid(relowner) as owner from pg_class
+    where oid = ${`${schema}.sessions`}::regclass`;
+  const owner = relation!.owner;
+  const tables = await shared.admin<{ name: string }[]>`
+    select relname as name from pg_class
+    where relrowsecurity and relkind in ('r', 'p') and pg_get_userbyid(relowner) = ${owner}`;
+  const rows = await shared.admin<{ name: string; command: string; qual: string }[]>`
+    select c.relname as name, p.polcmd::text as command, pg_get_expr(p.polqual, p.polrelid) as qual
+    from pg_policy p join pg_class c on c.oid = p.polrelid
+    where p.polpermissive and p.polqual is not null and p.polroles && array[c.relowner, 0::oid]`;
+  const grants = await shared.admin<{ operation: string; capability: string }[]>`
+    select operation, capability from opengeni_private.maintenance_claim_grants`;
+  const read = new Map<string, (Access[] | null)[]>();
+  const lock = new Map<string, (Access[] | null)[]>();
+  const remove = new Map<string, (Access[] | null)[]>();
+  for (const row of rows) {
+    const accesses = accessesOf(row.qual, owner);
+    if ("r*".includes(row.command)) read.set(row.name, [...(read.get(row.name) ?? []), accesses]);
+    if ("w*".includes(row.command)) lock.set(row.name, [...(lock.get(row.name) ?? []), accesses]);
+    if ("d*".includes(row.command))
+      remove.set(row.name, [...(remove.get(row.name) ?? []), accesses]);
+  }
+  return {
+    tables: new Set(tables.map((table) => table.name)),
+    read,
+    lock,
+    delete: remove,
+    grants: [...grants],
+  };
+}
+
+test("an owner definer is admitted to every row it reads, locks, updates or deletes", async () => {
+  const { schema, routines } = await catalog();
+  const data = await policies(schema);
+  const found: Record<string, string[]> = {};
+  for (const routine of routines) {
+    const missing = unadmitted(routine, data);
+    if (missing.length > 0) found[routine.signature] = missing;
+  }
+  // Under an owner without BYPASSRLS the routine finds none of these rows, and
+  // a routine that finds nothing does not fail: it refuses, skips a check or
+  // leaves something out. Open an access that admits the owner (of a kind the
+  // policy accepts; a lock needs one with an UPDATE policy) and close it before
+  // returning. Only when every caller already holds that access, or the routine
+  // is not run at all, list exactly these with the reason.
+  expect(found).toEqual(
+    Object.fromEntries(
+      Object.entries(OWNER_DEFINERS_ACCESS_ELSEWHERE).map(([name, entry]) => [
+        name,
+        [...entry.access],
+      ]),
+    ),
+  );
+}, 60_000);
+
+test("the owner reads and locks memberships of the organization in scope, and nothing more", async () => {
+  const { schema } = await catalog();
+  const rows = await shared.admin<
+    { name: string; command: string; owner: boolean; qual: string; check: string | null }[]
+  >`
+    select p.polname as name, p.polcmd::text as command, p.polroles = array[c.relowner] as owner,
+      pg_get_expr(p.polqual, p.polrelid) as qual, pg_get_expr(p.polwithcheck, p.polrelid) as check
+    from pg_policy p join pg_class c on c.oid = p.polrelid
+    where c.oid = ${`${schema}.organization_memberships`}::regclass
+      and p.polname like 'zz_owner_account_scope_%' order by 1`;
+  expect(rows.map(({ qual: _, ...row }) => row)).toEqual([
+    { name: "zz_owner_account_scope_lock", command: "w", owner: true, check: "false" },
+    { name: "zz_owner_account_scope_read", command: "r", owner: true, check: null },
+  ]);
+  for (const { qual } of rows) {
+    expect(qual).toContain(
+      "(account_id = opengeni_private.current_account_id()) AND (CURRENT_USER = ",
+    );
+    expect(qual).not.toContain(" OR ");
+  }
+});
+
+test("the access rule tells scope, access, kind and lock apart", () => {
+  const scope = "opengeni_private.workspace_rls_visible(account_id, workspace_id)";
+  const held = (kind: string) =>
+    `((CURRENT_USER = 'boss'::name) AND opengeni_private.thing_capability_active(${kind}))`;
+  const data = {
+    tables: new Set(["open_rows", "kept_rows", "read_rows", "marked_rows"]),
+    read: new Map([
+      ["open_rows", [accessesOf(scope, "boss")]],
+      ["kept_rows", [accessesOf(held("'write'::text"), "boss")]],
+      ["read_rows", [accessesOf(held(""), "boss")]],
+      [
+        "marked_rows",
+        [
+          accessesOf(
+            "(current_setting('opengeni.organization_tenancy_lifecycle'::text, true) = ANY (ARRAY['one'::text, 'two'::text]))",
+            "boss",
+          ),
+        ],
+      ],
+    ]),
+    lock: new Map([["open_rows", [accessesOf(scope, "boss")]]]),
+    delete: new Map<string, (Access[] | null)[]>(),
+    grants: [],
+  };
+  const of = (source: string, config = "") => unadmitted({ source, config }, data);
+  const open = (kind: string) =>
+    `insert into opengeni_private.thing_capabilities values ('${kind}');`;
+  const mark = (kind: string) =>
+    `perform set_config('opengeni.organization_tenancy_lifecycle', '${kind}', true);`;
+  expect(of("select 1 from open_rows for share")).toEqual([]);
+  expect(of("select 1 from kept_rows")).toEqual(["read:kept_rows"]);
+  expect(of(`${open("read")} select 1 from kept_rows`)).toEqual(["read:kept_rows"]);
+  expect(of(`${open("write")} select 1 from kept_rows`)).toEqual([]);
+  expect(of(`${open("read")} select 1 from read_rows`)).toEqual([]);
+  // Reading is not enough to lock, update or delete.
+  expect(of(`${open("read")} select 1 from read_rows for share`)).toEqual(["lock:read_rows"]);
+  expect(of(`${open("read")} update read_rows r set note = 1`)).toEqual(["update:read_rows"]);
+  expect(of(`${open("read")} delete from read_rows where true`)).toEqual(["delete:read_rows"]);
+  expect(
+    of(`${open("read")} insert into read_rows values (1) on conflict (id) do update set note = 1`),
+  ).toEqual(["update:read_rows"]);
+  expect(of(`${open("read")} insert into read_rows select 1 on conflict do nothing`)).toEqual([]);
+  expect(of("update open_rows set note = 1; delete from open_rows")).toEqual(["delete:open_rows"]);
+  // Only the tables a FOR ... OF names are locked, and a subquery is not its outer query.
+  expect(
+    of(`${open("read")} select 1 from read_rows r join open_rows o on true for update of o`),
+  ).toEqual([]);
+  expect(
+    of(`${open("read")} select 1 from open_rows where id in (select id from read_rows) for share`),
+  ).toEqual([]);
+  expect(
+    of(`${open("read")} perform 1 from (select 1 from public.read_rows r for key share) x;`),
+  ).toEqual(["lock:read_rows"]);
+  expect(of("select 1 from marked_rows")).toEqual(["read:marked_rows"]);
+  expect(of(`${mark("three")} select 1 from marked_rows`)).toEqual(["read:marked_rows"]);
+  expect(of(`${mark("two")} select 1 from marked_rows`)).toEqual([]);
+  expect(of("select 1 from marked_rows", "opengeni.organization_tenancy_lifecycle=one")).toEqual(
+    [],
+  );
+});
 
 // The schemas a search_path setting lists, parsed as PostgreSQL does.
 function searchPathEntries(setting: string): string[] {

@@ -95,9 +95,10 @@ has the identical failure mode: **zero rows, no error.**
 
 Two rules, both of which fail silently when broken:
 
-1. **Open the capability window before the read.** A table like
-   `organization_memberships` carries no GUC-only read policy; every branch is
-   `current_user = <owner> AND <x>_capability_active()`. Installing the
+1. **Open the capability window before the read.** On a capability-gated table
+   every branch is `current_user = <owner> AND <x>_capability_active()`. (Since
+   migration 2141 `organization_memberships` also admits its owner to the
+   organization in scope, for reading and locking only.) Installing the
    capability *after* the `SELECT` (or after an `IF FOUND` on it) makes the read
    match nothing and takes the not-found path.
 2. **A capability-gated read must carry no locking clause.** PostgreSQL applies a
@@ -201,6 +202,22 @@ sessions and everything that hangs on them, and still reported success. A new
 command that takes access away belongs in
 `packages/db/test/membership-commands-owner-posture.test.ts`, which runs each one
 under both kinds of owner and compares every row they leave.
+
+The third variant is a routine whose rows are in another workspace of the same
+organization: a personal or organization environment, a machine, a connection, a
+document's file. The caller's scope is one workspace, so the owner finds nothing
+there. Migration 2142 opens the matching access in the routines that had this
+fault, after they have authorized their caller, and closes it before they return.
+`packages/db/test/owner-routines-own-access-postgres.test.ts` runs each through
+its own entry point under both kinds of owner.
+
+`packages/db/test/owner-rls-definer-guard-postgres.test.ts` checks every owner
+definer against the policies of the tables it reads, locks, updates or deletes.
+A routine whose own text opens none of the needed accesses is listed in
+`packages/db/test/fixtures/owner-rls-definers-reviewed.ts` with the reason, for
+example that its caller holds the access. The guard sees which access a routine
+opens, not whether it asks for rows outside its caller's workspace; that takes a
+test with both owners.
 
 ### Enforcement
 

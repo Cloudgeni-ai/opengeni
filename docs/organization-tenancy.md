@@ -62,6 +62,11 @@ receives no direct table DML. Privileged migration/operator connections can
 inspect the scaffold. No API, SDK, worker, MCP, UI, or resource DAO uses it in
 Slice A.
 
+Later migrations gave these tables narrow policies, one per access a routine
+opens. Since migration 2141 the database owner also reads, and may lock, the
+memberships of the organization in `opengeni.account_id`, without writing them.
+The application role gained nothing.
+
 Advisory related-work discovery does not create another visibility lane. A
 session and its typed work claims can influence matches, totals, cursors, or
 ancestor labels only after the existing workspace/session-tenancy,
