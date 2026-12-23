@@ -8,7 +8,7 @@ Read this before you change this area. Background: `docs/remote-mcp-credentials.
 
 ## Calling a provider
 
-- **Never wait for an outside service inside a database transaction or while holding a lock.** Check authority and funding in a short transaction, commit, call the provider, and store the answer in a second transaction that is fenced by a lease or checkpoint. A token refresh goes through `withConnectionRefreshLease`, which lets one process at a time send the refresh token and stores an answer only for the current claim. The holder renews its short lease while it works, so a process that died is replaced within 20 seconds. A request whose access token still works never waits for another one's refresh. Without an answer the next use tries again after a short pause; only the provider's own refusal moves the connection to `needs_reauth`. See `docs/remote-mcp-credentials.md`.
+- **Never wait for an outside service inside a database transaction or while holding a lock.** Check authority and funding in a short transaction, commit, call the provider, and store the answer in a second transaction that is fenced by a lease or checkpoint. A token refresh goes through `withConnectionRefreshLease`, which lets one process at a time send the refresh token and stores an answer only for the current claim. The holder renews its lease until the provider answers, and a process that died is replaced within a minute. A request whose access token still works never waits for another one's refresh. Without an answer the next use tries again after a short pause; only the provider's own refusal moves the connection to `needs_reauth`. See `docs/remote-mcp-credentials.md`.
 
 ## Slack
 
