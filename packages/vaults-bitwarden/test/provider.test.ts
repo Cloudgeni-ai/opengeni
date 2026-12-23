@@ -764,6 +764,102 @@ describe("Bitwarden adapter beyond the contract", () => {
     expect(read!.material).toEqual({ type: "bytes", value: bytes });
   });
 
+  test("a mirrored name that differs only in its number does not rename the field", async () => {
+    const fake = await FakeBitwarden.create();
+    const custom = (name: string, value: string) => ({
+      name: encryptString(name, fake.userKey),
+      value: encryptString(value, fake.userKey),
+      type: 1,
+      linkedId: null,
+    });
+    const { provider } = await connect(fake);
+    for (const [password, mirrored] of [
+      // A login password was added later: listed as "password (2)".
+      ["login-pw", "password"],
+      // The login password was deleted: listed as "password".
+      [undefined, "password (2)"],
+    ] as const) {
+      const id = fake.addCipher({
+        ...fake.login("Door", password ? { password } : {}),
+        fields: [custom("password", "old")],
+      });
+      const listed = (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+        (item) => item.externalItemId === id,
+      )!;
+      const target = listed.fields.find((field) => field.externalFieldId !== "login.password")!;
+      const write = (name: string, renamed?: true) =>
+        provider.writeItem(context(), PERSONAL_VAULT_ID, {
+          externalItemId: id,
+          name: "Door",
+          type: "login",
+          websites: [],
+          fields: [
+            {
+              externalFieldId: target.externalFieldId,
+              name,
+              ...(renamed ? { renamed } : {}),
+              kind: "concealed",
+              value: "new",
+            },
+          ],
+        });
+      await write(mirrored);
+      const stored = () =>
+        fake.ciphers
+          .get(id)!
+          .fields.map((field: { name: string; value: string }) => [
+            decryptString(field.name, fake.userKey),
+            decryptString(field.value, fake.userKey),
+          ]);
+      expect(stored()).toEqual([["password", "new"]]);
+      // A real rename still goes through.
+      await write("door code");
+      expect(stored()).toEqual([["door code", "new"]]);
+    }
+  });
+
+  test("a rename the caller made only in the number goes through", async () => {
+    const fake = await FakeBitwarden.create();
+    const custom = (name: string) => ({
+      name: encryptString(name, fake.userKey),
+      value: encryptString("old", fake.userKey),
+      type: 1,
+      linkedId: null,
+    });
+    const { provider } = await connect(fake);
+    const id = fake.addCipher({
+      ...fake.login("Door", {}),
+      fields: [custom("Key (1)"), custom("Key (4)")],
+    });
+    const listed = (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+      (item) => item.externalItemId === id,
+    )!;
+    const target = listed.fields.find((field) => field.name === "Key (1)")!;
+    const rename = (name: string) =>
+      provider.writeItem(context(), PERSONAL_VAULT_ID, {
+        externalItemId: id,
+        name: "Door",
+        type: "login",
+        websites: [],
+        fields: [
+          {
+            externalFieldId: target.externalFieldId,
+            name,
+            renamed: true,
+            kind: "concealed",
+            value: "new",
+          },
+        ],
+      });
+    await expect(rename("Key (4)")).rejects.toMatchObject({ code: "provider_conflict" });
+    await rename("Key (2)");
+    expect(
+      fake.ciphers
+        .get(id)!
+        .fields.map((field: { name: string }) => decryptString(field.name, fake.userKey)),
+    ).toEqual(["Key (2)", "Key (4)"]);
+  });
+
   test("attachments are added, replaced and removed", async () => {
     const fake = await FakeBitwarden.create();
     const id = fake.addCipher(fake.login("With file", { username: "u", password: "p" }));
