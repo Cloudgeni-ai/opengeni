@@ -21,7 +21,7 @@
 --     transaction is undone, and a new run starts again. The same check stands
 --     before a deletion is completed, for one an earlier release finalized.
 --
--- The four public routines keep their signature and their result, with one new
+-- The public routines keep their signature and their result, with one new
 -- count for vaults. CREATE OR REPLACE keeps their owner and grants.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
