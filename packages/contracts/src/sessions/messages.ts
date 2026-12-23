@@ -24,7 +24,8 @@ function requireMessageTextOrAnnotations(
   value: { text: string; annotations: readonly unknown[] },
   ctx: z.RefinementCtx,
 ): void {
-  if (value.text.length === 0 && value.annotations.length === 0) {
+  // Blank text is no message: a turn started from it could only fail.
+  if (value.text.trim().length === 0 && value.annotations.length === 0) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ["text"],

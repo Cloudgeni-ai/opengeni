@@ -323,6 +323,14 @@ export const CreateSessionRequest = /* @__PURE__ */ defineSkillContractSchema(()
             message: "initialMessage is required unless startMode is realtime",
           });
         }
+        // Blank text is no message: a first turn started from it could only fail.
+        if (value.initialMessage !== undefined && value.initialMessage.trim().length === 0) {
+          context.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["initialMessage"],
+            message: "initialMessage must contain text",
+          });
+        }
         if (value.startMode === "realtime" && value.initialMessage !== undefined) {
           context.addIssue({
             code: z.ZodIssueCode.custom,

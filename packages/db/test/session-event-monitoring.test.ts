@@ -4,9 +4,11 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { eq } from "drizzle-orm";
 import type postgres from "postgres";
 import {
+  appendSessionEvents,
   bootstrapWorkspace,
   createDb,
   createSession,
+  listSessionDiscoverySummaries,
   listSessionEventPage,
   SESSION_EVENT_DB_PAGE_MAX_BYTES,
   withWorkspaceRls,
@@ -343,6 +345,47 @@ describe("session event monitoring (real PostgreSQL)", () => {
       name: "sessions_list",
       output: "x".repeat(12000),
     });
+  });
+
+  test("compact reads return text PostgreSQL stores encoded as it was written", async () => {
+    // A null character, a lone surrogate and text that looks like the codec's
+    // own prefix are all stored encoded; no read may show that encoding.
+    const fixture = await createFixture("encoded-text");
+    for (const text of [
+      "before\u0000after",
+      "lone \ud800 surrogate",
+      "opengeni:json-string:utf16le-base64:v1:plain",
+      "plain text",
+    ]) {
+      const [event] = await appendSessionEvents(client.db, fixture.workspaceId, fixture.sessionId, [
+        { type: "user.message", payload: { text } },
+      ]);
+      const page = { direction: "before" as const, limit: 1, before: event!.sequence + 1 };
+      for (const payloadMode of ["summary", "full"] as const) {
+        const read = await listSessionEventPage(client.db, fixture.workspaceId, fixture.sessionId, {
+          ...page,
+          payloadMode,
+        });
+        expect(read.events[0]?.payload).toMatchObject({ text });
+      }
+      const discovery = await listSessionDiscoverySummaries(client.db, fixture.workspaceId, {
+        limit: 1,
+        includeLastMessage: true,
+      });
+      expect(discovery.sessions[0]?.latestMessage).toMatchObject({
+        preview: text,
+        previewOriginalChars: Array.from(text).length,
+      });
+    }
+    // A long encoded message is cut on whole characters, still decoded.
+    await appendSessionEvents(client.db, fixture.workspaceId, fixture.sessionId, [
+      { type: "user.message", payload: { text: `\u0000${"é".repeat(5_000)}` } },
+    ]);
+    const long = await listSessionDiscoverySummaries(client.db, fixture.workspaceId, {
+      limit: 1,
+      includeLastMessage: true,
+    });
+    expect(long.sessions[0]?.latestMessage?.preview).toBe(`\u0000${"é".repeat(599)}`);
   });
 
   test("returns authoritative typed latest events and enforces tenant RLS", async () => {
