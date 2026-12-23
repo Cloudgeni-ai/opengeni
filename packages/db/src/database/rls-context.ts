@@ -88,8 +88,21 @@ type AppliedRlsScope = {
   parent: RlsContextSettings | null;
 };
 
+const SESSION_TENANCY_LOCK_PREFIX = "session-tenancy:";
+
 export function sessionTenancyLock(workspaceId: string): RlsScopeLock {
-  return { key: `session-tenancy:${workspaceId}`, mode: "shared", hash: "extended" };
+  return { key: `${SESSION_TENANCY_LOCK_PREFIX}${workspaceId}`, mode: "shared", hash: "extended" };
+}
+
+/** Which of the scope's locks is the workspace's session-tenancy fence, or -1.
+ * Its position is part of the statement's shape. */
+function sessionTenancyLockIndex(locks: readonly RlsScopeLock[]): number {
+  return locks.findIndex(
+    (lock) =>
+      typeof lock.key === "string" &&
+      lock.hash === "extended" &&
+      lock.key.startsWith(SESSION_TENANCY_LOCK_PREFIX),
+  );
 }
 
 function rlsScopeLockCall(lock: RlsScopeLock, keyValue: unknown): SQL {
@@ -151,6 +164,15 @@ export function buildRlsScopeStatement(input: RlsScopeInput, values: RlsScopeSlo
   ];
   if (input.genericPlans) {
     settings.push(sql`set_config('plan_cache_mode', 'force_generic_plan', true)`);
+  }
+  // Tells the fence trigger on session tables (2134) which fence this
+  // transaction takes below, so it need not search every lock on the server
+  // for it. Only a hint: the trigger takes the lock itself to be sure.
+  const fence = sessionTenancyLockIndex(input.locks);
+  if (fence !== -1) {
+    settings.push(
+      sql`set_config('opengeni.session_tenancy_fence', ${values.lockKeys[fence]}::text, true)`,
+    );
   }
   if (values.subjectId !== undefined) {
     settings.push(sql`set_config('opengeni.subject_id', ${values.subjectId}::text, true)`);
@@ -226,6 +248,7 @@ function rlsScopeShape(input: RlsScopeInput, values: RlsScopeValues): string {
     values.subjectId === undefined ? "-" : "subject",
     values.privateFileOwner === undefined ? "-" : "actor",
     input.genericPlans ? "generic" : "-",
+    sessionTenancyLockIndex(input.locks),
     ...input.locks.map(
       (lock) => `${typeof lock.key === "string" ? "key" : "prefix"}:${lock.hash}:${lock.mode}`,
     ),
