@@ -5,7 +5,7 @@ import {
   type EventDelivery,
   type EventDeliveryStatus,
 } from "@opengeni/contracts";
-import { and, desc, eq, inArray, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import * as schema from "../schema";
 import {
@@ -16,7 +16,7 @@ import {
 } from "../agent-trigger-repositories";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
 import { triggerHearsSource } from "../event-trigger-listening";
-import { decodeEventCursor, encodeEventCursor } from "./inbound-events";
+import { afterEventCursor, encodeEventCursor, eventCursorTime } from "./inbound-events";
 import {
   EVENT_DUPLICATE_AGENT_RUN_REASON,
   eventDuplicateAgentRunProducerKey,
@@ -744,26 +744,22 @@ export async function listEventDeliveries(
   options: { limit: number; cursor?: string | null },
 ): Promise<{ deliveries: EventDelivery[]; nextCursor: string | null }> {
   const limit = Math.max(1, Math.min(100, Math.floor(options.limit)));
-  const cursor = decodeEventCursor(options.cursor);
   return await withWorkspaceRls(db, workspaceId, async (scoped) => {
     const rows = await scoped
-      .select()
+      .select({
+        delivery: schema.eventDeliveries,
+        cursorAt: eventCursorTime(schema.eventDeliveries.receivedAt),
+      })
       .from(schema.eventDeliveries)
       .where(
         and(
           eq(schema.eventDeliveries.workspaceId, workspaceId),
           eq(schema.eventDeliveries.sourceId, sourceId),
-          ...(cursor
-            ? [
-                or(
-                  lt(schema.eventDeliveries.receivedAt, cursor.at),
-                  and(
-                    eq(schema.eventDeliveries.receivedAt, cursor.at),
-                    lt(schema.eventDeliveries.id, cursor.id),
-                  ),
-                ),
-              ]
-            : []),
+          afterEventCursor(
+            schema.eventDeliveries.receivedAt,
+            schema.eventDeliveries.id,
+            options.cursor,
+          ),
         ),
       )
       .orderBy(desc(schema.eventDeliveries.receivedAt), desc(schema.eventDeliveries.id))
@@ -772,12 +768,15 @@ export async function listEventDeliveries(
     const events = await deliveryEvents(
       scoped,
       workspaceId,
-      page.map((row) => row.id),
+      page.map((row) => row.delivery.id),
     );
     const last = page.at(-1);
     return {
-      deliveries: page.map((row) => mapDelivery(row, events.get(row.id) ?? NO_DELIVERY_EVENTS)),
-      nextCursor: rows.length > limit && last ? encodeEventCursor(last.receivedAt, last.id) : null,
+      deliveries: page.map((row) =>
+        mapDelivery(row.delivery, events.get(row.delivery.id) ?? NO_DELIVERY_EVENTS),
+      ),
+      nextCursor:
+        rows.length > limit && last ? encodeEventCursor(last.cursorAt, last.delivery.id) : null,
     };
   });
 }

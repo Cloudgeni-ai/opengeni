@@ -8,6 +8,8 @@ import {
   createEventSource,
   createScheduledTask,
   listDueEventTriggerTasks,
+  listEventDeliveries,
+  listInboundEvents,
   recordEventDelivery,
   setEventStreamTriggerStatus,
   setScheduledTaskEvents,
@@ -190,5 +192,87 @@ describe("a source that works again", () => {
     );
     await deliver(space, source.id, [event("message.received")]);
     expect(await inboxStatuses(space, task.id)).toEqual([]);
+  });
+});
+
+describe("event and delivery lists", () => {
+  /** Every row the pages return, in order. */
+  async function everyPage<Row>(
+    read: (cursor: string | null) => Promise<{ rows: Row[]; nextCursor: string | null }>,
+  ) {
+    const rows: Row[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await read(cursor);
+      rows.push(...page.rows);
+      cursor = page.nextCursor;
+    } while (cursor && rows.length < 50);
+    return rows;
+  }
+
+  test("pages keep every event that arrived together", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const types = Array.from({ length: 7 }, (_, index) => `deploy.step_${index}`);
+    await deliver(
+      space,
+      source.id,
+      types.map((type) => event(type)),
+    );
+    const listed = await everyPage(async (cursor) => {
+      const page = await listInboundEvents(client.db, space.workspaceId, {
+        sourceIds: [source.id],
+        limit: 3,
+        cursor,
+      });
+      return { rows: page.events, nextCursor: page.nextCursor };
+    });
+    expect(listed.map((entry) => entry.type).sort()).toEqual(types);
+  });
+
+  test("pages keep every delivery stored within one millisecond", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    for (let index = 0; index < 5; index += 1) await deliver(space, source.id, [event("ping")]);
+    // Distinct microseconds of one millisecond, newest first below.
+    await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.execute(sql`
+        update event_deliveries as delivery
+        set received_at = '2026-12-01T10:00:00.123Z'::timestamptz
+          + numbered.position * interval '100 microseconds'
+        from (
+          select id, row_number() over (order by id) as position
+          from event_deliveries where source_id = ${source.id}
+        ) numbered
+        where delivery.id = numbered.id`),
+    );
+    const read = async (cursor: string | null, limit = 2) => {
+      const page = await listEventDeliveries(client.db, space.workspaceId, source.id, {
+        limit,
+        cursor,
+      });
+      return { rows: page.deliveries.map((entry) => entry.id), nextCursor: page.nextCursor };
+    };
+    const all = (await read(null, 50)).rows;
+    expect(all).toHaveLength(5);
+    expect(await everyPage(read)).toEqual(all);
+  });
+
+  test("a cursor from an older server still continues the list", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    await deliver(space, source.id, [event("ping")]);
+    const cursor = (at: string) =>
+      Buffer.from(`${at}|${crypto.randomUUID()}`, "utf8").toString("base64url");
+    const list = async (at: string) =>
+      (
+        await listInboundEvents(client.db, space.workspaceId, {
+          sourceIds: [source.id],
+          limit: 5,
+          cursor: cursor(at),
+        })
+      ).events.length;
+    expect(await list("2999-01-01T00:00:00.000Z")).toBe(1);
+    expect(await list("2000-01-01T00:00:00.000Z")).toBe(0);
   });
 });
