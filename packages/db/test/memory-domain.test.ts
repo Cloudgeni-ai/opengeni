@@ -6,8 +6,8 @@ import {
   isMemoryTextTooLong,
   MEMORY_TEXT_MAX_CHARS,
   normalizeMemoryText,
-  renderWorkspaceMemoryBlock,
   memoryTextForStorage,
+  selectWorkspaceMemoryBlockRecords,
   shortMemoryId,
   WORKSPACE_MEMORY_BLOCK_HEADER_POPULATED,
   WORKSPACE_MEMORY_BLOCK_TOKEN_BUDGET,
@@ -103,134 +103,56 @@ describe("isMemoryTextTooLong / estimateMemoryTokens / shortMemoryId", () => {
   });
 });
 
-describe("renderWorkspaceMemoryBlock", () => {
-  const record = (
-    over: Partial<MemoryBlockRecord> & Pick<MemoryBlockRecord, "id" | "kind" | "text">,
-  ): MemoryBlockRecord => ({
+describe("selectWorkspaceMemoryBlockRecords", () => {
+  const record = (index: number, over: Partial<MemoryBlockRecord> = {}): MemoryBlockRecord => ({
+    id: `${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`,
+    kind: "semantic",
+    text: `Fact number ${index}`,
     pinned: false,
     ...over,
   });
+  const oversized = "oversized ".repeat(WORKSPACE_MEMORY_BLOCK_TOKEN_BUDGET * 2);
 
-  test("returns null when only episodic records exist (episodic is excluded)", () => {
+  test("episodic records are never selected", () => {
+    expect(selectWorkspaceMemoryBlockRecords([record(1, { kind: "episodic" })])).toEqual([]);
+    const kept = [
+      record(1, { kind: "preference" }),
+      record(2),
+      record(3, { kind: "procedural" }),
+      record(4, { kind: "decision" }),
+    ];
+    expect(selectWorkspaceMemoryBlockRecords([...kept, record(5, { kind: "episodic" })])).toEqual(
+      kept,
+    );
+  });
+
+  test("drops whole records once the token budget is used up", () => {
+    // Each record is about 50 tokens, so 400 of them overflow the budget.
+    const many = Array.from({ length: 400 }, (_, index) =>
+      record(index, { text: `Fact number ${index}: ${"detail ".repeat(30)}`.trim() }),
+    );
+    const selected = selectWorkspaceMemoryBlockRecords(many);
+    expect(selected.length).toBeGreaterThan(0);
+    expect(selected).toEqual(many.slice(0, selected.length));
+    const tokens = (records: readonly MemoryBlockRecord[]) =>
+      estimateMemoryTokens(WORKSPACE_MEMORY_BLOCK_HEADER_POPULATED) +
+      records.reduce((sum, { text }) => sum + estimateMemoryTokens(`- [00000000] ${text}`), 0);
+    expect(tokens(selected)).toBeLessThanOrEqual(WORKSPACE_MEMORY_BLOCK_TOKEN_BUDGET);
+    expect(tokens(selected)).toBeGreaterThan(WORKSPACE_MEMORY_BLOCK_TOKEN_BUDGET * 0.9);
+  });
+
+  test("a record over the whole budget is skipped, and later ones still fill it", () => {
+    expect(selectWorkspaceMemoryBlockRecords([record(1, { text: oversized })])).toEqual([]);
+    const before = record(1);
+    const after = record(3);
     expect(
-      renderWorkspaceMemoryBlock([
-        record({
-          id: "aaaaaaaa-0000-4000-8000-000000000000",
-          kind: "episodic",
-          text: "happened once",
-        }),
-      ]),
-    ).toBeNull();
+      selectWorkspaceMemoryBlockRecords([before, record(2, { text: oversized }), after]),
+    ).toEqual([before, after]);
   });
 
-  test("sections by kind, renders short ids, and carries the standing header", () => {
-    const block = renderWorkspaceMemoryBlock([
-      record({
-        id: "11111111-0000-4000-8000-000000000000",
-        kind: "preference",
-        text: "Prefer Terraform.",
-      }),
-      record({
-        id: "22222222-0000-4000-8000-000000000000",
-        kind: "semantic",
-        text: "Staging deploys from main.",
-      }),
-      record({
-        id: "33333333-0000-4000-8000-000000000000",
-        kind: "procedural",
-        text: "Run bun run typecheck before pushing.",
-      }),
-      record({
-        id: "44444444-0000-4000-8000-000000000000",
-        kind: "decision",
-        text: "Chose Azure gpt-5.6-sol.",
-      }),
-      record({ id: "55555555-0000-4000-8000-000000000000", kind: "episodic", text: "excluded" }),
-    ])!;
-    expect(block.startsWith(WORKSPACE_MEMORY_BLOCK_HEADER_POPULATED)).toBe(true);
-    expect(block).toContain("### Preferences\n- [11111111] Prefer Terraform.");
-    expect(block).toContain("### Facts & environment\n- [22222222] Staging deploys from main.");
-    expect(block).toContain("### How we do things");
-    expect(block).toContain("### Decisions");
-    expect(block).not.toContain("excluded");
-    // Sections appear in the fixed order preference -> semantic -> procedural -> decision.
-    expect(block.indexOf("### Preferences")).toBeLessThan(block.indexOf("### Facts & environment"));
-    expect(block.indexOf("### Facts & environment")).toBeLessThan(
-      block.indexOf("### How we do things"),
-    );
-    expect(block.indexOf("### How we do things")).toBeLessThan(block.indexOf("### Decisions"));
-  });
-
-  test("drops whole entries once the token budget is exhausted (never truncates mid-entry)", () => {
-    // Each entry ~200 chars (~50 tokens); many entries overflow the ~2500-token budget.
-    const many: MemoryBlockRecord[] = Array.from({ length: 400 }, (_, index) =>
-      record({
-        id: `${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`,
-        kind: "semantic",
-        text: `Fact number ${index}: ${"detail ".repeat(30)}`.trim(),
-      }),
-    );
-    const block = renderWorkspaceMemoryBlock(many)!;
-    expect(estimateMemoryTokens(block)).toBeLessThanOrEqual(WORKSPACE_MEMORY_BLOCK_TOKEN_BUDGET);
-    // At least the first entries survived, and every rendered entry is intact
-    // (no line ends mid-word without its full "detail" run being present).
-    expect(block).toContain("- [00000000] Fact number 0:");
-    for (const line of block.split("\n").filter((l) => l.startsWith("- ["))) {
-      expect(line.endsWith("detail")).toBe(true);
-    }
-  });
-
-  test("does not include the first entry when it alone would exceed the token budget", () => {
-    const block = renderWorkspaceMemoryBlock([
-      record({
-        id: "99999999-0000-4000-8000-000000000000",
-        kind: "semantic",
-        text: "oversized ".repeat(WORKSPACE_MEMORY_BLOCK_TOKEN_BUDGET * 2),
-      }),
-    ])!;
-    expect(block).toBe(WORKSPACE_MEMORY_BLOCK_HEADER_POPULATED);
-    expect(block).not.toContain("### Facts & environment");
-    expect(block).not.toContain("[99999999]");
-  });
-
-  test("an oversized entry is skipped, not a stopping point — later entries still fill the budget", () => {
-    const block = renderWorkspaceMemoryBlock([
-      record({
-        id: "aaaaaaaa-0000-4000-8000-000000000000",
-        kind: "semantic",
-        text: "Small fact before.",
-      }),
-      record({
-        id: "99999999-0000-4000-8000-000000000000",
-        kind: "semantic",
-        text: "oversized ".repeat(WORKSPACE_MEMORY_BLOCK_TOKEN_BUDGET * 2),
-      }),
-      record({
-        id: "bbbbbbbb-0000-4000-8000-000000000000",
-        kind: "semantic",
-        text: "Small fact after.",
-      }),
-    ])!;
-    expect(block).toContain("[aaaaaaaa]");
-    expect(block).not.toContain("[99999999]");
-    expect(block).toContain("[bbbbbbbb]");
-    expect(estimateMemoryTokens(block)).toBeLessThanOrEqual(WORKSPACE_MEMORY_BLOCK_TOKEN_BUDGET);
-  });
-
-  test("pinned-first input order is preserved within its section", () => {
-    const block = renderWorkspaceMemoryBlock([
-      record({
-        id: "aaaaaaaa-0000-4000-8000-000000000000",
-        kind: "preference",
-        text: "Pinned pref.",
-        pinned: true,
-      }),
-      record({
-        id: "bbbbbbbb-0000-4000-8000-000000000000",
-        kind: "preference",
-        text: "Unpinned pref.",
-      }),
-    ])!;
-    expect(block.indexOf("[aaaaaaaa]")).toBeLessThan(block.indexOf("[bbbbbbbb]"));
+  test("keeps the pinned-first order it is given", () => {
+    const pinned = record(9, { kind: "preference", pinned: true });
+    const unpinned = record(1, { kind: "preference" });
+    expect(selectWorkspaceMemoryBlockRecords([pinned, unpinned])).toEqual([pinned, unpinned]);
   });
 });

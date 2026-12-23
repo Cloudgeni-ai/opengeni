@@ -9,7 +9,9 @@ import {
   SESSION_ARCHIVE_PURGE_TABLES,
   SESSION_ARCHIVE_RESTORE_TABLES,
   SESSION_ARCHIVE_TRANSCRIPT_FORMAT,
+  abandonSessionArchive,
   applySessionTurnSettlement,
+  beginSessionArchive,
   bootstrapWorkspace,
   claimSessionArchiveObjectDeletions,
   claimSessionWorkForAttempt,
@@ -667,6 +669,47 @@ describe("idle-session archive worker", () => {
       const session = await getSession(client.db, scope.workspaceId, scope.sessionId);
       expect(session?.retention?.archive?.state).toBe("archived");
     }
+  }, 120_000);
+
+  test("a stalled archive that wakes up leaves the attempt that replaced it alone", async () => {
+    const scope = await idleSession();
+    const replacement = [`archive/${scope.sessionId}/b`, `archive/${scope.sessionId}/t`];
+    let replaced = false;
+    const activities = createSessionArchiveActivities(
+      async () =>
+        ({
+          db: client.db,
+          objectStorage: { deleteObject: async () => undefined } as never,
+          observability: { info: () => undefined, warn: () => undefined } as never,
+          settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: 30 }),
+        }) as unknown as ActivityServices,
+      {
+        upload: async () => {
+          if (replaced) return;
+          replaced = true;
+          // While this upload hung, recovery gave up on it and another worker began again.
+          expect(await abandonSessionArchive(client.db, scope)).toBe(true);
+          expect(
+            await beginSessionArchive(client.db, scope, {
+              idleSeconds: 60,
+              objectKeys: replacement,
+            }),
+          ).toBe(true);
+        },
+        candidatesPerPass: 1,
+      },
+    );
+    const result = await activities.archiveIdleSessions();
+    expect(replaced).toBe(true);
+    expect(result.archived).toBe(0);
+    expect(await contentState(scope.sessionId)).toMatchObject({
+      content_archive_state: "archiving",
+      content_archive: { objectKeys: replacement },
+    });
+    await abandonSessionArchive(client.db, scope);
+    await shared.admin`update sessions set updated_at = now() where id = ${scope.sessionId}`;
+    await shared.admin`update session_turns set updated_at = now()
+      where session_id = ${scope.sessionId}`;
   }, 120_000);
 
   test("a pass keeps heartbeating through a slow upload, with its counts as details", async () => {

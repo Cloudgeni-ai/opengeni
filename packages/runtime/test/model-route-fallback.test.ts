@@ -305,6 +305,49 @@ describe("ModelRouteFallback", () => {
     expect(rows.has(OPENAI.providerId)).toBe(false);
   });
 
+  test("overlapping probe claims each settle their own, so a later call never waits forever", async () => {
+    const clock = { now: 1_000_000 };
+    const { store } = memoryStore(clock, { [OPENAI.providerId]: clock.now - 1 });
+    const claims: Array<() => void> = [];
+    store.claimProbe = async () => {
+      await new Promise<void>((resolve) => claims.push(resolve));
+      throw new Error("database unavailable");
+    };
+    const until = async (ready: () => boolean) => {
+      for (let i = 0; i < 200 && !ready(); i += 1) await Bun.sleep(1);
+      expect(ready()).toBe(true);
+    };
+    const fallback = fallbackFor(store, clock);
+    const sends: Array<() => void> = [];
+    const send = async () => {
+      await new Promise<void>((resolve) => sends.push(resolve));
+      return "ok";
+    };
+    const first = fallback.call(send);
+    const second = fallback.call(send);
+    await until(() => claims.length === 2);
+    claims[0]!();
+    await until(() => sends.length === 1);
+    // The third call waits for the first call's probe while the second claims too.
+    const third = fallback.call(send);
+    await Bun.sleep(5);
+    claims[1]!();
+    await until(() => sends.length >= 2);
+    const release = setInterval(() => {
+      for (const go of sends) go();
+      for (const go of claims) go();
+    }, 1);
+    try {
+      expect(await Promise.race([Promise.all([first, second, third]), Bun.sleep(2_000)])).toEqual([
+        "ok",
+        "ok",
+        "ok",
+      ]);
+    } finally {
+      clearInterval(release);
+    }
+  });
+
   test("a probe that is refused again restarts the cooldown and serves on the fallback", async () => {
     const clock = { now: 1_000_000 };
     const { store, rows } = memoryStore(clock, {

@@ -6,7 +6,7 @@ import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniClient, ChatSession as Session } from "@opengeni/sdk";
 import { useNativeTimelineMessages } from "@opengeni/react-native/timeline";
 import * as Haptics from "expo-haptics";
-import { useCallback, type Dispatch, type SetStateAction } from "react";
+import { useCallback } from "react";
 import { Alert } from "react-native";
 
 export type SessionLists = PinnedSessionLists<Session>;
@@ -23,7 +23,7 @@ export const EMPTY_SESSION_LISTS: SessionLists = { pinned: [], sessions: [] };
 export function useSessionPinToggle(input: {
   client: Pick<ChatClient<OpenGeniClient>, "updateSessionPin" | "getSession">;
   workspaceId: string | null;
-  setLists: Dispatch<SetStateAction<SessionLists>>;
+  setLists: (update: (lists: SessionLists) => SessionLists) => void;
   /** Called with the lists after each change, to keep a cache in step. */
   onSettled?: (() => void) | undefined;
 }) {
