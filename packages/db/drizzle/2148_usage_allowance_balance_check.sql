@@ -2,8 +2,8 @@
 -- online-safety-exception: nonconcurrent-index: usage_allowance_fold_state holds one short row per workspace, so its account index builds in milliseconds.
 -- Allowance balances checked against the credit ledger.
 --
--- Since 2020 a debit is queued and folded into the allowance counters later,
--- so a fault in the queue or the fold could leave a workspace's balance wrong
+-- Since migration 2020 a debit is queued and folded into the allowance
+-- counters later, so a fault in the queue or the fold could leave a workspace's balance wrong
 -- with nothing to show it. This adds the check:
 -- opengeni_private.check_usage_allowance_balances_v1.
 --
@@ -90,6 +90,11 @@ CREATE TABLE opengeni_private.usage_allowance_balance_rounds (
   started_at timestamptz,
   next_at timestamptz NOT NULL DEFAULT '-infinity',
   after_account uuid,
+  -- Organizations the current round could not check.
+  failed integer NOT NULL DEFAULT 0,
+  -- When a round last checked every organization. A round with a failure does
+  -- not count, so an organization that can never be checked keeps this from
+  -- moving instead of passing unnoticed.
   completed_at timestamptz
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_balance_rounds IS
@@ -170,6 +175,7 @@ BEGIN
     IF v_round.after_account IS NULL THEN
       v_round.started_at := coalesce(v_round.started_at,clock_timestamp());
       v_round.next_at := clock_timestamp()+make_interval(secs => greatest(60,p_period_seconds));
+      v_round.failed := 0;
     END IF;
     -- One index descent for each organization, in id order.
     WITH RECURSIVE walk(account_id,n) AS (
@@ -294,14 +300,16 @@ BEGIN
     v_more := cardinality(v_accounts)=v_limit;
     UPDATE opengeni_private.usage_allowance_balance_rounds r SET started_at=v_round.started_at,
       next_at=v_round.next_at,after_account=CASE WHEN v_more THEN v_accounts[v_limit] END,
-      completed_at=CASE WHEN v_more THEN r.completed_at ELSE clock_timestamp() END
+      failed=v_round.failed+v_failed,
+      completed_at=CASE WHEN v_more OR v_round.failed+v_failed>0 THEN r.completed_at ELSE clock_timestamp() END
       WHERE r.data_schema=v_data_schema;
     PERFORM set_config('opengeni.account_id',coalesce(v_previous_account,''),true);
     PERFORM set_config('opengeni.workspace_id',coalesce(v_previous_workspace,''),true);
   END IF;
   RETURN (SELECT jsonb_build_object('checked',v_checked,'failed',v_failed,'more',v_more,
       'drifted',drift.workspaces,'driftMicros',drift.micros,
-      'roundAgeSeconds',(SELECT extract(epoch FROM clock_timestamp()-r.completed_at)
+      -- Until a round has checked everything, since the first one started.
+      'roundAgeSeconds',(SELECT extract(epoch FROM clock_timestamp()-coalesce(r.completed_at,r.started_at))
         FROM opengeni_private.usage_allowance_balance_rounds r WHERE r.data_schema=v_data_schema),
       -- Rows leave the queue oldest first in each workspace, so the lowest id
       -- is the oldest row still waiting.

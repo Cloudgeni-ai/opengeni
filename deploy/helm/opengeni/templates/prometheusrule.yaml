@@ -333,7 +333,7 @@ spec:
             max(opengeni_usage_allowance_drifted_workspaces{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 0
           for: 5m
           labels:
-            severity: critical
+            severity: warning
           annotations:
             summary: 'The allowance balance of a workspace does not match the credit ledger.'
             headline: 'Allowance balances wrong'
@@ -353,8 +353,8 @@ spec:
             headline: 'Allowance balance check stalled'
             value: 'last complete check {{ "{{ $value | humanizeDuration }}" }} ago'
             user_impact: 'None yet; a wrong allowance balance would go unnoticed.'
-            next_step: 'Check opengeni_maintenance_cadence_ticks_total{job="usage-allowance-balance-check"} and the control worker log for its errors.'
-            description: 'A round is due every hour and is done in batches by one control worker at a time.'
+            next_step: 'Read the control worker log for errors of the usage-allowance-balance-check job and for "Allowance balances of some organizations could not be checked"; the database log names each such organization.'
+            description: 'A round is due every hour and is done in batches by one control worker at a time. A round that could not check every organization does not count.'
         - alert: OpenGeniUsageAllowanceQueueOld
           expr: |
             max(opengeni_usage_allowance_oldest_pending_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 300

@@ -21,7 +21,10 @@ export type UsageAllowanceBalanceState = {
   /** Workspaces whose balance is wrong now, and by how much in all. */
   drifted: number;
   driftMicros: number;
-  /** Seconds since a round last covered every organization; null before the first. */
+  /**
+   * Seconds since a round last checked every organization without a failure, or
+   * since the first round started while none has; null before that.
+   */
   roundAgeSeconds: number | null;
   /** Age of the oldest usage still waiting to be counted; 0 with none. */
   oldestPendingSeconds: number;

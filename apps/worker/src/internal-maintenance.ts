@@ -192,6 +192,14 @@ function embeddingDestination(embedder: { local?: boolean; endpoint?: string }):
 // 10 s is a bucket bound: OpenGeniUsageAllowanceFoldSlow compares with it.
 const USAGE_ALLOWANCE_FOLD_DURATION_BUCKETS = [0.005, 0.025, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60];
 
+function reportUsageAllowanceRoundAge(observability: Observability, seconds: number): void {
+  observability.setGauge({
+    name: "opengeni_usage_allowance_balance_round_age_seconds",
+    help: "Time since every allowance balance was last checked against the credit ledger.",
+    value: seconds,
+  });
+}
+
 /**
  * The state is the deployment's, read from the database, so every control
  * worker exports the same values and alerts take their maximum.
@@ -216,11 +224,7 @@ export function reportUsageAllowanceBalances(
     value: state.driftMicros,
   });
   if (state.roundAgeSeconds !== null) {
-    observability.setGauge({
-      name: "opengeni_usage_allowance_balance_round_age_seconds",
-      help: "Time since every allowance balance was last checked against the credit ledger.",
-      value: state.roundAgeSeconds,
-    });
+    reportUsageAllowanceRoundAge(observability, state.roundAgeSeconds);
   }
   for (const drift of state.found) {
     observability.error("Allowance balance does not match the credit ledger", { ...drift });
@@ -276,6 +280,8 @@ export async function internalMaintenanceCadences(input: {
     // Nothing to do until a release grants the definer
     // (DEFERRED_RUNTIME_PRIVATE_ROUTINES).
     let available = false;
+    // A check that throws reports nothing itself, so its age keeps growing here.
+    let completedAt: number | null = null;
     cadences.push({
       job: "usage-allowance-balance-check",
       periodMs: USAGE_ALLOWANCE_BALANCE_CHECK_PERIOD_MS,
@@ -284,7 +290,18 @@ export async function internalMaintenanceCadences(input: {
         return available;
       },
       start: async () => {
-        reportUsageAllowanceBalances(observability, await checkUsageAllowanceBalances(db));
+        completedAt ??= Date.now();
+        let state: UsageAllowanceBalanceState;
+        try {
+          state = await checkUsageAllowanceBalances(db);
+        } catch (error) {
+          reportUsageAllowanceRoundAge(observability, (Date.now() - completedAt) / 1_000);
+          throw error;
+        }
+        if (state.roundAgeSeconds !== null) {
+          completedAt = Date.now() - state.roundAgeSeconds * 1_000;
+        }
+        reportUsageAllowanceBalances(observability, state);
         return "started";
       },
     });

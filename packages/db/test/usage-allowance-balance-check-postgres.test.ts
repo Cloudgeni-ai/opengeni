@@ -311,6 +311,40 @@ describe("allowance balances checked against the ledger", () => {
     expect((await checkUsageAllowanceBalances(app.db)).checked).toBeGreaterThan(0);
   });
 
+  test("an organization that can never be checked keeps the round from counting as done", async () => {
+    const healthy = await fixture();
+    const broken = await fixture();
+    for (const scope of [healthy, broken]) await debit(scope, 5);
+    await fold();
+    await shared.admin.unsafe(`
+      create function public.refuse_balance_check() returns trigger language plpgsql as
+        $$ begin raise exception 'refused'; end $$;
+      create trigger refuse_balance_check before insert on opengeni_private.usage_allowance_balance_checks
+        for each row when (new.account_id='${broken.accountId}') execute function public.refuse_balance_check()`);
+    try {
+      // As if no round had ever checked everything.
+      await shared.admin`update opengeni_private.usage_allowance_balance_rounds
+        set completed_at=null,started_at=clock_timestamp()-interval '4 hours'`;
+      for (let i = 0; i < 2; i += 1) {
+        const state = await round();
+        expect(state.failed).toBe(1);
+        expect(state.roundAgeSeconds).toBeGreaterThan(3 * 3_600);
+      }
+      expect(await saved(healthy)).toBeDefined();
+      expect(await saved(broken)).toBeUndefined();
+      // The same after rounds that did check everything.
+      await shared.admin`update opengeni_private.usage_allowance_balance_rounds
+        set completed_at=clock_timestamp()-interval '5 hours'`;
+      expect((await round()).roundAgeSeconds).toBeGreaterThan(4 * 3_600);
+    } finally {
+      await shared.admin.unsafe(`drop trigger refuse_balance_check
+        on opengeni_private.usage_allowance_balance_checks; drop function public.refuse_balance_check()`);
+    }
+    const repaired = await round();
+    expect(repaired.failed).toBe(0);
+    expect(repaired.roundAgeSeconds).toBeLessThan(60);
+  });
+
   test("the age of the oldest waiting usage", async () => {
     await fold();
     expect((await checkUsageAllowanceBalances(app.db)).oldestPendingSeconds).toBe(0);

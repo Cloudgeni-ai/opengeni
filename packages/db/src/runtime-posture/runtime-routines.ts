@@ -82,10 +82,9 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * shared values no session names any more (1991), and the sandbox reaper's
  * workspace archive retirement: recording a listing page's unreferenced
  * archives in the quarantine ledger, the workspaces with rows due, claiming
- * and settling a deletion, pruning tombstones and the ledger summary (2036), and the control worker's check of
- * allowance balances against the credit ledger, which returns totals and the
- * workspaces that are wrong (2148).
- * Each is
+ * and settling a deletion, pruning tombstones and the ledger summary (2036),
+ * and the control worker's check of allowance balances against the credit
+ * ledger, which returns totals and the workspaces that are wrong (2148). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.

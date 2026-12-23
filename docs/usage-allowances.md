@@ -586,6 +586,11 @@ release that adds it withholds the grant, because the release before it would
 refuse to start with a routine it does not know. Until then only the fold
 duration is exported.
 
+A round counts as done only when it checked every organization. One that
+cannot be checked, now or ever, therefore makes the round age grow until
+`OpenGeniUsageAllowanceCheckStalled` fires after three hours. The database log
+names it (`usage allowance balance check of organization … failed`).
+
 When `OpenGeniUsageAllowanceDrift` fires, the control worker's log names each
 workspace the first time it goes wrong. Read its row in
 `opengeni_private.usage_allowance_balance_checks`: `used_drift` is counted
