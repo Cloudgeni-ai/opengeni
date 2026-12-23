@@ -284,7 +284,11 @@ describe("session-only entry", () => {
     );
     // Clock times in notices and failure texts (a formatter, a type-only import).
     expect(reactSources.some((id) => id.endsWith("/src/lib/clock-time.ts"))).toBe(true);
-    expect(reactSources.length).toBe(148);
+    // The tab's session storage, or null where it is blocked (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/browser-storage.ts"))).toBe(true);
+    // Two-digit numbers for times and durations (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/two-digits.ts"))).toBe(true);
+    expect(reactSources.length).toBe(150);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);
