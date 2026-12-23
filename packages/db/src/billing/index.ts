@@ -11,6 +11,9 @@ export {
   getCreditLedgerEntry,
 } from "./credit-debits";
 export {
+  MODEL_CALL_ACCOUNT_CHANGE_REASONS,
+  type ModelCallAccountChange,
+  type ModelCallAccountChangeReason,
   type ModelCallBillingPath,
   type ModelCallFact,
   type ModelCallResponseStatus,

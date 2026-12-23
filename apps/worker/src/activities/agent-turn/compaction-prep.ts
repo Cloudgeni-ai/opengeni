@@ -387,8 +387,6 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       countsTowardTokenCap: billingState.countsTowardTokenCap,
       ...(billingState.isByokTurn !== undefined ? { byok: billingState.isByokTurn } : {}),
       turnAttemptId: input.attemptId,
-      servingCredentialId: providerTurn.effectiveCodexCredentialId,
-      priorSessionCredentialId: providerTurn.priorSessionCodexCredentialId,
       subscriptionConnectionId: subscriptionCoreTurnOf(providerTurn)?.connectionId ?? null,
       emittedSourceKeys: emittedModelUsageSourceKeys,
       renewLease: () => leases.renewServing("model_usage"),

@@ -76,8 +76,6 @@ async function respond(input: {
     providerApi: "responses",
     model: "gpt-5",
     externallyBilled: true,
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     renewLease: async () => undefined,
     leaseLost: () => false,
     leaseLostMessage: "lease lost",

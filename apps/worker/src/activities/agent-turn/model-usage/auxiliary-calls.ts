@@ -5,7 +5,6 @@ import type {
   PromptCacheRequestFingerprint,
 } from "@opengeni/contracts";
 import { type ModelResponseUsage, normalizeModelCallUsage } from "@opengeni/runtime";
-import { modelCallAccountContext } from "../../../observability-metrics/model-usage";
 import type { TurnActivityServices as ActivityServices } from "../../types";
 import {
   type CompactionModelUsageEventState,
@@ -59,8 +58,6 @@ export async function processCompactionModelUsageEvent(input: {
   /** Served by the person's own API key (the turn's funding): pays the platform fee. */
   byok?: boolean;
   creditPolicyRevision?: number | undefined;
-  servingCredentialId: string | null;
-  priorSessionCredentialId: string | null;
   /** The shared-core subscription connection that served the call (billing attribution). */
   subscriptionConnectionId?: string | null;
   emittedSourceKeys: Set<string>;
@@ -90,11 +87,6 @@ export async function processCompactionModelUsageEvent(input: {
   input.state.usageCount = usageOrdinal;
   const promptCacheRequest = input.promptCacheRequest?.() ?? null;
 
-  const accountContext = modelCallAccountContext({
-    servingCredentialId: input.servingCredentialId,
-    priorSessionCredentialId: input.priorSessionCredentialId,
-    isFirstCallOfTurn: usageOrdinal === 1,
-  });
   const normalizedUsage = normalizeModelCallUsage(input.usage.usage);
   let authoritative = false;
   await recordCompletedModelCallBeforeOwnershipFences({
@@ -143,8 +135,6 @@ export async function processCompactionModelUsageEvent(input: {
         ...(billing ? { billingPath: billing.billingPath } : {}),
         ...(billing ? { billingSnapshot: billing } : {}),
         ...(billing?.upstreamProvider ? { upstreamProvider: billing.upstreamProvider } : {}),
-        servingAccountHash: accountContext.servingAccountHash,
-        accountChangedFromPrevCall: accountContext.accountChangedFromPrevCall,
         emittedSourceKeys: input.emittedSourceKeys,
         processingResidency: input.processingResidency,
       });

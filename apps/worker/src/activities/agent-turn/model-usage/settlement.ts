@@ -128,11 +128,6 @@ export async function emitModelCallUsage(input: {
   >;
   /** Validated Gateway endpoint provider persisted for exact Insights repair. */
   upstreamProvider?: string;
-  // Prompt-cache research dimensions (log-only; NEVER on a metric label or a
-  // durable event). The opaque serving-account tag and whether it changed since
-  // the session's previous call — the account-switch hypothesis for cache misses.
-  servingAccountHash?: string;
-  accountChangedFromPrevCall?: boolean;
   emittedSourceKeys?: Set<string>;
   /** Worker-measured call timing, stored with the event for Insights repair. */
   timing?: ModelCallTiming | null;
@@ -213,12 +208,6 @@ export async function emitModelCallUsage(input: {
       cachedTokens: telemetry.cachedTokens,
       cacheWriteTokens: telemetry.cacheWriteTokens,
       reasoningTokens: telemetry.reasoningTokens,
-      ...(input.servingAccountHash !== undefined
-        ? { servingAccountHash: input.servingAccountHash }
-        : {}),
-      ...(input.accountChangedFromPrevCall !== undefined
-        ? { accountChangedFromPrevCall: input.accountChangedFromPrevCall }
-        : {}),
     });
     if (normalizedUsage.rejectedFields.length > 0) {
       input.observability.warn("model call usage fields rejected", {

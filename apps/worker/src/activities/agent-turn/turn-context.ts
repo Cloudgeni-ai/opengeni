@@ -339,11 +339,6 @@ export type ProviderTurnState = {
    */
   xaiSubscriptionCore: SubscriptionCoreTurn | null;
   antigravitySubscriptionCore: SubscriptionCoreTurn | null;
-  // The session's Codex credential BEFORE this turn resolved its own — captured
-  // before recordSessionActiveCodexCredential overwrites the durable pointer, so
-  // a per-call usage log can report whether the serving account CHANGED since the
-  // session's previous call (the prompt-cache account-switch hypothesis).
-  priorSessionCodexCredentialId: string | null;
   // The latest usage-header snapshot scraped for free off this turn's
   // `/codex/responses` responses (a turn issues many model calls; latest wins).
   // Flushed ONCE into the P2 usage cache for the serving account in the turn
@@ -481,7 +476,6 @@ export function createTurnContext(input: {
       xaiRequestContext: null,
       xaiSubscriptionCore: null,
       antigravitySubscriptionCore: null,
-      priorSessionCodexCredentialId: null,
       latestCodexUsage: null,
       lastCodexRequestOpaqueArtifacts: [],
     },

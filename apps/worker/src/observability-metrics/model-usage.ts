@@ -1,9 +1,9 @@
 import type { PromptCacheDiagnostics } from "@opengeni/contracts";
+import { MODEL_CALL_ACCOUNT_CHANGE_REASONS, type ModelCallAccountChange } from "@opengeni/db";
 import type { InsightsUsageSource } from "@opengeni/contracts/insights-usage";
 import type { Observability } from "@opengeni/observability";
 import { modelUsageTokenCountOrNull } from "@opengeni/runtime";
 import type { CompanyBrainContributionReceipt } from "../model-context-contributions";
-import { stableAccountHash } from "./values";
 
 export type CreditMicrosKind = "usage" | "grant" | "topup" | "refund";
 
@@ -207,6 +207,54 @@ export function recordPromptCacheDiagnostics(
     }
   } catch {
     // The fact is already committed; metrics are best-effort only.
+  }
+}
+
+const SUBSCRIPTION_ACCOUNT_CHANGES_METRIC = {
+  name: "opengeni_subscription_account_changes_total",
+  help: "Model calls served by another subscription account than the previous call of the same model in the chat, by provider, reason and whether that call's prompt cache was still warm.",
+} as const;
+const seededAccountChangeProviders = new WeakMap<Observability, Set<string>>();
+
+/**
+ * One recorded call of a subscription account. A change of account since the
+ * previous call counts once, with its reason and whether the previous call's
+ * prompt cache was still warm, and writes one log line. A provider's series
+ * start at zero with its first call here, so a rare first change is an
+ * increase and not a new series.
+ */
+export function recordSubscriptionAccountUse(
+  observability: Observability,
+  input: { provider: string; model: string; change: ModelCallAccountChange | null },
+): void {
+  try {
+    const { provider, change } = input;
+    let seeded = seededAccountChangeProviders.get(observability);
+    if (!seeded) seededAccountChangeProviders.set(observability, (seeded = new Set()));
+    if (!seeded.has(provider)) {
+      seeded.add(provider);
+      for (const reason of MODEL_CALL_ACCOUNT_CHANGE_REASONS)
+        for (const cache of ["warm", "cold"])
+          observability.incrementCounter({
+            ...SUBSCRIPTION_ACCOUNT_CHANGES_METRIC,
+            labels: { provider, reason, cache },
+            amount: 0,
+          });
+    }
+    if (!change) return;
+    observability.incrementCounter({
+      ...SUBSCRIPTION_ACCOUNT_CHANGES_METRIC,
+      labels: { provider, reason: change.reason, cache: change.warm ? "warm" : "cold" },
+    });
+    observability.info("subscription account changed since previous model call", {
+      provider,
+      model: input.model,
+      reason: change.reason,
+      promptCacheWarm: change.warm,
+      msSincePreviousCall: change.gapMs,
+    });
+  } catch {
+    // The fact is already committed; telemetry is best-effort only.
   }
 }
 
@@ -431,29 +479,4 @@ function incrementBoundedModelCacheCounter(
     amount: input.amount,
   });
   totals.set(key, current + input.amount);
-}
-
-/**
- * The per-call account dimensions for the usage log: the opaque serving-account
- * tag and whether that account CHANGED versus the session's previous call. Within
- * one turn the serving credential is fixed, so a switch can only surface on the
- * turn's FIRST call (compared against the session's durably-recorded prior
- * credential); later calls in the same turn report `false`. A switch is reported
- * only when there was a KNOWN prior account that differs — a session's very first
- * call (no prior) is a cold start, not a switch.
- */
-export function modelCallAccountContext(input: {
-  servingCredentialId: string | null;
-  priorSessionCredentialId: string | null;
-  isFirstCallOfTurn: boolean;
-}): { servingAccountHash: string; accountChangedFromPrevCall: boolean } {
-  const accountChangedFromPrevCall =
-    input.isFirstCallOfTurn &&
-    input.servingCredentialId !== null &&
-    input.priorSessionCredentialId !== null &&
-    input.priorSessionCredentialId !== input.servingCredentialId;
-  return {
-    servingAccountHash: stableAccountHash(input.servingCredentialId),
-    accountChangedFromPrevCall,
-  };
 }

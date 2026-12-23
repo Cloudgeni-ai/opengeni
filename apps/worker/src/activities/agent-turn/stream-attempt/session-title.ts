@@ -77,8 +77,6 @@ async function persistParallelSessionTitle(
       chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
       countsTowardTokenCap: billingState.countsTowardTokenCap,
       ...(billingState.isByokTurn !== undefined ? { byok: billingState.isByokTurn } : {}),
-      servingCredentialId: providerTurn.effectiveCodexCredentialId,
-      priorSessionCredentialId: providerTurn.priorSessionCodexCredentialId,
       subscriptionConnectionId: subscriptionCoreTurnOf(providerTurn)?.connectionId ?? null,
       emittedSourceKeys: emittedModelUsageSourceKeys,
       renewLease: () => leases.renewServing("model_usage"),
