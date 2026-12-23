@@ -6,7 +6,6 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import {
   createDb,
-  createSession,
   ensureManagedAccessForUserWithOrganizationMemberships,
   type DbClient,
 } from "@opengeni/db";
@@ -26,7 +25,6 @@ let client: DbClient;
 let app: Hono;
 let headers: Record<string, string>;
 let workspaceId: string;
-let sessionId: string;
 
 beforeAll(async () => {
   if (process.env.OPENGENI_REQUIRE_REAL_DB !== "1") return;
@@ -64,8 +62,6 @@ beforeAll(async () => {
       productAccessMode: "managed",
       publicBaseUrl: ORIGIN,
       sandboxBackend: "none",
-      sandboxOwnershipEnabled: true,
-      streamTokenSecret: "parallel-reads-stream-token-secret",
       betterAuthSecret: "parallel-reads-route-secret-at-least-32-bytes",
     }),
     workflowClient: { syncScheduledTask: noop } as unknown as SessionWorkflowClient,
@@ -86,18 +82,6 @@ beforeAll(async () => {
     } as never,
   } as unknown as ApiRouteDeps) as unknown as Hono;
   headers = { cookie: "session=reader", "content-type": "application/json", origin: ORIGIN };
-  const session = await createSession(client.db, {
-    accountId: grant!.accountId,
-    workspaceId,
-    initialMessage: "Read",
-    resources: [],
-    metadata: {},
-    model: "gpt-5",
-    reasoningEffort: "medium",
-    latencyMode: "standard",
-    sandboxBackend: "none",
-  });
-  sessionId = session.id;
   for (const name of ["first", "second"]) {
     const created = await app.request(`${ORIGIN}/v1/workspaces/${workspaceId}/scheduled-tasks`, {
       method: "POST",
@@ -166,18 +150,6 @@ pgTest(
 );
 
 pgTest(
-  "stream capabilities read the lease and the acknowledgment together",
-  async () => {
-    await startsWhileLocked(
-      `/v1/workspaces/${workspaceId}/sessions/${sessionId}/stream-capabilities`,
-      "sandbox_leases",
-      /from session_stream_acknowledgments/,
-    );
-  },
-  30_000,
-);
-
-pgTest(
   "schedules read their blockers beside access drift, and keep both",
   async () => {
     const path = `/v1/workspaces/${workspaceId}/scheduled-tasks`;
@@ -206,7 +178,6 @@ pgTest(
     const foreign = crypto.randomUUID();
     for (const path of [
       `/v1/config/client?workspaceId=${foreign}`,
-      `/v1/workspaces/${foreign}/sessions/${sessionId}/stream-capabilities`,
       `/v1/workspaces/${foreign}/scheduled-tasks`,
     ]) {
       statements.length = 0;
@@ -214,7 +185,7 @@ pgTest(
       expect([403, 404]).toContain(response.status);
       expect(
         statements.filter((statement) =>
-          /subscription_settings|organization_model_provider|session_stream_acknowledgments|sandbox_leases|scheduled_task|^select "settings" from "workspaces"/.test(
+          /subscription_settings|organization_model_provider|scheduled_task|^select "settings" from "workspaces"/.test(
             statement,
           ),
         ),

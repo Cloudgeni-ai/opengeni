@@ -1,4 +1,4 @@
-// 2175 moves subscription_effective_settings from LANGUAGE sql to PL/pgSQL so a
+// 2181 moves subscription_effective_settings from LANGUAGE sql to PL/pgSQL so a
 // connection keeps its plan. These tests hold it to the 0977 definition's
 // answers, under the restricted application role and row security.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
@@ -15,7 +15,7 @@ setDefaultTimeout(180_000);
 const realDb = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const pgTest = realDb ? test : test.skip;
 const NAME = "subscription_effective_settings";
-const MIGRATION = "../drizzle/2175_subscription_settings_keep_their_plan.sql";
+const MIGRATION = "../drizzle/2181_subscription_settings_keep_their_plan.sql";
 let shared: OwnerMigratedTestDatabase;
 let admin: postgres.Sql;
 let app: postgres.Sql;
@@ -78,7 +78,7 @@ function random(seed: number) {
 }
 
 pgTest("answers exactly as the 0977 definition for every shape of settings", async () => {
-  const next = random(2175);
+  const next = random(2181);
   const pick = <T>(values: readonly T[]): T => values[Math.floor(next() * values.length)]!;
   const some = <T>(values: readonly T[]): T[] => values.filter(() => next() < 0.5);
   const providers = ["codex", "claude", "xai", "retired"];
