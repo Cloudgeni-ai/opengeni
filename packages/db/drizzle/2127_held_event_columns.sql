@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
 -- Room for an automation's event whose run ended without working on it.
--- Nothing writes any of this yet: 2128 and its release give such events back
+-- Nothing writes any of this yet: 2131 and its release give such events back
 -- to the automation's inbox as `held` and try them again.
 --
 -- Inbox (scheduled_task_event_inbox)
@@ -23,10 +23,10 @@
 --
 -- list_due_event_trigger_tasks_v2 also names automations with a held event
 -- that is due. The runtime may not call it yet: the release before this one
--- doesn't know it, so 2128 grants it one release later. v1 stays as it is.
+-- doesn't know it, so 2131 grants it one release later. v1 stays as it is.
 --
--- Every step only changes the catalog. 2125 validates the checks and 2126 and
--- 2127 build the indexes, each in its own transaction, so writers go on.
+-- Every step only changes the catalog. 2128 validates the checks and 2129 and
+-- 2130 build the indexes, each in its own transaction, so writers go on.
 ALTER TABLE scheduled_task_event_inbox
   ADD COLUMN IF NOT EXISTS retry_at timestamptz,
   ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0,

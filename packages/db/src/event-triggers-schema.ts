@@ -276,7 +276,7 @@ export const scheduledTaskEventOccurrences = pgTable("scheduled_task_event_occur
   lastError: text("last_error"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   startedAt: timestamp("started_at", { withTimezone: true }),
-  // Migration 2124: the attempt gave its events back; the chat it left them
+  // Migration 2127: the attempt gave its events back; the chat it left them
   // in, from which event of that chat on agent output counts as work on them,
   // and whether that could no longer be told.
   returnedAt: timestamp("returned_at", { withTimezone: true }),
@@ -302,7 +302,7 @@ export const scheduledTaskEventInbox = pgTable(
     occurrenceId: uuid("occurrence_id").references(() => scheduledTaskEventOccurrences.id, {
       onDelete: "set null",
     }),
-    // Migration 2124: status `held` is an event an attempt gave back before
+    // Migration 2127: status `held` is an event an attempt gave back before
     // work began; retried at `retryAt`, or only by a person when null.
     retryAt: timestamp("retry_at", { withTimezone: true }),
     attempts: integer("attempts").notNull().default(0),

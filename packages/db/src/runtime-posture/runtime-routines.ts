@@ -225,7 +225,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * them (retirement itself stays off by default).
  * 2111 withholds the check of which subscription pools may run out and the
  * notice about one; until both are granted, nobody is told.
- * 2124 withholds the due list that also names automations with a held event;
+ * 2127 withholds the due list that also names automations with a held event;
  * until it is granted, the dispatcher uses the first version.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
