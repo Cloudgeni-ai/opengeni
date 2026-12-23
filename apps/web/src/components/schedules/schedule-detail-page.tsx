@@ -131,6 +131,7 @@ import { EventTriggerSummary } from "@opengeni/react/automations";
 import type { EventSource } from "@opengeni/sdk";
 import { scheduledRunErrorText, scheduledRunSkippedForPausedChat } from "@/lib/scheduled-run-error";
 import { ScheduleBlockerNotice, SchedulePausedChatNotice } from "./schedule-blocker-notice";
+import { ScheduleHeldEventsNotice } from "./schedule-held-events-notice";
 import { ScheduledTaskAccessNotices } from "./schedule-access-notices";
 import { ScheduleAccounts, scheduleAccountsDescription } from "./schedule-accounts";
 import { useScheduleActions } from "./use-schedule-actions";
@@ -575,6 +576,8 @@ export function ScheduleDetailPage({
               onActiveChange={(active) =>
                 void (active ? actions.resume(task) : actions.pause(task))
               }
+              onRunHeldEvents={() => void actions.runHeldEvents(task)}
+              onDismissHeldEvents={() => actions.requestDismissHeldEvents(task)}
               onOpenSession={go.session}
             />
           </DetailPageBody>
@@ -669,6 +672,8 @@ function Overview({
   onEdit,
   onOpenSource,
   onActiveChange,
+  onRunHeldEvents,
+  onDismissHeldEvents,
   onOpenSession,
 }: {
   task: ScheduledTask;
@@ -686,6 +691,8 @@ function Overview({
   onEdit: () => void;
   onOpenSource: (sourceId: string) => void;
   onActiveChange: (active: boolean) => void;
+  onRunHeldEvents: () => void;
+  onDismissHeldEvents: () => void;
   onOpenSession: (sessionId: string) => void;
 }) {
   const perms = schedulePermissions(task, access);
@@ -710,6 +717,7 @@ function Overview({
               ? null
               : "It has no runs left.";
   const throttled = state.active && !finished ? task.events?.throttledSince : null;
+  const held = task.events?.held;
   const owner = ownerName(task);
   const firstName = owner.split(" ")[0] ?? owner;
   const description = scheduledTaskDescription(task);
@@ -734,6 +742,16 @@ function Overview({
                 ? () => onOpenSession(latest.sessionId!)
                 : undefined
             }
+          />
+        ) : null}
+        {held ? (
+          <ScheduleHeldEventsNotice
+            held={held}
+            paused={task.status === "paused"}
+            now={now}
+            busy={busy}
+            onRun={perms.canRun ? onRunHeldEvents : undefined}
+            onDismiss={perms.canEdit ? onDismissHeldEvents : undefined}
           />
         ) : null}
         {latest?.status === "failed" && !task.blocker ? (
