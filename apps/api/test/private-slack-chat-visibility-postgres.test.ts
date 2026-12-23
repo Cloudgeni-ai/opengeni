@@ -31,6 +31,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 const DELEGATION_SECRET = "private-slack-chat-visibility-delegation-secret";
 const noop = async () => undefined;
@@ -117,6 +118,7 @@ beforeAll(async () => {
   const email = `slack-chat-${crypto.randomUUID()}@example.test`;
   const password = "password1234";
   await http({})("POST", "/v1/auth/sign-up/email", { name: "Maja Berg", email, password });
+  await settleDeferredManagedAuthEmails();
   await shared.admin`update auth_users set email_verified = true where email = ${email}`;
   const signedIn = await app.request("/v1/auth/sign-in/email", {
     method: "POST",
