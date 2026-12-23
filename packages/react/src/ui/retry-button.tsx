@@ -77,7 +77,7 @@ export function RetryButton({
         aria-disabled={busy || undefined}
         onClick={() => void retry()}
       >
-        {busy ? <Loader2Icon aria-hidden="true" className="motion-safe:animate-spin" /> : icon}
+        {busy ? <Loader2Icon aria-hidden="true" className="motion-safe:animate-og-tw-spin" /> : icon}
         <span>{busy ? t("retryButton.tryingAgain") : t("retryButton.tryAgain")}</span>
       </Shape>
       <RetryResult failed={failed} />
