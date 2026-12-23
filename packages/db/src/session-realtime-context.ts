@@ -11,6 +11,7 @@ import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Database, SessionActivityDatabase } from "./database";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "./lossless-json";
 import * as schema from "./schema";
+import { callConnectionAccounts } from "./sessions/own-messages";
 import { submitHumanPromptInTransaction } from "./session-queue-commands/submit-prompt";
 
 export const SESSION_REALTIME_CONTEXT_MAX_BYTES = 65_536;
@@ -337,6 +338,22 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     .limit(1);
   if (!session) throw new Error(`Realtime tail session ${input.sessionId} disappeared`);
   const reasoningEffort = ReasoningEffort.parse(session.reasoningEffort);
+  const accounts = await callConnectionAccounts(
+    {
+      db,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      subjectId: input.ownerSubjectId,
+      realtimeId: mode.id,
+    },
+    {
+      personalConnectionDelegations: McpPersonalConnectionDelegations.parse(
+        mode.personalConnectionDelegations,
+      ),
+      mcpAccountBindings: parseAcceptedMcpAccountBindings(mode.mcpAccountBindings),
+      connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
+    },
+  );
   const admitted = await submitHumanPromptInTransaction(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -374,11 +391,7 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     },
     source: "api",
     surface: "voice",
-    personalConnectionDelegations: McpPersonalConnectionDelegations.parse(
-      mode.personalConnectionDelegations,
-    ),
-    mcpAccountBindings: parseAcceptedMcpAccountBindings(mode.mcpAccountBindings),
-    connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
+    ...accounts,
   });
   const now = input.now ?? new Date();
   const [projection] = await db
