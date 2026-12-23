@@ -143,3 +143,48 @@ test("new direct uploads freeze verified human before async source preparation",
       WHERE id=${document.id}`.then((rows) => rows),
   ).rejects.toMatchObject({ code: "23514" });
 });
+
+async function queuedDocument() {
+  const accountId = crypto.randomUUID(),
+    workspaceId = crypto.randomUUID(),
+    fileId = crypto.randomUUID(),
+    baseId = crypto.randomUUID(),
+    documentId = crypto.randomUUID();
+  const bytes = new TextEncoder().encode("Source");
+  await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Overlap')`;
+  await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},'Overlap')`;
+  await shared.admin`INSERT INTO files(id,account_id,workspace_id,status,filename,safe_filename,content_type,size_bytes,bucket,object_key)
+    VALUES(${fileId},${accountId},${workspaceId},'ready','a.txt','a.txt','text/plain',${bytes.length},'test',${fileId})`;
+  await shared.admin`INSERT INTO document_bases(id,account_id,workspace_id,name) VALUES(${baseId},${accountId},${workspaceId},'Overlap')`;
+  await shared.admin`INSERT INTO documents(id,account_id,workspace_id,origin_workspace_id,base_id,file_id,status,title,
+    authority_kind,authority_workspace_id) VALUES(${documentId},${accountId},${workspaceId},${workspaceId},${baseId},${fileId},
+    'queued','Overlap','workspace',${workspaceId})`;
+  const storage = { getObjectBytes: async () => ({ bytes }) } as unknown as ObjectStorage;
+  return { accountId, workspaceId, documentId, storage };
+}
+
+test("a run overtaken by a newer run of the same document leaves its result alone", async () => {
+  const { workspaceId, documentId, storage } = await queuedDocument();
+  let finishFirst!: () => void;
+  const newerDone = new Promise<void>((resolve) => (finishFirst = resolve));
+  let parsing!: () => void;
+  const firstParsing = new Promise<void>((resolve) => (parsing = resolve));
+  const run = (parse: () => Promise<{ text: string }>) =>
+    indexDocumentNow(client.db, storage, workspaceId, documentId, {
+      parser: { name: "test", parse },
+    } as unknown as DocumentServices);
+  const first = run(async () => {
+    parsing();
+    await newerDone;
+    return { text: "Older text" };
+  });
+  await firstParsing;
+  const second = await run(async () => ({ text: "Newer text" }));
+  expect(second.status).toBe("ready");
+  finishFirst();
+  expect((await first).status).toBe("ready");
+  const revisions = await shared.admin`SELECT r.body->>'content' AS content
+    FROM knowledge_entry_revisions r JOIN knowledge_entries e ON e.id=r.entry_id
+    WHERE e.legacy_document_id=${documentId}`;
+  expect(revisions.map((row) => row.content)).toEqual(["Newer text"]);
+});

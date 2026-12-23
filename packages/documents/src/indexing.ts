@@ -6,6 +6,7 @@ import {
   claimKnowledgeDocumentPreparation,
   completeKnowledgeDocumentPreparation,
   getFilesForSubject,
+  isKnowledgeDocumentPreparationSuperseded,
   withWorkspaceRls,
 } from "@opengeni/db";
 import { type ObjectStorage, retryWhileMissing } from "@opengeni/storage";
@@ -134,6 +135,13 @@ export async function indexDocumentNow(
         );
     });
   } catch (error) {
+    // A newer run of this document owns its status and result now; marking it
+    // failed here would refuse that run's result.
+    if (isKnowledgeDocumentPreparationSuperseded(error)) {
+      const current = await getDocumentForIndexing(db, workspaceId, documentId);
+      if (!current) throw error;
+      return current;
+    }
     const [failed] = await withDocumentRls(
       db,
       workspaceId,
