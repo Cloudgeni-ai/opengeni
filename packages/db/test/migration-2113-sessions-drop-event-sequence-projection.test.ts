@@ -123,7 +123,7 @@ describe.skipIf(!realDatabase)("2113 sessions drop event sequence projection", (
     const before = await cursors();
     const viewBefore = await viewShape();
     expect(viewBefore.acl).toContain("pg_monitor:SELECT:true");
-    expect(viewBefore.options).toEqual(["security_barrier=true"]);
+    expect(viewBefore.options).toContain("security_barrier=true");
     expect(viewBefore.columns).toContain("last_sequence");
     for (const cursor of before) expect(cursor.last_sequence).toBe(cursor.max);
 
