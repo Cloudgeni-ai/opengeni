@@ -199,8 +199,14 @@ export async function publishSandboxFileArtifact(
     });
     return withSessionRlsActorContext(
       // Scoped as the file's owner so an existing copy is found whatever
-      // audience the owner has since given it.
-      { ...actor, privateFileOwnerSubjectId: audience.ownerSubjectId },
+      // audience the owner has since given it. It looks up only the copy this
+      // publication names by its own content, so that also holds for an owner
+      // who lost access to the workspace.
+      {
+        ...actor,
+        privateFileOwnerSubjectId: audience.ownerSubjectId,
+        privateFilesUnreadable: false,
+      },
       () =>
         publishSandboxFileArtifactInScope(deps, {
           ...input,

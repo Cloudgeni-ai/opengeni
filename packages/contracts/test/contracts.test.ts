@@ -3096,7 +3096,7 @@ describe("contracts", () => {
 });
 
 test("a pause stores a fixed run state that says it holds none", () => {
-  expect(OPEN_SUFFIX_RUN_STATE_BLOB).toBe("{\"$opengeniOpenSuffix\":true}");
+  expect(OPEN_SUFFIX_RUN_STATE_BLOB).toBe('{"$opengeniOpenSuffix":true}');
 });
 
 describe("evaluateWorkspaceModelPolicy", () => {

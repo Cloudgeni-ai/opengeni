@@ -17,19 +17,20 @@ export function historyRowsToAppend(
   persistedHistoryCount: number,
   // Next free WHOLE-NUMBER absolute position to write at. Decoupled from the
   // slice index because compaction inserts a fractional summary position, so the
-  // total-row count no longer equals max(position)+1. Defaults to
-  // persistedHistoryCount to preserve the pre-compaction behaviour (contiguous
-  // positions from 0) when callers do not pass an explicit next position.
-  nextPosition: number = persistedHistoryCount,
-  toolOutputTruncationTokens?: number,
+  // total-row count no longer equals max(position)+1. Undefined
+  // means persistedHistoryCount, the pre-compaction behaviour (contiguous
+  // positions from 0).
+  nextPosition: number | undefined,
+  toolOutputTruncationTokens: number,
 ): {
   rows: Array<{ position: number; item: Record<string, unknown> }>;
   nextWatermark: number;
   nextPosition: number;
 } {
+  const firstPosition = nextPosition ?? persistedHistoryCount;
   const modelReady = sanitizeHistoryItemsForModel(rawHistory, toolOutputTruncationTokens);
   if (modelReady.length <= persistedHistoryCount) {
-    return { rows: [], nextWatermark: persistedHistoryCount, nextPosition };
+    return { rows: [], nextWatermark: persistedHistoryCount, nextPosition: firstPosition };
   }
   // Canonical model-facing inputs (including machine-input batches) are
   // persisted before inference and therefore live inside the prefix represented
@@ -49,7 +50,7 @@ export function historyRowsToAppend(
       if (!content.startsWith(TURN_OPERATIONAL_NOTICE_PREFIX)) continue;
     }
     rows.push({
-      position: nextPosition + rows.length,
+      position: firstPosition + rows.length,
       item: normalizeProtocolJsonValue(
         item as Record<string, unknown>,
         `$[${persistedHistoryCount + offset}]`,
@@ -59,7 +60,7 @@ export function historyRowsToAppend(
   return {
     rows,
     nextWatermark: modelReady.length,
-    nextPosition: nextPosition + rows.length,
+    nextPosition: firstPosition + rows.length,
   };
 }
 

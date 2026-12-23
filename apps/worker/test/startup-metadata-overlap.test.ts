@@ -54,7 +54,7 @@ const stage = new Function(
     attemptId: "attempt" };
   const turn = { id: "turn", initiatingHumanSubjectId: "human" };
   const deps = {
-    fileAuthoritySubjectId: "human",
+    privateSubject: "human",
     connectionScope: { accountId: "account", workspaceId: "workspace" },
   };
   const session = {

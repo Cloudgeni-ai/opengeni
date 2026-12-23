@@ -14,7 +14,8 @@ import { createHash } from "node:crypto";
  * An entry is served as is while it is fresh. Older than `refreshAfterMs`, it
  * is still served and the caller refreshes it in the background over its own
  * live connection. Older than `maxAgeMs`, it is gone and the caller lists live.
- * Reads return copies, so a turn can never change what another turn reads.
+ * Every read returns the one stored list, deeply frozen: turns hold it for as
+ * long as they run, and none can change what another reads.
  */
 export type McpToolListCacheOptions = {
   refreshAfterMs: number;
@@ -41,7 +42,7 @@ type Entry = {
 };
 
 export type McpToolListCacheHit = {
-  tools: unknown[];
+  tools: readonly unknown[];
   /** Past `refreshAfterMs`: serve it, and refresh it in the background. */
   refreshDue: boolean;
 };
@@ -63,7 +64,7 @@ export class McpToolListCache {
     return this.entries.size;
   }
 
-  /** A copy of the list stored under exactly this key, or null. */
+  /** The list stored under exactly this key, or null. */
   get(key: string): McpToolListCacheHit | null {
     const entry = this.entries.get(key);
     if (!entry) return null;
@@ -76,7 +77,7 @@ export class McpToolListCache {
     this.entries.delete(key);
     this.entries.set(key, entry);
     return {
-      tools: structuredClone(entry.tools) as unknown[],
+      tools: entry.tools,
       refreshDue: age >= this.options.refreshAfterMs && !entry.refreshing,
     };
   }
@@ -87,7 +88,7 @@ export class McpToolListCache {
     let copy: unknown[];
     try {
       bytes = Buffer.byteLength(JSON.stringify(tools), "utf8");
-      copy = structuredClone(tools) as unknown[];
+      copy = deepFreeze(structuredClone(tools)) as unknown[];
     } catch {
       this.delete(key);
       return;
@@ -239,4 +240,11 @@ export class McpToolListCredentialRecorder {
       this.listing -= 1;
     }
   }
+}
+
+function deepFreeze<Value extends object>(value: Value): Value {
+  for (const child of Object.values(value)) {
+    if (typeof child === "object" && child !== null) deepFreeze(child);
+  }
+  return Object.freeze(value);
 }

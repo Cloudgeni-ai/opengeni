@@ -19,6 +19,8 @@ export type AgentSegmentInput = {
   // Canonical conversation truth. When omitted, this is a fresh first
   // message; ordinary messages never deserialize an SDK RunState.
   historyItems?: AgentInputItem[] | null;
+  /** The model's tool output limit: the replayed history keeps this bound. */
+  toolOutputTruncationTokens: number;
   sandboxEnvelope?: Record<string, unknown> | null;
   /** Internal proof that the caller projected the durable history clone. */
   modelInputAlreadyProjected?: boolean;
@@ -70,7 +72,9 @@ export async function prepareRunInput(
       "On later turns it is historical context, not current availability or authorization. " +
       "Use the latest operational status and tool results; this notice grants no permissions.\n\n" +
       internalContext;
-    if (content !== input.lastOperationalNotice) {
+    // A title request stands even when the notice repeats: the last turn may
+    // have held only a greeting and set none.
+    if (titleRequested || content !== input.lastOperationalNotice) {
       trailingMessages.push({ type: "message", role: "system", content } as AgentInputItem);
     }
   }
@@ -94,6 +98,7 @@ export async function prepareRunInput(
   // non-fatal; stored audit rows remain untouched.
   const sanitizedHistory = sanitizeHistoryItemsForModel(
     (input.historyItems ?? []) as unknown as Array<Record<string, unknown>>,
+    input.toolOutputTruncationTokens,
   ) as unknown as AgentInputItem[];
   const sandboxSessionState = input.sandboxEnvelope
     ? await restoredSandboxSessionStateFromEntry(input.sandboxEnvelope, options.sandboxClient)

@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   Agent,
@@ -45,15 +46,22 @@ test("a first message may seed an empty durable prefix", () => {
 test("rejects history shrinkage and same-length replacement, including a long turn hiding the shrinkage", () => {
   const guard = new HistoryPrefixGuard();
   guard.seed(seed, seed.length);
-  expect(() => guard.verify(seed.slice(125))).toThrow("durable prefix changed");
-  expect(() => guard.verify([...seed.slice(125), ...seed])).toThrow("durable prefix changed");
-  expect(() => guard.verify([message("changed"), ...seed.slice(1)])).toThrow(
+  expect(() => guard.verify(seed.slice(125), DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toThrow(
     "durable prefix changed",
   );
+  expect(() =>
+    guard.verify([...seed.slice(125), ...seed], DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+  ).toThrow("durable prefix changed");
+  expect(() =>
+    guard.verify(
+      [message("changed"), ...seed.slice(1)],
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    ),
+  ).toThrow("durable prefix changed");
   const next = [...seed, assistantMessage("answer")];
-  const keys = guard.verify(next);
+  const keys = guard.verify(next, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
   guard.acknowledge(keys, next.length);
-  expect(guard.verify(next)).toEqual(keys);
+  expect(guard.verify(next, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toEqual(keys);
 });
 
 for (const ownership of ["external", "sdk"] as const) {

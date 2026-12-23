@@ -221,8 +221,6 @@ describe("bare first-party tool names at dispatch", () => {
     });
   }
 
-  // Without progressive disclosure the SDK raises on an unknown tool and the
-  // whole turn fails, so the bare name matters even more there.
   test("a bare harness tool name runs without progressive disclosure", async () => {
     const f = await fixture(["lookup"]);
     try {
@@ -234,12 +232,11 @@ describe("bare first-party tool names at dispatch", () => {
     }
   });
 
-  test("an ambiguous bare name still fails without progressive disclosure", async () => {
+  test("an ambiguous bare name stays unresolved without progressive disclosure", async () => {
     const f = await fixture(["command_wait"]);
     try {
-      await expect(runCall(f, undefined, "command_wait")).rejects.toThrow(
-        "Tool command_wait not found",
-      );
+      const run = await runCall(f, undefined, "command_wait");
+      expect(run.resultText).toContain("Tool 'command_wait' not found.");
       expect(f.calls).toEqual([]);
     } finally {
       await f.prepared.close();

@@ -2,6 +2,9 @@
 import { useSyncExternalStore } from "react";
 import { client, useAppContext as baseContext, workspaceId } from "./session-sidebar-context";
 import { sidebarLayoutPreviewClient } from "./sidebar-layout-preview";
+
+// The rail's own handlers use the real hook.
+export { useLatestCallback } from "@opengeni/react/app/app-context";
 export { client, workspaceId };
 // `?layout=default|customized|pinned`: a sidebar layout (sidebar-layout-preview.ts).
 const layoutClient = sidebarLayoutPreviewClient(new URLSearchParams(location.search).get("layout"));

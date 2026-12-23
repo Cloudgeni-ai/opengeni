@@ -18,6 +18,8 @@ export {
   useOptionalRail,
 } from "./desktop-rail-context";
 export { createSessionEventFeedStore } from "./session-sidebar-context";
+// The rail's own handlers use the real hook.
+export { useLatestCallback } from "@opengeni/react/app/app-context";
 
 const now = new Date("2026-11-21T12:00:00.000Z").toISOString();
 const logo = (domain: string) => `https://www.google.com/s2/favicons?domain=${domain}&sz=128`;
