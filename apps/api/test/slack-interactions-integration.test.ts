@@ -8417,6 +8417,55 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     expect(await deliveryState(value.owner.workspaceId, route.id)).toBe("cancelled");
   }, 60_000);
 
+  test("a newer scheduled run replacing a waiting one posts no stop notice and still answers the thread", async () => {
+    if (!available) return;
+    const value = await fixture();
+    const { route, sessionId } = await startStopNoticeTask(
+      value,
+      "D_STOP_NOTICE_REPLACED_RUN",
+      "1760450000.000001",
+    );
+    const { accountId, workspaceId } = value.owner;
+    const taskId = crypto.randomUUID();
+    const runId = crypto.randomUUID();
+    // A run already settled by a newer occurrence, written without the admission triggers.
+    const turnId = await shared!.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`
+        insert into scheduled_tasks (id, account_id, workspace_id, name, schedule,
+          temporal_schedule_id, agent_config, execution_digest)
+        values (${taskId}, ${accountId}, ${workspaceId}, 'Check the queue', '{"type":"manual"}',
+          ${`schedule-${taskId}`}, '{}', ${"0".repeat(64)})`;
+      await tx`
+        insert into scheduled_task_runs (id, task_id, trigger_type, account_id, workspace_id,
+          action_kind, session_id, status, completed_at, error)
+        values (${runId}, ${taskId}, 'scheduled', ${accountId}, ${workspaceId}, 'agent_turn',
+          ${sessionId}, 'skipped', now(), 'scheduled_replaced_by_newer_run')`;
+      const [turn] = await tx<{ id: string }[]>`
+        update session_turns set scheduled_task_run_id = ${runId}
+        where workspace_id = ${workspaceId} and session_id = ${sessionId} returning id`;
+      return turn!.id;
+    });
+    const postsBefore = value.slack.posts.length;
+    await appendSessionEvents(client.db, workspaceId, sessionId, [
+      {
+        type: "turn.cancelled",
+        turnId,
+        turnAssociation: "current",
+        payload: { reason: "stopped" },
+      },
+    ]);
+    await drainAll(value.deps);
+    expect(value.slack.posts).toHaveLength(postsBefore);
+    expect(await deliveryState(workspaceId, route.id)).toBe("open");
+    await appendSessionEvents(client.db, workspaceId, sessionId, [
+      { type: "turn.completed", payload: { output: "The queue is empty." } },
+    ]);
+    await drainAll(value.deps);
+    expect(value.slack.posts.at(-1)!.text).toContain("The queue is empty.");
+    expect(await deliveryState(workspaceId, route.id)).toBe("completed");
+  }, 60_000);
+
   test("a session link from another deployment is named as such instead of looked up here", async () => {
     if (!available) return;
     const value = await fixture();

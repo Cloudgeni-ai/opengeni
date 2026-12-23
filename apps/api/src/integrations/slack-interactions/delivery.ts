@@ -27,6 +27,7 @@ import {
   listSessionEventPage,
   listSlackInteractionProgressDeliveryEvidence,
   releaseSlackInteractionDelivery,
+  scheduledTurnWasReplacedByNewerRun,
 } from "@opengeni/db";
 import { SlackBotOperationConflictError } from "../slack-bot/api";
 import { type SlackMessageBlock } from "../slack-bot/messages";
@@ -609,6 +610,17 @@ export async function deliverSlackSessionEvents(
       );
       terminal = "failed";
     } else if (event.type === "turn.cancelled") {
+      // The schedule's newer run answers instead: nothing stopped, and the
+      // thread stays open for that answer.
+      if (
+        event.turnId &&
+        (await scheduledTurnWasReplacedByNewerRun(deps.db, {
+          workspaceId: interaction.workspaceId,
+          turnId: event.turnId,
+        }))
+      ) {
+        continue;
+      }
       terminal = "cancelled";
       if (stopNoticeHandled || !(await slackStopNoticeWarranted(deps, interaction, event))) {
         continue;

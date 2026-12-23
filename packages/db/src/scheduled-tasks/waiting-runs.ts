@@ -165,7 +165,8 @@ export async function listReplaceableWaitingScheduledRuns(
  * the caller can stop its parked turn in the same transaction. The run is
  * settled first: the turn's own ending then has nothing left to record. In a
  * chat shared with later runs its unanswered prompt leaves the model's
- * history, so the next run does not carry out a skipped one as well.
+ * history, so the next run does not carry out a skipped one as well. Only that
+ * row does: the turn may also have written a summary of the chat so far.
  */
 export async function skipReplacedWaitingRunInTransaction(
   tx: Database,
@@ -214,34 +215,57 @@ export async function skipReplacedWaitingRunInTransaction(
   });
   if (waiting.own_chat !== true) {
     await tx.execute(sql`
-      update session_history_items set active = false
-      where workspace_id = ${input.workspaceId}::uuid and session_id = ${input.sessionId}::uuid
-        and turn_id = ${input.turnId}::uuid and active`);
+      update session_history_items history set active = false
+      from session_events delivered
+      where history.workspace_id = ${input.workspaceId}::uuid
+        and history.session_id = ${input.sessionId}::uuid and history.active
+        and delivered.workspace_id = history.workspace_id
+        and delivered.session_id = history.session_id
+        and delivered.turn_id = ${input.turnId}::uuid
+        and delivered.type = 'system.update.delivered'
+        and history.id::text = delivered.payload ->> 'historyItemId'`);
   }
   return true;
+}
+
+/** Whether this turn was a waiting run that a newer occurrence of its schedule replaced. */
+export async function scheduledTurnWasReplacedByNewerRun(
+  db: Database,
+  input: { workspaceId: string; turnId: string },
+): Promise<boolean> {
+  return await withWorkspaceRls(db, input.workspaceId, async (tx) => {
+    const rows = await rawRows(
+      tx,
+      sql`select 1 from session_turns turn
+        join scheduled_task_runs run
+          on run.workspace_id = turn.workspace_id and run.id = turn.scheduled_task_run_id
+        where turn.workspace_id = ${input.workspaceId}::uuid and turn.id = ${input.turnId}::uuid
+          and run.status = 'skipped' and run.error = ${SCHEDULED_RUN_REPLACED_BY_NEWER_RUN}`,
+    );
+    return rows.length > 0;
+  });
 }
 
 /**
  * A replaced run's "waiting for capacity" notice stays open, so that the newer
  * run's own notice takes its place without alerting the owner's phone again.
  * Withdraw it once the newer run goes ahead, or ends, without waiting itself.
+ * Only the newest replaced run's notice can still be open; the older ones'
+ * markers go without an event, so their chats don't look active again.
  * Returns the chat it was in and the event to publish, or null.
  */
 export async function withdrawReplacedRunWaitNotice(
   db: Database,
   input: { workspaceId: string; runId: string },
 ) {
-  const [replaced] = await withWorkspaceRls(
-    db,
-    input.workspaceId,
-    async (tx) =>
-      await rawRows<{
-        session_id: string;
-        turn_id: string;
-        metadata: Record<string, unknown>;
-      }>(
-        tx,
-        sql`
+  const replaced = await withWorkspaceRls(db, input.workspaceId, async (tx) => {
+    const [newest, ...older] = await rawRows<{
+      session_id: string;
+      turn_id: string;
+      metadata: Record<string, unknown>;
+    }>(
+      tx,
+      sql`
       select run.session_id, turn.id as turn_id, turn.metadata
       from scheduled_task_runs current_run
       cross join lateral (select recent.* from scheduled_task_runs recent
@@ -255,10 +279,19 @@ export async function withdrawReplacedRunWaitNotice(
         and current_run.id = ${input.runId}::uuid and current_run.trigger_type = 'scheduled'
         and run.status = 'skipped' and run.error = ${SCHEDULED_RUN_REPLACED_BY_NEWER_RUN}
         and turn.metadata ? ${CAPACITY_WAIT_NOTICE_KEY}
-      order by run.created_at desc, run.id desc
-      limit 1`,
-      ),
-  );
+      order by run.created_at desc, run.id desc`,
+    );
+    if (older.length > 0) {
+      await tx.execute(sql`
+        update session_turns set metadata = metadata - ${CAPACITY_WAIT_NOTICE_KEY}::text
+        where workspace_id = ${input.workspaceId}::uuid
+          and id in (${sql.join(
+            older.map((row) => sql`${row.turn_id}::uuid`),
+            sql`, `,
+          )})`);
+    }
+    return newest;
+  });
   const withdrawal = capacityWaitNoticeWithdrawal(replaced?.metadata);
   if (!replaced || !withdrawal) return null;
   const events = await appendSessionEvents(

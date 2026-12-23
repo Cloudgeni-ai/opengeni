@@ -252,6 +252,8 @@ async function runSessionCommandPersistenceTransaction<T>(
     stage: string;
     eventTypes: string[];
     transaction: (tx: SessionActivityDatabase) => Promise<T>;
+    /** Set when `transaction` may take this lock, which precedes workspace control. */
+    organizationMembershipFence?: "shared";
   },
 ): Promise<T> {
   return await runIdempotentPersistenceTransaction(
@@ -263,7 +265,13 @@ async function runSessionCommandPersistenceTransaction<T>(
     async () => {
       const run = async (scoped: SessionActivityDatabase) => await input.transaction(scoped);
       return scope.subjectId === undefined
-        ? await withWorkspaceSessionActivityRls(deps.db, scope.workspaceId, run)
+        ? await withWorkspaceSessionActivityRls(
+            deps.db,
+            scope.workspaceId,
+            run,
+            undefined,
+            input.organizationMembershipFence,
+          )
         : await withWorkspaceSubjectSessionActivityRls(
             deps.db,
             scope.workspaceId,
@@ -1361,6 +1369,8 @@ export async function acceptInPlaceOfWaitingScheduledRun<T>(
       {
         stage: "session_commands.scheduled_run_replaced",
         eventTypes: ["session.status.changed", "turn.cancelled"],
+        // Creating an Only me chat in `accept` takes it too.
+        organizationMembershipFence: "shared",
         transaction: async (tx) => {
           const stopped = await replaceWaitingScheduledRunInTransaction(tx, waiting);
           if (!stopped) return null;

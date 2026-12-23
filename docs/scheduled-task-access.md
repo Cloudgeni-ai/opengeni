@@ -91,8 +91,11 @@ are never replaced and replace nothing, and a chat that is paused or holds
 anyone else's input is left alone; there, only the schedule's own undelivered
 occurrences give way to the newest. Replacing is best effort: if it fails, or
 the newer occurrence is refused, the older run keeps waiting and the next
-occurrence tries again. In a chat shared by runs, the replaced run's prompt
-leaves the model's history. Its "waiting for capacity" notice stays open until
+occurrence tries again. A schedule with `overlapPolicy: skip`, a new chat per
+run and a chosen Connected Machine keeps the older run instead, and skips the
+newer one: dispatching asks the machine whether it is online, which must not
+happen under a replacement's locks. In a chat shared by runs, the replaced run's
+prompt leaves the model's history. Its "waiting for capacity" notice stays open until
 the newer run waits (its own notice takes over without a second phone alert),
 gets its capacity or ends.
 

@@ -702,7 +702,11 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       // A run that continues a chat of the agent opens the agent's
       // repositories it lacks, read now like the event's.
       const agentRepositoryResources = await continuedAgentChatRepositoryResources(db, task);
-      const executeDispatch = async (dispatchDb: Database, deferPublications: boolean) => {
+      const executeDispatch = async (
+        dispatchDb: Database,
+        deferPublications: boolean,
+        mayReplaceWaitingRun = false,
+      ) => {
         const admittedRunId = crypto.randomUUID();
         // A run that continues a chat of the agent attaches the agent's
         // repositories the chat lacks inside the locked transaction that
@@ -967,45 +971,39 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // previous run's chat still working is skipped, like a busy chat;
             // one paused with its run unfinished says so, since only a person
             // ends that. A previous run that only waits for capacity gives way
-            // to this one instead.
-            const newRunId = run.id;
-            const previousRunOverlap = async (overlapDb = dispatchDb) =>
-              await scheduledTaskPreviousRunOverlap(overlapDb, {
+            // to this one instead: the caller dispatches again in its place.
+            const overlap =
+              !run.sessionId &&
+              task.runMode === "new_session_per_run" &&
+              task.overlapPolicy === "skip"
+                ? await scheduledTaskPreviousRunOverlap(dispatchDb, {
+                    workspaceId: task.workspaceId,
+                    taskId: task.id,
+                    runId: run.id,
+                  })
+                : null;
+            if (overlap === "busy" && mayReplaceWaitingRun) {
+              const [waitingRun] = await schedulesWaitingRuns(baseService, {
                 workspaceId: task.workspaceId,
                 taskId: task.id,
-                runId: newRunId,
+                newerRunId: run.id,
               });
-            const skipForOverlap = async (held: "busy" | "paused") => {
-              const error = scheduledOverlapSkipError(held);
+              if (waitingRun) return { kind: "replaces_waiting_run" as const, waitingRun };
+            }
+            if (overlap) {
+              const error = scheduledOverlapSkipError(overlap);
               await markScheduledTaskRunSkippedIfQueued(dispatchDb, {
                 workspaceId: task.workspaceId,
-                runId: newRunId,
+                runId: run.id,
                 sessionId: null,
                 error,
               });
               return {
                 kind: "blocked" as const,
                 result: { action: "blocked" as const, reason: "scheduled_run_terminal" as const },
-                run: { ...run!, status: "skipped" as const, error },
+                run: { ...run, status: "skipped" as const, error },
               };
-            };
-            const overlap =
-              !run.sessionId &&
-              task.runMode === "new_session_per_run" &&
-              task.overlapPolicy === "skip"
-                ? await previousRunOverlap()
-                : null;
-            // Decided when the new chat is created, so the older run only gives
-            // way to one that really takes its place.
-            const [waitingRun] =
-              overlap === "busy" && input.triggerType === "scheduled" && !deferPublications
-                ? await schedulesWaitingRuns(baseService, {
-                    workspaceId: task.workspaceId,
-                    taskId: task.id,
-                    newerRunId: run.id,
-                  })
-                : [];
-            if (overlap && !waitingRun) return await skipForOverlap(overlap);
+            }
             // RIG BINDING (M3): resolve the task's rig to its CURRENTLY-ACTIVE
             // version at FIRE time (not task-create time) and freeze that version
             // onto the new session — a task always runs the rig's latest active
@@ -1163,25 +1161,10 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                   });
                 },
               };
-              const createRunChat = async (createDb: Database) =>
-                await createSessionWithIdempotencyKeyResult(createDb, {
-                  ...sessionInput,
-                  createIdempotencyKey: generatedSessionBinding!.createIdempotencyKey,
-                });
-              const inPlaceOfWaiting = waitingRun
-                ? await acceptInPlaceOfWaitingRun(baseService, waitingRun, async (tx) => {
-                    if (await previousRunOverlap(tx)) return null;
-                    const inPlace = await createRunChat(tx);
-                    return inPlace.denied ? null : inPlace;
-                  })
-                : null;
-              if (waitingRun && !inPlaceOfWaiting) {
-                // The older run was not replaced: it still holds this one back,
-                // unless it finished meanwhile.
-                const held = await previousRunOverlap();
-                if (held) return await skipForOverlap(held);
-              }
-              const created = inPlaceOfWaiting ?? (await createRunChat(dispatchDb));
+              const created = await createSessionWithIdempotencyKeyResult(dispatchDb, {
+                ...sessionInput,
+                createIdempotencyKey: generatedSessionBinding!.createIdempotencyKey,
+              });
               if (created.denied) {
                 throw new SessionSpawnDeniedDbError(created.denial);
               }
@@ -1764,7 +1747,33 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
               { accountId: task.accountId, workspaceId: task.workspaceId },
               async (tx) => await executeDispatch(tx, true),
             )
-          : await executeDispatch(db, false);
+          : // A machine is asked whether it is online while the run is dispatched,
+            // which must not happen under the locks a replacement holds.
+            await executeDispatch(
+              db,
+              false,
+              input.triggerType === "scheduled" && !resolvedMachineTarget,
+            );
+        if (dispatchOutcome.kind === "replaces_waiting_run") {
+          // The older run gives way only when this one is dispatched as a whole.
+          // Otherwise it still holds this one back, unless it finished meanwhile.
+          const inItsPlace = await acceptInPlaceOfWaitingRun(
+            baseService,
+            dispatchOutcome.waitingRun,
+            async (tx) => {
+              deferredEvents.length = 0;
+              const outcome = await executeDispatch(tx, true);
+              if (outcome.kind === "complete") return outcome;
+              // Rolled back with everything else, so say why it failed.
+              if (outcome.kind === "blocked" && outcome.run?.status === "failed") {
+                throw new Error(outcome.run.error ?? "scheduled run failed");
+              }
+              return null;
+            },
+          );
+          if (!inItsPlace) deferredEvents.length = 0;
+          dispatchOutcome = inItsPlace ?? (await executeDispatch(db, false));
+        }
       } catch (error) {
         if (error instanceof IncidentTelemetryPreflightBlockedError) {
           return { action: "blocked", reason: error.reason };
@@ -1795,6 +1804,9 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         );
       }
       if (dispatchOutcome.kind === "blocked") return dispatchOutcome.result;
+      if (dispatchOutcome.kind === "replaces_waiting_run") {
+        throw new Error("scheduled run was neither dispatched nor skipped");
+      }
       const result = dispatchOutcome.result;
       if (wakeSessionWorkflow && result.workflowWakeRevision !== null) {
         await wakeSessionWorkflow({

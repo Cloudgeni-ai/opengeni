@@ -158,6 +158,7 @@ async function schedule(
     overlapPolicy?: ScheduledTaskOverlapPolicy;
     targetSessionId?: string;
     goal?: string;
+    visibility?: "private";
   } = {},
 ) {
   return await createValidatedScheduledTask({
@@ -178,6 +179,7 @@ async function schedule(
             },
           }),
       ...(options.overlapPolicy ? { overlapPolicy: options.overlapPolicy } : {}),
+      ...(options.visibility ? { visibility: options.visibility } : {}),
     }),
   });
 }
@@ -233,6 +235,9 @@ async function mustClaim(ctx: Ctx, sessionId: string) {
 
 type Resource = "model" | "sandbox";
 
+/** One reset time for all waits: the notice names it to the minute. */
+const modelResetAt = new Date(Date.now() + 3_600_000);
+
 /** Claim the chat's next turn and park it on capacity, as the turn worker does. */
 async function park(ctx: Ctx, sessionId: string, resource: Resource = "model") {
   const { attemptId, turn } = await mustClaim(ctx, sessionId);
@@ -255,7 +260,7 @@ async function parkAttempt(
       turnId: turn.id,
       attemptId,
       waitReason: "no_eligible_capacity",
-      earliestResetAt: new Date(Date.now() + 3_600_000),
+      earliestResetAt: modelResetAt,
       failurePayload: { code: "subscription_capacity_unavailable" },
     });
     expect(armed.action).toBe("waiting");
@@ -354,6 +359,13 @@ async function promptsInHistory(sessionId: string) {
   return row!.count;
 }
 
+async function noticeWithdrawals(ctx: Ctx) {
+  const [row] = await shared.admin<Array<{ count: number }>>`
+    select count(*)::int as count from session_events
+    where workspace_id = ${ctx.workspaceId} and type = 'session.notification.withdrawn'`;
+  return row!.count;
+}
+
 /** Chats whose inbox notice says the reply is waiting for capacity. */
 async function openWaitNotices(ctx: Ctx) {
   const rows = await shared.admin<Array<{ session_id: string }>>`
@@ -416,36 +428,67 @@ describe("a schedule that starts a new chat per run", () => {
     ]);
   });
 
-  test("with overlap skip, a refused new chat keeps the older run waiting", async () => {
-    const ctx = await fixture();
-    const task = await schedule(ctx, { overlapPolicy: "skip" });
-    await fire(ctx, task.id);
-    const first = (await runs(ctx, task.id))[0]!;
-    await park(ctx, first.sessionId!);
-    warnings.length = 0;
-    await shared.admin.unsafe(`
+  for (const [refused, table, condition] of [
+    ["chat", "sessions", ""],
+    ["prompt", "session_system_updates", "when (new.kind = 'scheduled_occurrence')"],
+  ] as const) {
+    test(`with overlap skip, a refused new ${refused} keeps the older run waiting`, async () => {
+      const ctx = await fixture();
+      const task = await schedule(ctx, { overlapPolicy: "skip" });
+      await fire(ctx, task.id);
+      const first = (await runs(ctx, task.id))[0]!;
+      await park(ctx, first.sessionId!);
+      warnings.length = 0;
+      await shared.admin.unsafe(`
       create function refuse_run_chat() returns trigger language plpgsql as $$
       begin raise exception 'refused by test' using errcode = '42501'; end $$;
-      create trigger refuse_run_chat before insert on sessions
-        for each row execute function refuse_run_chat();`);
-    try {
-      await fire(ctx, task.id);
-    } finally {
-      await shared.admin.unsafe(`drop trigger refuse_run_chat on sessions;
+      create trigger refuse_run_chat before insert on ${table}
+        for each row ${condition} execute function refuse_run_chat();`);
+      try {
+        await fire(ctx, task.id);
+      } finally {
+        await shared.admin.unsafe(`drop trigger refuse_run_chat on ${table};
         drop function refuse_run_chat();`);
-    }
-    expect(await outcomes(ctx, task.id)).toEqual([
-      "dispatched",
-      "skipped:scheduled_session_not_idle",
-    ]);
-    expect(await chatState(first.sessionId!)).toMatchObject({
-      active: "waiting_capacity",
-      waiters: 1,
+      }
+      expect(await outcomes(ctx, task.id)).toEqual([
+        "dispatched",
+        "skipped:scheduled_session_not_idle",
+      ]);
+      expect(await chatState(first.sessionId!)).toMatchObject({
+        active: "waiting_capacity",
+        waiters: 1,
+      });
+      expect(warnings.splice(0)).toHaveLength(1);
+      await fire(ctx, task.id);
+      expect((await outcomes(ctx, task.id)).at(0)).toBe(`skipped:${REPLACED}`);
+      expect((await outcomes(ctx, task.id)).at(-1)).toBe("dispatched");
     });
-    expect(warnings.splice(0)).toHaveLength(1);
+  }
+
+  test("with overlap skip, an Only me run waits for a membership change without holding the workspace", async () => {
+    const ctx = await fixture();
+    const task = await schedule(ctx, { overlapPolicy: "skip", visibility: "private" });
     await fire(ctx, task.id);
-    expect((await outcomes(ctx, task.id)).at(0)).toBe(`skipped:${REPLACED}`);
-    expect((await outcomes(ctx, task.id)).at(-1)).toBe("dispatched");
+    await park(ctx, (await runs(ctx, task.id))[0]!.sessionId!);
+    let fired: Promise<unknown> = Promise.resolve();
+    // A credential rotation takes these two locks in this order.
+    await shared.admin.begin(async (rotation) => {
+      const [self] = await rotation`select pg_backend_pid() as pid`;
+      await rotation`select pg_advisory_xact_lock(
+        hashtextextended(${`organization-membership:${ctx.accountId}`}, 0))`;
+      fired = fire(ctx, task.id);
+      for (let tries = 0; ; tries++) {
+        const blocked = await shared.admin`select 1 from pg_stat_activity
+          where ${self!.pid}::int = any(pg_blocking_pids(pid))`;
+        if (blocked.length > 0) break;
+        if (tries > 400) throw new Error("the new run never waited for the membership change");
+        await Bun.sleep(25);
+      }
+      await rotation`select 1 from workspace_inference_controls
+        where workspace_id = ${ctx.workspaceId} for update nowait`;
+    });
+    await fired;
+    expect(await outcomes(ctx, task.id)).toEqual([`skipped:${REPLACED}`, "dispatched"]);
   });
 
   test("with overlap skip, a manual run at work keeps both it and the older waiting run", async () => {
@@ -675,6 +718,27 @@ describe("a schedule that starts a new chat per run", () => {
 });
 
 describe("a schedule that continues one chat", () => {
+  test("the replaced run takes only its prompt out of the chat's history", async () => {
+    const ctx = await fixture();
+    const sessionId = await idleChat(ctx);
+    const task = await schedule(ctx, { targetSessionId: sessionId });
+    await fire(ctx, task.id);
+    const turnId = await park(ctx, sessionId);
+    expect(await promptsInHistory(sessionId)).toBe(1);
+    // Compaction keeps its summary under the turn that ran it.
+    await shared.admin`insert into session_history_items
+      (account_id, workspace_id, session_id, turn_id, position, item, active)
+      values (${ctx.accountId}, ${ctx.workspaceId}, ${sessionId}, ${turnId}, 1000,
+        ${shared.admin.json({ type: "message", role: "user", content: "Summary of the chat" })}, true)`;
+    await fire(ctx, task.id);
+    expect(await outcomes(ctx, task.id)).toEqual([`skipped:${REPLACED}`, "dispatched"]);
+    const kept = await shared.admin<Array<{ item: unknown }>>`
+      select item from session_history_items where turn_id = ${turnId} and active`;
+    expect(JSON.stringify(kept)).toContain("Summary of the chat");
+    expect(kept).toHaveLength(1);
+    expect(await promptsInHistory(sessionId)).toBe(0);
+  });
+
   for (const overlapPolicy of ["steer", "buffer_one", "skip"] as const) {
     test(`${overlapPolicy}: the newest occurrence takes the waiting run's place`, async () => {
       const ctx = await fixture();
@@ -810,6 +874,12 @@ describe("the owner's waiting notice", () => {
       await endAttempt(ctx, run.id, "idle");
       expect(await openWaitNotices(ctx)).toEqual([]);
       expect(await pushes()).toBe(1);
+      // One withdrawal for the outage: later runs leave the replaced chats alone.
+      expect(await noticeWithdrawals(ctx)).toBe(1);
+      await fire(ctx, task.id);
+      const later = (await runs(ctx, task.id)).at(-1)!;
+      await endAttempt(ctx, later.id, "idle");
+      expect(await noticeWithdrawals(ctx)).toBe(1);
       expect(warnings.splice(0)).toEqual([]);
     });
   }

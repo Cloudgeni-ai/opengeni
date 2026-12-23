@@ -71,6 +71,7 @@ export {
   type ReplaceableWaitingScheduledRun,
   SCHEDULED_RUN_REPLACED_BY_NEWER_RUN,
   listReplaceableWaitingScheduledRuns,
+  scheduledTurnWasReplacedByNewerRun,
   skipReplacedWaitingRunInTransaction,
   withdrawReplacedRunWaitNotice,
 } from "./waiting-runs";
