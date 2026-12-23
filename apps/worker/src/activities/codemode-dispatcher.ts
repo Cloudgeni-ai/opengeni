@@ -42,6 +42,7 @@ import {
   markCodemodeOperationExecutionStarted,
   renewCodemodeOperationClaim,
   codemodeSettlementOutput,
+  retryDatabaseConnectionLoss,
   settleCodemodeOperationWithOutput,
   type Database,
 } from "@opengeni/db";
@@ -182,9 +183,17 @@ export class CodemodeAttemptDispatcher {
           if (claim.status === "claimed") {
             const execution = withMcpCallIdentity(claim.operation.operationId, () =>
               this.execute(claim.operation, claim.claimId, claim.reclaimed),
-            ).finally(() => {
-              this.inFlight.delete(request.operationId);
-            });
+            )
+              .catch(() => {
+                // Nobody awaits this promise before close(). The row keeps its
+                // claim, so the next dispatch settles it once the lease ends.
+                console.error("[worker] Code Mode operation ended without a stored outcome", {
+                  operationId: request.operationId,
+                });
+              })
+              .finally(() => {
+                this.inFlight.delete(request.operationId);
+              });
             this.inFlight.set(request.operationId, execution);
             return encodeCodemodeDispatchAck({
               version: 1,
@@ -520,12 +529,9 @@ export class CodemodeAttemptDispatcher {
       claimAuthority,
     );
     if (!crossedExecutionBoundary) return;
+    let result: AttemptToolResult;
     try {
-      const result = await preparedCall.execute();
-      await this.settleWithOutput(operation, claimId, {
-        state: "completed",
-        result,
-      });
+      result = await preparedCall.execute();
     } catch (error) {
       const knownPreExecution =
         error instanceof AttemptToolApprovalRequiredError ||
@@ -542,6 +548,18 @@ export class CodemodeAttemptDispatcher {
           : this.unattended && error instanceof AttemptToolApprovalRequiredError
             ? UNATTENDED_APPROVAL_REFUSAL_TEXT
             : safeErrorMessage(error),
+      });
+      return;
+    }
+    try {
+      await this.settleWithOutput(operation, claimId, { state: "completed", result });
+    } catch (error) {
+      // The call finished but its result cannot be stored (for example, it is
+      // too large), so the program must not read it as a clean failure.
+      await this.settleWithOutput(operation, claimId, {
+        state: "outcome_unknown",
+        errorCode: errorCode(error, signal, true),
+        errorMessage: outcomeUnknownMessage(error, signal),
       });
     }
   }
@@ -655,14 +673,18 @@ export class CodemodeAttemptDispatcher {
     settlement: Parameters<CodemodeAttemptDispatcher["settleWithOutput"]>[2],
   ): Promise<void> {
     const eventOutput = await this.redactedEventOutput(operation, settlement);
-    const result = await settleCodemodeOperationWithOutput(this.db, {
-      ...this.scope,
-      operationId: operation.operationId,
-      claimId,
-      producerId: operation.caller.subjectId,
-      ...(eventOutput ? { eventOutput } : {}),
-      settlement,
-    });
+    // The tool has already run. A settlement applies only while the row is
+    // still running under this claim, so repeating one is safe.
+    const result = await retryDatabaseConnectionLoss(() =>
+      settleCodemodeOperationWithOutput(this.db, {
+        ...this.scope,
+        operationId: operation.operationId,
+        claimId,
+        producerId: operation.caller.subjectId,
+        ...(eventOutput ? { eventOutput } : {}),
+        settlement,
+      }),
+    );
     if (!result.committed || result.events.length === 0) return;
     recordToolApproval(settlement.state === "outcome_unknown" ? "unknown" : settlement.state);
     await publishDurableSessionEvents(

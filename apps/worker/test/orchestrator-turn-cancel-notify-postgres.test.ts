@@ -434,6 +434,45 @@ describe("turn runner cancel channel", () => {
     }
   }, 60_000);
 
+  for (const fault of ["dropped before the commit", "dropped after the commit"]) {
+    test(`a finished turn stays finished when its outcome's connection is ${fault}`, async () => {
+      if (!shared || !client) return;
+      const db = client.db;
+      let armed = false;
+      let drops = 0;
+      const drop = async (statement: Parameters<typeof db.execute>[0]) => {
+        const completes =
+          armed &&
+          JSON.stringify(statement).includes("update orchestrator_turn_dispatches set state");
+        if (!completes || drops > 0) return await db.execute(statement);
+        drops += 1;
+        if (fault === "dropped after the commit") await db.execute(statement);
+        throw Object.assign(new Error("write CONNECTION_CLOSED"), { code: "CONNECTION_CLOSED" });
+      };
+      const { runner, dispatchId, release } = await runningTurn({
+        runnerDb: new Proxy(db, {
+          get: (target, key) => (key === "execute" ? drop : Reflect.get(target, key, target)),
+        }),
+        leaseMs: 3_000,
+        renewEveryMs: 1_000,
+        renewRetryMs: 100,
+      });
+      try {
+        armed = true;
+        release();
+        await until(() => runner.runningTurns === 0);
+        expect(drops).toBe(1);
+        expect(await readOrchestratorTurnDispatch(db, dispatchId)).toMatchObject({
+          state: "completed",
+          result: { status: "unclaimed", reason: "no-work" },
+        });
+      } finally {
+        release();
+        await runner.shutdown();
+      }
+    }, 60_000);
+  }
+
   test("a role without grants can read no orchestrator row or job payload", async () => {
     if (!shared || !client) return;
     const jobs = orchestratorJobsSchema(shared.schema);
