@@ -54,3 +54,29 @@ test("lists below an open chat follow its row as soon as it changes", () => {
   rememberSessionRow(row("elsewhere", { workspaceId: "unseen" }), { created: true });
   expect(cachedLists("unseen")).toEqual({});
 });
+
+test("a change to the menu's rows builds on the newest read, not on what was last drawn", () => {
+  const { cachedLists, rememberLists, subscribeLists, updateSessions } = createSessionListCache();
+  const ids = () => cachedLists("work").sessions?.sessions.map((each) => each.id);
+  // Nothing read yet: there are no rows to change.
+  updateSessions("work", () => ({ pinned: [], sessions: [row("early")] }));
+  expect(ids()).toBeUndefined();
+  // The menu's first read shows, then the quieter projects' rows join it.
+  rememberLists("work", { sessions: { pinned: [], sessions: [row("busy")] } });
+  rememberLists("work", { sessions: { pinned: [], sessions: [row("busy"), row("quiet")] } });
+  let drawn: string[] = [];
+  let told = 0;
+  subscribeLists("work", (next) => {
+    told += 1;
+    drawn = next.sessions?.sessions.map((each) => each.id) ?? [];
+  });
+  updateSessions("work", (current) => ({
+    ...current,
+    sessions: [...current.sessions, row("more")],
+  }));
+  expect(ids()).toEqual(["busy", "quiet", "more"]);
+  expect(drawn).toEqual(["busy", "quiet", "more"]);
+  // A change that changes nothing wakes no one.
+  updateSessions("work", (current) => current);
+  expect(told).toBe(1);
+});

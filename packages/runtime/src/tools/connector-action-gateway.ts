@@ -228,7 +228,8 @@ function connectorActionGatewayLifecycle(input: {
         call.caller.kind === "model" ? activeModelToolInvocation(input.modelName) : null;
       // Telling the server the person declined its question runs the call once
       // more under that rejection; the ledger admits exactly that delivery.
-      const deliversDecline = modelInvocation?.mcpInput?.answered?.action === "decline";
+      const answered = modelInvocation?.mcpInput?.answered;
+      const deliversDecline = answered?.action === "decline";
       let connectorCall: ConnectorActionToolCall;
       try {
         connectorCall = input.call(
@@ -242,6 +243,9 @@ function connectorActionGatewayLifecycle(input: {
           "not_executed",
           { cause: error },
         );
+      }
+      if (answered) {
+        connectorCall = { ...connectorCall, answersInputRound: answered.request.round };
       }
       if (deliversDecline) connectorCall = { ...connectorCall, deliversDecline: true };
       const preparation =
