@@ -259,7 +259,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
         }
       }}
       className={cn(
-        "absolute inset-0 flex flex-col overflow-hidden rounded-[20px] border border-og-border bg-og-surface-1 outline-none",
+        "absolute inset-0 flex flex-col overflow-hidden rounded-[20px] border border-og-border bg-og-surface-1 outline-hidden",
         // The scrolling text too, or the browser keeps sideways drags for itself.
         "touch-pan-y **:touch-pan-y [&_pre]:touch-auto",
         live ? "z-[2]" : mode === "leaving" ? "z-[3]" : "z-[1] scale-[0.965]",

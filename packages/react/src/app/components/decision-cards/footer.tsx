@@ -391,7 +391,7 @@ function WritePanel({ onMove, onPanel, onText, text, voice }: DecisionCardFooter
             event.preventDefault();
             send();
           }}
-          className="max-h-28 min-w-0 flex-1 resize-none self-center bg-transparent py-3 text-base leading-[22px] text-og-fg outline-none! field-sizing-content placeholder:text-og-fg-muted"
+          className="max-h-28 min-w-0 flex-1 resize-none self-center bg-transparent py-3 text-base leading-[22px] text-og-fg outline-hidden! field-sizing-content placeholder:text-og-fg-muted"
         />
         <span className="flex h-[46px] items-center">
           {words || !voice ? (

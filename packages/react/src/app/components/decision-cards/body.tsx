@@ -249,7 +249,7 @@ function ChoiceRow(props: {
         checked={on}
         onChange={props.onPick}
         className={cn(
-          "m-0 size-5 shrink-0 cursor-pointer appearance-none rounded-full bg-og-surface-1 outline-none!",
+          "m-0 size-5 shrink-0 cursor-pointer appearance-none rounded-full bg-og-surface-1 outline-hidden!",
           on ? "border-[6px] border-og-accent" : "border-[1.5px] border-og-border-strong",
         )}
       />
