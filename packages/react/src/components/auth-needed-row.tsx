@@ -1,6 +1,6 @@
 import { useImageLoadRecovery } from "../lib/image-load-recovery";
 import { CheckIcon, LoaderCircleIcon, RefreshCwIcon } from "lucide-react";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore, type ButtonHTMLAttributes } from "react";
 import { authNeededPresentation } from "../auth-needed-presentation";
 import { bundledServiceLogoForDomain } from "../connection-service-presentation";
 import { cn } from "../lib/cn";
@@ -13,6 +13,7 @@ import {
   decisionCardClass,
   decisionCardPad,
 } from "./decision-card";
+import { useDecisionPress } from "./decision-press";
 import { displayImageSrc } from "../lib/content-hosting";
 import { useLogoInk } from "../use-logo-ink";
 
@@ -93,6 +94,18 @@ function subscribeCardRun(cardId: string, listener: () => void): () => void {
 export function resetAuthNeededRuns(): void {
   for (const run of cardRuns.values()) run.controller?.abort();
   cardRuns.clear();
+}
+
+/** Starts one card's connection: only a press that began on it counts. */
+function StartButton({
+  cardId,
+  onStart,
+  ...button
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "onClick"> & {
+  cardId: string;
+  onStart: () => void;
+}) {
+  return <button type="button" {...button} {...useDecisionPress(["connect", cardId], onStart)} />;
 }
 
 export function AuthNeededRow({
@@ -203,16 +216,16 @@ export function AuthNeededRow({
       {actionLabel}
     </a>
   ) : item.authoritySource !== "host" && !unavailable && onReconnect ? (
-    <button
-      type="button"
-      onClick={() => void start()}
+    <StartButton
+      cardId={item.id}
+      onStart={() => void start()}
       disabled={busy && !presentation.moreAccess}
       aria-busy={busy || undefined}
       className={decisionButtonClass("primary")}
     >
       {actionIcon}
       {busy ? presentation.pendingLabel : actionLabel}
-    </button>
+    </StartButton>
   ) : item.authoritySource !== "host" && !unavailable && item.authorizationUrl ? (
     <a
       href={item.authorizationUrl}

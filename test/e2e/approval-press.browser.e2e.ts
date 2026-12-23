@@ -9,7 +9,10 @@ import { chromium, type Browser, type Page } from "playwright";
 import { freePort } from "@opengeni/testing/compose";
 import { startProcess, type StartedProcess } from "@opengeni/testing/process";
 // Types `window.approvalPress`.
-import type { ApprovalPressDecision } from "../../packages/react/demo/approval-press-test";
+import type {
+  ApprovalPressDecision,
+  PressQuestion,
+} from "../../packages/react/demo/approval-press-test";
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 // The first page load builds the demo.
@@ -277,6 +280,65 @@ describe("a press that spans a change of the approval card", () => {
           expect(await decisions()).toEqual([]);
         }));
 
+      for (const [kind, name, decision] of [
+        ["yes-no", "Archive", "answered"],
+        ["yes-no", "Keep", "answered"],
+        ["yes-no", "Let the agent decide", "agent decides"],
+        ["text", /^Send/, "answered"],
+        ["skip", "Skip", "skipped"],
+      ] as [PressQuestion, string | RegExp, ApprovalPressDecision["decision"]][])
+        test(`${name} pressed for one of the agent's questions does not settle the next`, () =>
+          card(width, "touch", async ({ page, at, down, up, decisions, clicked }) => {
+            const ask = (id: string) =>
+              page.evaluate((shown) => window.approvalPress!.question(...shown), [
+                id,
+                kind,
+              ] as const);
+            await ask("one");
+            await down(await at(name));
+            await ask("two");
+            await up();
+            expect((await clicked()).length).toBe(1);
+            expect(await decisions()).toEqual([]);
+            await down(await at(name));
+            await up();
+            expect(await decisions()).toEqual([{ decision, id: "two" }]);
+          }));
+
+      test("a question that appears under a finger is not answered", () =>
+        card(width, "touch", async ({ page, at, down, up, decisions, clicked }) => {
+          await page.evaluate(() => window.approvalPress!.question("one"));
+          const archive = await at("Archive");
+          await page.evaluate(() => window.approvalPress!.question());
+          await down(archive);
+          await page.evaluate(() => window.approvalPress!.question("one"));
+          await up();
+          expect(await clicked()).toEqual(["Archive"]);
+          expect(await decisions()).toEqual([]);
+        }));
+
+      test("a connect card that appears or changes under a finger starts nothing", () =>
+        card(width, "touch", async ({ page, down, up, decisions, clicked }) => {
+          const middle = async () => {
+            const box = (await page.locator("main button").boundingBox())!;
+            return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+          };
+          await page.evaluate(() => window.approvalPress!.connect("one"));
+          const button = await middle();
+          await down(button);
+          await page.evaluate(() => window.approvalPress!.connect("two"));
+          await up();
+          await page.evaluate(() => window.approvalPress!.connect());
+          await down(button);
+          await page.evaluate(() => window.approvalPress!.connect("three"));
+          await up();
+          expect((await clicked()).length).toBe(2);
+          expect(await decisions()).toEqual([]);
+          await down(await middle());
+          await up();
+          expect(await decisions()).toEqual([{ decision: "connect", id: "three" }]);
+        }));
+
       test("Decline pressed while the review loads still counts once it has loaded", () =>
         card(width, "touch", async ({ page, at, down, up, decisions }) => {
           await page.evaluate(() => window.approvalPress!.wait("one"));
@@ -302,6 +364,28 @@ describe("a press that spans a change of the approval card", () => {
       await up();
       expect(await decisions()).toEqual([{ decision: "approve", id: "one" }]);
     }));
+
+  for (const pointer of ["touch", "mouse"] as const)
+    test(`a click with no press before it decides after a ${pointer} press elsewhere`, () =>
+      card(1440, pointer, async ({ page, down, up, decisions }) => {
+        await page.evaluate(() => {
+          window.approvalPress!.settle("one", ["approve", "reject"]);
+          window.approvalPress!.wait("one");
+          // A page may keep its own clicks to itself.
+          document.body.addEventListener("click", (event) => event.stopPropagation());
+        });
+        const approve = page.locator("[data-og-review-approve]:enabled");
+        await approve.waitFor();
+        await down({ x: 200, y: 200 });
+        await up();
+        // As some assistive technology may send it: a click count, no pointer.
+        await approve.evaluate((button) =>
+          button.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+          ),
+        );
+        expect(await decisions()).toEqual([{ decision: "approve", id: "one" }]);
+      }));
 
   for (const how of ["Enter", "Space", "click()", "simulated click"] as const)
     test(`${how} still decides, also after a press that never ended in a click`, () =>

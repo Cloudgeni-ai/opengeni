@@ -1,6 +1,5 @@
 import {
   createContext,
-  useCallback,
   useContext,
   useLayoutEffect,
   useRef,
@@ -14,10 +13,17 @@ import { dequal } from "dequal";
  *
  * A browser sends a tap's click to whatever is under the finger when it lifts,
  * not to what it was put down on. When a card changes under the finger, that
- * click can land on a button the person never pressed. So a decision counts
- * only if its press began on that button, for that request, while it was
- * usable. A click with no pointer press behind it (keyboard, assistive
- * technology, `click()`) always counts.
+ * click can land on a button the person never pressed. So a decision (an
+ * approval, an answer to a question, starting a connection) counts only if its
+ * press began on that button, for that request, while it was usable. A click
+ * with no pointer press behind it (keyboard, assistive technology, `click()`)
+ * counts.
+ *
+ * A press is forgotten once its own click has gone by. One that never gets a
+ * click (a drag, selecting text) is kept until the next press or click, so it
+ * can cost one later click that reports a click count but had no press. No
+ * time limit tells the two apart safely: on a busy page a tap's own click can
+ * come long after the finger lifted.
  */
 type Press = {
   pointerId: number;
@@ -25,7 +31,13 @@ type Press = {
   /** What the pressed button would have decided; unset when it was no usable button. */
   target?: { decides: unknown } | undefined;
 };
-type Tracker = { users: number; press: Press | null; stop: () => void };
+type Tracker = {
+  users: number;
+  press: Press | null;
+  /** The click going by now, with the press behind it. */
+  click: { event: Event; press: Press | null } | null;
+  stop: () => void;
+};
 
 const trackers = new WeakMap<Document, Tracker>();
 /** What each decision button on the page decides, as last rendered. */
@@ -34,7 +46,7 @@ const buttons = new WeakMap<EventTarget, unknown>();
 function track(document: Document): () => void {
   let tracker = trackers.get(document);
   if (!tracker) {
-    const created: Tracker = { users: 0, press: null, stop: () => {} };
+    const created: Tracker = { users: 0, press: null, click: null, stop: () => {} };
     const down = (event: PointerEvent) => {
       const button = event.composedPath().find((node) => buttons.has(node)) as Element | undefined;
       created.press = {
@@ -55,14 +67,23 @@ function track(document: Document): () => void {
     const cancel = () => {
       created.press = null;
     };
+    // On the way down, so it is seen even where a page stops clicks from
+    // bubbling. The button then judges this click by the press kept with it.
+    const click = (event: MouseEvent) => {
+      if (withoutPointer(event)) return;
+      created.click = { event, press: created.press };
+      if (created.press?.lifted) created.press = null;
+    };
     const view = document.defaultView ?? window;
     view.addEventListener("pointerdown", down, true);
     view.addEventListener("pointerup", up, true);
     view.addEventListener("pointercancel", cancel, true);
+    view.addEventListener("click", click, true);
     created.stop = () => {
       view.removeEventListener("pointerdown", down, true);
       view.removeEventListener("pointerup", up, true);
       view.removeEventListener("pointercancel", cancel, true);
+      view.removeEventListener("click", click, true);
     };
     trackers.set(document, created);
     tracker = created;
@@ -85,14 +106,19 @@ export function useTrackPresses(): void {
   useLayoutEffect(() => track(document), []);
 }
 
+/**
+ * No pointer behind it: Enter, Space and `click()` report no click count, and
+ * a browser's own simulated click reports pointer -1.
+ */
+function withoutPointer(event: MouseEvent): boolean {
+  return event.detail === 0 || (event as Partial<PointerEvent>).pointerId === -1;
+}
+
 function pressCounts(event: MouseEvent, decides: unknown, document: Document): boolean {
-  // No pointer behind it: Enter, Space and `click()` report no click count,
-  // and a browser's own simulated click reports pointer -1.
-  if (event.detail === 0 || (event as Partial<PointerEvent>).pointerId === -1) return true;
-  const tracker = trackers.get(document);
-  const press = tracker?.press;
-  if (!tracker || !press) return true;
-  tracker.press = null;
+  if (withoutPointer(event)) return true;
+  const click = trackers.get(document)?.click;
+  const press = click?.event === event ? click.press : null;
+  if (!press) return true;
   return press.target !== undefined && dequal(press.target.decides, decides);
 }
 
@@ -122,13 +148,10 @@ export function useDecisionPress(
   useLayoutEffect(() => {
     if (ref.current) buttons.set(ref.current, decides);
   });
-  const onClick = useCallback(
-    (event: ReactMouseEvent<HTMLButtonElement>) => {
-      if (pressCounts(event.nativeEvent, decides, event.currentTarget.ownerDocument)) onDecide?.();
-      // Also keeps a form's submit button from sending the form.
-      else event.preventDefault();
-    },
-    [decides, onDecide],
-  );
+  const onClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (pressCounts(event.nativeEvent, decides, event.currentTarget.ownerDocument)) onDecide?.();
+    // Also keeps a form's submit button from sending the form.
+    else event.preventDefault();
+  };
   return { ref, onClick };
 }
