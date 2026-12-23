@@ -223,7 +223,7 @@ export async function skipReplacedWaitingRunInTransaction(
         and delivered.session_id = history.session_id
         and delivered.turn_id = ${input.turnId}::uuid
         and delivered.type = 'system.update.delivered'
-        and history.id::text = delivered.payload ->> 'historyItemId'`);
+        and history.id = (delivered.payload ->> 'historyItemId')::uuid`);
   }
   return true;
 }
