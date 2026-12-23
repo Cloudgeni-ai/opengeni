@@ -301,7 +301,7 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
     expect(exchanges).toBe(0);
   });
 
-  test("only the owner gets the verified models; reconnect is fenced and disconnect removes admission", async () => {
+  test("SUB-ELIG-05: only the owner gets the verified models; reconnect is fenced and disconnect removes admission", async () => {
     const request = routes();
     const context = { accountId, workspaceId, subjectId };
     const clientConfig = async (enabled = true) => {
