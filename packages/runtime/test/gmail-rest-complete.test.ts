@@ -293,6 +293,27 @@ describe("Gmail complete mailbox operations", () => {
     expect(limited.isError).toBe(true);
   });
 
+  test("a change refused with an HTML page is a refusal, not an uncertain outcome", async () => {
+    const send = async (status: number) =>
+      await make(
+        async () =>
+          new Response("<html>Too many requests</html>", {
+            status,
+            headers: { "content-type": "text/html", "retry-after": "7" },
+          }),
+      )
+        .callToolResult("send_message", { to: ["a@example.test"], subject: "s", body: "b" })
+        .then(
+          (result: any) => ({ outcome: gmailRestResultOutcome(result), result }),
+          (error) => ({ outcome: error.connectorActionOutcome, result: undefined }),
+        );
+    const refused = await send(429);
+    expect(refused.outcome).toBe("not_executed");
+    expect(JSON.stringify(refused.result)).toContain("rate_limited");
+    expect((await send(502)).outcome).toBe("uncertain");
+    expect((await send(200)).outcome).toBe("uncertain");
+  });
+
   for (const inline of [false, true])
     test(`exact binary download ${inline ? "inline" : "external"} keeps bytes private and checks authority`, async () => {
       const bytes = Buffer.from([0, 255, 128, 10]);

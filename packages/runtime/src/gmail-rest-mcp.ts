@@ -1595,7 +1595,9 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       maxBytes,
       "Gmail REST response",
     ).catch((error) => {
-      if (!replaySafe)
+      // A refusal stays one when its body is not JSON, as Google's front end
+      // answers in HTML: the change did not happen.
+      if (!replaySafe && (response.ok || response.status >= 500))
         throw new GmailRestOutcomeUnknownError(
           `Gmail mutation returned an unreadable response (${response.status}); outcome is uncertain`,
         );
@@ -1604,6 +1606,8 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         // Keep a refusal's status even when its body is not JSON, so 401/403
         // are still recognized as authentication and access refusals.
         response.ok ? undefined : response.status,
+        undefined,
+        gmailRetryAfter(response.headers.get("retry-after")),
       );
     });
     if (!response.ok) {
