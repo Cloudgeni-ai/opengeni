@@ -404,14 +404,7 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
       ...(response.ok ? {} : { isError: true }),
       content: [
         { type: "text", text: JSON.stringify(payload) },
-        ...(sent.renewedForNextCall
-          ? [
-              {
-                type: "text" as const,
-                text: "The Google Drive sign-in has been renewed. Check whether the change was made, and try again if not.",
-              },
-            ]
-          : []),
+        ...(sent.note ? [{ type: "text" as const, text: sent.note }] : []),
       ],
       structuredContent: payload,
     };
@@ -429,7 +422,8 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
   ): Promise<{
     response: Response;
     credential: OkCredential;
-    renewedForNextCall?: boolean;
+    /** What to do about a refused write, shown after Google's answer. */
+    note?: string;
   } | null> {
     const credential = await this.resolve(call.toolName, url);
     if (credential.status === "auth_needed") return null;
@@ -448,9 +442,13 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
       const answer = { response: Response.json(body, { status: 401 }), credential };
       if (call.signal?.aborted) return answer;
       const renewed = await this.resolve(call.toolName, url, true).catch(() => null);
-      if (renewed?.status === "auth_needed") return null;
+      if (renewed?.status === "auth_needed") return { ...answer, note: RECONNECT_TEXT };
       // Nango renews its own sign-ins, so a forced refresh there changes nothing.
-      return { ...answer, renewedForNextCall: renewed !== null && !renewed.proxy };
+      if (!renewed || renewed.proxy) return answer;
+      return {
+        ...answer,
+        note: "The Google Drive sign-in has been renewed. Check whether the change was made, and try again if not.",
+      };
     }
     await response.body?.cancel().catch(() => undefined);
     call.signal?.throwIfAborted();
@@ -646,10 +644,11 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
 }
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 type OkCredential = Extract<ResolveConnectionCredentialResult, { status: "ok" }>;
+const RECONNECT_TEXT = "Reconnect Google Drive to authorize this operation.";
 function reconnectResult(): DriveToolResult {
   return {
     isError: true,
-    content: [{ type: "text", text: "Reconnect Google Drive to authorize this operation." }],
+    content: [{ type: "text", text: RECONNECT_TEXT }],
   };
 }
 function jsonResult(payload: Record<string, unknown>, ok = true): DriveToolResult {

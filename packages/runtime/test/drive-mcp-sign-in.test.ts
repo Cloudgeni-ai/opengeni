@@ -240,7 +240,10 @@ test("a sign-in that cannot be renewed asks the person to reconnect, for reads a
     const drive = await driveTurn({ refreshed: authNeeded });
     const result = await drive.call(name, args);
     expect(result.isError).toBe(true);
-    expect(result.content[0]!.text).toContain("Reconnect Google Drive");
+    expect(result.content.at(-1)!.text).toContain("Reconnect Google Drive");
+    // A write also keeps Google's answer.
+    if (name === "trash_file")
+      expect(result.structuredContent).toMatchObject({ error: { code: 401 } });
     expect(drive.sent).toHaveLength(1);
     expect(drive.reconnects).toHaveLength(1);
   }
