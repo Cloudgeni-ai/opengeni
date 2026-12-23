@@ -112,6 +112,25 @@ describe("XLSX codec", () => {
     ]);
   });
 
+  test("imports a merged value once", async () => {
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    sheet.getCell("A1").value = 5;
+    sheet.getCell("A1").font = { bold: true };
+    sheet.mergeCells("A1:B2");
+    sheet.getCell("D1").value = { formula: "SUM(A1:B2)", result: 5 };
+    const bytes = new Uint8Array(await source.xlsx.writeBuffer());
+
+    const imported = await SpreadsheetFile.importXlsx(new Blob([bytes]));
+    const importedSheet = imported.worksheets.getItem("S");
+    expect(importedSheet.getRange("A1:D2").values).toEqual([
+      [5, null, null, 5],
+      [null, null, null, null],
+    ]);
+    expect(importedSheet.cellData(1, 1).format.font?.bold).toBe(true);
+    expect([...importedSheet.mergeRegions()]).toHaveLength(1);
+  });
+
   test("round-trips formulas, styles, structure, tables, validation, and images", async () => {
     const workbook = Workbook.create();
     const sheet = workbook.worksheets.add("Summary");

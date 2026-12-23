@@ -103,8 +103,11 @@ export function importWorkbook(
       }
       sourceSheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
         row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
-          const value = importCellValue(cell.value);
-          const formula = formulaOf(cell.value);
+          // ExcelJS repeats a merge's value in every cell it covers; only its
+          // first cell holds one, or a sum over the area counts it repeatedly.
+          const source = cell.isMerged && cell.master !== cell ? null : cell.value;
+          const value = importCellValue(source);
+          const formula = formulaOf(source);
           worksheet.setCell(
             rowNumber - 1,
             columnNumber - 1,
