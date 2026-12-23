@@ -2323,9 +2323,11 @@ its next step, and the agent is told that it is turned off here. The switch
 first says how many chats use the machine and how many are working on it.
 Turning it on again gives no chat its own permission back, while allowing one
 chat after "off" is a new permission and works. Until then the owner's next
-message in such a chat waits, with **Allow for this chat**. Other people's
-messages never run on it. The list and switches use the same own-resources
-reach routes as personal logins (see `docs/remote-mcp-credentials.md`).
+message in such a chat waits, with **Allow for this chat**. Messages already
+waiting there run, in order, once the chat is allowed or the machine is turned
+on again. Other people's messages never run on it. The list and switches use
+the same own-resources reach routes as personal logins (see
+`docs/remote-mcp-credentials.md`).
 
 ### Zero-click token (fleet / headless)
 

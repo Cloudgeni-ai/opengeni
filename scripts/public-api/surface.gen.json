@@ -29511,8 +29511,8 @@
       "shape": {
         "$": "object",
         "$.expectedAuthorityEpoch": "integer?",
+        "$.explicitAllow": "const?=[\"true\"]",
         "$.mode": "ref(UserResourceGrantMode)!",
-        "$.renewal": "const?=[\"true\"]",
         "$.sharedOutputWarningVersion": "const!=[\"1\"]",
         "$.workspaceSharedAcknowledged": "boolean?"
       }
@@ -47508,6 +47508,7 @@
     },
     "@opengeni/react/machine-request-model": {
       "buildPersonalResourceAttachmentIntent": "value",
+      "explicitMachineConsent": "value",
       "isMachineComputeSelectable": "value",
       "isPersonalMachine": "value",
       "MachineMoveChat": "type",
@@ -47519,7 +47520,6 @@
       "moveChatToMachine": "value",
       "MoveChatToMachineResult": "type",
       "personalMachineUseIntent": "value",
-      "renewedMachineConsent": "value",
       "swapFailureMessage": "value"
     },
     "@opengeni/react/machines": {

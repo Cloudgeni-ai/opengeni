@@ -485,9 +485,15 @@ $new$
 
 SELECT pg_temp.patch_machine_routine_2168(
   'admit_session_attempt_personal_resources_v1()'::regprocedure,
-  $old$  INSERT INTO session_attempt_personal_resource_admissions (
+  $old$    RAISE EXCEPTION 'turn-bound personal-resource snapshot is no longer live'
+      USING ERRCODE = '42501';
+  END IF;
 $old$,
-  $new$  -- Nothing else was attached.
+  $new$    RAISE EXCEPTION 'turn-bound personal-resource snapshot is no longer live'
+      USING ERRCODE = '42501';
+  END IF;
+
+  -- Nothing else was attached.
   IF receipt_row.resource_count = 0 THEN
     DELETE FROM opengeni_private.personal_resource_delegation_capabilities
     WHERE backend_pid = pg_backend_pid()
@@ -495,8 +501,6 @@ $old$,
       AND capability_kind = 'admit';
     RETURN NEW;
   END IF;
-
-  INSERT INTO session_attempt_personal_resource_admissions (
 $new$
 );
 
