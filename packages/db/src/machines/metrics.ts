@@ -40,63 +40,6 @@ function metricColumns(sample: MachineMetricsSample) {
   };
 }
 
-// Last-sample UPSERT: one row per enrollment, overwritten every sample (PK on
-// enrollment_id is the conflict target). The Machines dashboard's "now" read.
-export async function upsertMachineMetricsLatest(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    enrollmentId: string;
-    sample: MachineMetricsSample;
-  },
-): Promise<void> {
-  await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) => {
-      const cols = metricColumns(input.sample);
-      await scopedDb
-        .insert(schema.machineMetricsLatest)
-        .values({
-          enrollmentId: input.enrollmentId,
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          ...cols,
-        })
-        .onConflictDoUpdate({
-          target: schema.machineMetricsLatest.enrollmentId,
-          set: { ...cols, updatedAt: new Date() },
-        });
-    },
-  );
-}
-
-// Append a downsampled (~1/min) series row (the history the dashboard time-range
-// reads + the later retention sweep prune).
-export async function insertMachineMetricsSeries(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    enrollmentId: string;
-    sample: MachineMetricsSample;
-  },
-): Promise<void> {
-  await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) => {
-      await scopedDb.insert(schema.machineMetricsSeries).values({
-        enrollmentId: input.enrollmentId,
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        ...metricColumns(input.sample),
-      });
-    },
-  );
-}
-
 // The target spacing between series rows: the agent heartbeats ~every 5s, but we
 // downsample the long-term history to ~1/min. A new series row is
 // appended only when >= this much time has elapsed since the last one.
@@ -227,28 +170,6 @@ function mapMetricsRow(row: {
     contention: numericOrNull(row.contention),
     sampledAt: row.sampledAt.toISOString(),
   };
-}
-
-// Read the latest sample for ONE enrollment (the dashboard "now" read), or null
-// when none has landed (never seen / offline before a first heartbeat).
-export async function readMachineMetricsLatest(
-  db: Database,
-  workspaceId: string,
-  enrollmentId: string,
-): Promise<MachineMetricsRow | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(schema.machineMetricsLatest)
-      .where(
-        and(
-          eq(schema.machineMetricsLatest.workspaceId, workspaceId),
-          eq(schema.machineMetricsLatest.enrollmentId, enrollmentId),
-        ),
-      )
-      .limit(1);
-    return row ? mapMetricsRow(row) : null;
-  });
 }
 
 // Read the latest sample for EVERY enrollment in a workspace, keyed by
