@@ -384,6 +384,63 @@ test("the receipt gate agrees with its two fragments in every combination of ses
   expect(possible.false).toBeGreaterThan(20);
 }, 180_000);
 
+async function gateIsOpen(ctx: Fixture) {
+  const [row] = await withWorkspaceSubjectRls(
+    client.db,
+    ctx.grant.workspaceId,
+    ctx.grant.subjectId,
+    (db) => db.execute(sessionMayHaveClosedAttemptAwaitingQuiescenceSql(ctx.scope)),
+  );
+  return row!.possible;
+}
+
+test("the receipt gate breaks a start-time tie by the highest attempt id", async () => {
+  const ctx = await fixture();
+  const ids = ctx.rows.map((row) => row.id).sort();
+  const setRecoverable = (id: string) =>
+    shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turn_attempts set started_at = '2026-01-01T00:00:00Z',
+          outcome = case when id = ${id} then 'interrupted_recoverable' else 'completed' end
+        where session_id = ${ctx.session.id}`;
+    });
+  await setRecoverable(ids.at(-1)!);
+  expect(await gateIsOpen(ctx)).toBe(true);
+  await setRecoverable(ids[0]!);
+  expect(await gateIsOpen(ctx)).toBe(false);
+});
+
+test("the receipt gate ignores an interruption of another session's attempt", async () => {
+  const ctx = await fixture();
+  const other = await fixture();
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    // Same workspace, so row security does not hide the other attempt.
+    const owner = { account_id: ctx.grant.accountId, workspace_id: ctx.grant.workspaceId };
+    await tx`update sessions set ${tx(owner)} where id = ${other.session.id}`;
+    await tx`update session_turns set ${tx(owner)} where session_id = ${other.session.id}`;
+    await tx`update session_turn_attempts set ${tx(owner)} where session_id = ${other.session.id}`;
+    await tx`insert into session_attempt_interruptions ${tx({
+      account_id: ctx.grant.accountId,
+      workspace_id: ctx.grant.workspaceId,
+      session_id: ctx.session.id,
+      operation_id: crypto.randomUUID(),
+      attempt_id: other.rows[0]!.id,
+      kind: "steer",
+      control_revision: 0,
+      state: "settled",
+    })}`;
+  });
+  const visible = await withWorkspaceSubjectRls(
+    client.db,
+    ctx.grant.workspaceId,
+    ctx.grant.subjectId,
+    (db) => db.execute(sql`select id from session_turn_attempts where id = ${other.rows[0]!.id}`),
+  );
+  expect(visible).toHaveLength(1);
+  expect(await gateIsOpen(ctx)).toBe(false);
+});
+
 test("the receipt gate reads each protected row set once", async () => {
   const ctx = await fixture();
   const gateQueries: { query: string; parameters: unknown[] }[] = [];
