@@ -345,11 +345,11 @@ does not tell them apart. Two things follow:
 - A field keeps its mirrored name when it is retitled from `Key (2)` to `Key`,
   or from `Key` to `Key (2)` while another one is titled `Key`, or when such
   fields trade numbers.
-- A field titled `Key (2)` that was numbered `Key (3)`, because a duplicate of
-  `Key` had its name, takes the name `Key (2)` once `Key` or a lower number is
-  no longer listed. Deleting or just reordering duplicates can cause that. A
-  reference to the deleted duplicate can then read this field, and its old name
-  can go to a new field.
+- A field titled `Key (2)` that is mirrored under another name of that family,
+  such as `Key` or `Key (3)`, takes the name `Key (2)` once `Key` or a lower
+  number is no longer listed. Deleting or just reordering duplicates can cause
+  that. A reference to a deleted duplicate can then read this field, and its
+  old name can go to another field, new or existing.
 
 Otherwise this is as good as the provider's field ids:
 

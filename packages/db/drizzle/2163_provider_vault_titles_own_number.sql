@@ -16,10 +16,10 @@
 -- title. A field retitled between "pin" and "pin (2)" while another "pin" is
 -- listed, or trading such numbers next to it, or retitled "pin (2)" to "pin",
 -- looks like renumbered duplicates and keeps its name. And a field titled
--- "pin (2)" that was stored as "pin (3)", as a duplicate had its name, takes
--- its own once "pin" or a lower number is no longer listed, which reordering
--- can cause too. That name can be one a deleted duplicate had, and its old one
--- can go to a new field. Over 108 characters (with a duplicate's number),
+-- "pin (2)" that is stored as "pin" or "pin (3)" takes its own name once "pin"
+-- or a lower number is no longer listed, which reordering can cause too. That
+-- name can be one a deleted duplicate had, and its old one can go to another
+-- field, new or existing. Over 108 characters (with a duplicate's number),
 -- where the length limit can cut a number, any change of only trailing numbers
 -- keeps the name.
 --
