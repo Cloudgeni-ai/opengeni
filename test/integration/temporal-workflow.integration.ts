@@ -6053,6 +6053,8 @@ function createTurnAdmission(
           currentState = "approval";
         } else if (result.status === "recovering") {
           currentState = "recovering";
+        } else if (result.status === "cancelled") {
+          // Returned without settling: the turn stays this attempt's until recovery closes it.
         } else if (result.capacityWait) {
           currentAttemptId = null;
           currentState = "capacity";
