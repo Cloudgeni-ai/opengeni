@@ -837,9 +837,16 @@ fn unmetered(config: &mut RelayConfig) {
 const BULK_FRAMES: u64 = 4_000;
 
 /// Produce 32 MB of terminal output as fast as the relay takes it.
-fn produce_bulk(mut producer: RelayChannel) -> tokio::task::JoinHandle<RelayChannel> {
+fn produce_bulk(producer: RelayChannel) -> tokio::task::JoinHandle<RelayChannel> {
+    produce_frames(producer, BULK_FRAMES)
+}
+
+fn produce_frames(
+    mut producer: RelayChannel,
+    frames: u64,
+) -> tokio::task::JoinHandle<RelayChannel> {
     tokio::spawn(async move {
-        for _ in 0..BULK_FRAMES {
+        for _ in 0..frames {
             producer.send_frame(vec![b'x'; 8_192].into()).await.unwrap();
         }
         producer
@@ -960,7 +967,9 @@ async fn read_30_kb_per_second(other_replica: bool, through_hop: bool, fast: u64
         .await
         .unwrap();
     assert!(ack.accepted);
-    let bulk = produce_bulk(producer);
+    // 128 MB: far more than every socket buffer on the way can hold, so output
+    // still waits at the end on any machine.
+    let bulk = produce_frames(producer, 16_000);
     for seq in 0..fast {
         assert_eq!(viewer.recv_frame().await.unwrap().seq, seq);
     }
