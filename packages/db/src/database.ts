@@ -38,3 +38,4 @@ export {
 export { type RlsStrategy, type UserLookup } from "./database/client";
 export * from "./database/scoped-rls";
 export * from "./database/session-activity-rls";
+export { withSharedReads } from "./database/shared-reads";

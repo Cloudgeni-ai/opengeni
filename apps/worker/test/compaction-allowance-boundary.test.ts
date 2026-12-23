@@ -5,6 +5,7 @@ import * as runInput from "../src/activities/run-input";
 import * as openSuffix from "../src/activities/open-suffix-resume";
 import { BudgetExhaustedError } from "../src/activities/agent-turn/admission";
 import { runTurnStreamAttempt } from "../src/activities/agent-turn/stream-attempt";
+import { noStoredWork } from "./fixtures/early-answers";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();
@@ -32,9 +33,6 @@ test("stream component retains the completed compaction checkpoint before refusi
   const position = spyOn(db, "nextSessionHistoryPosition").mockResolvedValue(2);
   // No explicit workspace recovery adds a discontinuity notice here.
   const recoveryNotice = spyOn(db, "getSandboxRecoveryDiscontinuity").mockResolvedValue(null);
-  // The completed checkpoint contains no stored programmatic operations.
-  const operations = spyOn(db, "listTurnCodemodeApprovals").mockResolvedValue([]);
-  const gatewayRequests = spyOn(db, "listTurnGitHubGatewayApprovals").mockResolvedValue([]);
   const allowance = spyOn(db, "checkWorkspaceAllowance").mockImplementation(async (_db, input) => {
     order.push("admission");
     expect(input.subjectId).toBe("user:frozen-initiator");
@@ -58,6 +56,7 @@ test("stream component retains the completed compaction checkpoint before refusi
     let error: unknown;
     try {
       await runTurnStreamAttempt({
+        storedWorkReads: noStoredWork(),
         input: {
           accountId: crypto.randomUUID(),
           workspaceId: crypto.randomUUID(),
@@ -119,8 +118,6 @@ test("stream component retains the completed compaction checkpoint before refusi
     suffix.mockRestore();
     position.mockRestore();
     recoveryNotice.mockRestore();
-    operations.mockRestore();
-    gatewayRequests.mockRestore();
     allowance.mockRestore();
   }
 });

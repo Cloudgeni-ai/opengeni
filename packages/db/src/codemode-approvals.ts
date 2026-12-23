@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { CodemodeOperation } from "@opengeni/contracts";
-import { type Database, withRlsContext } from "./database";
+import { type Database, withRlsContext, readInRlsContext } from "./database";
 import * as schema from "./schema";
 import { lockTurnAttemptAdmissionFenceTx } from "./session-attempt-fence";
 import { CodemodeOperationNotExecutableError, mapCodemodeOperation } from "./codemode-operations";
@@ -121,7 +121,7 @@ export async function listTurnCodemodeApprovals(
   db: Database,
   input: Pick<CodemodeContinuationScope, "accountId" | "workspaceId" | "sessionId" | "turnId">,
 ): Promise<CodemodeOperation[]> {
-  return await withRlsContext(db, input, async (scoped) => {
+  return await readInRlsContext(db, input, async (scoped) => {
     const rows = await scoped
       .select()
       .from(schema.sessionAttemptCodemodeCalls)

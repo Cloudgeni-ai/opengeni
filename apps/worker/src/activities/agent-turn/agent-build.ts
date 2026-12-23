@@ -2,7 +2,7 @@ import {
   getWorkspaceVideoGenerationPolicy,
   ImageGenerationCreditError,
   loadWorkspaceVercelAiGatewayCredentialLease,
-  getExternalLinkTurnAuthorization,
+  authorizeExternalLinkTurnSnapshot,
   getSessionTurnForAttempt,
   ensureSessionReasoningConfiguration,
   ensureSessionAgentInstructions,
@@ -131,8 +131,10 @@ import {
   type AttemptVaultAccess,
 } from "./secret-resolver";
 import { attemptSecretOutputRedaction } from "./secret-output-redaction";
+import type { TurnStartReads } from "./turn-start-reads";
 
 export type BuildTurnAgentDeps = {
+  turnStartReads: Pick<TurnStartReads, "externalLink" | "promptEpochs">;
   /** Connected-vault providers and the shared read budget for this attempt. */
   vaultAccess: AttemptVaultAccess;
   skillCatalog: NonNullable<BuildAgentOptions["skillCatalog"]>;
@@ -295,6 +297,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     codexContext,
     toolsStepStartedAt,
     toolResultFollowUp,
+    turnStartReads,
   } = deps;
   const preparedTools = eventing.preparedTools!;
   // Durable recovery truth is read for every attempt, including reconstruction
@@ -793,6 +796,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         modelKey: promptEpochModelKey(turnExecutionPolicy),
         sessionInstructions: session.instructions ?? null,
         skills: promptEpochSkillVersions(deps.skillCatalog),
+        epoch: (await turnStartReads.promptEpochs.take()).current,
       },
     },
   );
@@ -828,13 +832,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     outcome: "completed",
     durationSeconds: (performance.now() - postToolPreparationStartedAt) / 1_000,
   });
-  const linkedToolAuthority = await getExternalLinkTurnAuthorization(
+  const linkedToolAuthority = await authorizeExternalLinkTurnSnapshot(
     db,
-    {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-    },
-    turn.id,
+    await turnStartReads.externalLink.take(),
   );
   if (linkedToolAuthority && !linkedToolAuthority.authorized)
     throw new Error("Native identity link was revoked");

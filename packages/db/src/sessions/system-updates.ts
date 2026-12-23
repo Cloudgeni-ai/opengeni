@@ -23,6 +23,7 @@ import {
   withSessionActivityRlsContext,
   withSessionActivitySavepoint,
   withWorkspaceRls,
+  readInWorkspace,
 } from "../database";
 import { sessionQueueIsEmptyInTransaction } from "../empty-session-queue";
 import {
@@ -885,7 +886,7 @@ export async function listSessionSystemUpdatesForTurn(
   sessionId: string,
   turnId: string,
 ): Promise<SessionSystemUpdate[]> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const rows = await scopedDb
       .select()
       .from(schema.sessionSystemUpdates)

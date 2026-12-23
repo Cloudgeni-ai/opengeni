@@ -2,7 +2,9 @@ import {
   claimSandboxSizeFallbackNote,
   deliverPendingSandboxRestoreNotice,
   getSandboxRecoveryDiscontinuity,
+  getSandboxSessionEnvelope,
   getSessionTurnHistoryPage,
+  listSessionSystemUpdatesForTurn,
   nextSessionHistoryPosition,
   readSandboxReducedSave,
   readUnseenSandboxStop,
@@ -11,11 +13,13 @@ import { readToolFailureHistory, seedToolFailureLoopGuard } from "@opengeni/runt
 import { recordTurnStartupPhase } from "../../../observability-metrics/turn-startup";
 import {
   STANDARD_SIZE_SANDBOX_NOTE,
+  loadActiveHistoryForTurn,
   reducedWorkspaceSaveNote,
   turnExecutionInterrupted,
   turnInput,
   unseenSandboxStopNote,
 } from "../../run-input";
+import { EarlyRead } from "../early-reads";
 import { safeErrorDiagnostic } from "../errors/diagnostics";
 import type { TurnStream } from "./turn-stream";
 
@@ -81,6 +85,37 @@ export async function prepareHistoryWithStartupPhase(input: {
   }
 }
 
+/** The stored rows one model input is built from, read together. */
+function startModelInputReads(run: TurnStream) {
+  const { input, db } = run.deps;
+  const { workspaceId, sessionId } = input;
+  return {
+    discontinuity: new EarlyRead(() =>
+      getSandboxRecoveryDiscontinuity(db, workspaceId, sessionId, "explicit_notice"),
+    ).start(),
+    systemUpdates: new EarlyRead(() =>
+      listSessionSystemUpdatesForTurn(db, workspaceId, sessionId, run.activeTurnId),
+    ).start(),
+    history: new EarlyRead(() => loadActiveHistoryForTurn(db, workspaceId, sessionId)).start(),
+    sandboxEnvelope: new EarlyRead(() =>
+      getSandboxSessionEnvelope(db, workspaceId, sessionId),
+    ).start(),
+    toolFailures: new EarlyRead(() =>
+      readToolFailureHistory(
+        async (beforePosition, limit) =>
+          await getSessionTurnHistoryPage(db, {
+            workspaceId,
+            sessionId,
+            turnId: run.activeTurnId,
+            limit,
+            types: ["function_call", "function_call_result"],
+            ...(beforePosition === undefined ? {} : { beforePosition }),
+          }),
+      ),
+    ).start(),
+  };
+}
+
 export async function prepareRunAttemptInput(run: TurnStream) {
   const {
     input,
@@ -115,37 +150,10 @@ export async function prepareRunAttemptInput(run: TurnStream) {
   let historyPreparationOutcome: "completed" | "failed" = "completed";
   let preparedHistoryCount: number | null = null;
   try {
-    // A permanent recovery fact is repeated as a NEW turn-scoped notice. The
-    // existing history stays byte-for-byte intact, including after retries;
-    // the durable receipt restores the warning after compaction as well.
-    // A verified restore's "restored from an older save" notice whose write
-    // failed after the restore is delivered now, once. Never fails a turn.
-    await deliverPendingSandboxRestoreNotice(db, {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-    }).catch((error: unknown) => {
-      // Still pending: a later turn or restore delivers it. The warning
-      // itself must never fail the turn either.
-      try {
-        observability.warn?.("pending restore notice delivery failed", {
-          ...safeErrorDiagnostic(error),
-          origin: "worker",
-        });
-      } catch {
-        // Diagnostics only.
-      }
-      return false;
-    });
-    // The three optional recovery reads are independent: they start
-    // together, and the discontinuity read (the only one that can fail the
-    // turn) is still awaited first.
-    const workspaceRecoveryNoteRead = getSandboxRecoveryDiscontinuity(
-      db,
-      input.workspaceId,
-      input.sessionId,
-      "explicit_notice",
-    );
+    let reads = startModelInputReads(run);
+    // The optional recovery reads are independent: they start together, and
+    // the discontinuity read (the only one that can fail the turn) is still
+    // awaited first.
     // Repeated each turn while the latest save is a reduced one; a turn
     // never fails because this optional notice could not be read.
     const reducedSaveRead = (async () =>
@@ -188,7 +196,32 @@ export async function prepareRunAttemptInput(run: TurnStream) {
             sandboxGroupId: largeSandboxGroupId,
           }).catch(() => false)
         : null;
-    const workspaceRecoveryNote = await workspaceRecoveryNoteRead;
+    // A permanent recovery fact is repeated as a NEW turn-scoped notice. The
+    // existing history stays byte-for-byte intact, including after retries;
+    // the durable receipt restores the warning after compaction as well.
+    // A verified restore's "restored from an older save" notice whose write
+    // failed after the restore is delivered now, once. Never fails a turn.
+    // It is rarely pending, so the stored rows are read beside it, and again
+    // after one that was delivered: the input must include it.
+    const restoreNoticeDelivered = await deliverPendingSandboxRestoreNotice(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+    }).catch((error: unknown) => {
+      // Still pending: a later turn or restore delivers it. The warning
+      // itself must never fail the turn either.
+      try {
+        observability.warn?.("pending restore notice delivery failed", {
+          ...safeErrorDiagnostic(error),
+          origin: "worker",
+        });
+      } catch {
+        // Diagnostics only.
+      }
+      return false;
+    });
+    if (restoreNoticeDelivered) reads = startModelInputReads(run);
+    const workspaceRecoveryNote = await reads.discontinuity.take();
     const reducedSave = await reducedSaveRead;
     const workspaceSaveNote = reducedSave ? reducedWorkspaceSaveNote(reducedSave) : undefined;
     const unseenStop = unseenStopRead ? await unseenStopRead : null;
@@ -225,6 +258,9 @@ export async function prepareRunAttemptInput(run: TurnStream) {
       turnExecutionPolicy.credentialRestriction === undefined
         ? { servingProviderId: turnExecutionPolicy.providerId }
         : {}),
+      loadActiveHistory: () => reads.history.take(),
+      loadSystemUpdates: () => reads.systemUpdates.take(),
+      loadSandboxEnvelope: () => reads.sandboxEnvelope.take(),
       projectCanonicalHistory: generatedImageHistoryProjector,
       materializeModelHistory: media.materializeScreenshotHistory,
       projectModelHistory: modelHistoryProjector,
@@ -245,30 +281,18 @@ export async function prepareRunAttemptInput(run: TurnStream) {
     // (tool-failure-loop-guard.ts), read back far enough to cover every
     // response the guard still counts. Replayed once per attempt; optional:
     // a failed read, or its warning, only loses the earlier counts.
-    await (async () =>
-      seedToolFailureLoopGuard(
-        agent,
-        await readToolFailureHistory(
-          async (beforePosition, limit) =>
-            await getSessionTurnHistoryPage(db, {
-              workspaceId: input.workspaceId,
-              sessionId: input.sessionId,
-              turnId: run.activeTurnId,
-              limit,
-              types: ["function_call", "function_call_result"],
-              ...(beforePosition === undefined ? {} : { beforePosition }),
-            }),
-        ),
-      ))().catch((error: unknown) => {
-      try {
-        observability.warn("tool failure history read failed", {
-          ...safeErrorDiagnostic(error),
-          origin: "worker",
-        });
-      } catch {
-        // Diagnostics only.
-      }
-    });
+    await (async () => seedToolFailureLoopGuard(agent, await reads.toolFailures.take()))().catch(
+      (error: unknown) => {
+        try {
+          observability.warn("tool failure history read failed", {
+            ...safeErrorDiagnostic(error),
+            origin: "worker",
+          });
+        } catch {
+          // Diagnostics only.
+        }
+      },
+    );
     historySink.providerArtifactCandidates = prepared.providerArtifactCandidates;
     historySink.seedHistoryFootprint(prepared.historyFootprint, prepared.historyRecovery);
     if (prepared.historyRecovery) {

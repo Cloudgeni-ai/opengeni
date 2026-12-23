@@ -59,8 +59,8 @@ use crate::image::{Hash, ZERO, chunk_count, chunk_range};
 use crate::lanes::Lanes;
 use crate::protocol::{Id, ImageId};
 use crate::store::{
-    Archive, Claimed, FetchInto, FetchedMemory, MadeAt, Owned, OwnerEpoch, Prefilled, Receipt,
-    SavedFiles, Stamp, Store,
+    Archive, Claimed, FetchInto, FetchedMemory, ImageSize, MadeAt, Owned, OwnerEpoch, Prefilled,
+    Receipt, SavedFiles, Stamp, Store,
 };
 use crate::threads::Threads;
 use crate::working_set::{self, WakeProfile};
@@ -918,8 +918,8 @@ impl Store for Chunked {
         })))
     }
 
-    async fn image_len(&self, image: ImageId) -> Result<Option<u64>, EngineError> {
-        self.rootfs_len(image).await
+    async fn image_size(&self, image: ImageId) -> Result<Option<ImageSize>, EngineError> {
+        self.rootfs_size(image).await
     }
 
     async fn fetch_image(
