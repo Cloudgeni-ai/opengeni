@@ -309,6 +309,14 @@ function withTime(rule: CadenceRule, time: string): CadenceRule {
   return { ...rule, time };
 }
 
+/** An edited rule without an end that has passed: the person wants it to run again. */
+export function withoutPassedEnd(rule: CadenceRule, now: Date): CadenceRule {
+  if (rule.frequency !== "interval" || !rule.endAt) return rule;
+  if (new Date(rule.endAt).getTime() > now.getTime()) return rule;
+  const { endAt: _passed, ...running } = rule;
+  return running;
+}
+
 /** The typed form of a rule, without "Runs" or the zone: "every weekday at 08:00". */
 export function cadencePhrase(rule: CadenceRule, timeZone: string, now?: Date): string {
   const { sentence } = describeCadence(rule, { timeZone, timeZoneLabel: "", now });
@@ -1332,8 +1340,14 @@ function RuleDetails({
                       every: Math.min(rule.every, UNIT_LIMITS.days),
                       unit,
                       time: rule.time ?? DEFAULT_CADENCE_TIME,
+                      endAt: rule.endAt,
                     }
-                  : { frequency: "interval", every: Math.min(rule.every, UNIT_LIMITS[unit]), unit },
+                  : {
+                      frequency: "interval",
+                      every: Math.min(rule.every, UNIT_LIMITS[unit]),
+                      unit,
+                      endAt: rule.endAt,
+                    },
               )
             }
             className="w-[6.5rem]"
@@ -1665,8 +1679,9 @@ export function CadencePicker({
 
   const parts: PartProps = {
     value,
-    update: (rule) => onChange({ ...value, rule }),
-    updateZone: (timeZone) => onChange({ ...value, timeZone }),
+    update: (rule) => onChange({ ...value, rule: withoutPassedEnd(rule, now) }),
+    updateZone: (timeZone) =>
+      onChange({ ...value, timeZone, rule: withoutPassedEnd(value.rule, now) }),
     issue,
     issueId,
     now,

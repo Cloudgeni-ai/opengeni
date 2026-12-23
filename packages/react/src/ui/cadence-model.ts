@@ -36,6 +36,8 @@ export type CadenceRule =
       time?: string | undefined;
       /** A stored anchor from the API. New rules leave it empty. */
       startAt?: string | undefined;
+      /** A stored end from the API: no run starts after it. New rules leave it empty. */
+      endAt?: string | undefined;
     }
   /** One run on a local date ("2026-10-02") and time. */
   | { frequency: "once"; date: string; time: string }
@@ -68,7 +70,7 @@ export type ApiWeekday =
  */
 export type CadenceScheduleSpec =
   | { type: "once"; runAt: string; timeZone: string }
-  | { type: "interval"; everySeconds: number; startAt?: string }
+  | { type: "interval"; everySeconds: number; startAt?: string; endAt?: string }
   | {
       type: "calendar";
       timeZone: string;
@@ -739,7 +741,8 @@ export function nextRuns(rule: CadenceRule, options: NextRunOptions): Date[] {
       const anchor = intervalAnchor(rule, options);
       let next =
         anchor > nowMs ? anchor : anchor + (Math.floor((nowMs - anchor) / period) + 1) * period;
-      while (runs.length < count) {
+      const end = rule.endAt ? new Date(rule.endAt).getTime() : Number.NaN;
+      while (runs.length < count && !(next > end)) {
         runs.push(new Date(next));
         next += period;
       }
@@ -782,13 +785,14 @@ export function toScheduleSpec(
       return calendar(rule.time, { daysOfMonth: [rule.dayOfMonth] });
     case "interval": {
       const everySeconds = rule.every * UNIT_SECONDS[rule.unit];
+      const end = rule.endAt ? { endAt: rule.endAt } : {};
       const stored = storedAnchor(rule, timeZone);
-      if (stored) return { type: "interval", everySeconds, startAt: stored };
+      if (stored) return { type: "interval", everySeconds, startAt: stored, ...end };
       if (rule.unit === "days" && rule.time) {
         const anchor = intervalAnchor(rule, { timeZone, now });
-        return { type: "interval", everySeconds, startAt: new Date(anchor).toISOString() };
+        return { type: "interval", everySeconds, startAt: new Date(anchor).toISOString(), ...end };
       }
-      return { type: "interval", everySeconds };
+      return { type: "interval", everySeconds, ...end };
     }
     case "once": {
       const [run] = onceRun(rule, timeZone);
@@ -820,7 +824,7 @@ export function cadenceFromScheduleSpec(
     }
     case "interval": {
       const seconds = spec.everySeconds;
-      if (seconds === 3_600 && !spec.startAt) {
+      if (seconds === 3_600 && !spec.startAt && !spec.endAt) {
         return { timeZone: fallbackTimeZone, rule: { frequency: "hourly" } };
       }
       if (seconds % 86_400 === 0) {
@@ -833,6 +837,7 @@ export function cadenceFromScheduleSpec(
             unit: "days",
             ...(time ? { time: `${pad(time.hour)}:${pad(time.minute)}` } : {}),
             ...(spec.startAt ? { startAt: spec.startAt } : {}),
+            ...(spec.endAt ? { endAt: spec.endAt } : {}),
           },
         };
       }
@@ -844,6 +849,7 @@ export function cadenceFromScheduleSpec(
           every: Math.max(1, Math.round(seconds / UNIT_SECONDS[unit])),
           unit,
           ...(spec.startAt ? { startAt: spec.startAt } : {}),
+          ...(spec.endAt ? { endAt: spec.endAt } : {}),
         },
       };
     }

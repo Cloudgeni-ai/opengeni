@@ -13,6 +13,7 @@ import {
   stepTime,
   toScheduleSpec,
   validateCadence,
+  withoutPassedEnd,
   zonedTimeToUtc,
   type CadenceRule,
 } from "./cadence-picker";
@@ -399,6 +400,33 @@ describe("API schedule spec", () => {
 
     const tokyo = { timeZone: "Asia/Tokyo", now: NOW };
     expect(toScheduleSpec(rule, tokyo)).toEqual({ ...spec, startAt: "2026-09-19T23:00:00.000Z" });
+  });
+
+  test("an interval's stored end survives an edit and stops its next runs", () => {
+    const endAt = "2026-09-26T12:30:00Z";
+    for (const spec of [
+      { type: "interval" as const, everySeconds: 1_800, endAt },
+      { type: "interval" as const, everySeconds: 3_600, endAt },
+      { type: "interval" as const, everySeconds: 86_400, startAt: "2026-09-20T06:00:00Z", endAt },
+    ]) {
+      const { rule } = cadenceFromScheduleSpec(spec, "Europe/Oslo");
+      expect(toScheduleSpec(rule, OSLO)).toEqual(spec);
+      expect(toScheduleSpec({ ...rule, every: 2 } as CadenceRule, OSLO)).toMatchObject({ endAt });
+    }
+    // The run at the end itself still happens; nothing after it.
+    const { rule } = cadenceFromScheduleSpec(
+      { type: "interval", everySeconds: 1_800, endAt },
+      "Europe/Oslo",
+    );
+    expect(runLabels(rule)).toEqual(["Today, 14:00", "Today, 14:30"]);
+    expect(runLabels({ ...rule, endAt: "2026-09-26T11:00:00Z" } as CadenceRule)).toEqual([]);
+  });
+
+  test("editing an interval that has ended makes it run again", () => {
+    const rule: CadenceRule = { frequency: "interval", every: 30, unit: "minutes" };
+    expect(withoutPassedEnd({ ...rule, endAt: "2026-09-26T11:00:00Z" }, NOW)).toEqual(rule);
+    const running = { ...rule, endAt: "2026-09-27T11:00:00Z" };
+    expect(withoutPassedEnd(running, NOW)).toEqual(running);
   });
 });
 
