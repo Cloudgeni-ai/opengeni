@@ -23,6 +23,7 @@ describe("action descriptions", () => {
     const described = JSON.stringify(describeAction(entry));
     expect(described).toContain('"confirmKeepLive"');
     expect(described).toContain('"confirmActiveSubChats"');
+    expect(described).toContain("Only when a person asked to archive these kept chats: their ids.");
   });
 
   test("every subscription, model and vault connection action has a description", () => {

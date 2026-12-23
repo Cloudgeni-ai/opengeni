@@ -92,8 +92,13 @@ export function AutoArchiveRow({
         sessionArchiveIdleDays: days,
       });
       if (!context.ownsWorkspaceInvocation(workspaceId, accepted)) return;
-      setShorter(null);
-      if (updated) toast.success(`Chats are archived after ${daysText(days ?? standardDays)} idle`);
+      if (updated) {
+        setShorter(null);
+        toast.success(`Chats are archived after ${daysText(days ?? standardDays)} idle`);
+      } else {
+        // Not saved: a choice that was asked about stays, to try Save again.
+        setShorter((current) => (current?.count === undefined ? null : current));
+      }
     } finally {
       setSaving(false);
     }
@@ -143,7 +148,9 @@ export function AutoArchiveRow({
         />
       }
       hint={
-        shorter && shorter.count !== undefined ? (
+        shorter && shorter.count === undefined ? (
+          <span role="status">Not saved yet. Counting the chats this archives…</span>
+        ) : shorter?.count !== undefined ? (
           <span className="flex flex-wrap items-center gap-2" data-auto-archive-shorter="">
             <span role="status">{shorterTimeText(shorter.count)}</span>
             <span className="flex gap-2">

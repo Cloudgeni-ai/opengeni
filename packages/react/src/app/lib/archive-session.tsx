@@ -140,6 +140,35 @@ function takeConfirmed(chat: Pick<SessionListRow, "id" | "workspaceId">): Confir
   return confirmed ?? NOTHING_CONFIRMED;
 }
 
+/** What to change first, by what keeps the chat live, in the server's own words. */
+const SET_UP_ON_PURPOSE: Record<string, string> = {
+  scheduled_task:
+    "A scheduled task runs in this chat. Delete the task or let it start new chats first.",
+  site_sign_in: "A site sign-in keeps itself signed in through this chat. Remove it first.",
+  imported: "Imported chats are already stored read-only.",
+};
+
+/**
+ * Why the chat was not archived, for the person. The server's sentence, except
+ * where it tells an agent which ids to confirm: this app confirms those itself.
+ */
+function refusalText(blockers: readonly ArchiveBlocker[], serverMessage: string): string {
+  const confirmable = blockers.filter(
+    (blocker) => blocker.kind === "keep_live" || blocker.kind === "active_sub_chat",
+  );
+  if (confirmable.length === 0) return serverMessage;
+  const kinds = new Set(blockers.map((blocker) => blocker.kind));
+  const reasons = [...kinds].flatMap((kind) => SET_UP_ON_PURPOSE[kind] ?? []);
+  if (reasons.length === 0) {
+    reasons.push(
+      kinds.has("active_sub_chat")
+        ? "It has sub-chats still in use."
+        : `“${NEVER_ARCHIVE_LABEL}” is on. Turn it off first.`,
+    );
+  }
+  return `This chat can't be archived. ${reasons.join(" ")}`;
+}
+
 /** The confirmed sub-chats plus those a refusal named, by kind. */
 function confirming(confirmed: Confirmed, blockers: readonly ArchiveBlocker[]): Confirmed {
   const ids = (kind: string) =>
@@ -195,10 +224,10 @@ function subChatsTitle(blockers: readonly ArchiveBlocker[]): string {
  * content back in the background. Archiving shows a notice with Undo.
  *
  * "Never archive automatically" on the chat itself does not stand in the way:
- * the person just archived it, so the archive confirms it (Undo brings the
- * mark back with the chat). When sub-chats are still in use or kept that way
+ * the person just archived it, so the archive confirms it (the mark stays, also
+ * after Undo or Restore). When sub-chats are still in use or kept that way
  * themselves, the notice says how many and which, and archives them too only
- * if the person chooses "Archive all". Other errors are thrown for the
+ * if the person chooses "Archive all" ("Archive both" for one). Other errors are thrown for the
  * caller; a refusal that says what keeps the chat live is thrown as that
  * sentence.
  */
@@ -252,7 +281,7 @@ export async function requestSessionArchive(
         // Stays until the person decides; it is not a passing notice.
         duration: Number.POSITIVE_INFINITY,
         action: {
-          label: "Archive all",
+          label: subChats.length === 1 ? "Archive both" : "Archive all",
           onClick: () => {
             if (chosen || !context.ownsWorkspaceInvocation(chat.workspaceId, accepted)) return;
             chosen = true;
@@ -262,7 +291,10 @@ export async function requestSessionArchive(
             confirmedSubChats.delete(archiveKey(chat));
           },
         },
-        cancel: { label: "Keep them", onClick: () => undefined },
+        cancel: {
+          label: subChats.length === 1 ? "Keep both" : "Keep them",
+          onClick: () => undefined,
+        },
       });
       return null;
     }
@@ -274,7 +306,7 @@ export async function requestSessionArchive(
         code === "session_archive_busy" ||
         code === "session_archive_restore_root")
     ) {
-      throw userFacingError(error, serverMessage);
+      throw userFacingError(error, blockers ? refusalText(blockers, serverMessage) : serverMessage);
     }
     throw error;
   }

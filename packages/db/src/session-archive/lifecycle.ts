@@ -207,9 +207,6 @@ export async function beginSessionArchive(
             contentArchiveStartedAt: new Date(),
             // A restore marker only matters while the chat is live.
             contentRestoreRequestedAt: null,
-            // Set here only on a chat a person archived: past Undo, their
-            // Archive ends the mark, so a restored chat starts without it.
-            keepLive: false,
             contentArchive: {
               format: SESSION_ARCHIVE_FORMAT,
               version: SESSION_ARCHIVE_FORMAT_VERSION,

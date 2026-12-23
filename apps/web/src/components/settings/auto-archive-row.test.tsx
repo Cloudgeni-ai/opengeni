@@ -9,6 +9,7 @@ let settings: Record<string, unknown> = {};
 let sessionArchive: object | undefined;
 let preview: (days: number) => Promise<Preview>;
 const saved: unknown[] = [];
+let refuse = false;
 const context = () => ({
   workspaces: [{ id: workspaceId, settings }],
   clientConfig: { sessionArchive },
@@ -16,6 +17,7 @@ const context = () => ({
   captureWorkspaceInvocation: () => 1,
   ownsWorkspaceInvocation: () => true,
   updateWorkspaceSettings: async (_id: string, patch: { sessionArchiveIdleDays: unknown }) => {
+    if (refuse) return null;
     saved.push(patch.sessionArchiveIdleDays);
     settings = { ...settings, ...patch };
     return { id: workspaceId, settings };
@@ -63,6 +65,7 @@ beforeEach(() => {
   sessionArchive = { enabled: true, idleDays: 14, maxIdleDays: 60 };
   preview = async (idleDays) => ({ idleDays, chats: 0, more: false });
   saved.length = 0;
+  refuse = false;
 });
 
 async function withRow(run: () => Promise<void>, canManage = true) {
@@ -111,6 +114,13 @@ test("offers the standard and times up to the longest allowed, never Never", asy
     expect(value()).toBe("standard");
     expect(container.textContent).toContain("The longest is 60 days.");
   });
+});
+
+test("someone who can't change the workspace sees the time but can't choose", async () => {
+  await withRow(async () => {
+    expect(value()).toBe("standard");
+    expect(container.querySelector("[data-value]")!.getAttribute("aria-disabled")).toBe("true");
+  }, false);
 });
 
 test("without a maximum of its own the deployment offers its standard and shorter", async () => {
@@ -167,11 +177,36 @@ test("a count that answers after another choice changes nothing", async () => {
     new Promise((resolve) => answers.push((answer) => resolve({ ...answer, idleDays })));
   await withRow(async () => {
     await choose("7");
+    // Until the chats are counted, the row says the choice isn't saved.
+    expect(value()).toBe("7");
+    expect(container.querySelector('[role="status"]')?.textContent).toStartWith("Not saved yet.");
     await choose("standard");
+    expect(container.querySelector('[role="status"]')).toBeNull();
     await act(async () => answers[0]!({ idleDays: 7, chats: 0, more: false }));
     expect(saved).toEqual([]);
     expect(value()).toBe("standard");
   });
+});
+
+test("Save counts even when the person leaves the page at once, and a failed one stays to retry", async () => {
+  preview = async (idleDays) => ({ idleDays, chats: 12, more: false });
+  await withRow(async () => {
+    await choose("7");
+    refuse = true;
+    await press("Save");
+    expect(value()).toBe("7");
+    expect(container.textContent).toContain("12 chats will be archived soon.");
+    refuse = false;
+    const save = [...container.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+    await act(async () => {
+      save.click();
+      root.unmount();
+    });
+    root = createRoot(container);
+    await render();
+    expect(value()).toBe("7");
+  });
+  expect(saved).toEqual([7]);
 });
 
 test("a stored time above a lowered maximum shows the maximum that applies", async () => {

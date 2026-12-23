@@ -262,12 +262,15 @@ export const UpdateSessionArchiveRequest = /* @__PURE__ */ defineSchema(() =>
        */
       confirmActiveSubChats: z.array(primitives.uuid).max(1000).optional(),
       /**
-       * Ids of chats marked keep-live (this one or its sub-chats) that should
-       * be archived anyway, which ends the mark; unarchiving within the undo
-       * seconds brings it back. Only after a refusal named them; ignored when
-       * unarchiving.
+       * Ids of chats marked keep-live (this one or its sub-chats) that a person
+       * asked to archive. The mark stays, so a chat brought back is kept again.
+       * Ignored when unarchiving.
        */
-      confirmKeepLive: z.array(primitives.uuid).max(1000).optional(),
+      confirmKeepLive: z
+        .array(primitives.uuid)
+        .max(1000)
+        .optional()
+        .describe("Only when a person asked to archive these kept chats: their ids."),
       /** Ignored; repeating an Archive changes nothing. Kept for older clients. */
       clientEventId: z.string().min(1).max(200).optional(),
       /** Ignored; there is one kind of archive. Kept for older clients. */

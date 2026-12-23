@@ -258,8 +258,9 @@ same to long-idle sessions, after the workspace's own
 `session.retention`. Pass `keepLive: true` to
 `createSession`, or call
 `updateSessionRetention(workspaceId, sessionId, { keepLive: true })`, to keep a
-persistent agent's session out of it; to archive such a session anyway, list its
-id in `confirmKeepLive`.
+persistent agent's session out of it; when a person asks
+to archive such a session, list its id in `confirmKeepLive`. The setting stays on,
+so the session is kept again if it is restored.
 
 Composer uploads are refused for anonymous visitors: return `visitor: true`
 from `resolve` for a user your product has not signed in (for example a

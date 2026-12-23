@@ -12,6 +12,7 @@ import {
   SessionArchiveFinalError,
   type SessionArchiveRequest,
   lockSessionTree,
+  nameBlockers,
   readActiveSubChats,
 } from "./blockers";
 import {
@@ -157,9 +158,9 @@ export async function requestSessionArchive(
      */
     confirmActiveSubChats?: readonly string[];
     /**
-     * Chats marked keep-live that the caller chose to archive anyway. The
-     * mark stays stored while Undo is possible and ends when the chat is
-     * stored or restored. Archive refuses while any other one is marked.
+     * Chats marked keep-live that a person asked to archive anyway. The mark
+     * stays until someone turns it off. Archive refuses while any other one
+     * is marked.
      */
     confirmKeepLive?: readonly string[];
   },
@@ -233,7 +234,7 @@ export async function requestSessionArchive(
                 where task.workspace_id = ${scope.workspaceId}::uuid and task.deleted_at is null
                   and task.reusable_session_id in (${ids})
                   and not (task.run_mode = 'existing_session' and (
-                    settings.once
+                    coalesce(settings.once, false)
                     or (settings.task_id is null and task.schedule ->> 'type' = 'once')))
               union
               select distinct maintenance_session_id, 'site_sign_in'
@@ -255,7 +256,8 @@ export async function requestSessionArchive(
           // Every one is named again, so one confirmation can cover them all.
           if (active.some((row) => !confirmed.has(row.sessionId))) blockers.push(...active);
         }
-        if (blockers.length > 0) throw new SessionArchiveBlockedError(blockers);
+        if (blockers.length > 0)
+          throw new SessionArchiveBlockedError(await nameBlockers(tx, scope.workspaceId, blockers));
         await tx
           .update(schema.sessions)
           .set({ archivedAt: now, archiveRequestedBy: scope.subjectId })

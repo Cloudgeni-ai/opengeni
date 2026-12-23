@@ -627,9 +627,9 @@ It does not stop a person's own Archive. The API answers 409
 `session_archive_blocked` with a `keep_live` blocker, so an agent or script does
 not archive such a chat by accident; repeating the request with
 `confirmKeepLive` listing the chats archives them. The app confirms the chat
-itself at once and asks only about sub-chats that are kept. The mark stays while
-Undo is possible, so Undo returns the chat as it was, and is cleared when the
-chat is stored or restored later.
+itself at once and asks only about sub-chats that are kept. Archiving never
+clears the mark: the archiver stores the chat, and after Undo or a later restore
+it is kept from idle archiving again, until someone turns the mark off.
 
 ### In the web app
 
@@ -637,8 +637,8 @@ chat is stored or restored later.
   out of the list at once and shows a notice with Undo for ten seconds, saying
   the chat moves to long-term storage and can be restored from Archived. When
   sub-chats are still in use or never archived automatically, nothing is
-  archived: a notice says how many and names them, and "Archive all" archives
-  them with the chat.
+  archived: a notice says how many and names them, and "Archive all" ("Archive
+  both" for one) archives them with the chat.
 - An archived chat opens normally with a notice above its timeline that it is
   archived, a "Restore chat" button for a root chat the person can archive,
   and a "Continue in a new chat" button, which opens a new chat with a message

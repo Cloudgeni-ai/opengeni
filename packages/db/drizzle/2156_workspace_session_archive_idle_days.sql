@@ -15,9 +15,13 @@
 -- rather than joined, so the listing still stops at p_limit in a backlog.
 --
 -- A chat a person archived may still carry keep_live: their Archive outranks
--- the mark, which stays stored so Undo returns the chat exactly as it was and
--- is cleared when the chat is stored or restored. Until now Archive refused a
--- kept chat, so no such row exists yet.
+-- the mark, which stays until someone turns it off, so the chat is kept from
+-- idle archiving again once it is undone or restored. Until now Archive refused
+-- a kept chat, so no such row exists yet.
+--
+-- A chat a person archived is taken only once its thirteen seconds have passed,
+-- however old it is. 1870 took one older than the idle time at once, which
+-- ended its Undo.
 --
 -- The order is the same as before, written so that 2157's index provides it:
 -- listing walks the live chats alone and stops at p_limit, where it used to
@@ -86,7 +90,8 @@ BEGIN
     AND S.imported_archive_import_id IS NULL
     AND (S.archived_at IS NOT NULL OR S.content_restore_requested_at IS NULL
       OR S.content_restore_requested_at < P.cutoff)
-    AND (S.archived_at < P.requested_before OR S.created_at < P.cutoff)
+    AND (S.archived_at < P.requested_before
+      OR (S.archived_at IS NULL AND S.created_at < P.cutoff))
     AND ((p_session_id IS NULL AND S.archived_at < P.requested_before) OR (
     S.status IN ('idle', 'failed', 'cancelled')
     AND S.active_turn_id IS NULL

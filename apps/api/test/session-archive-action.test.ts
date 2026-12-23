@@ -387,7 +387,7 @@ describe("archiving a chat", () => {
     expect(scheduledArchives).toHaveLength(1);
   });
 
-  test("keep-live refuses Archive until the request confirms it, and Undo keeps the mark", async () => {
+  test("keep-live refuses Archive until the request confirms it, and it stays marked", async () => {
     if (!available) return;
     const chat = await freshChat("idle");
     await admin`update sessions set keep_live = true where id = ${chat.sessionId}`;

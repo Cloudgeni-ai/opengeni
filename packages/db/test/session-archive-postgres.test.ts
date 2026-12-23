@@ -22,6 +22,7 @@ import {
   completeSessionArchiveObjectDeletion,
   countSessionsIdleFor,
   createDb,
+  createScheduledTask,
   createSession,
   deleteSessionTreeIfQuiescent,
   getSession,
@@ -522,16 +523,123 @@ describe("idle-session archive lifecycle", () => {
     expect(await count(7)).toEqual({ chats: 0, more: false });
   });
 
-  test("a person archives a kept chat by confirming it; Undo keeps the mark, storing ends it", async () => {
-    const { scope, subjectId } = await idleSession({ backdateDays: 1 });
-    const kept = async () => (await getSession(client.db, scope.workspaceId, scope.sessionId))!;
+  test("the preview leaves out sub-chats and chats used since", async () => {
+    const { scope } = await idleSession({ backdateDays: 10 });
+    const child = await createSession(client.db, {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      initialMessage: "part of it",
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      parentSessionId: scope.sessionId,
+    });
+    await backdoor(
+      (sql) => sql`update sessions set status = 'idle', created_at = now() - interval '10 days'
+        where id = ${child.id}`,
+    );
+    const count = async () => await countSessionsIdleFor(client.db, scope, 7 * 24 * 60 * 60);
+    expect(await count()).toEqual({ chats: 1, more: false });
+    await backdoor(
+      (sql) => sql`update session_turns set updated_at = now() - interval '6 days'
+        where session_id = ${scope.sessionId}`,
+    );
+    expect(await count()).toEqual({ chats: 0, more: false });
+  });
+
+  /** Listed for storing now, and still so in the recheck under its lock. */
+  const taken = async (scope: SessionArchiveScope, idle: SessionArchiveIdlePolicy = IDLE) => {
+    const rows = await listSessionArchiveCandidates(client.db, { ...idle, limit: 100 });
+    const listed = rows.some((row) => row.sessionId === scope.sessionId);
+    const [rechecked] = await rawRows<{ session_id: string }>(
+      client.db,
+      drizzleSql`select session_id from opengeni_private.session_archive_candidates(
+        ${idle.idleSeconds}, 1, ${scope.sessionId}::uuid)`,
+    );
+    return { listed, rechecked: rechecked !== undefined };
+  };
+
+  test("an old chat a person just archived is stored only once Undo has ended", async () => {
+    const { scope, subjectId } = await idleSession();
+    const archivedAgo = async (seconds: number) =>
+      await requestSessionArchive(
+        client.db,
+        { ...scope, subjectId },
+        new Date(Date.now() - seconds * 1_000),
+      );
+    await archivedAgo(2);
+    expect(await taken(scope)).toEqual({ listed: false, rechecked: false });
+    expect(await unarchiveSession(client.db, scope)).toMatchObject({ outcome: "undone" });
+    await archivedAgo(20);
+    expect(await taken(scope)).toEqual({ listed: true, rechecked: true });
+  });
+
+  test("chats people archived are listed before idle ones, however old those are", async () => {
+    const older = await idleSession({ backdateDays: 400 });
+    const archived = await idleSession({ backdateDays: 1 });
+    await requestSessionArchive(
+      client.db,
+      { ...archived.scope, subjectId: archived.subjectId },
+      new Date(Date.now() - 60_000),
+    );
+    const ids = (await listSessionArchiveCandidates(client.db, { ...IDLE, limit: 100 })).map(
+      (row) => row.sessionId,
+    );
+    expect(ids).toContain(older.scope.sessionId);
+    expect(ids).toContain(archived.scope.sessionId);
+    expect(ids.indexOf(archived.scope.sessionId)).toBeLessThan(ids.indexOf(older.scope.sessionId));
+  });
+
+  test("no setting archives a chat used within the last hour", async () => {
+    const minute = { idleSeconds: 60, maxIdleSeconds: 60 };
+    const usedAgo = async (minutes: number) => {
+      const { scope } = await idleSession({ backdateDays: 0 });
+      await backdoor(async (sql) => {
+        const at = sql`now() - make_interval(mins => ${minutes})`;
+        await sql`update session_turns set created_at = ${at}, updated_at = ${at}
+          where session_id = ${scope.sessionId}`;
+        await sql`update sessions set created_at = ${at} where id = ${scope.sessionId}`;
+      });
+      return scope;
+    };
+    expect(await taken(await usedAgo(30), minute)).toEqual({ listed: false, rechecked: false });
+    expect(await taken(await usedAgo(90), minute)).toEqual({ listed: true, rechecked: true });
+  });
+
+  test("a maximum below the standard counts as the standard", async () => {
+    const lower = { idleSeconds: IDLE_SECONDS, maxIdleSeconds: 20 * 24 * 60 * 60 };
+    const begin = async (scope: SessionArchiveScope) =>
+      await beginSessionArchive(client.db, scope, {
+        ...lower,
+        objectKeys: [`archive/${scope.sessionId}/a`],
+      });
+    // Idle for longer than the maximum, not yet for the standard.
+    const standard = await idleSession({ backdateDays: 25 });
+    expect((await taken(standard.scope, lower)).listed).toBe(false);
+    expect(await begin(standard.scope)).toBe(false);
+    // A longer time of the workspace's own is held to the standard.
+    const longer = await idleSession({ backdateDays: 45 });
+    await updateWorkspaceSettings(client.db, longer.scope.workspaceId, {
+      sessionArchiveIdleDays: 60,
+    });
+    expect((await taken(longer.scope, lower)).listed).toBe(true);
+    expect(await begin(longer.scope)).toBe(true);
+  });
+
+  test("a person archives a kept chat by confirming it, and it stays kept until turned off", async () => {
+    const { scope, subjectId } = await idleSession();
+    const chat = async () => (await getSession(client.db, scope.workspaceId, scope.sessionId))!;
     await setSessionKeepLive(client.db, { ...scope, keepLive: true });
     const refusal = await requestSessionArchive(client.db, { ...scope, subjectId }).catch(
       (error: unknown) => error,
     );
     expect(refusal).toBeInstanceOf(SessionArchiveBlockedError);
-    expect((refusal as SessionArchiveBlockedError).blockers).toMatchObject([
-      { kind: "keep_live", sessionId: scope.sessionId },
+    // Untitled: named as the chat list names it, by its first message.
+    expect((refusal as SessionArchiveBlockedError).blockers).toEqual([
+      { kind: "keep_live", sessionId: scope.sessionId, title: "initial" },
     ]);
     // Confirming another chat does not cover this one.
     await expect(
@@ -548,26 +656,92 @@ describe("idle-session archive lifecycle", () => {
         { ...scope, subjectId, confirmKeepLive: [scope.sessionId] },
         at,
       );
+    const keptAndNotTaken = async () => {
+      expect(await chat()).toMatchObject({ archived: false, retention: { keepLive: true } });
+      expect(await taken(scope)).toEqual({ listed: false, rechecked: false });
+    };
     await archive();
     expect(await unarchiveSession(client.db, scope)).toMatchObject({ outcome: "undone" });
-    expect(await kept()).toMatchObject({ archived: false, retention: { keepLive: true } });
+    await keptAndNotTaken();
 
-    // Past Undo but not stored yet: a restore starts without the mark.
+    // Past Undo but not stored yet.
     const earlier = new Date(Date.now() - 60_000);
     await archive(earlier);
     expect(await unarchiveSession(client.db, scope)).toMatchObject({ outcome: "restored" });
-    expect((await kept()).retention?.keepLive).toBe(false);
+    await keptAndNotTaken();
 
-    // Stored: the archiver takes the chat although it was marked, and clears it.
-    await setSessionKeepLive(client.db, { ...scope, keepLive: true });
+    // Stored although it is kept: a person archived it. The mark stays.
     await archive(earlier);
+    expect(await taken(scope)).toEqual({ listed: true, rechecked: true });
     expect(
       await beginSessionArchive(client.db, scope, {
         ...IDLE,
         objectKeys: [`archive/${scope.sessionId}/a`, `archive/${scope.sessionId}/b`],
       }),
     ).toBe(true);
-    expect((await kept()).retention?.keepLive).toBe(false);
+    expect((await chat()).retention).toMatchObject({
+      keepLive: true,
+      archive: { state: "archiving" },
+    });
+  });
+
+  test("Archive refuses a chat a repeating automation runs in, and retires one-time ones", async () => {
+    const day = { type: "interval", everySeconds: 86_400 } as const;
+    const once = { type: "once", runAt: "2099-01-01T09:00:00Z", timeZone: "UTC" } as const;
+    const manual = { type: "manual" } as const;
+    const cases: Array<{
+      name: string;
+      schedule: typeof day | typeof once | typeof manual;
+      runMode?: "existing_session" | "reusable_session" | "new_session_per_run";
+      /** An event automation's own "once"; absent for a plain schedule. */
+      event?: { once: boolean };
+      refused: boolean;
+    }> = [
+      { name: "a repeating schedule", schedule: day, refused: true },
+      { name: "a one-time schedule", schedule: once, refused: false },
+      { name: "a repeating event", schedule: manual, event: { once: false }, refused: true },
+      { name: "a one-time event", schedule: manual, event: { once: true }, refused: false },
+      { name: "a manual run", schedule: manual, refused: true },
+      { name: "its own chat", schedule: day, runMode: "reusable_session", refused: true },
+      { name: "its own chat once", schedule: once, runMode: "reusable_session", refused: true },
+      { name: "new chats", schedule: day, runMode: "new_session_per_run", refused: false },
+    ];
+    const answers: Record<string, boolean> = {};
+    for (const { name, schedule, runMode = "existing_session", event } of cases) {
+      const { scope, subjectId } = await idleSession({ backdateDays: 1 });
+      const task = await createScheduledTask(client.db, {
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        name,
+        status: "active",
+        schedule,
+        temporalScheduleId: crypto.randomUUID(),
+        runMode,
+        overlapPolicy: "skip",
+        ...(runMode === "existing_session" ? { targetSessionId: scope.sessionId } : {}),
+        agentConfig: { prompt: "Review", resources: [], tools: [], metadata: {} },
+        createdBy: { kind: "service", subjectId: "scheduler" },
+        metadata: {},
+      });
+      if (runMode === "reusable_session")
+        await backdoor(
+          (sql) => sql`update scheduled_tasks set reusable_session_id = ${scope.sessionId}
+            where id = ${task.id}`,
+        );
+      if (event)
+        await backdoor(
+          (sql) => sql`insert into scheduled_task_event_settings
+            (task_id, account_id, workspace_id, once)
+            values (${task.id}, ${scope.accountId}, ${scope.workspaceId}, ${event.once})`,
+        );
+      answers[name] = await requestSessionArchive(client.db, { ...scope, subjectId }).then(
+        () => false,
+        (error: unknown) =>
+          error instanceof SessionArchiveBlockedError &&
+          error.blockers.some((blocker) => blocker.kind === "scheduled_task"),
+      );
+    }
+    expect(answers).toEqual(Object.fromEntries(cases.map((each) => [each.name, each.refused])));
   });
 
   test("an abandoned archive returns the session to live and queues its planned objects", async () => {

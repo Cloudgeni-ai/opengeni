@@ -1,6 +1,12 @@
 import { type SessionStatus, sessionActivity } from "@opengeni/contracts";
-import { sql } from "drizzle-orm";
+import {
+  PROMPT_PREVIEW_SCAN_MAX_CODE_UNITS,
+  deriveSessionDisplayTitle,
+} from "@opengeni/contracts/session-titles";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { type Database, rawRows } from "../database";
+import { fromPostgresLosslessText, toPostgresLosslessText } from "../lossless-json";
+import * as schema from "../schema";
 import { visibleBackgroundCommandAs } from "../session-background-commands/commands";
 import { evaluateSessionControls } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
@@ -25,11 +31,13 @@ export type SessionArchiveActiveReason =
  * What keeps a chat live, so Archive refuses. A repeating automation, a site
  * sign-in and an import are on purpose and must be removed first. `keep_live`
  * is a chat marked "Never archive automatically": the mark only stops idle
- * archiving, so the caller may archive it anyway by confirming its id. `active_sub_chat` is a sub-chat still in use (running,
+ * archiving, so a person's Archive takes it once the caller confirms its id;
+ * the mark stays. `active_sub_chat` is a sub-chat still in use (running,
  * waiting for input, working on an active goal, holding paused work for
  * Resume, or messaged by a person in the last
  * {@link SESSION_ARCHIVE_SUB_CHAT_IN_USE_DAYS} days): Archive would stop it,
- * so the caller must confirm each one by id.
+ * so the caller must confirm each one by id. `title` is the name the chat
+ * list shows.
  */
 export type SessionArchiveBlocker =
   | {
@@ -177,6 +185,49 @@ export async function lockSessionTree(
     sessionIds,
   });
   return sessionIds;
+}
+
+/** The blockers with each chat's name as the chat list shows it. */
+export async function nameBlockers(
+  tx: Database,
+  workspaceId: string,
+  blockers: readonly SessionArchiveBlocker[],
+): Promise<SessionArchiveBlocker[]> {
+  const ids = blockers.flatMap((blocker) => ("title" in blocker ? [blocker.sessionId] : []));
+  if (ids.length === 0) return [...blockers];
+  const rows = await tx
+    .select({
+      id: schema.sessions.id,
+      title: schema.sessions.title,
+      titleSource: schema.sessions.titleSource,
+      // Only what the derived name reads: the opening message can be large.
+      initialMessage: sql<string>`left(${schema.sessions.initialMessage},
+        case when ${schema.sessions.initialMessageCodecVersion} = 1
+          then ${PROMPT_PREVIEW_SCAN_MAX_CODE_UNITS * toPostgresLosslessText("\0").length}::integer
+          else ${PROMPT_PREVIEW_SCAN_MAX_CODE_UNITS}::integer end)`,
+      initialMessageCodecVersion: schema.sessions.initialMessageCodecVersion,
+    })
+    .from(schema.sessions)
+    .where(and(eq(schema.sessions.workspaceId, workspaceId), inArray(schema.sessions.id, ids)));
+  const names = new Map(
+    rows.map((row) => [
+      row.id,
+      deriveSessionDisplayTitle({
+        id: row.id,
+        title: row.title,
+        titleSource: row.titleSource as "user" | "agent" | null,
+        initialMessage: fromPostgresLosslessText(
+          row.initialMessage,
+          row.initialMessageCodecVersion,
+        ),
+      }),
+    ]),
+  );
+  return blockers.map((blocker) =>
+    "title" in blocker
+      ? { ...blocker, title: names.get(blocker.sessionId) ?? blocker.title }
+      : blocker,
+  );
 }
 
 /**

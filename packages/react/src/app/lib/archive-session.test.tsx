@@ -10,6 +10,7 @@ type Shown = {
         duration?: number;
         description?: string;
         action?: { label: string; onClick: () => void };
+        cancel?: { label: string };
       }
     | undefined;
 };
@@ -261,14 +262,16 @@ test("a chat's own Never archive automatically is confirmed in one step, and Und
   expect(shown.at(-1)!.title).toBe("Archive undone.");
 });
 
-test("a server that does not know the confirmation answers with its own sentence", async () => {
+test("a server that does not take the confirmation says to turn it off first", async () => {
   const { archive } = caller();
   archiveAnswers.push(
     blocked([{ kind: "keep_live", sessionId: "chat" }]),
     blocked([{ kind: "keep_live", sessionId: "chat" }]),
   );
   const refusal = await archive(true).catch((error: unknown) => error);
-  expect((refusal as Error).message).toBe(KEPT_SENTENCE);
+  expect((refusal as Error).message).toBe(
+    "This chat can't be archived. “Never archive automatically” is on. Turn it off first.",
+  );
   expect(requests).toHaveLength(2);
   expect(shown).toEqual([]);
 });
@@ -308,6 +311,9 @@ test("a sub-chat that starts work after Archive all is asked about, and earlier 
   await archive(true);
   expect(shown[0]!.title).toBe("A sub-chat is never archived automatically.");
   expect(shown[0]!.options?.description).toEndWith("Archiving “Plan” archives it too.");
+  // One chat and its one sub-chat: "both", not "all".
+  expect(shown[0]!.options?.action?.label).toBe("Archive both");
+  expect(shown[0]!.options?.cancel?.label).toBe("Keep both");
   shown[0]!.options!.action!.onClick();
   await Promise.all(runs);
   expect(shown[1]!.title).toBe("A sub-chat is still in use.");
@@ -320,18 +326,40 @@ test("a sub-chat that starts work after Archive all is asked about, and earlier 
   });
 });
 
-test("other refusals are the server's plain sentence, with or without a kept chat", async () => {
+test("other refusals are the server's plain sentence", async () => {
   const { archive } = caller();
   const sentence = "This chat can't be archived. A scheduled task runs in this chat.";
-  for (const kinds of [["scheduled_task"], ["keep_live", "scheduled_task"]]) {
-    const refused = blocked(
-      kinds.map((kind) => ({ kind, sessionId: "chat" })),
-      sentence,
-    );
-    archiveAnswers.push(refused);
-    const refusal = await archive(true).catch((error: unknown) => error);
-    expect((refusal as Error).message).toBe(sentence);
-    expect((refusal as Error).cause).toBe(refused);
+  const refused = blocked([{ kind: "scheduled_task", sessionId: "chat" }], sentence);
+  archiveAnswers.push(refused);
+  const refusal = await archive(true).catch((error: unknown) => error);
+  expect((refusal as Error).message).toBe(sentence);
+  expect((refusal as Error).cause).toBe(refused);
+  expect(shown).toEqual([]);
+});
+
+test("a kept chat that something else keeps live says only that, without words for agents", async () => {
+  const { archive } = caller();
+  const forAgents = `"Never archive automatically" is on for "Plan" (${REFERENCE}). Repeat the request with confirmKeepLive.`;
+  for (const [kind, reason] of [
+    [
+      "scheduled_task",
+      "A scheduled task runs in this chat. Delete the task or let it start new chats first.",
+    ],
+    ["site_sign_in", "A site sign-in keeps itself signed in through this chat. Remove it first."],
+  ] as const) {
+    for (const kept of ["chat", "kept-sub-chat"]) {
+      archiveAnswers.push(
+        blocked(
+          [
+            { kind: "keep_live", sessionId: kept, title: "Plan" },
+            { kind, sessionId: "chat" },
+          ],
+          forAgents,
+        ),
+      );
+      const refusal = await archive(true).catch((error: unknown) => error);
+      expect((refusal as Error).message).toBe(`This chat can't be archived. ${reason}`);
+    }
   }
   expect(shown).toEqual([]);
   expect(retention).toEqual([]);

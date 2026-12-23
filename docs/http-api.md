@@ -195,7 +195,8 @@ chat whose work the Archive stopped is idle and resumed again, so it takes new
 messages. 409 `session_archive_blocked`
 lists what keeps a chat live, including sub-chats still in use
 (`active_sub_chat`), which `confirmActiveSubChats` archives too, and chats marked
-keep-live (`keep_live`), which `confirmKeepLive` archives anyway. See
+keep-live (`keep_live`), which `confirmKeepLive` archives when a person asked for
+it; they stay marked. See
 [`session-storage-lifecycle.md`](session-storage-lifecycle.md).
 
 Session create accepts `unattended: true` for a session no person will follow

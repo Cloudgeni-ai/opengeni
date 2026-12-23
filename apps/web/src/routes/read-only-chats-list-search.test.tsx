@@ -24,7 +24,14 @@ const listSessionSummaryPage = mock(async (_workspace: string, request: { search
   ),
   nextCursor: null,
 }));
-const context = { client: { listSessionSummaryPage }, clientConfig: {}, workspaces: [] };
+const context = {
+  client: { listSessionSummaryPage },
+  clientConfig: { sessionArchive: { enabled: true, idleDays: 14, maxIdleDays: 60 } },
+  workspaces: [
+    { id: "00000000-0000-4000-8000-000000000002", settings: { sessionArchiveIdleDays: 3 } },
+    { id: workspaceId, settings: { sessionArchiveIdleDays: 45 } },
+  ],
+};
 const AppContextModule = await import("@opengeni/react/app/app-context");
 mock.module("@opengeni/react/app/app-context", () => ({
   ...AppContextModule,
@@ -65,6 +72,8 @@ test("Archived chats: Back from an opened chat shows the same search and results
   );
   try {
     await waitFor(() => view.text().includes("Invoice follow-up"));
+    // This workspace's own time, not the deployment's or another workspace's.
+    expect(view.text()).toContain("Chats with no activity for 45 days are archived too.");
     await view.type("quarterly");
     await waitFor(() => !view.text().includes("Invoice follow-up"));
     expect(view.search().get("q")).toBe("quarterly");

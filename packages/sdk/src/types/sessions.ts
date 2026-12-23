@@ -673,7 +673,7 @@ export type UpdateSessionArchiveRequest = {
   archived: boolean;
   /** Ids of sub-chats still in use to archive (and stop) too. */
   confirmActiveSubChats?: string[];
-  /** Ids of kept-live chats to archive anyway, which ends the keep-live mark. */
+  /** Only when a person asked to archive these kept chats: their ids. The mark stays. */
   confirmKeepLive?: string[];
   /** Ignored; kept for older clients. */
   clientEventId?: string;
