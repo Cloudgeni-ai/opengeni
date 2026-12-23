@@ -11,8 +11,8 @@
 //!   3. EPOCH FENCE: a stale-epoch viewer token is REJECTED (cannot reach a
 //!      swapped-away box).
 //!   4. CROSS-CHANNEL ISOLATION: channel A's viewer never sees channel B's frames.
-//!   5. RATE LIMIT / BACKPRESSURE: a frame over the per-token byte budget is shed +
-//!      observable on the metrics.
+//!   5. LIMITS: at a limit a desktop viewer skips to the newest picture (observable
+//!      on the metrics), and terminal bytes wait and arrive complete.
 //!   6. BROWSER VIEWS: through the agent's relay hub, a view opened while its
 //!      page is busy pairs at once and gets its first frame once the page
 //!      answers; a view that never becomes ready, or is closed, leaves no
@@ -40,6 +40,7 @@ const SECRET: &str = "relay-e2e-secret";
 const WORKSPACE: &str = "11111111-1111-4111-8111-111111111111";
 const AGENT: &str = "44444444-4444-4444-8444-444444444444";
 const PTY_PORT: u32 = 7681;
+const DESKTOP_PORT: u32 = 6080;
 
 /// Mint a token with the `ogs_`/`ogr_` HMAC envelope (the relay's verify mirror).
 fn mint(prefix: &str, payload_json: &str) -> String {
@@ -732,7 +733,42 @@ async fn viewer_reconnect_replays_the_buffered_tail() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rate_limit_sheds_oversized_traffic_and_is_observable() {
+async fn replay_keeps_the_newest_frames_within_the_byte_bound() {
+    let (base, _shutdown, metrics) = start_relay(|c| c.ring_bytes = 2_500).await;
+    let mut producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+        .await
+        .unwrap();
+    let (mut watcher, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    for byte in 0..6u8 {
+        producer
+            .send_frame(prost::bytes::Bytes::from(vec![byte; 1_000]))
+            .await
+            .unwrap();
+        // Seen by the live viewer, so it is in the replay buffer.
+        let frame = tokio::time::timeout(Duration::from_secs(5), watcher.recv_frame())
+            .await
+            .expect("live frame")
+            .unwrap();
+        assert_eq!(frame.seq, u64::from(byte));
+    }
+    drop(watcher);
+
+    // A viewer resuming from the start gets the newest two frames, in order.
+    let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    for expected in [4, 5] {
+        let frame = tokio::time::timeout(Duration::from_secs(5), viewer.recv_frame())
+            .await
+            .expect("replayed frame")
+            .unwrap();
+        assert_eq!(frame.seq, expected);
+    }
+    assert!(metrics
+        .render_prometheus()
+        .contains("opengeni_relay_buffer_high_water_bytes 2000"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rate_limit_sheds_oversized_pictures_and_is_observable() {
     // A tiny per-token byte budget so a couple of frames exhaust it.
     let (base, _shutdown, metrics) = start_relay(|c| {
         c.rate_burst_bytes = 8; // 8 bytes burst
@@ -740,10 +776,10 @@ async fn rate_limit_sheds_oversized_traffic_and_is_observable() {
     })
     .await;
 
-    let mut producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+    let mut producer = RelayChannel::register(producer_config(&base, DESKTOP_PORT))
         .await
         .unwrap();
-    let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    let (mut viewer, _) = Viewer::connect(&base, DESKTOP_PORT, 0, 0).await.unwrap();
 
     // First small frame (4 bytes) fits the 8-byte burst.
     producer
@@ -766,6 +802,170 @@ async fn rate_limit_sheds_oversized_traffic_and_is_observable() {
         "the per-token rate limit must shed traffic over budget (drops={})",
         metrics.rate_limit_drops()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_output_over_the_byte_rate_waits_and_arrives_complete() {
+    let (base, _shutdown, metrics) = start_relay(|c| {
+        c.rate_burst_bytes = 1_000;
+        c.rate_bytes_per_sec = 20_000;
+    })
+    .await;
+    let mut producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+        .await
+        .unwrap();
+    let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    for _ in 0..10 {
+        producer.send_frame(vec![b'x'; 900].into()).await.unwrap();
+    }
+    for expected in 0..10 {
+        let frame = tokio::time::timeout(Duration::from_secs(10), viewer.recv_frame())
+            .await
+            .expect("every frame arrives")
+            .unwrap();
+        assert_eq!(frame.seq, expected);
+    }
+    assert_eq!(metrics.rate_limit_drops(), 0);
+}
+
+/// Room for tests that move more than the sockets themselves can hold.
+fn unmetered(config: &mut RelayConfig) {
+    config.rate_burst_bytes = 1 << 30;
+    config.splice_buffer_bytes = 256 * 1024;
+}
+
+const BULK_FRAMES: u64 = 4_000;
+
+/// Produce 32 MB of terminal output as fast as the relay takes it.
+fn produce_bulk(mut producer: RelayChannel) -> tokio::task::JoinHandle<RelayChannel> {
+    tokio::spawn(async move {
+        for _ in 0..BULK_FRAMES {
+            producer.send_frame(vec![b'x'; 8_192].into()).await.unwrap();
+        }
+        producer
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_terminal_viewer_receives_every_byte() {
+    let (base, _shutdown, _m) = start_relay(|c| {
+        unmetered(c);
+        c.stall_timeout_secs = 60;
+    })
+    .await;
+    let producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+        .await
+        .unwrap();
+    let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    let mut bulk = produce_bulk(producer);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1_500), &mut bulk)
+            .await
+            .is_err(),
+        "the producer waits for the viewer"
+    );
+    // Typing still reaches the producer's side while its output waits.
+    viewer.send_frame(0, b"q").await;
+    for expected in 0..BULK_FRAMES {
+        let frame = tokio::time::timeout(Duration::from_secs(20), viewer.recv_frame())
+            .await
+            .expect("every frame arrives")
+            .unwrap();
+        assert_eq!(frame.seq, expected);
+    }
+    let mut producer = bulk.await.unwrap();
+    assert!(matches!(
+        producer_next(&mut producer, Duration::from_secs(5)).await,
+        Some(RelayMessage::Frame(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_viewer_that_stopped_reading_does_not_hold_the_producer() {
+    let (base, _shutdown, metrics) = start_relay(|c| {
+        unmetered(c);
+        c.ring_frames = 8_000;
+        c.ring_bytes = 64 * 1024 * 1024;
+    })
+    .await;
+    let producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+        .await
+        .unwrap();
+    let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    let _producer = tokio::time::timeout(Duration::from_secs(60), produce_bulk(producer))
+        .await
+        .expect("the producer continues")
+        .unwrap();
+    assert!(metrics
+        .render_prometheus()
+        .contains("opengeni_relay_stalled_disconnects_total 1"));
+
+    // The viewer reads what was already on its way, then resumes where that ended.
+    let mut next = 0;
+    while let Some(frame) = viewer.recv_frame().await {
+        assert_eq!(frame.seq, next);
+        next += 1;
+    }
+    assert!(next < BULK_FRAMES);
+    let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, next).await.unwrap();
+    for expected in next..BULK_FRAMES {
+        let frame = tokio::time::timeout(Duration::from_secs(20), viewer.recv_frame())
+            .await
+            .expect("replayed frame")
+            .unwrap();
+        assert_eq!(frame.seq, expected);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_over_the_size_limit_ends_the_connection() {
+    use tokio_tungstenite::tungstenite::protocol::frame::{
+        coding::{Data, OpCode},
+        Frame,
+    };
+    let (base, _shutdown, _m) = start_relay(unmetered).await;
+    let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    // One message in two fragments, each within the limit, together above it.
+    for (data, last) in [(Data::Binary, false), (Data::Continue, true)] {
+        let part = Frame::message(vec![0; 10 * 1024 * 1024], OpCode::Data(data), last);
+        let _ = viewer.socket.send(WsMessage::Frame(part)).await;
+    }
+    let ended = tokio::time::timeout(Duration::from_secs(20), viewer.recv_frame())
+        .await
+        .expect("the relay ends the connection");
+    assert!(ended.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_desktop_viewer_skips_to_the_newest_picture() {
+    let (base, _shutdown, metrics) = start_relay(|c| {
+        unmetered(c);
+        c.splice_buffer_bytes = 2_500_000;
+    })
+    .await;
+    let mut producer = RelayChannel::register(producer_config(&base, DESKTOP_PORT))
+        .await
+        .unwrap();
+    let (mut viewer, _) = Viewer::connect(&base, DESKTOP_PORT, 0, 0).await.unwrap();
+    // The producer never waits for the viewer, which reads nothing yet.
+    for _ in 0..40 {
+        producer
+            .send_frame(vec![7; 1_000_000].into())
+            .await
+            .unwrap();
+    }
+    let mut last = None;
+    while last != Some(39) {
+        let frame = tokio::time::timeout(Duration::from_secs(20), viewer.recv_frame())
+            .await
+            .expect("the newest picture arrives")
+            .unwrap();
+        assert!(last < Some(frame.seq), "pictures stay in order");
+        last = Some(frame.seq);
+    }
+    assert!(!metrics
+        .render_prometheus()
+        .contains("opengeni_relay_buffer_drops_total 0"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -913,7 +1113,6 @@ async fn a_view_token_watches_a_terminal_but_cannot_type_into_or_close_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn desktop_input_needs_a_control_token_and_the_established_channel() {
-    const DESKTOP_PORT: u32 = 6080;
     let (base, _shutdown, _m) = start_relay(|_| {}).await;
     let mut producer = RelayChannel::register(producer_config(&base, DESKTOP_PORT))
         .await
