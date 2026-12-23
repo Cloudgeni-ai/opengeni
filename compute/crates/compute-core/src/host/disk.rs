@@ -646,11 +646,11 @@ impl Host {
         if self.policy.disk.is_none() {
             return DiskSpace::default();
         }
-        let grace = self.busy_grace();
+        let rule = self.idle_rule();
         let copies = self
             .sandboxes
             .values()
-            .filter(|slot| slot.state.level == Level::Archived && gives_up_copy(slot, now, grace))
+            .filter(|slot| slot.state.level == Level::Archived && gives_up_copy(slot, now, rule))
             .fold(self.disk_coming(now), |sum, slot| {
                 sum.add(slot.local_disk.copy)
             });
@@ -792,11 +792,11 @@ impl Host {
         if short.is_empty() || leaving || !self.disk_fresh {
             return changed;
         }
-        let grace = self.busy_grace();
+        let rule = self.idle_rule();
         let mut candidates: Vec<(At, SandboxId)> = self
             .sandboxes
             .iter()
-            .filter(|(_, slot)| gives_up_copy(slot, now, grace))
+            .filter(|(_, slot)| gives_up_copy(slot, now, rule))
             .map(|(id, slot)| (slot.last_activity, *id))
             .collect();
         candidates.sort_unstable();
@@ -827,14 +827,14 @@ impl Host {
             Copy(SandboxId),
             Cache(CacheId),
         }
-        let grace = self.busy_grace();
+        let rule = self.idle_rule();
         let copies = self
             .sandboxes
             .iter()
             .filter(|(_, slot)| {
                 slot.state.level == Level::Archived
                     && !slot.local_disk.copy.is_empty()
-                    && gives_up_copy(slot, now, grace)
+                    && gives_up_copy(slot, now, rule)
             })
             .map(|(id, slot)| {
                 (
@@ -883,11 +883,11 @@ impl Host {
 
 /// Whether `slot` may give up its local copy to free disk now: it has no
 /// VM process, may live in object storage, is idle, and nothing needs it.
-fn gives_up_copy(slot: &Sandbox, now: At, grace: core::time::Duration) -> bool {
+fn gives_up_copy(slot: &Sandbox, now: At, rule: super::commands::IdleRule) -> bool {
     matches!(slot.state.level, Level::Saved | Level::Archived)
         && slot.policy().rules().archive_after.is_some()
         && slot.in_flight.is_none()
         && !slot.backing_off(now)
         && slot.floor == Level::Running
-        && super::admission::pushable(slot, now, grace)
+        && super::admission::pushable(slot, now, rule)
 }

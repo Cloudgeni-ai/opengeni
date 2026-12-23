@@ -33,9 +33,12 @@ const PHOTO_NOTE_MILLISECONDS = 6_000;
 /** A meeting recording on this phone, with everything to run it. */
 export function LiveRecorderCard({
   recorder,
+  showTranscriptionModels = true,
   children,
 }: {
   recorder: MeetingRecorder;
+  /** Whether errors may name transcription models and their providers. */
+  showTranscriptionModels?: boolean;
   children?: ReactNode;
 }) {
   const msg = useOpenGeniText();
@@ -43,7 +46,7 @@ export function LiveRecorderCard({
   const c = theme.colors;
   const live = recorder.state === "recording" || recorder.state === "paused";
   const silent = useSilentMicrophone(recorder, recorder.state === "recording");
-  const line = phoneUploadLine(msg, recorder);
+  const line = phoneUploadLine(msg, recorder, showTranscriptionModels);
   const photo = usePhotoButton(recorder);
   const waiting = recorder.photos.filter(
     (candidate) => candidate.recordingId === recorder.recordingId,
@@ -158,7 +161,7 @@ export function LiveRecorderCard({
         )}
         <StopButton recorder={recorder} style={{ flex: 1 }} />
       </View>
-      <RecorderErrorNote recorder={recorder} />
+      <RecorderErrorNote recorder={recorder} showTranscriptionModels={showTranscriptionModels} />
       {note}
       {children}
     </View>
@@ -166,11 +169,19 @@ export function LiveRecorderCard({
 }
 
 /** What went wrong with the recorder, with the way to fix it when there is one. */
-export function RecorderErrorNote({ recorder }: { recorder: MeetingRecorder }) {
+export function RecorderErrorNote({
+  recorder,
+  showTranscriptionModels = true,
+}: {
+  recorder: MeetingRecorder;
+  showTranscriptionModels?: boolean;
+}) {
   const msg = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const error = recorder.error ? phoneRecorderErrorText(msg, recorder.error) : null;
+  const error = recorder.error
+    ? phoneRecorderErrorText(msg, recorder.error, showTranscriptionModels)
+    : null;
   if (!error) return null;
   return (
     <View style={{ gap: 4 }}>

@@ -31,29 +31,24 @@ export async function bindCodemodePreparation(
     effectDigest: string;
   },
 ): Promise<boolean> {
-  return await withRlsContext(
-    db,
-    input,
-    async (scoped) =>
-      await scoped.transaction(async (tx) => {
-        await lockActiveTurn(tx as unknown as Database, input);
-        const rows = await tx
-          .update(schema.sessionAttemptCodemodeCalls)
-          .set({ effectDigest: input.effectDigest, updatedAt: new Date() })
-          .where(
-            and(
-              eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId),
-              eq(schema.sessionAttemptCodemodeCalls.state, "running"),
-              eq(schema.sessionAttemptCodemodeCalls.claimId, input.claimId),
-              sql`${schema.sessionAttemptCodemodeCalls.executionStartedAt} is null`,
-              sql`coalesce(${schema.sessionAttemptCodemodeCalls.executionAttemptId}, ${schema.sessionAttemptCodemodeCalls.attemptId}) = ${input.attemptId}`,
-              sql`(${schema.sessionAttemptCodemodeCalls.effectDigest} is null or ${schema.sessionAttemptCodemodeCalls.effectDigest} = ${input.effectDigest})`,
-            ),
-          )
-          .returning({ id: schema.sessionAttemptCodemodeCalls.operationId });
-        return rows.length === 1;
-      }),
-  );
+  return await withRlsContext(db, input, async (tx) => {
+    await lockActiveTurn(tx, input);
+    const rows = await tx
+      .update(schema.sessionAttemptCodemodeCalls)
+      .set({ effectDigest: input.effectDigest, updatedAt: new Date() })
+      .where(
+        and(
+          eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId),
+          eq(schema.sessionAttemptCodemodeCalls.state, "running"),
+          eq(schema.sessionAttemptCodemodeCalls.claimId, input.claimId),
+          sql`${schema.sessionAttemptCodemodeCalls.executionStartedAt} is null`,
+          sql`coalesce(${schema.sessionAttemptCodemodeCalls.executionAttemptId}, ${schema.sessionAttemptCodemodeCalls.attemptId}) = ${input.attemptId}`,
+          sql`(${schema.sessionAttemptCodemodeCalls.effectDigest} is null or ${schema.sessionAttemptCodemodeCalls.effectDigest} = ${input.effectDigest})`,
+        ),
+      )
+      .returning({ id: schema.sessionAttemptCodemodeCalls.operationId });
+    return rows.length === 1;
+  });
 }
 
 /** Waiting is a durable pre-effect state. It releases the worker claim and never rewrites origin. */
