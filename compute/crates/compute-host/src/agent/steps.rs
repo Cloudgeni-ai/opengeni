@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use crate::layout::{Paths, vm_spec};
 use crate::observe::notes::Notes;
-use crate::observe::{Alarm, ShrinkOutcome, alarm_event};
+use crate::observe::{Alarm, CommandsRun, EndedBy, ShrinkOutcome, alarm_event};
 use crate::pool::{Loaning, Template};
 use crate::protocol::{Id, StepStats};
 use crate::restore_notice::{Commands, REACH_LIMIT, Shrunk, ask_commands, ask_shrink};
@@ -22,7 +22,24 @@ use crate::state::{Disk, Record};
 use crate::step::{After, Job, Meter, Reading, Report};
 use crate::store::Store;
 
-use super::{End, Event, HostAgent, HostError, Leftover, Reply, Running, Slot, Woke};
+use super::commands::ended_for_pressure;
+use super::observe::Why;
+use super::{End, Event, HostAgent, HostError, Leftover, Reply, Slot, Woke};
+
+/// The step a sandbox is in.
+#[derive(Debug)]
+pub(super) struct Running {
+    pub op: OpId,
+    pub step: Step,
+    pub cancel: CancellationToken,
+    pub started: Instant,
+    /// Why it runs.
+    pub why: Why,
+    /// Where the sandbox's state was when it started.
+    pub before: Option<State>,
+    /// Which commands its guest was known to run then.
+    pub commands: CommandsRun,
+}
 
 /// How long a guest that took the connection may take to say whether
 /// commands still run before its sandbox sleeps anyway. It has as long to
@@ -84,6 +101,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             }
             Event::Exited(exit) => self.on_exit(&exit),
             Event::Checked(done) => self.checked(done),
+            Event::CommandsTold(told) => self.commands_told(told),
             Event::Asked {
                 id,
                 op,
@@ -108,7 +126,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 self.filled(host, *filled);
                 self.refill();
             }
-            Event::ImageSized { image, length } => self.image_sized(image, length),
+            Event::ImageSized { image, size } => self.image_sized(image, size),
             Event::ImageFetched { image, result } => self.fetch_ended(image, &result),
             Event::ReliefMeasured(measured) => self.relief_measured(*measured),
             Event::DisksMeasured(measured) => self.disks_measured(*measured),
@@ -504,6 +522,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                  its guest could not be shrunk"
             }
         };
+        self.count_ended(id, EndedBy::BusyRule, self.commands_of(id));
         self.alarm(id, Alarm::EndedForMemory, why);
         self.lost_vm(id, incarnation, End::ForMemory);
     }
@@ -540,6 +559,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             .filter(|_| self.sleeps_for_idleness(id, step));
         let why = self.why(id, op, step);
         let before = self.core.sandbox(id.0).map(|view| view.state);
+        let commands = self.commands_of(id);
         let Some(slot) = self.slots.get_mut(&id.0) else {
             tracing::error!(%id, ?step, "step for a sandbox the host does not have");
             let _ = self.events_tx.send(Event::StepDone {
@@ -561,6 +581,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             started: Instant::now(),
             why,
             before,
+            commands,
         });
         self.stats[step.index()].started += 1;
         if self.tearing_down.contains_key(&id.0) || self.growing.contains(&id.0) {
@@ -758,7 +779,6 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             .as_ref()
             .map_or_else(|| self.now(), |view| view.last_activity);
         let failures = view.map_or(0, |view| view.failures);
-        let disk_image = self.image_path(record.config.image);
         Job {
             engine: Arc::clone(&self.engine),
             store: Arc::clone(&self.store),
@@ -770,7 +790,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             cancel,
             live: None,
             restore_notice_port: self.restore_notice_port,
-            disk_image,
+            rootfs: Arc::clone(&self.rootfs),
+            base_image: self.base_image.clone(),
             kernel: self.images.kernel.clone(),
             #[cfg(target_os = "linux")]
             fetcher: self.fetcher.clone(),
@@ -888,6 +909,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             self.copy_freed(id.0, relieved);
         }
         if let Some(running) = finished_step {
+            if ended_for_pressure(&running, outcome) {
+                self.count_ended(id, EndedBy::Pressure, running.commands);
+            }
             self.step_event(id, &running, outcome, &mut report);
         }
         if destroy {

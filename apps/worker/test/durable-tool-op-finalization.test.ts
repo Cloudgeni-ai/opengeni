@@ -5,6 +5,7 @@ import * as runInput from "../src/activities/run-input";
 import * as openSuffix from "../src/activities/open-suffix-resume";
 import * as admission from "../src/activities/agent-turn/admission";
 import { runTurnStreamAttempt } from "../src/activities/agent-turn/stream-attempt";
+import { noStoredWork } from "./fixtures/early-answers";
 import { TurnAttemptFencedError } from "../src/activities/turn-attempt-fenced";
 
 for (const scenario of [
@@ -50,9 +51,6 @@ for (const scenario of [
       // No explicit workspace recovery adds a discontinuity notice here.
       spyOn(db, "getSandboxRecoveryDiscontinuity").mockResolvedValue(null),
       // This fixture has no stored programmatic operations to recover.
-      spyOn(db, "listTurnCodemodeApprovals").mockResolvedValue([]),
-      spyOn(db, "listTurnGitHubGatewayApprovals").mockResolvedValue([]),
-      spyOn(db, "sessionTurnHasFinalReplyNudge").mockResolvedValue(false),
       spyOn(db, "registerPendingSessionToolCallInTransaction").mockResolvedValue({
         accepted: true,
         registered: true,
@@ -110,6 +108,7 @@ for (const scenario of [
       let caught: unknown;
       try {
         await runTurnStreamAttempt({
+          storedWorkReads: noStoredWork(),
           input: {
             accountId: crypto.randomUUID(),
             workspaceId: crypto.randomUUID(),

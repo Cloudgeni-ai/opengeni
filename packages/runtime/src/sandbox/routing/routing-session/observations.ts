@@ -6,8 +6,8 @@ export type RoutingSandboxOperationObservation = {
   backend: string;
   op: string;
   /** `not_found` is a read-only probe's definite path miss; `rejected` is a
-   * caller-supplied path the SDK refused before any provider work. Neither is
-   * a provider failure. */
+   * request the caller got wrong: a refused path, or an edit that does not fit
+   * the file. Neither is a provider failure. */
   outcome: "ok" | "not_found" | "rejected" | "failed";
   durationMs: number;
   materializationFailureReason?: MaterializationFailureReason;

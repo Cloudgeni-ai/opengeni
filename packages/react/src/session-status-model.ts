@@ -182,6 +182,6 @@ export const SESSION_STATUS_BADGE: Record<
     borderAlpha: 0.35,
     fill: "status-failed",
   },
-  cancelled: { text: "fg-subtle", border: "border", borderAlpha: 1, fill: "status-cancelled" },
-  archived: { text: "fg-subtle", border: "border", borderAlpha: 1, fill: "status-cancelled" },
+  cancelled: { text: "fg-muted", border: "border", borderAlpha: 1, fill: "status-cancelled" },
+  archived: { text: "fg-muted", border: "border", borderAlpha: 1, fill: "status-cancelled" },
 };

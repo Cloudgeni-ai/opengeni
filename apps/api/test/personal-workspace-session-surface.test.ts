@@ -9,6 +9,7 @@ import { signDelegatedAccessToken } from "@opengeni/contracts";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import {
   acceptOrganizationInvitation,
+  appendSessionEvents,
   completeSelfServiceOrganizationSetup,
   createApiKey,
   createOrganizationApiKey,
@@ -30,11 +31,13 @@ import {
   SessionPinAccessError,
   setSessionAttention,
   setSessionPin,
+  submitHumanPromptInTransaction,
   subjectHasLiveWorkspaceAuthorityInScope,
   transitionSessionVisibility,
   updateOrganizationPrivateSessionSettings,
   withRlsContext,
   withWorkspaceSubjectRls,
+  withWorkspaceSubjectSessionActivityRls,
   type DbClient,
 } from "@opengeni/db";
 import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-human-identities";
@@ -1012,6 +1015,88 @@ describe("managed-human session surface inside their own personal workspace", ()
       eventId: created.eventId,
     });
     expect(hostOperations).toEqual(["session.visibility.write", "session.fork.create"]);
+  }, 180_000);
+
+  test("a chat its owner makes Only me no longer names itself in another member's inbox", async () => {
+    if (!shared || !client) return;
+    const db = client.db;
+    const reader = await provisionManagedHuman();
+    const chatOwner = await inviteIntoOrganization(reader, "member");
+    await addOrdinaryWorkspaceMember(reader, chatOwner);
+    await enablePrivateSessions(reader);
+    const workspaceId = reader.legacyWorkspaceId;
+    const sessionId = await seedSession(chatOwner, workspaceId);
+    // The reader's own turn in the shared chat leaves them a note without a sender.
+    const { turnId } = await withWorkspaceSubjectSessionActivityRls(
+      db,
+      workspaceId,
+      reader.subjectId,
+      (scoped) =>
+        scoped.transaction((tx) =>
+          submitHumanPromptInTransaction(tx as unknown as typeof scoped, {
+            accountId: reader.accountId,
+            workspaceId,
+            sessionId,
+            subjectId: reader.subjectId,
+            actor: { type: "human", subjectId: reader.subjectId },
+            operationKey: crypto.randomUUID(),
+            delivery: "send",
+            text: "export it",
+            resources: [],
+            reasoningEffortFallback: "medium",
+            source: "user",
+          }),
+        ),
+    );
+    await appendSessionEvents(db, workspaceId, sessionId, [
+      {
+        type: "session.notification.posted",
+        turnId,
+        payload: { key: "export", title: "Your export", body: "Done", urgency: "normal" },
+      },
+    ]);
+    const rename = async (title: string) => {
+      await shared!.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update sessions set title = ${title} where id = ${sessionId}`;
+      });
+    };
+    // The reader's turn has finished by the time the owner changes the chat.
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turns set status = 'completed', finished_at = now()
+        where id = ${turnId}`;
+      await tx`update sessions set status = 'idle', active_turn_id = null
+        where id = ${sessionId}`;
+    });
+    const app = buildApp(undefined, true);
+    const inbox = async () => {
+      const response = await app.request("http://x/v1/inbox", {
+        headers: { cookie: reader.cookie },
+      });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { items: Array<Record<string, unknown>> };
+      return body.items.filter((item) => item.sessionId === sessionId);
+    };
+
+    await rename("Shared plans");
+    expect(await inbox()).toMatchObject([
+      { title: "Your export", sessionTitle: "Shared plans", sessionAvailable: true },
+    ]);
+
+    const visibility = await requestTenancyOperation(
+      app,
+      workspaceId,
+      sessionId,
+      { cookie: chatOwner.cookie },
+      "visibility",
+      "inbox-title",
+    );
+    expect(visibility.status).toBe(200);
+    await rename("Private plans");
+    expect(await inbox()).toMatchObject([
+      { title: "Your export", sessionTitle: null, eventSequence: null, sessionAvailable: false },
+    ]);
   }, 180_000);
 
   test("tenancy pre-gates are target-blind and each allowed request host-authorizes once", async () => {

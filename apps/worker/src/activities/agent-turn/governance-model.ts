@@ -17,6 +17,7 @@ import {
   pinSessionPromptWorkspacePersona,
   pinHistoryPasteProjections,
   readPersonalInstructionsForPrompt,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 import {
   restoreGenericDispatchHistoryItems,
@@ -95,6 +96,7 @@ import {
 
 import type { ClaimTurnOk } from "./claim";
 import { prepareTurnModelRouteFallback, type TurnModelRouteFallback } from "./model-route-fallback";
+import { settledInOrder } from "./early-reads";
 import type { EventingState, WorkspaceRefState } from "./turn-context";
 
 export type GovernanceModelDeps = {
@@ -111,6 +113,8 @@ export type GovernanceModelDeps = {
   session: ClaimTurnOk["session"];
   capabilitySettings: ClaimTurnOk["capabilitySettings"];
   fileAuthoritySubjectId: ClaimTurnOk["fileAuthoritySubjectId"];
+  /** Whose private things this turn's start may read; null once that person left. */
+  privateSubject: PrivateSubjectId | null;
   humanInputResume: ClaimTurnOk["humanInputResume"];
   turnExecutionPolicy: ClaimTurnOk["turnExecutionPolicy"];
   /** The claim's billing class: the accepted model is billed in Opengeni credits. */
@@ -166,6 +170,8 @@ export type GovernanceModelOk = {
    * recording excerpts this turn (see `recordingMediaRetention`).
    */
   recordingMediaRetention: RecordingMediaRetention;
+  /** The workspace's settings as every step of this attempt's preparation reads them. */
+  workspaceSettings: NonNullable<Awaited<ReturnType<typeof getWorkspace>>>["settings"];
   workspaceMemory: string | null | undefined;
   buildCompanyBrainContributionReceiptFor: (
     skillCatalogText: string,
@@ -252,12 +258,14 @@ export async function prepareGovernanceAndModel(
   // Personal Rig/Variable Set authority is revalidated immediately before
   // any direct resource read. The database function is a zero-row no-op for
   // sessions with no personal resources, preserving the legacy workspace path.
-  await resolveSessionAttemptPersonalResources(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    subjectId: fileAuthoritySubjectId,
-    attemptId: input.attemptId,
-  });
+  const personalResourcesResolved = startedEarly(
+    resolveSessionAttemptPersonalResources(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      subjectId: fileAuthoritySubjectId,
+      attemptId: input.attemptId,
+    }),
+  );
 
   const governanceClaims = {
     accountId: input.accountId,
@@ -267,25 +275,47 @@ export async function prepareGovernanceAndModel(
     attemptId: input.attemptId,
     executionGeneration: turn.executionGeneration,
   };
-  // Independent workspace reads after the personal-resource fence. The
-  // frozen rig, governance snapshots, and model policy do
-  // not depend on each other. Company-brain selection still waits on the
+  // These reads depend on nothing below, so they start now and are joined
+  // where they were awaited one after another: a failure surfaces at the same
+  // point and in the same order, without one round trip per read.
+  const searchRecordsRead = startedEarly(
+    loadTurnSearchRecords(db, input.workspaceId, input.sessionId),
+  );
+  const systemUpdatesRead = startedEarly(
+    listSessionSystemUpdatesForTurn(db, input.workspaceId, input.sessionId, turn.id),
+  );
+  // The person this turn works for (a worker's turn carries the person who
+  // started its chat) brings their own instructions while they have access to
+  // the workspace; nobody else's apply. The agent's instruction tools resolve
+  // the same person.
+  const personalInstructionsRead = startedEarly(
+    deps.privateSubject
+      ? readPersonalInstructionsForPrompt(db, {
+          workspaceId: input.workspaceId,
+          subjectId: deps.privateSubject,
+        })
+      : Promise.resolve(null),
+  );
+  // The governance snapshots and model policy depend on neither each other nor
+  // the personal-resource fence, whose refusal is still the one reported; only
+  // the frozen rig waits for it. Company-brain selection still waits on the
   // snapshots below so its receipt stays exact.
   const [
+    ,
     rigMaterialization,
-    [
-      workspace,
-      companyProfileSnapshot,
-      instructionPolicySnapshot,
-      organizationPolicySnapshot,
-      preferenceSnapshot,
-    ],
+    workspace,
+    companyProfileSnapshot,
+    instructionPolicySnapshot,
+    organizationPolicySnapshot,
+    preferenceSnapshot,
     workspaceModelPolicy,
     organizationModelDefaults,
-  ] = await Promise.all([
+  ] = await settledInOrder([
+    personalResourcesResolved,
     session.rigId && session.rigVersionId
-      ? (async () =>
-          await materializeRigVersionForAttempt(db, {
+      ? (async () => {
+          await personalResourcesResolved;
+          return await materializeRigVersionForAttempt(db, {
             accountId: input.accountId,
             workspaceId: input.workspaceId,
             subjectId: fileAuthoritySubjectId,
@@ -293,22 +323,21 @@ export async function prepareGovernanceAndModel(
             turnId: turn.id,
             attemptId: input.attemptId,
             executionGeneration: turn.executionGeneration,
-          }))()
+          });
+        })()
       : Promise.resolve(null),
-    Promise.all([
-      getWorkspace(db, input.workspaceId),
-      // The organization profile is retired and never reaches the model; the
-      // turn's context-selection receipt still records its snapshot.
-      getOrCreateCompanyProfileSnapshot(db, governanceClaims),
-      getOrCreateWorkspaceInstructionPolicySnapshot(db, governanceClaims),
-      // The organization instructions, frozen for the turn like the
-      // workspace policies above: replacement attempts compose the same text.
-      getOrCreateOrganizationInstructionPolicySnapshot(db, governanceClaims),
-      preferenceSnapshotForTurn(
-        turn,
-        async () => await getOrCreatePreferenceRegistrySnapshot(db, governanceClaims),
-      ),
-    ]),
+    getWorkspace(db, input.workspaceId),
+    // The organization profile is retired and never reaches the model; the
+    // turn's context-selection receipt still records its snapshot.
+    getOrCreateCompanyProfileSnapshot(db, governanceClaims),
+    getOrCreateWorkspaceInstructionPolicySnapshot(db, governanceClaims),
+    // The organization instructions, frozen for the turn like the
+    // workspace policies above: replacement attempts compose the same text.
+    getOrCreateOrganizationInstructionPolicySnapshot(db, governanceClaims),
+    preferenceSnapshotForTurn(
+      turn,
+      async () => await getOrCreatePreferenceRegistrySnapshot(db, governanceClaims),
+    ),
     getWorkspaceModelPolicy(db, input.workspaceId),
     getOrganizationModelDefaults(db, input.accountId),
   ]);
@@ -330,9 +359,7 @@ export async function prepareGovernanceAndModel(
     openaiReasoningEffort: turnExecutionPolicy.reasoningEffort,
     sandboxBackend: turn.sandboxBackend,
   });
-  // These reads depend on nothing below, so they start together and are
-  // joined where they were awaited one after another: a failure surfaces at
-  // the same point and in the same order, without one round trip per read.
+  // Joined below like the reads started above.
   const contextSelectionRead = startedEarly(
     resolveCompanyBrainContextSelection(db, governanceClaims),
   );
@@ -365,25 +392,6 @@ export async function prepareGovernanceAndModel(
           ),
       ),
     ),
-  );
-  const searchRecordsRead = startedEarly(
-    loadTurnSearchRecords(db, input.workspaceId, input.sessionId),
-  );
-  const systemUpdatesRead = startedEarly(
-    listSessionSystemUpdatesForTurn(db, input.workspaceId, input.sessionId, turn.id),
-  );
-  // The person this turn works for (a worker's turn carries the person who
-  // started its chat) brings their own instructions; nobody else's apply. The
-  // agent's instruction tools resolve the same frozen person.
-  const personalSubjectId = turn.initiatingHumanSubjectId ?? null;
-  const personalInstructionsRead = startedEarly(
-    personalSubjectId
-      ? readPersonalInstructionsForPrompt(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          subjectId: personalSubjectId,
-        })
-      : Promise.resolve(null),
   );
   const agentHumanInputEnabled = resolveWorkspaceAgentHumanInputEnabled(workspace.settings);
   // The session's decision was frozen when it was created, so only a
@@ -726,6 +734,7 @@ export async function prepareGovernanceAndModel(
       ),
       hostedToolsBillCredits,
       recordingMediaRetention: recordingMediaRetention(workspace.settings),
+      workspaceSettings: workspace.settings,
       workspaceMemory,
       buildCompanyBrainContributionReceiptFor,
       logicalSandboxSettings,

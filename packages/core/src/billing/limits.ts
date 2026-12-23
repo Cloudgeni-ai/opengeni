@@ -159,6 +159,19 @@ const CORE_ROUTED_FUNDING: Partial<Record<string, (settings: Settings) => boolea
   claude: (settings) => settings.claudeSubscriptionEnabled,
 };
 
+/** The connected subscription this model runs on, while the deployment offers it. */
+export function connectedSubscriptionProvider(settings: Settings, model: string): string | null {
+  if (model.startsWith("antigravity/") && !antigravitySubscriptionOffersModel(settings, model))
+    return null;
+  const source = resolveModelProviderForTurn(settings, model)?.model.credentialSource;
+  if (source?.kind !== "connected_subscription") return null;
+  const enabled =
+    source.provider === "codex"
+      ? settings.codexSubscriptionEnabled
+      : CORE_ROUTED_FUNDING[source.provider]?.(settings);
+  return enabled ? source.provider : null;
+}
+
 export async function coreRoutedSubscriptionFunding(
   db: LimitDependencies["db"],
   settings: Settings,

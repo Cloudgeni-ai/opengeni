@@ -427,6 +427,7 @@ export async function collectConnectorToolPages(
   deadline: AbortSignal,
 ): Promise<ListedTool[]> {
   const tools: ListedTool[] = [];
+  const names = new Set<string>();
   const cursors = new Set<string>();
   let cursor: string | undefined;
   do {
@@ -435,10 +436,13 @@ export async function collectConnectorToolPages(
       maxTotalTimeout: 15_000,
       signal: deadline,
     });
-    tools.push(...page.tools);
+    // Keep the first of a repeated name, as turns do, instead of losing the list.
+    for (const tool of page.tools) {
+      if (names.has(tool.name)) continue;
+      names.add(tool.name);
+      tools.push(tool);
+    }
     assertMcpToolListWithinBounds(tools);
-    if (new Set(tools.map((tool) => tool.name)).size !== tools.length)
-      throw new Error("The connector returned duplicate tool names.");
     cursor = page.nextCursor;
     if (cursor && cursors.has(cursor))
       throw new Error("The connector returned an invalid or oversized tool catalog.");

@@ -13,6 +13,7 @@ import {
 } from "@opengeni/core";
 import {
   AttachedBrowserDeviceNotFoundError,
+  type ComputerSessionControlRecord,
   ComputerSessionNotFoundError,
   ComputerSessionOperationConflictError,
   ComputerSessionStateError,
@@ -33,6 +34,7 @@ import {
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { connectedInteractionRouteSession } from "../../connected-interaction-route";
 import {
   type InteractionControlRequest,
   interactionActionDeadlineApiError,
@@ -111,6 +113,25 @@ export async function requireSourceSession(
   const session = await getSession(deps.db, workspaceId, sessionId);
   if (!session) throw new ComputerSessionNotFoundError("Associated session not found");
   return session;
+}
+
+/** The chat a request to a Desktop is made as. A Desktop on a Connected
+ * Machine is reached on its own machine with the caller's access, so an agent
+ * uses its own chat, which holds its permission for a personal machine.
+ * Everything else is reached as the chat that opened it. */
+export async function computerRouteSession(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+  record: Pick<ComputerSessionControlRecord, "session">,
+  source: Session,
+  operation: SessionAuthorizationOperation,
+): Promise<Session> {
+  if (record.session.placement?.kind !== "connected_machine") return source;
+  return await connectedInteractionRouteSession(grant, source, async (callerId) => {
+    const caller = await requireSourceSession(deps, record.session.workspaceId, callerId);
+    await authorizeSourceSession(deps, grant, caller.id, operation);
+    return caller;
+  });
 }
 
 export async function authorizeSourceSession(

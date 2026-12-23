@@ -138,6 +138,7 @@ Within Console, for an owner, admin, Viewer or Editor:
 | Shared session | Listed and readable | Cost and counts only |
 | Private session of a product end user (`external_user:` owner) | Listed and readable | Cost and counts only |
 | Private ("Only me") chat of an Opengeni account | Never shown | Never shown |
+| Private Slack conversation (a direct message with the bot) | Never shown | Never shown |
 | Sub-agent session | Not listed; its cost counts toward its root session | Cost only |
 | Site visitor conversation | Never shown | Never shown |
 

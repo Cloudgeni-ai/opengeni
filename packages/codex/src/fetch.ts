@@ -289,8 +289,10 @@ export function codexSubscriptionFetch(base: FetchLike = globalThis.fetch): Fetc
       const semanticTerminal: SemanticTerminalState = {
         phase: null,
       };
+      let opened: Response | undefined;
       try {
         res = await fetchBeforeHeaders(base, rewritten, nextInit, audit);
+        opened = res;
         captureCodexTurnState(ctx, auth, res);
         const upstreamRequestId = providerRequestId(res.headers);
         await emitRequestEvent(audit, {
@@ -397,6 +399,8 @@ export function codexSubscriptionFetch(base: FetchLike = globalThis.fetch): Fetc
           (phase, meaningfulOutput, refused) => {
             markSemanticTerminal(semanticTerminal, phase);
             semanticTerminal.meaningfulOutput = meaningfulOutput === true;
+            // Over a WebSocket the token can follow the first event.
+            if (phase === "completed" && opened) captureCodexTurnState(ctx, auth, opened);
             if (phase === "completed") void settleProviderRequest(audit, "response_received");
             else if (refused) void settleProviderRequest(audit, "refused");
           },

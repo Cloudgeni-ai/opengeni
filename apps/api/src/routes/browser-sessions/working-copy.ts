@@ -174,7 +174,9 @@ export function registerBrowserWorkingCopyRoutes(
     if (
       retained ? retained.controllerGeneration !== expired.controllerGeneration : expired.settleable
     ) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+      throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+        rejectionReason: "controller_stale",
+      });
     }
     const sourceSession = await browserRouteSession(
       deps,
@@ -183,14 +185,6 @@ export function registerBrowserWorkingCopyRoutes(
       await requireSourceSession(deps, workspaceId, record.sourceSessionId),
       "session.control",
     );
-    if (
-      record.session.placement.kind === "connected_machine" &&
-      sourceSession.activeSandboxId !== record.session.placement.sandboxId
-    ) {
-      throw new BrowserSessionStateError(
-        "The chat that created this browser is no longer attached to the machine the browser ran on, so its working copy cannot be reached. Attach the chat to that machine again first.",
-      );
-    }
     return await withBrowserPlacement(
       sourceSession,
       grant,

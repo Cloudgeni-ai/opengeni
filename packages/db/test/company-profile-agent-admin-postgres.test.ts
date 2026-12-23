@@ -1,9 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import {
-  RequestHumanInputToolInput,
-  type CompanyProfileAgentReviewRequiredReceipt,
-} from "@opengeni/contracts";
+import { RequestHumanInputToolInput } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 import {
@@ -11,7 +8,6 @@ import {
   appendSessionEventsForTurnAttempt,
   applySessionTurnSettlement,
   claimSessionWorkForAttempt,
-  confirmCompanyProfileForAgent,
   saveAgentLearningSettings,
   createDb,
   createSession,
@@ -20,12 +16,17 @@ import {
   initializeSessionStartAtomically,
   listCompanyProfile,
   nestedPostgresSqlState,
-  proposeCompanyProfileForAgent,
   requestSessionTurnRecovery,
   updateCompanyProfileAgentPolicy,
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
+import {
+  confirmCompanyProfileForAgent,
+  proposeCompanyProfileForAgent,
+  type CompanyProfileAgentAttempt as Attempt,
+  type ReviewRequiredReceipt,
+} from "./helpers/company-profile-agent-routines";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let shared: SharedTestDatabase | null = null;
@@ -43,16 +44,6 @@ afterAll(async () => {
   await client?.close().catch(() => undefined);
   await shared?.release();
 }, 180_000);
-
-type Attempt = {
-  accountId: string;
-  workspaceId: string;
-  sessionId: string;
-  turnId: string;
-  attemptId: string;
-  executionGeneration: number;
-  agentSubjectId: string;
-};
 
 const agentSubjectId = "worker:company-profile-agent";
 
@@ -164,7 +155,7 @@ function profile() {
 
 function reviewRequired(
   receipt: Awaited<ReturnType<typeof proposeCompanyProfileForAgent>>,
-): CompanyProfileAgentReviewRequiredReceipt {
+): ReviewRequiredReceipt {
   expect(receipt.status).toBe("confirmation_required");
   if (receipt.status !== "confirmation_required") {
     throw new Error("expected a review-required company-profile proposal");
@@ -174,7 +165,7 @@ function reviewRequired(
 
 async function freezeProposal(
   f: Awaited<ReturnType<typeof fixture>>,
-  proposal: CompanyProfileAgentReviewRequiredReceipt,
+  proposal: ReviewRequiredReceipt,
   attempt: Attempt = f.attempt,
 ): Promise<string> {
   if (!client) throw new Error("test database unavailable");

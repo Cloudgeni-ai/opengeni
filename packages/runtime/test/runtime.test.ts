@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, spyOn, test } from "bun:test";
 import { hostedSearchFixture } from "./fixtures/hosted-search";
 
@@ -5834,6 +5835,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         text: "hello",
       },
@@ -5848,6 +5850,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         historyItems,
       },
@@ -5877,7 +5880,11 @@ describe("runtime event normalization", () => {
     ] as any;
     const first = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
-      { kind: "message", historyItems: firstHistory },
+      {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+        kind: "message",
+        historyItems: firstHistory,
+      },
     );
     const secondHistory = [
       ...firstHistory,
@@ -5896,7 +5903,11 @@ describe("runtime event normalization", () => {
     ] as any;
     const second = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
-      { kind: "message", historyItems: secondHistory },
+      {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+        kind: "message",
+        historyItems: secondHistory,
+      },
     );
 
     expect(Array.isArray(first.input)).toBe(true);
@@ -5911,6 +5922,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         internalContext: "Continue the same inference after recovery.",
       },
@@ -5932,6 +5944,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         text: "continue",
         historyItems: [
@@ -5986,6 +5999,7 @@ describe("runtime event normalization", () => {
         [],
       ),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         text: "continue",
         historyItems: [
@@ -6057,6 +6071,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         text: "continue",
         historyItems: [
@@ -6086,6 +6101,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         text: "continue",
         historyItems: [
