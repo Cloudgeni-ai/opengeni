@@ -24,6 +24,7 @@ import {
 } from "../src";
 import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { sql } from "drizzle-orm";
 
 // Migration 2161: a verified card clears an automatic signup hold. Synthetic
 // accounts, networks, domains and card fingerprints only.
@@ -107,7 +108,12 @@ async function freePeriod(accountId: string) {
 async function spendable(accountId: string) {
   return spendableCreditMicros(await getBillingBalance(client!.db, accountId), "model-a");
 }
-function card(org: Owner, print = fingerprint(), subjectId = `user:${org.userId}`) {
+function card(
+  org: Owner,
+  print = fingerprint(),
+  subjectId = `user:${org.userId}`,
+  numberEntered = true,
+) {
   return recordCardVerification(client!.db, {
     accountId: org.accountId,
     subjectId,
@@ -119,6 +125,7 @@ function card(org: Owner, print = fingerprint(), subjectId = `user:${org.userId}
     fingerprint: print,
     brand: "visa",
     last4: "4242",
+    numberEntered,
   });
 }
 async function configure(changes: SignupNetworkVelocityChanges) {
@@ -144,12 +151,31 @@ async function decide(org: Owner, value: string, policy = "operator-v1", actor =
     ${value}, ${policy}, ${policy}, '{"reason":"test"}'::jsonb, ${actor},
     ${(await decision(org))?.revision ?? 0}::bigint)`;
 }
-async function standing(org: Owner) {
+async function standing(org: Owner, actingSubjectId: string | null = null) {
   return await resolveSandboxComputeStanding(client!.db, {
     accountId: org.accountId,
     limits: LIMITS as never,
+    actingSubjectId,
     subscriptionPlansEnabled: true,
   });
+}
+/** Adds a person to another organization. */
+async function join(org: Owner, person: Owner, role: "owner" | "admin" | "member") {
+  const [workspace] = await shared!.admin<{ id: string }[]>`
+    insert into workspaces (account_id, name) values (${org.accountId}, 'Personal') returning id`;
+  await shared!.admin`
+    insert into organization_memberships (account_id, subject_id, role, status, personal_workspace_id)
+    values (${org.accountId}, ${`user:${person.userId}`}, ${role}, 'active', ${workspace!.id})`;
+}
+/** A schedule every five minutes: one farm signal. */
+async function keepalive(org: Owner) {
+  const [workspace] = await shared!.admin<{ id: string }[]>`select id::text as id from workspaces
+    where account_id = ${org.accountId} limit 1`;
+  await shared!.admin`insert into scheduled_tasks
+      (account_id, workspace_id, name, schedule, temporal_schedule_id, agent_config, execution_digest, status)
+    values (${org.accountId}, ${workspace!.id}, 'Keepalive',
+      ${shared!.admin.json({ type: "interval", everySeconds: 300 })}, ${`t-${crypto.randomUUID()}`},
+      ${shared!.admin.json({})}, ${"d".repeat(64)}, 'active')`;
 }
 const switchTo = (enabled: boolean, dryRun = false) =>
   switchCardClearsHolds(ownerClient!.db, {
@@ -194,6 +220,7 @@ test("one command switches on and back: a dry run only counts and a second run c
 
   const applied = await switchTo(true);
   expect(applied).toMatchObject({
+    remaining: 0,
     mode: { previous: "off", current: "enforce" },
     converted: 3,
     cleared: 2,
@@ -278,13 +305,17 @@ test("a card never clears farm signals, linked owners, denials or operator decis
   const detector = "service:promotion-detector";
   for (const [value, policy, actor] of [
     ["held", "farm-signals-v1", detector],
+    ["held", "machine-rotation-v1", detector],
     ["held", "linked-owner-v1", detector],
+    ["held", "email-denied-domain-v1", detector],
     ["denied", "operator-v1", "operator:test"],
     ["held", "operator-v1", "operator:test"],
     ["verification_required", "operator-v1", "operator:test"],
   ] as const) {
     const org = await owner(network());
     await decide(org, value, policy, actor);
+    // Nor is a card asked for: also not for an operator's verification request.
+    expect(await standing(org)).toMatchObject({ cardRequired: false });
     await card(org);
     expect(await freePlanCreditEligible(client!.db, org.accountId)).toBe(false);
     expect(await decision(org)).toMatchObject({ decision: value, actor, revision: 1 });
@@ -296,13 +327,7 @@ test("farm signals still hold an organization a card cleared", async () => {
   const [org] = await burst();
   await card(org);
   expect(await decision(org)).toMatchObject(CLEARED);
-  const [workspace] = await shared.admin<{ id: string }[]>`select id::text as id from workspaces
-    where account_id = ${org.accountId} limit 1`;
-  await shared.admin`insert into scheduled_tasks
-      (account_id, workspace_id, name, schedule, temporal_schedule_id, agent_config, execution_digest, status)
-    values (${org.accountId}, ${workspace!.id}, 'Keepalive',
-      ${shared.admin.json({ type: "interval", everySeconds: 300 })}, ${`t-${crypto.randomUUID()}`},
-      ${shared.admin.json({})}, ${"d".repeat(64)}, 'active')`;
+  await keepalive(org);
   await configure({ farmSignalsMode: "enforce", farmSignalsHoldMinSignals: 1 });
   try {
     expect(await freePlanCreditEligible(client!.db, org.accountId)).toBe(false);
@@ -313,6 +338,193 @@ test("farm signals still hold an organization a card cleared", async () => {
   } finally {
     await configure({ farmSignalsMode: "off" });
   }
+}, 180_000);
+
+test("farm signals hold an organization that still waits for a card, also in the moment it adds one", async () => {
+  if (!shared) return;
+  await configure({ farmSignalsMode: "enforce", farmSignalsHoldMinSignals: 1 });
+  try {
+    const [first, second] = await burst();
+    await keepalive(first);
+    expect(await freePlanCreditEligible(client!.db, first.accountId)).toBe(false);
+    expect((await history(first)).at(-1)).toMatchObject({
+      decision: "held",
+      policy_version: "farm-signals-v1",
+    });
+    // Looked at just now without a signal, so not due again for six hours.
+    await freePlanCreditEligible(client!.db, second.accountId);
+    expect(await decision(second)).toMatchObject(ASKED);
+    await keepalive(second);
+    await card(second);
+    expect((await history(second)).map((row) => row.policy_version)).toEqual([
+      "ip-velocity-v1",
+      "farm-signals-v1",
+    ]);
+    expect(await decision(second)).toMatchObject(HELD);
+  } finally {
+    await configure({ farmSignalsMode: "off" });
+  }
+}, 180_000);
+
+test("a card clears nothing while the setting is off", async () => {
+  if (!shared) return;
+  const [org] = await burst();
+  await configure({ cardClearsHoldsMode: "off" });
+  try {
+    await card(org);
+    expect(await freePlanCreditEligible(client!.db, org.accountId)).toBe(false);
+    expect(await decision(org)).toMatchObject({ ...ASKED, revision: 1 });
+  } finally {
+    await configure({ cardClearsHoldsMode: "enforce" });
+  }
+  expect(await freePlanCreditEligible(client!.db, org.accountId)).toBe(true);
+}, 180_000);
+
+test("a wallet card doesn't lift the hold, and the same card entered by number does", async () => {
+  if (!shared) return;
+  const [org] = await burst();
+  const print = fingerprint();
+  expect((await card(org, print, undefined, false)).numberEntered).toBe(false);
+  expect(await freePlanCreditEligible(client!.db, org.accountId)).toBe(false);
+  expect(await decision(org)).toMatchObject(ASKED);
+  expect(await standing(org)).toMatchObject({ cardRequired: true });
+  expect((await card(org, print)).numberEntered).toBe(true);
+  expect(await decision(org)).toMatchObject(CLEARED);
+}, 180_000);
+
+test("a card the previous release records later doesn't count as entered", async () => {
+  if (!shared) return;
+  const [first, second] = await burst();
+  // The card already cleared the first one, so the second keeps waiting.
+  const print = fingerprint();
+  await card(first, print);
+  await card(second, print);
+  expect(await decision(second)).toMatchObject(ASKED);
+  // The previous release replaces the card without knowing the new column.
+  await shared.admin`update billing_card_verifications
+    set payment_method_id = ${`pm_${crypto.randomUUID()}`}, fingerprint = ${fingerprint()}
+    where account_id = ${second.accountId}`;
+  expect(await freePlanCreditEligible(client!.db, second.accountId)).toBe(false);
+  expect(await decision(second)).toMatchObject(ASKED);
+  expect(await standing(second)).toMatchObject({ cardRequired: true });
+}, 180_000);
+
+test("a card doesn't clear while its person or an owner runs a denied or operator-held organization", async () => {
+  if (!shared) return;
+  for (const [value, role, clears] of [
+    ["denied", "owner", false],
+    ["denied", "admin", false],
+    ["held", "admin", false],
+    ["verification_required", "admin", false],
+    ["denied", "member", true],
+    ["eligible", "admin", true],
+  ] as const) {
+    const [org] = await burst();
+    const other = await owner(network());
+    await decide(other, value);
+    await join(other, org, role);
+    await card(org);
+    expect([value, role, (await decision(org))!.actor]).toEqual([
+      value,
+      role,
+      clears ? "service:card-verification" : "service:promotion-detector",
+    ]);
+  }
+  // Someone else's card doesn't get around it either: the owner still counts.
+  const [org] = await burst();
+  const denied = await owner(network());
+  const friend = await owner(network());
+  await decide(denied, "denied");
+  await join(denied, org, "admin");
+  await join(org, friend, "owner");
+  await card(org, fingerprint(), `user:${friend.userId}`);
+  expect((await decision(org))!.actor).toBe("service:promotion-detector");
+}, 180_000);
+
+test("a card verified for another organization doesn't lift the request of a waiting one", async () => {
+  if (!shared) return;
+  const verified = await owner(network());
+  await card(verified);
+  const [waiting] = await burst();
+  await join(waiting, verified, "owner");
+  expect(await standing(waiting, `user:${verified.userId}`)).toMatchObject({
+    personOwnsOrganization: true,
+    cardRequired: true,
+  });
+}, 180_000);
+
+test("an unanswered request counts for the denied-network rule as a hold did, a cleared one doesn't", async () => {
+  if (!shared) return;
+  await configure({ deniedNetworkMode: "enforce" });
+  try {
+    const source = network();
+    const group = [await owner(source), await owner(source), await owner(source)];
+    // Two days ago: too old for the burst rule, not for this one.
+    await shared.admin`update opengeni_private.signup_network_sources
+      set set_up_at = set_up_at - interval '2 days'
+      where account_id = any(${group.map((org) => org.accountId)}::uuid[])`;
+    const next = await owner(source);
+    expect((await history(next)).at(-1)).toMatchObject({
+      decision: "verification_required",
+      policy_version: "denied-network-v1",
+    });
+    await card(next);
+    expect(await decision(next)).toMatchObject(CLEARED);
+    for (const org of group) {
+      await card(org);
+      expect(await decision(org)).toMatchObject(CLEARED);
+    }
+    expect((await decision(await owner(source)))?.decision ?? "eligible").toBe("eligible");
+  } finally {
+    await configure({ deniedNetworkMode: "off" });
+  }
+}, 180_000);
+
+test("retention keeps the signup network of an organization that waits for a card", async () => {
+  if (!shared) return;
+  const [waiting, cleared] = await burst();
+  await card(cleared);
+  await shared.admin`update opengeni_private.signup_network_sources
+    set set_up_at = set_up_at - interval '91 days'
+    where account_id = any(${[waiting.accountId, cleared.accountId]}::uuid[])`;
+  await owner(network());
+  const kept = await shared.admin`select account_id::text as id
+    from opengeni_private.signup_network_sources
+    where account_id = any(${[waiting.accountId, cleared.accountId]}::uuid[])`;
+  expect(kept.map((row) => row.id)).toEqual([waiting.accountId]);
+}, 180_000);
+
+test("a check that can't clear answers at once and refuses as before: locks held elsewhere, read-only", async () => {
+  if (!shared) return;
+  const [org] = await burst();
+  const print = fingerprint();
+  const key = `stripe:test:${print}`;
+  await shared.admin.begin(async (holder) => {
+    await holder`select pg_advisory_xact_lock(hashtextextended('free-trial-card-claim:card:' ||
+      session_tenancy_fence_target_schema()::regnamespace::text || ':' || ${key}, 0))`;
+    await card(org, print);
+    expect(await decision(org)).toMatchObject(ASKED);
+    const started = performance.now();
+    expect(await freePlanCreditEligible(client!.db, org.accountId)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+  await shared.admin.begin(async (holder) => {
+    await holder`select pg_advisory_xact_lock(hashtext(${org.accountId}))`;
+    expect(await freePlanCreditEligible(client!.db, org.accountId)).toBe(false);
+  });
+  const readOnly = (accountId: string) =>
+    client!.db.transaction(async (tx) => {
+      await tx.execute(sql`set transaction read only`);
+      await tx.execute(sql`select set_config('opengeni.account_id', ${accountId}, true)`);
+      const [row] = (await tx.execute(
+        sql`select free_plan_credit_eligible(${accountId}::uuid) as eligible`,
+      )) as unknown as { eligible: boolean }[];
+      return row!.eligible;
+    });
+  expect(await readOnly(org.accountId)).toBe(false);
+  expect(await decision(org)).toMatchObject({ ...ASKED, revision: 1 });
+  expect(await freePlanCreditEligible(client!.db, org.accountId)).toBe(true);
+  expect(await readOnly(org.accountId)).toBe(true);
 }, 180_000);
 
 test("one card clears one organization, also when two verify it at once", async () => {

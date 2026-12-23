@@ -22,7 +22,8 @@ const expireSession = mock(async (id: string) => ({ id }));
 const returned: {
   session: Record<string, unknown> | null;
   setupIntent: (() => Record<string, unknown>) | null;
-} = { session: null, setupIntent: null };
+  method: Record<string, unknown>;
+} = { session: null, setupIntent: null, method: {} };
 class FakeStripe {
   customers = {
     create: async (params: { email?: string }) => ({ id: "cus_agent", email: params.email }),
@@ -42,7 +43,9 @@ class FakeStripe {
     },
   };
   setupIntents = { retrieve: async () => returned.setupIntent!() };
-  paymentMethods = { retrieve: async () => ({ id: "pm_1", type: "card", livemode: false }) };
+  paymentMethods = {
+    retrieve: async () => ({ id: "pm_1", type: "card", livemode: false, ...returned.method }),
+  };
 }
 mock.module("stripe", () => ({ default: FakeStripe }));
 const { registerBillingCardVerificationRoutes } =
@@ -232,6 +235,76 @@ test("confirming answers a rejected card for good, and a Stripe failure as one t
   const failed = await confirm();
   expect(failed).toBe(500);
   expect(cardVerificationConfirmationSettled(failed)).toBe(false);
+}, 180_000);
+
+test("a wallet card doesn't answer a hold that asks for a card, the entered number does", async () => {
+  if (!client) return;
+  const owner = await organization();
+  await fixture!
+    .admin`select opengeni_private.set_promotion_enforcement(true,'test','wallet card test',true)`;
+  await fixture!.admin`select opengeni_private.set_signup_network_velocity(
+    '{"cardClearsHoldsMode":"enforce"}'::jsonb,'operator:test','wallet card test',0)`;
+  await fixture!
+    .admin`select opengeni_private.set_promotion_decision(${owner.accountId}::uuid,'held',
+    'ip-velocity-v1','ip-velocity-exact-v1','{}'::jsonb,'service:promotion-detector',0)`;
+  const request = async (path: string, body?: unknown) => {
+    const made = new Request(`http://api.test/v1/billing/card-verification${path}`, {
+      method: body ? "POST" : "GET",
+      headers: { "content-type": "application/json" },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    stampDelegatedHumanAuthorization(made, {
+      organizationId: owner.accountId,
+      subjectId: owner.subjectId,
+      permissions: ["billing:read", "billing:manage"],
+      workspaceScope: { kind: "all" },
+    });
+    const response = await app().fetch(made);
+    expect(response.status).toBe(200);
+    return (await response.json()) as Record<string, unknown>;
+  };
+  const metadata = {
+    opengeni_card_verification: "1",
+    opengeni_account_id: owner.accountId,
+    opengeni_setup_subject: owner.subjectId,
+  };
+  const complete = async (id: string, wallet: unknown) => {
+    returned.session = {
+      id: "cs_test_agent",
+      mode: "setup",
+      status: "complete",
+      livemode: false,
+      setup_intent: id,
+      customer: "cus_agent",
+      metadata,
+    };
+    returned.setupIntent = () => ({
+      id,
+      status: "succeeded",
+      livemode: false,
+      customer: "cus_agent",
+      payment_method: `pm_${id}`,
+      created: Math.floor(Date.now() / 1000),
+      metadata,
+    });
+    returned.method = {
+      id: `pm_${id}`,
+      card: { fingerprint: "fp_wallet", brand: "visa", last4: "4242", funding: "credit", wallet },
+    };
+    await request("/confirm", { accountId: owner.accountId, checkoutSessionId: "cs_test_agent" });
+    return await request(`?accountId=${owner.accountId}`);
+  };
+  try {
+    const status = await request(`?accountId=${owner.accountId}`);
+    expect(status).toMatchObject({ required: true, verified: false });
+    expect(await complete("seti_wallet", { type: "apple_pay" })).toMatchObject({
+      required: true,
+      verified: false,
+    });
+    expect(await complete("seti_entered", null)).toMatchObject({ required: false, verified: true });
+  } finally {
+    returned.method = {};
+  }
 }, 180_000);
 
 function attemptDeps() {

@@ -59,12 +59,13 @@ export const PROMOTION_DETECTOR_ACTOR = "service:promotion-detector";
 export const CARD_VERIFICATION_ACTOR = "service:card-verification";
 /**
  * Automatic holds a verified card never clears (migration 2161): what the
- * organization does, and a hold that follows a denial or a remaining hold of
- * the same person.
+ * organization does, and a hold that follows a denial or a remaining hold.
  */
 export const CARD_NEVER_CLEARS_POLICY_VERSIONS = [
   FARM_SIGNALS_POLICY_VERSION,
+  "machine-rotation-v1",
   "linked-owner-v1",
+  "email-denied-domain-v1",
 ] as const;
 /** SQLSTATE raised by the setup receipt trigger when the network rate limit refuses. */
 export const SIGNUP_NETWORK_RATE_LIMIT_SQLSTATE = "OG429";
@@ -791,9 +792,9 @@ export type CardClearsHoldsSwitch = {
    * when switched on, open requests that become holds when switched off.
    */
   convert: CardClearsHoldsCounts;
-  /** Of `convert`, organizations with a verified card: the card is tried at once. */
+  /** Of `convert`, organizations with a card that can clear: it is tried at once. */
   withVerifiedCard: number;
-  /** Automatic holds no card clears (farm signals, linked owners), by rule. */
+  /** Automatic holds no card clears (CARD_NEVER_CLEARS_POLICY_VERSIONS), by rule. */
   keptHeld: CardClearsHoldsCounts;
   /** Organizations a card cleared so far; switching off leaves them cleared. */
   clearedByCard: number;
@@ -802,6 +803,10 @@ export type CardClearsHoldsSwitch = {
   cleared: number;
   /** Decided meanwhile or failed; run the command again. */
   skipped: number;
+  /** Decisions still in the old form after an applied run. */
+  remaining: number;
+  /** What the operator should do next. */
+  next: string;
 };
 
 /**
@@ -810,8 +815,9 @@ export type CardClearsHoldsSwitch = {
  * `verification_required` when on, and open requests become `held` again when
  * off. Farm signals, linked-owner holds, denials and operator decisions are
  * left alone. One account per transaction, revision-fenced, so an account
- * decided meanwhile is skipped. A second run finds nothing left to change. A
- * dry run only counts. Owner connection only.
+ * decided meanwhile is skipped. It is safe to run again: a second run converts
+ * only what the first one missed, such as a signup whose check began before the
+ * setting changed. A dry run only counts. Owner connection only.
  */
 export async function switchCardClearsHolds(
   ownerDb: Database,
@@ -847,6 +853,8 @@ export async function switchCardClearsHolds(
     converted: 0,
     cleared: 0,
     skipped: 0,
+    remaining: inventory.convertible.length,
+    next: "Nothing was changed. Run without --dry-run to apply this.",
   };
   if (dryRun) return result;
   for (const row of inventory.convertible) {
@@ -867,6 +875,9 @@ export async function switchCardClearsHolds(
       result.skipped += 1;
     }
   }
+  result.remaining = (await readCardClearsHoldsInventory(ownerDb, from)).convertible.length;
+  result.next =
+    "Run the same command once more after a minute, and again while `remaining` is above 0: a signup checked while the setting changed can still have the old form. Running it again is safe and changes nothing else.";
   return result;
 }
 
@@ -902,7 +913,8 @@ async function readCardClearsHoldsInventory(
         sql`select d.account_id::text as account_id, d.revision::int as revision, h.policy_version,
             h.policy_version = any(${kept}::text[]) as kept,
             exists (select 1 from billing_card_verifications card
-              where card.account_id = d.account_id) as has_card
+              where card.account_id = d.account_id
+                and card.entered_payment_method_id = card.payment_method_id) as has_card
           from promotion_decisions d
           join opengeni_private.promotion_decision_history h
             on h.data_schema = session_tenancy_fence_target_schema()::regnamespace::text

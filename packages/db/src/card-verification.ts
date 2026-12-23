@@ -17,6 +17,9 @@ export type BillingCardVerification = {
   brand: string;
   last4: string;
   verifiedAt: Date;
+  /** The person entered the card's number themselves (not a wallet card, nor
+   * one recorded before migration 2161). Only such a card clears a hold. */
+  numberEntered: boolean;
 };
 
 export type RecordCardVerificationInput = {
@@ -31,6 +34,8 @@ export type RecordCardVerificationInput = {
   fingerprint: string;
   brand: string;
   last4: string;
+  /** Stripe reports no wallet for the card: its own number was entered. */
+  numberEntered: boolean;
 };
 
 /** The switch is read on every unpaid admission; reuse it briefly per process. */
@@ -77,6 +82,7 @@ function cardVerificationFromRow(row: {
   brand: string;
   last4: string;
   verified_at: Date | string;
+  number_entered: boolean;
 }): BillingCardVerification {
   return {
     accountId: row.account_id,
@@ -85,6 +91,7 @@ function cardVerificationFromRow(row: {
     brand: row.brand,
     last4: row.last4,
     verifiedAt: row.verified_at instanceof Date ? row.verified_at : new Date(row.verified_at),
+    numberEntered: row.number_entered === true,
   };
 }
 
@@ -100,9 +107,11 @@ export async function readCardVerificationInTransaction(
     brand: string;
     last4: string;
     verified_at: Date | string;
+    number_entered: boolean;
   }>(
     tx,
-    sql`select account_id, subject_id, provider, brand, last4, verified_at
+    sql`select account_id, subject_id, provider, brand, last4, verified_at,
+        entered_payment_method_id is not distinct from payment_method_id as number_entered
       from billing_card_verifications where account_id = ${accountId}::uuid`,
   );
   return row ? cardVerificationFromRow(row) : null;
@@ -166,24 +175,29 @@ async function writeCardVerification(
       brand: string;
       last4: string;
       verified_at: Date | string;
+      number_entered: boolean;
     }>(
       tx,
       sql`insert into billing_card_verifications (account_id, subject_id, provider, customer_id,
-          payment_method_id, setup_intent_id, setup_intent_created_at, fingerprint, brand, last4)
+          payment_method_id, setup_intent_id, setup_intent_created_at, fingerprint, brand, last4,
+          entered_payment_method_id)
         values (${input.accountId}::uuid, ${input.subjectId}, ${input.provider}, ${input.customerId},
           ${input.paymentMethodId}, ${input.setupIntentId},
           ${input.setupIntentCreatedAt.toISOString()}::timestamptz, ${input.fingerprint},
-          ${input.brand.slice(0, 64) || "card"}, ${input.last4})
+          ${input.brand.slice(0, 64) || "card"}, ${input.last4},
+          ${input.numberEntered ? input.paymentMethodId : null})
         on conflict (account_id) do update set subject_id = excluded.subject_id,
           provider = excluded.provider, customer_id = excluded.customer_id,
           payment_method_id = excluded.payment_method_id, setup_intent_id = excluded.setup_intent_id,
           setup_intent_created_at = excluded.setup_intent_created_at,
           fingerprint = excluded.fingerprint, brand = excluded.brand, last4 = excluded.last4,
+          entered_payment_method_id = excluded.entered_payment_method_id,
           verified_at = case when billing_card_verifications.setup_intent_id = excluded.setup_intent_id
             then billing_card_verifications.verified_at else clock_timestamp() end
         where billing_card_verifications.setup_intent_id = excluded.setup_intent_id
           or billing_card_verifications.setup_intent_created_at <= excluded.setup_intent_created_at
-        returning account_id, subject_id, provider, brand, last4, verified_at`,
+        returning account_id, subject_id, provider, brand, last4, verified_at,
+          entered_payment_method_id is not distinct from payment_method_id as number_entered`,
     );
     if (row) return cardVerificationFromRow(row);
     const current = await readCardVerificationInTransaction(tx, input.accountId);

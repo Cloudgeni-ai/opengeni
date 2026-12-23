@@ -54,6 +54,7 @@ test("the owner is told what happened and adds the card that lifts the hold", as
   expect(host.textContent).toContain("Verify a card to use Free credit");
   expect(host.textContent).toContain("Free credit is on hold");
   expect(host.textContent).toContain("Nothing is charged");
+  expect(host.textContent).toContain("Enter the number of the physical card");
   expect(host.querySelector("button")?.textContent).toContain("Add a card");
   expect(host.textContent).toContain("Request review");
   // Nothing about which check matched.

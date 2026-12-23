@@ -274,11 +274,12 @@ export async function resolveSandboxComputeStanding(
     const resolved = await resolveSandboxPlanStanding(tx, input.accountId, input.limits);
     // An automatic hold that asks for a card (migration 2161): without one the
     // organization is asked for it, whatever the deployment's card gate says.
-    // With a card the hold still stands (the card or the person already
-    // cleared another organization), so it stays restricted.
+    // A wallet card doesn't answer it. With a card whose number was entered the
+    // hold still stands (the card or the person already cleared another
+    // organization, or the person has a denied one), so it stays restricted.
     const holdNeedsCard =
       resolved.cardRequested !== null &&
-      (await readCardVerificationInTransaction(tx, input.accountId)) === null;
+      (await readCardVerificationInTransaction(tx, input.accountId))?.numberEntered !== true;
     const standing = holdNeedsCard
       ? { ...resolved, tier: resolved.cardRequested!.unrestrictedTier }
       : resolved;

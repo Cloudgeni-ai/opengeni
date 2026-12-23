@@ -688,11 +688,21 @@ asks for a card instead of leaving the person to wait for a review:
   the evidence. That happens when the card is recorded. If that attempt fails,
   the next model call or Free issuance tries again. A card that was there first
   clears the hold as it is made.
+- The card's own number must have been entered. Apple Pay, Google Pay and Link
+  can give one card several fingerprints, so such a card doesn't clear a hold,
+  and the notice asks for the physical card. The same goes for a card recorded
+  before this release, which doesn't say how it was entered.
+- It doesn't clear while the person who verified the card, or an owner of the
+  organization, owns or administers another one that is denied or that an
+  operator holds.
+- Farm signals are looked at right before clearing, not only every six hours.
 - After that only farm signals hold the organization again.
 
 These stay as they are, whatever card is added:
 
-- farm signals (`farm-signals-v1`), which are about what the organization does;
+- farm signals (`farm-signals-v1`) and machine rotation
+  (`machine-rotation-v1`), which are about what the organization does;
+- denied email domains (`email-denied-domain-v1`);
 - linked-owner holds (`linked-owner-v1`), which follow a denial or a remaining
   hold of the same person. When the hold they follow is cleared later, the linked
   one still needs a review;
@@ -705,8 +715,8 @@ notice then says so and points to buying credit or a review. Two organizations
 that verify the same card at once are taken one after the other, and only the
 first is cleared.
 
-An unanswered request for a card doesn't count against others: the denied
-network rule reads only denied and held organizations.
+An open request for a card counts for the denied-network rule as the hold did,
+until the card clears it. Its signup network record is kept as long as it waits.
 
 The person sees that Free credit is on hold and that their own card lifts it
 without a charge, or that the owner has to add one. The notice never says which
@@ -717,8 +727,10 @@ console shows the support text instead of the card). One command changes the
 setting and converts the automatic holds that exist, or converts open requests
 back. Try `--dry-run` first: it prints how many holds of each rule would change,
 how many of those have a card already, and how many stay held, and changes
-nothing. Running the command again changes nothing more; it also picks up
-organizations it had to skip because someone decided them meanwhile.
+nothing. The command is safe to run again, in both directions, and should be: a
+signup checked while the setting changed can still have the old form, and an
+organization decided meanwhile is skipped. The output says how many `remaining`
+there are. A run with nothing left changes nothing.
 
 ```sh
 bun scripts/operator/promotion-decisions.ts --card-clears-holds on --dry-run \

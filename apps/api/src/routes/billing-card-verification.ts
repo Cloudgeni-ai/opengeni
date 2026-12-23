@@ -182,6 +182,7 @@ export async function completeCardVerificationSession(
     fingerprint: method.card.fingerprint,
     brand: method.card.brand,
     last4: method.card.last4,
+    numberEntered: !method.card.wallet,
   });
   return true;
 }
@@ -226,7 +227,8 @@ async function cardVerificationStatus(
   return BillingCardVerificationStatus.parse({
     accountId,
     required: standing.cardRequired,
-    verified: card !== null,
+    // A wallet card doesn't answer a hold that asks for the card itself.
+    verified: card !== null && !standing.cardRequired,
     canVerify: owner,
     card: card ? { brand: card.brand, last4: card.last4 } : null,
   });
