@@ -1,5 +1,5 @@
 diff --git a/cjs/src/connection.js b/cjs/src/connection.js
-index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b99aace14 100644
+index 07f6716702ac888215c86ad6e0071aaf55ae519c..13449bd20379a51ec320787009147153780888e6 100644
 --- a/cjs/src/connection.js
 +++ b/cjs/src/connection.js
 @@ -3,6 +3,7 @@ const tls = require('tls')
@@ -24,7 +24,19 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
  const Sync = b().S().end()
      , Flush = b().H().end()
      , SSLRequest = b().i32(8).i32(80877103).end(8)
-@@ -81,12 +89,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -71,22 +79,24 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+   const sent = Queue()
+       , id = uid++
+-      , backend = { pid: null, secret: null }
++      , backend = { pid: null, secret: null, hostIndex: 0 }
+       , idleTimer = timer(end, options.idle_timeout)
+       , lifeTimer = timer(end, options.max_lifetime)
+       , connectTimer = timer(connectTimedOut, options.connect_timeout)
++      , cancelTimer = timer(cancelTimedOut, options.connect_timeout || 30)
+ 
+   let socket = null
+     , cancelMessage
      , errorResponse = null
      , result = new Result()
      , incoming = Buffer.alloc(0)
@@ -39,17 +51,20 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
      , remaining = 0
      , hostIndex = 0
      , retries = 0
-@@ -106,6 +115,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -106,6 +116,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      , nonce = null
      , query = null
      , final = null
 +    , login = null
++    , cancelDone = null
++    , cancelSent = false
++    , cancelLost = false
 +    , cancelling = 0
 +    , answered = null
  
    const connection = {
      queue: queues.closed,
-@@ -117,8 +129,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -117,8 +133,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      terminate,
      execute,
      cancel,
@@ -61,30 +76,63 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
      id
    }
  
-@@ -145,7 +160,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
-   async function cancel({ pid, secret }, resolve, reject) {
-     try {
-       cancelMessage = b().i32(16).i32(80877102).i32(pid).i32(secret).end(16)
--      await connect()
-+      await detached(connect)
-       socket.once('error', reject)
-       socket.once('close', resolve)
-     } catch (error) {
-@@ -153,10 +168,28 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
-     }
+@@ -142,21 +161,61 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     return x
    }
  
-+  // A cancel request travels on a connection of its own and stops whatever runs
-+  // here when it arrives. If its query has just finished, that would be the next
-+  // one: a rollback, or a query of somebody else. The server closes the other
-+  // connection once it has taken the request, so ReadyForQuery waits for that.
-+  function cancelActive({ resolve, reject }) {
-+    cancelling++
-+    new Promise((resolve, reject) => Connection(options).cancel(backend, resolve, reject))
-+      .then(resolve, reject)
-+      .then(() => --cancelling || answered && answered())
+-  async function cancel({ pid, secret }, resolve, reject) {
+-    try {
+-      cancelMessage = b().i32(16).i32(80877102).i32(pid).i32(secret).end(16)
+-      await connect()
+-      socket.once('error', reject)
+-      socket.once('close', resolve)
+-    } catch (error) {
+-      reject(error)
+-    }
++  // Carries one cancel request. The server closes the connection once it has
++  // taken the request; done(error, sent) hears of that and of any other end,
++  // from the same handlers as every connection, so also after a TLS upgrade.
++  function cancel({ pid, secret, hostIndex: at }, done) {
++    cancelMessage = b().i32(16).i32(80877102).i32(pid).i32(secret).end(16)
++    cancelDone = done
++    hostIndex = at
++    cancelTimer.start()
++    detached(connect)
 +  }
 +
++  function cancelEnded(err) {
++    if (!cancelDone)
++      return
++
++    const done = cancelDone
++    cancelDone = null
++    cancelTimer.cancel()
++    done(err, cancelSent)
++  }
++
++  function cancelTimedOut() {
++    cancelEnded(Errors.connection('CONNECT_TIMEOUT', options, socket))
++    socket && socket.destroy()
++  }
++
++  // A cancel request travels on a connection of its own and stops whatever runs
++  // here when it arrives. If its query has just finished, that would be the next
++  // one: a rollback, or a query of somebody else. So ReadyForQuery waits until
++  // the server has taken it. When nobody can tell whether it still arrives, this
++  // connection closes after the query's answer instead of being used again.
++  function cancelActive({ resolve, reject }) {
++    const target = socket
++    cancelling++
++    Connection(options).cancel(backend, (err, sent) => {
++      err ? reject(err) : resolve()
++      if (target !== socket)
++        return
++
++      err && sent && (cancelLost = true)
++      --cancelling || answered && answered()
++    })
+   }
+ 
    function execute(q) {
      if (terminated)
        return queryError(q, Errors.connection('CONNECTION_DESTROYED', options))
@@ -99,7 +147,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
      if (stream)
        return queryError(q, Errors.generic('COPY_IN_PROGRESS', 'You cannot execute queries during copy'))
  
-@@ -165,16 +198,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -165,16 +224,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      try {
        q.state = backend
@@ -123,7 +171,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
      } catch (error) {
        sent.length === 0 && write(Sync)
        errored(error)
-@@ -240,6 +278,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -240,6 +304,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        ? statements[q.signature]
        : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
  
@@ -141,7 +189,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
  
-@@ -252,10 +301,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -252,10 +327,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function nextWrite(fn) {
@@ -160,7 +208,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
    }
  
    function connectTimedOut() {
-@@ -287,6 +342,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -287,6 +368,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      socket.removeAllListeners()
      socket = tls.connect(options)
@@ -172,7 +220,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
      socket.on('secureConnect', connected)
      socket.on('error', error)
      socket.on('close', closed)
-@@ -335,6 +395,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -335,12 +421,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    async function connect() {
      terminated = false
      backendParameters = {}
@@ -180,7 +228,22 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
      socket || (socket = await createSocket())
  
      if (!socket)
-@@ -359,13 +420,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       return
+ 
+-    connectTimer.start()
++    if (cancelMessage && !cancelDone)
++      return socket.destroy()
++
++    cancelMessage || connectTimer.start()
+ 
+     if (options.socket)
+       return ssl ? secure() : connected()
+@@ -355,17 +445,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     socket.host = host[hostIndex]
+     socket.port = port[hostIndex]
+ 
++    backend.hostIndex = hostIndex
+     hostIndex = (hostIndex + 1) % port.length
    }
  
    function reconnect() {
@@ -201,7 +264,23 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -438,6 +504,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -373,12 +469,15 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       keep_alive && socket.setKeepAlive && socket.setKeepAlive(true, 1000 * keep_alive)
+       const s = StartupMessage()
+       write(s)
++      cancelSent = !!cancelMessage
+     } catch (err) {
+       error(err)
+     }
+   }
+ 
+   function error(err) {
++    cancelEnded(err)
++
+     if (connection.queue === queues.connecting && options.host[retries + 1])
+       return
+ 
+@@ -438,19 +537,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -209,7 +288,12 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
      socket.removeListener('data', data)
      socket.removeListener('connect', connected)
      idleTimer.cancel()
-@@ -447,10 +514,20 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     lifeTimer.cancel()
+     connectTimer.cancel()
+ 
++    cancelEnded(cancelSent ? null : Errors.connection('CONNECTION_CLOSED', options, socket))
++    cancelling = 0
++    cancelLost = false
      socket.removeAllListeners()
      socket = null
  
@@ -232,7 +316,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -533,6 +610,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -533,6 +646,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function ReadyForQuery(x) {
@@ -245,15 +329,20 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
      if (query) {
        if (errorResponse) {
          query.retried
-@@ -548,10 +631,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -548,10 +667,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      }
  
      query = results = errorResponse = null
 +    // Logged in: later errors no longer belong to the login attempt.
 +    login = null
++    // A statement that failed after its first rows never reached CommandComplete.
      result = new Result()
++    rows = 0
      connectTimer.cancel()
  
++    if (cancelLost && !sent.length)
++      return socket.destroy()
++
      if (initial) {
 +      // Logged in: report how long this physical connection took to open.
 +      if (connectStartedAt !== null) {
@@ -264,7 +353,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
        if (target_session_attrs) {
          if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
            return fetchState()
-@@ -561,17 +652,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -561,17 +693,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
        if (needsTypes) {
          initial.reserve && (initial = null)
@@ -303,7 +392,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
  
      if (query)
        return // Consider opening if able and sent.length < 50
-@@ -748,7 +855,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -748,7 +896,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    function Pass() {
      return Promise.resolve(typeof options.pass === 'function'
@@ -312,7 +401,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
        : options.pass
      )
    }
-@@ -776,6 +883,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -776,6 +924,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        order by b.oid
      `], [], execute)
      types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
@@ -325,7 +414,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
    }
  
    function addArrayType(oid, typarray) {
-@@ -814,13 +927,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -814,13 +968,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        (query.cursorFn || query.describeFirst) && write(Sync)
        errorResponse = Errors.postgres(parseError(x))
      } else {
@@ -346,12 +435,15 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
 +    error.routine === 'RevalidateCachedQuery'
 +      ? statements = {}
 +      : delete statements[q.signature]
++    if (q.cancelled)
++      return queryError(q, Errors.generic('57014', 'canceling statement due to user request'))
++
      q.retried = error
 +    q.retryTypes = q.statement.types
      execute(q)
    }
  
-@@ -1051,7 +1174,8 @@ function timer(fn, seconds) {
+@@ -1051,7 +1218,8 @@ function timer(fn, seconds) {
      },
      start() {
        timer && clearTimeout(timer)
@@ -362,7 +454,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..6854743c7a2396e7acb21af771f8a31b
    }
  
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c7e998f411560b95c9a8e1ed6a97972c11..b95ae5e5f0e7628a0aa03821234d14650fba2133 100644
+index f09c61c7e998f411560b95c9a8e1ed6a97972c11..8fd7ea6cc319eb8558abfc3226617b7894dcf74d 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -465,7 +557,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..b95ae5e5f0e7628a0aa03821234d1465
          c.queue === full
            ? queries.push(q)
            : c.execute(q) || move(c, full)
-@@ -298,13 +323,29 @@ function Postgres(a, b) {
+@@ -298,11 +323,27 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
@@ -481,9 +573,9 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..b95ae5e5f0e7628a0aa03821234d1465
 +      // just opened: its parameters may still have to be described and bound.
 +      opening && (opening(Sql(q => c.execute(q))), move(c, full))
 +      c.reserved = () => executeNext(c, queries)
-     }
-   }
- 
++    }
++  }
++
 +  // The next waiting query of a transaction or reservation. One cancelled while
 +  // it waited is never sent, so no answer would come to send the ones behind it.
 +  function executeNext(c, waiting) {
@@ -491,13 +583,11 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..b95ae5e5f0e7628a0aa03821234d1465
 +      const query = waiting.shift()
 +      if (!query.cancelled)
 +        return c.execute(query)
-+    }
+     }
 +    move(c, reserved)
-+  }
-+
+   }
+ 
    function move(c, queue) {
-     c.queue.remove(c)
-     queue.push(c)
 @@ -330,8 +371,18 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
@@ -534,22 +624,26 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..b95ae5e5f0e7628a0aa03821234d1465
    function go(c, query) {
      return c.execute(query)
        ? move(c, busy)
-@@ -349,9 +409,12 @@ function Postgres(a, b) {
+@@ -349,10 +409,14 @@ function Postgres(a, b) {
  
    function cancel(query) {
      return new Promise((resolve, reject) => {
 -      query.state
+-        ? query.active
+-          ? Connection(options).cancel(query.state, resolve, reject)
+-          : query.cancelled = { resolve, reject }
 +      const c = query.connection
 +      // Nothing more is sent on a connection while it is being cancelled.
 +      c && (c.queue === busy || c.queue === reserved) && move(c, full)
 +      c
-         ? query.active
--          ? Connection(options).cancel(query.state, resolve, reject)
-+          ? c.cancelActive({ resolve, reject })
-           : query.cancelled = { resolve, reject }
++        ? (
++          query.cancelled = { resolve, reject },
++          query.active && c.cancelActive(query.cancelled)
++        )
          : (
            queries.remove(query),
-@@ -492,6 +555,7 @@ function parseOptions(a, b) {
+           query.cancelled = true,
+@@ -492,6 +556,7 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -624,7 +718,7 @@ index 8438f5da92cf7637d98a33491d75c75b1c817c25..a7718d1eb0c437adf140933186fbc254
        const out = xs[index++]
  
 diff --git a/src/connection.js b/src/connection.js
-index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d12cf7647 100644
+index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..fd127788ce56cc95b28e0243735950c0d44746ae 100644
 --- a/src/connection.js
 +++ b/src/connection.js
 @@ -3,6 +3,7 @@ import tls from 'tls'
@@ -649,7 +743,19 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
  const Sync = b().S().end()
      , Flush = b().H().end()
      , SSLRequest = b().i32(8).i32(80877103).end(8)
-@@ -81,12 +89,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -71,22 +79,24 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+   const sent = Queue()
+       , id = uid++
+-      , backend = { pid: null, secret: null }
++      , backend = { pid: null, secret: null, hostIndex: 0 }
+       , idleTimer = timer(end, options.idle_timeout)
+       , lifeTimer = timer(end, options.max_lifetime)
+       , connectTimer = timer(connectTimedOut, options.connect_timeout)
++      , cancelTimer = timer(cancelTimedOut, options.connect_timeout || 30)
+ 
+   let socket = null
+     , cancelMessage
      , errorResponse = null
      , result = new Result()
      , incoming = Buffer.alloc(0)
@@ -664,17 +770,20 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
      , remaining = 0
      , hostIndex = 0
      , retries = 0
-@@ -106,6 +115,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -106,6 +116,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      , nonce = null
      , query = null
      , final = null
 +    , login = null
++    , cancelDone = null
++    , cancelSent = false
++    , cancelLost = false
 +    , cancelling = 0
 +    , answered = null
  
    const connection = {
      queue: queues.closed,
-@@ -117,8 +129,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -117,8 +133,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      terminate,
      execute,
      cancel,
@@ -686,30 +795,63 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
      id
    }
  
-@@ -145,7 +160,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
-   async function cancel({ pid, secret }, resolve, reject) {
-     try {
-       cancelMessage = b().i32(16).i32(80877102).i32(pid).i32(secret).end(16)
--      await connect()
-+      await detached(connect)
-       socket.once('error', reject)
-       socket.once('close', resolve)
-     } catch (error) {
-@@ -153,10 +168,28 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
-     }
+@@ -142,21 +161,61 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     return x
    }
  
-+  // A cancel request travels on a connection of its own and stops whatever runs
-+  // here when it arrives. If its query has just finished, that would be the next
-+  // one: a rollback, or a query of somebody else. The server closes the other
-+  // connection once it has taken the request, so ReadyForQuery waits for that.
-+  function cancelActive({ resolve, reject }) {
-+    cancelling++
-+    new Promise((resolve, reject) => Connection(options).cancel(backend, resolve, reject))
-+      .then(resolve, reject)
-+      .then(() => --cancelling || answered && answered())
+-  async function cancel({ pid, secret }, resolve, reject) {
+-    try {
+-      cancelMessage = b().i32(16).i32(80877102).i32(pid).i32(secret).end(16)
+-      await connect()
+-      socket.once('error', reject)
+-      socket.once('close', resolve)
+-    } catch (error) {
+-      reject(error)
+-    }
++  // Carries one cancel request. The server closes the connection once it has
++  // taken the request; done(error, sent) hears of that and of any other end,
++  // from the same handlers as every connection, so also after a TLS upgrade.
++  function cancel({ pid, secret, hostIndex: at }, done) {
++    cancelMessage = b().i32(16).i32(80877102).i32(pid).i32(secret).end(16)
++    cancelDone = done
++    hostIndex = at
++    cancelTimer.start()
++    detached(connect)
 +  }
 +
++  function cancelEnded(err) {
++    if (!cancelDone)
++      return
++
++    const done = cancelDone
++    cancelDone = null
++    cancelTimer.cancel()
++    done(err, cancelSent)
++  }
++
++  function cancelTimedOut() {
++    cancelEnded(Errors.connection('CONNECT_TIMEOUT', options, socket))
++    socket && socket.destroy()
++  }
++
++  // A cancel request travels on a connection of its own and stops whatever runs
++  // here when it arrives. If its query has just finished, that would be the next
++  // one: a rollback, or a query of somebody else. So ReadyForQuery waits until
++  // the server has taken it. When nobody can tell whether it still arrives, this
++  // connection closes after the query's answer instead of being used again.
++  function cancelActive({ resolve, reject }) {
++    const target = socket
++    cancelling++
++    Connection(options).cancel(backend, (err, sent) => {
++      err ? reject(err) : resolve()
++      if (target !== socket)
++        return
++
++      err && sent && (cancelLost = true)
++      --cancelling || answered && answered()
++    })
+   }
+ 
    function execute(q) {
      if (terminated)
        return queryError(q, Errors.connection('CONNECTION_DESTROYED', options))
@@ -724,7 +866,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
      if (stream)
        return queryError(q, Errors.generic('COPY_IN_PROGRESS', 'You cannot execute queries during copy'))
  
-@@ -165,16 +198,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -165,16 +224,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      try {
        q.state = backend
@@ -748,7 +890,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
      } catch (error) {
        sent.length === 0 && write(Sync)
        errored(error)
-@@ -240,6 +278,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -240,6 +304,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        ? statements[q.signature]
        : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
  
@@ -766,7 +908,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
  
-@@ -252,10 +301,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -252,10 +327,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function nextWrite(fn) {
@@ -785,7 +927,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
    }
  
    function connectTimedOut() {
-@@ -287,6 +342,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -287,6 +368,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      socket.removeAllListeners()
      socket = tls.connect(options)
@@ -797,7 +939,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
      socket.on('secureConnect', connected)
      socket.on('error', error)
      socket.on('close', closed)
-@@ -335,6 +395,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -335,12 +421,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    async function connect() {
      terminated = false
      backendParameters = {}
@@ -805,7 +947,22 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
      socket || (socket = await createSocket())
  
      if (!socket)
-@@ -359,13 +420,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       return
+ 
+-    connectTimer.start()
++    if (cancelMessage && !cancelDone)
++      return socket.destroy()
++
++    cancelMessage || connectTimer.start()
+ 
+     if (options.socket)
+       return ssl ? secure() : connected()
+@@ -355,17 +445,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     socket.host = host[hostIndex]
+     socket.port = port[hostIndex]
+ 
++    backend.hostIndex = hostIndex
+     hostIndex = (hostIndex + 1) % port.length
    }
  
    function reconnect() {
@@ -826,7 +983,23 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -438,6 +504,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -373,12 +469,15 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       keep_alive && socket.setKeepAlive && socket.setKeepAlive(true, 1000 * keep_alive)
+       const s = StartupMessage()
+       write(s)
++      cancelSent = !!cancelMessage
+     } catch (err) {
+       error(err)
+     }
+   }
+ 
+   function error(err) {
++    cancelEnded(err)
++
+     if (connection.queue === queues.connecting && options.host[retries + 1])
+       return
+ 
+@@ -438,19 +537,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -834,7 +1007,12 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
      socket.removeListener('data', data)
      socket.removeListener('connect', connected)
      idleTimer.cancel()
-@@ -447,10 +514,20 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     lifeTimer.cancel()
+     connectTimer.cancel()
+ 
++    cancelEnded(cancelSent ? null : Errors.connection('CONNECTION_CLOSED', options, socket))
++    cancelling = 0
++    cancelLost = false
      socket.removeAllListeners()
      socket = null
  
@@ -857,7 +1035,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -533,6 +610,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -533,6 +646,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function ReadyForQuery(x) {
@@ -870,15 +1048,20 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
      if (query) {
        if (errorResponse) {
          query.retried
-@@ -548,10 +631,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -548,10 +667,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      }
  
      query = results = errorResponse = null
 +    // Logged in: later errors no longer belong to the login attempt.
 +    login = null
++    // A statement that failed after its first rows never reached CommandComplete.
      result = new Result()
++    rows = 0
      connectTimer.cancel()
  
++    if (cancelLost && !sent.length)
++      return socket.destroy()
++
      if (initial) {
 +      // Logged in: report how long this physical connection took to open.
 +      if (connectStartedAt !== null) {
@@ -889,7 +1072,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
        if (target_session_attrs) {
          if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
            return fetchState()
-@@ -561,17 +652,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -561,17 +693,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
        if (needsTypes) {
          initial.reserve && (initial = null)
@@ -928,7 +1111,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
  
      if (query)
        return // Consider opening if able and sent.length < 50
-@@ -748,7 +855,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -748,7 +896,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    function Pass() {
      return Promise.resolve(typeof options.pass === 'function'
@@ -937,7 +1120,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
        : options.pass
      )
    }
-@@ -776,6 +883,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -776,6 +924,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        order by b.oid
      `], [], execute)
      types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
@@ -950,7 +1133,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
    }
  
    function addArrayType(oid, typarray) {
-@@ -814,13 +927,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -814,13 +968,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        (query.cursorFn || query.describeFirst) && write(Sync)
        errorResponse = Errors.postgres(parseError(x))
      } else {
@@ -971,12 +1154,15 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
 +    error.routine === 'RevalidateCachedQuery'
 +      ? statements = {}
 +      : delete statements[q.signature]
++    if (q.cancelled)
++      return queryError(q, Errors.generic('57014', 'canceling statement due to user request'))
++
      q.retried = error
 +    q.retryTypes = q.statement.types
      execute(q)
    }
  
-@@ -1051,7 +1174,8 @@ function timer(fn, seconds) {
+@@ -1051,7 +1218,8 @@ function timer(fn, seconds) {
      },
      start() {
        timer && clearTimeout(timer)
@@ -987,7 +1173,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..bdb623503f44e22726d9df026249914d
    }
  
 diff --git a/src/index.js b/src/index.js
-index c7fba3dace20173f4cb13f3f138bb6d213b43683..1accc4600cea0683d8e2c12c4e05f121b7244de3 100644
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..074eb91fa9c03674ea7a9cc56d3061e124481765 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -1090,7 +1276,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1accc4600cea0683d8e2c12c4e05f121
          c.queue === full
            ? queries.push(q)
            : c.execute(q) || move(c, full)
-@@ -298,13 +323,29 @@ function Postgres(a, b) {
+@@ -298,11 +323,27 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
@@ -1106,9 +1292,9 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1accc4600cea0683d8e2c12c4e05f121
 +      // just opened: its parameters may still have to be described and bound.
 +      opening && (opening(Sql(q => c.execute(q))), move(c, full))
 +      c.reserved = () => executeNext(c, queries)
-     }
-   }
- 
++    }
++  }
++
 +  // The next waiting query of a transaction or reservation. One cancelled while
 +  // it waited is never sent, so no answer would come to send the ones behind it.
 +  function executeNext(c, waiting) {
@@ -1116,13 +1302,11 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1accc4600cea0683d8e2c12c4e05f121
 +      const query = waiting.shift()
 +      if (!query.cancelled)
 +        return c.execute(query)
-+    }
+     }
 +    move(c, reserved)
-+  }
-+
+   }
+ 
    function move(c, queue) {
-     c.queue.remove(c)
-     queue.push(c)
 @@ -330,8 +371,18 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
@@ -1159,22 +1343,26 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1accc4600cea0683d8e2c12c4e05f121
    function go(c, query) {
      return c.execute(query)
        ? move(c, busy)
-@@ -349,9 +409,12 @@ function Postgres(a, b) {
+@@ -349,10 +409,14 @@ function Postgres(a, b) {
  
    function cancel(query) {
      return new Promise((resolve, reject) => {
 -      query.state
+-        ? query.active
+-          ? Connection(options).cancel(query.state, resolve, reject)
+-          : query.cancelled = { resolve, reject }
 +      const c = query.connection
 +      // Nothing more is sent on a connection while it is being cancelled.
 +      c && (c.queue === busy || c.queue === reserved) && move(c, full)
 +      c
-         ? query.active
--          ? Connection(options).cancel(query.state, resolve, reject)
-+          ? c.cancelActive({ resolve, reject })
-           : query.cancelled = { resolve, reject }
++        ? (
++          query.cancelled = { resolve, reject },
++          query.active && c.cancelActive(query.cancelled)
++        )
          : (
            queries.remove(query),
-@@ -492,6 +555,7 @@ function parseOptions(a, b) {
+           query.cancelled = true,
+@@ -492,6 +556,7 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,

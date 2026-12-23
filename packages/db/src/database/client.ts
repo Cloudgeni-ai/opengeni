@@ -642,7 +642,9 @@ function abortableQuery<T extends postgres.Row[]>(
           return await new Promise<unknown>((resolve, reject) => observe(resolve, reject));
         } finally {
           signal.removeEventListener("abort", abort);
-          if (cancellation) await cancellation;
+          // A cancel that could not be delivered is not the caller's error: the
+          // query settled, and the driver replaces the connection if need be.
+          await cancellation?.catch(() => {});
           signal.throwIfAborted();
         }
       })();
