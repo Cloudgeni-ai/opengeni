@@ -67,6 +67,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/database/rls-context.ts",
   "packages/db/src/database/scoped-rls.ts",
   "packages/db/src/database/session-activity-rls.ts",
+  "packages/db/src/database/shared-reads.ts",
   "packages/db/src/editable-artifacts/actors.ts",
   "packages/db/src/editable-artifacts/audience.ts",
   "packages/db/src/editable-artifacts/commit-validation.ts",

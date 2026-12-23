@@ -54,7 +54,7 @@ pub use layout::check_filesystem;
 pub use pool::{Keep, PoolConfig, Shape};
 pub use server::serve;
 pub use store::{
-    Archive, Claimed, Directory, FetchInto, FetchedMemory, JailedFile, NoStore, Owned, OwnerEpoch,
-    Prefilled, Receipt, SavedFiles, SavedImage, Stamp, Store,
+    Archive, Claimed, Directory, FetchInto, FetchedMemory, ImageSize, JailedFile, NoStore, Owned,
+    OwnerEpoch, Prefilled, Receipt, SavedFiles, SavedImage, Stamp, Store,
 };
 pub use threads::Threads;

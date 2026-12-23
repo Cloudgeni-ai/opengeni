@@ -16,7 +16,7 @@ import { and, desc, eq, gt, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { isDeepStrictEqual } from "node:util";
 import * as schema from "../schema";
 import type { ActiveSessionHistoryFootprint } from "../active-session-history";
-import { type Database, retryRlsPersistence, withWorkspaceRls } from "../database";
+import { type Database, retryRlsPersistence, withWorkspaceRls, readInWorkspace } from "../database";
 import { jsonbNodeCountSql, jsonbPropertyCountSql } from "../jsonb-shape-counts";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
 import {
@@ -450,7 +450,7 @@ export async function nextSessionHistoryPosition(
   workspaceId: string,
   sessionId: string,
 ): Promise<number> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select({
         maxPosition: sql<number | null>`max(${schema.sessionHistoryItems.position})`,
@@ -501,7 +501,7 @@ export async function getSessionTurnHistoryPage(
     beforePosition?: number;
   },
 ): Promise<Array<{ position: number; item: Record<string, unknown> }>> {
-  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, input.workspaceId, async (scopedDb) => {
     const rows = await scopedDb
       .select({
         position: schema.sessionHistoryItems.position,

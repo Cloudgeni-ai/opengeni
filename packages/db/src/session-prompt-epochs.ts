@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { rawRows, withRlsContext, type Database } from "./database";
+import { rawRows, withRlsContext, type Database, readInRlsContext } from "./database";
 import { lockTurnAttemptWriteFenceTx } from "./session-attempt-fence";
 
 /**
@@ -84,7 +84,7 @@ export async function readSessionPromptEpoch(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; modelKey: string },
 ): Promise<SessionPromptEpoch | null> {
-  const [row] = await withRlsContext(
+  const [row] = await readInRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     (scopedDb) => rawRows<SessionPromptEpochRow>(scopedDb, epochQuery(input)),
@@ -103,7 +103,7 @@ export async function readLatestSessionPromptEpoch(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; modelKey: string },
 ): Promise<SessionPromptEpoch | null> {
-  const [row] = await withRlsContext(
+  const [row] = await readInRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     (scopedDb) =>
@@ -120,6 +120,48 @@ export async function readLatestSessionPromptEpoch(
       ),
   );
   return row ? mapEpoch(row) : null;
+}
+
+/**
+ * What {@link readSessionPromptEpoch} (`current`) and
+ * {@link readLatestSessionPromptEpoch} (`latest`) return, read at once. They
+ * are nearly always the same row, which holds the whole system prompt and tool
+ * list, so a turn that needs both fetches it once. Read-only.
+ */
+export async function readSessionPromptEpochs(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; modelKey: string },
+): Promise<{ current: SessionPromptEpoch | null; latest: SessionPromptEpoch | null }> {
+  const rows = await readInRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    (scopedDb) =>
+      rawRows<SessionPromptEpochRow & { is_current: boolean }>(
+        scopedDb,
+        sql`with live as materialized (
+            select ${generationSql(input.workspaceId, input.sessionId)} as generation
+          ), newest as materialized (
+            select max(n.generation) as generation from session_prompt_epochs n
+            where n.workspace_id = ${input.workspaceId}::uuid
+              and n.session_id = ${input.sessionId}::uuid
+              and n.model_key = ${input.modelKey}
+          )
+          select e.generation, e.model_key, e.instructions, e.anthropic_system_split, e.tools,
+            e.session_instructions, e.history_projection_revision, e.skill_versions,
+            e.generation = (select generation from live) as is_current
+          from session_prompt_epochs e
+          where e.workspace_id = ${input.workspaceId}::uuid
+            and e.session_id = ${input.sessionId}::uuid
+            and e.model_key = ${input.modelKey}
+            and e.generation in ((select generation from live), (select generation from newest))
+          order by e.generation desc`,
+      ),
+  );
+  const epochs = rows.map((row) => ({ current: row.is_current, epoch: mapEpoch(row) }));
+  return {
+    current: epochs.find((entry) => entry.current)?.epoch ?? null,
+    latest: epochs[0]?.epoch ?? null,
+  };
 }
 
 /**
