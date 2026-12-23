@@ -266,12 +266,12 @@
     "@opengeni/contracts": "workspace:*"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@opengeni/artifact-kernel-wasm-document": "workspace:*",
     "@opengeni/artifact-kernel-wasm-presentation": "workspace:*",
     "@opengeni/artifact-kernel-wasm-spreadsheet": "workspace:*",
     "@opengeni/deployment": "workspace:*",
-    "fake-indexeddb": "^6.2.5",
+    "fake-indexeddb": "^6.2.9",
     "happy-dom": "21.0.4",
     "openai": "6.47.0",
     "tsup": "^8.5.0",
