@@ -529,7 +529,7 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
     This generalizes #8488's plan-block pause (`model_plan`, kept for
     existing rows).
   - A turn the harness stopped because its tool calls kept failing (see
-    "Failing tool-call loops" in `docs/run-lifecycle.md`) completes with the
+    "Failing tool-call loops" in `docs/run-lifecycle/tool-calls.md`) completes with the
     harness's notice. An active goal keeps going on its paced continuations;
     the third such turn in a row (`TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS`) pauses
     it the same way (reason `continuation_failed`, the notice as rationale),

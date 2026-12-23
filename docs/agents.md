@@ -456,7 +456,7 @@ chat can be bound too: that is delegation (below); `agent_child_chat` is no
 longer returned. The chat gets
 `sessions.agent_id` and `agent_prompt_revision` = the agent's current
 revision, so its Instructions reach the model through the worker's agent layer
-([run lifecycle](run-lifecycle.md#agent-instructions)). Agents have no First
+([run lifecycle](run-lifecycle/agents.md#agent-instructions)). Agents have no First
 message; the app selects the agent and leaves the composer as it is. Slack agent chats are bound the same
 way and no longer copy the agent's Instructions into `sessions.instructions`;
 the Slack-specific text (how the chat was reached, the other agents, handoff)
@@ -1665,7 +1665,7 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
    wider legacy checks.
 2. Worker: the agent Instructions prompt layer and a claim gate so older
    workers never run a chat that needs it (migration 1276; see
-   [run lifecycle, "Agent instructions"](run-lifecycle.md#agent-instructions)).
+   [run lifecycle, "Agent instructions"](run-lifecycle/agents.md#agent-instructions)).
 3. API switch: read `agents`, write both shapes (with
    `opengeni.agents_dual_write`), bind `sessions.agent_id` and the revision when
    a chat starts. Old endpoints and frozen MCP tool names stay as

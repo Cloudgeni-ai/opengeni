@@ -35,7 +35,7 @@ This map defines who each doc tier serves and where volatile facts belong.
 | Stripe subscription mutation retries and duplicate-payment refunds | `docs/billing-subscription-operations.md` | Durable request targets, two-phase receipts and migration activation. |
 | Audited internal credit grants and host-credit monitoring | `docs/internal-credit-operations.md` | Reuses the private ops manual-credit operator; account verification, bounded runway, receipts and monitoring. |
 | Shared connection UI and conversation setup | `docs/connection-presentation.md` | Console and SDK discovery, OAuth details, personal consent, and shared controls. |
-| Run lifecycle | `docs/run-lifecycle.md` | `docs/rules/`, `.agents/skills/opengeni/SKILL.md`, architecture summaries should link. |
+| Run lifecycle | `docs/run-lifecycle.md` (index) and one page per topic in `docs/run-lifecycle/` | `docs/rules/`, `.agents/skills/opengeni/SKILL.md`, architecture summaries should link. |
 | Codex subscription rotation | `docs/codex-subscription-rotation.md` | `docs/run-lifecycle.md`, `docs/architecture.md`, and operator notes should link instead of restating allocator/failure semantics. |
 | SuperGrok/xAI subscription authority and rotation | `docs/supergrok-subscription.md` | `docs/run-lifecycle.md`, `docs/architecture.md`, provider/operator docs, SDK/React docs, and UI copy should link instead of restating authority or capacity semantics. |
 | Provider-neutral subscription account contract (target behaviour, requirement IDs, decision log) | `docs/subscription-accounts.md` | Provider subscription docs describe current behaviour and link here for the shared target; `docs/subscription-accounts-inventory.md` holds the entry-point inventory and Codex audit. |

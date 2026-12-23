@@ -51,7 +51,7 @@ Match the recovering turn to its latest closed attempt and that attempt's
   holders and last verified checkpoint on that lease. Escalate a blocked
   save to the sandbox operator immediately. Do not force a replay or release
   holders to clear the alert. The transition to cold wakes the waiting turn.
-  If the turn is runnable, check the [session-work reconciler](run-lifecycle.md#session-work-reconciliation-lost-wakes)
+  If the turn is runnable, check the [session-work reconciler](run-lifecycle/reconciliation.md#session-work-reconciliation-lost-wakes)
   and wake dispatcher before intervening.
 
 Verify that the same logical turn resumed or reached a terminal state. Verify

@@ -13,7 +13,7 @@ const migrationBaseline = readdirSync(resolve(repoRoot, "packages/db/drizzle"))
   .map((name) => source(`packages/db/drizzle/${name}`))
   .join("\n");
 const rules = source("docs/rules/run-lifecycle.md");
-const lifecycle = source("docs/run-lifecycle.md");
+const lifecycle = source("docs/run-lifecycle/turns.md");
 const architecture = source("docs/architecture.md");
 
 describe("workspace artifact causal-human authority contract", () => {
