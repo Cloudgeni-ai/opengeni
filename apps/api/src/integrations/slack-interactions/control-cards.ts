@@ -27,12 +27,12 @@ import {
 } from "../slack-tool-review";
 import { slackSessionUrl } from "./links";
 import { controlActionBlocks, slackPostSeed } from "./start-message";
+import { deterministicUuid } from "../../deterministic-uuid";
 import {
   SLACK_ACTION_ID_BY_KIND,
   SLACK_ACTION_TTL_MS,
   boundedOutput,
   boundedString,
-  deterministicUuid,
   hasSecretQuestion,
   record,
   safePayloadText,

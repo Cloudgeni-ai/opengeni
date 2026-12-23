@@ -51,12 +51,12 @@ import {
 } from "./route-choice";
 import { SLACK_SESSION_INSTRUCTIONS, withSlackPreviousContinuationCopy } from "./session-policy";
 import { acknowledgeSlackReactionSession, slackStartMessageLineForReaction } from "./start-message";
+import { deterministicUuid } from "../../deterministic-uuid";
 import {
   MAX_SLACK_INPUT_CHARS,
   type PreparedSlackReactionTask,
   SLACK_INTERACTION_BOT_SUBJECT_ID,
   type SlackReactionMessageContext,
-  deterministicUuid,
   slackChannelIsDirectMessage,
   slackRouteKey,
   withCatalogSettings,

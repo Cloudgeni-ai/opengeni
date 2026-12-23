@@ -44,11 +44,11 @@ import {
 import { linkUrl, slackSessionUrl } from "./links";
 import { remountSlackReactionTaskForSession } from "./reactions";
 import { showSlackStartMessageStopped } from "./start-message";
+import { deterministicUuid } from "../../deterministic-uuid";
 import {
   INBOX_MAX_ATTEMPTS,
   type PreparedSlackReactionTask,
   SLACK_INTERACTION_BOT_SUBJECT_ID,
-  deterministicUuid,
   hasSecretQuestion,
   slackChannelIsDirectMessage,
   withCatalogSettings,
