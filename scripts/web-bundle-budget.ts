@@ -166,7 +166,11 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     ],
     // 14 Dec 2026: as chat opened directly, plus the featured agent cards (#8916).
     // 22 Dec 2026: as chat opened directly, the named hooks.
-    measured: { raw: 5_832_826, gzip: 1_712_238, files: 173 },
+    // 23 Dec 2026: the workspace's own archive time and "Never archive
+    // automatically" shift the entry-aware split. Against main then, which was
+    // at the file limit with 176, two small shared helpers get chunks of their
+    // own and the page is 3.5 KB raw (1.4 KB gzip) smaller.
+    measured: { raw: 5_798_257, gzip: 1_702_502, files: 178 },
   },
   {
     name: "sign-in page",
