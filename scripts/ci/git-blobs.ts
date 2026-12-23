@@ -9,7 +9,9 @@ import { execFileSync } from "node:child_process";
  * In a full clone nothing is missing, so nothing is fetched.
  */
 const FETCH_ATTEMPTS = 3;
-const FETCH_TIMEOUT_MS = 60_000;
+// A whole release takes well under this. One stalled attempt and its retry
+// must still fit the callers' own 60 s test limits.
+const FETCH_TIMEOUT_MS = 20_000;
 const MAX_BUFFER = 256 * 1024 * 1024;
 const SUBMODULE_MODE = "160000";
 const NO_OBJECT = /^0+$/;

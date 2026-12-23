@@ -159,6 +159,13 @@ test("PR shared-module tests run the plan's shards through the fast checks' unit
   for (const j of [jobs.plan, jobs.fast, job]) {
     expect(checkout(j).with["fetch-depth"]).toBe(0);
     expect(checkout(j).with.filter).toBe("blob:none");
+    // This workflow also runs heads older than git-blobs.ts, whose planners
+    // select less when a read fails: they get every old content or fail.
+    const restore = j.steps[j.steps.indexOf(checkout(j)) + 1];
+    expect(restore.if).toBe("${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}");
+    expect(restore["continue-on-error"]).toBeUndefined();
+    expect(restore.run).toContain("git fetch --quiet --refetch ");
+    expect(restore.run.trimEnd().endsWith("exit 1")).toBe(true);
   }
   expect(readFileSync("scripts/ci/pr-fast-plan.ts", "utf8")).toContain(
     "prSharedUnitTests: shared.unitTests",
