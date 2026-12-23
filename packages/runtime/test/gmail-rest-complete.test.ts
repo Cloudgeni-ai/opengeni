@@ -314,6 +314,35 @@ describe("Gmail complete mailbox operations", () => {
     expect((await send(200)).outcome).toBe("uncertain");
   });
 
+  test("a reply in a long conversation references its first and newest messages", async () => {
+    const replyTo = async (count: number) => {
+      const ids = Array.from({ length: count }, (_, n) => `<${n}.${"x".repeat(60)}@example.test>`);
+      let raw = "";
+      const server = make(async (input, init) => {
+        if (new URL(input.toString()).pathname.includes("/messages/"))
+          return Response.json({
+            id: "last",
+            threadId: "t",
+            payload: {
+              headers: [
+                { name: "Message-ID", value: ids.at(-1) },
+                { name: "References", value: ids.slice(0, -1).join(" ") },
+              ],
+            },
+          });
+        raw = Buffer.from(JSON.parse(String(init?.body)).message.raw, "base64url").toString();
+        return Response.json({ id: "d", message: { id: "m" } });
+      });
+      await value(server, "create_draft", { replyToMessageId: "last", body: "ok" });
+      expect(Math.max(...raw.split("\r\n").map((line) => line.length))).toBeLessThanOrEqual(998);
+      return { ids, references: (await PostalMime.parse(raw)).references!.split(/\s+/) };
+    };
+    const thread = await replyTo(30);
+    expect(thread.references).toEqual(thread.ids);
+    const huge = await replyTo(150);
+    expect(huge.references).toEqual([huge.ids[0]!, ...huge.ids.slice(-99)]);
+  });
+
   for (const inline of [false, true])
     test(`exact binary download ${inline ? "inline" : "external"} keeps bytes private and checks authority`, async () => {
       const bytes = Buffer.from([0, 255, 128, 10]);
