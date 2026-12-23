@@ -19,9 +19,7 @@ import * as schema from "../schema";
 import { sharedPoolSubscriptionAuthoritySnapshotsInTransaction } from "../accepted-subscription-authority";
 import {
   type Database,
-  type SessionActivityDatabase,
   withSessionActivityRlsContext,
-  withSessionActivitySavepoint,
   withWorkspaceRls,
   readInWorkspace,
 } from "../database";
@@ -192,9 +190,12 @@ export async function addSessionSystemUpdateWithSourceMutation<
     /**
      * This input is a schedule's newest occurrence: while the chat waits for
      * model or sandbox capacity, the same schedule's older undelivered
-     * occurrences are recorded as skipped and withdrawn.
+     * occurrences are recorded as skipped and withdrawn. `waitEnded`: this
+     * transaction just ended that wait by replacing the run that waited.
      */
-    replaceWaitingOccurrencesOf?: { taskId: string; runId: string } | undefined;
+    replaceWaitingOccurrencesOf?:
+      | { taskId: string; runId: string; waitEnded?: boolean }
+      | undefined;
     /** Runs under the locked session/source transaction before any update/event insert. */
     prepareSource?: (
       tx: Database,
@@ -451,11 +452,12 @@ export async function addSessionSystemUpdateWithSourceMutation<
         // (child, turn, generation) because one accepted response advances that
         // blocked boundary (a re-freeze is a new generation and a new notice).
         const supersededUpdateIds = options.replaceWaitingOccurrencesOf
-          ? await replaceWaitingScheduledOccurrences(tx as unknown as SessionActivityDatabase, {
+          ? await replaceWaitingScheduledOccurrences(tx as unknown as Database, {
               workspaceId: input.workspaceId,
               sessionId: input.sessionId,
               taskId: options.replaceWaitingOccurrencesOf.taskId,
               newerRunId: options.replaceWaitingOccurrencesOf.runId,
+              waitEnded: options.replaceWaitingOccurrencesOf.waitEnded === true,
             })
           : await supersedeStaleChildLifecycleNoticesInTransaction(tx as unknown as Database, {
               workspaceId: input.workspaceId,
@@ -672,14 +674,16 @@ export async function addSessionSystemUpdateWithSourceMutation<
 
 /** Best effort: when it fails, the older occurrences keep waiting beside the new one. */
 async function replaceWaitingScheduledOccurrences(
-  tx: SessionActivityDatabase,
-  input: { workspaceId: string; sessionId: string; taskId: string; newerRunId: string },
+  tx: Database,
+  input: Parameters<typeof supersedeWaitingScheduledOccurrencesInTransaction>[1],
 ): Promise<string[]> {
   try {
-    return await withSessionActivitySavepoint(
-      tx,
+    return await tx.transaction(
       async (savepoint) =>
-        await supersedeWaitingScheduledOccurrencesInTransaction(savepoint, input),
+        await supersedeWaitingScheduledOccurrencesInTransaction(
+          savepoint as unknown as Database,
+          input,
+        ),
     );
   } catch (error) {
     console.warn("replacing a schedule's waiting occurrences failed; they keep waiting", {

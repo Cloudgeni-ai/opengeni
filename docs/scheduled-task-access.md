@@ -89,8 +89,12 @@ transaction, under the locks a claim takes. This holds for every
 `overlapPolicy`. A run that started is never replaced. Event and manual runs
 are never replaced and replace nothing, and a chat that is paused or holds
 anyone else's input is left alone; there, only the schedule's own undelivered
-occurrences give way to the newest. Replacing is best effort: if it fails, the
-older run keeps waiting and the next occurrence tries again.
+occurrences give way to the newest. Replacing is best effort: if it fails, or
+the newer occurrence is refused, the older run keeps waiting and the next
+occurrence tries again. In a chat shared by runs, the replaced run's prompt
+leaves the model's history. Its "waiting for capacity" notice stays open until
+the newer run waits (its own notice takes over without a second phone alert),
+gets its capacity or ends.
 
 ## Editing messages and destinations
 

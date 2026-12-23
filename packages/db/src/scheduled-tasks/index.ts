@@ -67,8 +67,10 @@ export {
   settleTemporalScheduleCleanup,
 } from "./temporal-cleanups";
 export {
+  type NewerScheduledOccurrence,
   type ReplaceableWaitingScheduledRun,
   SCHEDULED_RUN_REPLACED_BY_NEWER_RUN,
   listReplaceableWaitingScheduledRuns,
   skipReplacedWaitingRunInTransaction,
+  withdrawReplacedRunWaitNotice,
 } from "./waiting-runs";

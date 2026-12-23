@@ -105,7 +105,11 @@ import {
   incidentTelemetryPreflightDeclaration,
 } from "../incident-telemetry-preflight";
 import { retryScheduledTaskAdmission } from "../scheduled-task-admission";
-import { replaceSchedulesWaitingRuns } from "./waiting-runs";
+import {
+  acceptInPlaceOfWaitingRun,
+  replaceSchedulesWaitingRuns,
+  schedulesWaitingRuns,
+} from "./waiting-runs";
 import type {
   ControlActivityServices,
   DispatchScheduledTaskRunInput,
@@ -681,6 +685,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           task.agentConfig.mcpServers.map((server) => ({ id: server.id, eager: server.eager })),
         );
       }
+      let olderRunsWaitElsewhere = false;
       const deferredEvents: Array<{
         sessionId: string;
         events: Awaited<ReturnType<typeof appendSessionEvents>>;
@@ -964,40 +969,43 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // ends that. A previous run that only waits for capacity gives way
             // to this one instead.
             const newRunId = run.id;
-            const previousRunOverlap = async () =>
-              await scheduledTaskPreviousRunOverlap(dispatchDb, {
+            const previousRunOverlap = async (overlapDb = dispatchDb) =>
+              await scheduledTaskPreviousRunOverlap(overlapDb, {
                 workspaceId: task.workspaceId,
                 taskId: task.id,
                 runId: newRunId,
               });
-            let overlap =
-              !run.sessionId &&
-              task.runMode === "new_session_per_run" &&
-              task.overlapPolicy === "skip"
-                ? await previousRunOverlap()
-                : null;
-            if (overlap === "busy" && input.triggerType === "scheduled" && !deferPublications) {
-              await replaceSchedulesWaitingRuns(baseService, {
-                workspaceId: task.workspaceId,
-                taskId: task.id,
-                newerRunId: run.id,
-              });
-              overlap = await previousRunOverlap();
-            }
-            if (overlap) {
-              const error = scheduledOverlapSkipError(overlap);
+            const skipForOverlap = async (held: "busy" | "paused") => {
+              const error = scheduledOverlapSkipError(held);
               await markScheduledTaskRunSkippedIfQueued(dispatchDb, {
                 workspaceId: task.workspaceId,
-                runId: run.id,
+                runId: newRunId,
                 sessionId: null,
                 error,
               });
               return {
                 kind: "blocked" as const,
                 result: { action: "blocked" as const, reason: "scheduled_run_terminal" as const },
-                run: { ...run, status: "skipped" as const, error },
+                run: { ...run!, status: "skipped" as const, error },
               };
-            }
+            };
+            const overlap =
+              !run.sessionId &&
+              task.runMode === "new_session_per_run" &&
+              task.overlapPolicy === "skip"
+                ? await previousRunOverlap()
+                : null;
+            // Decided when the new chat is created, so the older run only gives
+            // way to one that really takes its place.
+            const [waitingRun] =
+              overlap === "busy" && input.triggerType === "scheduled" && !deferPublications
+                ? await schedulesWaitingRuns(baseService, {
+                    workspaceId: task.workspaceId,
+                    taskId: task.id,
+                    newerRunId: run.id,
+                  })
+                : [];
+            if (overlap && !waitingRun) return await skipForOverlap(overlap);
             // RIG BINDING (M3): resolve the task's rig to its CURRENTLY-ACTIVE
             // version at FIRE time (not task-create time) and freeze that version
             // onto the new session — a task always runs the rig's latest active
@@ -1155,10 +1163,25 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                   });
                 },
               };
-              const created = await createSessionWithIdempotencyKeyResult(dispatchDb, {
-                ...sessionInput,
-                createIdempotencyKey: generatedSessionBinding!.createIdempotencyKey,
-              });
+              const createRunChat = async (createDb: Database) =>
+                await createSessionWithIdempotencyKeyResult(createDb, {
+                  ...sessionInput,
+                  createIdempotencyKey: generatedSessionBinding!.createIdempotencyKey,
+                });
+              const inPlaceOfWaiting = waitingRun
+                ? await acceptInPlaceOfWaitingRun(baseService, waitingRun, async (tx) => {
+                    if (await previousRunOverlap(tx)) return null;
+                    const inPlace = await createRunChat(tx);
+                    return inPlace.denied ? null : inPlace;
+                  })
+                : null;
+              if (waitingRun && !inPlaceOfWaiting) {
+                // The older run was not replaced: it still holds this one back,
+                // unless it finished meanwhile.
+                const held = await previousRunOverlap();
+                if (held) return await skipForOverlap(held);
+              }
+              const created = inPlaceOfWaiting ?? (await createRunChat(dispatchDb));
               if (created.denied) {
                 throw new SessionSpawnDeniedDbError(created.denial);
               }
@@ -1522,117 +1545,136 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // Slack routing remains bound to the reusable chat; execution
             // attachments come from its accepted target snapshot.
             assertReusableSessionBindingMatches(session, task);
-            // A run of this schedule still waiting for capacity here gives way
-            // before this one is delivered, so it never joins that older turn.
-            if (input.triggerType === "scheduled" && !deferPublications) {
-              await replaceSchedulesWaitingRuns(baseService, {
-                workspaceId: task.workspaceId,
-                taskId: task.id,
-                newerRunId: run.id,
-              });
-            }
-            const bundled = await addSessionSystemUpdateWithSourceMutation(
-              dispatchDb,
-              {
-                accountId: task.accountId,
-                workspaceId: task.workspaceId,
-                sessionId: session.id,
-                kind: "scheduled_occurrence",
-                classification: "info",
-                sourceId: run.id,
-                dedupeKey: `scheduled-task-run:${run.id}`,
-                summary: task.agentConfig.prompt,
-                payload: await scheduledOccurrencePayloadForRun(dispatchDb, {
-                  task,
-                  run,
-                  tools: taskTools,
-                  degradedAccounts,
-                }),
-                lineage: {
-                  scheduledTaskId: task.id,
+            const waitingRuns =
+              input.triggerType === "scheduled" && !deferPublications
+                ? await schedulesWaitingRuns(baseService, {
+                    workspaceId: task.workspaceId,
+                    taskId: task.id,
+                    newerRunId: run.id,
+                    intoSessionId: session.id,
+                  })
+                : [];
+            const occurrencePayload = await scheduledOccurrencePayloadForRun(dispatchDb, {
+              task,
+              run,
+              tools: taskTools,
+              degradedAccounts,
+            });
+            const deliver = async (deliverDb: Database, waitEnded: boolean) =>
+              await addSessionSystemUpdateWithSourceMutation(
+                deliverDb,
+                {
+                  accountId: task.accountId,
+                  workspaceId: task.workspaceId,
+                  sessionId: session.id,
+                  kind: "scheduled_occurrence",
+                  classification: "info",
+                  sourceId: run.id,
+                  dedupeKey: `scheduled-task-run:${run.id}`,
+                  summary: task.agentConfig.prompt,
+                  payload: occurrencePayload,
+                  lineage: {
+                    scheduledTaskId: task.id,
+                    scheduledTaskRunId: run.id,
+                    ...(causalHumanSubjectId ? { causalHumanSubjectId } : {}),
+                    ...(taskConnectionAuthoritySubjectId
+                      ? { connectionAuthoritySubjectId: taskConnectionAuthoritySubjectId }
+                      : {}),
+                    ...(taskXaiProviderAccountAuthoritySnapshot.scope === "user" &&
+                    task.createdBy.kind === "subject"
+                      ? { xaiAuthoritySubjectId: task.createdBy.subjectId }
+                      : {}),
+                    ...(claudeAuthoritySubjectId ? { claudeAuthoritySubjectId } : {}),
+                  },
+                  personalConnectionDelegations: taskPersonalConnectionDelegations,
+                  mcpAccountBindings: taskMcpAccountBindings,
+                  xaiProviderAccountAuthoritySnapshot: taskXaiProviderAccountAuthoritySnapshot,
+                  claudeProviderAccountAuthoritySnapshot:
+                    taskClaudeProviderAccountAuthoritySnapshot,
+                  subscriptionAuthority: taskSubscriptionAuthority,
                   scheduledTaskRunId: run.id,
-                  ...(causalHumanSubjectId ? { causalHumanSubjectId } : {}),
-                  ...(taskConnectionAuthoritySubjectId
-                    ? { connectionAuthoritySubjectId: taskConnectionAuthoritySubjectId }
-                    : {}),
-                  ...(taskXaiProviderAccountAuthoritySnapshot.scope === "user" &&
-                  task.createdBy.kind === "subject"
-                    ? { xaiAuthoritySubjectId: task.createdBy.subjectId }
-                    : {}),
-                  ...(claudeAuthoritySubjectId ? { claudeAuthoritySubjectId } : {}),
                 },
-                personalConnectionDelegations: taskPersonalConnectionDelegations,
-                mcpAccountBindings: taskMcpAccountBindings,
-                xaiProviderAccountAuthoritySnapshot: taskXaiProviderAccountAuthoritySnapshot,
-                claudeProviderAccountAuthoritySnapshot: taskClaudeProviderAccountAuthoritySnapshot,
-                subscriptionAuthority: taskSubscriptionAuthority,
-                scheduledTaskRunId: run.id,
-              },
-              async (tx, wakeEventId, _updateId, rejectionReason) => {
-                if (!wakeEventId) {
-                  const error = scheduledSessionRejectionError(rejectionReason);
+                async (tx, wakeEventId, _updateId, rejectionReason) => {
+                  if (!wakeEventId) {
+                    const error = scheduledSessionRejectionError(rejectionReason);
+                    await settleScheduledTaskRunInTransaction(tx, {
+                      workspaceId: task.workspaceId,
+                      runId: scheduledRun.id,
+                      sessionId: session.id,
+                      triggerEventId: null,
+                      status: "skipped",
+                      error,
+                    });
+                    return;
+                  }
                   await settleScheduledTaskRunInTransaction(tx, {
                     workspaceId: task.workspaceId,
                     runId: scheduledRun.id,
                     sessionId: session.id,
-                    triggerEventId: null,
-                    status: "skipped",
-                    error,
+                    triggerEventId: wakeEventId,
+                    status: "dispatched",
                   });
-                  return;
-                }
-                await settleScheduledTaskRunInTransaction(tx, {
-                  workspaceId: task.workspaceId,
-                  runId: scheduledRun.id,
-                  sessionId: session.id,
-                  triggerEventId: wakeEventId,
-                  status: "dispatched",
-                });
-              },
-              {
-                requireIdleSession: task.overlapPolicy === "skip",
-                refusePaused: true,
-                replaceWaitingOccurrencesOf:
-                  input.triggerType === "scheduled"
-                    ? { taskId: task.id, runId: run.id }
-                    : undefined,
-                prepareSource: async (tx, sessionId) => {
-                  const goalEvents =
-                    task.runMode === "reusable_session" && goalSpec && run.status === "queued"
-                      ? await upsertScheduledSessionGoalForRun(tx, {
-                          accountId: task.accountId,
+                },
+                {
+                  requireIdleSession: task.overlapPolicy === "skip",
+                  refusePaused: true,
+                  replaceWaitingOccurrencesOf:
+                    input.triggerType === "scheduled"
+                      ? { taskId: task.id, runId: scheduledRun.id, waitEnded }
+                      : undefined,
+                  prepareSource: async (tx, sessionId) => {
+                    const goalEvents =
+                      task.runMode === "reusable_session" &&
+                      goalSpec &&
+                      scheduledRun.status === "queued"
+                        ? await upsertScheduledSessionGoalForRun(tx, {
+                            accountId: task.accountId,
+                            workspaceId: task.workspaceId,
+                            sessionId,
+                            runId: scheduledRun.id,
+                            text: goalSpec.text,
+                            successCriteria: goalSpec.successCriteria ?? null,
+                            maxAutoContinuations: goalSpec.maxAutoContinuations ?? null,
+                            ...(goalSpec.mutationPolicy
+                              ? { mutationPolicy: goalSpec.mutationPolicy }
+                              : {}),
+                          })
+                        : [];
+                    const incidentSource = incidentPreflightRequired
+                      ? await prepareIncidentTelemetrySource({
+                          tx,
+                          settings,
+                          taskId: task.id,
                           workspaceId: task.workspaceId,
                           sessionId,
-                          runId: run.id,
-                          text: goalSpec.text,
-                          successCriteria: goalSpec.successCriteria ?? null,
-                          maxAutoContinuations: goalSpec.maxAutoContinuations ?? null,
-                          ...(goalSpec.mutationPolicy
-                            ? { mutationPolicy: goalSpec.mutationPolicy }
-                            : {}),
+                          alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
+                          acceptedExecution,
                         })
-                      : [];
-                  const incidentSource = incidentPreflightRequired
-                    ? await prepareIncidentTelemetrySource({
-                        tx,
-                        settings,
-                        taskId: task.id,
-                        workspaceId: task.workspaceId,
-                        sessionId,
-                        alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
-                        acceptedExecution,
-                      })
-                    : undefined;
-                  return withPreparedEvents(
-                    {
-                      ...(incidentSource ?? {}),
-                      ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
-                    },
-                    await continuedChatRepositoryEvents(tx, session, run.id),
-                  );
+                      : undefined;
+                    return withPreparedEvents(
+                      {
+                        ...(incidentSource ?? {}),
+                        ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
+                      },
+                      await continuedChatRepositoryEvents(tx, session, scheduledRun.id),
+                    );
+                  },
                 },
-              },
+              );
+            // A run of this schedule still waiting for capacity here gives way
+            // to this one, which then never joins that older turn. When this one
+            // is refused the older run keeps waiting.
+            const waitingHere = waitingRuns.find((waiting) => waiting.sessionId === session.id);
+            olderRunsWaitElsewhere = waitingRuns.some(
+              (waiting) => waiting.sessionId !== session.id,
             );
+            const bundled =
+              (waitingHere
+                ? await acceptInPlaceOfWaitingRun(baseService, waitingHere, async (tx) => {
+                    const delivered = await deliver(tx, true);
+                    return delivered.added || delivered.reason === "duplicate" ? delivered : null;
+                  })
+                : null) ?? (await deliver(dispatchDb, false));
             if (
               bundled.reason === "session_cancelled" ||
               bundled.reason === "session_not_idle" ||
@@ -1763,9 +1805,12 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           wakeRevision: result.workflowWakeRevision,
         });
       }
-      // The new chat holds this run now, so older ones still waiting for
-      // capacity in their own chats give way to it.
-      if (input.triggerType === "scheduled" && task.runMode === "new_session_per_run") {
+      // This run has its chat now, so older ones still waiting for capacity in
+      // other chats give way to it.
+      if (
+        input.triggerType === "scheduled" &&
+        (task.runMode === "new_session_per_run" || olderRunsWaitElsewhere)
+      ) {
         await replaceSchedulesWaitingRuns(baseService, {
           workspaceId: task.workspaceId,
           taskId: task.id,

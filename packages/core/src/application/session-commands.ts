@@ -50,6 +50,8 @@ import {
   mutateSessionControlInTransaction,
   stopSessionWorkstreamInTransaction,
   listReplaceableWaitingScheduledRuns,
+  type NewerScheduledOccurrence,
+  type ReplaceableWaitingScheduledRun,
   skipReplacedWaitingRunInTransaction,
   mutateWorkspaceControlInTransaction,
   setWorkspacePauseTimerInTransaction,
@@ -1290,7 +1292,7 @@ const REPLACE_WAITING_RUN_LOCK_TIMEOUT_MS = 2_000;
  */
 export async function replaceWaitingScheduledRuns(
   deps: Parameters<typeof stopArchivedSessionWork>[0],
-  input: { workspaceId: string; taskId: string; newerRunId: string },
+  input: NewerScheduledOccurrence,
   onError: (runId: string, error: unknown) => void,
 ): Promise<string[]> {
   const replaced: string[] = [];
@@ -1302,20 +1304,7 @@ export async function replaceWaitingScheduledRuns(
         {
           stage: "session_commands.scheduled_run_replaced",
           eventTypes: ["session.status.changed", "turn.cancelled"],
-          transaction: async (tx) =>
-            (await skipReplacedWaitingRunInTransaction(tx, {
-              ...waiting,
-              controlLockTimeoutMs: REPLACE_WAITING_RUN_LOCK_TIMEOUT_MS,
-            }))
-              ? await stopSessionWorkstreamInTransaction(tx, {
-                  accountId: waiting.accountId,
-                  workspaceId: waiting.workspaceId,
-                  sessionId: waiting.sessionId,
-                  actor: { type: "service", subjectId: "scheduler" },
-                  operationKey: `scheduled-run-replaced:${waiting.runId}`,
-                  expectOnlyReply: true,
-                })
-              : null,
+          transaction: async (tx) => await replaceWaitingScheduledRunInTransaction(tx, waiting),
         },
       );
       if (!result) continue;
@@ -1326,6 +1315,68 @@ export async function replaceWaitingScheduledRuns(
     }
   }
   return replaced;
+}
+
+/** Skip one waiting run and stop its parked turn, or null when it no longer only waits. */
+async function replaceWaitingScheduledRunInTransaction(
+  tx: SessionActivityDatabase,
+  waiting: ReplaceableWaitingScheduledRun,
+) {
+  const skipped = await skipReplacedWaitingRunInTransaction(tx, {
+    ...waiting,
+    controlLockTimeoutMs: REPLACE_WAITING_RUN_LOCK_TIMEOUT_MS,
+  });
+  if (!skipped) return null;
+  return await stopSessionWorkstreamInTransaction(tx, {
+    accountId: waiting.accountId,
+    workspaceId: waiting.workspaceId,
+    sessionId: waiting.sessionId,
+    actor: { type: "service", subjectId: "scheduler" },
+    operationKey: `scheduled-run-replaced:${waiting.runId}`,
+    expectOnlyReply: true,
+    keepCapacityWaitNotice: true,
+  });
+}
+
+/** Rolls a replacement back when the newer occurrence was not accepted. */
+class NewerOccurrenceRefused extends Error {}
+
+/**
+ * Replace a waiting run and accept the newer occurrence in one transaction,
+ * for a newer one that can only be accepted once the older gave way. Null
+ * changes nothing: the older run keeps waiting because it started meanwhile,
+ * `accept` returned null (refused), or something failed (`onError` hears why).
+ * `accept` may run again on a transient conflict, so it must only use its `tx`.
+ */
+export async function acceptInPlaceOfWaitingScheduledRun<T>(
+  deps: Parameters<typeof stopArchivedSessionWork>[0],
+  waiting: ReplaceableWaitingScheduledRun,
+  accept: (tx: Database) => Promise<T | null>,
+  onError: (runId: string, error: unknown) => void,
+): Promise<T | null> {
+  try {
+    const result = await runSessionCommandPersistenceTransaction(
+      deps,
+      { workspaceId: waiting.workspaceId },
+      {
+        stage: "session_commands.scheduled_run_replaced",
+        eventTypes: ["session.status.changed", "turn.cancelled"],
+        transaction: async (tx) => {
+          const stopped = await replaceWaitingScheduledRunInTransaction(tx, waiting);
+          if (!stopped) return null;
+          const accepted = await accept(tx);
+          if (accepted === null) throw new NewerOccurrenceRefused();
+          return { stopped, accepted };
+        },
+      },
+    );
+    if (!result) return null;
+    scheduleHumanControlPostCommit(deps, waiting.workspaceId, result.stopped, "stop");
+    return result.accepted;
+  } catch (error) {
+    if (!(error instanceof NewerOccurrenceRefused)) onError(waiting.runId, error);
+    return null;
+  }
 }
 
 /**

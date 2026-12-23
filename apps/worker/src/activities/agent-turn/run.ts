@@ -99,6 +99,7 @@ import {
 import { createCodexRequestContext } from "./provider-requests/codex";
 import { createProviderRequestLanes } from "./provider-requests/lanes";
 import { createXaiCoreAuthorization } from "./provider-requests/xai";
+import { createReplacedRunWaitNotice } from "./replaced-run-wait-notice";
 import { prepareRunCredentials } from "./run-credentials";
 import { createSameTurnRepositoryAttach } from "./same-turn-repository-attach";
 import {
@@ -400,6 +401,12 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       assertRecoveryWindow();
     };
 
+    const replacedRunWaitNotice = createReplacedRunWaitNotice({
+      db,
+      bus,
+      observability,
+      workspaceId: input.workspaceId,
+    });
     const runClaimedTurn = async (): Promise<RunAgentTurnResult> => {
       // A heartbeat timeout tells the engine this worker is gone. The claim
       // reads and writes the database many times, so under a saturated
@@ -517,6 +524,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         claimedModelUsageSourceKeys,
         emittedModelUsageSourceKeys,
       } = claimed.ok;
+      replacedRunWaitNotice.runId = turn.scheduledTaskRunId;
       // A stored session (or a shared-box child inheriting its parent's backend)
       // may name a host backend this deployment does not serve. Refuse it here,
       // against the worker's own settings, before any phase below can build a
@@ -659,6 +667,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               if ("exit" in claudeCapacity) return claudeCapacity.exit;
             }
           }
+
+          // A turn on an API key can still wait for its provider later on.
+          if (billingState.isExternallyBilledTurn) await replacedRunWaitNotice.clear();
 
           let selectedCapabilitySettings = capabilitySettings;
           let claudeCoreAuthorization: ClaudeCoreRequestAuthorization | null = null;
@@ -1789,7 +1800,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     try {
       // A worker shutdown hands the attempt off even when the run is parked in
       // a wait that never observes cancellation; see untilWorkerShutdown.
-      return await untilWorkerShutdown(cancellationSignal, runClaimedTurn());
+      return await replacedRunWaitNotice.settle(
+        await untilWorkerShutdown(cancellationSignal, runClaimedTurn()),
+      );
     } catch (error) {
       // Stop new external wait mutations before asynchronous failure
       // persistence. Do not drain here: the original failure/cancellation and
@@ -1819,7 +1832,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         flushRuntimeBatcher,
         acknowledgeLostAttemptOwnership,
         acknowledgeRecoveryQuiescence,
-      });
+      }).then(replacedRunWaitNotice.settle);
     } finally {
       finalizationStarted = true;
       if (codexEntitlementPreparation) await Promise.allSettled([codexEntitlementPreparation]);

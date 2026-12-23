@@ -12,10 +12,14 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  ensureCanonicalHumanIdentityForAuthUser,
+  getCanonicalHumanExactLoginBindingForAuthUser,
+  getCanonicalHumanIdentityProjection,
   initializeSessionStartAtomically,
   listScheduledTaskRuns,
   mutateSessionControlInTransaction,
   requestSessionTurnRecovery,
+  synchronizeCanonicalHumanLoginBindings,
   withWorkspaceSubjectSessionActivityRls,
 } from "@opengeni/db";
 import {
@@ -24,6 +28,7 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
+import { createReplacedRunWaitNotice } from "../src/activities/agent-turn/replaced-run-wait-notice";
 import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
@@ -57,8 +62,7 @@ function settings() {
   });
 }
 
-async function fixture() {
-  const subjectId = `user:scheduled-waiting-run:${crypto.randomUUID()}`;
+async function fixture(subjectId = `user:scheduled-waiting-run:${crypto.randomUUID()}`) {
   const access = await bootstrapWorkspace(app.db, {
     accountExternalSource: "scheduled-waiting-run",
     accountExternalId: crypto.randomUUID(),
@@ -76,6 +80,40 @@ async function fixture() {
     (account_id, subject_id, status, personal_workspace_id)
     values (${grant.accountId}, ${subjectId}, 'active', ${personal!.id})`;
   return { accountId: grant.accountId, workspaceId: grant.workspaceId!, subjectId, grant };
+}
+
+/** A fixture whose owner has the phone app signed in. */
+async function fixtureWithPhone() {
+  const userId = crypto.randomUUID();
+  await shared.admin`insert into auth_users (id, name, email, email_verified)
+    values (${userId}, 'Owner', ${`owner-${userId}@example.test`}, true)`;
+  await shared.admin`insert into auth_identities
+    (id, user_id, account_id, provider_id, created_at, updated_at)
+    values (${crypto.randomUUID()}, ${userId}, ${userId}, 'credential', now(), now())`;
+  await ensureCanonicalHumanIdentityForAuthUser(app.db, userId);
+  await synchronizeCanonicalHumanLoginBindings(app.db, userId);
+  const { activeIdentity } = await getCanonicalHumanIdentityProjection(app.db, userId);
+  const binding = await getCanonicalHumanExactLoginBindingForAuthUser(app.db, {
+    authUserId: userId,
+    providerId: "credential",
+  });
+  const authSessionId = crypto.randomUUID();
+  await shared.admin`insert into auth_sessions
+    (id, user_id, token, expires_at, user_agent, identity_id, identity_revision, auth_revision,
+      login_binding_id, login_binding_revision)
+    values (${authSessionId}, ${userId}, ${crypto.randomUUID()}, now() + interval '7 days',
+      'OpenGeni app (iOS)', ${activeIdentity.id}, ${activeIdentity.identityRevision},
+      ${activeIdentity.authRevision}, ${binding.id}, ${binding.revision})`;
+  await shared.admin`insert into opengeni_private.native_push_devices
+    (auth_session_id, subject_id, platform, app_id, environment, token, rules)
+    values (${authSessionId}, ${`user:${userId}`}, 'ios', 'ai.opengeni.app', 'development',
+      ${crypto.randomUUID().replace(/-/g, "")}, array['agent'])`;
+  const pushes = async () =>
+    (
+      await shared.admin`select 1 from opengeni_private.native_push_deliveries
+      where auth_session_id = ${authSessionId}`
+    ).length;
+  return { ctx: await fixture(`user:${userId}`), pushes };
 }
 type Ctx = Awaited<ReturnType<typeof fixture>>;
 
@@ -235,6 +273,23 @@ async function parkAttempt(
   expect(parked.action).toBe("recovering");
 }
 
+async function pauseChat(ctx: Ctx, sessionId: string) {
+  await withWorkspaceSubjectSessionActivityRls(
+    app.db,
+    ctx.workspaceId,
+    ctx.subjectId,
+    async (tx) =>
+      await mutateSessionControlInTransaction(tx, {
+        accountId: ctx.accountId,
+        workspaceId: ctx.workspaceId,
+        sessionId,
+        actor: { type: "human", subjectId: ctx.subjectId },
+        action: "pause",
+        operationKey: crypto.randomUUID(),
+      }),
+  );
+}
+
 /** The schedule's runs, oldest first. */
 async function runs(ctx: Ctx, taskId: string) {
   return (await listScheduledTaskRuns(app.db, ctx.workspaceId, taskId))
@@ -279,6 +334,26 @@ async function replace(ctx: Ctx, taskId: string, newerRunId: string) {
   return { replaced, failures };
 }
 
+/** What the turn worker does once a claimed scheduled run ends with `status`. */
+async function endAttempt(ctx: Ctx, runId: string, status: "idle" | "waiting_capacity") {
+  const notice = createReplacedRunWaitNotice({
+    db: app.db,
+    bus,
+    observability: { warn: (_message: string, detail: unknown) => warnings.push(detail) },
+    workspaceId: ctx.workspaceId,
+  } as unknown as Parameters<typeof createReplacedRunWaitNotice>[0]);
+  notice.runId = runId;
+  await notice.settle({ status, turnId: runId, attemptId: runId });
+}
+
+/** The schedule's prompts a model would read in this chat. */
+async function promptsInHistory(sessionId: string) {
+  const [row] = await shared.admin<Array<{ count: number }>>`
+    select count(*)::int as count from session_history_items
+    where session_id = ${sessionId} and active and item::text like '%Check the queue%'`;
+  return row!.count;
+}
+
 /** Chats whose inbox notice says the reply is waiting for capacity. */
 async function openWaitNotices(ctx: Ctx) {
   const rows = await shared.admin<Array<{ session_id: string }>>`
@@ -294,10 +369,9 @@ describe("a schedule that starts a new chat per run", () => {
       const task = await schedule(ctx);
       for (let occurrence = 0; occurrence < 4; occurrence += 1) {
         await fire(ctx, task.id);
-        // A replaced run no longer tells its owner that it will be answered.
-        expect(await openWaitNotices(ctx)).toEqual([]);
         const newest = (await runs(ctx, task.id)).at(-1)!.sessionId!;
         await park(ctx, newest, resource);
+        // The newest run's notice took the replaced one's place.
         expect(await openWaitNotices(ctx)).toEqual(resource === "model" ? [newest] : []);
       }
       expect(await outcomes(ctx, task.id)).toEqual([
@@ -340,6 +414,56 @@ describe("a schedule that starts a new chat per run", () => {
       "dispatched",
       "skipped:scheduled_session_not_idle",
     ]);
+  });
+
+  test("with overlap skip, a refused new chat keeps the older run waiting", async () => {
+    const ctx = await fixture();
+    const task = await schedule(ctx, { overlapPolicy: "skip" });
+    await fire(ctx, task.id);
+    const first = (await runs(ctx, task.id))[0]!;
+    await park(ctx, first.sessionId!);
+    warnings.length = 0;
+    await shared.admin.unsafe(`
+      create function refuse_run_chat() returns trigger language plpgsql as $$
+      begin raise exception 'refused by test' using errcode = '42501'; end $$;
+      create trigger refuse_run_chat before insert on sessions
+        for each row execute function refuse_run_chat();`);
+    try {
+      await fire(ctx, task.id);
+    } finally {
+      await shared.admin.unsafe(`drop trigger refuse_run_chat on sessions;
+        drop function refuse_run_chat();`);
+    }
+    expect(await outcomes(ctx, task.id)).toEqual([
+      "dispatched",
+      "skipped:scheduled_session_not_idle",
+    ]);
+    expect(await chatState(first.sessionId!)).toMatchObject({
+      active: "waiting_capacity",
+      waiters: 1,
+    });
+    expect(warnings.splice(0)).toHaveLength(1);
+    await fire(ctx, task.id);
+    expect((await outcomes(ctx, task.id)).at(0)).toBe(`skipped:${REPLACED}`);
+    expect((await outcomes(ctx, task.id)).at(-1)).toBe("dispatched");
+  });
+
+  test("with overlap skip, a manual run at work keeps both it and the older waiting run", async () => {
+    const ctx = await fixture();
+    const task = await schedule(ctx, { overlapPolicy: "allow_concurrent" });
+    await fire(ctx, task.id);
+    const first = (await runs(ctx, task.id))[0]!;
+    await park(ctx, first.sessionId!);
+    await fire(ctx, task.id, "manual");
+    await mustClaim(ctx, (await runs(ctx, task.id))[1]!.sessionId!);
+    await shared.admin`update scheduled_tasks set overlap_policy = 'skip' where id = ${task.id}`;
+    await fire(ctx, task.id);
+    expect(await outcomes(ctx, task.id)).toEqual([
+      "dispatched",
+      "dispatched",
+      "skipped:scheduled_session_not_idle",
+    ]);
+    expect((await chatState(first.sessionId!)).active).toBe("waiting_capacity");
   });
 
   test("a run with the schedule's own goal is replaced and its goal stops", async () => {
@@ -410,20 +534,7 @@ describe("a schedule that starts a new chat per run", () => {
     await fire(ctx, task.id);
     const paused = (await runs(ctx, task.id))[2]!.sessionId!;
     await park(ctx, paused);
-    await withWorkspaceSubjectSessionActivityRls(
-      app.db,
-      ctx.workspaceId,
-      ctx.subjectId,
-      async (tx) =>
-        await mutateSessionControlInTransaction(tx, {
-          accountId: ctx.accountId,
-          workspaceId: ctx.workspaceId,
-          sessionId: paused,
-          actor: { type: "human", subjectId: ctx.subjectId },
-          action: "pause",
-          operationKey: crypto.randomUUID(),
-        }),
-    );
+    await pauseChat(ctx, paused);
     await fire(ctx, task.id);
     expect(await outcomes(ctx, task.id)).toEqual(Array(4).fill("dispatched"));
     expect(await outcomes(ctx, other.id)).toEqual(["dispatched"]);
@@ -431,6 +542,27 @@ describe("a schedule that starts a new chat per run", () => {
       expect(await chatState(sessionId)).toMatchObject({ active: "waiting_capacity", waiters: 1 });
     }
     expect((await chatState(paused)).active).toBe("recovering");
+  });
+
+  test("many paused chats never keep a waiting run from being replaced", async () => {
+    const ctx = await fixture();
+    const task = await schedule(ctx);
+    // It parks last, so it is older than every paused one.
+    await fire(ctx, task.id);
+    const oldest = (await runs(ctx, task.id))[0]!.sessionId!;
+    const { attemptId, turn } = await mustClaim(ctx, oldest);
+    for (let count = 0; count < 10; count += 1) {
+      await fire(ctx, task.id);
+      const paused = (await runs(ctx, task.id)).at(-1)!.sessionId!;
+      await park(ctx, paused, "sandbox");
+      await pauseChat(ctx, paused);
+    }
+    await parkAttempt(ctx, oldest, turn, attemptId, "sandbox");
+    await fire(ctx, task.id);
+    expect(await outcomes(ctx, task.id)).toEqual([
+      `skipped:${REPLACED}`,
+      ...Array(11).fill("dispatched"),
+    ]);
   });
 
   test("occurrences that race leave exactly the newest waiting, each older one skipped once", async () => {
@@ -551,6 +683,8 @@ describe("a schedule that continues one chat", () => {
       for (let occurrence = 0; occurrence < 3; occurrence += 1) {
         await fire(ctx, task.id);
         await park(ctx, sessionId);
+        // The run that finally starts is told to do the work once.
+        expect(await promptsInHistory(sessionId)).toBe(1);
       }
       expect(await outcomes(ctx, task.id)).toEqual([
         `skipped:${REPLACED}`,
@@ -563,6 +697,62 @@ describe("a schedule that continues one chat", () => {
         waiters: 1,
         open: 1,
       });
+    });
+  }
+
+  for (const overlapPolicy of ["buffer_one", "skip"] as const) {
+    test(`${overlapPolicy}: when the new occurrence is refused, the older run keeps waiting`, async () => {
+      const ctx = await fixture();
+      const sessionId = await idleChat(ctx);
+      const task = await schedule(ctx, { targetSessionId: sessionId, overlapPolicy });
+      await fire(ctx, task.id);
+      await park(ctx, sessionId);
+      // The chat is paused once the older run was stopped, before delivery.
+      await shared.admin.unsafe(`
+        create function pause_replaced_chat() returns trigger language plpgsql as $$
+        begin
+          update sessions set direct_control_state = 'paused',
+            control_version = control_version + 1000,
+            direct_pause_revision = control_version + 1000 where id = new.session_id;
+          return null;
+        end $$;
+        create trigger pause_replaced_chat after insert on session_events
+          for each row when (new.type = 'turn.cancelled') execute function pause_replaced_chat();`);
+      try {
+        await fire(ctx, task.id);
+      } finally {
+        await shared.admin.unsafe(`drop trigger pause_replaced_chat on session_events;
+          drop function pause_replaced_chat();`);
+      }
+      const [older, newer] = await outcomes(ctx, task.id);
+      expect(older).toBe("dispatched");
+      expect(newer).toBe(
+        overlapPolicy === "skip" ? "skipped:scheduled_session_waiting_capacity" : "dispatched",
+      );
+      expect(await chatState(sessionId)).toMatchObject({ active: "waiting_capacity", waiters: 1 });
+      expect(await promptsInHistory(sessionId)).toBe(1);
+      expect(warnings.splice(0)).toEqual([]);
+    });
+  }
+
+  for (const resource of ["model", "sandbox"] as const) {
+    test(`a run that parks on ${resource} capacity after the next one arrived still gives way`, async () => {
+      const ctx = await fixture();
+      const sessionId = await idleChat(ctx);
+      const task = await schedule(ctx, { targetSessionId: sessionId, overlapPolicy: "buffer_one" });
+      await fire(ctx, task.id);
+      const { attemptId, turn } = await mustClaim(ctx, sessionId);
+      await fire(ctx, task.id);
+      await parkAttempt(ctx, sessionId, turn, attemptId, resource);
+      expect(await outcomes(ctx, task.id)).toEqual(["dispatched", "dispatched"]);
+      await fire(ctx, task.id);
+      expect(await outcomes(ctx, task.id)).toEqual([
+        `skipped:${REPLACED}`,
+        `skipped:${REPLACED}`,
+        "dispatched",
+      ]);
+      await mustClaim(ctx, sessionId);
+      expect(await promptsInHistory(sessionId)).toBe(1);
     });
   }
 
@@ -594,4 +784,33 @@ describe("a schedule that continues one chat", () => {
       "pending",
     ]);
   });
+});
+
+describe("the owner's waiting notice", () => {
+  for (const sharedChat of [false, true]) {
+    test(`alerts the phone once in ${sharedChat ? "one chat" : "a new chat per run"} and clears when a run goes ahead`, async () => {
+      const { ctx, pushes } = await fixtureWithPhone();
+      const target = sharedChat ? await idleChat(ctx) : null;
+      const task = await schedule(ctx, target ? { targetSessionId: target } : {});
+      let newest = "";
+      for (let occurrence = 0; occurrence < 4; occurrence += 1) {
+        await fire(ctx, task.id);
+        const run = (await runs(ctx, task.id)).at(-1)!;
+        newest = run.sessionId!;
+        await park(ctx, newest);
+        await endAttempt(ctx, run.id, "waiting_capacity");
+        expect(await openWaitNotices(ctx)).toEqual([newest]);
+      }
+      expect(await pushes()).toBe(1);
+      // The next run gets its capacity at once: no notice outlives the wait.
+      await fire(ctx, task.id);
+      const run = (await runs(ctx, task.id)).at(-1)!;
+      await mustClaim(ctx, run.sessionId!);
+      expect(await openWaitNotices(ctx)).toEqual([newest]);
+      await endAttempt(ctx, run.id, "idle");
+      expect(await openWaitNotices(ctx)).toEqual([]);
+      expect(await pushes()).toBe(1);
+      expect(warnings.splice(0)).toEqual([]);
+    });
+  }
 });

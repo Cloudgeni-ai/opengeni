@@ -266,6 +266,11 @@ export async function stopSessionWorkstreamInTransaction(
      * `StopNeedsConfirmationError` with the counts.
      */
     expectOnlyReply?: boolean;
+    /**
+     * Leave the "waiting for capacity" notices of the stopped turns open: a
+     * newer scheduled run takes the wait over (`withdrawReplacedRunWaitNotice`).
+     */
+    keepCapacityWaitNotice?: boolean;
     /** Request-scoped callers bound the control prefix wait. */
     controlLockTimeoutMs?: number;
   },
@@ -697,7 +702,9 @@ export async function stopSessionWorkstreamInTransaction(
         occurredAt: now,
       });
       // A stopped reply that waited for capacity will not be answered later.
-      const waitNotice = capacityWaitNoticeWithdrawal(turn.metadata);
+      const waitNotice = input.keepCapacityWaitNotice
+        ? null
+        : capacityWaitNoticeWithdrawal(turn.metadata);
       if (waitNotice) {
         values.push({
           accountId: session.accountId,
