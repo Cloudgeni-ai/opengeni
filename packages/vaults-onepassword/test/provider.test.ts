@@ -100,10 +100,11 @@ async function fileText(
 
 describe("1Password adapter", () => {
   test("field names stay what earlier versions listed, so saved references keep their field", async () => {
-    // The mirror binds each listed name to the field listed under it on every
-    // sync, and turns U+0080-U+009F into "-" itself. Renumbering these fields
-    // here would point `Door/- (3)` at another field after a sync, a deploy
-    // or a rollback between versions.
+    // The mirror names new fields from these listed names (and, before
+    // migration 2133, renamed every field from them on each sync), and turns
+    // U+0080-U+009F into "-" itself. Renumbering these fields here would point
+    // `Door/- (3)` at another field after a sync, a deploy or a rollback
+    // between versions.
     const fake = createFakeOnePasswordSdk({
       vaults: [
         {
@@ -464,6 +465,124 @@ describe("1Password adapter", () => {
     expect(stored.fields.some((f) => f.id === "TOTP_abc")).toBe(false);
     expect(stored.notes).toBe("recovery codes inside");
     expect(stored.websites).toEqual([]);
+  });
+
+  describe("a field is changed by its id, never by a name another field may have", () => {
+    const door = "door0000000000000000000000";
+    const setup = (extra: Record<string, unknown> = {}) => {
+      const made = world();
+      const vault = made.fake.vaults.get(RW)!;
+      const login = vault.items.get("login0000000000000000000000")!;
+      vault.items.set(door, {
+        ...login,
+        id: door,
+        title: "Door",
+        websites: [],
+        // One of two "pin" fields was deleted: the mirror calls this "pin (2)".
+        fields: [{ id: "fb", title: "pin", fieldType: "Concealed", value: "b" }],
+        ...extra,
+      } as never);
+      const stored = () => vault.items.get(door)!;
+      const write = (
+        fields: Parameters<typeof made.provider.writeItem>[2]["fields"],
+        type: "login" | "note" = "login",
+      ) =>
+        made.provider.writeItem(made.ctx(), RW, {
+          externalItemId: door,
+          name: "Door",
+          type,
+          websites: [],
+          fields,
+        });
+      return { ...made, stored, write };
+    };
+
+    test("a new or removed field without an id leaves the listed one alone", async () => {
+      const { stored, write } = setup();
+      for (const field of [
+        { name: "pin", kind: "concealed", value: "new" },
+        { name: "PIN", kind: "concealed", remove: true },
+        { name: "pin", kind: "file", file: { name: "pin", bytes: new Uint8Array([1]) } },
+      ] as const) {
+        await expect(write([field])).rejects.toMatchObject({ code: "provider_conflict" });
+      }
+      expect(stored().fields.map(({ id, value }) => [id, value])).toEqual([["fb", "b"]]);
+      // Its id changes it, whatever it is called in the mirror.
+      await write([{ externalFieldId: "fb", name: "pin (2)", kind: "concealed", value: "b2" }]);
+      expect(stored().fields.map(({ id, title, value }) => [id, title, value])).toEqual([
+        ["fb", "pin", "b2"],
+      ]);
+    });
+
+    test("an id the item no longer has is not found, also when the name is listed", async () => {
+      const { stored, write } = setup();
+      for (const field of [
+        { externalFieldId: "fa", name: "pin", kind: "concealed", value: "new" },
+        { externalFieldId: "fa", name: "pin", kind: "concealed", remove: true },
+        { externalFieldId: "@file:gone", name: "pin", kind: "file", remove: true },
+      ] as const) {
+        await expect(write([field])).rejects.toMatchObject({ code: "provider_not_found" });
+      }
+      expect(stored().fields.map(({ id, value }) => [id, value])).toEqual([["fb", "b"]]);
+    });
+
+    test("a new field is not saved under a file field's name", async () => {
+      const { fake, stored, write } = setup();
+      await write([
+        { name: "cert", kind: "file", file: { name: "cert", bytes: new Uint8Array([1]) } },
+      ]);
+      const before = structuredClone(stored());
+      expect(before.files).toHaveLength(1);
+      for (const field of [
+        { name: "cert", kind: "concealed", value: "new" },
+        { name: "cert", kind: "concealed", remove: true },
+      ] as const) {
+        await expect(write([field])).rejects.toMatchObject({ code: "provider_conflict" });
+      }
+      expect(fake.vaults.get(RW)!.items.get(door)).toEqual(before);
+    });
+
+    test("a new field is not saved under the name of a derived SSH detail", async () => {
+      const { stored, write } = setup({
+        fields: [
+          {
+            id: "k",
+            title: "deploy",
+            fieldType: "SshKey",
+            value: "key",
+            details: { type: "SshKey", content: { fingerprint: "SHA256:x" } },
+          },
+        ],
+      });
+      await expect(
+        write([{ name: "fingerprint", kind: "concealed", value: "lost" }]),
+      ).rejects.toMatchObject({ code: "provider_conflict" });
+      expect(stored().fields).toHaveLength(1);
+    });
+
+    test("notes are filled when empty and otherwise changed by id only", async () => {
+      const { stored, write } = setup({
+        notes: "",
+        fields: [{ id: "fn", title: "notes", fieldType: "Concealed", value: "n" }],
+      });
+      // A field of the user's that is called "notes" is not the item's notes.
+      await write([{ externalFieldId: "fn", name: "notes", kind: "concealed", value: "n2" }]);
+      expect([stored().fields[0]!.value, stored().notes]).toEqual(["n2", ""]);
+      await expect(
+        write([{ name: "notes", kind: "concealed", value: "lost" }]),
+      ).rejects.toMatchObject({ code: "provider_conflict" });
+      const full = setup({ category: "SecureNote", notes: "keep", fields: [] });
+      for (const name of ["note", "notes"])
+        await expect(
+          full.write([{ name, kind: "concealed", value: "lost" }], "note"),
+        ).rejects.toMatchObject({ code: "provider_conflict" });
+      expect(full.stored().notes).toBe("keep");
+      await full.write(
+        [{ externalFieldId: "@notes", name: "note", kind: "concealed", value: "changed" }],
+        "note",
+      );
+      expect(full.stored().notes).toBe("changed");
+    });
   });
 
   test("writes to a read-only vault surface provider_permission_denied", async () => {

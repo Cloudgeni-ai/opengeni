@@ -339,9 +339,10 @@ function BillingOverview({
         {visibleBillingError ? (
           <div className="py-4">
             <BillingLoadFailure
-              title="Couldn't load the billing balance"
+              what="the billing balance"
               denied="You can't see the billing balance. Ask an organization owner for access."
               error={visibleBillingError}
+              retrying={visibleBillingLoading}
               onRetry={() => void refreshBilling()}
             />
           </div>
@@ -459,13 +460,14 @@ function BillingOverview({
         unavailable={
           subscriptions.error ? (
             <BillingLoadFailure
-              title="Couldn't load subscription options"
+              what="subscription options"
               denied="Ask an organization owner to manage subscriptions."
               error={
                 subscriptions.error instanceof Error
                   ? subscriptions.error
                   : new Error(String(subscriptions.error))
               }
+              retrying={subscriptions.retrying}
               onRetry={subscriptions.retry}
             />
           ) : null

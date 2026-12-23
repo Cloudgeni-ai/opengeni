@@ -193,8 +193,6 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "opengeni_private.make_room_for_retained_screenshot(uuid,uuid,bigint)": TENANT,
   "opengeni_private.mark_editable_artifact_live_outbox_published(text,text,integer,name)": DYNAMIC_NAMED,
   "opengeni_private.mark_session_turn_deltas_folded(uuid,uuid,integer,integer)": TENANT,
-  "opengeni_private.organization_retention_file_candidates(uuid,uuid)": TENANT,
-  "opengeni_private.organization_retention_object_candidates(uuid,uuid)": TENANT,
   "opengeni_private.prepare_scheduled_slack_bot_message(uuid,uuid,uuid,uuid,uuid,integer,text,text,text)": TENANT,
   "opengeni_private.project_inbox_for_session_event_v1()": TENANT_WRITE,
   "opengeni_private.put_editable_artifact_live_ticket(text,uuid,uuid,text,text,text,text,text,text,text,text,integer,text,boolean,integer,timestamp with time zone,timestamp with time zone,name)": DYNAMIC_NAMED,

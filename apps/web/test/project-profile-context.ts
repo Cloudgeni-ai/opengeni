@@ -14,6 +14,9 @@ import type { AppContextValue } from "@opengeni/react/app/app-context";
 import { SessionChannelProjectionAuthority } from "@opengeni/react/app/lib/session-pins";
 import type { Session } from "@opengeni/react/app/types";
 
+// The rail's own handlers use the real hook.
+export { useLatestCallback } from "@opengeni/react/app/app-context";
+
 export const workspaceId = "11111111-1111-4111-8111-111111111111";
 export const subjectId = "project-profile-preview";
 export const RAIL_DEFAULT_WIDTH = 288;

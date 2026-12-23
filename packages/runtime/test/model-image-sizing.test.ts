@@ -342,6 +342,36 @@ test("every sizer shares one projection of an image, computed once", async () =>
   expect(smaller).toMatchObject({ width: 1000, height: 750 });
 });
 
+test("images that fit are remembered without a copy of their data", async () => {
+  const size = createModelImageSizer(2000);
+  const megabyte = 1024 * 1024;
+  // Bytes after the end marker keep the picture valid and make each one 1 MB.
+  const small = await raster(32, 16).jpeg().toBuffer();
+  const image = (index: number) =>
+    Buffer.concat([small, Buffer.alloc(megabyte - small.length, index)]).toString("base64");
+  await size(image(0), "image/jpeg");
+  Bun.gc(true);
+  const before = process.memoryUsage().heapUsed;
+  for (let index = 1; index <= 40; index++) {
+    const data = image(index);
+    expect((await size(data, "image/jpeg")).data === data).toBe(true);
+  }
+  Bun.gc(true);
+  expect((process.memoryUsage().heapUsed - before) / megabyte).toBeLessThan(10);
+  // A hit gives the same answer as the first time, with the caller's own text.
+  const again = image(1);
+  const sized = await size(again, "image/jpeg");
+  expect(sized.data === again).toBe(true);
+  expect({ ...sized, data: "" }).toEqual({
+    data: "",
+    mediaType: "image/jpeg",
+    originalWidth: 32,
+    originalHeight: 16,
+    width: 32,
+    height: 16,
+  });
+});
+
 test("a new model object sends a long photo chat's request byte-identically without re-encoding the photos", async () => {
   const photos = await Promise.all([photo(), photo(), photo()]);
   const text = "lorem ipsum dolor sit amet consectetur adipiscing elit ".repeat(100);
