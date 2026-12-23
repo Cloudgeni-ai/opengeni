@@ -984,7 +984,6 @@
         "@opengeni/artifact-kernel-wasm-document": "workspace:*",
         "@opengeni/artifact-kernel-wasm-presentation": "workspace:*",
         "@opengeni/artifact-kernel-wasm-spreadsheet": "workspace:*",
-        "@opengeni/codex": "workspace:*",
         "@opengeni/deployment": "workspace:*",
         "fake-indexeddb": "^6.2.5",
         "happy-dom": "21.0.4",

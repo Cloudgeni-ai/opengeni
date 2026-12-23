@@ -99,6 +99,39 @@ async function fileText(
 }
 
 describe("1Password adapter", () => {
+  test("two fields whose names differ only in a control character get different names", async () => {
+    const fake = createFakeOnePasswordSdk({
+      vaults: [
+        {
+          id: RW,
+          title: "OpenGeni Test RW",
+          writable: true,
+          items: [
+            {
+              title: "Door",
+              category: "Login",
+              fields: [
+                { id: "first", title: "pin\u0085", fieldType: "Concealed", value: "1" },
+                { id: "second", title: "pin-", fieldType: "Concealed", value: "2" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const provider = createOnePasswordVaultProvider({
+      token: fakeServiceAccountToken(),
+      planTier: "family",
+      sdk: fake.sdk,
+      clientCache: new OnePasswordClientCache(),
+    });
+    const [item] = await provider.listItems(
+      { connectionId: crypto.randomUUID(), budget: createAttemptProviderBudget() },
+      RW,
+    );
+    expect(item?.fields.map(({ name }) => name)).toEqual(["pin-", "pin- (2)"]);
+  });
+
   test("mirrors metadata: categories, safe names, notes/document fields, no values, passkeys skipped", async () => {
     const { provider, ctx, fake } = world();
     const items = await provider.listItems(ctx(), RW);

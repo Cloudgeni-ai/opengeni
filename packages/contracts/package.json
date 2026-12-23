@@ -513,6 +513,10 @@
     "./repository-paths": {
       "types": "./src/repository-paths.ts",
       "default": "./src/repository-paths.ts"
+    },
+    "./codex-realtime-v3": {
+      "types": "./src/codex-realtime-v3.ts",
+      "default": "./src/codex-realtime-v3.ts"
     }
   },
   "publishConfig": {
