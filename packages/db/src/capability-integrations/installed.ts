@@ -27,6 +27,7 @@ export async function listInstalledApiIntegrations(
             subjectId,
             serverIds,
           ),
+        { sharedRead: true },
       )
     : await withWorkspaceRls(
         db,
@@ -38,6 +39,7 @@ export async function listInstalledApiIntegrations(
             undefined,
             serverIds,
           ),
+        { sharedRead: true },
       );
 }
 

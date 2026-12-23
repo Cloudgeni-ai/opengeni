@@ -1,4 +1,4 @@
-import { isGitHubGatewayApprovalId, listTurnGitHubGatewayApprovals } from "@opengeni/db";
+import { isGitHubGatewayApprovalId } from "@opengeni/db";
 import { CodemodeAttemptDispatcher } from "../../codemode-dispatcher";
 import {
   githubGatewayApproval,
@@ -34,6 +34,7 @@ export async function resumeStoredWork(run: TurnStream): Promise<RunAgentTurnRes
     humanInputResume,
     attachPendingUpdatesAfterOpenSuffix,
     agent,
+    storedWorkReads,
   } = run.deps;
   // Recover committed waits/results before any model dispatch, including crash replacement.
   // A new attempt uses its own signed caller; origin provenance never changes.
@@ -52,18 +53,14 @@ export async function resumeStoredWork(run: TurnStream): Promise<RunAgentTurnRes
     trigger.type === "user.approvalDecision"
       ? (trigger.payload as { approvalId: string }).approvalId
       : undefined,
+    () => storedWorkReads.codemodeApprovals.take(),
     async () => {
       eventing.preparedTools?.startDeferredPreparation?.();
       await eventing.toolPreparationReady;
       return eventing.codemodeDispatcher;
     },
   );
-  const gatewayRequests = await listTurnGitHubGatewayApprovals(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: run.activeTurnId,
-  });
+  const gatewayRequests = await storedWorkReads.gatewayApprovals.take();
   run.codemodeContinuationNote =
     [
       programmaticContinuationNote(codemodeOperations),
