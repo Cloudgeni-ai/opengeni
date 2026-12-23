@@ -16,6 +16,7 @@ import {
   codexSubscriptionAuthorityV2ForAcceptanceInTransaction,
   completeSubscriptionCoreCodexResetRedemption,
   countSubscriptionCoreCodexTurnRefusals,
+  settleSubscriptionTurnCapacityRefusal,
   createDb,
   createSession,
   ensureManagedAccessForUser,
@@ -2517,7 +2518,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     void other;
   });
 
-  test("only refusals that are not about capacity count toward the turn's failover bound", async () => {
+  test("a refusal of an account held back for capacity does not count toward the turn's failover bound", async () => {
     const org = await organization();
     const first = await sharedConnection(org, "count-a");
     const second = await sharedConnection(org, "count-b");
@@ -2526,12 +2527,23 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     const placed = await place(turn);
     if (placed.kind !== "run") throw new Error("expected placement");
     const ref = leaseOf(turn, placed.connectionId);
-    for (const kind of ["quota", "quota"]) {
+    const settle = async (connectionId: string) =>
+      await settleSubscriptionTurnCapacityRefusal(
+        client!.db,
+        turn.identity,
+        connectionId,
+        undefined,
+      );
+    // Not held back yet: each quota refusal counts.
+    for (const repeats of [1, 2]) {
       expect(
-        await recordSubscriptionCoreCodexTurnFailure(client!.db, turn.identity, ref, { kind }),
+        await recordSubscriptionCoreCodexTurnFailure(client!.db, turn.identity, ref, {
+          kind: "quota",
+        }),
       ).toBe(true);
+      expect(await settle(placed.connectionId)).toEqual({ heldBack: false, repeats });
     }
-    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(0);
+    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(2);
     // Re-place the same attempt on the other connection and refuse there too.
     const other = placed.connectionId === first ? second : first;
     await exhaust(org, placed.connectionId, Date.now() + 60_000);
@@ -2548,7 +2560,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
         },
       ),
     ).toBe(true);
-    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(1);
+    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(3);
     // A quota refusal by that same connection leaves its earlier one counted.
     expect(
       await recordSubscriptionCoreCodexTurnFailure(
@@ -2558,7 +2570,9 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
         { kind: "quota" },
       ),
     ).toBe(true);
-    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(1);
+    await exhaust(org, other, Date.now() + 60_000);
+    expect(await settle(other)).toEqual({ heldBack: true, repeats: 1 });
+    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(3);
   });
 
   test("compaction since the last model call releases a warm automatic binding", async () => {

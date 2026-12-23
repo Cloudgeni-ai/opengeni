@@ -246,7 +246,10 @@ describe("SuperGrok refusal settlement on the core", () => {
 
   test("a rate limit is recorded against the leased connection and the same turn re-places", async () => {
     const runtime = coreRuntime({ refusals: 1 });
-    spy(db, "countSubscriptionTurnCapacityRefusals").mockResolvedValue(1);
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: true,
+      repeats: 1,
+    });
     const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
       action: "recovering",
       events: [],
@@ -337,7 +340,10 @@ describe("SuperGrok refusal settlement on the core", () => {
       refusals: 4,
       steps: 8,
     });
-    spy(db, "countSubscriptionTurnCapacityRefusals").mockResolvedValue(1);
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: true,
+      repeats: 1,
+    });
     const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
       action: "recovering",
       events: [],
@@ -355,7 +361,7 @@ describe("SuperGrok refusal settlement on the core", () => {
 
   test("the same account out of capacity again pauses the turn before it asks once more", async () => {
     coreRuntime({ refusals: 0 });
-    const counted = spy(db, "countSubscriptionTurnCapacityRefusals");
+    const counted = spy(db, "settleSubscriptionTurnCapacityRefusal");
     const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
       action: "recovering",
       events: [],
@@ -366,7 +372,7 @@ describe("SuperGrok refusal settlement on the core", () => {
       [3, 2_000],
       [40, 60_000],
     ] as const) {
-      counted.mockResolvedValue(refusals);
+      counted.mockResolvedValue({ heldBack: true, repeats: refusals });
       const { deps } = failureDeps(marked(429), core());
       expect(await settleTurnFailure(deps as never)).toMatchObject({
         status: "recovering",
@@ -374,6 +380,23 @@ describe("SuperGrok refusal settlement on the core", () => {
       });
       expect(recovery.mock.calls.at(-1)![2]).toMatchObject({ retryAfterMs: delay });
     }
+  });
+
+  test("an account that says it is out but is not held back uses up the bound", async () => {
+    coreRuntime({ refusals: SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT });
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: false,
+      repeats: 4,
+    });
+    const recovery = spy(db, "requestSessionTurnRecovery");
+    spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    const { deps, settle } = failureDeps(marked(429), core());
+    expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
+    expect(recovery).not.toHaveBeenCalled();
+    expect(settle.mock.calls[0]![0]).toMatchObject({
+      events: [{ type: "turn.failed", payload: { code: "subscription_failover_exhausted" } }, {}],
+    });
   });
 
   test("the refusal that reaches the shared bound fails the turn with SuperGrok copy", async () => {

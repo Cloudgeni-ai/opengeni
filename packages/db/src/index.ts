@@ -935,8 +935,8 @@ export {
 } from "./subscription-core/serving-policy";
 export { readSubscriptionHistoryProvenance } from "./subscription-core/serving-runtime";
 export {
-  countSubscriptionTurnCapacityRefusals,
   isSubscriptionCapacityRefusal,
+  settleSubscriptionTurnCapacityRefusal,
 } from "./subscription-core/turn-refusals";
 export * from "./session-usage-limits";
 export * from "./boot-connect";

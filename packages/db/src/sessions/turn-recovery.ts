@@ -19,7 +19,10 @@ import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 import { sessionAttemptPendingWritersSql } from "../session-attempt-writers";
 import { SessionControlInvariantError } from "../session-control/errors";
 import { closeSessionTurnAttemptInTransaction } from "../session-control/attempts";
-import { evaluateSessionControl } from "../session-control/effective-control";
+import {
+  evaluateSessionControl,
+  sessionHasOwnOpenInterruption,
+} from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { liveSessionHistoryItem } from "../session-history-live";
 import { projectSessionRealtimeDelegationTerminalInTransaction } from "../session-realtime-ledger";
@@ -910,7 +913,13 @@ async function recoverSessionOwner(
           turn.metadata?.[SANDBOX_SETUP_OUTCOME_UNKNOWN_METADATA_KEY] !== undefined ||
           turn.metadata?.[SANDBOX_SETUP_RECOVERY_EXHAUSTED_METADATA_KEY] !== undefined ||
           turn.metadata?.[SANDBOX_LIFECYCLE_WAIT_METADATA_KEY] !== undefined ||
-          effectiveControl.settlement !== null
+          // This session's own interruptions only: a descendant that is still
+          // stopping must not keep this turn from being recovered.
+          (await sessionHasOwnOpenInterruption(
+            tx as unknown as Database,
+            workspaceId,
+            input.sessionId,
+          ))
         )
           return { action: "stale", events: [], turnStatus, activeTurnId: session.activeTurnId };
         if (!proof.activitySettled) return { action: "pending", events: [] };

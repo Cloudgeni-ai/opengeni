@@ -65,7 +65,7 @@ import {
   withRlsContext,
   withSessionRlsActorContext,
   type DbClient,
-  countSubscriptionTurnCapacityRefusals,
+  settleSubscriptionTurnCapacityRefusal,
   type SubscriptionCoreWaiterProvider,
 } from "../../src";
 import { enqueueSessionTurnForTest } from "../../src/session-turn-fixtures";
@@ -1112,6 +1112,30 @@ export function describeSubscriptionCoreConformance<Credential>(
    * connection; any other one (a refused or reset socket, a body that is not
    * the upstream's) is a harness fault and fails the call with its cause.
    */
+  /** What the failover does right after a refusal that said "out of capacity". */
+  const settleCapacity = async (turn: Turn, connectionId: string, now = Date.now()) =>
+    await settleSubscriptionTurnCapacityRefusal(
+      db(),
+      turn.identity,
+      connectionId,
+      turn.productModelId,
+      now,
+    );
+
+  /** The turn's model answers with output. */
+  async function modelAnswers(turn: Turn): Promise<void> {
+    const appended = await appendSessionEventsForTurnAttempt(
+      db(),
+      turn.identity.workspaceId,
+      turn.identity.sessionId,
+      turn.identity.turnId,
+      turn.executionGeneration,
+      turn.attemptId,
+      [{ type: "agent.model.request", payload: { phase: "completed", meaningfulOutput: true } }],
+    );
+    expect(appended.accepted).toBe(true);
+  }
+
   async function callUpstream(
     turn: Turn,
     connectionId: string,
@@ -3478,11 +3502,13 @@ export function describeSubscriptionCoreConformance<Credential>(
         connectionId: other,
         previousConnectionId: first.connectionId,
       });
+      // Counted until it is known that the connection is held back for it.
+      expect(await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity)).toBe(1);
+      expect(await settleCapacity(turn, first.connectionId)).toEqual({
+        heldBack: true,
+        repeats: 1,
+      });
       expect(await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity)).toBe(0);
-      expect(
-        await countSubscriptionTurnCapacityRefusals(db(), turn.identity, first.connectionId),
-      ).toBe(1);
-      expect(await countSubscriptionTurnCapacityRefusals(db(), turn.identity, other)).toBe(0);
       expect(await callUpstream(turn, other, [])).toBeNull();
       await expectForeignUntouched(org);
     });
@@ -6382,11 +6408,69 @@ export function describeSubscriptionCoreConformance<Credential>(
             [{ kind: "budget_exhausted", resetsAt: now + 3_600_000 }],
             now,
           );
+          expect(await settleCapacity(turn, placed.connectionId, now)).toMatchObject({
+            heldBack: true,
+          });
         }
         expect(new Set(refused)).toEqual(new Set(connections));
         expect(await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity)).toBe(0);
         expect(await placeChecked(turn, new Date(now))).toMatchObject({ kind: "wait" });
         expect((await arm(turn)).action).toBe("waiting");
+      });
+
+      test("SUB-FAIL-11: an account that says it is out but would be chosen again counts toward the bound", async () => {
+        const org = await organization();
+        const connection = await sharedConnection(org, `again-${crypto.randomUUID()}`);
+        const turn = await runningTurn(org);
+        const refused = async () => {
+          expect(await placeChecked(turn)).toMatchObject({ kind: "run", connectionId: connection });
+          await callUpstream(turn, connection, [{ kind: "rate_limited", retryAfterSeconds: 30 }]);
+          // Nothing holds it back, as when its reset has already passed.
+          await admin()`delete from subscription_connection_quota
+            where connection_id = ${connection}::uuid`;
+          return await settleCapacity(turn, connection);
+        };
+        for (let count = 1; count <= 4; count++) {
+          expect(await refused()).toEqual({ heldBack: false, repeats: count });
+          expect(await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity)).toBe(
+            count,
+          );
+        }
+      });
+
+      test("SUB-FAIL-11: refusals before the model's latest answer no longer count", async () => {
+        const org = await organization();
+        const a = await sharedConnection(org, `before-a-${crypto.randomUUID()}`);
+        const b = await sharedConnection(org, `before-b-${crypto.randomUUID()}`);
+        const turn = await runningTurn(org);
+        const count = async () =>
+          await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity);
+        const first = await placeChecked(turn);
+        if (first.kind !== "run") throw new Error("expected a run");
+        const other = first.connectionId === a ? b : a;
+        await callUpstream(turn, first.connectionId, [{ kind: "forbidden" }]);
+        expect(await count()).toBe(1);
+        expect(await placeChecked(turn)).toMatchObject({ kind: "run", connectionId: other });
+        await modelAnswers(turn);
+        expect(await count()).toBe(0);
+        await callUpstream(turn, other, [{ kind: "forbidden" }]);
+        expect(await count()).toBe(1);
+        // The receipts still hold every refusal of the turn's life.
+        const [receipts] = await admin()<{ rows: number }[]>`
+          select count(*)::int as rows from subscription_turn_failures
+          where turn_id = ${turn.identity.turnId}::uuid`;
+        expect(receipts!.rows).toBe(2);
+        // A model request without output is no progress.
+        await appendSessionEventsForTurnAttempt(
+          db(),
+          turn.identity.workspaceId,
+          turn.identity.sessionId,
+          turn.identity.turnId,
+          turn.executionGeneration,
+          turn.attemptId,
+          [{ type: "agent.model.request", payload: { phase: "completed" } }],
+        );
+        expect(await count()).toBe(1);
       });
 
       test("a turn's own Pause keeps it from arming, and says so", async () => {

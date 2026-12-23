@@ -1219,11 +1219,15 @@ always stays after them.
   per turn (at most three switches)**, counted over every refusal by any
   account including repeats (the receipt keeps a per-connection `refusals`
   count), so a turn cannot alternate between failing accounts (SUB-FAIL-11).
-  A refusal that says the account is out of capacity does not count
-  (`capacityRefusals` in the same receipt): it keeps placement off that
-  account until its reset, so a long turn may outlive any number of accounts
-  and waits once none is left. When one account keeps being chosen and says so
-  again, the next attempt pauses for a second, doubling up to a minute.
+  The count starts afresh when the turn's model answers with output: each
+  receipt keeps the point it belongs to (`progress`) next to its `counted`
+  refusals. A refusal that says the account is out of capacity stops counting
+  once the account's stored health keeps placement off it
+  (`settleSubscriptionTurnCapacityRefusal`), so a long turn may outlive any
+  number of accounts and waits once none is left. An account that would be
+  chosen again at once stays counted. When one account says so again
+  (`capacityRefusals`), the next attempt pauses for a second, doubling up to a
+  minute.
   The recovery detail keeps the legacy switch counters (`failoverCount` n of
   `maxFailovers` 3); the refusal that reaches the bound fails the turn with
   `subscription_failover_exhausted`, `refusals: 4, maxRefusals: 4`, and an
@@ -7608,8 +7612,8 @@ the turn's `subscription_turn_failures` for one provider, and the limit is
 four refusals on every provider. The bound becomes one count across all
 providers of the turn (`countSubscriptionCoreTurnRefusalsAcrossProviders`).
 Read `subscription_turn_failures` directly under the accepted-turn gate,
-using the existing `recovery_evidence.refusals` aggregation (less its
-`capacityRefusals`) but no provider or switch filter. Do not sum calls to the per-provider helper: it returns
+using each receipt's counted refusals (`countedSubscriptionTurnRefusalsSql`)
+but no provider or switch filter. Do not sum calls to the per-provider helper: it returns
 null when that provider is held, which must not erase prior refusals.
 
 Add one only for a committed revision whose serving provider or model

@@ -11,18 +11,18 @@
  * a durable wait when nothing can serve it. An explicit choice never fails
  * over: its placement waits on the chosen account.
  *
- * An account that is out of capacity never fails the turn: a long turn may
- * meet any number of them, and once none is left its placement waits. Every
- * other refusal of the turn, by any account, counts toward the per-turn
- * bound, so a turn cannot alternate between failing accounts forever; the
- * refusal that reaches the bound fails the turn with typed copy and leaves
- * the session usable.
+ * An account that is out of capacity, and is held back for it, never fails the
+ * turn: a long turn may meet any number of them, and once none is left its
+ * placement waits. Every other refusal since the model last answered, by any
+ * account, counts toward the turn's bound, so a turn cannot alternate between
+ * failing accounts forever; the refusal that reaches the bound fails the turn
+ * with typed copy and leaves the session usable.
  */
 import {
-  countSubscriptionTurnCapacityRefusals,
   isSubscriptionCapacityRefusal,
   requestSessionTurnRecovery,
   readSubscriptionCoreTurnFailoverBudget,
+  settleSubscriptionTurnCapacityRefusal,
   SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT,
   type Database,
   type SubscriptionCoreTurnIdentity,
@@ -61,16 +61,24 @@ export type CoreFailoverBinding = {
  * the pre-dispatch fence (recorded by this or any other turn's refusal; the
  * turn's authority over the source is intact).
  */
-export type CoreFailoverRefusal = { kind: string; unbounded: boolean } | CoreSourceLifecycleRefusal;
+export type CoreFailoverRefusal =
+  | {
+      kind: string;
+      unbounded: boolean;
+      /** The refused model, when only it was refused. */
+      modelId?: string;
+    }
+  | CoreSourceLifecycleRefusal;
 
 /** A source state met before a request was admitted: no refusal of this turn to record or count. */
 export type CoreSourceLifecycleRefusal = "source_disconnected" | "source_unavailable";
 
 /**
- * Refusals one turn may take before it stops: at most three in-turn switches
+ * Refusals one turn may take in a row before it stops: at most three in-turn switches
  * (the contract and design require a bound but do not fix it; this is the
- * small fixed bound chosen for M3, see design 5.1.1 "PR 2a"). Refusals that
- * mean "out of capacity" are not counted.
+ * small fixed bound chosen for M3, see design 5.1.1 "PR 2a"). The count starts
+ * afresh when the model answers, and leaves out accounts held back because
+ * they are out of capacity.
  */
 export const SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT = 4;
 
@@ -164,7 +172,17 @@ export async function failOverCoreSubscriptionTurn(
   // A source state met before dispatch is not this turn's refusal: it records
   // no receipt and takes no refusal budget. The serving bound still applies.
   const lifecycle = typeof refusal === "string";
-  const outOfCapacity = !lifecycle && isSubscriptionCapacityRefusal(refusal.kind);
+  // Unreadable: treated as held back, with a pause, as placement decides anyway.
+  const capacity =
+    !lifecycle && isSubscriptionCapacityRefusal(refusal.kind)
+      ? await settleSubscriptionTurnCapacityRefusal(
+          db,
+          core.identity,
+          core.connectionId,
+          refusal.modelId ?? core.productModelId,
+        ).catch(() => null)
+      : undefined;
+  const outOfCapacity = capacity !== undefined && capacity?.heldBack !== false;
   const refusals = lifecycle
     ? null
     : await binding.countRefusals(db, core.identity).catch(() => null);
@@ -233,13 +251,8 @@ export async function failOverCoreSubscriptionTurn(
     return claimedResult({ status: "idle" });
   }
 
-  const continueDelayMs = outOfCapacity
-    ? capacityRepeatDelayMs(
-        await countSubscriptionTurnCapacityRefusals(db, core.identity, core.connectionId).catch(
-          () => null,
-        ),
-      )
-    : 0;
+  const continueDelayMs =
+    capacity === undefined ? 0 : capacityRepeatDelayMs(capacity?.repeats ?? null);
   const recovery = await requestSessionTurnRecovery(db, input.workspaceId, {
     sessionId: input.sessionId,
     turnId,

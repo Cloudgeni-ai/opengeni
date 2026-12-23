@@ -2199,7 +2199,10 @@ describe("core Codex failure settlement", () => {
   ] as const)(
     "%s records against the core connection and re-places the same turn",
     async (label, makeError) => {
-      spy(db, "countSubscriptionTurnCapacityRefusals").mockResolvedValue(1);
+      spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+        heldBack: true,
+        repeats: 1,
+      });
       const quota = spy(db, "recordSubscriptionCoreCodexQuotaObservation").mockResolvedValue(true);
       const failure = spy(db, "recordSubscriptionCoreCodexTurnFailure").mockResolvedValue(true);
       spy(db, "countSubscriptionCoreCodexTurnRefusals").mockResolvedValue(1);
@@ -2297,7 +2300,10 @@ describe("core Codex failure settlement", () => {
     });
     spy(db, "quarantineSubscriptionCoreCodexConnection").mockResolvedValue(true);
     // The same count never fails a turn whose account is only out of capacity.
-    spy(db, "countSubscriptionTurnCapacityRefusals").mockResolvedValue(1);
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: true,
+      repeats: 1,
+    });
     recovery.mockResolvedValue({ action: "recovering", events: [] } as never);
     spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
     const exhausted = failureDeps(usageCap(), core);

@@ -79,10 +79,9 @@ import {
 } from "./provider";
 import { projectSubscriptionCoreWait, type SubscriptionCoreWaitPresentation } from "./wait-reason";
 import {
-  isSubscriptionCapacityRefusal,
-  subscriptionTurnCapacityRefusalsSql,
-  subscriptionTurnCountedRefusalsSql,
-  subscriptionTurnRefusalsSql,
+  countedSubscriptionTurnRefusalsSql,
+  firstTurnRefusalEvidenceSql,
+  nextTurnRefusalEvidenceSql,
 } from "./turn-refusals";
 
 /** The exact accepted turn plus its immutable v2 authority, read once per attempt. */
@@ -1662,20 +1661,14 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
           ${identity.accountId}::uuid, ${identity.workspaceId}::uuid, ${identity.sessionId}::uuid,
           ${identity.turnId}::uuid, ${lease.connectionId}::uuid, ${providerId}, ${failure.kind},
           ${JSON.stringify(failure.evidence ?? {})}::jsonb
+            || ${firstTurnRefusalEvidenceSql(identity, failure.kind)}
         )
         on conflict (workspace_id, turn_id, connection_id) do update
           set failure_kind = excluded.failure_kind,
               -- Every refusal of this turn by this connection is counted, so
               -- the per-turn failover bound covers alternating accounts too.
-              -- Those that meant "out of capacity" are also counted apart:
-              -- they never use up that bound.
-              recovery_evidence = excluded.recovery_evidence || jsonb_build_object(
-                'refusals',
-                ${subscriptionTurnRefusalsSql("subscription_turn_failures")} + 1,
-                'capacityRefusals',
-                ${subscriptionTurnCapacityRefusalsSql("subscription_turn_failures")}
-                  + ${isSubscriptionCapacityRefusal(failure.kind) ? 1 : 0}
-              )
+              recovery_evidence = excluded.recovery_evidence
+                || ${nextTurnRefusalEvidenceSql(identity, failure.kind)}
           where subscription_turn_failures.account_id = excluded.account_id
         returning turn_id::text as turn_id`,
       );
@@ -1685,13 +1678,13 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
   }
 
   /**
-   * How many times connections refused this exact turn for another reason than
-   * being out of capacity (each failure receipt counts its refusals). A turn
-   * may outlive any number of exhausted accounts: each such refusal keeps
-   * placement away from its account until it recovers, and placement answers
-   * "wait" once none is left. The in-turn failover bound reads it after recording
-   * the refusal it is settling. Null when the turn is not visible or the gate
-   * is off, which callers treat as "do not fail over".
+   * How many times connections refused this exact turn since its model last
+   * answered, apart from the accounts that were out of capacity and are held
+   * back for it (`settleSubscriptionTurnCapacityRefusal`): a turn may outlive
+   * any number of those, and placement answers "wait" once none is left. The
+   * in-turn failover bound reads it after recording the refusal it is
+   * settling. Null when the turn is not visible or the gate is off, which
+   * callers treat as "do not fail over".
    */
   async function countSubscriptionCoreTurnRefusals(
     db: Database,
@@ -1700,7 +1693,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     const access = await withSubscriptionCoreAcceptedTurn(db, identity, async (tx) => {
       const [row] = await rawRows<{ refusals: number | string | null }>(
         tx,
-        sql`select coalesce(sum(${subscriptionTurnCountedRefusalsSql("subscription_turn_failures")}), 0)
+        sql`select coalesce(sum(${countedSubscriptionTurnRefusalsSql(identity)}), 0)
           as refusals
         from subscription_turn_failures
         where account_id = ${identity.accountId}::uuid
