@@ -240,7 +240,10 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   only when the task's frozen authority names its provider, so a run never
   defaults to a model that only an account it may not use can serve.
   A model a person chose for the schedule is never swapped: saving one that
-  only such an account serves is refused.
+  only such an account serves is refused. A schedule keeps the accounts frozen
+  when it was created (EP-T15), also when it is edited or turned on again, so
+  in a Personal workspace one connected later serves it only once it is created
+  again, which the refusal says.
   A shared account that may serve the model counts in any state: one that is
   broken, limited or turned off for now never causes this refusal.
   Verification:

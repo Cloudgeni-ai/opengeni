@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { validatedScheduledTaskUpdate } from "@opengeni/core";
+import { scheduledTaskAuthorityUpdateForGrant, validatedScheduledTaskUpdate } from "@opengeni/core";
 import { TurnExecutionPolicyV1, UpdateScheduledTaskRequest } from "@opengeni/contracts";
 import {
   bootstrapWorkspace,
@@ -11,6 +11,7 @@ import {
   deleteWorkspaceGatewayCustomModel,
   encryptEnvironmentValue,
   getScheduledTaskRunByProducerKey,
+  getScheduledTaskSubscriptionAuthority,
   getScheduledTaskRunAcceptedExecution,
   listSessions,
   listScheduledTaskRuns,
@@ -468,7 +469,50 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
           payload: UpdateScheduledTaskRequest.parse({ status: "active" }),
           authorizationSurface: "http",
         });
-      await expect(turnOn()).rejects.toMatchObject({ status: 422 });
+      await expect(turnOn()).rejects.toMatchObject({
+        status: 422,
+        message: expect.stringContaining("Create the automation again"),
+      });
+      // Why: a save records a new revision, but with the accounts frozen when
+      // the schedule was created, so its runs still couldn't use this one. A
+      // schedule created now can.
+      const turnedOn = await updateScheduledTask(client.db, grant.workspaceId!, before.id, {
+        status: "active",
+        ...scheduledTaskAuthorityUpdateForGrant(
+          {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId!,
+            subjectId: grant.subjectId,
+            permissions: ["workspace:admin"],
+          },
+          before,
+        ),
+      });
+      expect(turnedOn.authorityRevision).toBe(before.authorityRevision + 1);
+      for (const [task, usable] of [
+        [turnedOn, false],
+        [await save("Saved after connecting"), true],
+      ] as const) {
+        const personal = usable ? [expect.objectContaining({ provider })] : [];
+        expect(
+          await getScheduledTaskSubscriptionAuthority(client.db, {
+            workspaceId: grant.workspaceId!,
+            taskId: task.id,
+            taskAuthorityRevision: task.authorityRevision,
+            revisionAuthorizerSubjectId: grant.subjectId,
+          }),
+        ).toMatchObject({ personal });
+        const fired = await activities(settings).dispatchScheduledTaskRun({
+          workspaceId: grant.workspaceId!,
+          taskId: task.id,
+          triggerType: "scheduled",
+          producerKey: `scheduled-personal-${crypto.randomUUID()}`,
+        });
+        if (fired.action !== "start") throw new Error(`run did not start: ${fired.action}`);
+        const [carried] = await shared!.admin`select subscription_authority as authority
+          from session_system_updates where session_id = ${fired.sessionId}`;
+        expect(carried!.authority).toMatchObject({ personal });
+      }
       if (provider === "antigravity") return; // Its accounts are always personal.
 
       // A shared account that may serve the model but can't right now is a

@@ -49,8 +49,10 @@ export async function scheduledModelNeedsPersonalAccount(
 /**
  * Refuse saving a schedule whose own model every run would be refused on, so
  * the person choosing it is told at once. `task` is the saved schedule being
- * edited; a new one in a Personal workspace freezes its owner's accounts as it
- * is saved, so only a shared workspace is checked then.
+ * edited: every later save copies the accounts it froze when it was created
+ * (EP-T15), so one connected since then never reaches its runs, and in a
+ * Personal workspace creating it again is what helps. A new one there freezes
+ * its owner's accounts as it is saved, so only a shared workspace is checked.
  */
 export async function assertScheduledModelServesRuns(input: {
   db: Database;
@@ -64,8 +66,8 @@ export async function assertScheduledModelServesRuns(input: {
 }): Promise<void> {
   // An agent's save is not told yet: that text is read by a model.
   if (!input.model || input.authorizationSurface === "first_party_mcp") return;
-  if (!input.task && (await requireWorkspace(input.db, input.workspaceId)).kind !== "shared")
-    return;
+  const shared = (await requireWorkspace(input.db, input.workspaceId)).kind === "shared";
+  if (!input.task && !shared) return;
   const acceptedPersonalAuthority =
     (input.task
       ? await getScheduledTaskSubscriptionAuthority(input.db, {
@@ -85,7 +87,8 @@ export async function assertScheduledModelServesRuns(input: {
     })
   )
     throw new HTTPException(422, {
-      message:
-        "Only a personal account serves this model here, and this automation's runs can't use it. Choose another model.",
+      message: shared
+        ? "Only a personal account serves this model here, and this automation's runs can't use it. Choose another model."
+        : "This automation's runs can only use accounts you had connected when you created it, so they can't use yours for this model. Create the automation again, or choose another model.",
     });
 }
