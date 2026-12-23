@@ -542,7 +542,6 @@ export * from "./workspace-instruction-policies";
 export * from "./organization-instruction-policies";
 export * from "./company-profile";
 export * from "./company-profile-agent-policy";
-export * from "./company-profile-agent-admin";
 export * from "./workspace-learning-policy";
 export * from "./usage-allowances";
 export * from "./governed-learning-evaluator";
