@@ -969,6 +969,9 @@ export function shouldCreateScheduleAfterUpdateError(error: unknown): boolean {
  */
 export const SCHEDULED_TASK_SPEC_HORIZON_MS = 3 * 365 * 24 * 60 * 60 * 1000;
 
+// The years Temporal's calendar specs can name; its client throws for others.
+const TEMPORAL_CALENDAR_YEARS = { first: 2000, last: 2100 };
+
 export function temporalScheduleSpec(
   schedule: ScheduledTaskScheduleSpec,
   now: Date = new Date(),
@@ -1006,10 +1009,14 @@ export function temporalScheduleSpec(
     };
   }
   const runAt = new Date(schedule.runAt);
+  const year = runAt.getUTCFullYear();
+  if (year < TEMPORAL_CALENDAR_YEARS.first || year > TEMPORAL_CALENDAR_YEARS.last) {
+    throw new RangeError(`one-time schedule year ${year} is outside Temporal's calendar`);
+  }
   return {
     calendars: [
       {
-        year: runAt.getUTCFullYear(),
+        year,
         month: temporalMonth(runAt.getUTCMonth()),
         dayOfMonth: runAt.getUTCDate(),
         hour: runAt.getUTCHours(),
@@ -1050,7 +1057,8 @@ function temporalMonth(monthIndex: number) {
 
 /**
  * The Temporal schedule a task is written as. A schedule that can't be
- * built as saved (for example a time zone this runtime doesn't know) throws
+ * built as saved (for example a time zone this runtime doesn't know, or a
+ * one-time run in a year Temporal's calendar can't name) throws
  * ScheduledTaskScheduleRejectedError: writing it again fails the same way.
  */
 export function temporalScheduleOptions(

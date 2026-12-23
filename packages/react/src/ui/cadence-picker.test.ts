@@ -240,6 +240,29 @@ describe("nextRuns", () => {
   test("an invalid rule has no runs", () => {
     expect(nextRuns({ frequency: "weekly", days: [], time: "08:00" }, OSLO)).toEqual([]);
   });
+
+  test("a zone this runtime doesn't know leaves only the runs that don't depend on it", () => {
+    const unknown = { timeZone: "Nope/X", now: NOW, count: 1 };
+    const zoned: CadenceRule[] = [
+      { frequency: "daily", time: "08:00" },
+      { frequency: "weekdays", time: "08:00" },
+      { frequency: "weekly", days: ["mon"], time: "08:00" },
+      { frequency: "interval", every: 2, unit: "days", time: "08:00" },
+      { frequency: "once", date: "2026-10-02", time: "15:00" },
+    ];
+    for (const rule of zoned) expect(nextRuns(rule, unknown), JSON.stringify(rule)).toEqual([]);
+    const at = "2026-10-02T13:00:00.000Z";
+    const instants: CadenceRule[] = [
+      { frequency: "hourly" },
+      { frequency: "interval", every: 15, unit: "minutes" },
+      { frequency: "once", at },
+    ];
+    for (const rule of instants)
+      expect(nextRuns(rule, unknown), JSON.stringify(rule)).toEqual(
+        nextRuns(rule, { ...OSLO, count: 1 }),
+      );
+    expect(nextRuns({ frequency: "once", at }, unknown)[0]?.toISOString()).toBe(at);
+  });
 });
 
 describe("describeNextRuns", () => {

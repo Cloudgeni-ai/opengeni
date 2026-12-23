@@ -43,6 +43,7 @@ export {
   requeueScheduledTaskScheduleReconciliation,
   discardScheduledTaskScheduleReconciliation,
 } from "./scheduled-task-lifecycle";
+export { scheduledTaskNextRunAt } from "./scheduled-tasks/session-targets";
 export * from "./scheduled-task-blockers";
 export * from "./scheduled-task-run-summaries";
 export * from "./session-target";

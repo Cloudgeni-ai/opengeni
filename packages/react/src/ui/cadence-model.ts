@@ -229,6 +229,20 @@ export function zonedParts(date: Date, timeZone: string): ZonedParts {
   };
 }
 
+/**
+ * Whether this runtime can tell the time in a zone. A stored schedule can name
+ * one it can't: a typo saved before zones were checked, or a zone newer than
+ * the browser's own zone data.
+ */
+export function isKnownTimeZone(timeZone: string): boolean {
+  try {
+    partsFormatter(timeZone);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function offsetMs(date: Date, timeZone: string): number {
   const p = zonedParts(date, timeZone);
   const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
@@ -674,10 +688,28 @@ function intervalAnchor(
     : zonedTimeToUtc(addDays(today, 1), time, timeZone).getTime();
 }
 
-/** The next runs strictly after `now`, in order. Empty when the rule is invalid. */
+/** Whether a rule's runs depend on the time zone; the rest are instants or plain intervals. */
+function runsInTimeZone(rule: CadenceRule): boolean {
+  switch (rule.frequency) {
+    case "hourly":
+      return false;
+    case "interval":
+      return !rule.startAt && rule.unit === "days" && Boolean(rule.time);
+    case "once":
+      return !("at" in rule);
+    default:
+      return true;
+  }
+}
+
+/**
+ * The next runs strictly after `now`, in order. Empty when the rule is
+ * invalid, or needs a time zone this runtime doesn't know.
+ */
 export function nextRuns(rule: CadenceRule, options: NextRunOptions): Date[] {
   const { timeZone, now } = options;
   const count = options.count ?? 3;
+  if (runsInTimeZone(rule) && !isKnownTimeZone(timeZone)) return [];
   if (validateCadence(rule, options)) return [];
   const runs: Date[] = [];
   const nowMs = now.getTime();

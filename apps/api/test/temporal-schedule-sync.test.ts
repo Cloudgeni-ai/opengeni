@@ -1212,6 +1212,34 @@ test("the time zone check refuses every name the schedule can't be built with", 
   expect(scheduledTaskTimeZoneName("Europe/Osol")).toBe("Europe/Osol");
 });
 
+test("a one-time run outside the years Temporal's calendar can name is rejected, not a fault", () => {
+  const build = (runAt: string) =>
+    temporalScheduleOptions(
+      {
+        id: crypto.randomUUID(),
+        temporalScheduleId: "scheduled-task-year-check",
+        schedule: { type: "once", runAt, timeZone: "UTC" },
+        overlapPolicy: "buffer_one",
+        status: "active",
+      } as ScheduledTask,
+      "scheduled-tasks",
+      0,
+    );
+  for (const [runAt, year] of [
+    ["2000-01-01T00:00:00.000Z", 2000],
+    ["2100-12-31T23:59:59.000Z", 2100],
+  ] as const)
+    expect(build(runAt).spec.calendars?.[0], runAt).toMatchObject({ year });
+  for (const runAt of [
+    "1999-12-31T23:59:59.000Z",
+    "2101-01-01T00:00:00.000Z",
+    // 2101 in UTC, which is how it is written.
+    "2100-12-31T23:30:00.000-01:00",
+    "9999-12-31T23:59:59.999Z",
+  ])
+    expect(() => build(runAt), runAt).toThrow(ScheduledTaskScheduleRejectedError);
+});
+
 test("a calendar schedule in a time zone the scheduler doesn't know isn't saved", async () => {
   if (!available) return;
   for (const timeZone of ["Europe/Osol", "+01:00"]) {

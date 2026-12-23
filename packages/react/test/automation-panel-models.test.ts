@@ -99,6 +99,24 @@ describe("automation schedules", () => {
     expect(automationNextRun(finished, NOW)).toBeNull();
   });
 
+  test("a stored time zone this runtime doesn't know doesn't break the row or the form", () => {
+    const runAt = "2026-10-22T06:00:00.000Z";
+    const once = task({ schedule: { type: "once", runAt, timeZone: "Nope/X" } });
+    // A one-time run is an instant: it shows in the viewer's zone.
+    expect(automationNextRun(once, NOW)?.toISOString()).toBe(runAt);
+    expect(automationCadence(once.schedule, "Europe/Oslo")).toEqual(
+      automationCadence({ type: "once", runAt, timeZone: "Europe/Oslo" }),
+    );
+    expect(automationWhenWords(t, once, [], NOW)).toBeTruthy();
+    expect(automationDraftFrom(once).cadence).not.toBeNull();
+    // Hours of the day can't be placed without the zone.
+    const calendar = task({
+      schedule: { type: "calendar", timeZone: "Nope/X", hour: 9, minute: 0 },
+    });
+    expect(automationNextRun(calendar, NOW)).toBeNull();
+    expect(sortAutomations([calendar, once], NOW)).toHaveLength(2);
+  });
+
   test("scheduled ones sort by next run, then listeners, then the rest by name", () => {
     const listening = task({
       id: "listening",

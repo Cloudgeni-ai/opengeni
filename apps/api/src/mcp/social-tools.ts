@@ -15,6 +15,7 @@ import {
   socialSearchLive,
   socialThreadLive,
 } from "../integrations/social-api";
+import { isStorableDate } from "../http/common";
 import type { PolicyMcpServer } from "./policy-server";
 import type { McpServerOptions } from "./server-options";
 import { ToolArgumentError } from "./tool-refusal";
@@ -627,8 +628,8 @@ function boundedMcpLimit(limit: number | undefined): number {
 
 function parseMcpDate(raw: string, label: string): Date {
   const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) {
-    throw new ToolArgumentError(`${label} must be an ISO date-time`);
+  if (!isStorableDate(date)) {
+    throw new ToolArgumentError(`${label} must be an ISO date-time in the years 0001 to 9999`);
   }
   return date;
 }

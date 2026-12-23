@@ -41,6 +41,7 @@ import {
   applyCapabilityEnablement,
   createCatalogItem,
   discoverMcpRegistryCapabilities,
+  ScheduledTaskScheduleRejectedError,
   ScheduledTaskSyncError,
   settingsWithCodexAppsMcpServer,
   settingsWithMcpCapabilityServers,
@@ -1192,6 +1193,16 @@ describe("API helpers", () => {
       unavailable: new ScheduledTaskSyncError(cause, true, "scheduler_unavailable"),
       rejected: new ScheduledTaskSyncError(cause, true, "scheduler_error"),
       unsettled: new ScheduledTaskSyncError(cause, false, "scheduler_error"),
+      unusable: new ScheduledTaskSyncError(
+        new ScheduledTaskScheduleRejectedError(cause, { scheduleUnbuildable: true }),
+        true,
+        "scheduler_error",
+      ),
+      unusableUnsettled: new ScheduledTaskSyncError(
+        new ScheduledTaskScheduleRejectedError(cause, { scheduleUnbuildable: true }),
+        false,
+        "scheduler_error",
+      ),
     };
     for (const [name, failure] of Object.entries(failures))
       app.post(`/v1/test/schedule-${name}`, () => {
@@ -1227,6 +1238,17 @@ describe("API helpers", () => {
       message: "The schedule could not be registered, so the change was not saved.",
       details: { code: "scheduled_task_scheduler_error" },
     });
+    // A schedule the scheduler can't take as written is the caller's to change.
+    expect(await answer("unusable")).toMatchObject({
+      status: 422,
+      code: "validation_failed",
+      message:
+        "The schedule could not be registered, so the change was not saved. Check its dates, times and time zone; a one-time run must fall in the years 2000 to 2100.",
+      retryable: false,
+      details: { code: "scheduled_task_scheduler_error" },
+    });
+    // Unless the change may still be saved: that stays an unknown outcome.
+    expect(await answer("unusableUnsettled")).toMatchObject({ status: 500, outcomeUnknown: true });
     // Not undone: the outcome is unknown and the caller checks before retrying.
     expect(await answer("unsettled")).toMatchObject({
       status: 500,

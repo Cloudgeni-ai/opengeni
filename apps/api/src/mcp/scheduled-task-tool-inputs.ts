@@ -9,6 +9,7 @@ import {
   stableJson,
 } from "@opengeni/contracts";
 import type { validatedScheduledTaskUpdate } from "@opengeni/core";
+import { scheduledTaskNextRunAt } from "@opengeni/db";
 import { githubRepositoryResourceRef } from "../github-access";
 import { scheduleTimeZoneFacts } from "../scheduled-task-time-zone";
 import { contractToolInput } from "./contract-input";
@@ -111,6 +112,21 @@ export function scheduleTimeZoneReceiptFacts(
 ): { facts?: Record<string, string> } {
   const facts = scheduleTimeZoneFacts(timeZoneDefault);
   return facts ? { facts } : {};
+}
+
+/**
+ * Tells the caller when a schedule it just set or switched on has no run left:
+ * a one-time run in the past, or an interval past its end. Such a task is
+ * saved, but the scheduler never starts it.
+ */
+export function scheduledTaskPassedWarnings(task: ScheduledTask): string[] {
+  if (task.status !== "active") return [];
+  if (task.schedule.type !== "once" && task.schedule.type !== "interval") return [];
+  // Judged at the time of the save, so a run due seconds later isn't reported.
+  if (scheduledTaskNextRunAt(task.schedule, new Date(task.updatedAt))) return [];
+  return [
+    "This schedule's time has already passed, so the task won't start on schedule. Set a future time if you meant it to.",
+  ];
 }
 
 export function scheduledTaskReceipt(

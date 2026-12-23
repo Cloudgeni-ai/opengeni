@@ -44,7 +44,12 @@ async function bearer(
   return `Bearer ${token}`;
 }
 
-async function post(auth: string, workspace: Workspace, connectionId: string) {
+async function post(
+  auth: string,
+  workspace: Workspace,
+  connectionId: string,
+  publishedAt = new Date().toISOString(),
+) {
   const response = await app.request(
     `http://x/v1/workspaces/${workspace.workspaceId}/social/posts`,
     {
@@ -53,7 +58,7 @@ async function post(auth: string, workspace: Workspace, connectionId: string) {
       body: JSON.stringify({
         connectionId,
         text: "Shipped today",
-        publishedAt: new Date().toISOString(),
+        publishedAt,
       }),
     },
   );
@@ -123,5 +128,53 @@ describe("recording social posts", () => {
     expect(refused.status).toBe(403);
     expect(refused.text).toContain("Only a workspace admin");
     expect((await post(admin, workspace, team.id)).status).toBe(201);
+  }, 120_000);
+
+  test("a date outside the years PostgreSQL reads is refused, not a server error", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("social posts dates");
+    const alice = await bearer(workspace, "user:alice", [
+      "workspace:read",
+      "sessions:create",
+      "connections:read",
+      "connections:write",
+    ] as Permission[]);
+    const own = await createSocialConnection(client.db, {
+      ...workspace,
+      subjectId: "user:alice",
+      provider: "x",
+      accountHandle: `alice-${crypto.randomUUID()}`,
+      status: "active",
+    });
+    expect((await post(alice, workspace, own.id)).status).toBe(201);
+
+    const list = async (since: string) => {
+      const response = await app.request(
+        `http://x/v1/workspaces/${workspace.workspaceId}/social/posts?since=${encodeURIComponent(since)}`,
+        { headers: { authorization: alice } },
+      );
+      return { status: response.status, text: await response.text() };
+    };
+    // The first and last instants PostgreSQL reads keep working.
+    const first = await list("0001-01-01T00:00:00.000Z");
+    expect(first.status, first.text).toBe(200);
+    expect(JSON.parse(first.text)).toHaveLength(1);
+    const last = await list("9999-12-31T23:59:59.999Z");
+    expect(last.status, last.text).toBe(200);
+    expect(JSON.parse(last.text)).toHaveLength(0);
+    for (const since of [
+      "0000-12-31T23:59:59.999Z",
+      "-000001-01-01T00:00:00.000Z",
+      "+010000-01-01T00:00:00.000Z",
+    ]) {
+      const refused = await list(since);
+      expect(refused.status, `${since}: ${refused.text}`).toBe(422);
+      expect(refused.text).toContain("since must be");
+    }
+
+    // Recording a post with such a date.
+    const recorded = await post(alice, workspace, own.id, "0000-06-01T00:00:00.000Z");
+    expect(recorded.status, recorded.text).toBe(422);
+    expect(recorded.text).toContain("publishedAt must be");
   }, 120_000);
 });
