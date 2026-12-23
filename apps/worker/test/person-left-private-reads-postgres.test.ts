@@ -52,6 +52,7 @@ import {
   prepareRunCredentials,
   type PrepareRunCredentialsDeps,
 } from "../src/activities/agent-turn/run-credentials";
+import { resolveImageGenerationReferences } from "../src/activities/image-generation-references";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import {
   turnPersonWhoLeft,
@@ -545,19 +546,24 @@ async function preparedCredentials(
   return { credentials, renewGit, stop };
 }
 
-async function uploadedFile(scope: Scope, ownerSubjectId: string) {
+async function uploadedFile(
+  scope: Scope,
+  ownerSubjectId: string,
+  given: { bytes?: Uint8Array; shared?: true } = {},
+) {
+  const bytes = given.bytes ?? attachedBytes;
   return await withSessionRlsActorContext(
     { subjectId: ownerSubjectId, privateFileOwnerSubjectId: ownerSubjectId },
     async () => {
       const uploaded = await createFileUpload(client.db, {
         ...scope,
         fileId: crypto.randomUUID(),
-        privateOwnerSubjectId: ownerSubjectId,
+        ...(given.shared ? {} : { privateOwnerSubjectId: ownerSubjectId }),
         filename: "attached.txt",
         safeFilename: "attached.txt",
         contentType: "text/plain",
-        sizeBytes: attachedBytes.length,
-        sha256: createHash("sha256").update(attachedBytes).digest("hex"),
+        sizeBytes: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
         bucket: "test",
         objectKey: `uploads/${crypto.randomUUID()}`,
         expiresAt: new Date(Date.now() + 60_000),
@@ -731,6 +737,42 @@ describe("work that is left after the person lost access", () => {
     expect(lost).toContain("BODY_OF_shared-checklist");
     // Readable again: the first read is still in the chat, so it is pointed to.
     expect(appended(after!, again!)).toContain("Already in context: SKILL.md of");
+  });
+
+  test("a new image can't be made from a private file of theirs, only from a shared one", async () => {
+    const o = await organization();
+    const bytes = Uint8Array.from(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    );
+    const { subjectId } = o.person;
+    const files = {
+      theirs: await uploadedFile(o, subjectId, { bytes }),
+      shared: await uploadedFile(o, subjectId, { bytes, shared: true }),
+    };
+    const from = async (fileId: string) =>
+      // The turn's own actor: it keeps the owner of the files it makes.
+      await withSessionRlsActorContext({ subjectId, privateFileOwnerSubjectId: subjectId }, () =>
+        resolveImageGenerationReferences({
+          db: client.db,
+          objectStorage: { getFileBytes: async () => bytes } as unknown as ObjectStorage,
+          accountId: o.accountId,
+          workspaceId: o.workspaceId,
+          subjectId,
+          references: [{ kind: "file", fileId }],
+        }).then(
+          (references) => references.length,
+          (error: { code?: string }) => error.code,
+        ),
+      );
+    expect([await from(files.theirs), await from(files.shared)]).toEqual([1, 1]);
+    await o.change("suspend");
+    expect([await from(files.theirs), await from(files.shared)]).toEqual([
+      "reference_unavailable",
+      1,
+    ]);
   });
 
   test("everything private is there again once the person is back", async () => {

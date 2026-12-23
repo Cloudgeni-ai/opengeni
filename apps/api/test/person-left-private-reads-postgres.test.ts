@@ -8,6 +8,7 @@ import {
   acceptSessionFileAttachments,
   addSessionSystemUpdate,
   appendSessionEvents,
+  applySkillLifecycle,
   applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
@@ -18,6 +19,7 @@ import {
   getFile,
   getGeneratedImageArtifact,
   getGeneratedImageArtifacts,
+  getGeneratedVideoArtifact,
   initializeSessionStartAtomically,
   saveKnowledgeEntry,
   savePersonalInstructions,
@@ -167,6 +169,39 @@ async function fixture(learnsFor: "the person" | "the workspace") {
     source: "human",
     status: "applied",
   });
+  const skill = async (owner: "user" | "workspace", name: string) => {
+    const skillId = crypto.randomUUID();
+    await applySkillLifecycle(
+      client.db,
+      {
+        ...scope,
+        actor: { kind: "human", subjectId: person.subjectId, principalKind: "human_session" },
+      },
+      {
+        operation: "save",
+        operationId: crypto.randomUUID(),
+        skillId,
+        expectedRevisionId: null,
+        expectedScopeVersion: 1,
+        scope: owner,
+        stableKey: name,
+        title: name,
+        description: `Use for ${name}`,
+        files: [
+          {
+            path: "SKILL.md",
+            content: `---\nname: ${name}\ndescription: Use for ${name}\n---\nBODY_OF_${name}`,
+          },
+        ],
+        reason: "Test",
+      },
+    );
+    return skillId;
+  };
+  const skills = {
+    theirs: await skill("user", "private-notes"),
+    shared: await skill("workspace", "shared-checklist"),
+  };
   const owner = { subjectId: person.subjectId, privateFileOwnerSubjectId: person.subjectId };
   const file = async (name: string, isPrivate: boolean) =>
     await withSessionRlsActorContext(owner, async () => {
@@ -235,7 +270,9 @@ async function fixture(learnsFor: "the person" | "the workspace") {
       activeTurnId: null,
       events: [{ type: "turn.completed", payload: {} }],
     });
-  await settle(await claim());
+  const opening = await claim();
+  expect(opening.turn.initiatingHumanSubjectId).toBe(colleague.subjectId);
+  await settle(opening);
   const resources = [{ kind: "file" as const, fileId: files.attached }];
   const [trigger] = await appendSessionEvents(client.db, scope.workspaceId, sessionId, [
     { type: "user.message", payload: { text: "Look at this", resources } },
@@ -267,17 +304,10 @@ async function fixture(learnsFor: "the person" | "the workspace") {
   const theirs = await claim();
   expect(theirs.turn.initiatingHumanSubjectId).toBe(person.subjectId);
 
-  return {
-    ...scope,
-    sessionId,
-    person,
-    files,
-    privateFact,
-    sharedFact,
-    agent: await agentOf({ ...scope, sessionId, ...theirs }),
-    /** The person loses access; then a child of theirs reports to the chat. */
-    leave: async (kind: "suspend" | "offboard") => {
-      await settle(theirs);
+  /** The person may lose access; then a child of someone's work reports to the chat. */
+  const next = async (kind: "suspend" | "offboard" | null, worksFor: "person" | "colleague") => {
+    await settle(theirs);
+    if (kind) {
       const operationId = crypto.randomUUID();
       await updateOrganizationMember(client.db, {
         organizationId: scope.accountId,
@@ -286,25 +316,49 @@ async function fixture(learnsFor: "the person" | "the workspace") {
         membershipId: person.membershipId,
         transition: { kind, expectedAuthorizationRevision: 1, operationId },
       });
-      const childSessionId = crypto.randomUUID();
-      await addSessionSystemUpdate(client.db, {
-        ...scope,
-        sessionId,
-        kind: "child_terminal_result",
-        classification: "success",
-        sourceId: childSessionId,
-        dedupeKey: `result:${childSessionId}`,
-        summary: "Child finished",
-        payload: { type: "child_terminal_result", childSessionId, status: "idle" },
-        lineage: { parentSessionId: sessionId, childSessionId, parentTurnId: theirs.turn.id },
-        personalConnectionDelegations: [],
-      });
-      const next = await claim();
-      // The turn still names whom it works for.
-      expect(next.turn.initiatingHumanSubjectId).toBe(person.subjectId);
-      return await agentOf({ ...scope, sessionId, ...next });
-    },
+    }
+    const childSessionId = crypto.randomUUID();
+    const parent = worksFor === "person" ? theirs : opening;
+    await addSessionSystemUpdate(client.db, {
+      ...scope,
+      sessionId,
+      kind: "child_terminal_result",
+      classification: "success",
+      sourceId: childSessionId,
+      dedupeKey: `result:${childSessionId}`,
+      summary: "Child finished",
+      payload: { type: "child_terminal_result", childSessionId, status: "idle" },
+      lineage: { parentSessionId: sessionId, childSessionId, parentTurnId: parent.turn.id },
+      personalConnectionDelegations: [],
+    });
+    const claimed = await claim();
+    // The turn still names whom it works for.
+    expect(claimed.turn.initiatingHumanSubjectId).toBe(
+      (worksFor === "person" ? person : colleague).subjectId,
+    );
+    return await agentOf({ ...scope, sessionId, ...claimed });
   };
+
+  return {
+    ...scope,
+    sessionId,
+    person,
+    files,
+    skills,
+    privateFact,
+    sharedFact,
+    next,
+    agent: await agentOf({ ...scope, sessionId, ...theirs }),
+    leave: async (kind: "suspend" | "offboard") => await next(kind, "person"),
+  };
+}
+
+/** Rows whose own parents don't matter to what a test reads. */
+async function insertAlone(insert: (tx: typeof shared.admin) => Promise<unknown>) {
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await insert(tx as unknown as typeof shared.admin);
+  });
 }
 
 /** The agent's requests during one live attempt. */
@@ -501,7 +555,38 @@ test.each(["suspend", "offboard"] as const)(
   },
 );
 
-test("a tool finds none of their private files and generated images by id", async () => {
+test("a private Slack chat lists its owner's files only while they have access, whoever it works for", async () => {
+  const slackChat = async () => {
+    const f = await fixture("the workspace");
+    const id = crypto.randomUUID();
+    await insertAlone(
+      async (tx) =>
+        await tx`insert into slack_interactions ${tx({
+          id,
+          account_id: f.accountId,
+          workspace_id: f.workspaceId,
+          connection_id: id,
+          slack_team_id: "T",
+          slack_channel_id: "D",
+          slack_thread_ts: id,
+          route_key: id,
+          triggering_provider_event_id: id,
+          owning_subject_id: f.person.subjectId,
+          session_reservation_id: f.sessionId,
+          visibility: "private",
+        })}`,
+    );
+    return f;
+  };
+  const kept = await slackChat();
+  expect(await listed(await kept.next(null, "colleague"))).toEqual(
+    Object.values(kept.files).sort(),
+  );
+  const left = await slackChat();
+  expect(await listed(await left.next("suspend", "colleague"))).toEqual([left.files.shared]);
+});
+
+test("a tool finds none of their private files, generated media and screenshots by id", async () => {
   const f = await fixture("the person");
   const { accountId, workspaceId, files } = f;
   for (const [key, id] of [files.private, files.shared].entries())
@@ -517,12 +602,42 @@ test("a tool finds none of their private files and generated images by id", asyn
       file: Boolean(await getFile(client.db, workspaceId, id)),
       image: Boolean(await getGeneratedImageArtifact(client.db, workspaceId, id)),
       images: (await getGeneratedImageArtifacts(client.db, workspaceId, [id])).length,
+      video: Boolean(await getGeneratedVideoArtifact(client.db, workspaceId, id)),
     }));
-  const there = { file: true, image: true, images: 1 };
+  for (const id of [files.private, files.shared])
+    await insertAlone(
+      async (tx) =>
+        await tx`insert into generated_video_artifacts (id, account_id, workspace_id,
+          primary_file_id, operation_id, session_id, model_id, source_mode, prompt_digest,
+          content_type, size_bytes, sha256, duration_millis, width, height, fps_milli,
+          video_codec, has_audio, sandbox_filename)
+        values (${id}, ${accountId}, ${workspaceId}, ${id}, ${crypto.randomUUID()},
+          ${f.sessionId}, 'fixture', 'text', ${"b".repeat(64)}, 'video/mp4', 5,
+          ${"a".repeat(64)}, 1000, 16, 16, 24000, 'h264', false, ${`generated-video-${id}.mp4`})`,
+    );
+  for (const id of [files.private, files.shared])
+    await shared.admin`insert into retained_screenshot_artifacts (artifact_id, account_id,
+        workspace_id, session_id, settlement_key, tool_call_id, tool_output_id, status,
+        media_type, size_bytes, sha256, width, height, retention_expires_at, ready_at,
+        quota_state)
+      values (${id}, ${accountId}, ${workspaceId}, ${f.sessionId}, ${id}, 'call', ${id}, 'ready',
+        'image/png', 5, ${"a".repeat(64)}, 1, 1, now() + interval '1 day', now(), 'ready')`;
+  const there = { file: true, image: true, images: 1, video: true };
   expect(await found(f.agent, files.private)).toEqual(there);
   const agent = await f.leave("suspend");
-  expect(await found(agent, files.private)).toEqual({ file: false, image: false, images: 0 });
+  expect(await found(agent, files.private)).toEqual({
+    file: false,
+    image: false,
+    images: 0,
+    video: false,
+  });
   expect(await found(agent, files.shared)).toEqual(there);
+  // A screenshot's own route relies on PostgreSQL hiding the file.
+  const screenshot = async (from: Agent, id: string) =>
+    (await from.request(`/sessions/${f.sessionId}/artifacts/${id}`)).status;
+  expect([await screenshot(agent, files.private), await screenshot(agent, files.shared)]).toEqual([
+    404, 200,
+  ]);
 });
 
 test("a file the chat still makes is private to them, and can be finished", async () => {
@@ -541,4 +656,49 @@ test("a file the chat still makes is private to them, and can be finished", asyn
     from files where id = ${upload.fileId}`;
   expect(row).toEqual({ owners: [f.person.subjectId], status: "ready" });
   expect(await listed(agent)).toEqual([f.files.shared]);
+});
+
+test("their personal Skills are gone from every read of saved preferences", async () => {
+  const f = await fixture("the person");
+  const { workspaceId, skills } = f;
+  /** Which of the two each read answers with. */
+  const read = async (agent: Agent) => {
+    const shown = (text: string) =>
+      Object.entries(skills)
+        .filter(([, id]) => text.includes(id))
+        .map(([name]) => name);
+    const list = await agent.request("/preferences");
+    const summary = await agent.request("/preferences/summary");
+    const [frozen] = await shared.admin<
+      { descriptors: { id: string; retrievalHandle: string }[] }[]
+    >`select descriptors from preference_registry_snapshots
+      where workspace_id = ${workspaceId} order by created_at desc limit 1`;
+    const each = async (work: (id: string) => Promise<{ status: number }>) => ({
+      theirs: (await work(skills.theirs)).status,
+      shared: (await work(skills.shared)).status,
+    });
+    return {
+      list: shown(list.text),
+      summary: shown(summary.text),
+      detail: await each(async (id) => await agent.request(`/preferences/${id}`)),
+      content: await each(async (id) => {
+        const { retrievalHandle } = frozen!.descriptors.find((descriptor) => descriptor.id === id)!;
+        return await agent.request("/preferences/full-content", { retrievalHandle });
+      }),
+    };
+  };
+  const allowed = { theirs: 200, shared: 200 };
+  expect(await read(f.agent)).toEqual({
+    list: ["theirs", "shared"],
+    summary: ["theirs", "shared"],
+    detail: allowed,
+    content: allowed,
+  });
+  const gone = { theirs: 404, shared: 200 };
+  expect(await read(await f.leave("suspend"))).toEqual({
+    list: ["shared"],
+    summary: ["shared"],
+    detail: gone,
+    content: gone,
+  });
 });
