@@ -31,7 +31,13 @@ import {
   Text,
   View,
 } from "react-native";
-import Animated, { FadeIn } from "react-native-reanimated";
+import Animated, {
+  FadeIn,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import { useOpenGeniReactNativeEnvironment } from "../environment";
 import { Icon } from "../timeline/icon";
 import { NativeImageViewer } from "../timeline/image-viewer";
@@ -273,6 +279,13 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     (stack.withAgents.find((card) => card.id === undoable.cardId) ??
       stack.away.find((card) => card.id === undoable.cardId));
   const busy = Boolean(undoCard || notice);
+  // Out at once and in again softly, so the title and the row that takes its
+  // place are never seen through each other.
+  const titled = useSharedValue(busy ? 0 : 1);
+  useEffect(() => {
+    titled.value = busy ? 0 : withTiming(1, { duration: 160, reduceMotion: ReduceMotion.Never });
+  }, [busy, titled]);
+  const titleShown = useAnimatedStyle(() => ({ opacity: titled.value }));
 
   return (
     <DecisionCardHostProvider value={host}>
@@ -283,18 +296,20 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         style={{ flex: 1, paddingHorizontal: 12, paddingBottom: 4 }}
       >
         <View style={{ height: 54, marginBottom: 8 }}>
-          <View
+          <Animated.View
             accessibilityElementsHidden={busy}
             importantForAccessibility={busy ? "no-hide-descendants" : "auto"}
             pointerEvents={busy ? "none" : "auto"}
-            style={{
-              flex: 1,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 4,
-              opacity: busy ? 0 : 1,
-            }}
+            style={[
+              {
+                flex: 1,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingHorizontal: 4,
+              },
+              titleShown,
+            ]}
           >
             {props.leading}
             <Text
@@ -347,7 +362,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                 </Text>
               </Pressable>
             )}
-          </View>
+          </Animated.View>
           {undoable && undoCard ? (
             <UndoBar key={undoable.id} card={undoCard} unsent={undoable} onUndo={undo} />
           ) : notice ? (

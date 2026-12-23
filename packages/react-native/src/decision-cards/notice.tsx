@@ -15,7 +15,6 @@ import Animated, {
   createAnimatedComponent,
   Easing,
   FadeInUp,
-  FadeOut,
   ReduceMotion,
   useAnimatedProps,
   useSharedValue,
@@ -63,7 +62,6 @@ function Bar({ children }: { children: ReactNode }) {
   return (
     <Animated.View
       entering={FadeInUp.duration(200)}
-      exiting={FadeOut.duration(120)}
       style={{
         position: "absolute",
         top: 0,

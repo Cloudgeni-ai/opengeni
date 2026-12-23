@@ -248,7 +248,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
 
   /** Where the finger came down, which way it went, and where the card was. */
   const from = useSharedValue(0);
-  const side = useSharedValue(0);
+  const heading = useSharedValue(0);
   const held = useSharedValue(0);
   const answers = useSharedValue(false);
   const live = mode === "current" && props.swipes;
@@ -262,7 +262,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     };
     const offset = (absoluteX: number) => {
       "worklet";
-      return held.value + absoluteX - from.value - side.value * SWIPE_SLOP;
+      return held.value + absoluteX - from.value - heading.value * SWIPE_SLOP;
     };
     return Gesture.Pan()
       .enabled(live)
@@ -278,7 +278,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
         "worklet";
         // Counted from where the finger came down: a quick one is well on its
         // way before this is a swipe, and the card would trail behind it.
-        side.value = event.absoluteX < from.value ? -1 : 1;
+        heading.value = event.absoluteX < from.value ? -1 : 1;
         held.value = x.value;
         lift.value = withTiming(1, { duration: 120 });
       })
