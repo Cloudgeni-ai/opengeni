@@ -1,7 +1,11 @@
-import { getSessionEvent, resolveWaitingSteer, type Database } from "@opengeni/db";
+import {
+  getSessionEvent,
+  resolveWaitingSteer,
+  retryDatabaseConnectionLoss,
+  type Database,
+} from "@opengeni/db";
 import { publishDurableSessionEvents, type EventBus } from "@opengeni/events";
 import type { SessionEvent } from "@opengeni/contracts";
-import { retryDatabaseConnectionLoss } from "../database-connection-retry";
 
 /**
  * A turn just settled into an ownerless wait (an approval, a structured

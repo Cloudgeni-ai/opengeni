@@ -1,4 +1,7 @@
-import { isDatabaseConnectionLoss, isRetryableDatabaseTransportFailure } from "@opengeni/db";
+import {
+  isDatabaseConnectionLoss,
+  isRetryableDatabaseTransportFailure,
+} from "./persistence-errors";
 
 const RETRY_BUDGET_MS = 15_000;
 const RETRY_MAX_DELAY_MS = 4_000;

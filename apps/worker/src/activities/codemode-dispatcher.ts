@@ -42,10 +42,10 @@ import {
   markCodemodeOperationExecutionStarted,
   renewCodemodeOperationClaim,
   codemodeSettlementOutput,
+  retryDatabaseConnectionLoss,
   settleCodemodeOperationWithOutput,
   type Database,
 } from "@opengeni/db";
-import { retryDatabaseConnectionLoss } from "./database-connection-retry";
 import {
   appendAndPublishTurnEventsFenced,
   publishDurableSessionEvents,
