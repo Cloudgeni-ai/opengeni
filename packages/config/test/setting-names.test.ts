@@ -41,6 +41,20 @@ describe("settings named by a start-up error", () => {
     }
   });
 
+  test("names a JSON setting whose shape is wrong, and the storage backend that does not match", () => {
+    for (const [name, value, expected = name] of [
+      ["OPENGENI_STATIC_USAGE_LIMITS_JSON", "-1"],
+      ["OPENGENI_STATIC_ENTITLEMENTS_JSON", `{"a":{"b":1}}`],
+      ["OPENGENI_MODEL_PRICING_JSON", `{"a":1}`],
+      ["OPENGENI_MODEL_COST_POLICY_JSON", `{"gpt":"zz"}`],
+      ["OPENGENI_MODEL_NOTES_JSON", `{"gpt":5}`],
+      ["OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME", "files", "OPENGENI_OBJECT_STORAGE_BACKEND"],
+      ["OPENGENI_OBJECT_STORAGE_GCS_PROJECT_ID", "files", "OPENGENI_OBJECT_STORAGE_BACKEND"],
+    ] as const) {
+      expect(namesFor({ [name]: value })).toEqual([expected]);
+    }
+  });
+
   test("names a retired variable that must be removed, not only its replacement", () => {
     expect(
       namesFor({
