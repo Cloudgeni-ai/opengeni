@@ -2,7 +2,9 @@
 // follows the finger sideways, says what letting go will do, and leaves the
 // way it was answered. Everything it moves is a transform on the UI thread.
 import {
+  DECISION_CARD_SWIPE_ANSWER_SHOWN,
   DECISION_CARD_SWIPE_ANSWERS,
+  DECISION_CARD_SWIPE_NAME_GONE,
   decisionCardSwipeAnswer,
   type DecisionCardWay,
 } from "@opengeni/react/decision-cards-model";
@@ -45,6 +47,13 @@ const RESISTANCE = 0.18;
 
 const LEAVE = Easing.bezier(0.3, 0, 0.6, 1);
 const SETTLE = Easing.bezier(0.22, 1, 0.36, 1);
+
+/** How clearly a drag this far towards an answer shows that answer. */
+function flagShown(towards: number): number {
+  "worklet";
+  const span = DECISION_CARD_SWIPE_ANSWER_SHOWN - DECISION_CARD_SWIPE_NAME_GONE;
+  return Math.min(1, Math.max(0, (towards - DECISION_CARD_SWIPE_NAME_GONE) / span));
+}
 
 /** How long a card takes to leave; the deck forgets it after this. */
 export const leaveDuration = (way: DecisionCardWay, calm: boolean): number =>
@@ -186,19 +195,13 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     ],
   }));
   const dimmed = useAnimatedStyle(() => ({ opacity: lit.value }));
-  const yesFlag = useAnimatedStyle(() => ({
-    opacity: Math.min(1, (Math.max(0, x.value) / DECISION_CARD_SWIPE_ANSWERS) * 1.8),
-  }));
-  const noFlag = useAnimatedStyle(() => ({
-    opacity: Math.min(1, (Math.max(0, -x.value) / DECISION_CARD_SWIPE_ANSWERS) * 1.8),
-  }));
+  const yesFlag = useAnimatedStyle(() => ({ opacity: flagShown(x.value) }));
+  const noFlag = useAnimatedStyle(() => ({ opacity: flagShown(-x.value) }));
   const { yes, no } = props;
   const who = useAnimatedStyle(() => {
     const flagged = x.value > 0 ? yes !== null : no !== null;
     return {
-      opacity: flagged
-        ? Math.max(0, 1 - (Math.abs(x.value) / DECISION_CARD_SWIPE_ANSWERS) * 1.8)
-        : 1,
+      opacity: flagged ? Math.max(0, 1 - Math.abs(x.value) / DECISION_CARD_SWIPE_NAME_GONE) : 1,
     };
   }, [yes === null, no === null]);
 
