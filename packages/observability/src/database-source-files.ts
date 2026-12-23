@@ -87,6 +87,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/editable-artifacts/unit-of-work.ts",
   "packages/db/src/event-triggers/deliveries.ts",
   "packages/db/src/event-triggers/dispatch.ts",
+  "packages/db/src/event-triggers/held-events.ts",
   "packages/db/src/event-triggers/inbound-events.ts",
   "packages/db/src/event-triggers/occurrences.ts",
   "packages/db/src/event-triggers/rows.ts",
