@@ -326,6 +326,65 @@ spec:
             next_step: 'Find the attempt in the turn-worker logs and check whether a long tool command or model request is still running before intervening; it does not clear on its own if truly wedged.'
             description: This worker-local signal tracks physical runAgentTurn attempts. Inspect the exact attempt and recovery state; an overlapping replacement is counted independently.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        # The control workers export these from one database state, so every
+        # replica reports the same and the maximum is the value.
+        - alert: OpenGeniUsageAllowanceDrift
+          expr: |
+            max(opengeni_usage_allowance_drifted_workspaces{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'The allowance balance of a workspace does not match the credit ledger.'
+            headline: 'Allowance balances wrong'
+            value: '{{ "{{ printf `%.0f` $value }}" }} workspace(s)'
+            user_impact: 'Their usage page shows the wrong amount, and their limit stops them too early or too late.'
+            next_step: 'Find the workspaces in the control worker log ("Allowance balance does not match the credit ledger"), then follow docs/usage-allowances.md, "Checking balances against the ledger".'
+            description: 'An hourly check recomputes each balance from the credit ledger. A workspace stays counted until its balance matches again.'
+        - alert: OpenGeniUsageAllowanceCheckStalled
+          expr: |
+            max(opengeni_usage_allowance_balance_round_age_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 10800
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Allowance balances have not all been checked against the credit ledger for 3 hours.'
+            headline: 'Allowance balance check stalled'
+            value: 'last complete check {{ "{{ $value | humanizeDuration }}" }} ago'
+            user_impact: 'None yet; a wrong allowance balance would go unnoticed.'
+            next_step: 'Check opengeni_maintenance_cadence_ticks_total{job="usage-allowance-balance-check"} and the control worker log for its errors.'
+            description: 'A round is due every hour and is done in batches by one control worker at a time.'
+        - alert: OpenGeniUsageAllowanceQueueOld
+          expr: |
+            max(opengeni_usage_allowance_oldest_pending_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 300
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Usage has waited more than 5 minutes to be counted in an allowance balance.'
+            headline: 'Allowance usage not being counted'
+            value: 'oldest waiting {{ "{{ $value | humanizeDuration }}" }}'
+            user_impact: 'Limits still hold, because reads add the waiting usage, but usage notifications come late and those reads get slower.'
+            next_step: 'Look for a workspace with fold_error set in opengeni_private.usage_allowance_fold_state, a transaction open for minutes, or slow passes (opengeni_usage_allowance_fold_duration_seconds).'
+            description: 'Queued usage is normally folded into the balances every second.'
+        - alert: OpenGeniUsageAllowanceFoldSlow
+          # 10 s is a bucket bound, so the ratio is an exact count. The queue
+          # is folded every second; a pass this slow holds a connection and
+          # the locks of the workspaces it folded.
+          expr: |
+            sum(increase(opengeni_usage_allowance_fold_duration_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[30m]))
+            - sum(increase(opengeni_usage_allowance_fold_duration_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},le="10"}[30m]))
+            >= 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Passes that count allowance usage take more than 10 seconds.'
+            headline: 'Slow allowance counting'
+            value: '{{ "{{ printf `%.0f` $value }}" }} pass(es) over 10 s in 30 min'
+            user_impact: 'Limit changes and video refunds for the workspaces being counted wait for the pass.'
+            next_step: 'Compare with opengeni_usage_allowance_oldest_pending_seconds (a backlog makes passes long) and look at database waits during the passes.'
+            description: 'At least 3 passes in 30 minutes took longer than 10 seconds; a normal pass takes milliseconds.'
         - alert: OpenGeniSessionRecoveryBacklogStale
           # One session past its recovery due time, not the backlog size: a
           # session sleeping in the provider Retry-After or connectivity backoff
