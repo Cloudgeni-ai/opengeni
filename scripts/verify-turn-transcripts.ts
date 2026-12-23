@@ -63,10 +63,12 @@ export function comparable(transcript: Transcript): Transcript {
 /**
  * Reports about model requests are stored beside the chat's own events, so their
  * place among those differs between runs: each kind is compared in its own order.
+ * When a turn is about to be tried again, such a report may come before or after
+ * the attempt is closed, and a late one is stored inside a refusal.
  * Start-up phases are timing only, and a phase that was quick has no event.
  */
 function eventLanes(events: readonly unknown[]): Record<"events" | "modelEvents", unknown[]> {
-  const typed = events as readonly { type: string }[];
+  const typed = (events as readonly StoredEvent[]).map(modelReportAsSent);
   const ofModel = ({ type }: { type: string }) => type.startsWith("agent.model.");
   return {
     events: joinedDeltas(
@@ -74,6 +76,24 @@ function eventLanes(events: readonly unknown[]): Record<"events" | "modelEvents"
     ),
     modelEvents: typed.filter(ofModel),
   };
+}
+
+type StoredEvent = {
+  type: string;
+  payload: { rejectedType?: string; rejectedPayload?: unknown };
+  turn_association?: string | null;
+};
+
+function modelReportAsSent(event: StoredEvent): StoredEvent {
+  const { rejectedType, rejectedPayload } = event.payload;
+  return event.type === "turn.event.rejected_late" && rejectedType?.startsWith("agent.model.")
+    ? {
+        ...event,
+        type: rejectedType,
+        payload: rejectedPayload as StoredEvent["payload"],
+        turn_association: "current",
+      }
+    : event;
 }
 
 /** Streamed text is stored in batches cut by time, so neighbouring pieces are joined. */
