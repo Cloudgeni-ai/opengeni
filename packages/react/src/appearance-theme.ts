@@ -449,7 +449,7 @@ function enforceStatusContrast(tokens: Tokens, mode: ThemeMode): void {
 }
 
 /** A ground under the hover wash: `--og-color-hover`, fg at 6% (light) or 8% (dark). */
-export function hoverWash(fg: string, ground: string, mode: ThemeMode): string {
+function hoverWash(fg: string, ground: string, mode: ThemeMode): string {
   const share = mode === "dark" ? 0.08 : 0.06;
   const [ink, base] = [hexToRgb(fg), hexToRgb(ground)];
   return rgbToHex(
