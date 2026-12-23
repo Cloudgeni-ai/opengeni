@@ -80,6 +80,12 @@ seconds to finish on an enrolled machine. Terminal, browser and desktop streams
 ping the relay the same way, but only treat silence as a loss once that relay
 has answered a ping, so an older relay is never dropped for not answering.
 
+A desktop is captured only while someone can watch it. When a desktop channel has
+had no viewer for 150 seconds, whether the viewer left or never came, the relay
+closes it and the agent stops capturing. That is longer than a viewer token
+lives, so a returning viewer always opens a new stream instead of joining a
+closed one. Terminal and browser channels are not affected.
+
 For control reply recovery, a read-only ping obtains a batch of 64 single-use
 tokens and negotiates the NATS response header `Opengeni-Control-Replay: 2`.
 The caller caches them by authenticated bus and exact process subject, including

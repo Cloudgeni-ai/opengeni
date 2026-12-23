@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use opengeni_agent_proto::v1::StreamFrame;
+use opengeni_agent_proto::v1::{StreamClose, StreamCloseReason, StreamFrame};
 use opengeni_agent_stream::codec::RelayMessage;
 use opengeni_agent_stream::ChannelKey;
 
@@ -46,6 +46,11 @@ pub enum Role {
     /// The viewer consuming them (and sending input back).
     Client,
 }
+
+/// The logical port of a desktop stream. Its agent captures the screen for as long
+/// as the channel lives, so a desktop nobody watches is closed. Terminals, browser
+/// and computer views use other ports and are left alone.
+const DESKTOP_STREAM_PORT: u32 = 6080;
 
 /// The bounded outbound queue to one peer. A clone of the `tokio::mpsc::Sender` the
 /// connection task drains onto its socket. `try_send` is non-blocking so a slow
@@ -158,6 +163,8 @@ struct LiveChannel {
     authority_floor: u64,
     /// When the channel was created / last touched (for half-open reaping).
     last_touch: Instant,
+    /// Since when no viewer has been connected; `None` while one is.
+    unwatched_since: Option<Instant>,
 }
 
 /// The registry of live channels.
@@ -168,6 +175,7 @@ pub struct ChannelRegistry {
     rate_burst_bytes: u64,
     rate_bytes_per_sec: u64,
     pair_timeout: Duration,
+    unwatched_desktop_timeout: Duration,
     /// A monotonic generation counter minted per attach (reconnect-safety).
     gen_counter: std::sync::atomic::AtomicU64,
 }
@@ -183,6 +191,7 @@ impl ChannelRegistry {
             rate_burst_bytes: config.rate_burst_bytes,
             rate_bytes_per_sec: config.rate_bytes_per_sec,
             pair_timeout: Duration::from_secs(config.pair_timeout_secs),
+            unwatched_desktop_timeout: Duration::from_secs(config.unwatched_desktop_timeout_secs),
             gen_counter: std::sync::atomic::AtomicU64::new(1),
         }
     }
@@ -233,6 +242,7 @@ impl ChannelRegistry {
             epoch_floor: 0,
             authority_floor: 0,
             last_touch: now,
+            unwatched_since: Some(now),
         });
         if fresh {
             self.metrics.channel_opened();
@@ -284,7 +294,10 @@ impl ChannelRegistry {
         // A reconnect is an attach onto a key/role that was already present.
         let reconnect = match role {
             Role::Agent => chan.agent.replace(side).is_some(),
-            Role::Client => chan.client.replace(side).is_some(),
+            Role::Client => {
+                chan.unwatched_since = None;
+                chan.client.replace(side).is_some()
+            }
         };
         if reconnect {
             self.metrics.record_reconnect();
@@ -443,6 +456,7 @@ impl ChannelRegistry {
             Role::Client => {
                 if chan.client.as_ref().is_some_and(|s| s.gen == gen) {
                     chan.client = None;
+                    chan.unwatched_since = Some(Instant::now());
                     true
                 } else {
                     false
@@ -508,6 +522,37 @@ impl ChannelRegistry {
         stale.len()
     }
 
+    /// Close desktop channels nobody watches, so the agent stops capturing the
+    /// screen. The timeout outlasts the viewer's token, so a viewer that is slow to
+    /// arrive or comes back never finds its channel gone while it may still open it.
+    /// The agent must receive the Close: a plain disconnect makes it redial and
+    /// capture again. Returns how many were closed.
+    pub fn close_unwatched_desktops(&self, now: Instant) -> usize {
+        let mut channels = self.channels();
+        let before = channels.len();
+        channels.retain(|key, chan| {
+            let unwatched = key.port == DESKTOP_STREAM_PORT
+                && chan.unwatched_since.is_some_and(|since| {
+                    now.saturating_duration_since(since) > self.unwatched_desktop_timeout
+                });
+            let Some(agent) = chan.agent.as_ref().filter(|_| unwatched) else {
+                return true;
+            };
+            let close = RelayMessage::Close(StreamClose {
+                channel_id: key.channel_id.clone(),
+                reason: StreamCloseReason::Normal as i32,
+                message: "no viewer is connected".to_string(),
+            });
+            // A full or closing queue keeps the channel; the next pass retries.
+            agent.sink.try_send(close).is_err()
+        });
+        let closed = before - channels.len();
+        for _ in 0..closed {
+            self.metrics.channel_closed();
+        }
+        closed
+    }
+
     fn maybe_remove_empty(&self, key: &ChannelKey) {
         let mut channels = self.channels();
         if let Some(c) = channels.get(key) {
@@ -562,6 +607,105 @@ mod tests {
         match role {
             Role::Agent => channel.agent.as_ref().expect("agent attached").gen,
             Role::Client => channel.client.as_ref().expect("client attached").gen,
+        }
+    }
+
+    const DESKTOP_TIMEOUT: Duration = Duration::from_secs(150);
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// A registry with the shipped desktop limit and one agent on `port`.
+    fn unwatched(
+        port: u32,
+        now: Instant,
+        queue: usize,
+    ) -> (
+        ChannelRegistry,
+        ChannelKey,
+        tokio::sync::mpsc::Receiver<RelayMessage>,
+    ) {
+        let reg = registry();
+        let key = ChannelKey { port, ..key() };
+        let (tx, rx) = tokio::sync::mpsc::channel(queue);
+        reg.attach(&key, Role::Agent, ViewerEpochs::default(), 0, tx, now)
+            .unwrap();
+        (reg, key, rx)
+    }
+
+    fn watch(reg: &ChannelRegistry, key: &ChannelKey, now: Instant) -> ConnGen {
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        reg.attach(key, Role::Client, ViewerEpochs::lease_only(0), 0, tx, now)
+            .unwrap()
+            .gen
+    }
+
+    #[tokio::test]
+    async fn a_desktop_no_viewer_ever_opened_is_closed_after_its_token_expired() {
+        let start = Instant::now();
+        let (reg, key, mut agent) = unwatched(6080, start, 16);
+        // The capture keeps producing; that is not a viewer.
+        for second in 0..=150 {
+            let now = start + SECOND * second;
+            let gen = live_gen(&reg, &key, Role::Agent);
+            assert!(reg.forward(&key, Role::Agent, gen, frame(u64::from(second), "f"), now));
+            assert_eq!(reg.close_unwatched_desktops(now), 0, "at {second} s");
+        }
+        // An agent reconnect does not restart the clock.
+        let (tx, mut reconnected) = tokio::sync::mpsc::channel(16);
+        let now = start + DESKTOP_TIMEOUT + SECOND;
+        reg.attach(&key, Role::Agent, ViewerEpochs::default(), 0, tx, now)
+            .unwrap();
+        assert_eq!(reg.close_unwatched_desktops(now), 1);
+        assert!(agent.try_recv().is_err());
+        assert!(matches!(reconnected.try_recv(), Ok(RelayMessage::Close(_))));
+        assert_eq!(reg.metrics().live_channels(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_watched_desktop_stays_open_until_its_last_viewer_has_been_gone_a_while() {
+        let start = Instant::now();
+        let (reg, key, mut agent) = unwatched(6080, start, 16);
+        let first = watch(&reg, &key, start);
+        let hour = SECOND * 3600;
+        assert_eq!(reg.close_unwatched_desktops(start + hour), 0);
+        // A replaced viewer leaving late is not the live viewer leaving.
+        let second = watch(&reg, &key, start);
+        reg.detach(&key, Role::Client, first);
+        assert_eq!(reg.close_unwatched_desktops(start + hour), 0);
+
+        reg.detach(&key, Role::Client, second);
+        let left = Instant::now();
+        let soon = left + SECOND * 149;
+        assert_eq!(reg.close_unwatched_desktops(soon), 0);
+        // A viewer that returns starts over.
+        let third = watch(&reg, &key, left);
+        assert_eq!(reg.close_unwatched_desktops(left + hour), 0);
+        reg.detach(&key, Role::Client, third);
+        assert!(agent.try_recv().is_err());
+        assert_eq!(reg.close_unwatched_desktops(Instant::now() + hour), 1);
+        assert!(matches!(agent.try_recv(), Ok(RelayMessage::Close(_))));
+    }
+
+    #[tokio::test]
+    async fn an_unwatched_desktop_is_kept_until_the_close_can_be_queued() {
+        let start = Instant::now();
+        let (reg, key, mut agent) = unwatched(6080, start, 1);
+        let gen = watch(&reg, &key, start);
+        assert!(reg.forward(&key, Role::Client, gen, frame(0, "input"), start));
+        reg.detach(&key, Role::Client, gen);
+        let late = Instant::now() + SECOND * 3600;
+        assert_eq!(reg.close_unwatched_desktops(late), 0);
+        assert_eq!(reg.metrics().live_channels(), 1);
+        assert!(matches!(agent.try_recv(), Ok(RelayMessage::Frame(_))));
+        assert_eq!(reg.close_unwatched_desktops(late), 1);
+        assert!(matches!(agent.try_recv(), Ok(RelayMessage::Close(_))));
+    }
+
+    #[tokio::test]
+    async fn unwatched_terminals_and_browser_views_are_not_closed() {
+        let start = Instant::now();
+        for port in [7681, 20_000] {
+            let (reg, _key, _agent) = unwatched(port, start, 16);
+            assert_eq!(reg.close_unwatched_desktops(start + SECOND * 3600), 0);
         }
     }
 

@@ -1287,3 +1287,78 @@ async fn closing_a_view_whose_page_never_answers_ends_its_browserd_stream() {
         );
     }
 }
+
+/// A 4x4 desktop that counts how often it is captured.
+#[derive(Default)]
+struct CountingDesktop(std::sync::atomic::AtomicU32);
+
+impl CountingDesktop {
+    fn captures(&self) -> u32 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl opengeni_agent_platform::DesktopBackend for CountingDesktop {
+    fn probe(&self) -> Option<v1::Display> {
+        Some(v1::Display::default())
+    }
+    async fn capture(
+        &self,
+    ) -> opengeni_agent_platform::PlatformResult<opengeni_agent_platform::CapturedFrame> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(opengeni_agent_platform::CapturedFrame {
+            png: b"frame".to_vec(),
+            width: 4,
+            height: 4,
+        })
+    }
+    async fn inject(&self, _: &v1::DesktopInput) -> opengeni_agent_platform::PlatformResult<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_agent_stops_capturing_a_desktop_nobody_watches() {
+    use opengeni_agent_platform::StreamRegistry as _;
+    let (base, _shutdown, metrics) = start_relay(|c| c.unwatched_desktop_timeout_secs = 1).await;
+    let hub = relay_hub(&base);
+    let open = |desktop: std::sync::Arc<CountingDesktop>| {
+        let hub = hub.clone();
+        async move {
+            hub.register_desktop(
+                desktop,
+                &v1::Display::default(),
+                &v1::DesktopEnsureRequest::default(),
+            )
+            .await
+            .expect("the desktop opens")
+        }
+    };
+    let watched = std::sync::Arc::new(CountingDesktop::default());
+    let never_opened = std::sync::Arc::new(CountingDesktop::default());
+    let channel = open(watched.clone()).await;
+    let mut viewer = view_channel(&base, &channel).await;
+    open(never_opened.clone()).await;
+
+    // The relay looks every 5 s. Only the desktop without a viewer ends.
+    assert!(
+        eventually(Duration::from_secs(12), || metrics.live_channels() == 1).await,
+        "{} channels live",
+        metrics.live_channels()
+    );
+    assert!(viewer.recv_frame().await.is_some());
+    drop(viewer);
+    assert!(
+        eventually(Duration::from_secs(12), || metrics.live_channels() == 0).await,
+        "{} channels live",
+        metrics.live_channels()
+    );
+
+    // Neither agent side redials and captures again.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let settled = (watched.captures(), never_opened.captures());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!((watched.captures(), never_opened.captures()), settled);
+    assert_eq!(metrics.live_channels(), 0);
+}

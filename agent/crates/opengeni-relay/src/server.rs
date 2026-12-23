@@ -195,6 +195,10 @@ impl BoundRelay {
                 if reaped > 0 {
                     tracing::debug!(reaped, "reaped half-open relay channels");
                 }
+                let unwatched = reaper_registry.close_unwatched_desktops(Instant::now());
+                if unwatched > 0 {
+                    tracing::debug!(unwatched, "closed desktop channels without a viewer");
+                }
             }
         });
 
