@@ -21,6 +21,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import {
   COMPUTE_ORPHAN_SWEEP_BUDGET_MS,
+  runComputeOrphanSweep,
   sweepComputeOrphansForConfiguredBackend,
 } from "../src/activities/sandbox-lease/compute-orphans";
 
@@ -255,6 +256,41 @@ async function world() {
   return { inventory, boxes, named, records, label, home };
 }
 
+/** The control service's API over one inventory. */
+const serve = (inventory: Inventory, onList: () => void = () => {}) =>
+  Bun.serve({
+    port: 0,
+    fetch: async (request) => {
+      const { pathname } = new URL(request.url);
+      if (request.method === "DELETE") {
+        await inventory.control.delete(pathname.split("/").at(-1)!);
+        return Response.json({});
+      }
+      onList();
+      return Response.json(inventory.views());
+    },
+  });
+
+const configured = (server: ReturnType<typeof serve>) =>
+  testSettings({
+    computeApiUrl: `http://127.0.0.1:${server.port}`,
+    computeApiKey: "control-key",
+    computeLinkUrl: GATEWAY,
+  });
+
+/** The database, telling `begun` as each transaction starts. */
+const onTransaction = (begun: () => void) =>
+  new Proxy(client.db, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== "transaction") return typeof value === "function" ? value.bind(target) : value;
+      return (...args: unknown[]) => {
+        begun();
+        return (value as (...values: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
+
 describe("the compute orphan sweep over real records", () => {
   test("ends, revokes and deletes exactly what it did before the batch read", async () => {
     if (!shared) return;
@@ -382,27 +418,10 @@ describe("the compute orphan sweep over real records", () => {
     // PostgreSQL refuses a NUL in text, so this workspace's queries fail at once.
     const refused = { ...(await liveBox(await workspace())), sandboxId: "sbx-\u0000" };
     for (const box of [...live, orphan, lockedAway, refused]) inventory.add(box);
-    const server = Bun.serve({
-      port: 0,
-      fetch: async (request) => {
-        const { pathname } = new URL(request.url);
-        if (request.method === "DELETE") {
-          await inventory.control.delete(pathname.split("/").at(-1)!);
-          return Response.json({});
-        }
-        return Response.json(inventory.views());
-      },
-    });
+    const server = serve(inventory);
     let transactions = 0;
-    const counted = new Proxy(client.db, {
-      get(target, key) {
-        const value = Reflect.get(target, key, target);
-        if (key !== "transaction") return typeof value === "function" ? value.bind(target) : value;
-        return (...args: unknown[]) => {
-          transactions += 1;
-          return (value as (...values: unknown[]) => unknown).apply(target, args);
-        };
-      },
+    const counted = onTransaction(() => {
+      transactions += 1;
     });
     const warnings = new Map<string, Record<string, unknown>>();
     const observability = {
@@ -421,11 +440,7 @@ describe("the compute orphan sweep over real records", () => {
     try {
       await locked.promise;
       const deleted = await sweepComputeOrphansForConfiguredBackend(
-        testSettings({
-          computeApiUrl: `http://127.0.0.1:${server.port}`,
-          computeApiKey: "control-key",
-          computeLinkUrl: GATEWAY,
-        }),
+        configured(server),
         counted,
         observability as never,
       );
@@ -449,5 +464,89 @@ describe("the compute orphan sweep over real records", () => {
     // the two failing workspaces' reads and checks. Checking the twelve live ones
     // singly would take 24 more.
     expect(transactions).toBeLessThanOrEqual(10);
+  });
+
+  test("a sweep out of time leaves the rest for the next one instead of failing it", async () => {
+    if (!shared) return;
+    const inventory = new Inventory();
+    for (let index = 0; index < 100; index += 1) {
+      inventory.add({
+        sandboxId: `sbx-${crypto.randomUUID()}`,
+        workspaceId: crypto.randomUUID(),
+        sandboxGroupId: crypto.randomUUID(),
+        enrollmentId: crypto.randomUUID(),
+      });
+    }
+    let listed = false;
+    const server = serve(inventory, () => {
+      listed = true;
+    });
+    const budgetMs = 3_000;
+    const endsAtMs = Date.now() + budgetMs;
+    // A loop kept busy past the budget from the first batch read on: the
+    // time is up before the signal's timer has had a chance to run.
+    const busy = onTransaction(() => {
+      while (listed && Date.now() < endsAtMs + 200);
+    });
+    const warnings: string[] = [];
+    let completed: Record<string, unknown> | undefined;
+    try {
+      await runComputeOrphanSweep(
+        configured(server),
+        busy,
+        {
+          info: (_message: string, fields: Record<string, unknown>) => {
+            completed = fields;
+          },
+          warn: (message: string) => warnings.push(message),
+        } as never,
+        budgetMs,
+      );
+    } finally {
+      await server.stop(true);
+    }
+    expect(completed).toMatchObject({ examined: 100, deleted: 0, failed: 0, stoppedEarly: true });
+    expect(warnings).toEqual([]);
+    expect(inventory.deletes).toEqual([]);
+  });
+
+  test("a failure PostgreSQL did not explain is logged without the driver's query", async () => {
+    if (!shared) return;
+    const inventory = new Inventory();
+    inventory.add({
+      sandboxId: `sbx-${crypto.randomUUID()}`,
+      workspaceId: crypto.randomUUID(),
+      sandboxGroupId: crypto.randomUUID(),
+      enrollmentId: crypto.randomUUID(),
+    });
+    const server = serve(inventory);
+    const query = () => new Error("Failed query: select secret");
+    const unreachable = onTransaction(() => {
+      throw Object.assign(query(), {
+        cause: Object.assign(query(), { code: "ECONNREFUSED", cause: query() }),
+      });
+    });
+    const warnings: Record<string, unknown>[] = [];
+    try {
+      await runComputeOrphanSweep(configured(server), unreachable, {
+        info: () => {},
+        warn: (message: string, fields: Record<string, unknown>) =>
+          warnings.push({ message, ...fields }),
+      } as never);
+    } finally {
+      await server.stop(true);
+    }
+    expect(warnings).toEqual([
+      {
+        message: "sandbox reaper: stale compute enrollment inventory failed",
+        error: "ECONNREFUSED",
+      },
+      {
+        message: "sandbox reaper: compute sandbox batch reads failed",
+        failed: 1,
+        error: "ECONNREFUSED",
+      },
+    ]);
+    expect(inventory.deletes).toEqual([]);
   });
 });
