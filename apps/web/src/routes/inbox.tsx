@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
+import { copyText } from "@opengeni/react/ui/copy-field";
 
 import { Button } from "@opengeni/react/ui/button";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
@@ -946,6 +947,36 @@ function typedAnswers(
   });
 }
 
+const unsentReason = (how: SettledQuestion, which: "This" | "That") =>
+  how === "answered"
+    ? `${which} question was already answered. Your answer wasn't sent.`
+    : `${which} question is no longer open. Your answer wasn't sent.`;
+
+/** The same, once the question is off screen. The typed text can still be copied. */
+function unsentToast(
+  item: InboxEntry,
+  how: SettledQuestion,
+  typed: ReturnType<typeof typedAnswers>,
+) {
+  const text = typed.map((answer) => answer.text).join("\n\n");
+  toast(unsentReason(how, "That"), {
+    description: item.sessionTitle ?? undefined,
+    ...(text
+      ? {
+          duration: Number.POSITIVE_INFINITY,
+          closeButton: true,
+          action: {
+            label: "Copy answer",
+            onClick: () =>
+              void copyText(text).then((copied) =>
+                copied ? toast.success("Answer copied") : toast.error("Couldn't copy your answer."),
+              ),
+          },
+        }
+      : {}),
+  });
+}
+
 /** An answer that came too late: why it wasn't sent, and the typed text to keep. */
 function UnsentAnswer({
   how,
@@ -957,9 +988,7 @@ function UnsentAnswer({
   return (
     <div className="grid gap-4">
       <Notice tone="waiting" live="assertive">
-        {how === "answered"
-          ? "This question was already answered. Your answer wasn't sent."
-          : "This question is no longer open. Your answer wasn't sent."}
+        {unsentReason(how, "This")}
       </Notice>
       {typed.map((answer) => (
         <div key={answer.id} className="grid min-w-0 gap-1">
@@ -986,10 +1015,32 @@ function AnswerDialog({
   const context = useAppContext();
   const [request, setRequest] = useState<SessionHumanInputRequest | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [unsent, setUnsent] = useState<ComponentProps<typeof UnsentAnswer> | null>(null);
   const sentIds = useRef(new Map<string, string>());
+  // A slow answer can come back after its question was closed or another one
+  // opened. Its result must never land on the question now on screen.
+  const shownId = useRef<string | null>(null);
+  // Nor may a notice cover it: what there is to say waits until the dialog closes.
+  const waiting = useRef<(() => void)[]>([]);
+  const sayApart = (say: () => void) => {
+    if (shownId.current === null) say();
+    else waiting.current.push(say);
+  };
+  const sayWaiting = () => {
+    for (const say of waiting.current.splice(0)) say();
+  };
+  useEffect(() => {
+    if (!item) sayWaiting();
+  }, [item]);
+  useEffect(
+    () => () => {
+      shownId.current = null;
+      sayWaiting();
+    },
+    [],
+  );
   // The inbox behind the dialog refreshes while someone answers, with a new
   // callback each time. That must not load the question again: it would take
   // the form away mid-answer and start over at the first question.
@@ -999,6 +1050,7 @@ function AnswerDialog({
   }, [onAnswered]);
 
   useEffect(() => {
+    shownId.current = item?.id ?? null;
     setRequest(null);
     setLoadError(null);
     setSubmitError(null);
@@ -1027,7 +1079,8 @@ function AnswerDialog({
 
   const submit = async (response: SubmitHumanInputResponseRequest) => {
     if (!item || !request) return;
-    setSubmitting(true);
+    const shown = () => shownId.current === item.id;
+    setSubmittingId(item.id);
     setSubmitError(null);
     try {
       const result = await sendAnswer(
@@ -1038,19 +1091,25 @@ function AnswerDialog({
       );
       onAnswered(item);
       if (result !== "sent") {
-        setUnsent({ how: result, typed: typedAnswers(request, response) });
+        const typed = typedAnswers(request, response);
+        if (shown()) setUnsent({ how: result, typed });
+        else sayApart(() => unsentToast(item, result, typed));
         return;
       }
-      onClose();
+      if (shown()) onClose();
       toast.success(response.outcome === "skipped" ? "Skipped" : "Answer sent", {
         description: item.sessionTitle ?? undefined,
       });
     } catch (error) {
-      setSubmitError(userErrorText(error, "Couldn't send your answer. Try again."));
+      const message = userErrorText(error, "Couldn't send your answer. Try again.");
+      if (shown()) setSubmitError(message);
+      else {
+        sayApart(() => toast.error(message, { description: item.sessionTitle ?? undefined }));
+      }
       // Reject so the form keeps the unsent answer (and its draft) for a retry.
       throw error;
     } finally {
-      setSubmitting(false);
+      setSubmittingId((current) => (current === item.id ? null : current));
     }
   };
 
@@ -1077,7 +1136,7 @@ function AnswerDialog({
             <HumanInputForm
               request={request}
               onSubmit={submit}
-              submitting={submitting}
+              submitting={submittingId === item?.id}
               error={submitError}
               allowedSaveTo={secretSaveTargets(context.accessContext, request.workspaceId)}
               decisionButtons
