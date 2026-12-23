@@ -361,7 +361,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                           : t("decisionCards.waitingCount", { count: waiting.length })
                       }
                       onClick={() => setListOpen(true)}
-                      className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-og-border bg-og-surface-1 px-3.5 text-[15px] leading-5 font-semibold text-og-fg tabular-nums outline-none transition-colors duration-[120ms] hover:bg-og-surface-2 focus-visible:ring-2 focus-visible:ring-og-accent/60"
+                      className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-og-border bg-og-surface-1 px-3.5 text-[15px] leading-5 font-semibold text-og-fg tabular-nums transition-colors duration-[120ms] hover:bg-og-surface-2"
                     >
                       <LayersIcon aria-hidden="true" className="size-4 text-og-fg-muted" />
                       {waiting.length}
@@ -477,18 +477,30 @@ export function DecisionDeck(props: DecisionDeckProps) {
               )}
             >
               {/* A card doesn't swipe while you write, speak or pick a date. */}
-              {swipeHint && panel === "none" ? (
-                <p className={cn("hidden truncate pointer-coarse:block", !wide && "pt-4 pb-2")}>
+              {swipeHint ? (
+                <p
+                  className={cn(
+                    "hidden truncate pointer-coarse:block",
+                    !wide && "pt-4 pb-2",
+                    panel !== "none" && "invisible",
+                  )}
+                >
                   {swipeHint}
                 </p>
               ) : null}
               {wide && current ? (
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
-                  <Key keys={["←", "→"]} does={t("decisionCards.hintAnswer")} />
-                  {voice ? <Key keys={["M"]} does={t("decisionCards.hintSpeak")} /> : null}
-                  <Key keys={["L"]} does={t("decisionCards.hintLater")} />
-                  <Key keys={["U"]} does={t("decisionCards.hintUndo")} />
-                  <Key keys={["↑", "↓"]} does={t("decisionCards.hintLook")} />
+                  {panel === "none" ? (
+                    <>
+                      <Key keys={["←", "→"]} does={t("decisionCards.hintAnswer")} />
+                      {voice ? <Key keys={["M"]} does={t("decisionCards.hintSpeak")} /> : null}
+                      <Key keys={["L"]} does={t("decisionCards.hintLater")} />
+                      <Key keys={["U"]} does={t("decisionCards.hintUndo")} />
+                      <Key keys={["↑", "↓"]} does={t("decisionCards.hintLook")} />
+                    </>
+                  ) : (
+                    <Key keys={["Esc"]} does={t("decisionCards.hintClose")} />
+                  )}
                 </p>
               ) : null}
             </div>
@@ -505,7 +517,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
               <SheetTitle className="text-base leading-6">{t("decisionCards.allCards")}</SheetTitle>
               <SheetClose
                 aria-label={t("decisionCards.close")}
-                className="grid size-11 cursor-pointer place-items-center rounded-[10px] text-og-fg-muted outline-none transition-colors duration-[120ms] hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/60 focus-visible:ring-inset"
+                className="grid size-11 cursor-pointer place-items-center rounded-[10px] text-og-fg-muted transition-colors duration-[120ms] hover:text-og-fg"
               >
                 <XIcon aria-hidden="true" className="size-[18px]" />
               </SheetClose>

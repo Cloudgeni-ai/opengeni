@@ -284,7 +284,7 @@ function MoreInInbox(props: { workspaceId: string; data: ReturnType<typeof useIn
       params={{ workspaceId: props.workspaceId }}
       search={{ view: "more" }}
       className={cn(
-        "mb-2.5 flex min-h-11 items-center gap-2.5 rounded-[14px] bg-surface-2 px-3.5 py-2 text-[14px] leading-[19px] no-underline outline-none transition-colors duration-[120ms] hover:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring/60",
+        "mb-2.5 flex min-h-11 items-center gap-2.5 rounded-[14px] bg-surface-2 px-3.5 py-2 text-[14px] leading-[19px] no-underline transition-colors duration-[120ms] hover:bg-surface-3",
         count > 0 ? "font-medium text-fg" : "text-fg-muted",
       )}
     >

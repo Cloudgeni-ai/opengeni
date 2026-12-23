@@ -48,7 +48,7 @@ function Bar({ children }: { children: ReactNode }) {
 }
 
 const ICON_BUTTON =
-  "grid size-11 shrink-0 place-items-center rounded-[10px] text-og-fg-muted outline-none transition-colors duration-[120ms] hover:bg-og-hover hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/60";
+  "grid size-11 shrink-0 place-items-center rounded-[10px] text-og-fg-muted transition-colors duration-[120ms] hover:bg-og-hover hover:text-og-fg";
 
 export function UndoBar(props: {
   card: DecisionCard;
@@ -68,7 +68,7 @@ export function UndoBar(props: {
       <button
         type="button"
         onClick={props.onUndo}
-        className="flex h-11 shrink-0 cursor-pointer items-center gap-2 rounded-[10px] px-3 font-semibold outline-none transition-colors duration-[120ms] hover:bg-og-hover focus-visible:ring-2 focus-visible:ring-og-accent/60"
+        className="flex h-11 shrink-0 cursor-pointer items-center gap-2 rounded-[10px] px-3 font-semibold transition-colors duration-[120ms] hover:bg-og-hover"
       >
         <Countdown until={props.unsent.sendAt} />
         {t("decisionCards.undo")}

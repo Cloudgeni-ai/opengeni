@@ -38,6 +38,15 @@ const day = (days: number): string =>
 type Sample = Partial<DecisionCard> & Pick<DecisionCard, "id" | "title" | "sessionTitle">;
 
 let sequence = 0;
+
+/** Tomorrow at this hour, as the texts say it. */
+function tomorrowAt(hour: number): Date {
+  const day = new Date();
+  day.setDate(day.getDate() + 1);
+  day.setHours(hour, 0, 0, 0);
+  return day;
+}
+
 function sample(over: Sample): DecisionCard {
   const at = new Date(Date.now() - 40 * 60_000).toISOString();
   return {
@@ -139,7 +148,7 @@ function samples(): DecisionCard[] {
       sessionAvatar: { kind: "icon", icon: "mail", hue: 45 },
       title: "Send this reply to Nordlys Hosting?",
       ifYouWait: "Their offer ends tomorrow at 17:00.",
-      decideBy: new Date(Date.now() + DAY).toISOString(),
+      decideBy: tomorrowAt(17).toISOString(),
       body: "They dropped the price by 15% if we decide this week. This accepts the price and asks for a shorter notice period.",
       draft: {
         to: "Ida Berg, Nordlys Hosting",

@@ -48,9 +48,9 @@ export type DecisionCardFooterProps = {
 const PANEL =
   "flex flex-col gap-2.5 animate-in fade-in-0 slide-in-from-bottom-2 duration-[180ms] ease-og-out";
 const ROUND =
-  "grid size-9 shrink-0 cursor-pointer place-items-center rounded-full border border-og-primary-border bg-og-primary text-og-primary-fg outline-none transition-colors duration-[120ms] hover:bg-og-primary-hover focus-visible:ring-2 focus-visible:ring-og-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-og-surface-1 disabled:cursor-default disabled:opacity-40 [&_svg]:size-[18px]";
+  "grid size-9 shrink-0 cursor-pointer place-items-center rounded-full border border-og-primary-border bg-og-primary text-og-primary-fg transition-colors duration-[120ms] hover:bg-og-primary-hover disabled:cursor-default disabled:opacity-40 [&_svg]:size-[18px]";
 const TILE =
-  "cursor-pointer rounded-[12px] bg-og-surface-2 px-3.5 text-left outline-none transition-colors duration-[120ms] hover:bg-og-surface-3 focus-visible:ring-2 focus-visible:ring-og-accent/70";
+  "cursor-pointer rounded-[12px] bg-og-surface-2 px-3.5 text-left transition-colors duration-[120ms] hover:bg-og-surface-3";
 
 /** Two share a line; long labels wrap inside. */
 function useAct(): string {
@@ -77,7 +77,7 @@ function PanelHead({ title, onClose }: { title: string; onClose: () => void }) {
         type="button"
         aria-label={t("decisionCards.close")}
         onClick={onClose}
-        className="-my-1.5 -mr-2.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-[10px] text-og-fg-muted outline-none transition-colors duration-[120ms] hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/60 focus-visible:ring-inset"
+        className="-my-1.5 -mr-2.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-[10px] text-og-fg-muted transition-colors duration-[120ms] hover:text-og-fg"
       >
         <XIcon aria-hidden="true" className="size-[18px]" />
       </button>
@@ -150,7 +150,7 @@ function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterP
             data-write
             onClick={() => onPanel("write")}
             className={cn(
-              "min-w-0 flex-1 cursor-text truncate rounded-full pr-2 pl-[18px] text-left text-[15px] leading-5 text-og-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-og-accent/70",
+              "min-w-0 flex-1 cursor-text truncate rounded-full pr-2 pl-[18px] text-left text-[15px] leading-5 text-og-fg-muted",
               wide ? "min-h-11" : "min-h-12",
             )}
           >
@@ -284,7 +284,7 @@ function Calendar({ from, onPick }: { from: Date; onPick: (day: Date) => void })
     event.preventDefault();
   };
   const arrow =
-    "grid size-11 cursor-pointer place-items-center rounded-[10px] text-og-fg outline-none transition-colors duration-[120ms] hover:bg-og-hover focus-visible:ring-2 focus-visible:ring-og-accent/70 focus-visible:ring-inset disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent";
+    "grid size-11 cursor-pointer place-items-center rounded-[10px] text-og-fg transition-colors duration-[120ms] hover:bg-og-hover disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent";
   const atFirst = day.getFullYear() === first.getFullYear() && day.getMonth() === first.getMonth();
   return (
     <div className="mx-auto w-full max-w-[400px]">
@@ -345,7 +345,7 @@ function Calendar({ from, onPick }: { from: Date; onPick: (day: Date) => void })
                     aria-label={long.format(each)}
                     disabled={each < first}
                     onClick={() => onPick(each)}
-                    className="grid size-[38px] cursor-pointer place-items-center rounded-full text-[15px] font-medium text-og-fg tabular-nums outline-none transition-colors duration-[120ms] hover:bg-og-surface-3 focus-visible:ring-2 focus-visible:ring-og-accent/70 disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent"
+                    className="grid size-[38px] cursor-pointer place-items-center rounded-full text-[15px] font-medium text-og-fg tabular-nums transition-colors duration-[120ms] hover:bg-og-surface-3 disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent"
                   >
                     {each.getDate()}
                   </button>
@@ -391,7 +391,7 @@ function WritePanel({ onMove, onPanel, onText, text, voice }: DecisionCardFooter
             event.preventDefault();
             send();
           }}
-          className="max-h-28 min-w-0 flex-1 resize-none self-center bg-transparent py-3 text-base leading-[22px] text-og-fg outline-none field-sizing-content placeholder:text-og-fg-muted"
+          className="max-h-28 min-w-0 flex-1 resize-none self-center bg-transparent py-3 text-base leading-[22px] text-og-fg outline-none! field-sizing-content placeholder:text-og-fg-muted"
         />
         <span className="flex h-[46px] items-center">
           {words || !voice ? (

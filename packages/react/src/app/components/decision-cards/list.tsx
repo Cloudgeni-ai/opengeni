@@ -34,8 +34,8 @@ function Row(props: {
   const { card } = props;
   const asker = useDecisionCardAsker(card);
   const className = cn(
-    "flex min-w-0 flex-1 cursor-pointer gap-2.5 rounded-[10px] px-2 py-[9px] text-left no-underline outline-none transition-colors duration-[120ms]",
-    "hover:bg-og-hover focus-visible:ring-2 focus-visible:ring-og-accent/60 focus-visible:ring-inset",
+    "flex min-w-0 flex-1 cursor-pointer gap-2.5 rounded-[10px] px-2 py-[9px] text-left no-underline transition-colors duration-[120ms]",
+    "hover:bg-og-hover",
     props.current && "bg-og-selection hover:bg-og-selection",
   );
   const content = (

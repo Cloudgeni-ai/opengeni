@@ -30,8 +30,8 @@ export function DecisionCardWho({ card }: { card: DecisionCard }) {
       aria-label={[t("decisionCards.openChat"), asker.name, asker.chat].filter(Boolean).join(", ")}
       draggable={false}
       className={cn(
-        "group -mx-2 -my-1.5 flex min-w-0 items-center gap-2 self-start rounded-[10px] px-2 py-1.5 text-[13px] leading-6 no-underline outline-none",
-        "transition-colors duration-[120ms] hover:bg-og-hover focus-visible:ring-2 focus-visible:ring-og-accent/60",
+        "group -mx-2 -my-1.5 flex min-w-0 items-center gap-2 self-start rounded-[10px] px-2 py-1.5 text-[13px] leading-6 no-underline",
+        "transition-colors duration-[120ms] hover:bg-og-hover",
         "max-w-[calc(100%+1rem)] pointer-coarse:-my-2.5 pointer-coarse:py-2.5",
       )}
     >
@@ -184,9 +184,9 @@ function Picture(props: {
       }}
       style={{ aspectRatio: aspect ?? PICTURE_ASPECT }}
       className={cn(
-        "relative grid max-h-[420px] w-full place-items-center overflow-hidden rounded-[12px] border border-og-border-strong bg-og-surface-2 outline-none",
+        "relative grid max-h-[420px] w-full place-items-center overflow-hidden rounded-[12px] border border-og-border-strong bg-og-surface-2",
         "transition-[border-color,box-shadow] duration-[120ms] enabled:cursor-zoom-in",
-        "focus-visible:ring-2 focus-visible:ring-og-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-og-surface-1",
+        "",
         props.selected &&
           "border-og-accent ring-2 ring-og-accent ring-offset-2 ring-offset-og-surface-1",
       )}
@@ -246,7 +246,7 @@ function ChoiceRow(props: {
         checked={on}
         onChange={props.onPick}
         className={cn(
-          "m-0 size-5 shrink-0 cursor-pointer appearance-none rounded-full bg-og-surface-1 outline-none",
+          "m-0 size-5 shrink-0 cursor-pointer appearance-none rounded-full bg-og-surface-1 outline-none!",
           on ? "border-[6px] border-og-accent" : "border-[1.5px] border-og-border-strong",
         )}
       />

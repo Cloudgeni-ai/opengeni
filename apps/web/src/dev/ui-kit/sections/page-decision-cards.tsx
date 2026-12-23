@@ -1,0 +1,108 @@
+import { useState, type ReactNode } from "react";
+import { DecisionDeck } from "@opengeni/react/app/components/decision-cards/deck";
+import { AppContext } from "@opengeni/react/app/app-context";
+import { DecisionStackStore } from "@opengeni/react/decision-cards-model";
+import {
+  createDecisionCardsFixture,
+  DECISION_CARDS_FIXTURE_SCENARIOS,
+  DECISION_CARDS_FIXTURE_SUBJECT,
+  type DecisionCardsFixture,
+  type DecisionCardsFixtureScenario,
+} from "@opengeni/react/testing/decision-cards";
+import { Button } from "@opengeni/react/ui/button";
+import usageA from "../../../../../mobile/assets/lab/usage-a.webp";
+import usageB from "../../../../../mobile/assets/lab/usage-b.webp";
+import { KitCanvas, KitSection } from "../kit";
+
+/*
+ * DEV only. The production stack of decision cards over the fixture the phone's
+ * lab uses too. `?scenario=` opens one, `&fill=1` gives it the whole window as
+ * the Inbox does, `&voice=1` hears the same sentence every time it records.
+ */
+
+const SPOKEN = "Yes, but send it to me first and leave the prices out.";
+
+function context(fixture: DecisionCardsFixture, voice: boolean) {
+  return {
+    client: { ...fixture.client, transcribeAudio: async () => ({ text: SPOKEN }) },
+    clientConfig: {
+      voiceInput: voice
+        ? {
+            available: true,
+            maxDurationSeconds: 300,
+            maxUploadBytes: 25_000_000,
+            acceptedMimeTypes: ["audio/webm", "audio/webm;codecs=opus", "audio/mp4"],
+          }
+        : { available: false },
+      mcpServers: [],
+    },
+    accessContext: {
+      subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
+      workspaceGrants: [],
+      accountGrants: [],
+    },
+    workspaces: [],
+  };
+}
+
+function Stage({ children, fill }: { children: ReactNode; fill: boolean }) {
+  return fill ? (
+    <div className="fixed inset-0 z-40 flex flex-col bg-bg">{children}</div>
+  ) : (
+    <KitCanvas padding={false} className="flex h-[800px] flex-col overflow-hidden">
+      {children}
+    </KitCanvas>
+  );
+}
+
+function Deck(props: { scenario: DecisionCardsFixtureScenario; fill: boolean; voice: boolean }) {
+  const [{ store, value }] = useState(() => {
+    const fixture = createDecisionCardsFixture({
+      scenario: props.scenario,
+      pictures: { "usage-a": usageA, "usage-b": usageB },
+    });
+    const started = new DecisionStackStore({
+      client: fixture.client,
+      subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
+    });
+    void started.start();
+    return { store: started, value: context(fixture, props.voice) as never };
+  });
+  return (
+    <AppContext.Provider value={value}>
+      <Stage fill={props.fill}>
+        <DecisionDeck store={store} subjectId={DECISION_CARDS_FIXTURE_SUBJECT} />
+      </Stage>
+    </AppContext.Provider>
+  );
+}
+
+export default function DecisionCardsSection() {
+  const [asked] = useState(() => new URLSearchParams(window.location.search));
+  const [scenario, setScenario] = useState<DecisionCardsFixtureScenario>(
+    () =>
+      DECISION_CARDS_FIXTURE_SCENARIOS.find((each) => each === asked.get("scenario")) ?? "stack",
+  );
+  return (
+    <KitSection sectionKey="page-decision-cards">
+      <div className="flex flex-wrap items-center gap-2">
+        {DECISION_CARDS_FIXTURE_SCENARIOS.map((each) => (
+          <Button
+            key={each}
+            size="sm"
+            variant={each === scenario ? "default" : "outline"}
+            onClick={() => setScenario(each)}
+          >
+            {each}
+          </Button>
+        ))}
+      </div>
+      <Deck
+        key={scenario}
+        scenario={scenario}
+        fill={asked.get("fill") === "1"}
+        voice={asked.get("voice") === "1"}
+      />
+    </KitSection>
+  );
+}
