@@ -1,6 +1,6 @@
 import { hasPendingSteerForTurn, type Database } from "@opengeni/db";
-import type { EventBus } from "@opengeni/events";
 import { ModelPreemption } from "@opengeni/runtime";
+import type { SessionLiveEvents } from "../session-live-events";
 
 /** Session events after which a Steer may be waiting for the running turn. */
 const STEER_EVENT_TYPES = new Set([
@@ -35,7 +35,8 @@ export type SteerWatch = {
  */
 export async function startSteerWatch(input: {
   db: Database;
-  bus: EventBus | null | undefined;
+  /** The session's live events; without them only the fallback cadence runs. */
+  events: SessionLiveEvents | null;
   accountId: string;
   workspaceId: string;
   sessionId: string;
@@ -98,11 +99,9 @@ export async function startSteerWatch(input: {
   };
 
   let unsubscribe: (() => void) | undefined;
-  if (input.bus) {
+  if (input.events) {
     try {
-      unsubscribe = await input.bus.subscribe(
-        input.workspaceId,
-        input.sessionId,
+      unsubscribe = await input.events.subscribe(
         (events) => {
           if (events.some((event) => STEER_EVENT_TYPES.has(event.type))) void check();
         },
@@ -111,6 +110,11 @@ export async function startSteerWatch(input: {
             liveEvents = false;
             schedule();
           },
+          // Live events dropped while the bus was disconnected, or while its
+          // cluster route was down, have no event left to wake the watch.
+          // Read once when the bus recovers instead of waiting for the safety
+          // recheck.
+          onRecovery: () => void check(),
         },
       );
       liveEvents = true;
@@ -118,12 +122,6 @@ export async function startSteerWatch(input: {
       input.onError?.(error);
     }
   }
-  // Live events dropped while the bus was disconnected, or while its cluster
-  // route was down, have no event left to wake the watch. Read once when the
-  // bus recovers instead of waiting for the safety recheck.
-  const stopRecovery = input.bus?.sessionEventDurableFanout?.subscribeRecovery(() => {
-    void check();
-  });
   schedule();
 
   return {
@@ -144,7 +142,6 @@ export async function startSteerWatch(input: {
       closed = true;
       clearTimeout(timer);
       unsubscribe?.();
-      stopRecovery?.();
       input.onPending(false);
     },
   };
