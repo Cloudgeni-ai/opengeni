@@ -484,9 +484,10 @@ test("a first sweep of a session older than the window reads the window, not the
     await seed`
       update session_events set created_at = now() - interval '11 days'
       where workspace_id = ${base.workspaceId} and session_id = ${base.sessionId}`;
-    const [{ last }] = await seed<{ last: number }[]>`
+    const [cursor] = await seed<{ last: number }[]>`
       select coalesce(max(sequence), 0)::integer as last from session_events
       where workspace_id = ${base.workspaceId} and session_id = ${base.sessionId}`;
+    const last = cursor!.last;
     await seed`
       insert into session_events (
         account_id, workspace_id, session_id, turn_id, turn_association,
