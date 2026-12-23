@@ -23,14 +23,28 @@
 -- undoes the setting together with any lock taken inside it. Session-tenancy
 -- locks are always transaction-level, so none is released earlier.
 --
+-- The body starts with the owner check that 1968 put first in every owner
+-- trigger function; replacing the function would otherwise drop it.
+--
 -- Rollback: a new migration that restores this function's body from
--- 0977_baseline_01.sql with the search_path below. The setting is then unused.
+-- 0977_baseline_01.sql, with the owner check and the search_path below. The
+-- setting is then unused.
 SET LOCAL lock_timeout = '5s';
 
 CREATE OR REPLACE FUNCTION opengeni_private.require_session_tenancy_fence() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO pg_catalog, pg_temp
-    AS $$
+    AS $$BEGIN
+  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_class relation
+    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID
+      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, 'USAGE')
+  ) THEN
+    RAISE EXCEPTION 'trigger % runs only on tables whose owner holds its function''s rights', TG_NAME
+      USING ERRCODE = '42501';
+  END IF;
+
 DECLARE
   workspace_id_value uuid;
   fence text;
@@ -79,5 +93,6 @@ BEGIN
   PERFORM set_config('opengeni.session_tenancy_fence', fence, true);
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
+END;
 END
 $$;
