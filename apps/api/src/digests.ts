@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+/** The same UUID for the same text. */
 export function deterministicUuid(value: string): string {
   const bytes = createHash("sha256").update(value).digest().subarray(0, 16);
   bytes[6] = (bytes[6]! & 0x0f) | 0x50;
