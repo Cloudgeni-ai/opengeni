@@ -105,6 +105,37 @@ CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS widgets_external_id ON widgets (e
 The same marker placement works with `-- opengeni:batched-backfill ...`.
 Do not edit shipped migrations to add markers; their hashes remain immutable.
 
+**Extension requirements.** A rolling migration that needs a newer extension
+than a self-hosted database may have declares it in the leading comment block:
+on line 2 of an ordinary file, or below the execution directive of a
+concurrent-index or batched-backfill file.
+
+```sql
+-- deployment-mode: rolling
+-- opengeni:requires-extension vector>=0.8.0
+```
+
+Before it splits the pending files into phases, the runner leaves out a file
+whose extension is installed at an older version (`pg_extension.extversion`,
+compared as dotted numbers), and with it every later file guarded on the same
+extension, even one a migration earlier in the same run would satisfy by
+upgrading the extension: a later guarded file may build on the waiting one.
+`--plan` applies the same rule, so the phases it lists are the phases the
+runner applies. A file whose extension is not installed yet is checked again
+when the runner reaches it, since an earlier pending file (the baseline) may
+install it; if the extension is still missing or older then, that file and
+every later file guarded on the extension wait the same way. A waiting file
+stays out of `schema_migrations`, the runner prints a notice on stderr, and the
+first run after the upgrade applies it, in its phase. The phase receipt and
+`--plan` list waiting files in `waitingForExtension`, present only when there
+are any, and leave them out of `remaining`, `pending` and `phases`. Only
+rolling migrations may carry a requirement, because the file can run in any
+later release, after files with higher ordinals: it may depend only on objects
+that earlier files create, and a later file that depends on it carries the same
+requirement.
+`check:migration-deployment-mode` rejects a malformed, repeated or non-rolling
+requirement.
+
 From `packages/db`, the ops contract is:
 
 | Command | Work applied |
@@ -584,8 +615,10 @@ it fails when:
 
 - line 1 is not exactly `-- deployment-mode: rolling` or
   `-- deployment-mode: maintenance`;
-- an execution `-- opengeni:` directive sits anywhere but line 2, or a concurrent-index
+- an execution `-- opengeni:` directive sits anywhere but line 2 (release
+  markers and `requires-extension` may follow it), or a concurrent-index
   migration is declared maintenance;
+- a `requires-extension` is malformed, repeated or in a non-rolling migration;
 - `post-release` marks anything other than a valid rolling concurrent-index or
   batched-backfill migration, or both release markers appear together;
 - `pre-release` appears without a valid concurrent-index or batched-backfill
