@@ -10,7 +10,7 @@ import {
 import { modelMcpSourceCallId } from "../tools/tool-invocation";
 import { admitGatewayModelArguments } from "./argument-admission";
 import type { RuntimeMcpTool } from "./connection-credentials";
-import type { ToolCallCatalogIdentity } from "./tool-annotations";
+import { type ToolCallCatalogIdentity, onlyReadsFromAnnotations } from "./tool-annotations";
 
 /**
  * Model-facing MCP projection for canonical in-process definitions. The
@@ -29,6 +29,7 @@ export class AttemptDefinitionMcpServer implements MCPServer {
   readonly name = "opengeni-attempt-local-tools";
   private readonly tools: RuntimeMcpTool[];
   private readonly catalogIdentities = new Map<string, ToolCallCatalogIdentity>();
+  private readonly readOnlyTools = new Set<string>();
   private readonly disclosures = new Map<string, NonNullable<AttemptToolDefinition["discloses"]>>();
   private environment: AttemptToolEnvironment | null = null;
   private environmentProvider: (() => Promise<AttemptToolEnvironment>) | null = null;
@@ -57,6 +58,8 @@ export class AttemptDefinitionMcpServer implements MCPServer {
     const fitted = this.aggregateToolBudget.admit(this.name, descriptors);
     this.tools = [...fitted.tools];
     const listed = new Set(this.tools.map((tool) => tool.name));
+    for (const tool of this.tools)
+      if (onlyReadsFromAnnotations(tool)) this.readOnlyTools.add(tool.name);
     for (const definition of definitions) {
       if (!listed.has(definition.modelName) || this.catalogIdentities.has(definition.modelName))
         continue;
@@ -86,6 +89,11 @@ export class AttemptDefinitionMcpServer implements MCPServer {
   /** The tools a model call of this tool makes available (see AttemptToolDefinition.discloses). */
   callDisclosure(modelName: string): AttemptToolDefinition["discloses"] {
     return this.disclosures.get(modelName);
+  }
+
+  /** Whether the listed tool the model calls `modelName` says it only reads. */
+  modelToolOnlyReads(modelName: string): boolean {
+    return this.readOnlyTools.has(modelName);
   }
 
   ownsModelTool(toolName: string): boolean {

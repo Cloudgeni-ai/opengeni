@@ -44,6 +44,7 @@ export default defineConfig({
   clean: true,
   external: [
     /^@opengeni\//,
+    /^bun:/,
     /^@modelcontextprotocol\/sdk(?:$|\/)/,
     /^debug$/,
     /^openai(?:$|\/)/,
