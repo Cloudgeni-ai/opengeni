@@ -2545,6 +2545,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "dismissScheduledTaskHeldEvents",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/scheduled-tasks/:taskId/held-events/dismiss",
+    "request": [],
+    "response": [
+      "ScheduledTask"
+    ],
+    "permission": "scheduled_tasks:manage"
+  },
+  {
     "id": "downloadEditableArtifactMaterialization",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/editable-artifacts/:artifactId/materializations/:jobId/download",
@@ -10353,6 +10363,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "DocumentDefaultCollectionBackfill"
     ],
     "permission": "documents:manage"
+  },
+  {
+    "id": "runScheduledTaskHeldEvents",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/scheduled-tasks/:taskId/held-events/run",
+    "request": [],
+    "response": [
+      "ScheduledTask"
+    ],
+    "permission": "scheduled_tasks:run"
   },
   {
     "id": "runSiteSqlQuery",

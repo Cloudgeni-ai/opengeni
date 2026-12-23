@@ -9,6 +9,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withWorkspaceRls } from "../database";
 import { storedConditions } from "./deliveries";
+import { heldEventCounts } from "./held-events";
 import { statusReasonFields } from "./status";
 
 type TriggerRow = typeof schema.eventTriggers.$inferSelect;
@@ -63,7 +64,13 @@ export async function getScheduledTaskEvents(
         ),
       )
       .orderBy(schema.eventTriggers.taskId, schema.eventTriggers.position);
+    const heldByTask = await heldEventCounts(
+      scoped,
+      workspaceId,
+      settings.map((row) => row.taskId),
+    );
     for (const row of settings) {
+      const held = heldByTask.get(row.taskId);
       result.set(row.taskId, {
         triggers: triggers
           .filter((entry) => entry.trigger.taskId === row.taskId)
@@ -74,6 +81,9 @@ export async function getScheduledTaskEvents(
         quietSeconds: row.quietSeconds,
         completedAt: row.completedAt?.toISOString() ?? null,
         throttledSince: row.throttledSince?.toISOString() ?? null,
+        ...(held
+          ? { held: { ...held, nextRetryAt: held.nextRetryAt?.toISOString() ?? null } }
+          : {}),
       });
     }
     return result;
@@ -136,8 +146,9 @@ export async function setScheduledTaskEvents(
             ),
           );
         await tx.execute(
-          sql`update scheduled_task_event_inbox set status = 'skipped'
-            where workspace_id = ${input.workspaceId} and task_id = ${input.taskId} and status = 'pending'`,
+          sql`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
+            where workspace_id = ${input.workspaceId} and task_id = ${input.taskId}
+              and status in ('pending', 'held')`,
         );
         await syncEventSubscriptions(tx, input.workspaceId, input.taskId, previous);
         return;

@@ -4,6 +4,7 @@ import {
   type Database,
   SCHEDULED_TASK_DISPATCH_EXHAUSTED,
   enqueueAppSyncRun,
+  eventOccurrenceGaveBack,
   getScheduledTaskRunAcceptedExecution,
   getScheduledTaskRunByProducerKey,
   markScheduledTaskRunFailedIfQueued,
@@ -51,6 +52,14 @@ export async function replayEarlierDelivery({
     triggerType: input.triggerType,
     producerKey: stableProducerKey,
   });
+  // An attempt that gave its events back without a run starts nothing any more.
+  if (
+    !priorRun &&
+    input.triggerType === "event" &&
+    (await eventOccurrenceGaveBack(db, input.workspaceId, stableProducerKey))
+  ) {
+    return { exit: { action: "blocked", reason: "scheduled_run_terminal" } };
+  }
   if (priorRun?.error === SCHEDULED_TASK_DISPATCH_EXHAUSTED) {
     return { exit: scheduledRunTerminalResult(priorRun.error) };
   }

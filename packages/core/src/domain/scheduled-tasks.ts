@@ -18,5 +18,6 @@ export {
 } from "./scheduled-tasks/target";
 export * from "./scheduled-tasks/task-authority";
 export * from "./scheduled-tasks/trigger";
+export * from "./scheduled-tasks/held-events";
 export * from "./scheduled-tasks/update";
 export * from "./scheduled-tasks/update-request";

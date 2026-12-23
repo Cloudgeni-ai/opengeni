@@ -225,8 +225,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * them (retirement itself stays off by default).
  * 2111 withholds the check of which subscription pools may run out and the
  * notice about one; until both are granted, nobody is told.
- * 2127 withholds the due list that also names automations with a held event;
- * until it is granted, the dispatcher uses the first version.
+ * 2127 withheld the due list that also names automations with a held event
+ * and 2131 granted it.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -244,7 +244,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
-  "list_due_event_trigger_tasks_v2(integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -403,6 +402,7 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "workspace_webhook_deliveries",
     "organization_webhook_deliveries",
     "opengeni_private.usage_maintenance_due",
+    "scheduled_task_event_inbox",
     "scheduled_task_event_settings",
     "mcp_event_subscriptions",
     "event_source_feeds",

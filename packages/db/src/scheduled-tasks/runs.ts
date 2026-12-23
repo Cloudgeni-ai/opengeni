@@ -1105,6 +1105,32 @@ export async function isWorkspaceAgentActivityPaused(
 }
 
 /**
+ * Why the chat an automation keeps can't take a run now, or null: the run
+ * error that would be recorded. A pause of the whole workspace isn't the
+ * chat's own. Read without locks; the locked check at delivery decides.
+ */
+export async function keptChatBlockedReason(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<"session_cancelled" | "scheduled_session_paused" | null> {
+  return withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [chat] = await scopedDb
+      .select({ status: schema.sessions.status })
+      .from(schema.sessions)
+      .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)));
+    if (!chat) return null;
+    if (chat.status === "cancelled") return "session_cancelled";
+    const control = await evaluateSessionControl(scopedDb, workspaceId, sessionId, {
+      lock: "none",
+    });
+    return control.blockers.some((blocker) => blocker.kind === "session")
+      ? "scheduled_session_paused"
+      : null;
+  });
+}
+
+/**
  * Why the chat of a task's latest earlier run still holds a `skip` task that
  * starts a new chat per run, or null when it does not. It holds while that
  * chat has an active turn, or work queued or waiting in it: `paused` when the

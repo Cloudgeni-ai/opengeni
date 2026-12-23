@@ -22,6 +22,7 @@ import {
 import type { Context, Hono } from "hono";
 import type { ScheduledTask } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
+import { withdrawAnsweredHeldEventsNotice } from "../scheduled-task-blockers";
 import { withAgentScheduleTimeZone } from "../scheduled-task-time-zone";
 import {
   isAuthenticatedPersonAuthorization,
@@ -59,6 +60,8 @@ import {
   syncCreatedScheduledTask,
   syncUpdatedScheduledTask,
   updateScheduledTaskForApi,
+  dismissHeldScheduledTaskEvents,
+  runHeldScheduledTaskEvents,
   triggerScheduledTaskForGrant,
   manualScheduledTaskTriggerBillingOrigin,
   validateScheduledTaskMachineTarget,
@@ -699,6 +702,35 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     }
     const [triggered] = await withScheduledTaskEvents(db, [task]);
     return c.json(scheduledTaskForGrant(triggered ?? task, grant), 202);
+  });
+
+  // Events whose run ended before it worked on them came back to their
+  // automation. Its owner starts them, or leaves them out for good.
+  async function afterHeldEvents(task: ScheduledTask, grant: AccessGrant) {
+    await withdrawAnsweredHeldEventsNotice(
+      { db, bus: deps.bus, observability: deps.observability },
+      task.workspaceId,
+      task.id,
+    );
+    const [changed] = await withEventsAndBlockers([task]);
+    return scheduledTaskForGrant(changed ?? task, grant);
+  }
+
+  app.post("/v1/workspaces/:workspaceId/scheduled-tasks/:taskId/held-events/run", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "scheduled_tasks:run");
+    const task = await requireVisibleScheduledTask(db, grant, c.req.param("taskId"));
+    if (task.action.kind === "agent_turn") await requireAiProcessingConsent(c, deps);
+    await runHeldScheduledTaskEvents(db, grant, task);
+    return c.json(await afterHeldEvents(task, grant), 202);
+  });
+
+  app.post("/v1/workspaces/:workspaceId/scheduled-tasks/:taskId/held-events/dismiss", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "scheduled_tasks:manage");
+    const task = await requireVisibleScheduledTask(db, grant, c.req.param("taskId"));
+    await dismissHeldScheduledTaskEvents(db, grant, task);
+    return c.json(await afterHeldEvents(task, grant));
   });
 
   app.delete("/v1/workspaces/:workspaceId/scheduled-tasks/:taskId", async (c) => {

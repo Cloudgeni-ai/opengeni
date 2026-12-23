@@ -164,6 +164,29 @@ export class ScheduledTasksApi extends SandboxApi {
     );
   }
 
+  /**
+   * Run the events that came back to the automation because their run ended
+   * before it worked on them (`events.held`). They start within the
+   * automation's limits. Refused with 409 while the automation is paused.
+   */
+  async runScheduledTaskHeldEvents(workspaceId: string, taskId: string): Promise<ScheduledTask> {
+    return await this.requestJson<ScheduledTask>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/scheduled-tasks/${taskId}/held-events/run`,
+    );
+  }
+
+  /** Drop the events that came back to the automation (`events.held`), without running them. */
+  async dismissScheduledTaskHeldEvents(
+    workspaceId: string,
+    taskId: string,
+  ): Promise<ScheduledTask> {
+    return await this.requestJson<ScheduledTask>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/scheduled-tasks/${taskId}/held-events/dismiss`,
+    );
+  }
+
   async deleteScheduledTask(workspaceId: string, taskId: string): Promise<void> {
     await this.requestJson<unknown>(
       "DELETE",

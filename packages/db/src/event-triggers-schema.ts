@@ -308,6 +308,11 @@ export const scheduledTaskEventInbox = pgTable(
     attempts: integer("attempts").notNull().default(0),
     heldReason: text("held_reason"),
     heldOccurrenceIds: uuid("held_occurrence_ids").array(),
+    // Migration 2131: when the owner was told that only a person can start it
+    // (or that nobody can tell what became of it), and when one last answered:
+    // Run, or Dismiss.
+    toldAt: timestamp("told_at", { withTimezone: true }),
+    requestedAt: timestamp("requested_at", { withTimezone: true }),
   },
   (table) => ({
     event: unique("scheduled_task_event_inbox_event_uq").on(table.taskId, table.eventId),

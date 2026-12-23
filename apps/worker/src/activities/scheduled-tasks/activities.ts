@@ -63,8 +63,11 @@ import {
   getScheduledTaskRunPersonalResourceAuthority,
   getSessionEvent,
   getSlackInteractionForSession,
+  holdEventForListedCause,
+  holdEventOfSelfPausedTask,
   initializeSessionStartAtomically,
   isWorkspaceAgentActivityPaused,
+  keptChatBlockedReason,
   markScheduledTaskRunFailedIfQueued,
   markScheduledTaskRunSkippedIfQueued,
   materializeScheduledTaskReusableSessionFromRun,
@@ -233,6 +236,13 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         return { action: "blocked", reason: "scheduled_execution_unrepresentable" };
       }
       if (task.status !== "active") {
+        if (input.triggerType === "event") {
+          await holdEventOfSelfPausedTask(db, {
+            workspaceId: task.workspaceId,
+            taskId: task.id,
+            producerKey: stableProducerKey,
+          });
+        }
         return { action: "blocked", reason: "scheduled_task_paused" };
       }
       const structuredAlertOccurrence = scheduledAlertOccurrenceIdentity({
@@ -273,6 +283,16 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       /** Another delivery accepted this occurrence first: answer from its receipt. */
       const followAcceptedDelivery = async (): Promise<DispatchScheduledTaskRunResult> =>
         await createScheduledTaskActivities(services).dispatchScheduledTaskRun(input);
+      // An event tried again while its automation still can't start for a cause
+      // the run history already shows goes back to wait, with no new run.
+      const heldForListedCause = async (reason: string): Promise<boolean> =>
+        input.triggerType === "event" &&
+        (await holdEventForListedCause(db, {
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+          producerKey: stableProducerKey,
+          reason,
+        }));
       // Every pre-admission refusal below is recorded as a visible run receipt
       // under this producer identity instead of throwing (which unnecessarily
       // retries dispatch) or returning a bare blocked result. Terminal refusals are
@@ -280,6 +300,9 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       // (`retryable`) are skipped and a later occurrence is admitted normally.
       // Redelivery replays the same receipt, so no occurrence gets two runs.
       const refuseAdmission: RefuseAdmission = async (reason, retryable, detail) => {
+        if (await heldForListedCause(reason)) {
+          return { action: "blocked", reason: "scheduled_run_terminal" };
+        }
         console.warn(
           `[scheduled-task] refused occurrence of ${task.id} (revision ${task.authorityRevision}): ${reason}: ${detail}`,
         );
@@ -504,6 +527,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         clock,
         taskAuthoritySubjectId,
         followAcceptedDelivery,
+        heldForListedCause,
         acceptedTargetSessionId,
         targetSessionExecutionBase,
         settings,
@@ -1688,6 +1712,22 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         return { kind: "complete" as const, result, run };
       };
 
+      if (input.triggerType === "event") {
+        const keptChatId =
+          task.runMode === "existing_session"
+            ? task.targetSessionId
+            : task.runMode === "reusable_session"
+              ? task.reusableSessionId
+              : null;
+        const cause = (await isWorkspaceAgentActivityPaused(db, task.workspaceId))
+          ? "scheduled_workspace_paused"
+          : keptChatId
+            ? await keptChatBlockedReason(db, task.workspaceId, keptChatId)
+            : null;
+        if (cause && (await heldForListedCause(cause))) {
+          return { action: "blocked", reason: "scheduled_run_terminal" };
+        }
+      }
       let dispatchOutcome: Awaited<ReturnType<typeof executeDispatch>>;
       try {
         dispatchOutcome = incidentPreflightRequired
@@ -1785,8 +1825,19 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       input: Extract<DispatchScheduledTaskRunInput, { triggerType: "scheduled" | "event" }>,
     ): Promise<void> => {
       const { db } = await services();
+      if (
+        input.triggerType === "event" &&
+        (await holdEventForListedCause(db, {
+          workspaceId: input.workspaceId,
+          taskId: input.taskId,
+          producerKey: scheduledTaskRunProducerKey(input),
+          reason: SCHEDULED_TASK_DISPATCH_EXHAUSTED,
+        }))
+      ) {
+        return;
+      }
       try {
-        await recordScheduledTaskAdmissionRefusal(db, {
+        const receipt = await recordScheduledTaskAdmissionRefusal(db, {
           ...(input.triggerType === "scheduled" ? { clockRevision: input.clockRevision ?? 0 } : {}),
           workspaceId: input.workspaceId,
           taskId: input.taskId,
@@ -1799,27 +1850,41 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // Reuse the blocker receipt and its owner inbox notice. Commit
             // them with the run, so a later fire or an older API reviewer
             // cannot supersede the failure before the owner is told.
-            await reviewScheduledTaskBlockers(tx, run.workspaceId, run.taskId, ({ review }) =>
-              review && review.state !== "clear"
-                ? { kind: "none", reviewedRunId: review.state === "notified" ? run.id : null }
-                : {
-                    kind: "block",
-                    state: "notified",
-                    reason: SCHEDULED_TASK_DISPATCH_EXHAUSTED,
-                    message: `Opengeni could not start this run after several attempts. Open the automation to see the failed run.${
-                      input.triggerType === "event"
-                        ? " The event that started it wasn't handled and isn't tried again."
-                        : ""
-                    }`,
-                    blockedRunId: run.id,
-                    blockedSince: new Date(run.createdAt),
-                    reviewedRunId: run.id,
-                    notice: null,
-                    requireInboxNotice: true,
-                  },
+            await reviewScheduledTaskBlockers(
+              tx,
+              run.workspaceId,
+              run.taskId,
+              ({ review, runs }) =>
+                // An event that came back is tried again; its owner hears if that ends.
+                (review && review.state !== "clear") ||
+                runs.some((listed) => listed.id === run.id && listed.gaveBack)
+                  ? { kind: "none", reviewedRunId: review?.state === "notified" ? run.id : null }
+                  : {
+                      kind: "block",
+                      state: "notified",
+                      reason: SCHEDULED_TASK_DISPATCH_EXHAUSTED,
+                      message: `Opengeni could not start this run after several attempts. Open the automation to see the failed run.${
+                        input.triggerType === "event"
+                          ? " The event that started it wasn't handled and isn't tried again."
+                          : ""
+                      }`,
+                      blockedRunId: run.id,
+                      blockedSince: new Date(run.createdAt),
+                      reviewedRunId: run.id,
+                      notice: null,
+                      requireInboxNotice: true,
+                    },
             );
           },
         });
+        // No receipt: the automation was paused or deleted meanwhile.
+        if (!receipt && input.triggerType === "event") {
+          await holdEventOfSelfPausedTask(db, {
+            workspaceId: input.workspaceId,
+            taskId: input.taskId,
+            producerKey: scheduledTaskRunProducerKey(input),
+          });
+        }
       } catch (error) {
         if (error instanceof ObsoleteScheduledTaskFire) return;
         // A workspace deleted while dispatch was retrying has no run history.

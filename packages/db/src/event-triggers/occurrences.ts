@@ -69,7 +69,12 @@ export async function recordSkippedEventRun(
   }
 }
 
-/** A failed start is retried by the dispatcher with a growing delay, up to ten minutes. */
+/**
+ * A failed start is retried by the dispatcher with a growing delay, up to ten
+ * minutes. It takes the settings lock before the occurrence, as the dispatcher
+ * does: a run that ends locks its occurrence too, and must not wait here
+ * behind a dispatcher.
+ */
 export async function recordEventOccurrenceStartFailure(
   db: Database,
   workspaceId: string,
@@ -78,10 +83,17 @@ export async function recordEventOccurrenceStartFailure(
 ): Promise<void> {
   await withWorkspaceRls(db, workspaceId, (scoped) =>
     scoped.execute(
-      sql`with failed as (
+      sql`with settings_lock as materialized (
+          select held_settings.task_id from scheduled_task_event_settings held_settings
+          where held_settings.workspace_id = ${workspaceId} and held_settings.task_id = (
+            select task_id from scheduled_task_event_occurrences
+            where workspace_id = ${workspaceId} and id = ${occurrenceId})
+          for update
+        ), failed as (
           update scheduled_task_event_occurrences
           set start_attempts = start_attempts + 1, last_error = left(${error}, 1000)
           where workspace_id = ${workspaceId} and id = ${occurrenceId} and status = 'pending'
+            and task_id in (select task_id from settings_lock)
           returning task_id, start_attempts
         )
         update scheduled_task_event_settings settings

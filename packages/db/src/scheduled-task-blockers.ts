@@ -1,6 +1,8 @@
 import { sql } from "drizzle-orm";
 import type { SessionEvent } from "@opengeni/contracts";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
+import { EVENT_WAITS_FOR_RUN_REASON } from "./event-triggers/dispatch";
+import { heldEventCounts } from "./event-triggers/held-events";
 import { appendSessionEvents, type AppendEventInput } from "./sessions/event-append";
 
 // Migration 0792. A schedule's newest settled scheduled run is reviewed once.
@@ -33,8 +35,10 @@ export type ScheduledTaskBlockerRun = {
   admissionDiagnostic: unknown;
   /** Set when the run's turn failed (runs settled before 2074 have none). */
   turnFailure?: ScheduledTaskBlockerTurnFailure | null;
-  /** Started by an event, which this run used up whatever its outcome. */
+  /** Started by an event. */
   event?: boolean;
+  /** It ended before it worked on its events, so they came back (migration 2131). */
+  gaveBack?: boolean;
   sessionId: string | null;
   createdAt: Date;
 };
@@ -71,9 +75,28 @@ export type ScheduledTaskBlockerFacts = {
      */
     events: { once: boolean; completed: boolean } | null;
   };
+  /** Its events that came back from a run, or whose fate nobody can tell. */
+  held?: ScheduledTaskHeldEvents;
   review: ScheduledTaskBlockerReview | null;
   /** Newest first: scheduled and event (not manual) agent-turn runs only. */
   runs: ScheduledTaskBlockerRun[];
+};
+
+export type ScheduledTaskHeldEvents = {
+  /** Tried again by themselves. */
+  retrying: number;
+  /** Only a person can start them now; `untold` of them the owner doesn't know of. */
+  waiting: number;
+  untold: number;
+  /** Why the newest of the untold ones last came back (a run's error). */
+  reason: string | null;
+  /**
+   * For {@link EVENT_WAITS_FOR_RUN_REASON}: the run in the way, also one started
+   * by hand. It may have ended since; null when it has no run yet.
+   */
+  openRun?: Pick<ScheduledTaskBlockerRun, "id" | "sessionId" | "createdAt"> | null;
+  /** Used up in a chat nobody can look into any more, and the owner doesn't know yet. */
+  undecided: number;
 };
 
 export type ScheduledTaskBlockerNotice = {
@@ -85,7 +108,7 @@ export type ScheduledTaskBlockerNotice = {
 
 export type ScheduledTaskBlockerDecision =
   /** Nothing to report; remember the run so it is not reviewed again. */
-  | { kind: "none"; reviewedRunId: string | null }
+  | { kind: "none"; reviewedRunId: string | null; eventsTold?: true }
   | {
       kind: "block";
       state: "notified" | "paused";
@@ -93,8 +116,12 @@ export type ScheduledTaskBlockerDecision =
       message: string;
       blockedRunId: string;
       blockedSince: Date;
-      reviewedRunId: string;
+      /** Null leaves the run reviewed last as it is. */
+      reviewedRunId: string | null;
+      /** Null changes what the automation says about itself and tells nobody again. */
       notice: ScheduledTaskBlockerNotice | null;
+      /** The message covers the `untold` and `undecided` events: they are told now. */
+      eventsTold?: true;
       /** For a producer committing the failed run and this notice together. */
       requireInboxNotice?: true;
     }
@@ -227,10 +254,17 @@ export async function reviewScheduledTaskBlockers(
         trigger_type: string;
         session_id: string | null;
         created_at: Date | string;
+        gave_back: boolean;
       }>(
         exec,
         sql`select id, status, error, admission_refusal, admission_diagnostic, turn_failure,
-              trigger_type, session_id, created_at
+              trigger_type, session_id, created_at,
+              trigger_type = 'event' and exists (
+                select 1 from scheduled_task_event_occurrences attempt
+                where attempt.workspace_id = scheduled_task_runs.workspace_id
+                  and attempt.id = substring(scheduled_task_runs.producer_key
+                    from '^scheduled-task-event:([0-9a-f-]{36})$')::uuid
+                  and attempt.returned_at is not null) as gave_back
             from scheduled_task_runs
             where workspace_id = ${workspaceId} and task_id = ${taskId}
               and account_id = ${task.account_id}
@@ -256,7 +290,53 @@ export async function reviewScheduledTaskBlockers(
             noticePending: reviewRow.notice_pending,
           }
         : null;
+      // Rows a dispatcher or an ending run holds are told of at the next
+      // review: waiting for them here, with the task locked, could deadlock.
+      const untold =
+        task.events_once === null
+          ? []
+          : await rawRows<{ id: string; status: string; held_reason: string | null }>(
+              exec,
+              sql`select id, status, held_reason from scheduled_task_event_inbox
+                where workspace_id = ${workspaceId} and task_id = ${taskId}
+                  and attempts > 0 and told_at is null
+                  and ((status = 'held' and retry_at is null)
+                    or (status = 'batched' and held_reason = 'undecided'))
+                order by created_at desc for update skip locked`,
+            );
+      const counts =
+        task.events_once === null
+          ? undefined
+          : (await heldEventCounts(exec, workspaceId, [taskId])).get(taskId);
+      const untoldWaiting = untold.filter((row) => row.status === "held").length;
+      const heldReason = untold.find((row) => row.status === "held")?.held_reason ?? null;
+      const [openRun] =
+        heldReason === EVENT_WAITS_FOR_RUN_REASON
+          ? await rawRows<{ id: string; session_id: string | null; created_at: Date | string }>(
+              exec,
+              sql`select id, session_id, created_at from scheduled_task_runs
+                where workspace_id = ${workspaceId} and task_id = ${taskId}
+                order by status in ('succeeded', 'failed', 'skipped'), created_at desc, id desc
+                limit 1`,
+            )
+          : [];
       const decision = decide({
+        held: {
+          retrying: counts?.retrying ?? 0,
+          waiting: counts?.waiting ?? 0,
+          untold: untoldWaiting,
+          reason: heldReason,
+          ...(openRun
+            ? {
+                openRun: {
+                  id: openRun.id,
+                  sessionId: openRun.session_id,
+                  createdAt: new Date(openRun.created_at),
+                },
+              }
+            : {}),
+          undecided: untold.length - untoldWaiting,
+        },
         task: {
           id: task.id,
           accountId: task.account_id,
@@ -285,10 +365,19 @@ export async function reviewScheduledTaskBlockers(
           admissionDiagnostic: run.admission_diagnostic ?? null,
           turnFailure: turnFailure(run.turn_failure),
           event: run.trigger_type === "event",
+          gaveBack: run.gave_back,
           sessionId: run.session_id,
           createdAt: new Date(run.created_at),
         })),
       });
+
+      if (decision.kind !== "clear" && decision.eventsTold && untold.length > 0) {
+        await exec.execute(sql`update scheduled_task_event_inbox set told_at = now()
+          where id in (${sql.join(
+            untold.map((row) => sql`${row.id}::uuid`),
+            sql`, `,
+          )})`);
+      }
 
       if (decision.kind === "none") {
         await exec.execute(sql`
@@ -330,7 +419,7 @@ export async function reviewScheduledTaskBlockers(
           ${notice ? JSON.stringify(notice.payload) : null}::jsonb
         )
         on conflict (task_id) do update set
-          reviewed_run_id = excluded.reviewed_run_id,
+          reviewed_run_id = coalesce(excluded.reviewed_run_id, scheduled_task_blocker_reviews.reviewed_run_id),
           state = excluded.state, reason = excluded.reason, message = excluded.message,
           blocked_run_id = excluded.blocked_run_id, blocked_since = excluded.blocked_since,
           notice_session_id = coalesce(excluded.notice_session_id, scheduled_task_blocker_reviews.notice_session_id),
