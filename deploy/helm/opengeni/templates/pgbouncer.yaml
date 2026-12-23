@@ -79,18 +79,11 @@ spec:
             failureThreshold: 6
           lifecycle:
             preStop:
-              # The pooler keeps serving until the agent has moved its clients.
-              # What remains then gets the rest of the grace period.
+              # Holds the stop signal back. The agent moves the clients to the next
+              # pod and then shuts the pooler down, which ends this container and
+              # this wait. The signal is only for an agent that could not.
               exec:
-                command:
-                  - /bin/sh
-                  - -c
-                  - |
-                    n=0
-                    until [ -e {{ $directory }}/drained ] || [ "$n" -ge {{ sub (int $values.terminationGracePeriodSeconds) 10 }} ]; do
-                      sleep 1
-                      n=$((n + 1))
-                    done
+                command: ["sleep", {{ sub (int $values.terminationGracePeriodSeconds) 10 | quote }}]
           {{- with $values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -148,11 +141,11 @@ spec:
               value: {{ int $values.serverLifetimeSeconds | quote }}
             - name: OPENGENI_POOLER_SERVER_IDLE_TIMEOUT_SECONDS
               value: {{ int $values.serverIdleTimeoutSeconds | quote }}
-            # Leave the pooler's own shutdown a part of the grace period.
-            - name: OPENGENI_POOLER_DRAIN_TIMEOUT_MS
-              value: {{ mul (sub (int $values.terminationGracePeriodSeconds) 30) 1000 | quote }}
             {{- if $values.serverCaSecret }}
             - name: OPENGENI_POOLER_SERVER_CA_FILE
+              value: /etc/pgbouncer-server-ca/{{ $values.serverCaKey }}
+            # The agent checks the login's password over the same connection.
+            - name: NODE_EXTRA_CA_CERTS
               value: /etc/pgbouncer-server-ca/{{ $values.serverCaKey }}
             {{- end }}
             {{- if $values.clientTlsSecret }}
@@ -175,6 +168,11 @@ spec:
           volumeMounts:
             - name: run
               mountPath: {{ $directory }}
+            {{- if $values.serverCaSecret }}
+            - name: server-ca
+              mountPath: /etc/pgbouncer-server-ca
+              readOnly: true
+            {{- end }}
             {{- with include "opengeni.databasePasswordFiles.volumeMount" . }}{{ . | nindent 12 }}{{- end }}
       volumes:
         # Holds the login's password, so it never reaches a disk.

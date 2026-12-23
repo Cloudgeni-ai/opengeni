@@ -234,17 +234,48 @@ const METRICS: ReadonlyArray<{
   column: string;
   scale?: number;
 }> = [
-  ["clients_active", "gauge", "Client connections in a transaction or idle and linked.", "pools", "cl_active"],
+  [
+    "clients_active",
+    "gauge",
+    "Client connections in a transaction or idle and linked.",
+    "pools",
+    "cl_active",
+  ],
   ["clients_waiting", "gauge", "Clients waiting for a server connection.", "pools", "cl_waiting"],
   ["servers_active", "gauge", "Server connections in use by a transaction.", "pools", "sv_active"],
   ["servers_idle", "gauge", "Server connections open and unused.", "pools", "sv_idle"],
-  ["servers_used", "gauge", "Unused server connections that are checked before reuse.", "pools", "sv_used"],
+  [
+    "servers_used",
+    "gauge",
+    "Unused server connections that are checked before reuse.",
+    "pools",
+    "sv_used",
+  ],
   ["servers_login", "gauge", "Server connections being opened.", "pools", "sv_login"],
-  ["client_wait_seconds", "gauge", "How long the longest waiting client has waited.", "pools", "maxwait"],
+  [
+    "client_wait_seconds",
+    "gauge",
+    "How long the longest waiting client has waited.",
+    "pools",
+    "maxwait",
+  ],
   ["transactions_total", "counter", "Transactions pooled.", "stats", "total_xact_count"],
   ["queries_total", "counter", "Statements pooled.", "stats", "total_query_count"],
-  ["prepares_total", "counter", "Statements prepared on a server connection.", "stats", "total_server_parse_count"],
-  ["wait_seconds_total", "counter", "Time clients waited for a server connection.", "stats", "total_wait_time", 1e-6],
+  [
+    "prepares_total",
+    "counter",
+    "Statements prepared on a server connection.",
+    "stats",
+    "total_server_parse_count",
+  ],
+  [
+    "wait_seconds_total",
+    "counter",
+    "Time clients waited for a server connection.",
+    "stats",
+    "total_wait_time",
+    1e-6,
+  ],
 ].map(([name, type, help, from, column, scale]) => ({
   name: `opengeni_database_pooler_${name}`,
   type: type as "gauge" | "counter",

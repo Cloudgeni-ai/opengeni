@@ -2,7 +2,11 @@ import type { Settings } from "./schema";
 
 type PooledDatabaseSettings = Pick<
   Settings,
-  "databaseUrl" | "databaseNotificationUrl" | "databasePoolerUrl" | "databasePreparedStatements"
+  | "databaseUrl"
+  | "databaseNotificationUrl"
+  | "databasePoolerUrl"
+  | "databasePreparedStatements"
+  | "dbSchema"
 >;
 
 /** How a client connects to the pooler; everything else is the database URL's. */
@@ -32,6 +36,11 @@ const CONNECTION_SECURITY_PARAMETERS = [
  */
 export function useDatabasePooler(settings: PooledDatabaseSettings): void {
   if (!settings.databasePoolerUrl) return;
+  // The schema is a search_path set when a connection opens, which a shared
+  // server connection does not carry over.
+  if (settings.dbSchema) {
+    throw new Error("OPENGENI_DATABASE_POOLER_URL cannot be combined with a dedicated schema");
+  }
   const direct = settings.databaseUrl;
   settings.databaseUrl = databaseUrlThroughPooler(direct, settings.databasePoolerUrl);
   settings.databaseNotificationUrl ??= direct;

@@ -1814,6 +1814,64 @@ service part, never from the suffix. Releases before 2028 connect as
 accepts, so both run side by side during a rolling deploy. The suffix is a
 protocol version, not a credential.
 
+### Connection pooler
+
+Every api and worker process keeps its own spare PostgreSQL connections, and
+each connection holds its own copy of the plans it has used (tens to hundreds
+of megabytes). `pgbouncer.enabled=true` puts one PgBouncer in transaction mode
+between them and PostgreSQL. All of them then share `pgbouncer.poolSize`
+connections, so the number follows the transactions running at once instead of
+the number of processes. It pays off when PostgreSQL's memory is mostly
+connections: `opengeni_database_pool_*` and `pg_stat_activity` show many open
+connections and few in a transaction.
+
+**What goes through it.** The application pools of the api, worker-control and
+worker-turns pods, and managed auth. Those pods keep `OPENGENI_DATABASE_URL`
+and get `OPENGENI_DATABASE_POOLER_URL` beside it: the same login, password and
+database at another address. `LISTEN` keeps the direct URL, and so do
+migrations, other jobs and the dedicated services. Named prepared statements
+stay on, unlike for an unknown pooler on port 6432, because this one carries
+them (`pgbouncer.maxPreparedStatements`). A dedicated schema
+(`OPENGENI_DB_SCHEMA`) is refused together with the pooler: it is a
+`search_path` set once per connection.
+
+**Sizing.** Set `poolSize` above the peak of connections in use at once, summed
+over all pods. A transaction that finds none free waits, which
+`opengeni_database_pooler_clients_waiting` and
+`opengeni_database_pooler_wait_seconds_total` show. During a rollout the old
+and the new pooler both hold connections, so `max_connections` needs room for
+twice `poolSize` plus the direct connections. Keep `maxClientConnections` above
+the sum of all application pools. PgBouncer has one thread: watch its container
+CPU, and don't enable the pooler where it would come near one core.
+
+**Access rules.** Row security depends on settings that every transaction sets
+for itself (`SET LOCAL`), so nothing carries over to the next transaction on
+the same connection. Runtime code must keep no state on a session;
+`packages/db/test/pooler-agent.test.ts` guards that.
+
+**Password rotation.** Use the password files of the next section. The agent
+beside PgBouncer reads the same files, finds the password PostgreSQL accepts
+and hands it to PgBouncer. Clients whose login is refused meanwhile switch and
+retry as they do on a direct connection.
+
+**Restarts.** On a planned restart or rollout the next pod serves first. The
+old one then closes its clients' connections between transactions, starts no
+further ones and lets those that run finish, within
+`terminationGracePeriodSeconds`. A transaction that had not begun opens again
+elsewhere; one still running when that time is up fails. If the pod is lost
+instead, the transactions it carried fail, as when PostgreSQL closes a
+connection, and clients reconnect to its replacement. Until it runs, no pooled
+transaction can start.
+
+**TLS.** The pooler uses the `sslmode` of `OPENGENI_DATABASE_URL` towards
+PostgreSQL. For `verify-ca` and `verify-full`, name a Secret with the CA in
+`pgbouncer.serverCaSecret`. `pgbouncer.clientTlsSecret` makes TLS mandatory
+between the pods and the pooler.
+
+**Turning it off** (`pgbouncer.enabled=false`) removes the address and returns
+every pool to a direct connection with the next rollout. Nothing is stored in
+the pooler.
+
 ### Rotating the runtime database password
 
 PostgreSQL keeps one password per role, and every runtime pool keeps opening
@@ -4713,6 +4771,10 @@ The runtime secret must provide values such as:
   prepared statements on direct connections, which saves a round trip and a
   re-plan per query, and turns them off by itself on port 6432 (PgBouncer,
   including Azure Flexible Server's built-in pooler).
+- Optional `OPENGENI_DATABASE_POOLER_URL`: the address (host, port, `sslmode`) of
+  a transaction pooler that carries named prepared statements, for the
+  application pools only. The chart sets it with `pgbouncer.enabled=true`; see
+  [Connection pooler](#connection-pooler).
 - `OPENGENI_RUNTIME_DATABASE_ROLE=opengeni_app` for standalone FORCE-RLS deployments (the default)
 - Optional `OPENGENI_DATABASE_NOTIFICATION_URL`: a direct or session-pooled connection
   to the **same database and runtime role**, for committed sidebar invalidations.

@@ -71,7 +71,12 @@ describe("row security through the pooler", () => {
       openClient(through(shared.appUrl, pooler.port), 4),
     );
     try {
-      const tenants = [];
+      const tenants: Array<{
+        accountId: string;
+        workspaceId: string;
+        subjectId: string;
+        sessionId: string;
+      }> = [];
       for (let index = 0; index < 4; index += 1) {
         const access = await bootstrapWorkspace(clients[0]!.db, {
           accountExternalSource: "pooler",
