@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import {
   observeDatabasePool,
+  TURN_WORKER_DATABASE_MAX_LIFETIME_SECONDS,
   TURN_WORKER_DATABASE_WARM_CONNECTIONS,
+  workerDatabaseMaxLifetime,
   workerDatabaseWarmConnections,
 } from "../src/database-pool";
 
@@ -11,6 +13,20 @@ test("the turn worker keeps warm connections by default; the control worker none
   expect(workerDatabaseWarmConnections("control", {})).toBe(0);
   expect(workerDatabaseWarmConnections("turn", { workerDatabaseWarmConnections: 0 })).toBe(0);
   expect(workerDatabaseWarmConnections("control", { workerDatabaseWarmConnections: 2 })).toBe(2);
+});
+
+test("the turn worker's connections live four hours by default; a configured lifetime wins", () => {
+  expect(TURN_WORKER_DATABASE_MAX_LIFETIME_SECONDS).toBe(14_400);
+  expect(workerDatabaseMaxLifetime("turn", {})).toEqual({ maxLifetimeSeconds: 14_400 });
+  // The pool's own default.
+  expect(workerDatabaseMaxLifetime("control", {})).toEqual({});
+  for (const role of ["turn", "control"] as const) {
+    for (const seconds of [0, 600]) {
+      expect(workerDatabaseMaxLifetime(role, { databasePoolMaxLifetimeSeconds: seconds })).toEqual({
+        maxLifetimeSeconds: seconds,
+      });
+    }
+  }
 });
 
 test("pool observations become counters and histograms in seconds", () => {

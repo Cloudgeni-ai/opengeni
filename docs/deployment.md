@@ -1817,7 +1817,7 @@ protocol version, not a credential.
 ### Rotating the runtime database password
 
 PostgreSQL keeps one password per role, and every runtime pool keeps opening
-new connections (30 s idle timeout, 600 s maximum lifetime, growth under load).
+new connections (30 s idle timeout, a maximum lifetime, growth under load).
 A password that is fixed in `OPENGENI_DATABASE_URL` at process start therefore
 fails every new connection with SQLSTATE `28P01` from the moment the role's
 password changes until each pod restarts. To rotate `opengeni_app` while pods
@@ -1923,6 +1923,13 @@ new password, current = the old one), confirm every pod sees them, then
 restore the role's old password. A change in the files starts the order over
 at the first candidate, which is then the password the server still has, so
 nothing is refused until the role changes back, and each pool switches once.
+
+A rotation needs no connection to close. PostgreSQL checks a password only at
+login, so connections that are already open keep working with the old one, for up
+to four hours in a turn worker's pool. To end them earlier, for example because
+the old password leaked, restart the pods or end the role's sessions with
+`pg_terminate_backend`. For the same reason a change made with `ALTER ROLE ...
+SET` reaches a pool only as its connections are replaced.
 
 Change the role only after the files show both passwords. If the role changes
 first, new connections fail until the files catch up. Outside Kubernetes,
@@ -4599,6 +4606,21 @@ operating system: a 32 GiB server with 8 GiB of `shared_buffers` has roughly
 estimate per-backend memory for your own workload, divide the server's used
 memory minus its idle baseline by the connection count.
 
+A turn worker's backends stop well before that, because a turn runs the same
+statements every time. In a run of 760 turns on one worker, whose connections
+were never replaced, the worker prepared 290 different statements in the first
+30 turns and four more after that. Its ten busiest backends grew like this (at
+100 turns an hour):
+
+| Connection age                     | 10 min | 30 min | 1 h | 2 h | 4 h | 7 h |
+| ---------------------------------- | -----: | -----: | --: | --: | --: | --: |
+| Memory per backend, mean MB        |     60 |     78 |  94 | 102 | 106 | 110 |
+| Planning per turn, ms of its queries |  480 |    225 | 160 |  95 | 115 |  50 |
+
+The largest was 118 MB. Budget 140 MB per turn worker connection: 1.1 GB for
+the eight a turn worker keeps open, 1.4 GB when all ten are in use. The bound for
+any backend, whatever it runs, is the 223 MB above.
+
 The application pools (API runtime, worker, readiness and editable-artifact
 service pools) bound how long a backend can accumulate. The API's managed-auth
 pool keeps its own fixed settings.
@@ -4608,15 +4630,20 @@ pool keeps its own fixed settings.
   timeout saves bursty work a reconnect (tens of milliseconds) but keeps every
   idle backend's memory: at five minutes, staging's backends averaged about
   65 MB and its 32 GiB server ran out of memory at about 340 connections.
-- `OPENGENI_DATABASE_POOL_MAX_LIFETIME_SECONDS` (default 600) bounds each
-  connection's age. Each connection slot draws its lifetime once from the top
-  quarter below the bound (450-600 s by default) and keeps it for the life of
-  the process, so pools opened together do not reconnect together. A pool reuses its most recently idle connection first, so
+- `OPENGENI_DATABASE_POOL_MAX_LIFETIME_SECONDS` (default 600, and 14400 for the
+  turn worker's pool) bounds each connection's age. Set, it applies to every
+  application pool, the turn worker's included. Each connection slot draws its
+  lifetime once from the top quarter below the bound (450-600 s, or 3-4 h) and
+  keeps it for the life of the process, so pools opened together do not
+  reconnect together. A pool reuses its most recently idle connection first, so
   a busy one never reaches the idle timeout; the lifetime stops it collecting
-  new statements, generic plans and every arity of statements whose text varies
-  with a list's length. A replacement backend spends well under a second of
-  extra query time re-warming. An expiring connection finishes its current
-  query or transaction first.
+  new statements and generic plans. A replacement plans every statement again,
+  up to six times each before PostgreSQL keeps the plan. For a turn worker that
+  was the larger part of a turn's database time, and its backends stop growing
+  by themselves, hence its longer default. Lower it, with
+  `OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS`, only if the server has no room
+  for the memory above. An expiring connection finishes its current query or
+  transaction first.
 - `0` turns either timer off; use it rather than a very large number. Values
   above 2,147,483 s (about 24.8 days, the longest timer the runtime can arm)
   are rejected.

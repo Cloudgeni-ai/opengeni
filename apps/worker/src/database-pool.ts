@@ -27,3 +27,30 @@ export function workerDatabaseWarmConnections(
     (role === "turn" ? TURN_WORKER_DATABASE_WARM_CONNECTIONS : 0)
   );
 }
+
+/**
+ * Turn workers keep a connection for four hours instead of the ten minutes of
+ * every other pool.
+ *
+ * Ten minutes is about as long as a turn worker's connection needs to plan each
+ * statement often enough for PostgreSQL to keep the plan, so planning was the
+ * larger part of a turn's database time. What a turn runs is a closed set of
+ * statements (lists are sent as one array, see `anyOf` in `@opengeni/db`), so a
+ * backend stops growing once it has them all, at 110 to 140 MB. See
+ * docs/deployment.md, "Budget PostgreSQL memory per connection", for the figures.
+ * The limit itself stays: it bounds what rare statements and a changing catalog
+ * add, and settings of the role (`ALTER ROLE ... SET`) reach only new
+ * connections.
+ */
+export const TURN_WORKER_DATABASE_MAX_LIFETIME_SECONDS = 4 * 60 * 60;
+
+/** The configured lifetime applies to every role; without one only the turn worker has its own. */
+export function workerDatabaseMaxLifetime(
+  role: "control" | "turn",
+  settings: Pick<Settings, "databasePoolMaxLifetimeSeconds">,
+): { maxLifetimeSeconds?: number } {
+  const seconds =
+    settings.databasePoolMaxLifetimeSeconds ??
+    (role === "turn" ? TURN_WORKER_DATABASE_MAX_LIFETIME_SECONDS : undefined);
+  return seconds === undefined ? {} : { maxLifetimeSeconds: seconds };
+}

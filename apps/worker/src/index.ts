@@ -59,7 +59,11 @@ import type { createControlActivities } from "./activities-control";
 import type { createTurnActivities } from "./activities-turn";
 import type { ActivityDependencies } from "./activities/types";
 import { closeNativeExternalVaultProviders } from "./external-vault-providers";
-import { observeDatabasePool, workerDatabaseWarmConnections } from "./database-pool";
+import {
+  observeDatabasePool,
+  workerDatabaseMaxLifetime,
+  workerDatabaseWarmConnections,
+} from "./database-pool";
 import type {
   InspectSessionAttemptActivity,
   SignalCodexCapacityWorkflow,
@@ -1501,9 +1505,10 @@ export async function startWorker() {
     ...poolOptions,
     onCredentialEvent: credentialEvents("worker"),
     poolObserver: observeDatabasePool(observability, "worker"),
-    // Turns arrive less often than the idle timeout, so without warm
-    // connections each claim's parallel reads open new, cold backends.
+    // Turns arrive less often than the idle timeout, and planning a turn's
+    // statements on a new backend costs more than running them.
     warmConnections: workerDatabaseWarmConnections(role, settings),
+    ...workerDatabaseMaxLifetime(role, settings),
   });
   // Readiness must prove PostgreSQL independently of activity demand. Sharing
   // the default application pool makes the probe wait behind live turns when
