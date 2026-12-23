@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 /** A heartbeat on a hand-driven clock, counting the beats sent to the engine. */
-function harness(options: { draining?: () => boolean; timeoutMs?: number } = {}) {
+function harness(options: { timeoutMs?: number } = {}) {
   let clock = 0;
   let tick: (() => void) | undefined;
   let timers = 0;
@@ -47,10 +47,7 @@ function harness(options: { draining?: () => boolean; timeoutMs?: number } = {})
     info: { heartbeatTimeoutMs: options.timeoutMs },
     heartbeat: (details: Record<string, unknown>) => beats.push({ at: clock, details }),
   } as unknown as Context;
-  const heartbeat = createTurnHeartbeat(context, {
-    now: () => clock,
-    workerDraining: options.draining,
-  });
+  const heartbeat = createTurnHeartbeat(context, { now: () => clock });
   return {
     heartbeat,
     beats,
@@ -73,7 +70,7 @@ function interruption(type: string, turnAttemptId: string | null = ids.attemptId
   return { type, turnAttemptId } as unknown as SessionEvent;
 }
 
-async function listening(options: { draining?: () => boolean; timeoutMs?: number } = {}) {
+async function listening(options: { timeoutMs?: number } = {}) {
   const bus = new MemoryEventBus();
   const h = harness(options);
   h.heartbeat.run({ phase: "running" });
@@ -195,18 +192,54 @@ describe("turn heartbeat", () => {
     expect(h.pass(3_000)).toBe(3_000 / FAST);
   });
 
-  test("beats fast while the worker drains, and when a refused write shows the turn ended", async () => {
-    let draining = false;
-    const h = await listening({ draining: () => draining });
+  test("beats at once and fast when a refused write shows the turn ended", async () => {
+    const h = await listening();
     h.pass(30_000);
-    draining = true;
-    expect(h.pass(3_000)).toBe(3_000 / FAST);
-    draining = false;
-    h.pass(SLOW);
     const before = h.beats.length;
     h.heartbeat.expectCancellation();
     expect(h.beats.length).toBe(before + 1);
     expect(h.pass(3_000)).toBe(3_000 / FAST);
+  });
+
+  test("beats fast when its subscription ends while it opens", async () => {
+    const h = harness();
+    h.heartbeat.run({ phase: "running" });
+    await h.heartbeat.listen(
+      {
+        connected: () => true,
+        subscribe: async (_listener, options) => {
+          options?.onTerminated?.();
+          return () => undefined;
+        },
+      },
+      ids.attemptId,
+    );
+    h.pass(30_000);
+    expect(h.pass(3_000)).toBe(3_000 / FAST);
+  });
+
+  test("a subscription that opens after the turn ended is released", async () => {
+    const h = harness();
+    h.heartbeat.run({ phase: "running" });
+    const opened = Promise.withResolvers<void>();
+    let released = 0;
+    const listen = h.heartbeat.listen(
+      {
+        connected: () => true,
+        subscribe: async () => {
+          await opened.promise;
+          return () => {
+            released += 1;
+          };
+        },
+      },
+      ids.attemptId,
+    );
+    h.heartbeat.close();
+    opened.resolve();
+    await listen;
+    expect(released).toBe(1);
+    expect(h.pass(30_000)).toBe(0);
   });
 
   test("one timer carries every phase, and close ends it for good", async () => {
@@ -278,5 +311,24 @@ describe("shared session live events", () => {
     await expect(events.subscribe(() => undefined)).rejects.toThrow("no permission");
     fail = false;
     await events.subscribe(() => undefined);
+  });
+
+  test("a bus that throws at once leaves no listener behind", async () => {
+    let fail = true;
+    let deliver: ((events: SessionEvent[]) => void) | undefined;
+    const bus = {
+      subscribe: (_w: string, _s: string, onEvents: (events: SessionEvent[]) => void) => {
+        if (fail) throw new Error("closed");
+        deliver = onEvents;
+        return Promise.resolve(() => undefined);
+      },
+    } as unknown as EventBus;
+    const events = shareSessionLiveEvents(bus, ids.workspaceId, ids.sessionId);
+    const seen: string[] = [];
+    await expect(events.subscribe(() => seen.push("failed"))).rejects.toThrow("closed");
+    fail = false;
+    await events.subscribe(() => seen.push("second"));
+    deliver!([interruption("turn.cancelled")]);
+    expect(seen).toEqual(["second"]);
   });
 });

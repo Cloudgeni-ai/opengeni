@@ -26,9 +26,10 @@ const CATCH_UP_MS = 5_000;
  * announce an interruption as it commits, so the turn beats slowly until one
  * arrives, and then at once and fast until the cancellation is delivered. It
  * beats fast whenever an announcement could be missed: before live events are
- * connected, while they are down, just after they recover, and while the
- * worker drains. An announcement lost unnoticed costs at most one slow
- * interval; the attempt's writes are fenced from the commit either way.
+ * connected, while they are down, and just after they recover. An announcement
+ * lost unnoticed costs at most one slow interval; the attempt's writes are
+ * fenced from the commit either way. A worker shutdown reaches the turn as a
+ * local signal and needs no beat.
  */
 export type TurnHeartbeat = {
   /** Beat with these details from now on; the object is read at every beat. */
@@ -45,10 +46,7 @@ export type TurnHeartbeat = {
 
 export function createTurnHeartbeat(
   context: Context | null,
-  options: {
-    workerDraining?: (() => boolean) | undefined;
-    now?: () => number;
-  } = {},
+  options: { now?: () => number } = {},
 ): TurnHeartbeat {
   const now = options.now ?? (() => performance.now());
   // A shorter timeout than usual still sees three beats before it runs out.
@@ -78,7 +76,7 @@ export function createTurnHeartbeat(
   // Once the cancellation arrived, beats only keep the activity alive.
   const awaitsAnswer = () =>
     context?.cancellationSignal.aborted !== true &&
-    (!listening || !connected() || options.workerDraining?.() === true || now() < hurryUntil);
+    (!listening || !connected() || now() < hurryUntil);
   const tick = () => {
     // One tick early beats on time; a late tick must not add a whole tick.
     const due = lastBeatAt + intervalMs - TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS / 2;
@@ -102,6 +100,7 @@ export function createTurnHeartbeat(
     expectCancellation: () => hurry(CANCELLATION_EXPECTED_MS),
     listen: async (events, attemptId) => {
       if (closed || !context) return;
+      let ended = false;
       const release = await events.subscribe(
         (batch) => {
           if (batch.some((event) => interruptsAttempt(event, attemptId))) {
@@ -110,6 +109,7 @@ export function createTurnHeartbeat(
         },
         {
           onTerminated: () => {
+            ended = true;
             listening = false;
           },
           onRecovery: () => hurry(CATCH_UP_MS),
@@ -121,7 +121,7 @@ export function createTurnHeartbeat(
       }
       unsubscribe = release;
       connected = events.connected;
-      listening = true;
+      listening = !ended;
       hurry(CATCH_UP_MS);
     },
     close: () => {

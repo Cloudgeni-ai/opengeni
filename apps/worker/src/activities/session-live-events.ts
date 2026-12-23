@@ -56,12 +56,13 @@ export function shareSessionLiveEvents(
     subscribe: async (onEvents, options = {}) => {
       const listener: Listener = { onEvents, onTerminated: options.onTerminated };
       listeners.add(listener);
-      const current = (transport ??= open());
+      let current: Promise<() => void> | undefined;
       try {
+        current = transport ??= open();
         await current;
       } catch (error) {
         listeners.delete(listener);
-        if (transport === current) transport = undefined;
+        if (current && transport === current) transport = undefined;
         throw error;
       }
       const stopRecovery = options.onRecovery
@@ -71,7 +72,7 @@ export function shareSessionLiveEvents(
         stopRecovery?.();
         if (!listeners.delete(listener) || listeners.size > 0 || transport !== current) return;
         transport = undefined;
-        void current.then((unsubscribe) => unsubscribe());
+        void current!.then((unsubscribe) => unsubscribe());
       };
     },
   };

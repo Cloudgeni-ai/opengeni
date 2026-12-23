@@ -1084,7 +1084,6 @@ export async function createOpenGeniWorkerService(
         if (!cleanupContainment) throw new Error("worker cleanup containment is not initialized");
         return cleanupContainment.request();
       },
-      workerDraining: () => lifecycle?.state() === "draining",
     };
     workerBundle = await createOpenGeniWorker({
       role: options.role,

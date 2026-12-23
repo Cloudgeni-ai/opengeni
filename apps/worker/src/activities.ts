@@ -70,7 +70,6 @@ export function createActivityTestHarness(dependencies: ActivityDependencies = {
           (() => {
             throw new Error("Test host must provide requestWorkerDrain for stalled cleanup");
           }),
-        workerDraining: dependencies.workerDraining,
         turnFinalizationTimeoutMs: dependencies.turnFinalizationTimeoutMs,
         turnClaimStallMs: dependencies.turnClaimStallMs,
         summarizeContextForCompaction:

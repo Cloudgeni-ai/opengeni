@@ -204,8 +204,6 @@ export type TurnActivityServices = SharedActivityServices & {
    * Bare activity embedders must provide their own worker lifecycle edge. It may
    * return a release that the caller invokes if its stalled cleanup recovers. */
   requestWorkerDrain: () => void | (() => void);
-  /** Whether this worker is shutting down; running turns then heartbeat fast. */
-  workerDraining?: (() => boolean) | undefined;
   /** Deterministic test clock for the cleanup-only monitor. */
   turnFinalizationTimeoutMs?: number | undefined;
   /** Test clock for how long a claim may heartbeat (TURN_CLAIM_STALL_MS). */

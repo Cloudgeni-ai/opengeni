@@ -1855,12 +1855,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
   };
   return async (input: RunAgentTurnInput): Promise<RunAgentTurnResult> => {
     const servicesStartedAt = performance.now();
-    let resolvedServices: ActivityServices | undefined;
     // A new worker's first turns wait here while its services start against
     // the database, and the engine's heartbeat timeout already runs.
-    const heartbeat = createTurnHeartbeat(currentActivityContext(), {
-      workerDraining: () => resolvedServices?.workerDraining?.() === true,
-    });
+    const heartbeat = createTurnHeartbeat(currentActivityContext());
     heartbeat.run({
       phase: "starting",
       sessionId: input.sessionId,
@@ -1871,7 +1868,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     const startupStall = setTimeout(() => heartbeat.stop(), TURN_CLAIM_STALL_MS);
     startupStall.unref?.();
     try {
-      resolvedServices = await services();
+      const resolvedServices = await services();
       clearTimeout(startupStall);
       return await runWithServices(input, resolvedServices, heartbeat, servicesStartedAt);
     } finally {

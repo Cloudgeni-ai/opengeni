@@ -25,7 +25,6 @@ function createTurnActivityServices(
             metrics: runtimeMetricsHooksForObservability(services.observability),
           }),
         requestWorkerDrain: dependencies.requestWorkerDrain,
-        workerDraining: dependencies.workerDraining,
         turnFinalizationTimeoutMs: dependencies.turnFinalizationTimeoutMs,
         turnClaimStallMs: dependencies.turnClaimStallMs,
         summarizeContextForCompaction:
