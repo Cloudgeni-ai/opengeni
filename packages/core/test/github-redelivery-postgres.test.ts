@@ -655,6 +655,7 @@ describe("GitHub webhook reconciler", () => {
           reason: "refused",
           correlationId: "missing",
           eventType: "pull_request",
+          "error.status_code": 404,
         },
       },
     ]);

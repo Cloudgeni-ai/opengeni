@@ -623,15 +623,16 @@ async function redeliverDue(
   // throttles, and 404 now and then for a delivery it has, so a refusal
   // counts toward giving the delivery up only when GitHub then takes a later
   // request.
-  const refused: GitHubWebhookDueRedelivery[] = [];
+  // With GitHub's last answer, so a give-up tells a 404 from a 422.
+  const refused: Array<{ delivery: GitHubWebhookDueRedelivery; status: number }> = [];
   const countRefusals = async () => {
-    for (const delivery of refused.splice(0)) {
+    for (const { delivery, status } of refused.splice(0)) {
       const outcome = await recordGitHubWebhookRedelivery(db, github.appId, generation, {
         guid: delivery.guid,
         outcome: "refusal_confirmed",
         giveUpAfter: REDELIVERY_REFUSALS_TO_GIVE_UP,
       });
-      if (outcome.settled) await givenUp(delivery, "refused");
+      if (outcome.settled) await givenUp(delivery, "refused", { "error.status_code": status });
     }
   };
   for (const delivery of due) {
@@ -697,7 +698,7 @@ async function redeliverDue(
           outcome: "refused",
           at: clock(),
         });
-        refused.push(delivery);
+        refused.push({ delivery, status });
         // Ask for the next one to tell a refused delivery from throttling.
         if (refused.length < 2) continue;
         // Refused again: throttling, most likely. Nothing counts; stop for this pass.
