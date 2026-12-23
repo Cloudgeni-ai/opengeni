@@ -540,6 +540,10 @@ export const timelineMessages = {
   "timeline.knowledgeReceipt.theOriginalFileRemainsAttached":
     "The original file remains attached. Searchable text has not been retained.",
   "timeline.knowledgeReceipt.viewInKnowledge": "View in Knowledge",
+  "timeline.decisionCard.answersCard": "Answer to: {title}",
+  "timeline.decisionCard.asked": "Asked for a decision: {title}",
+  "timeline.decisionCard.told": "Good to know: {title}",
+  "timeline.decisionCard.withdrawn": "No longer asking: {title}",
   "timeline.learningRefusal.agentLearningSettings": "Agent learning settings",
   "timeline.learningRefusal.instructionLearningOff":
     "Agent learning for workspace instructions is off where this would be saved. Turn it on in Agent learning settings, then ask again.",

@@ -129,6 +129,20 @@ export function UserMessageRow({
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ alignItems: "flex-end" }}>
       <View style={{ maxWidth: "85%", alignItems: "flex-end", gap: 6 }}>
+        {item.answersCard ? (
+          <Text
+            numberOfLines={1}
+            style={{
+              ...fontStyle(theme),
+              maxWidth: "100%",
+              paddingHorizontal: 4,
+              fontSize: theme.size.xs,
+              color: theme.colors["fg-subtle"],
+            }}
+          >
+            {t("timeline.decisionCard.answersCard", { title: item.answersCard })}
+          </Text>
+        ) : null}
         {item.resources.some((resource) => resource.kind === "file")
           ? context.renderUserAttachments?.(item)
           : null}

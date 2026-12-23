@@ -70,6 +70,8 @@ export type UserMessageItem = {
    * decide"). Hosts may show the decision instead of the plain text.
    */
   humanInputDelegation?: { sessionId: string; requestId: string } | undefined;
+  /** The title of the decision card this message answered. */
+  answersCard?: string | undefined;
   occurredAt: string;
   /** Local-only delivery projection; absent for authoritative durable events. */
   delivery?:
@@ -558,6 +560,13 @@ export type NoticeItem = {
    * one, that the sandbox is unavailable.
    */
   cardRequired?: true;
+  /**
+   * The agent put a decision card in someone's inbox, told them something
+   * there, or took a card back. `text` keeps the plain sentence;
+   * `MessageTimeline` renders one quiet line that leads to the card when the
+   * host says how (`DecisionCardLinkProvider`).
+   */
+  decisionCard?: { cardId: string; state: "asked" | "told" | "withdrawn" };
   /**
    * An internal update (an agent's result, an automation run, a command
    * result, ...) that this chat could not take in, so its agent never reads
