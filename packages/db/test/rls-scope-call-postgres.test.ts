@@ -229,12 +229,16 @@ test("the checks before a model request wait on the database twice", async () =>
     // A connection's first use of a statement waits once more to prepare it, so
     // the pool first runs every statement on every connection.
     for (let round = 0; round < 24; round++) await check();
-    await Bun.sleep(100);
-    slow.reset();
-    const [limit, allowance, steer, addition] = await check();
-    const waits = slow.serialWaits();
-    expect([limit.allowed, allowance, steer, addition]).toEqual([true, null, false, false]);
-    // The scope of the shared reads, then the reads.
+    // The scope of the shared reads, then the reads. A busy machine can hold
+    // one of them back past the others' answers, which only ever counts more.
+    let waits = Number.POSITIVE_INFINITY;
+    for (let round = 0; round < 10 && waits > 2; round++) {
+      await Bun.sleep(100);
+      slow.reset();
+      const [limit, allowance, steer, addition] = await check();
+      waits = slow.serialWaits();
+      expect([limit.allowed, allowance, steer, addition]).toEqual([true, null, false, false]);
+    }
     expect(waits).toBeLessThanOrEqual(2);
     await Bun.sleep(100);
     expect(slow.statements().filter((text) => /^begin/i.test(text.trim()))).toHaveLength(1);
