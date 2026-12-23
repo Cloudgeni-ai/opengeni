@@ -138,7 +138,7 @@ function isEditTargetMissing(error: object): boolean {
   }
   const { name, code, syscall, osNotFound } = error as Record<string, unknown>;
   return (
-    error instanceof SandboxFilesystemNotFoundError ||
+    isModalSdkError(error, "SandboxFilesystemNotFoundError") ||
     // E2B's file API answer; a stopped sandbox has its own error.
     name === "FileNotFoundError" ||
     osNotFound === true ||
