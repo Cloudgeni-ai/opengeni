@@ -6,6 +6,7 @@ import {
   SessionNotificationWithdrawnPayload,
 } from "@opengeni/contracts";
 import {
+  SCHEDULED_RUN_REPLACED_BY_NEWER_RUN,
   appendScheduledTaskBlockerNotice,
   dropScheduledTaskBlockerNotice,
   getPendingScheduledTaskBlockerNotice,
@@ -548,6 +549,8 @@ export function decideScheduledTaskBlocker(
   const streak: ScheduledTaskBlockerRun[] = [];
   for (const run of runs) {
     if (!SETTLED.has(run.status) || run.status === "succeeded" || !current(run)) break;
+    // It only waited for capacity until a newer run took its place.
+    if (run.error === SCHEDULED_RUN_REPLACED_BY_NEWER_RUN) continue;
     streak.push(run);
   }
   if (streak.length < cadence.streak && latest.error !== SCHEDULED_PREVIOUS_RUN_PAUSED) {

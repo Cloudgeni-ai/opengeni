@@ -269,6 +269,8 @@ export const automationsMessages = {
   "automations.run.error.monthlyCostLimit": "The monthly model cost limit was reached.",
   "automations.run.error.monthlyRunLimit": "The monthly run limit was reached.",
   "automations.run.error.outOfCredits": "The workspace is out of credits.",
+  "automations.run.error.replacedByNewerRun":
+    "Replaced by a newer run while it was waiting to start.",
   "automations.run.error.rigUnavailable": "Its rig has no usable version.",
   "automations.run.error.turnFailed":
     "The agent ran into an error. Open the chat to see what happened.",

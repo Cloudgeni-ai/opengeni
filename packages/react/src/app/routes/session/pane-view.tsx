@@ -93,6 +93,9 @@ import type { PaneSending } from "./pane-sending";
 import type { PaneTools } from "./pane-tools";
 import type { PaneUsage } from "./pane-usage";
 
+/** One object for every render: a new one would redraw the whole conversation. */
+const TURN_SUMMARY = { rolling: true };
+
 /** The chat itself. */
 export function SessionChatPaneView({
   search,
@@ -493,7 +496,7 @@ export function SessionChatPaneView({
                                   ) : null}
                                 </>
                               }
-                              turnSummary={{ rolling: true }}
+                              turnSummary={TURN_SUMMARY}
                               key={props.session.id}
                               className="h-full"
                               floatingControls={phoneTouch}

@@ -26,6 +26,7 @@ import {
   setSessionGoalStatus,
   recordConsumedChildAnswers,
   settleSessionIdleWithParentOutbox,
+  settleSessionInputWait,
   type DbClient,
 } from "@opengeni/db";
 import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
@@ -213,6 +214,27 @@ async function nextChildTask(ws: Workspace, child: Attempt, prompt: string): Pro
   if (claimed.action !== "claimed") throw new Error("child turn was not claimed");
   return {
     sessionId: child.sessionId,
+    turnId: claimed.turn.id,
+    attemptId,
+    executionGeneration: claimed.turn.executionGeneration,
+    triggerEventId: claimed.turn.triggerEventId,
+  };
+}
+
+/** Claims the next turn the session's pending input started. */
+async function claimNext(ws: Workspace, sessionId: string): Promise<Attempt> {
+  const attemptId = crypto.randomUUID();
+  const claimed = await claimSessionWorkForAttempt(client.db, ws.workspaceId, {
+    sessionId,
+    workflowId: `session-${sessionId}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: `dispatch-${crypto.randomUUID()}`,
+    trigger: { kind: "next" },
+  });
+  if (claimed.action !== "claimed") throw new Error("next turn was not claimed");
+  return {
+    sessionId,
     turnId: claimed.turn.id,
     attemptId,
     executionGeneration: claimed.turn.executionGeneration,
@@ -1414,5 +1436,99 @@ describe("a Codemode read whose output reached the model's history", () => {
       kind: "input-wait",
       disposition: "superseded",
     });
+  });
+});
+
+describe("a wait key reused in a later turn", () => {
+  const request = {
+    reason: "Waiting for the build to finish.",
+    timeoutSeconds: 600,
+    idempotencyKey: "0d5b8f3e-6a51-4c57-9f0c-0f7f6f0a4c11",
+  };
+
+  function receipt(result: unknown) {
+    return result as {
+      status: string;
+      deadlineAt: string;
+      operationId: string;
+      replay: boolean;
+    };
+  }
+
+  async function heldWait(ws: Workspace, sessionId: string) {
+    const [row] = await shared.admin<Array<{ turn: string | null; until: Date | null }>>`
+      select input_wait_turn_id as turn, input_wait_until as until
+      from sessions where workspace_id = ${ws.workspaceId} and id = ${sessionId}`;
+    return { turn: row!.turn, until: row!.until?.toISOString() ?? null };
+  }
+
+  for (const ended of ["a newer turn", "its deadline"] as const) {
+    for (const goal of [undefined, "Ship the build."]) {
+      test(`registers a new wait after ${ended} ended the old one ${goal ? "with" : "without"} a goal`, async () => {
+        const ws = await workspace();
+        const first = await start(ws, "Start the build.", undefined, goal);
+        const original = receipt(await callTool(agentMcp(ws, first), "wait_for_input", request));
+        // The same turn repeating its call still gets its own receipt back.
+        expect(
+          receipt(await callTool(agentMcp(ws, first), "wait_for_input", request)),
+        ).toMatchObject({
+          replay: true,
+          operationId: original.operationId,
+          deadlineAt: original.deadlineAt,
+        });
+        await completeParentTurn(ws, first);
+
+        if (ended === "its deadline") {
+          await shared.admin`update sessions set input_wait_until = now() - interval '1 second'
+            where workspace_id = ${ws.workspaceId} and id = ${first.sessionId}`;
+          const timedOut = await settleSessionInputWait(client.db, {
+            accountId: ws.accountId,
+            workspaceId: ws.workspaceId,
+            sessionId: first.sessionId,
+            waitTurnId: first.turnId,
+            disposition: "timeout",
+          });
+          expect(timedOut.action).toBe("timeout");
+          expect(await heldWait(ws, first.sessionId)).toEqual({ turn: null, until: null });
+        }
+        const second =
+          ended === "its deadline"
+            ? await claimNext(ws, first.sessionId)
+            : await nextChildTask(ws, first, "How is the build going?");
+        expect(second.turnId).not.toBe(first.turnId);
+
+        const renewed = receipt(await callTool(agentMcp(ws, second), "wait_for_input", request));
+        expect(renewed).toMatchObject({ status: "waiting_for_input", replay: false });
+        expect(renewed.operationId).not.toBe(original.operationId);
+        expect(await heldWait(ws, first.sessionId)).toEqual({
+          turn: second.turnId,
+          until: renewed.deadlineAt,
+        });
+        await completeParentTurn(ws, second);
+        // A held wait is decided before any goal continuation.
+        expect(await peekSessionWork(client.db, ws.workspaceId, first.sessionId)).toMatchObject({
+          kind: "input-wait",
+          disposition: "held",
+          waitTurnId: second.turnId,
+        });
+      });
+    }
+  }
+
+  test("accepts another reason and timeout under the same key", async () => {
+    const ws = await workspace();
+    const first = await start(ws, "Start the build.");
+    await callTool(agentMcp(ws, first), "wait_for_input", request);
+    await completeParentTurn(ws, first);
+    const second = await nextChildTask(ws, first, "How is the build going?");
+    const renewed = receipt(
+      await callTool(agentMcp(ws, second), "wait_for_input", {
+        ...request,
+        reason: "Waiting for the tests to finish.",
+        timeoutSeconds: 1200,
+      }),
+    );
+    expect(renewed).toMatchObject({ status: "waiting_for_input", replay: false });
+    expect((await heldWait(ws, first.sessionId)).turn).toBe(second.turnId);
   });
 });

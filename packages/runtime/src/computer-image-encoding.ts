@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { withImageMemory } from "./image-memory";
 
 /** Desktop captures arrive as lossless PNG, typically three to four times the
  * bytes of an equivalent JPEG. They are re-encoded once, before the model or
@@ -22,9 +23,11 @@ export async function compactComputerImage(
   }
   let jpeg: Buffer;
   try {
-    jpeg = await sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error" })
-      .jpeg({ quality: COMPUTER_IMAGE_JPEG_QUALITY, chromaSubsampling: "4:4:4" })
-      .toBuffer();
+    jpeg = await withImageMemory(() =>
+      sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error" })
+        .jpeg({ quality: COMPUTER_IMAGE_JPEG_QUALITY, chromaSubsampling: "4:4:4" })
+        .toBuffer(),
+    );
   } catch {
     return { data: bytes, mimeType };
   }
