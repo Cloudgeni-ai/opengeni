@@ -284,7 +284,9 @@ describe("session-only entry", () => {
     );
     // Clock times in notices and failure texts (a formatter, a type-only import).
     expect(reactSources.some((id) => id.endsWith("/src/lib/clock-time.ts"))).toBe(true);
-    expect(reactSources.length).toBe(148);
+    // The message catalog's texts for decision cards (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/messages/en/decision-cards.ts"))).toBe(true);
+    expect(reactSources.length).toBe(149);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);
