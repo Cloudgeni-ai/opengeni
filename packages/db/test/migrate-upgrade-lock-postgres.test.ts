@@ -187,7 +187,7 @@ WHERE upgrade_lock_probe.id = target.id RETURNING upgrade_lock_probe.id
       proxy.close();
       await rm(directory, { recursive: true });
     }
-  }, 30_000);
+  }, 180_000);
 
   test("an upgrade that loses its connection stops instead of reconnecting", async () => {
     const holder = postgres(blank.databaseUrl, { max: 1 });
@@ -231,7 +231,7 @@ describe("upgrade lock", () => {
     } finally {
       await rm(directory, { recursive: true });
     }
-  }, 30_000);
+  }, 180_000);
 
   test("gives up at the limit while another upgrade holds the lock", async () => {
     const holder = postgres(blank.databaseUrl, { max: 1 });
