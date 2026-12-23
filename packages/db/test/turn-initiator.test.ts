@@ -938,6 +938,18 @@ describe("immutable session turn initiators", () => {
       expect(over.context).not.toHaveProperty("notes");
     });
 
+    test("an oversized host value under a billing key gives way, the others stay", async () => {
+      const attribution = { kind: "human", initiatingHumanSubjectId: "user:owner" };
+      for (const model of ["x".repeat(4070), Array(300).fill(1e21)]) {
+        const row = await record({ model, creditDebitAttribution: attribution, note: "short" });
+        expect(row.context).toEqual({
+          label: initiator.label,
+          creditDebitAttribution: attribution,
+          contextTruncated: true,
+        });
+      }
+    });
+
     test("any label is recorded", async () => {
       const row = await record({ via: agentHops }, "🧱".repeat(3000));
       expect(row.context.label).toBe("🧱".repeat(256));

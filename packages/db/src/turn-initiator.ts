@@ -171,10 +171,15 @@ export function creatorColumns(value: FrozenTurnInitiator): {
 /** `usage_events` refuses a context above this many bytes of `jsonb::text`. */
 const MAX_USAGE_INITIATOR_CONTEXT_BYTES = 4096;
 
-// Who acted and what was charged: never dropped to make a usage record fit.
+// Who acted: never dropped to make a usage record fit.
 const REQUIRED_USAGE_CONTEXT_KEYS: ReadonlySet<string> = new Set([
   "label",
   "credentialRestriction",
+]);
+
+// What was charged. Opengeni's own values are small and always fit; an embedding
+// host may send the same names at any size, so an oversized one is dropped last.
+const BILLING_USAGE_CONTEXT_KEYS: ReadonlySet<string> = new Set([
   "creditDebitAttribution",
   "statelessUsage",
   "model",
@@ -222,7 +227,7 @@ export function usageInitiatorContext(context: TurnInitiatorContext): TurnInitia
   const { via, updateIds: _updateIds, ...rest } = context;
   const bounded: TurnInitiatorContext = { ...rest, contextTruncated: true };
   if (typeof bounded.label === "string") bounded.label = [...bounded.label].slice(0, 256).join("");
-  const optional = Object.keys(rest)
+  const largestFirst = Object.keys(rest)
     .filter((key) => !REQUIRED_USAGE_CONTEXT_KEYS.has(key))
     .sort((left, right) => jsonbTextBytes([rest[right]]) - jsonbTextBytes([rest[left]]));
   const hops = validAgentHops(via).map(({ context: _context, ...hop }) => hop);
@@ -233,8 +238,13 @@ export function usageInitiatorContext(context: TurnInitiatorContext): TurnInitia
   });
   // The first and the nearest hop come before keys only the embedding host reads.
   const ends = hops.length > 1 ? [hops[0]!, hops.at(-1)!] : hops;
-  for (const key of optional) {
+  for (const key of largestFirst) {
+    if (BILLING_USAGE_CONTEXT_KEYS.has(key)) continue;
     if (fits(withHops(ends))) break;
+    delete bounded[key];
+  }
+  for (const key of largestFirst) {
+    if (fits(withHops([]))) break;
     delete bounded[key];
   }
   if (!fits(withHops(ends))) return withHops([]);
