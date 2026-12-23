@@ -15,15 +15,17 @@ import {
   type Tool,
 } from "@openai/agents";
 import { SandboxAgent } from "@openai/agents/sandbox";
+import { LazyToolModelProvider } from "../src/lazy-tool-transport/model";
 import {
-  LazyToolModelProvider,
   createResolveMissingFunctionTool,
   installLazyToolRuntime,
-  isOpeningToolLoadResponse,
+} from "../src/lazy-tool-transport";
+import { isOpeningToolLoadResponse } from "../src/lazy-tool-transport/constants";
+import {
   restoreGenericDispatchHistory,
   restoreGenericDispatchHistoryItems,
   transformGenericDispatchResponse,
-} from "../src/lazy-tool-transport";
+} from "../src/lazy-tool-transport/dispatch-history";
 import { boundModelToolOutputItem } from "@opengeni/codex";
 import { MCP_MAX_TOOL_SEARCH_DISCLOSURE_BYTES } from "../src/mcp-network";
 import { modelTerminalResponseFromSdkEvent, normalizeSdkEvent } from "../src/run-events";

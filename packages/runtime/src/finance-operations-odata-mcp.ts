@@ -19,7 +19,7 @@ import {
 import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
 import { encodeQueryPath } from "./dataverse-web-api-mcp";
-import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session";
+import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 
 /**
  * Dynamics 365 Finance and Operations through the environment's OData data

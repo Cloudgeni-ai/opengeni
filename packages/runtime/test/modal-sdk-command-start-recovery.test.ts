@@ -33,7 +33,7 @@ import {
 import {
   isModalTaskExecStartPreDispatchUnavailableError,
   isModalCommandStartOutcomeUnknownError,
-} from "../src/sandbox/providers/modal";
+} from "../src/sandbox/providers/modal/exec-errors";
 import { verifyModalMaterializedPath } from "../src/sandbox/providers/modal-materialization-verification";
 import { materializationVerificationDiagnostic } from "../src/sandbox/materialization-verification-error";
 import { agentRunFailurePayload } from "../../../apps/worker/src/activities/agent-turn/errors/failure-payload";

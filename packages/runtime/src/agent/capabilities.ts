@@ -37,12 +37,12 @@ import {
 } from "../sandbox";
 import type { CredentialEnvironment } from "../sandbox/credential-profile-delivery";
 import { withLeanExecCommandArguments } from "../sandbox/lean-exec-arguments";
+import { type TurnToolCancellationFence } from "../sandbox/turn-tool-cancellation/types";
 import {
-  type TurnToolCancellationFence,
   createTurnToolCancellationController,
-  isRouteMoveRefusal,
   wrapCapabilityToolsForTurnCancellation,
 } from "../sandbox/turn-tool-cancellation";
+import { isRouteMoveRefusal } from "../sandbox/turn-tool-cancellation/tool-faults";
 import {
   withCodexAddFileApplyPatch,
   withModelFacingApplyPatchFunction,

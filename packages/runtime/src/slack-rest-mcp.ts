@@ -22,7 +22,7 @@ import {
   type FetchLike,
 } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
-import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session";
+import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 import {
   connectorAttachmentFileName,
   type ConnectorFileMaterializationRequest,

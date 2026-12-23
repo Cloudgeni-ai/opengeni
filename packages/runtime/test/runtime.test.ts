@@ -177,11 +177,9 @@ import { McpResultCustomDataBridge } from "../src/mcp-result-custom-data";
 
 import { Manifest } from "@openai/agents/sandbox";
 import { createAttemptToolEnvironment } from "@opengeni/codemode";
-import {
-  cancellableShellCommand,
-  TurnSandboxCommandCancelledError,
-} from "../src/sandbox/turn-tool-cancellation";
-import { CompactionNeededError } from "../src/context-compaction";
+import { cancellableShellCommand } from "../src/sandbox/turn-tool-cancellation/shell-scripts";
+import { TurnSandboxCommandCancelledError } from "../src/sandbox/turn-tool-cancellation/types";
+import { CompactionNeededError } from "../src/compaction/errors";
 import {
   buildPortableSkillArtifact,
   PORTABLE_SKILL_MAX_FILE_BYTES,

@@ -15,20 +15,18 @@ import {
   InMemoryOpStreamTransport,
   type FakeOpScript,
 } from "../src/sandbox/selfhosted/op-testing";
-import { OP_STREAM_EARLY_YIELD_GRACE_MS } from "../src/sandbox/selfhosted/op-stream";
+import { OP_STREAM_EARLY_YIELD_GRACE_MS } from "../src/sandbox/selfhosted/op-stream/types";
+import { SELFHOSTED_BACKGROUND_MAX_YIELD_MS } from "../src/sandbox/selfhosted/session/constants";
+import { SelfhostedSession } from "../src/sandbox/selfhosted/session";
 import {
-  SELFHOSTED_BACKGROUND_MAX_YIELD_MS,
-  SelfhostedSession,
   type SelfhostedBackgroundCommandAdoption,
   type SelfhostedSessionDeps,
-} from "../src/sandbox/selfhosted/session";
+} from "../src/sandbox/selfhosted/session/types";
 import { SandboxChannelAService } from "../src/sandbox/channel-a";
 import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
-import {
-  COMMAND_FINISH_FLOOR_MS,
-  createTurnToolCancellationController,
-  TurnSandboxCommandCancelledError,
-} from "../src/sandbox/turn-tool-cancellation";
+import { COMMAND_FINISH_FLOOR_MS } from "../src/sandbox/turn-tool-cancellation/model-wait";
+import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
+import { TurnSandboxCommandCancelledError } from "../src/sandbox/turn-tool-cancellation/types";
 
 const WORKSPACE = "remote-custody-workspace";
 const AGENT = "remote-custody-agent";

@@ -7,7 +7,8 @@ import {
   toolReviewContextFromSchema,
 } from "@opengeni/contracts";
 import type { ToolGatewayCallLifecycle } from "@opengeni/tool-gateway";
-import { gmailRestResultOutcome, isOfficialGmailMcpConfig } from "../gmail-rest-mcp";
+import { gmailRestResultOutcome } from "../gmail-rest-mcp/errors";
+import { isOfficialGmailMcpConfig } from "../gmail-rest-mcp/tools";
 import {
   googleCalendarRestResultOutcome,
   isOfficialGoogleCalendarMcpConfig,
