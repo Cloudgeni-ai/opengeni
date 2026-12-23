@@ -7,13 +7,33 @@
  */
 export const SUBSCRIPTION_PLACEMENT_WAIT_REASONS = [
   "pinned_account_unavailable",
+  /** Allocation was explicitly switched off; a person must enable it or change the pin. */
   "pinned_account_disabled",
+  /** The explicit choice can never serve this work until a person changes something (D-24). */
   "pinned_account_ineligible",
   "no_eligible_capacity",
+  /** No candidate model may be used: workspace ceiling or provider switch (D-17, D-26). */
   "model_not_allowed",
+  /**
+   * The session's compaction mode keeps it on its provider until it converts,
+   * and that is what keeps a usable model away (SUB-FAIL-09).
+   */
   "compaction_provider_locked",
+  /**
+   * The work's accepted authority cannot be used (design 5.3 decision 4): it
+   * was accepted before its provider's account move and its access could not
+   * be carried. It ends at the capacity-wait deadline; the remedy is to send
+   * the work again.
+   */
   "accepted_authority_unavailable",
 ] as const;
+/**
+ * A placement wait: the pool or the chat's pinned account has no usable
+ * capacity. `@opengeni/subscriptions` derives its `WaitReason` from this, so
+ * placement can only wait for a reason published here.
+ */
+export type SubscriptionPlacementWaitReason = (typeof SUBSCRIPTION_PLACEMENT_WAIT_REASONS)[number];
+
 /** Provider diagnoses carried by the public capacity-wait events and notices. */
 export const PROVIDER_CAPACITY_WAIT_REASONS = [
   "codex_relogin_required",
@@ -57,6 +77,9 @@ export const SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES = {
  * `label` is display text that is never an email address.
  */
 export type SubscriptionWaitAccount = { label: string; personal: boolean };
+/** @deprecated Use `SubscriptionWaitAccount`. */
+export type SubscriptionReconnectAccount = SubscriptionWaitAccount;
+
 export function isProviderCapacityWaitReason(reason: string): reason is ProviderCapacityWaitReason {
   return (PROVIDER_CAPACITY_WAIT_REASONS as readonly string[]).includes(reason);
 }

@@ -17,7 +17,6 @@ import {
   listMeterableWarmLeases,
   markWarmBillingStopCutoff,
   listSandboxViewerForceDrainWorkspaceIds,
-  reArmDrainingLease,
   releaseLeaseHolder,
   SandboxViewerAdmissionBlockedError,
   SandboxViewerBoxLimitError,
@@ -384,14 +383,6 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
       idleGraceMs: 0,
     });
     expect(await readLiveness(paidWs.workspaceId, paidWs.groupId)).toBe("draining");
-    await expect(
-      reArmDrainingLease(db, {
-        ...paidWs,
-        sandboxGroupId: paidWs.groupId,
-        leaseTtlMs: 90_000,
-        warmBilling: paid,
-      }),
-    ).rejects.toBeInstanceOf(SandboxPaidComputeAdmissionError);
     await expect(paidAcquire("direct", "zero-rearm")).rejects.toBeInstanceOf(
       SandboxPaidComputeAdmissionError,
     );
@@ -1071,28 +1062,6 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
       select resume_state as state from sandbox_leases
       where workspace_id = ${ws.workspaceId} and sandbox_group_id = ${ws.groupId}`;
     expect(rearmed?.state.opengeniWarmBilling.stopChargeAt).toBeUndefined();
-    await releaseLeaseHolder(db, {
-      ...ws,
-      sandboxGroupId: ws.groupId,
-      kind: "viewer",
-      holderId: "second",
-      idleGraceMs: 0,
-    });
-    expect(
-      await markWarmBillingStopCutoff(db, {
-        ...ws,
-        sandboxGroupId: ws.groupId,
-        expectedEpoch: epoch,
-      }),
-    ).toBeInstanceOf(Date);
-    expect(
-      (await reArmDrainingLease(db, { ...ws, sandboxGroupId: ws.groupId, leaseTtlMs: 90_000 }))
-        .rearmed,
-    ).toBe(true);
-    const [explicit] = await admin<{ state: { opengeniWarmBilling: { stopChargeAt?: string } } }[]>`
-      select resume_state as state from sandbox_leases
-      where workspace_id = ${ws.workspaceId} and sandbox_group_id = ${ws.groupId}`;
-    expect(explicit?.state.opengeniWarmBilling.stopChargeAt).toBeUndefined();
   }, 60_000);
 
   test("a zero-priced credits lease has a usage cutoff but needs no paid debit to drain cold", async () => {

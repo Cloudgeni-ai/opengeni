@@ -47,6 +47,8 @@ export async function startDriverProxy(
     onCancel: (_client: net.Socket, deliver: () => void) => deliver(),
     /** Returns true when it took the new connection over. */
     onConnection: (_client: net.Socket): boolean => false,
+    /** Sees what a driver connection sends to the server, after any TLS. */
+    onClientData: (_data: Buffer) => {},
     close() {
       server.close();
       for (const socket of sockets) socket.destroy();
@@ -72,6 +74,7 @@ export async function startDriverProxy(
         upstream.on("close", () => client.end());
         client.on("close", () => upstream.destroy());
         upstream.write(first);
+        client.on("data", (data: Buffer) => proxy.onClientData(data));
         client.pipe(upstream).pipe(client);
       };
       if (first.length === 16 && first.readInt32BE(4) === cancelRequest) {

@@ -685,6 +685,7 @@ function Home() {
                 />
               ) : null
             }
+            optionsPending={!pill && catalog.models.length === 0 && catalog.error === null}
           />
         </KeyboardLiftColumn>
       </TabScreen>

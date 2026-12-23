@@ -8,6 +8,7 @@ import {
 } from "@opengeni/sdk";
 import { parseHumanInputDelegation } from "../../human-input-delegation";
 import type { OpenGeniText } from "../../messages/runtime";
+import { refusedUpdateText } from "../refused-update-copy";
 import type {
   AgentMessageItem,
   AutomationRunPresentation,
@@ -133,6 +134,30 @@ export function onSystemUpdateSettled(
     members,
     occurredAt: event.occurredAt,
   });
+}
+
+/** Background updates the agent will not get. Only one the chat could not take
+ * in is news: a Stop or a result the agent already read needs no line. */
+export function onSystemUpdateCancelled(
+  timeline: TimelineBuild,
+  event: SessionEvent,
+  payload: Record<string, unknown>,
+): void {
+  if (payload.reason !== "admission_refused") return;
+  for (const member of machineInputMembers(payload.members)) {
+    if (member.kind === "child_terminal_result") {
+      timeline.workerSessions.add(member.sourceId);
+      timeline.pendingWorkerSessions.delete(member.sourceId);
+    }
+    timeline.items.push({
+      kind: "notice",
+      id: `${event.id}-${member.id}`,
+      tone: "failed",
+      text: refusedUpdateText(timeline.t, member),
+      refusedUpdate: member,
+      occurredAt: event.occurredAt,
+    });
+  }
 }
 
 /** Background updates handed to the agent. */

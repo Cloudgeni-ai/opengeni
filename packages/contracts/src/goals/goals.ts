@@ -73,41 +73,6 @@ export const SessionGoalContinuationReason = /* @__PURE__ */ defineSchema(() =>
 
 export type SessionGoalContinuationReason = z.infer<typeof SessionGoalContinuationReason>;
 
-/**
- * Why a paused goal became active again. `api` is the operator PATCH. The
- * system resumes a `max_auto_continuations` pause when any new external input
- * arrives (a child result, scheduled occurrence, media result, Agent message,
- * Agent Steer, or human/API Send/Steer), and a failed-continuation pause
- * (`continuation_failed`, `continuation_failure_limit`, legacy `model_plan`)
- * only when a person or Agent directs the session (Send/Steer, Agent message
- * or Steer). The cap and failures are not user intent; a
- * `user_pause`/`api`/`agent`/`limits` pause is never auto-resumed.
- */
-export const SessionGoalResumedReason = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["api", "external_input"]),
-);
-
-export type SessionGoalResumedReason = z.infer<typeof SessionGoalResumedReason>;
-
-export const SessionGoalResumedEventPayload = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      goalId: primitives.uuid,
-      actor: z.enum(["api", "system"]),
-      reason: SessionGoalResumedReason,
-      cause: z
-        .object({
-          kind: primitives.nonEmptyString,
-          updateId: primitives.optionalUuid,
-          turnId: primitives.optionalUuid,
-        })
-        .optional(),
-    })
-    .passthrough(),
-);
-
-export type SessionGoalResumedEventPayload = z.infer<typeof SessionGoalResumedEventPayload>;
-
 export const SessionGoalContinuation = /* @__PURE__ */ defineSchema(() =>
   z.object({
     state: SessionGoalContinuationState,

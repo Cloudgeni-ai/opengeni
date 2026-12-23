@@ -55,10 +55,6 @@ export function withSandboxOperationPurpose<T>(
   return scope.run({ purpose, measuring: false }, fn);
 }
 
-export function currentSandboxOperationPurpose(): SandboxOperationPurpose | undefined {
-  return scope.getStore()?.purpose;
-}
-
 export type SandboxSetupOperationObservation = {
   backend: string;
   op: string;

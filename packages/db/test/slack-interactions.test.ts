@@ -32,7 +32,6 @@ import {
   releaseSlackInteractionInbox,
   reserveSlackInteractionActionHandles,
   resolveSlackInstallationRoute,
-  saveSlackInteractionInboxReactionCheckpoint,
   settleSlackAppHomeRefresh,
   settleSlackInteractionInbox,
   settleSlackInteractionActionHandles,
@@ -290,20 +289,11 @@ describe("Slack interaction migration and durable database boundary", () => {
       state: { nextCursor: "page-2" },
       signature: "a".repeat(64),
     };
-    expect(
-      await saveSlackInteractionInboxReactionCheckpoint(db, {
-        entry: { ...reclaimed!, ...other },
-        claimHolderId: holderB,
-        checkpoint,
-      }),
-    ).toBe(false);
-    expect(
-      await saveSlackInteractionInboxReactionCheckpoint(db, {
-        entry: reclaimed!,
-        claimHolderId: holderB,
-        checkpoint,
-      }),
-    ).toBe(true);
+    // Earlier releases stored a checkpoint on the row; a release keeps it, a settlement clears it.
+    await admin`
+      update slack_interaction_inbox
+      set reaction_context_checkpoint = ${admin.json(checkpoint)}
+      where id = ${first.entry.id}`;
     expect(
       await settleSlackInteractionInbox(db, {
         entry: { id: first.entry.id, ...other },

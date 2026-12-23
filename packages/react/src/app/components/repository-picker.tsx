@@ -1,5 +1,4 @@
 import {
-  CheckIcon,
   ChevronDownIcon,
   GitBranchIcon,
   GitPullRequestIcon,
@@ -10,7 +9,6 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useAppHost } from "../lib/app-host";
-import { toast } from "../lib/toast";
 import { REPOSITORY_PANEL_CLASS } from "./repository-picker-layout";
 import {
   ComposerMenuHeader,
@@ -35,13 +33,7 @@ import { userErrorText } from "../../ui/api-error";
 import { ErrorText } from "../../ui/error-text";
 import { repoCountLabel } from "../lib/format";
 import { attachedManualRepositoryCount } from "../lib/manual-repositories";
-import {
-  gitHubRepositoryResource,
-  isRepositoryResourceForGitHubRepo,
-  sameRepositoryUri,
-  type RepoDraft,
-  type RepositoryGroup,
-} from "../lib/session-tools";
+import { type RepoDraft, type RepositoryGroup } from "../lib/session-tools";
 import { cn } from "../lib/utils";
 import type {
   GitHubAppSetupMode,
@@ -50,7 +42,6 @@ import type {
   GitHubRepository,
   PersonalGitHubConnectionStatusResponse,
   PersonalGitHubRepositoryCatalogItem,
-  ResourceRef,
 } from "../types";
 
 export function repositoryBindingPresentation(
@@ -1081,177 +1072,5 @@ export function RepositoryContextPicker(props: RepositoryContextPickerProps) {
         <RepositoryContextMenuBody {...props} />
       </DropdownMenuContent>
     </DropdownMenu>
-  );
-}
-
-export function ScheduledTaskRepositoryPicker(props: {
-  status: GitHubBindingStatus;
-  repositories: GitHubRepository[];
-  groups: RepositoryGroup[];
-  resources: ResourceRef[];
-  busy: boolean;
-  repoBusy: boolean;
-  onResourcesChange: (resources: ResourceRef[]) => void;
-}) {
-  const repositoryResources = props.resources.filter(
-    (resource): resource is Extract<ResourceRef, { kind: "repository" }> =>
-      resource.kind === "repository",
-  );
-  const fileResources = props.resources.filter((resource) => resource.kind === "file");
-  const preservedRepositoryResources = repositoryResources.filter(
-    (resource) =>
-      !props.repositories.some((repo) => isRepositoryResourceForGitHubRepo(resource, repo)),
-  );
-  function toggleRepo(repo: GitHubRepository) {
-    const existing = props.resources.find(
-      (resource) =>
-        resource.kind === "repository" && isRepositoryResourceForGitHubRepo(resource, repo),
-    );
-    if (existing) {
-      props.onResourcesChange(props.resources.filter((resource) => resource !== existing));
-      return;
-    }
-    try {
-      const nextResource = gitHubRepositoryResource(repo, repo.defaultBranch);
-      props.onResourcesChange([
-        ...props.resources.filter((resource) => !sameRepositoryUri(resource, nextResource.uri)),
-        nextResource,
-      ]);
-    } catch (error) {
-      toast.error("Couldn't select the repository", { description: userErrorText(error) });
-    }
-  }
-
-  function updateRef(repo: GitHubRepository, ref: string) {
-    props.onResourcesChange(
-      props.resources.map((resource) => {
-        if (resource.kind !== "repository" || !isRepositoryResourceForGitHubRepo(resource, repo)) {
-          return resource;
-        }
-        return { ...resource, ref };
-      }),
-    );
-  }
-
-  return (
-    <section className="overflow-hidden rounded-og-lg border border-og-border bg-og-bg/25">
-      <div className="flex items-center justify-between gap-3 border-b border-og-border px-3 py-2">
-        <div>
-          <div className="text-xs font-medium text-og-fg">Repositories</div>
-          <div className="mt-0.5 text-og-2xs text-og-fg-subtle">
-            {repoCountLabel(repositoryResources.length)} attached to this task
-          </div>
-        </div>
-      </div>
-
-      {props.status !== "bound" ? (
-        <div className="p-3 text-xs leading-5 text-og-fg-muted">
-          {props.status === "disabled"
-            ? "GitHub App server credentials are not configured."
-            : "GitHub App credentials exist, but this workspace has no active installation binding."}
-        </div>
-      ) : props.repoBusy ? (
-        <div className="flex items-center gap-2 p-3 text-xs text-og-fg-muted">
-          <Loader2Icon className="size-3.5 animate-og-tw-spin" />
-          Loading repositories
-        </div>
-      ) : props.repositories.length === 0 ? (
-        <div className="p-3 text-xs leading-5 text-og-fg-muted">
-          The active binding currently shares no explicitly allowed repositories.
-        </div>
-      ) : (
-        <div className="max-h-72 overflow-auto">
-          {props.groups.map((group) => (
-            <div key={group.installationId} className="border-b border-og-border last:border-b-0">
-              <div className="flex items-center justify-between gap-3 bg-og-surface-1/45 px-3 py-1.5">
-                <div className="min-w-0 truncate text-og-2xs font-medium text-og-fg-muted">
-                  {group.label}
-                </div>
-                <div className="shrink-0 text-og-2xs uppercase tracking-wide text-og-fg-subtle">
-                  {group.repositories.length} repos
-                </div>
-              </div>
-              <div className="divide-y divide-og-border/70">
-                {group.repositories.map((repo) => {
-                  const resource = repositoryResources.find((item) =>
-                    isRepositoryResourceForGitHubRepo(item, repo),
-                  );
-                  const checked = Boolean(resource);
-                  return (
-                    <div
-                      key={`${repo.installationId}:${repo.id}`}
-                      className="px-2 py-2 transition-colors hover:bg-og-hover"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleRepo(repo)}
-                        disabled={props.busy}
-                        aria-pressed={checked}
-                        aria-label={`Select ${repo.fullName} for the automation`}
-                        className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-og-md text-left outline-hidden"
-                      >
-                        <span
-                          className={cn(
-                            "flex size-4 items-center justify-center rounded-og-md border",
-                            checked
-                              ? "border-og-accent bg-og-accent-deep text-og-accent-fg"
-                              : "border-og-border-strong bg-og-surface-1",
-                          )}
-                        >
-                          {checked ? <CheckIcon className="size-3" /> : null}
-                        </span>
-                        <span className="min-w-0">
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <span className="truncate text-xs font-medium text-og-fg">
-                              {repo.fullName}
-                            </span>
-                            {repo.private ? (
-                              <LockIcon className="size-3 shrink-0 text-og-fg-subtle" />
-                            ) : null}
-                          </span>
-                          <span className="mt-0.5 block truncate text-og-2xs text-og-fg-subtle">
-                            default {repo.defaultBranch}
-                          </span>
-                        </span>
-                        {checked ? (
-                          <MetaChip dot="idle" rounded="full">
-                            Selected
-                          </MetaChip>
-                        ) : null}
-                      </button>
-                      {resource ? (
-                        <div className="mt-2 flex items-center gap-2 pl-6">
-                          <GitBranchIcon className="size-3.5 shrink-0 text-og-fg-subtle" />
-                          <Input
-                            value={resource.ref}
-                            onChange={(event) => updateRef(repo, event.target.value)}
-                            onClick={(event) => event.stopPropagation()}
-                            disabled={props.busy}
-                            placeholder={repo.defaultBranch}
-                            aria-label={`${repo.fullName} branch or ref for the automation`}
-                            className="h-7 text-xs"
-                          />
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {preservedRepositoryResources.length > 0 || fileResources.length > 0 ? (
-        <div className="border-t border-og-border px-3 py-2 text-og-2xs text-og-fg-subtle">
-          Preserving {preservedRepositoryResources.length} manual repository resource
-          {preservedRepositoryResources.length === 1 ? "" : "s"}
-          {fileResources.length > 0
-            ? ` and ${fileResources.length} file resource${fileResources.length === 1 ? "" : "s"}`
-            : ""}
-          .
-        </div>
-      ) : null}
-    </section>
   );
 }

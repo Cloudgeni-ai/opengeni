@@ -8,13 +8,14 @@ import {
   type OwnerMigratedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
-import { bootstrapWorkspace, createDb, updateScheduledTaskRun, type DbClient } from "../src";
+import { bootstrapWorkspace, createDb, type DbClient } from "../src";
 import {
   compactAutomationRunCounters,
   readAutomationRunCounts,
 } from "../src/automation-run-metrics";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
+import { updateScheduledTaskRun } from "./helpers/scheduled-task-rows";
 
 const SCHEMA = "review_data";
 const MIXED_SCHEMA = "ReviewData";
