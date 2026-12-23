@@ -383,6 +383,37 @@ async fn different_replicas_share_pairing_replay_and_epoch_fences_without_affini
 
 struct RelayProcess(std::process::Child);
 
+// A machine decides that its connection is lost when pings go unanswered, so an
+// idle channel must answer them, also when another replica owns it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_channel_answers_pings_directly_and_through_another_replica() {
+    let advertise = |c: &mut RelayConfig| c.advertise_ip = Some("127.0.0.1".parse().unwrap());
+    let (owner, _owner_shutdown, _) = start_relay(advertise).await;
+    let (edge, _edge_shutdown, edge_metrics) = start_relay(advertise).await;
+    let producer = RelayChannel::register(producer_config(&owner, PTY_PORT))
+        .await
+        .unwrap();
+    let route = producer.channel().relay_route.clone().unwrap();
+    for base in [&owner, &edge] {
+        let (mut viewer, ack) = Viewer::connect_routed(base, PTY_PORT, 5, 0, Some(&route))
+            .await
+            .unwrap();
+        assert!(ack.accepted);
+        for _ in 0..2 {
+            viewer
+                .socket
+                .send(WsMessage::Ping(b"alive".to_vec()))
+                .await
+                .unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(5), viewer.socket.next())
+                .await
+                .expect("the relay answers a ping");
+            assert_eq!(answer.unwrap().unwrap(), WsMessage::Pong(b"alive".to_vec()));
+        }
+    }
+    assert_eq!(edge_metrics.live_channels(), 0, "the edge only forwards");
+}
+
 impl Drop for RelayProcess {
     fn drop(&mut self) {
         let _ = self.0.kill();

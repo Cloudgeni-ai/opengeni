@@ -28,6 +28,20 @@ use crate::credential::RelayCredential;
 use crate::error::{StreamError, StreamResult};
 use crate::transport::{self, RelayTransport};
 
+/// How long one dial, or the relay's answer to one open, may take. A network
+/// that swallows packets never refuses either, and the pump retries.
+const REGISTER_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Runs one registration step, failing it as a retryable drop at the deadline.
+async fn by_deadline<T>(
+    what: &str,
+    step: impl std::future::Future<Output = StreamResult<T>>,
+) -> StreamResult<T> {
+    tokio::time::timeout(REGISTER_DEADLINE, step)
+        .await
+        .unwrap_or_else(|_| Err(StreamError::Transport(format!("{what} timed out"))))
+}
+
 /// The routing key for a relay channel: `{workspaceId, agentId, port, channelId}`. The relay
 /// routes a viewer's attach to the agent registration carrying the same key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -164,7 +178,7 @@ impl RelayChannel {
     {
         let mut url = config.credential.current().await?.url;
         loop {
-            let transport = dial(config.dial_url(&url)).await?;
+            let transport = by_deadline("relay dial", dial(config.dial_url(&url))).await?;
             let endpoint = config.credential.current().await?;
             if endpoint.url == url {
                 return Self::open_on(transport, config, endpoint.token, resume_from_seq).await;
@@ -190,10 +204,12 @@ impl RelayChannel {
             role: StreamRole::Agent as i32,
             resume_from_seq,
         });
-        transport.send(&open).await?;
-
-        // Await the relay's ack (the first inbound message).
-        match transport.recv().await? {
+        // The relay's ack is the first inbound message.
+        let ack = by_deadline("relay open", async {
+            transport.send(&open).await?;
+            transport.recv().await
+        });
+        match ack.await? {
             Some(RelayMessage::OpenAck(ack)) if ack.accepted => {
                 config.channel.relay_route = ack.relay_route;
                 let (descriptor, _) = tokio::sync::watch::channel(Some(config.channel.clone()));
@@ -779,6 +795,32 @@ mod tests {
         assert_eq!(opened.token, "ogr_renewed");
         drop(channel);
         drop(opened.relay_side);
+    }
+
+    /// A network that swallows packets, or a relay that takes the open and never
+    /// answers, fails the registration as a drop the pump retries.
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_nobody_answers_fails_as_a_retryable_drop() {
+        const HOUR: Duration = Duration::from_secs(3_600);
+
+        let unanswered_dial = RelayChannel::register_through(config(), 0, |_url| {
+            std::future::pending::<StreamResult<Box<dyn RelayTransport>>>()
+        });
+        let failed = tokio::time::timeout(HOUR, unanswered_dial)
+            .await
+            .expect("the dial is given up");
+        assert!(failed.is_err_and(|e| e.retryable()));
+
+        let (agent_side, _silent_relay) = MockTransport::pair();
+        let mut agent_side = Some(agent_side);
+        let unanswered_open = RelayChannel::register_through(config(), 0, |_url| {
+            let transport: Box<dyn RelayTransport> = Box::new(agent_side.take().expect("one dial"));
+            async move { Ok(transport) }
+        });
+        let failed = tokio::time::timeout(HOUR, unanswered_open)
+            .await
+            .expect("the open is given up");
+        assert!(failed.is_err_and(|e| e.retryable()));
     }
 
     /// A relay address that changes during a dial is dialed afresh.
