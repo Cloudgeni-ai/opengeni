@@ -397,11 +397,11 @@ export function documentSemanticHash(document: Document): string {
   const sections = json.sections.map((section, sectionIndex) => {
     const stories = (kind: "header" | "footer") =>
       STORY_VARIANTS.map((variant) => {
-        const { blocks } = (kind === "header" ? section.headers : section.footers)[variant];
-        const semantics = blocks.map((block, blockIndex) =>
+        const story = (kind === "header" ? section.headers : section.footers)[variant].blocks;
+        const semantics = story.map((block, blockIndex) =>
           blockSemantics(block, `${kind}:${sectionIndex}:${variant}:${blockIndex}`),
         );
-        return blocks.length === 1 && isEmptyParagraph(blocks[0]!) ? [] : semantics;
+        return story.length === 1 && isEmptyParagraph(story[0]!) ? [] : semantics;
       });
     return [
       section.startBlockIndex,
