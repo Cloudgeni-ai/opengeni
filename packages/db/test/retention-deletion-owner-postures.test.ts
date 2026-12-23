@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import type postgres from "postgres";
 import {
+  changePreferenceRegistryScope,
   claimOrganizationRetentionDeletion,
   completeOrganizationRetentionDeletion,
   createSession,
@@ -14,6 +15,7 @@ import {
   listOrganizationRetentionDeletionObjects,
   previewOrganizationRetentionDeletions,
   recordOrganizationRetentionObjectDeleted,
+  supersedePreferenceRegistry,
   withRlsContext,
   type DbClient,
 } from "../src";
@@ -752,6 +754,31 @@ const rootCause = (error: unknown): Error & { constraint_name?: string } => {
   while (current.cause instanceof Error) current = current.cause;
   return current;
 };
+type SkillPlace = { workspace: string } | { person: string } | "organization";
+
+/** An active Skill in one place, with a file, as the commands require. */
+async function insertSkill(tx: postgres.TransactionSql, on: Fixture, place: SkillPlace) {
+  const [skill, text] = [uuid(), uuid()];
+  const workspace = typeof place === "object" && "workspace" in place ? place.workspace : null;
+  const person = typeof place === "object" && "person" in place ? place.person : null;
+  await tx`insert into preference_registry_preferences (id, account_id, stable_key, scope,
+      scope_workspace_id, scope_subject_id, status, activation_version, active_revision_id,
+      active_revision, active_content_hash, created_by_subject_id)
+    values (${skill}, ${on.account}, ${`skill-${skill}`},
+      ${workspace ? "workspace" : person ? "user" : "organization"}, ${workspace}, ${person},
+      'active', 1, ${text}, 1, encode(sha256('How'), 'hex'), ${on.colleague})`;
+  await tx`insert into preference_registry_revisions (id, account_id, preference_id, revision, title,
+      description, content, content_hash, conflict_strategy, provenance_source, trust,
+      created_by_subject_id, skill_files)
+    values (${text}, ${on.account}, ${skill}, 1, 'How', 'How', 'How', encode(sha256('How'), 'hex'),
+      'override', 'human', 'personal', ${on.colleague},
+      ${tx.json([{ path: "SKILL.md", content: "How" }])})`;
+  await tx`insert into preference_registry_events (account_id, preference_id, type, version,
+      new_revision_id, actor_subject_id, reason)
+    values (${on.account}, ${skill}, 'activated', 1, ${text}, ${on.colleague}, 'Saved')`;
+  return { skill, text };
+}
+
 const failure = async (run: Promise<unknown>) =>
   await run.then(
     () => undefined,
@@ -922,6 +949,77 @@ for (const posture of ownerPostures)
               ${tx.json(attachment(own.id))})`;
           await insertKnowledge(tx, on, on.member, own.id);
 
+          // Only me files, without a document. They go unless others use them.
+          const onlyMine = { owner: on.member, private: true };
+          await file("Only me file", await insertFile(tx, on, on.shared, onlyMine), true);
+          const source = await insertFile(tx, on, second.shared, onlyMine);
+          await file("Only me file a Personal entry came from", source, true);
+          const prepared = async (fileId: string, subject: string | null, column: string) =>
+            await tx.unsafe(
+              `insert into knowledge_entries (id, account_id, origin_workspace_id, scope,
+                scope_workspace_id, scope_subject_id, ${column})
+              values ($1, $2, $3, $4, $5, $6, $7)`,
+              [
+                uuid(),
+                on.account,
+                on.shared,
+                subject ? "personal" : "workspace",
+                subject ? null : on.shared,
+                subject,
+                fileId,
+              ],
+            );
+          await prepared(source.id, on.member, "prepared_file_id");
+          await prepared(source.id, on.member, "access_file_id");
+          const unrecorded = await insertFile(tx, on, on.shared, onlyMine);
+          await tx`update files set owner_subject_id = null where id = ${unrecorded.id}`;
+          await file("Only me file without a recorded uploader", unrecorded, true);
+          await file(
+            "Only me file whose workspace is gone",
+            await insertFile(tx, on, uuid(), onlyMine),
+            true,
+          );
+          await file(
+            "a colleague's Only me file",
+            await insertFile(tx, on, on.shared, { owner: on.colleague, private: true }),
+            false,
+          );
+          await file(
+            "the member's Only me file in another organization",
+            await insertFile(tx, { ...on, account: uuid() }, on.shared, onlyMine),
+            false,
+          );
+          await file(
+            "shared file the member uploaded",
+            await insertFile(tx, on, on.shared, { owner: on.member }),
+            false,
+          );
+          await file(
+            "Only me file its chat's readers see",
+            await insertFile(tx, on, on.shared, { ...onlyMine, throughChat: sharedChat }),
+            false,
+          );
+          for (const column of ["prepared_file_id", "access_file_id"])
+            await prepared(
+              await file(
+                `Only me file workspace Knowledge has as ${column}`,
+                await insertFile(tx, on, on.shared, onlyMine),
+                false,
+              ),
+              null,
+              column,
+            );
+          await fileUses["attached to a chat"]!(
+            tx,
+            on,
+            sharedChat,
+            await file(
+              "Only me file attached to a chat",
+              await insertFile(tx, on, on.shared, onlyMine),
+              false,
+            ),
+          );
+
           // What only one person can read, and the same of others.
           Object.assign(gone, await insertLinkedKnowledge(tx, on, { workspace: on.personal }));
           const label = (whose: string, rows: Record<string, Row>) =>
@@ -988,14 +1086,14 @@ for (const posture of ownerPostures)
           rigs: 1,
           connectedMachinesTombstoned: 1,
           subscriptionConnections: 2,
-          knowledge: 5,
+          knowledge: 7,
           skills: 2,
           instructions: 3,
           learningSettings: 2,
-          files: 9,
+          files: 13,
           personalWorkspaces: 1,
         });
-        expect(shown!.resourceCount).toBe(39 + 2 + 2 + 1 + 1 + 2 + 12);
+        expect(shown!.resourceCount).toBe(39 + 2 + 2 + 1 + 1 + 2 + 14);
         expect([
           shown!.objectCount,
           result.claimed.objectCount,
@@ -1056,8 +1154,8 @@ for (const posture of ownerPostures)
           connections: 2,
           documents: 37,
           enrollments: 1,
-          files: 3,
-          knowledge_entries: 5,
+          files: 7,
+          knowledge_entries: 7,
           knowledge_entry_links: 6,
           knowledge_entry_operations: 3,
           knowledge_entry_revisions: 10,
@@ -1094,7 +1192,12 @@ for (const posture of ownerPostures)
         // The documented check of an earlier deletion says the same.
         const documented = { account_id: on.account, membership_id: on.membership };
         expect(await documentedLeftovers(on)).toEqual([
-          { ...documented, personal_workspace_id: on.personal, left_behind: null },
+          // The four Only me files that others use.
+          {
+            ...documented,
+            personal_workspace_id: on.personal,
+            left_behind: { onlyMeFilesElsewhere: 4 },
+          },
         ] as never);
         await seed(async (tx) => {
           await insertRig(tx, on, true);
@@ -1112,6 +1215,7 @@ for (const posture of ownerPostures)
               skills: 1,
               instructions: 1,
               learningSettings: 1,
+              onlyMeFilesElsewhere: 4,
             },
           },
         ] as never);
@@ -1303,6 +1407,225 @@ for (const posture of ownerPostures)
         });
         expect(completed.outcome).toBe("completed");
         for (const row of rows) expect([row, await exists(row)]).toEqual([row, false]);
+      });
+    }, 180_000);
+
+    test("keeps a Skill that one of the member's replaced, without the link", async () => {
+      await underOwnerPosture(database, posture, async (client) => {
+        const on = await provision(client);
+        const second = uuid();
+        await database.admin`insert into workspaces
+          select (jsonb_populate_record(original, jsonb_build_object('id', ${second}::text,
+            'external_source', null, 'external_id', null))).*
+          from workspaces original where id = ${on.shared}`;
+        // Where the pair starts, who replaces one with the other, and who then
+        // moves the replacement where. The last move is the member's.
+        type Move = [actor: string, scope: "user" | "workspace" | "organization", from: string];
+        const pairs: Record<string, [place: SkillPlace, workspace: string, moves: Move[]]> = {
+          "a workspace's": [{ workspace: on.shared }, on.shared, [[on.member, "user", on.shared]]],
+          "the organization's": ["organization", on.shared, [[on.member, "user", on.shared]]],
+          "a colleague's own": [
+            { person: on.colleague },
+            on.shared,
+            [
+              [on.colleague, "workspace", on.shared],
+              [on.member, "user", on.shared],
+            ],
+          ],
+          "another workspace's, moved twice": [
+            { workspace: second },
+            second,
+            [
+              [on.colleague, "organization", second],
+              [on.member, "user", on.shared],
+            ],
+          ],
+          "the organization's, moved to the Personal workspace": [
+            "organization",
+            on.shared,
+            [[on.member, "workspace", on.personal]],
+          ],
+          "the member's own": [{ person: on.member }, on.shared, []],
+          "a workspace's, both still there": [{ workspace: on.shared }, on.shared, []],
+        };
+        const seeded: Record<string, { old: string; oldText: string; next: string }> = {};
+        await seed(async (tx) => {
+          for (const [label, [place]] of Object.entries(pairs)) {
+            const [old, next] = [
+              await insertSkill(tx, on, place),
+              await insertSkill(tx, on, place),
+            ];
+            seeded[label] = { old: old.skill, oldText: old.text, next: next.skill };
+          }
+        });
+        for (const [label, [place, workspace, moves]] of Object.entries(pairs)) {
+          const { old, oldText, next } = seeded[label]!;
+          const as = (actor: string, workspaceId: string) => ({
+            accountId: on.account,
+            workspaceId,
+            actorSubjectId: actor,
+            principalKind: "human_session",
+            authorizeScope: () => undefined,
+            reason: "A better one",
+          });
+          await supersedePreferenceRegistry(client.db, {
+            ...as(
+              typeof place === "object" && "person" in place ? place.person : on.colleague,
+              workspace,
+            ),
+            preferenceId: old,
+            replacementPreferenceId: next,
+            expectedCurrentRevisionId: oldText,
+            expectedScopeVersion: 1,
+          });
+          for (const [index, [actor, scope, from]] of moves.entries())
+            await changePreferenceRegistryScope(client.db, {
+              ...as(actor, from),
+              preferenceId: next,
+              scope,
+              expectedScopeVersion: index + 1,
+            });
+        }
+        const moved = seeded["the organization's, moved to the Personal workspace"]!.next;
+        await seed(async (tx) => {
+          // One from before Skills had files, and a proposal in another
+          // workspace that made the Skill now in the Personal workspace.
+          await tx`update preference_registry_revisions set skill_files = null
+            where preference_id = ${seeded["a workspace's"]!.old}`;
+          await tx`insert into company_brain_preference_proposal_receipts (account_id, workspace_id,
+              operation_id, input_hash, knowledge_proposal_id, preference_id, revision_id,
+              creation_event_id, session_id, turn_id, attempt_id, execution_generation,
+              actor_subject_id, initiating_human_subject_id)
+            values (${on.account}, ${on.shared}, ${uuid()}, ${"a".repeat(64)}, ${uuid()}, ${moved},
+              ${uuid()}, ${uuid()}, ${await chatOf(on, on.colleague, on.shared, "workspace_shared")},
+              ${uuid()}, ${uuid()}, 1, ${on.member}, ${on.member})`;
+        });
+        await offboard(on);
+
+        type Json = Record<string, unknown>;
+        const read = async () => {
+          const rows: Record<string, { head?: Json; replacement?: Json; events: number }> = {};
+          for (const [label, { old }] of Object.entries(seeded)) {
+            const [head] = await database.admin<{ row: Json }[]>`select to_jsonb(head) as row
+              from preference_registry_preferences head where id = ${old}`;
+            const events = await database.admin<{ row: Json }[]>`select to_jsonb(event) as row
+              from preference_registry_events event where preference_id = ${old} order by version`;
+            rows[label] = {
+              ...(head ? { head: head.row } : {}),
+              ...(events[1] ? { replacement: events[1].row } : {}),
+              events: events.length,
+            };
+          }
+          return rows;
+        };
+        const before = await read();
+        const result = await deleteAll(on);
+        // The Skill in the Personal workspace goes with it and isn't counted.
+        expect(result.finalized.deletedResources).toMatchObject({ skills: 6 });
+
+        const linked = "a workspace's, both still there";
+        expect(await read()).toEqual(
+          Object.fromEntries(
+            Object.entries(before).map(([label, row]) => [
+              label,
+              label === "the member's own"
+                ? { events: 0 }
+                : label === linked
+                  ? row
+                  : {
+                      head: { ...row.head, superseded_by_preference_id: null },
+                      replacement: { ...row.replacement, related_preference_id: null },
+                      events: 2,
+                    },
+            ]),
+          ),
+        );
+        for (const [label, { next }] of Object.entries(seeded)) {
+          expect(before[label]!.head).toMatchObject({
+            status: "superseded",
+            superseded_by_preference_id: next,
+          });
+          expect(before[label]!.replacement).toMatchObject({
+            type: "superseded",
+            reason: "A better one",
+            related_preference_id: next,
+          });
+          expect([label, await exists(["preference_registry_preferences", next])]).toEqual([
+            label,
+            label === linked,
+          ]);
+        }
+      });
+    }, 180_000);
+
+    test("empties a replacement link for nobody else", async () => {
+      await underOwnerPosture(database, posture, async (client) => {
+        const on = await provision(client);
+        let [old, next, other] = [uuid(), uuid(), uuid()];
+        await seed(async (tx) => {
+          const place = { workspace: on.shared };
+          old = (await insertSkill(tx, on, place)).skill;
+          next = (await insertSkill(tx, on, place)).skill;
+          other = (await insertSkill(tx, on, place)).skill;
+          await tx`update preference_registry_preferences
+            set status = 'superseded', superseded_by_preference_id = ${next} where id = ${old}`;
+          await tx`insert into preference_registry_events (account_id, preference_id, type, version,
+              old_revision_id, related_preference_id, actor_subject_id, reason)
+            select account_id, id, 'superseded', 2, active_revision_id, ${next}, 'user:x', 'Better'
+            from preference_registry_preferences where id = ${old}`;
+        });
+        const head = `update preference_registry_preferences set superseded_by_preference_id = null`;
+        const event = `update preference_registry_events set related_preference_id = null`;
+        const attempt = async (
+          statement: string,
+          input: { role?: string; skill?: string; account?: string } = {},
+        ) =>
+          (
+            await failure(
+              database.admin.begin(async (tx) => {
+                await tx.unsafe(`set local role "${input.role ?? database.ownerRole}"`);
+                await tx`select set_config('opengeni.account_id', ${input.account ?? on.account}, true),
+                  set_config('opengeni.workspace_id', ${on.shared}, true),
+                  set_config('opengeni.skill_remove_head', ${input.skill ?? next}, true)`;
+                const rows = await tx.unsafe(`${statement} returning id`);
+                throw new Error(`changed ${rows.length}`);
+              }),
+            )
+          )?.message;
+        const [session] = await database.admin<{ name: string }[]>`select session_user as name`;
+        const app = new URL(database.appUrl).username;
+        for (const [statement, more, refused] of [
+          [
+            `${head} where`,
+            `${head}, updated_at = now() + interval '1 day' where`,
+            "preference registry heads change only through the lifecycle function",
+          ],
+          [
+            `${event} where`,
+            `${event}, reason = 'x' where`,
+            "preference registry history is immutable",
+          ],
+        ] as const) {
+          const column = statement.startsWith(head)
+            ? "id"
+            : "type = 'superseded' and preference_id";
+          const row = `${column} = '${old}'`;
+          expect(await attempt(`${statement} ${row}`)).toBe("changed 1");
+          expect(await attempt(`${more} ${row}`)).toBe(refused);
+          expect(await attempt(`${statement} ${row}`, { skill: "" })).toBe(refused);
+          expect(await attempt(`${statement} ${row}`, { skill: other })).toBe(refused);
+          expect(await attempt(`${statement} ${row}`, { account: uuid() })).toBe(
+            posture === "bypassrls" ? refused : "changed 0",
+          );
+          expect(await attempt(`${statement} ${row}`, { role: session!.name })).toBe(refused);
+          expect(await attempt(`${statement} ${row}`, { role: app })).toStartWith(
+            "permission denied",
+          );
+          // Not to another Skill either.
+          expect(await attempt(`${statement} ${row}`.replace("= null", `= '${other}'`))).toBe(
+            refused,
+          );
+        }
       });
     }, 180_000);
 

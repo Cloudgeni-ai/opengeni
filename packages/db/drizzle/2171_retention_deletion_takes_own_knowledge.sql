@@ -1,7 +1,8 @@
 -- deployment-mode: rolling
 -- Deletion after the retention period also takes what only the member could
 -- read: their Only me Knowledge, their own Skills, their own instructions and
--- their own learning settings, in every workspace of the organization.
+-- their own learning settings, in every workspace of the organization. And their
+-- Only me files there, unless something else uses one.
 --
 -- They join the one list that the preview, the deletion and the check
 -- afterwards read, so they are counted, taken and looked for alike. A shared
@@ -10,6 +11,10 @@
 -- The history of learning settings can't be changed. It now lets the database
 -- owner delete the rows of the one person this deletion names, and nobody
 -- else's.
+--
+-- A Skill that was replaced by one of the member's stays replaced, and its
+-- history keeps who did it, when and why. Only the link to the deleted Skill is
+-- emptied, so the check on that history allows a replacement without one.
 --
 -- A Personal workspace whose rows point at each other, such as Knowledge in a
 -- collection, stopped the deletion with a foreign-key error. It no longer does.
@@ -41,22 +46,50 @@ BEGIN
   PERFORM set_config('opengeni.workspace_id', coalesce(previous_workspace, ''), true);
 END $function$;
 
--- A Skill of the member's own, with its history. Where it was installed from a
+-- A Skill of the member's own, with its history, and the Skills of their
+-- Personal workspace, which aren't counted. Where one was installed from a
 -- source, the installation goes with it, unless something else owns that too.
+-- A Skill replaces another only in the same place, and a replaced Skill never
+-- moves. So whatever it replaced is where it is now or where it has been, and
+-- its own history says where that is. Row security shows one place at a time.
 CREATE OR REPLACE FUNCTION opengeni_private.retention_delete_own_skills_v1(
-  p_account_id uuid, p_skill_ids uuid[])
+  p_account_id uuid, p_skill_ids uuid[], p_personal_workspace uuid)
 RETURNS integer LANGUAGE plpgsql
 SET search_path TO 'pg_catalog', %1$L, 'pg_temp'
 AS $function$
 DECLARE
   previous_workspace text := current_setting('opengeni.workspace_id', true);
+  previous_subject text := current_setting('opengeni.subject_id', true);
   current_workspace uuid;
+  personal_skills uuid[];
+  earlier_places jsonb;
+  place jsonb;
   skill uuid;
   changed_rows integer;
   deleted integer := 0;
 BEGIN
-  FOREACH skill IN ARRAY p_skill_ids LOOP
+  PERFORM set_config('opengeni.workspace_id', coalesce(p_personal_workspace::text, ''), true);
+  SELECT coalesce(array_agg(preference.id), '{}') INTO personal_skills
+  FROM preference_registry_preferences preference
+  WHERE preference.account_id = p_account_id AND preference.scope = 'workspace'
+    AND preference.scope_workspace_id = p_personal_workspace;
+  FOREACH skill IN ARRAY p_skill_ids || personal_skills LOOP
     PERFORM set_config('opengeni.skill_remove_head', skill::text, true);
+    PERFORM set_config('opengeni.workspace_id', coalesce(p_personal_workspace::text, ''), true);
+    SELECT coalesce(jsonb_agg(DISTINCT jsonb_build_object(
+      'workspace', moved.old_workspace_id, 'subject', moved.old_subject_id)), '[]')
+    INTO earlier_places FROM preference_registry_events moved
+    WHERE moved.account_id = p_account_id AND moved.preference_id = skill
+      AND moved.type = 'scope_changed';
+    FOR place IN SELECT jsonb_array_elements(earlier_places) LOOP
+      PERFORM set_config('opengeni.workspace_id', coalesce(place ->> 'workspace', ''), true);
+      PERFORM set_config('opengeni.subject_id', coalesce(place ->> 'subject', ''), true);
+      UPDATE preference_registry_preferences replaced SET superseded_by_preference_id = NULL
+      WHERE replaced.account_id = p_account_id AND replaced.superseded_by_preference_id = skill;
+      UPDATE preference_registry_events replacement SET related_preference_id = NULL
+      WHERE replacement.account_id = p_account_id AND replacement.related_preference_id = skill;
+    END LOOP;
+    PERFORM set_config('opengeni.subject_id', coalesce(previous_subject, ''), true);
     FOR current_workspace IN
       SELECT workspace.id FROM workspaces workspace
       WHERE workspace.account_id = p_account_id ORDER BY workspace.id
@@ -77,10 +110,11 @@ BEGIN
       WHERE receipt.account_id = p_account_id AND receipt.workspace_id = current_workspace
         AND receipt.preference_id = skill;
     END LOOP;
+    PERFORM set_config('opengeni.workspace_id', coalesce(p_personal_workspace::text, ''), true);
     DELETE FROM preference_registry_preferences preference
     WHERE preference.id = skill AND preference.account_id = p_account_id;
     GET DIAGNOSTICS changed_rows = ROW_COUNT;
-    deleted := deleted + changed_rows;
+    IF skill = ANY(p_skill_ids) THEN deleted := deleted + changed_rows; END IF;
   END LOOP;
   PERFORM set_config('opengeni.skill_remove_head', '', true);
   PERFORM set_config('opengeni.workspace_id', coalesce(previous_workspace, ''), true);
@@ -88,9 +122,36 @@ BEGIN
 END $function$;
 
 REVOKE ALL ON FUNCTION opengeni_private.retention_own_instructions_v1(uuid, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION opengeni_private.retention_delete_own_skills_v1(uuid, uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_private.retention_delete_own_skills_v1(uuid, uuid[], uuid) FROM PUBLIC;
   $create$, pg_catalog.current_schema());
 END $routines$;
+
+-- A replaced Skill's history may now lack the Skill that replaced it. Every
+-- earlier release writes it, and reads it as possibly empty.
+DO $check$
+DECLARE
+  events regclass := pg_catalog.to_regclass(
+    pg_catalog.quote_ident(pg_catalog.current_schema()) || '.preference_registry_events');
+  old_text constant text := '(related_preference_id IS NOT NULL) AND ';
+  definition text;
+BEGIN
+  SELECT pg_catalog.pg_get_constraintdef(shape.oid) INTO STRICT definition
+  FROM pg_catalog.pg_constraint shape
+  WHERE shape.conrelid = events AND shape.conname = 'preference_registry_events_shape_chk';
+  -- Already changed: running this file again changes nothing.
+  IF pg_catalog.strpos(definition, old_text) = 0 THEN RETURN; END IF;
+  IF pg_catalog.length(definition)
+    - pg_catalog.length(pg_catalog.replace(definition, old_text, ''))
+    <> pg_catalog.length(old_text)
+  THEN
+    RAISE EXCEPTION '2171: preference_registry_events_shape_chk is not the check this migration expects'
+      USING ERRCODE = '55000';
+  END IF;
+  EXECUTE pg_catalog.format('ALTER TABLE %s DROP CONSTRAINT preference_registry_events_shape_chk, '
+    'ADD CONSTRAINT preference_registry_events_shape_chk %s',
+    events, pg_catalog.replace(definition, old_text, ''));
+END
+$check$;
 
 -- Each replacement must match its routine exactly once, so a routine another
 -- migration changed at the same place stops this one instead of losing that
@@ -163,7 +224,8 @@ $old$, $new$  GET DIAGNOSTICS deleted_vaults = ROW_COUNT;
   GET DIAGNOSTICS deleted_knowledge = ROW_COUNT;
   DELETE FROM knowledge_review_batches batch
   WHERE batch.account_id = p_account_id AND batch.owner_key = 'personal:' || member.subject_id;
-  deleted_skills := opengeni_private.retention_delete_own_skills_v1(p_account_id, owned_skills);
+  deleted_skills := opengeni_private.retention_delete_own_skills_v1(
+    p_account_id, owned_skills, personal_workspace);
   PERFORM pg_catalog.set_config('opengeni.retention_delete_subject', member.subject_id, true);
   DELETE FROM agent_learning_revisions own
   WHERE own.account_id = p_account_id AND own.subject_id = member.subject_id;
@@ -183,6 +245,68 @@ $new$),
 $old$, $new$    'connectedMachinesTombstoned', tombstoned_machines,
     'knowledge', deleted_knowledge, 'skills', deleted_skills,
     'instructions', deleted_instructions, 'learningSettings', deleted_learning,
+$new$),
+      (9, 'preference_registry_guard_head_mutation()', $old$DECLARE lifecycle_operation text;
+BEGIN
+$old$, $new$DECLARE lifecycle_operation text;
+BEGIN
+  -- 2171: the Skill that replaced this one is being deleted after the retention period.
+  IF TG_OP='UPDATE'
+    AND current_user=pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid=TG_RELID))
+    AND OLD.account_id::text=current_setting('opengeni.account_id',true)
+    AND OLD.superseded_by_preference_id::text=current_setting('opengeni.skill_remove_head',true)
+    AND NEW.superseded_by_preference_id IS NULL
+    AND to_jsonb(NEW)-'superseded_by_preference_id'=to_jsonb(OLD)-'superseded_by_preference_id'
+  THEN RETURN NEW; END IF;
+$new$),
+      (10, 'opengeni_private.guard_workspace_owned_skill_history_delete()', $old$  IF TG_OP='DELETE'
+    AND current_user=$old$, $new$  -- 2171: the Skill this event names is being deleted after the retention period.
+  IF TG_OP='UPDATE' AND TG_TABLE_NAME='preference_registry_events'
+    AND current_user=pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid=TG_RELID))
+    AND to_jsonb(OLD)->>'account_id'=current_setting('opengeni.account_id',true)
+    AND to_jsonb(OLD)->>'related_preference_id'=current_setting('opengeni.skill_remove_head',true)
+    AND to_jsonb(NEW)->>'related_preference_id' IS NULL
+    AND to_jsonb(NEW)-'related_preference_id'=to_jsonb(OLD)-'related_preference_id'
+  THEN RETURN NEW; END IF;
+  IF TG_OP='DELETE'
+    AND current_user=$new$),
+      (11, 'skill_guard_legacy_activation()', $old$BEGIN
+  IF NEW.active_revision_id IS NOT NULL THEN
+$old$, $new$BEGIN
+  -- 2171: losing the link to the Skill that replaced it activates nothing.
+  IF TG_OP='UPDATE'
+    AND to_jsonb(NEW)-'superseded_by_preference_id'=to_jsonb(OLD)-'superseded_by_preference_id'
+  THEN RETURN NEW; END IF;
+  IF NEW.active_revision_id IS NOT NULL THEN
+$new$),
+      (12, 'opengeni_private.organization_retention_file_candidates(uuid,uuid)', $old$  WHERE owned.resource_kind = 'documents';
+$old$, $new$  WHERE owned.resource_kind = 'documents';
+  -- 2171: and the member's Only me files. One that is read through a chat
+  -- belongs to that chat.
+  owned_files := owned_files || ARRAY(SELECT file.id FROM files file
+    WHERE file.account_id = p_account_id
+      AND file.private_owner_subject_ids = ARRAY[member_subject]
+      AND file.read_through_session_id IS NULL);
+$new$),
+      (13, 'opengeni_private.organization_retention_file_candidates(uuid,uuid)', $old$      AND file.owner_subject_id = member_subject
+$old$, $new$      AND (file.owner_subject_id = member_subject
+        OR file.private_owner_subject_ids = ARRAY[member_subject])
+$new$),
+      -- One condition per column, so that many files don't meet every entry.
+      (14, 'opengeni_private.organization_retention_file_candidates(uuid,uuid)', $old$        WHERE file.id IN (reference.prepared_file_id, reference.access_file_id)
+          AND reference.account_id = p_account_id
+          AND NOT (reference.scope = 'personal' AND reference.scope_subject_id = member_subject));
+$old$, $new$        WHERE reference.prepared_file_id = file.id AND reference.account_id = p_account_id
+          AND NOT (reference.scope = 'personal' AND reference.scope_subject_id = member_subject))
+      AND NOT EXISTS (SELECT 1 FROM knowledge_entries reference
+        WHERE reference.access_file_id = file.id AND reference.account_id = p_account_id
+          AND NOT (reference.scope = 'personal' AND reference.scope_subject_id = member_subject));
+$new$),
+      -- And what is in use is looked up once for a workspace, not for each file.
+      (15, 'opengeni_private.organization_retention_file_candidates(uuid,uuid)', $old$      AND file.id <> ALL(opengeni_private.retention_files_named_v1(
+        p_account_id, shared_workspace, member_subject, unreferenced))
+$old$, $new$      AND file.id NOT IN (SELECT unnest(opengeni_private.retention_files_named_v1(
+        p_account_id, shared_workspace, member_subject, unreferenced)))
 $new$)
     ) AS edits(ordinal, routine_name, old_text, new_text) ORDER BY ordinal
   LOOP

@@ -167,6 +167,12 @@ select member.account_id, member.id as membership_id, workspace.id as personal_w
        and (files.private_owner_subject_ids is null
          or files.private_owner_subject_ids <@ array[member.subject_id])
      having count(*) > 0
+     union all
+     select 'onlyMeFilesElsewhere', count(*) from files
+     where files.account_id = member.account_id
+       and files.workspace_id is distinct from workspace.id
+       and files.private_owner_subject_ids = array[member.subject_id]
+     having count(*) > 0
    ) counted) as left_behind
 from organization_user_retention_deletions deletion
 join organization_memberships member
@@ -184,7 +190,9 @@ rollback;
 
 `left_behind` is empty when no rows are left. A deletion completed before 2171
 left `knowledge`, `skills`, `instructions` and `learningSettings`: what only the
-member could read, which nobody else can open. For stored files, list these
+member could read, which nobody else can open. `onlyMeFilesElsewhere` are the
+member's Only me files outside their Personal workspace. Later deletions keep
+only those that a chat or something else still uses. For stored files, list these
 prefixes in the configured bucket for each `personal_workspace_id`; all of them
 should be empty:
 

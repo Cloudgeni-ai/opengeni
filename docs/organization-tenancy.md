@@ -2022,20 +2022,24 @@ kinds or malformed/unrepresentable storage facts fail closed.
 Outside the personal workspace the deletion takes the member's documents,
 connections (with the authority snapshots issued for them), vaults, including a
 vault synced through one of those connections, and sandbox environments. It also
-takes what only the member could read, in every workspace: their Only me
-Knowledge, their own Skills with their history, their own instructions and their
-own learning settings. A shared chat stays readable, because it holds a copy of
-what it used, and a workspace keeps a Skill's installation that a plugin put
-there. It revokes and clears their machines, and empties their subscriptions the
-way a disconnect does: the row stays, because usage, limits and turns of the
-whole organization refer to it. A file in a shared workspace goes only when the
-member uploaded it, it belongs to one of their documents and nothing else refers
-to it: no attachment, message, draft, schedule, avatar or Knowledge source. A
-file without a recorded uploader stays, and so does one that somebody starts to
-use while the deletion waits for it. An unsent draft counts when its author is a
+takes, in every workspace, their Only me Knowledge, their own Skills with their
+history, their own instructions and their own learning settings. A shared chat
+stays readable, because it holds a copy of what it used, and a workspace keeps a
+Skill's installation that a plugin put there. A Skill that one of the deleted
+ones replaced stays replaced, with who did it, when and why; only the link to
+the deleted Skill is emptied. It revokes and clears their machines, and empties
+their subscriptions the way a disconnect does: the row stays, because usage,
+limits and turns of the whole organization refer to it. A file in a shared
+workspace goes when it is the member's Only me file, or they uploaded it and it
+belongs to one of their documents, and only when nothing else refers to it: no
+attachment, message, draft, schedule, avatar or Knowledge source. A shared file
+without a recorded uploader stays, and so does one that somebody starts to use
+while the deletion waits for it. An unsent draft counts when its author is a
 member, or has a chat or a file in that workspace. An editable-document object
 that another workspace stored under the same content key stays. Turns, usage and
-billing records are not changed.
+billing records are not changed. The member's Only me chats, meetings,
+spreadsheets, presentations, editable documents and apps in shared workspaces
+stay too, with the files they use, and nobody else can open them.
 
 The preview, the claim, the deletion and the check afterwards read the same
 lists, with access to every row they name whether or not the database owner has
