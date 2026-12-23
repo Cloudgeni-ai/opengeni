@@ -50,7 +50,6 @@ export const decisionCardsMessages = {
   "decisionCards.recording": "Recording, {time}",
   "decisionCards.seeAllCards": "See all cards",
   "decisionCards.send": "Send",
-  "decisionCards.sending": "Sending…",
   "decisionCards.showNow": "Show now",
   "decisionCards.speak": "Speak your answer",
   "decisionCards.sayWhatYouWant": "Say what you want",
