@@ -313,6 +313,13 @@ turns carry their own batch's `context.updateIds`, never a sender's older batch.
 Retries and renewals retain the same accepted facts. No historical missing
 service provenance is reconstructed from current session state.
 
+Usage records (`usage_events`) copy the accepted context of the session or turn
+they name, in at most 4096 bytes. A larger context stays whole on the session or
+turn; its usage record keeps the initiator, its label, the credential
+restriction, the first hop and as many of the newest hops as fit, without the
+hops' own contexts or `updateIds`, and is marked `contextTruncated: true` (and
+`viaTruncated: true` when hops are missing).
+
 These fields grant **nothing** and do not replace `initiatingHuman`, the delegated
 grant subject, permissions, or Opengeni's existing authorization checks. A host
 can apply its own credential-issuance policy to a scheduled service turn without
