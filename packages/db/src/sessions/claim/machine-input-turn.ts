@@ -578,6 +578,8 @@ async function resolveCausalHuman({
  * access) still counts as the latest, but gives nothing. The text a voice call
  * leaves when it ends is written by the server with the access from the call's
  * start, so it keeps that access only when their message before it gave it too.
+ * Only the chat's first message may lack who submitted it; a later one that
+ * does could be anyone's, so it too counts as the latest and gives nothing.
  */
 async function latestOwnMessageDelegations({
   tx,
@@ -613,13 +615,17 @@ async function latestOwnMessageDelegations({
     .where(accepted)
     .orderBy(asc(events.sequence))
     .limit(1);
+  const isFirst = eq(events.sequence, first);
+  const submitterKnown = sql<boolean>`(${turns.lineage}->>'actor' is not null or ${isFirst})`;
   // Walks the chat's messages back from the newest and stops at the first match.
+  // Relies on a message and its `turn.queued` event being written together.
   const newest = async (match: SQL | undefined) =>
     (
       await tx
         .select({
           id: turns.id,
           callEnd,
+          submitterKnown,
           status: turns.status,
           startedAt: turns.startedAt,
           delegations: turns.personalConnectionDelegations,
@@ -638,11 +644,10 @@ async function latestOwnMessageDelegations({
         .orderBy(desc(events.sequence))
         .limit(1)
     )[0];
-  const latest = await newest(
-    or(own, and(eq(events.sequence, first), eq(turns.initiatingHumanSubjectId, subjectId))),
-  );
+  const latest = await newest(or(own, and(isFirst, eq(turns.initiatingHumanSubjectId, subjectId))));
   if (!latest) return [];
   const given = (row: typeof latest): McpPersonalConnectionDelegation[] => {
+    if (!row.submitterKnown) return [];
     if (!row.startedAt && ["cancelled", "withdrawn_for_edit"].includes(row.status)) return [];
     // One unreadable old snapshot must not stop this turn starting.
     try {

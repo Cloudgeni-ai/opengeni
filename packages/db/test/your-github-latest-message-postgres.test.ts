@@ -475,6 +475,25 @@ describe("a machine turn's Your GitHub follows the person's latest message", () 
     expect(await machineTurn()).toEqual([github]);
   });
 
+  test("one that doesn't say who submitted it gives nothing, unless it is the chat's first", async () => {
+    const { chat, github, machineTurn, message } = await repositoryChat();
+    const withoutSubmitter = async (turnId: string) => {
+      await shared.admin`update session_turns set lineage = '{}'
+        where id = ${turnId} and session_id = ${chat.sessionId}`;
+    };
+    await withoutSubmitter(await message(github));
+    expect(await machineTurn()).toEqual([github]);
+    await message(null);
+    await withoutSubmitter(await message(github));
+    expect(await machineTurn()).toEqual([]);
+    // It may be the person leaving the access out, so nothing older comes back.
+    await message(github);
+    await withoutSubmitter(await message(null));
+    expect(await machineTurn()).toEqual([]);
+    await message(github);
+    expect(await machineTurn()).toEqual([github]);
+  });
+
   test("the order is the chat's own, not the servers' clocks", async () => {
     const { chat, github, machineTurn, message } = await repositoryChat();
     const early = await message(github);
