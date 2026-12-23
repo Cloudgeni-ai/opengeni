@@ -7,6 +7,10 @@
  *
  * The metadata names who acted and through which surface, never a credential:
  * only identifiers, provider names and the acting principal's provenance.
+ *
+ * Changes to who may use a subscription account and to its on/off switch
+ * write their entries through the same writer, under the same rules
+ * (`subscription-core/access-audit.ts`).
  */
 import type { Database } from "./database";
 import { withLosslessContentWriteVersion } from "./lossless-json";
@@ -17,6 +21,12 @@ export const CONNECTION_DISCONNECTED_AUDIT_ACTION = "connection.disconnected";
 /** A model subscription account (Codex, Claude, SuperGrok) was disconnected. */
 export const SUBSCRIPTION_CONNECTION_DISCONNECTED_AUDIT_ACTION =
   "subscription_connection.disconnected";
+/** What a subscription account serves changed: its workspaces, people, models or owner. */
+export const SUBSCRIPTION_CONNECTION_ACCESS_CHANGED_AUDIT_ACTION =
+  "subscription_connection.access_changed";
+/** A subscription account was turned on or off for new work. */
+export const SUBSCRIPTION_CONNECTION_ENABLED_CHANGED_AUDIT_ACTION =
+  "subscription_connection.enabled_changed";
 
 /**
  * The surface that asked for the disconnect: a person in the app ("app"), an
@@ -51,12 +61,12 @@ export type DisconnectAuditTarget = {
   providerDomain?: string | null;
 };
 
-type AuditDetail = string | number | boolean | null | readonly string[];
+export type AuditDetail = string | number | boolean | null | readonly string[];
 
 /**
- * Insert the disconnect's audit row. The caller holds a transaction whose RLS
+ * Insert the change's audit row. The caller holds a transaction whose RLS
  * account is `accountId` (and whose workspace, when set, is `workspaceId`).
- * `workspaceId` null records an organization-level removal.
+ * `workspaceId` null records an organization-level change.
  */
 export async function insertDisconnectAuditEventInScope(
   tx: Database,
@@ -65,7 +75,9 @@ export async function insertDisconnectAuditEventInScope(
     workspaceId: string | null;
     action:
       | typeof CONNECTION_DISCONNECTED_AUDIT_ACTION
-      | typeof SUBSCRIPTION_CONNECTION_DISCONNECTED_AUDIT_ACTION;
+      | typeof SUBSCRIPTION_CONNECTION_DISCONNECTED_AUDIT_ACTION
+      | typeof SUBSCRIPTION_CONNECTION_ACCESS_CHANGED_AUDIT_ACTION
+      | typeof SUBSCRIPTION_CONNECTION_ENABLED_CHANGED_AUDIT_ACTION;
     actor: DisconnectAuditActor;
     target: DisconnectAuditTarget;
     /** Extra non-secret facts about the target (kind, ownership, label). */

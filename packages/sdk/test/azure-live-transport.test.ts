@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { AzureLiveDataChannel } from "../src/azure-live-transport";
 import { createCodexRealtimeV3Bridge } from "../src/codex-realtime-v3";
-import { parseCodexRealtimeV3Event } from "../src/codex-realtime-v3-wire";
+import { parseCodexRealtimeV3Event } from "@opengeni/contracts/codex-realtime-v3";
 import type { SyncSessionRealtimeLedgerRequest } from "../src/types";
 class Wire extends EventTarget {
   readyState = "open";

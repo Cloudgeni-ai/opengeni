@@ -528,11 +528,13 @@ export async function coreCodexAllocator(
   admin: Admin,
   connectionId: string,
   body: { enabled: boolean; expectedVersion: number },
+  audit: DisconnectAuditActor,
 ) {
   const mutation = await setSubscriptionCoreCodexAllocator(deps.db, {
     ...admin,
     connectionId,
     ...body,
+    audit,
   });
   const result = mutation.result;
   if (result.kind === "not_found") {

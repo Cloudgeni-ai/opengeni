@@ -9284,6 +9284,16 @@
       background-color: var(--og-color-accent);
     }
   }
+:where(.og-root).data-\[side\=left\]\:\[translate\:max\(0px\,calc\(100\%-var\(--radix-dropdown-menu-content-available-width\)\)\)\],:where(.og-root) .data-\[side\=left\]\:\[translate\:max\(0px\,calc\(100\%-var\(--radix-dropdown-menu-content-available-width\)\)\)\] {
+    &[data-side="left"] {
+      translate: max(0px, calc(100% - var(--radix-dropdown-menu-content-available-width)));
+    }
+  }
+:where(.og-root).data-\[side\=right\]\:\[translate\:min\(0px\,calc\(var\(--radix-dropdown-menu-content-available-width\)-100\%\)\)\],:where(.og-root) .data-\[side\=right\]\:\[translate\:min\(0px\,calc\(var\(--radix-dropdown-menu-content-available-width\)-100\%\)\)\] {
+    &[data-side="right"] {
+      translate: min(0px, calc(var(--radix-dropdown-menu-content-available-width) - 100%));
+    }
+  }
 :where(.og-root).data-\[size\=lg\]\:size-10,:where(.og-root) .data-\[size\=lg\]\:size-10 {
     &[data-size="lg"] {
       width: calc(var(--spacing) * 10);

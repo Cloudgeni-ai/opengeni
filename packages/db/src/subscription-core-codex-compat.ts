@@ -34,6 +34,7 @@ import {
   type SubscriptionCoreExtraCreditsResult,
   type SubscriptionCoreWake,
 } from "./subscription-core/administration";
+import type { SubscriptionCoreAccessAudit } from "./subscription-core/access";
 import { SUBSCRIPTION_CORE_CODEX } from "./subscription-core-codex-adapter";
 import { chooseSubscriptionCoreSessionAccount } from "./subscription-core/session-choice";
 import type {
@@ -353,7 +354,12 @@ export type SubscriptionCoreCodexAllocatorResult = SubscriptionCoreAllocatorResu
  */
 export async function setSubscriptionCoreCodexAllocator(
   db: Database,
-  input: Administration & { connectionId: string; enabled: boolean; expectedVersion: number },
+  input: Administration &
+    SubscriptionCoreAccessAudit & {
+      connectionId: string;
+      enabled: boolean;
+      expectedVersion: number;
+    },
 ): Promise<{
   result: SubscriptionCoreCodexAllocatorResult;
   wake: SubscriptionCoreCodexWake | null;

@@ -21,7 +21,7 @@ import {
   modalSandboxBoxReplacer,
   recoverSandboxSetupFailure,
 } from "./sandbox-setup-agent-failure";
-import type { TurnStreamAttemptDeps } from "./stream-attempt";
+import type { TurnStreamAttemptDeps } from "./stream-attempt/turn-stream";
 import { ownedTurnSandboxForAgent } from "./turn-sandbox-access";
 import { sandboxStartupPhaseObserver } from "./sandbox-startup-phase";
 

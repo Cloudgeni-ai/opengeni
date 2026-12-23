@@ -1,10 +1,14 @@
 import { standardVaultFieldName, vaultItemCategoryToken } from "@opengeni/contracts";
 import {
-  VAULT_TYPE_MARKER_FIELD,
   decodeItemTypeMarker,
   encodeItemTypeMarker,
   isItemTypeMarkerName,
+  nameKey,
   providerUsernameHint,
+  safeFieldName,
+  safeSecretName,
+  uniqueName,
+  VAULT_TYPE_MARKER_FIELD,
 } from "@opengeni/vaults";
 import {
   type ProviderFieldMeta,
@@ -123,38 +127,6 @@ function sdkTypeForKind(kind: VaultFieldKind): string {
     "provider_unavailable",
     "Writing file fields to 1Password from here is not supported yet",
   );
-}
-
-// Mirrors contracts isValidSecretName (Q-10): no / { } # \ or control chars,
-// trimmed, 1..120 chars, not "id:…"; field names additionally may not be "otp".
-// eslint-disable-next-line no-control-regex
-const FORBIDDEN_NAME_CHARS = /[/{}#\\\u0000-\u001f\u007f]/g;
-
-export function nameKey(name: string): string {
-  return name.normalize("NFC").trim().toLowerCase();
-}
-
-export function safeSecretName(raw: string, fallback: string): string {
-  let name = raw.replace(FORBIDDEN_NAME_CHARS, "-").trim().slice(0, 120).trim();
-  if (!name) name = fallback.replace(FORBIDDEN_NAME_CHARS, "-").trim().slice(0, 120) || "item";
-  if (/^id:/i.test(name)) name = `id-${name.slice(3)}`;
-  return name;
-}
-
-function safeFieldName(raw: string, fallback: string): string {
-  const name = safeSecretName(raw, fallback);
-  return nameKey(name) === "otp" ? "otp-code" : name;
-}
-
-/** Appends " (2)", " (3)" … so names are unique case-insensitively. */
-export function uniqueName(name: string, taken: Set<string>): string {
-  let candidate = name;
-  for (let n = 2; taken.has(nameKey(candidate)); n += 1) {
-    const suffix = ` (${n})`;
-    candidate = `${name.slice(0, 120 - suffix.length)}${suffix}`;
-  }
-  taken.add(nameKey(candidate));
-  return candidate;
 }
 
 export type MappedField =

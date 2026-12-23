@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { moduleSource } from "@opengeni/testing/module-source";
 import { createObservability } from "@opengeni/observability";
 import {
   AnthropicRequestSizeError,
@@ -149,9 +150,7 @@ describe("compaction diagnostics through the real log projection", () => {
   });
 
   test("the stream uses the diagnostic boundary without passing the control signal as an error", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt/compaction");
     expect(source).toContain("logContextCompactionRequest(observability, {");
     expect(source).toContain("logContextCompactionFailure(observability, {");
     expect(source).not.toContain("...safeErrorDiagnostic(attemptError)");

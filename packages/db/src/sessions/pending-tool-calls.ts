@@ -1,5 +1,5 @@
 import { boundSessionEventPayloadForWrite } from "@opengeni/contracts";
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, retryRlsPersistence, withRlsContext, withWorkspaceRls } from "../database";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
@@ -18,6 +18,7 @@ import {
   TOOL_RESULT_TYPE_BY_CALL_TYPE,
   historyCallId,
   historyItemType,
+  pendingToolCallModelOrder,
 } from "../session-tool-call-settlement";
 import {
   cancelUnacceptedVideoGenerationsForToolCallsInTransaction,
@@ -513,7 +514,7 @@ export async function attachOpenSuffixToPendingToolCalls(
   );
 }
 
-/** Turn-scoped interruption suffix rows, including already-settled members. */
+/** Turn-scoped interruption suffix rows in the model's call order, including settled members. */
 export async function listTurnOpenSuffixToolCalls(
   db: Database,
   workspaceId: string,
@@ -532,7 +533,7 @@ export async function listTurnOpenSuffixToolCalls(
           isNotNull(schema.sessionPendingToolCalls.interruptionKind),
         ),
       )
-      .orderBy(asc(schema.sessionPendingToolCalls.createdAt));
+      .orderBy(...pendingToolCallModelOrder());
     return rows.map((row) => {
       const interruptionKind = asOpenSuffixInterruptionKind(row.interruptionKind);
       if (!interruptionKind) {

@@ -750,7 +750,13 @@ e2e(
           locator: ref(observation, "button", "Send code"),
         });
         expect(send.error?.message ?? "").not.toContain("could not be removed");
+        expect(["completed", "outcome_unknown"], JSON.stringify(send)).toContain(send.state);
         observation = await observe();
+        // The click landed: the page shows its next step.
+        expect(
+          shows(observation, "Verify"),
+          JSON.stringify({ send, page: observation.semantic }),
+        ).toBe(true);
         expect(ref(observation, "textbox", "Code")).toBeDefined();
       },
       false,
