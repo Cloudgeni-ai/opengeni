@@ -9,14 +9,12 @@ import {
   acquireSubscriptionOperationLease,
   configurePolicyPredecessorResolver,
   assertSubscriptionTurnLeaseCurrent,
-  assertSubscriptionOperationLeaseCurrent,
   claimSubscriptionCapacityWakeDeliveries,
   createDb,
   createSession,
   ensureManagedAccessForUser,
   listSubscriptionConnectionsForPlacement,
   markSubscriptionCapacityWakeDelivered,
-  observeSubscriptionCapacityWaiterWake,
   persistSubscriptionCodexRefresh,
   readSubscriptionSessionBinding,
   writeSubscriptionSessionBinding,
@@ -24,10 +22,7 @@ import {
   releaseSubscriptionTurnLease,
   renewSubscriptionOperationLease,
   renewSubscriptionTurnLease,
-  withSubscriptionCorePlacementWorld,
   withSubscriptionCoreCodexRefreshLock,
-  upsertSubscriptionCapacityWaiter,
-  wakeSubscriptionCapacityWaiter,
   withRlsContext,
   withSessionRlsActorContext,
   type DbClient,
@@ -35,6 +30,14 @@ import {
 import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { withPoolWakeServiceScopeInTransaction } from "../src/subscription-session-access";
+import {
+  upsertSubscriptionCapacityWaiter,
+  wakeSubscriptionCapacityWaiter,
+  observeSubscriptionCapacityWaiterWake,
+  assertSubscriptionOperationLeaseCurrent,
+} from "./helpers/subscription-waiter-rows";
+import { SUBSCRIPTION_CORE_CODEX } from "../src/subscription-core-codex-adapter";
+import { withSubscriptionCoreProviderPlacementWorld } from "../src/subscription-core-placement-world";
 
 setDefaultTimeout(180_000);
 let shared: SharedTestDatabase | null = null;
@@ -718,8 +721,9 @@ describe("provider-neutral subscription runtime persistence", () => {
           ${state.workspaceId}::uuid, 'organization'
         )`;
 
-      const result = await withSubscriptionCorePlacementWorld(
+      const result = await withSubscriptionCoreProviderPlacementWorld(
         client!.db,
+        SUBSCRIPTION_CORE_CODEX,
         {
           accountId: state.accountId,
           workspaceId: state.workspaceId,
@@ -793,8 +797,9 @@ describe("provider-neutral subscription runtime persistence", () => {
         return modelId === "codex/b" ? ["codex/a"] : [];
       });
       const place = () =>
-        withSubscriptionCorePlacementWorld(
+        withSubscriptionCoreProviderPlacementWorld(
           client!.db,
+          SUBSCRIPTION_CORE_CODEX,
           {
             accountId: state.accountId,
             workspaceId: state.workspaceId,
@@ -848,8 +853,9 @@ describe("provider-neutral subscription runtime persistence", () => {
           const nested = await Promise.race([
             single.db.transaction(async (tx) => {
               await rawRows(tx, sql`select 1 as one`);
-              return await withSubscriptionCorePlacementWorld(
+              return await withSubscriptionCoreProviderPlacementWorld(
                 tx as never,
+                SUBSCRIPTION_CORE_CODEX,
                 {
                   accountId: state.accountId,
                   workspaceId: state.workspaceId,
@@ -1438,7 +1444,7 @@ describe("provider-neutral subscription runtime persistence", () => {
         let result:
           | Awaited<
               ReturnType<
-                typeof withSubscriptionCorePlacementWorld<{
+                typeof withSubscriptionCoreProviderPlacementWorld<{
                   connectionIds: string[];
                   personalAuthority: unknown[];
                 }>
@@ -1452,8 +1458,9 @@ describe("provider-neutral subscription runtime persistence", () => {
                 transaction as never,
                 { accountId: state.accountId, workspaceId: membership!.personal_workspace_id },
                 async (ownerDb) => {
-                  result = await withSubscriptionCorePlacementWorld(
+                  result = await withSubscriptionCoreProviderPlacementWorld(
                     ownerDb,
+                    SUBSCRIPTION_CORE_CODEX,
                     request,
                     async (_tx, placement) => ({
                       connectionIds: placement.connections.map((connection) => connection.id),
