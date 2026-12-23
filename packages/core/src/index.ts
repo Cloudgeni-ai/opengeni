@@ -275,7 +275,7 @@ export {
   inProcessFileOwnerContext,
 } from "./domain/file-owner";
 
-export { prepareKnowledgeFile } from "./domain/knowledge-files";
+export { KnowledgeFileRefusedError, prepareKnowledgeFile } from "./domain/knowledge-files";
 export { prepareKnowledgeSave } from "./domain/knowledge-preparation";
 export {
   KNOWLEDGE_FIND_MAX_CHARS,
