@@ -315,7 +315,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await client?.close().catch(() => undefined);
   await shared?.release();
-});
+}, 60_000);
 
 describe("integration OAuth is bound to the browser that started it", () => {
   test("a consent finished in another browser connects nothing; the starting browser still finishes", async () => {
@@ -1053,17 +1053,23 @@ for (const flow of [FIKEN_FLOW, SLACK_FLOW])
         expect(await connectionCount(human)).toBe(1);
       });
 
-      test("a cancelled consent in a signed-out browser is not sent to sign in", async () => {
+      test("a cancelled consent in a signed-out browser says so and can start again", async () => {
         if (!shared) return;
         const human = await provisionManagedHuman();
         const { app } = flow.fixture();
         const started = await startConsent(flow, through, app, human, DESKTOP_HEADERS);
+        const before = started.attemptId
+          ? await readAttempt(app, human, started.attemptId)
+          : undefined;
         const response = await redirectOf(
           app.request(
             `${PUBLIC_BASE_URL}${flow.callbackPath}?${new URLSearchParams({ error: "access_denied", state: started.state })}`,
           ),
         );
         expect(response.pathname).not.toBe("/connect-continue");
+        expect(response.searchParams.get("reason")).toBe("provider_denied");
+        if (started.attemptId)
+          expect(await readAttempt(app, human, started.attemptId)).toEqual(before!);
       });
     });
 
@@ -1234,6 +1240,18 @@ describe.each(SOCIAL_FLOWS)("$name is bound to the person who started it", (flow
       const signIn = await redirectOf(callBack(app, callbackPath, desktop.state));
       expect(signIn.pathname).toBe("/connect-continue");
       expect(oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL)).not.toBeNull();
+      const cancelled = await redirectOf(
+        app.request(
+          `${PUBLIC_BASE_URL}${callbackPath}?${new URLSearchParams({ error: "access_denied", state: desktop.state })}`,
+        ),
+      );
+      expect(cancelled.searchParams.get("reason")).toBe("access_denied");
+      const resumed = await finishAsHandler(desktop.state, {
+        bindingDigests: [],
+        signedInSubjectId: human.subjectId,
+      });
+      expect(resumed.location.searchParams.get("reason")).toBeNull();
+      expect(resumed.calls.length).toBeGreaterThan(0);
 
       // A console on another origin than the API gets the browser back.
       const webBaseUrl = "https://console.example.test";
@@ -1390,6 +1408,10 @@ describe("the GitHub App connection is bound to the person who started it", () =
     const signIn = await redirectOf(callBack(app, callbackPath, started.state));
     expect(signIn.pathname).toBe("/connect-continue");
     const resume = oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL);
+    const cancelled = await app.request(
+      `${PUBLIC_BASE_URL}${callbackPath}?${new URLSearchParams({ error: "access_denied", state: started.state })}`,
+    );
+    expect(await cancelled.text()).toContain("GitHub connection cancelled");
     await expectRefusalPage(
       await app.request(resume!, { headers: { cookie: someoneElse.cookie } }),
     );

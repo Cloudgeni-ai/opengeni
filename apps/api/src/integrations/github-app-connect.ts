@@ -258,9 +258,17 @@ export async function completeGitHubAppConnect(
               status: 302,
               headers: { Location: `${home}${oauthSignInToFinishPath(input.requestUrl)}` },
             })
-          : htmlPageResponse(githubConnectFailureHtml("browser_mismatch", `${home}/`), {
-              status: 400,
-            });
+          : htmlPageResponse(
+              githubConnectFailureHtml(
+                browser === "browser_mismatch"
+                  ? "browser_mismatch"
+                  : input.error === "access_denied"
+                    ? "cancelled"
+                    : "failed",
+                `${home}/`,
+              ),
+              { status: 400 },
+            );
       }
     }
     const age = Date.now() - state.iat * 1000;

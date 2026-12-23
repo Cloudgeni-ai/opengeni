@@ -194,13 +194,15 @@ export function oauthCallbackNeedsSignIn(
 /**
  * What a callback does about its browser, decided before it claims an attempt
  * or consumes the state: finish, sign this browser in and run again (only when
- * the provider actually returned an authorization), or refuse.
+ * the provider actually returned an authorization), report that the provider
+ * returned none, or refuse.
  */
 export function oauthCallbackBrowserOutcome(
   state: { subjectId: string } & Partial<OAuthStateBrowserBinding>,
   browser: OAuthCallbackBrowser | undefined,
   authorized: boolean,
-): "accepted" | "sign_in" | "browser_mismatch" {
+): "accepted" | "sign_in" | "not_authorized" | "browser_mismatch" {
   if (oauthCallbackBrowserAccepted(state, browser)) return "accepted";
-  return authorized && oauthCallbackNeedsSignIn(state, browser) ? "sign_in" : "browser_mismatch";
+  if (!oauthCallbackNeedsSignIn(state, browser)) return "browser_mismatch";
+  return authorized ? "sign_in" : "not_authorized";
 }

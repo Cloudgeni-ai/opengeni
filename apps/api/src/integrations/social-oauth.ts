@@ -309,7 +309,8 @@ export async function completeSocialOAuthCallback(
     return {
       redirectTo: callbackReturnPath(state.returnPath, "error", { reason: "browser_mismatch" }),
     };
-  if (state.connectAttemptId) return completeSocialConnect(deps, state, input);
+  if (state.connectAttemptId && browser === "accepted")
+    return completeSocialConnect(deps, state, input);
   // Provider denial / missing code: report before burning the single-use
   // nonce so a user who cancelled at the provider can retry the same flow
   // within the state TTL.

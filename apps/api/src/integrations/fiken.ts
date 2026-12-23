@@ -1081,6 +1081,14 @@ export class FikenOAuthCallbackError extends Error {
 
 const FIKEN_OAUTH_STATE_KIND = "fiken_oauth";
 
+/** Fiken sent the browser back without an authorization. */
+function fikenNotAuthorized(error: string | undefined): FikenOAuthCallbackError {
+  if (!error) return new FikenOAuthCallbackError("missing_code");
+  return new FikenOAuthCallbackError(
+    error === "access_denied" ? "provider_denied" : "provider_error",
+  );
+}
+
 type FikenOAuthState = {
   externalContinuation?: ExternalActorContinuation;
   connectAttemptId?: string;
@@ -1212,6 +1220,7 @@ export async function completeFikenOAuthCallback(
     if (browser === "sign_in")
       return { redirectTo: `${returnBaseUrl}${oauthSignInToFinishPath(input.requestUrl)}` };
     if (browser === "browser_mismatch") throw new FikenOAuthCallbackError("browser_mismatch");
+    if (browser === "not_authorized") throw fikenNotAuthorized(input.error);
     if (state.connectAttemptId) {
       const stored = await getConnectAttempt(deps.db, state, state.connectAttemptId);
       if (stored.attempt.providerId !== "fiken-oauth" || stored.attempt.ownership !== "workspace")
@@ -1269,14 +1278,7 @@ export async function completeFikenOAuthCallback(
       });
       return { redirectTo: exactReturnUrl!, exactReturn: true };
     }
-    if (input.error) {
-      throw new FikenOAuthCallbackError(
-        input.error === "access_denied" ? "provider_denied" : "provider_error",
-      );
-    }
-    if (!input.code) {
-      throw new FikenOAuthCallbackError("missing_code");
-    }
+    if (input.error || !input.code) throw fikenNotAuthorized(input.error);
     await withOrganizationIntegrationAcquisition(deps.db, state, ["fiken"], async () => {});
     const fiken = requireFikenOAuthSettings(deps.settings);
     const key = requireEnvironmentEncryption(deps.settings);

@@ -139,9 +139,18 @@ export function registerSlackInstallRoutes(app: Hono, deps: ApiRouteDeps): void 
           `${settings.webBaseUrl?.replace(/\/+$/u, "") ?? baseUrl}${oauthSignInToFinishPath(c.req.url)}`,
           302,
         );
-      if (browser === "browser_mismatch")
+      if (browser !== "accepted")
         return c.redirect(
-          slackInstallReturnUrl(baseUrl, state.returnPath, "error", "browser_mismatch"),
+          slackInstallReturnUrl(
+            baseUrl,
+            state.returnPath,
+            "error",
+            browser === "browser_mismatch"
+              ? browser
+              : c.req.query("error")
+                ? "provider_denied"
+                : "missing_code",
+          ),
           302,
         );
       if (state.connectAttemptId) {
