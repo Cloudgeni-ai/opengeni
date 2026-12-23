@@ -48,7 +48,7 @@ import { rawRows, withRlsContext, type Database } from "../database";
 import {
   withSubscriptionCoreAcceptedTurn,
   withSubscriptionCoreProviderPlacementWorld,
-  withSubscriptionCoreRefreshLock,
+  claimSubscriptionCoreTurnRefresh,
   type SubscriptionCoreAcceptedTurnIdentity,
 } from "../subscription-core-placement-world";
 
@@ -57,7 +57,6 @@ import {
   advanceSubscriptionBindingCacheClock,
   assertSubscriptionTurnLeaseCurrent,
   isSubscriptionSessionBindingRollingConflict,
-  persistSubscriptionCoreRefreshWithPlan,
   readSubscriptionSessionBinding,
   releaseSubscriptionTurnLease,
   subscriptionTurnLeaseHeldSql,
@@ -1458,12 +1457,11 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
   }
 
   /**
-   * Rotate the leased connection's refresh token through the core's single
-   * per-connection lock. Authorization happens in begin, before the provider
-   * call; the rotated token is persisted immediately after it returns. A
-   * permanent OAuth refusal marks the connection needs-relogin through the
-   * same one-shot authorization. Failures are returned, never thrown inside
-   * the lock, so that status write commits.
+   * Rotate the leased connection's refresh token. The turn's access and its
+   * lease on the connection are checked when the refresh lease is claimed,
+   * before the provider call; the rotated token is stored on that refresh
+   * lease, whatever happened to the turn meanwhile. A permanent OAuth refusal
+   * marks the connection needs-relogin the same way.
    */
   async function refreshSubscriptionCoreCredential(
     db: Database,
@@ -1475,57 +1473,27 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
   ): Promise<SubscriptionCoreRefreshOutcome> {
     const key = encryptionKey(settings);
     const now = deps.now ?? (() => new Date());
-    const result = await withSubscriptionCoreRefreshLock(
+    const refreshing = {
+      ...identity,
+      connectionId: lease.connectionId,
+      holderId: lease.holderId,
+      generation: lease.generation,
+    };
+    return await rotateSubscriptionCoreCredential(
       db,
       provider,
+      key,
       {
-        ...identity,
-        connectionId: lease.connectionId,
-        holderId: lease.holderId,
-        generation: lease.generation,
+        target: {
+          accountId: identity.accountId,
+          workspaceId: identity.workspaceId,
+          connectionId: lease.connectionId,
+        },
+        claim: (request) => claimSubscriptionCoreTurnRefresh(db, provider, refreshing, request),
       },
-      // The lock already began the refresh: the shared rotation persists
-      // through the turn's one-shot authorization.
-      (tx, credential): Promise<SubscriptionCoreRefreshOutcome> =>
-        rotateSubscriptionCoreCredential(
-          tx,
-          provider,
-          key,
-          {
-            begin: async () => credential,
-            persist: (writeTx, input) =>
-              persistSubscriptionCoreRefreshWithPlan(writeTx, {
-                provider: providerId,
-                accountId: identity.accountId,
-                workspaceId: identity.workspaceId,
-                sessionId: identity.sessionId,
-                turnId: identity.turnId,
-                connectionId: lease.connectionId,
-                expectedRefreshGeneration: input.refreshGeneration,
-                credentialEncrypted: input.credentialEncrypted,
-                expiresAt: input.expiresAt,
-                lastRefreshAt: input.refreshedAt,
-                planType: input.planType,
-              }),
-            fail: async (writeTx, input) => {
-              const [marked] = await rawRows<{ marked: boolean }>(
-                writeTx,
-                sql`select opengeni_private.fail_subscription_core_refresh(${providerId},
-                  ${identity.accountId}::uuid, ${identity.workspaceId}::uuid,
-                  ${identity.sessionId}::uuid, ${identity.turnId}::uuid,
-                  ${lease.connectionId}::uuid, ${input.refreshGeneration}::bigint,
-                  ${input.message}
-                ) as marked`,
-              );
-              return marked?.marked === true;
-            },
-          },
-          observedRefreshGeneration,
-          now,
-        ),
+      observedRefreshGeneration,
+      now,
     );
-    if (result.status !== "completed") return { kind: result.status };
-    return result.value;
   }
 
   /**

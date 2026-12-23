@@ -49,7 +49,7 @@ import { subscriptionCoreRequests } from "./requests";
 import {
   decodeSubscriptionCoreCredential,
   rotateSubscriptionCoreCredential,
-  type SubscriptionCoreCredentialRefreshWriter,
+  type SubscriptionCoreCredentialRefreshAuthority,
   type SubscriptionCoreCredentialRotationOutcome,
 } from "./credential-rotation";
 
@@ -160,7 +160,7 @@ export type SubscriptionCoreConnectionRefreshOutcome =
     }
   | Exclude<SubscriptionCoreCredentialRotationOutcome, { kind: "refreshed" }>;
 
-export type { SubscriptionCoreCredentialRefreshWriter };
+export type { SubscriptionCoreCredentialRefreshAuthority };
 
 export type SubscriptionCoreConnectionRefreshDeps = {
   now?: () => Date;
@@ -649,10 +649,9 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
   }
 
   /**
-   * Rotate the connection's refresh token under the per-connection advisory
-   * key. Authorization (live operation lease and scope) happens
-   * in begin, before the provider call; the rotated token is persisted
-   * immediately after it returns.
+   * Rotate the connection's refresh token. Authorization (live operation
+   * lease and scope) happens when the refresh lease is claimed, before the
+   * provider call; the rotated token is stored on that lease.
    */
   async function refreshSubscriptionCoreConnectionCredential(
     db: Database,
@@ -666,97 +665,56 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
     assertRefMatches(connectionId, ref);
     encryptionKey(settings);
     const tenant = scopeTenant(scope);
-    const writer: SubscriptionCoreCredentialRefreshWriter = {
-      begin: async (tx) => {
-        const [credential] = await rawRows<{
-          refresh_generation: number | string;
-          credential_encrypted: string;
-        }>(
-          tx,
-          sql`select refresh_generation, credential_encrypted
-          from opengeni_private.begin_subscription_core_connection_refresh(${providerId},
-            ${routineArgs(scope, connectionId, ref)}
-          )`,
-        );
-        return credential
-          ? {
-              refreshGeneration: Number(credential.refresh_generation),
-              credentialEncrypted: credential.credential_encrypted,
-            }
-          : null;
+    return await rotateSubscriptionCoreConnectionCredential(
+      db,
+      settings,
+      {
+        target: { ...tenant, connectionId },
+        claim: async (request) => {
+          const access = await withOperationScope(db, scope, (tx) =>
+            claimSubscriptionRefresh(tx, request, async () => {
+              const [credential] = await rawRows<{
+                refresh_generation: number | string;
+                credential_encrypted: string;
+              }>(
+                tx,
+                sql`select refresh_generation, credential_encrypted
+                from opengeni_private.begin_subscription_core_connection_refresh(${providerId},
+                  ${routineArgs(scope, connectionId, ref)}
+                )`,
+              );
+              return credential
+                ? {
+                    refreshGeneration: Number(credential.refresh_generation),
+                    credentialEncrypted: credential.credential_encrypted,
+                  }
+                : null;
+            }),
+          );
+          return access?.value ?? { status: "refused", reason: "refused" };
+        },
       },
-      persist: (tx, input) =>
-        persistSubscriptionCoreConnectionRefresh(tx, tenant, connectionId, input),
-      fail: async (tx, input) => {
-        const [marked] = await rawRows<{ marked: boolean }>(
-          tx,
-          sql`select opengeni_private.fail_subscription_core_connection_refresh(${providerId},
-            ${tenant.accountId}::uuid, ${tenant.workspaceId}::uuid, ${connectionId}::uuid,
-            ${input.refreshGeneration}::bigint, ${input.message}
-          ) as marked`,
-        );
-        return marked?.marked === true;
-      },
-    };
-    const access = await withOperationScope(db, scope, (tx) =>
-      rotateSubscriptionCoreConnectionCredential(
-        tx,
-        settings,
-        writer,
-        observedRefreshGeneration,
-        deps,
-      ),
+      observedRefreshGeneration,
+      deps,
     );
-    return access?.value ?? { kind: "refused" };
   }
 
-  /**
-   * One connection credential refresh in the caller's transaction, through
-   * the caller's writer (the shared rotation every refresh path runs).
-   */
+  /** One connection credential refresh under the caller's authority. */
   async function rotateSubscriptionCoreConnectionCredential(
-    tx: Database,
+    db: Database,
     settings: Settings,
-    writer: SubscriptionCoreCredentialRefreshWriter,
+    authority: SubscriptionCoreCredentialRefreshAuthority,
     observedRefreshGeneration: number,
     deps: SubscriptionCoreConnectionRefreshDeps = {},
   ): Promise<SubscriptionCoreConnectionRefreshOutcome> {
-    const key = encryptionKey(settings);
-    await tx.execute(sql`set local lock_timeout = '30s'`);
-    return rotateSubscriptionCoreCredential(
-      tx,
+    return await rotateSubscriptionCoreCredential(
+      db,
       provider,
-      key,
-      writer,
+      encryptionKey(settings),
+      authority,
       observedRefreshGeneration,
       deps.now ?? (() => new Date()),
     );
-  }
-
-  /**
-   * The `persist` of a connection refresh outside a chat turn: the rotated
-   * credential and the plan it reports, on the one-shot authorization the
-   * connection or owned-connection `begin` minted in this transaction.
-   */
-  function persistSubscriptionCoreConnectionRefresh(
-    tx: Database,
-    tenant: { accountId: string; workspaceId: string },
-    connectionId: string,
-    input: Parameters<SubscriptionCoreCredentialRefreshWriter["persist"]>[1],
-  ): Promise<boolean> {
-    return persistSubscriptionCoreRefreshWithPlan(tx, {
-      provider: providerId,
-      accountId: tenant.accountId,
-      workspaceId: tenant.workspaceId,
-      sessionId: null,
-      turnId: null,
-      connectionId,
-      expectedRefreshGeneration: input.refreshGeneration,
-      credentialEncrypted: input.credentialEncrypted,
-      expiresAt: input.expiresAt,
-      lastRefreshAt: input.refreshedAt,
-      planType: input.planType,
-    });
   }
 
   /** Store a shared connection's successful catalog read without altering quota or admin policy. */
@@ -1011,7 +969,6 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
     refreshSubscriptionCoreConnectionCredential,
     subscriptionCoreConnectionCredentialLoad,
     rotateSubscriptionCoreConnectionCredential,
-    persistSubscriptionCoreConnectionRefresh,
     mergeSubscriptionCoreUsageObservation,
     recordSubscriptionCoreModelCatalog,
     recordSubscriptionCoreUsageObservation,

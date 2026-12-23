@@ -416,16 +416,14 @@ export async function withSubscriptionCoreAcceptedTurn<T>(
 }
 
 /**
- * Serialize one connection's credential refresh under the canonical
- * per-connection lock, while requiring both exact accepted-turn access and
- * its live lease generation in the same RLS transaction.
+ * Run `operation` with the one-shot authorization to refresh one connection's
+ * credential, requiring both exact accepted-turn access and its live lease
+ * generation in the same RLS transaction, under the canonical per-connection
+ * lock.
  *
- * Authorization happens once, before the callback's provider call, through
- * begin_subscription_core_refresh. The callback receives the credential to
- * rotate and must call persistSubscriptionCoreRefresh as soon as the
- * provider returns, before any other fallible work: a rolled-back
- * transaction discards the rotated credential. Persistence no longer depends
- * on the lease or visibility surviving the provider call.
+ * The transaction must stay short: `claimSubscriptionCoreTurnRefresh` turns
+ * the authorization into a refresh lease and commits before the provider is
+ * called.
  */
 export async function withSubscriptionCoreRefreshLock<T>(
   db: Database,
@@ -437,7 +435,52 @@ export async function withSubscriptionCoreRefreshLock<T>(
   },
   operation: (tx: Database, credential: SubscriptionCoreRefreshCredential) => Promise<T>,
 ): Promise<SubscriptionCoreRefreshResult<T>> {
+  return await withSubscriptionCoreTurnRefresh(db, provider, request, async (tx, begin) => {
+    await tx.execute(sql`set local lock_timeout = '30s'`);
+    const credential = await begin();
+    return credential
+      ? { status: "locked", value: await operation(tx, credential) }
+      : { status: "refused" };
+  });
+}
+
+type SubscriptionCoreTurnRefreshIdentity = Parameters<
+  typeof withSubscriptionCoreRefreshLock<unknown>
+>[2];
+
+/** Claim the refresh lease of the connection a chat turn holds. */
+export async function claimSubscriptionCoreTurnRefresh(
+  db: Database,
+  provider: SubscriptionCoreProvider,
+  identity: SubscriptionCoreTurnRefreshIdentity,
+  request: SubscriptionRefreshClaimRequest,
+): Promise<SubscriptionRefreshClaimOutcome> {
+  const result = await withSubscriptionCoreTurnRefresh(
+    db,
+    provider,
+    identity,
+    async (tx, begin) => ({
+      status: "locked",
+      value: await claimSubscriptionRefresh(tx, request, begin),
+    }),
+  );
+  return result.status === "completed"
+    ? result.value
+    : { status: "refused", reason: result.status };
+}
+
+/** `begin` takes the refresh lock and then authorizes; it may be called once. */
+async function withSubscriptionCoreTurnRefresh<T>(
+  db: Database,
+  provider: SubscriptionCoreProvider,
+  request: SubscriptionCoreTurnRefreshIdentity,
+  operation: (
+    tx: Database,
+    begin: () => Promise<SubscriptionCoreRefreshCredential | null>,
+  ) => Promise<{ status: "locked"; value: T } | { status: "refused" }>,
+): Promise<SubscriptionCoreRefreshResult<T>> {
   const providerId = subscriptionCoreProviderId(provider);
+  let leaseLost = false;
   const access = await withSubscriptionCoreAcceptedTurn(db, request, async (tx) => {
     const leaseIsCurrent = await assertSubscriptionTurnLeaseCurrent(tx, {
       accountId: request.accountId,
@@ -450,7 +493,7 @@ export async function withSubscriptionCoreRefreshLock<T>(
       generation: request.generation,
     });
     if (!leaseIsCurrent) return { status: "lease_lost" } as const;
-    await tx.execute(sql`set local lock_timeout = '30s'`);
+    const begun = await operation(tx, async () => {
     await tx.execute(
       sql`select pg_advisory_xact_lock(
         hashtextextended(${`subscription-refresh:${request.connectionId}`}, 0)
@@ -466,7 +509,10 @@ export async function withSubscriptionCoreRefreshLock<T>(
       holderId: request.holderId,
       generation: request.generation,
     });
-    if (!leaseStillCurrent) return { status: "lease_lost" } as const;
+    if (!leaseStillCurrent) {
+      leaseLost = true;
+      return null;
+    }
     const [credential] = await rawRows<{
       refresh_generation: number | string;
       credential_encrypted: string;
@@ -481,15 +527,15 @@ export async function withSubscriptionCoreRefreshLock<T>(
           ${request.connectionId}::uuid, ${request.holderId}, ${request.generation}::bigint
         )`,
     );
-    if (!credential) return { status: "refused" } as const;
-    return {
-      status: "locked",
-      value: await operation(tx, {
-        refreshGeneration: Number(credential.refresh_generation),
-        credentialEncrypted: credential.credential_encrypted,
-        expiresAt: credential.expires_at === null ? null : new Date(credential.expires_at),
-      }),
-    } as const;
+    return credential
+      ? {
+          refreshGeneration: Number(credential.refresh_generation),
+          credentialEncrypted: credential.credential_encrypted,
+          expiresAt: credential.expires_at === null ? null : new Date(credential.expires_at),
+        }
+      : null;
+    });
+    return leaseLost ? ({ status: "lease_lost" } as const) : begun;
   });
   if (access.status === "not_visible") return access;
   if (access.value.status === "lease_lost") return access.value;

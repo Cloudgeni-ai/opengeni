@@ -684,12 +684,10 @@ export async function persistSubscriptionCoreRefresh(
  * refresh-generation compare-and-swap; a NULL plan keeps the recorded plan,
  * and a changed plan clears the connection's model cooldowns.
  *
- * Every refresh path persists through it (migration 1367): a chat turn's
- * refresh names its session and turn and consumes the authorization
- * begin_subscription_core_refresh minted; a refresh outside a turn
- * (operations, usage reads, administered connections) passes null for both
- * and consumes the one begin_subscription_core_connection_refresh or
- * begin_subscription_core_owned_connection_refresh minted.
+ * Every refresh path persists through it, with no session or turn, on the
+ * lease it claimed (`subscription-core/refresh-lease.ts`). Naming a session
+ * and turn consumes the authorization begin_subscription_core_refresh minted
+ * in the same transaction instead.
  */
 export async function persistSubscriptionCoreRefreshWithPlan(
   db: Database,
@@ -720,41 +718,19 @@ export async function persistSubscriptionCoreRefreshWithPlan(
 }
 
 /**
- * An organization administrator's refresh of an organization-managed
- * connection (an organization usage read). The same refresh write as
- * persistSubscriptionCoreRefreshWithPlan (migration 1515): the rotated
- * credential, the plan it reports (null keeps the recorded plan), the
- * refresh-generation compare-and-swap and the model-cooldown reset on a plan
- * change. The routine runs with the caller's rights, so the organization
- * update policy decides whether the write is admitted; the caller holds the
- * per-connection refresh lock and has locked the row it may refresh.
+ * Give a refresh lease back after an attempt that stored nothing (migration
+ * 2162): the same routine without a credential, in a transaction that names
+ * the lease (`opengeni.subscription_refresh_settle`).
  */
-export async function persistSubscriptionCoreAdministratorRefresh(
+export async function releaseSubscriptionCoreRefresh(
   db: Database,
-  input: {
-    provider: ProviderId;
-    accountId: string;
-    connectionId: string;
-    expectedRefreshGeneration: number;
-    credentialEncrypted: string;
-    expiresAt: Date | null;
-    lastRefreshAt: Date;
-    planType: string | null;
-  },
-): Promise<boolean> {
-  const kind = subscriptionCoreConnectionKind(subscriptionCoreProvider(input.provider));
-  assertPositiveGeneration(input.expectedRefreshGeneration);
-  const [row] = await rawRows<{ persisted: boolean }>(
-    db,
-    sql`select opengeni_private.write_subscription_connection_refresh(${input.provider}, ${kind},
-      ${input.accountId}::uuid, ${input.connectionId}::uuid,
-      ${input.expectedRefreshGeneration}::bigint, ${input.credentialEncrypted},
-      ${input.expiresAt?.toISOString() ?? null}::timestamptz,
-      ${input.lastRefreshAt.toISOString()}::timestamptz,
-      ${subscriptionRefreshPlanValue(input.planType)}
-    ) as persisted`,
+  input: { provider: ProviderId; accountId: string; workspaceId: string; connectionId: string },
+): Promise<void> {
+  await db.execute(
+    sql`select opengeni_private.persist_subscription_core_refresh_with_plan(${input.provider},
+      ${input.accountId}::uuid, ${input.workspaceId}::uuid, null::uuid, null::uuid,
+      ${input.connectionId}::uuid, null::bigint, null, null::timestamptz, null::timestamptz, null)`,
   );
-  return row?.persisted === true;
 }
 
 /** A plan the refresh writer accepts, or null (keep the recorded plan). */

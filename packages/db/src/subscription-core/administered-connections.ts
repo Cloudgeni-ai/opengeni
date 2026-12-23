@@ -17,8 +17,7 @@
  *   through the administrator's row policies, as the organization usage
  *   inspection of the first core provider does. The membership lock is
  *   waited for at most five seconds (a longer wait refuses the read as not
- *   visible), and a provider request holding it has the same five-second
- *   budget as that inspection.
+ *   visible).
  * - `personal_owner`: the owner's own Personal workspace context and subject;
  *   every read and write goes through the owner-only routines of migration
  *   0735 (exact owner membership whose Personal workspace this is, current
@@ -30,18 +29,16 @@
  *
  * Request custody: these reads have no workspace operation ledger (the
  * organization route has no workspace; the ledger's credential check refuses
- * personal connections). Each provider request runs inside a transaction
- * that holds the per-connection refresh lock and rechecks the caller's
- * authority and the bearer's refresh generation first, with a fixed
- * deadline, `redirect: "error"` and a bounded body; the transaction ends
- * only after the response is buffered, or after an injected transport has
- * joined its aborted work (only native fetch, or a transport that can abort
- * and join, is accepted). A disconnect or refresh waits for the request (both
- * take the refresh lock), and so does an organization membership change on
- * the organization route (its transaction holds the membership lock). An
- * owner's membership or authority change does not wait for a personal
- * request, but no request starts after it, and the quota write rechecks both
- * and drops the reading.
+ * personal connections). A short transaction rechecks the caller's authority
+ * and the bearer's refresh generation right before each provider request. The
+ * request itself runs outside any transaction, so a slow provider holds no
+ * database connection or lock, with a fixed deadline, `redirect: "error"` and
+ * a bounded body; it returns only after the response is buffered, or after an
+ * injected transport has joined its aborted work (only native fetch, or a
+ * transport that can abort and join, is accepted). A disconnect, a refresh or
+ * a loss of access does not wait for the one request already admitted, but no
+ * request starts after it, and the quota write rechecks access and drops the
+ * reading.
  *
  * Quota writes are fenced on the refresh generation they read, not taken
  * under the refresh lock: a reconnect that commits between that read and the
@@ -58,7 +55,6 @@ import type { SubscriptionCoreConnectionRead, SubscriptionQuota } from "@opengen
 import { rawRows, withRlsContext, type Database } from "../database";
 import { setSubscriptionAdministrationSubject } from "./account-administrator";
 import { nestedPostgresSqlState } from "../persistence-errors";
-import { persistSubscriptionCoreAdministratorRefresh } from "../subscription-core-repository";
 import {
   buildSubscriptionCoreCredentialResolver,
   subscriptionCoreRefreshPolicy,
@@ -75,7 +71,6 @@ import {
   type SubscriptionCoreConnectionCredentialRow,
   type SubscriptionCoreConnectionRefreshDeps,
   type SubscriptionCoreConnectionRefreshOutcome,
-  type SubscriptionCoreCredentialRefreshWriter,
   type SubscriptionCoreFetch,
   type SubscriptionCoreStoredQuotaRow,
   type SubscriptionCoreUsageMergeOptions,
@@ -89,6 +84,12 @@ import {
   subscriptionCoreProviderId,
   type SubscriptionCoreProvider,
 } from "./provider";
+import {
+  claimSubscriptionRefresh,
+  claimSubscriptionRefreshAsAdministrator,
+  type SubscriptionRefreshClaimOutcome,
+  type SubscriptionRefreshClaimRequest,
+} from "./refresh-lease";
 import { usageReadTransportJoin } from "../usage-read-transport";
 import { recordSubscriptionUsageReading } from "./usage-reading";
 
@@ -124,18 +125,16 @@ export type SubscriptionCoreAdministeredProbeDeps = {
 /**
  * An injected transport must cancel and join its local work for this exact
  * signal before the returned promise resolves, as for the organization usage
- * inspection of the first core provider: the custody transaction awaits it,
- * so no request outlives the transaction that rechecked its authority.
+ * inspection of the first core provider, so no request outlives its deadline.
  */
 export type SubscriptionCoreAdministeredJoinedFetch = SubscriptionCoreFetch & {
   abortAndJoin: (signal: AbortSignal) => Promise<void>;
 };
 
 /**
- * The request deadline, including the locks and recheck before it: on the
- * organization route (which holds the organization membership lock for the
- * request) the five seconds of the first core provider's organization
- * inspection, and ten seconds for an owner's personal read.
+ * The request deadline, including the recheck before it: on the organization
+ * route the five seconds of the first core provider's organization inspection,
+ * and ten seconds for an owner's personal read.
  */
 export const SUBSCRIPTION_CORE_ADMINISTERED_READ_TIMEOUT_MS = {
   organization_administrator: 5_000,
@@ -167,7 +166,8 @@ type Access = {
   scoped<T>(db: Database, use: (tx: Database) => Promise<T>): Promise<{ value: T } | null>;
   /** The connection's credential row (null: not visible to this scope). */
   credentialRow(tx: Database): Promise<SubscriptionCoreConnectionCredentialRow | null>;
-  writer: SubscriptionCoreCredentialRefreshWriter;
+  /** Claim the connection's refresh lease under the scope's authority. */
+  claim(tx: Database, request: SubscriptionRefreshClaimRequest): Promise<SubscriptionRefreshClaimOutcome>;
   /** Record one usage observation, fenced on the refresh generation. */
   record(
     tx: Database,
@@ -240,52 +240,8 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
           }
         },
         credentialRow,
-        writer: {
-          async begin(tx) {
-            await tx.execute(
-              sql`select pg_advisory_xact_lock(hashtextextended(${`subscription-refresh:${connectionId}`}, 0))`,
-            );
-            const row = await credentialRow(tx);
-            return row?.status === "active" && row.credential_encrypted
-              ? {
-                  refreshGeneration: Number(row.refresh_generation),
-                  credentialEncrypted: row.credential_encrypted,
-                }
-              : null;
-          },
-          // The shared refresh write, on the row this administrator may refresh.
-          async persist(tx, input) {
-            const [locked] = await rawRows<{ id: string }>(
-              tx,
-              sql`select connection.id::text as id from subscription_connections connection
-              where ${target} for update`,
-            );
-            if (!locked) return false;
-            return await persistSubscriptionCoreAdministratorRefresh(tx, {
-              provider: providerId,
-              accountId: scope.accountId,
-              connectionId,
-              expectedRefreshGeneration: input.refreshGeneration,
-              credentialEncrypted: input.credentialEncrypted,
-              expiresAt: input.expiresAt,
-              lastRefreshAt: input.refreshedAt,
-              planType: input.planType,
-            });
-          },
-          async fail(tx, input) {
-            const rows = await rawRows<{ id: string }>(
-              tx,
-              sql`update subscription_connections as connection
-              set status = 'needs_relogin',
-                last_error = left(coalesce(nullif(btrim(${input.message}), ''), 'Sign-in expired'), 512),
-                version = connection.version + 1, updated_at = clock_timestamp()
-              where ${target} and connection.status = 'active'
-                and connection.refresh_generation = ${input.refreshGeneration}
-              returning connection.id::text as id`,
-            );
-            return rows.length > 0;
-          },
-        },
+        claim: (tx, request) =>
+          claimSubscriptionRefreshAsAdministrator(tx, connectionId, request, target),
         async record(tx, observation, options) {
           const connection = await credentialRow(tx);
           if (!connection) return subscriptionCoreUsageNotRecorded("not_visible");
@@ -343,8 +299,6 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
         );
         return row ?? null;
       };
-      const tenant = sql`${providerId}, ${scope.accountId}::uuid, ${scope.workspaceId}::uuid,
-        ${connectionId}::uuid`;
       return {
         async scoped(db, use) {
           return {
@@ -359,8 +313,8 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
           };
         },
         credentialRow: ownedRow,
-        writer: {
-          async begin(tx) {
+        claim: (tx, request) =>
+          claimSubscriptionRefresh(tx, request, async () => {
             const [row] = await rawRows<{
               refresh_generation: number | string;
               credential_encrypted: string;
@@ -375,26 +329,7 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
                   credentialEncrypted: row.credential_encrypted,
                 }
               : null;
-          },
-          // The shared refresh writers, on the capability `begin` minted.
-          persist(tx, input) {
-            return operations().persistSubscriptionCoreConnectionRefresh(
-              tx,
-              { accountId: scope.accountId, workspaceId: scope.workspaceId },
-              connectionId,
-              input,
-            );
-          },
-          async fail(tx, input) {
-            const [marked] = await rawRows<{ marked: boolean }>(
-              tx,
-              sql`select opengeni_private.fail_subscription_core_connection_refresh(${tenant},
-                ${input.refreshGeneration}::bigint, ${input.message}
-              ) as marked`,
-            );
-            return marked?.marked === true;
-          },
-        },
+          }),
         async record(tx, observation, options) {
           // Fenced on the generation and on the revision merged from. The
           // other paths merge under the quota row lock; this one merges from
@@ -438,11 +373,10 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
     }
 
     /**
-     * The provider HTTP call of a read: in its own transaction, under the
-     * per-connection refresh lock, after rechecking the scope's authority
-     * and that the stored credential is still active at the bearer's refresh
-     * generation. The response is buffered (bounded) before the transaction
-     * ends.
+     * The provider HTTP call of a read: right after one short transaction
+     * rechecked the scope's authority and that the stored credential is still
+     * active at the bearer's refresh generation. The response is buffered
+     * (bounded) before it is returned.
      */
     function custodyFetch(
       db: Database,
@@ -468,13 +402,8 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
           deadlineMs,
         );
         try {
-          const result = await scoped.scoped(db, async (tx) => {
-            await tx.execute(sql`set local idle_in_transaction_session_timeout = '15s'`);
+          const admitted = await scoped.scoped(db, async (tx) => {
             await tx.execute(sql`set local statement_timeout = '10s'`);
-            await tx.execute(sql`set local lock_timeout = '5s'`);
-            await tx.execute(
-              sql`select pg_advisory_xact_lock(hashtextextended(${`subscription-refresh:${connectionId}`}, 0))`,
-            );
             const row = await scoped.credentialRow(tx);
             if (
               row?.status !== "active" ||
@@ -482,6 +411,8 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
               Number(row.refresh_generation) !== bearerGeneration()
             )
               throw new Error("The connection changed before its provider read");
+          });
+          if (!admitted) throw new Error("The connection is no longer readable here");
             controller.signal.throwIfAborted();
             let complete = false;
             let teardown: Promise<void> = Promise.resolve();
@@ -509,8 +440,8 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
               if (!complete) {
                 if (!controller.signal.aborted)
                   controller.abort(new Error("The provider read did not complete"));
-                // The transaction ends only after an injected transport has
-                // joined its local work for this request.
+                // Return only after an injected transport has joined its
+                // local work for this request.
               }
               try {
                 await teardown;
@@ -518,9 +449,6 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
                 controller.signal.removeEventListener("abort", onAbort);
               }
             }
-          });
-          if (!result) throw new Error("The connection is no longer readable here");
-          return result.value;
         } finally {
           clearTimeout(timer);
           callerSignal?.removeEventListener("abort", abort);
@@ -719,18 +647,25 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
           );
         },
         embeddedExpiry: (loaded) => provider.adapter.credential.expiry(loaded.credential),
-        refresh: async (loaded) =>
-          (
-            await scoped.scoped(db, (tx) =>
-              operations().rotateSubscriptionCoreConnectionCredential(
-                tx,
-                settings,
-                scoped.writer,
-                loaded.refreshGeneration,
-                deps.refresh,
-              ),
-            )
-          )?.value ?? { kind: "refused" },
+        refresh: (loaded) =>
+          operations().rotateSubscriptionCoreConnectionCredential(
+            db,
+            settings,
+            {
+              target: {
+                accountId: scope.accountId,
+                workspaceId: scope.kind === "personal_owner" ? scope.workspaceId : null,
+                connectionId,
+              },
+              claim: async (request) =>
+                (await scoped.scoped(db, (tx) => scoped.claim(tx, request)))?.value ?? {
+                  status: "refused",
+                  reason: "refused",
+                },
+            },
+            loaded.refreshGeneration,
+            deps.refresh,
+          ),
         snapshot: (loaded) => snapshot(loaded),
         refreshedSnapshot: (outcome, loaded) =>
           snapshot(loaded, outcome.credential, outcome.refreshGeneration),

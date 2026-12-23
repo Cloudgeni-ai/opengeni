@@ -11,30 +11,24 @@ import type { Database } from "../database";
 
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "../environment-crypto";
 
-import type { SubscriptionCoreProvider } from "./provider";
+import { subscriptionCoreProviderId, type SubscriptionCoreProvider } from "./provider";
+import {
+  type RotatedSubscriptionCredential,
+  type SubscriptionRefreshClaimOutcome,
+  type SubscriptionRefreshClaimRequest,
+  type SubscriptionRefreshRefusal,
+  type SubscriptionRefreshTarget,
+  withSubscriptionRefreshLease,
+} from "./refresh-lease";
 
 /**
- * The writes of one credential refresh, under the caller's authority (each
- * runs in the caller's transaction): `begin` takes the per-connection
- * refresh lock, rechecks the caller's access and returns the stored
- * credential to rotate (null: refused); `persist` stores the rotated
- * credential and the plan it reports, and `fail` marks the connection
- * needs-relogin, each fenced on the refresh generation `begin` returned.
+ * One credential refresh's authority. `claim` is one short transaction that
+ * rechecks the caller's access to the connection and claims its refresh lease
+ * (`refresh-lease.ts`); storing the result needs only the lease.
  */
-export type SubscriptionCoreCredentialRefreshWriter = {
-  begin(tx: Database): Promise<{ refreshGeneration: number; credentialEncrypted: string } | null>;
-  persist(
-    tx: Database,
-    input: {
-      refreshGeneration: number;
-      credentialEncrypted: string;
-      expiresAt: Date | null;
-      refreshedAt: Date;
-      /** The plan the rotated credential reports; null keeps the recorded plan. */
-      planType: string | null;
-    },
-  ): Promise<boolean>;
-  fail(tx: Database, input: { refreshGeneration: number; message: string }): Promise<boolean>;
+export type SubscriptionCoreCredentialRefreshAuthority = {
+  target: Omit<SubscriptionRefreshTarget, "provider">;
+  claim(request: SubscriptionRefreshClaimRequest): Promise<SubscriptionRefreshClaimOutcome>;
 };
 
 export type SubscriptionCoreCredentialRotationOutcome =
@@ -49,7 +43,7 @@ export type SubscriptionCoreCredentialRotationOutcome =
   /** Another refresh or credential writer already advanced the generation. */
   | { kind: "superseded" }
   | { kind: "relogin"; message: string; marked: boolean }
-  | { kind: "refused" }
+  | { kind: Exclude<SubscriptionRefreshRefusal, "changed"> }
   | { kind: "error"; error: unknown };
 
 /** Decrypt and decode a stored credential with the provider's codec. */
@@ -70,71 +64,80 @@ export function decodeSubscriptionCoreCredential(
 }
 
 /**
- * One credential refresh in the caller's transaction, through the caller's
- * writer: `begin` (lock and recheck), the adapter's rotation, then
- * `persist` before any other fallible work (a rolled-back transaction
- * would discard the only valid refresh token), or `fail` when only a new
- * sign-in recovers. Failures are returned, never thrown, so a status write
- * commits.
+ * One credential refresh: claim the connection's lease, run the adapter's
+ * rotation outside any transaction, then store the rotated credential, or mark
+ * the connection needs-relogin when only a new sign-in recovers. Failures are
+ * returned, never thrown.
  */
 export async function rotateSubscriptionCoreCredential(
-  tx: Database,
+  db: Database,
   provider: SubscriptionCoreProvider,
   key: Uint8Array,
-  writer: SubscriptionCoreCredentialRefreshWriter,
+  authority: SubscriptionCoreCredentialRefreshAuthority,
   observedRefreshGeneration: number,
   now: () => Date,
 ): Promise<SubscriptionCoreCredentialRotationOutcome> {
-  const credential = await writer.begin(tx);
-  if (!credential) return { kind: "refused" };
-  const generation = credential.refreshGeneration;
-  if (generation !== observedRefreshGeneration) return { kind: "superseded" };
-  let current: unknown;
+  type Exchanged =
+    | ({ kind: "rotated"; credential: unknown } & RotatedSubscriptionCredential)
+    /** `stored` is shown on the connection; `message` goes to the caller. */
+    | { kind: "relogin"; message: string; stored: string };
+  let result;
   try {
-    current = decodeSubscriptionCoreCredential(provider, key, credential.credentialEncrypted);
+    result = await withSubscriptionRefreshLease<Exchanged>(
+      db,
+      { ...authority.target, provider: subscriptionCoreProviderId(provider) },
+      observedRefreshGeneration,
+      (request) => authority.claim(request),
+      {
+        exchange: async ({ credentialEncrypted }) => {
+          const current = decodeSubscriptionCoreCredential(provider, key, credentialEncrypted);
+          // Renewal depends on the credential's format, never on the provider.
+          const refresher = subscriptionCoreCredentialRefresher(provider.adapter, current);
+          if (!refresher) {
+            // A credential that never renews (an API key, a setup token) is
+            // refreshed only when it expired or the provider refused it: only
+            // a new sign-in recovers.
+            const message = provider.adapter.reloginText("");
+            return { kind: "relogin", message, stored: message };
+          }
+          try {
+            const rotated = await refresher.rotate(current);
+            return {
+              kind: "rotated",
+              credential: rotated.credential,
+              credentialEncrypted: encryptEnvironmentValue(
+                key,
+                provider.adapter.credential.encode(rotated.credential),
+              ),
+              expiresAt: rotated.expiresAt ?? null,
+              refreshedAt: now(),
+              planType: rotated.planType ?? null,
+            };
+          } catch (error) {
+            const message = refresher.reloginMessage(error);
+            if (message === null) throw error;
+            return { kind: "relogin", message, stored: provider.adapter.reloginText(message) };
+          }
+        },
+        record: (settle, exchanged) =>
+          exchanged.kind === "rotated"
+            ? settle.persist(exchanged)
+            : settle.fail(exchanged.stored),
+      },
+    );
   } catch (error) {
     return { kind: "error", error };
   }
-  // Renewal depends on the credential's format, never on the provider.
-  const refresher = subscriptionCoreCredentialRefresher(provider.adapter, current);
-  if (!refresher) {
-    // A credential that never renews (an API key, a setup token) is
-    // refreshed only when it expired or the provider refused it: only a new
-    // sign-in recovers.
-    const message = provider.adapter.reloginText("");
-    const marked = await writer.fail(tx, { refreshGeneration: generation, message });
-    return { kind: "relogin", message, marked };
-  }
-  try {
-    const rotated = await refresher.rotate(current);
-    // Persist before any other fallible work: a rolled-back transaction
-    // would discard the only valid refresh token.
-    const persisted = await writer.persist(tx, {
-      refreshGeneration: generation,
-      credentialEncrypted: encryptEnvironmentValue(
-        key,
-        provider.adapter.credential.encode(rotated.credential),
-      ),
-      expiresAt: rotated.expiresAt ?? null,
-      refreshedAt: now(),
-      planType: rotated.planType ?? null,
-    });
-    if (!persisted) return { kind: "superseded" };
-    return {
-      kind: "refreshed",
-      credential: rotated.credential,
-      refreshGeneration: generation + 1,
-      planType: rotated.planType ?? null,
-    };
-  } catch (error) {
-    const relogin = refresher.reloginMessage(error);
-    if (relogin !== null) {
-      const marked = await writer.fail(tx, {
-        refreshGeneration: generation,
-        message: provider.adapter.reloginText(relogin),
-      });
-      return { kind: "relogin", message: relogin, marked };
-    }
-    return { kind: "error", error };
-  }
+  if (result.status === "refused")
+    return result.reason === "changed" ? { kind: "superseded" } : { kind: result.reason };
+  const { exchanged, recorded } = result;
+  if (exchanged.kind === "relogin")
+    return { kind: "relogin", message: exchanged.message, marked: recorded };
+  if (!recorded) return { kind: "superseded" };
+  return {
+    kind: "refreshed",
+    credential: exchanged.credential,
+    refreshGeneration: observedRefreshGeneration + 1,
+    planType: exchanged.planType,
+  };
 }
