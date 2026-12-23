@@ -48,6 +48,7 @@ export * from "./scheduled-task-run-summaries";
 export * from "./session-target";
 export * from "./session-prompt-persona";
 export * from "./personal-instructions";
+export * from "./private-subject";
 export * from "./session-resource-removal";
 export * from "./session-repository-attach";
 export * from "./github-gateway";

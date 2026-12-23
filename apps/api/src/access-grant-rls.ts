@@ -1,9 +1,11 @@
 import type { AccessGrant, BillingOrigin } from "@opengeni/contracts";
 import {
   agentPrivateFileOwnerSubjectId,
+  agentPrivateFileScope,
   billingOriginForGrant,
   fundedBillingOrigin,
   requestAuthenticatedAsAgentAttempt,
+  requireLiveAgentAttempt,
   requireLiveAgentAttemptAuthorization,
   SessionAuthorizationDeniedError,
   type ApiRouteDeps,
@@ -351,10 +353,11 @@ export async function withAccessGrantSessionRlsContext<T>(
     const claimed = claimedLearningActor(grant, callerSessionId);
     const claimedKey = claimed ? frozenLearningKey(grant, claimed) : null;
     const remembered = claimedKey ? rememberedLearning(deps.db, claimedKey) : null;
-    const [actor, speculative] = await alongsideAuthorization(
-      requireLiveAgentAttemptAuthorization(deps.db, grant, callerSessionId),
+    const [attempt, speculative] = await alongsideAuthorization(
+      requireLiveAgentAttempt(deps.db, grant, callerSessionId),
       async () => remembered ?? (claimed ? await freezeLearning(claimed) : null),
     );
+    const { actor } = attempt;
     const verified: AgentLearningActor = {
       kind: "agent",
       sessionId: actor.callerSessionId,
@@ -368,6 +371,11 @@ export async function withAccessGrantSessionRlsContext<T>(
         ? speculative
         : (rememberedLearning(deps.db, verifiedKey) ?? (await freezeLearning(verified)));
     rememberLearning(deps.db, verifiedKey, learning);
+    const files = await agentPrivateFileScope(
+      deps.db,
+      attempt,
+      agentPrivateFileOwnerSubjectId(learning.learning, learning.slackPrivateOwnerSubjectId),
+    );
     // Tools and sub-agents of a chat are billed like the chat.
     const billingOrigin = fundedBillingOrigin(
       grant.accountId,
@@ -386,10 +394,7 @@ export async function withAccessGrantSessionRlsContext<T>(
             subjectId: actor.subjectId,
             initiatingHumanSubjectId: actor.initiatingHumanSubjectId,
             agentRootSessionId: actor.callerRootSessionId,
-            privateFileOwnerSubjectId: agentPrivateFileOwnerSubjectId(
-              learning.learning,
-              learning.slackPrivateOwnerSubjectId,
-            ),
+            ...files,
           },
           fn,
         ),

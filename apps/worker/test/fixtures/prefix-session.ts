@@ -1423,7 +1423,7 @@ export function prefixChat(
       executionGeneration: 1,
       attemptId,
       modelKey: contracts.promptEpochModelKey(turnExecutionPolicy),
-      skillSubjectId: null,
+      privateSubject: null,
     });
     const promptEpoch = promptEpochs
       ? createPromptEpochBinding({

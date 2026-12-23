@@ -7,7 +7,7 @@ import { promptEpochModelKey } from "@opengeni/contracts";
 import { agentPrivateFileOwnerSubjectId, unboundGitHubRepositoryResources } from "@opengeni/core";
 import {
   freezeAgentLearningPolicy,
-  getSessionAuthorityProjection,
+  getTurnAuthorityProjection,
   getSessionResourcesForAuthority,
   getSlackPrivateSessionOwnerSubjectId,
   getWorkspaceCredentialProvider,
@@ -52,6 +52,7 @@ import { shareSessionLiveEvents, type SessionLiveEvents } from "../session-live-
 import { currentActivityContext } from "../streaming";
 import { createTurnHeartbeat, type TurnHeartbeat } from "../turn-heartbeat";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
+import { turnPersonWhoLeft } from "../host-credential-identity";
 import type {
   RunAgentTurnInput,
   RunAgentTurnResult,
@@ -570,13 +571,19 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           },
           () =>
             Promise.all([
-              getSessionAuthorityProjection(db, input.workspaceId, input.sessionId),
+              getTurnAuthorityProjection(db, {
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                sessionId: input.sessionId,
+                initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
+              }),
               getSlackPrivateSessionOwnerSubjectId(db, input.workspaceId, input.sessionId),
             ]),
         ),
       ]);
-      const [attachmentAuthority, slackPrivateOwnerSubjectId] = attachment;
-      if (!attachmentAuthority) throw new Error("Session attachment authority unavailable");
+      const [turnAuthority, slackPrivateOwnerSubjectId] = attachment;
+      if (!turnAuthority) throw new Error("Session attachment authority unavailable");
+      const { authority: attachmentAuthority, privateSubject } = turnAuthority;
       return await withSessionRlsActorContext(
         {
           sessionAttachmentReadAccess: {
@@ -700,7 +707,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             executionGeneration: attempt.executionGeneration!,
             attemptId: input.attemptId,
             modelKey: promptEpochModelKey(turnExecutionPolicy),
-            skillSubjectId: fileAuthoritySubjectId,
+            privateSubject,
           });
           const governance = await prepareGovernanceAndModel({
             learningPolicy: learning,
@@ -716,6 +723,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             session,
             capabilitySettings: selectedCapabilitySettings,
             fileAuthoritySubjectId,
+            privateSubject,
             humanInputResume,
             turnExecutionPolicy,
             chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
@@ -1141,6 +1149,12 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             session,
             turnExecutionPolicy,
             fileAuthoritySubjectId,
+            personWhoLeft: turnPersonWhoLeft(db, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
+              privateSubject,
+            }),
             runSettings,
             turnResources,
             requiredGeneratedVideoFiles,
@@ -1299,7 +1313,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             toolResultStore,
             turn,
             session,
-            fileAuthoritySubjectId,
+            privateSubject,
             capabilitySettings,
             installedApiIntegrations,
             ...(capabilityServerCategories ? { capabilityServerCategories } : {}),
