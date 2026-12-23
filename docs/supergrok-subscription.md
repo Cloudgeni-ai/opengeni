@@ -199,13 +199,18 @@ outdated, update to Y". Three things keep that from taking Grok down:
   `scripts/xai-client-version-pin.ts` and opens a pull request when a newer
   stable release exists;
 - when a refusal names a newer minimum than the version presented, the
-  transport adopts it for the rest of the process and sends the refused
-  request once more presenting it (the refusal is definite, so its custody
-  settles `refused` and the retry is a new physical request);
+  process adopts it for all its later requests and sends the refused request
+  once more presenting it. Model requests, usage and catalog reads, sign-in
+  and token refresh, images, videos, transcription and voice calls all do
+  this (`sendWithXaiClientVersion`; model requests in `fetch.ts`, where the
+  refused request's custody settles `refused` and the retry is a new physical
+  request). The minimum is kept in memory, so each API and worker process
+  learns it from its own first refusal;
 - a refusal that persists fails the turn with the non-retryable code
   `xai_client_outdated` and a plain message naming both versions. It is a
   platform release fault, so it never marks the account `needs_relogin` or
-  `error`.
+  `error`, and a refused token refresh, voice call or video never asks for a
+  new sign-in.
 
 ## Failure and durable capacity semantics
 

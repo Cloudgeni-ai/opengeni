@@ -390,7 +390,11 @@ export {
   listSessionMcpServersForRun,
   getSessionMcpMonitoringSummary,
 } from "./mcp-servers";
-export { listOwedModelUsageSettlements } from "./model-usage-settlements";
+export {
+  listModelUsageOwedSinceSettled,
+  listOwedModelUsageSettlements,
+  markModelUsageSettled,
+} from "./model-usage-settlements";
 export {
   type PendingSessionToolCallInput,
   registerPendingSessionToolCallInTransaction,

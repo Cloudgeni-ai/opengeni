@@ -379,6 +379,7 @@ export async function prepareGovernanceAndModel(
   const personalInstructionsRead = startedEarly(
     personalSubjectId
       ? readPersonalInstructionsForPrompt(db, {
+          accountId: input.accountId,
           workspaceId: input.workspaceId,
           subjectId: personalSubjectId,
         })

@@ -1,6 +1,6 @@
 import {
   OAUTH_MAX_RESPONSE_BYTES,
-  readResponseJsonBounded,
+  readResponseTextBounded,
   validateHttpUrl,
 } from "@opengeni/network";
 
@@ -13,8 +13,9 @@ import {
   XAI_OAUTH_SCOPES,
   XAI_TOKEN_URL,
 } from "./constants";
-import { currentXaiClientVersion } from "./client-version";
+import { sendWithXaiClientVersion } from "./client-version-request";
 import {
+  XaiSubscriptionClientOutdatedError,
   XaiSubscriptionError,
   XaiSubscriptionReloginRequired,
   XaiSubscriptionTransientError,
@@ -59,16 +60,15 @@ type XaiOAuthOptions = {
   clientId?: string;
   deviceAuthorizationUrl?: string;
   tokenUrl?: string;
-  userinfoUrl?: string;
   timeoutMs?: number;
 };
 
-function oauthHeaders(): Headers {
+function oauthHeaders(clientVersion: string): Headers {
   return new Headers({
     accept: "application/json",
     "content-type": "application/x-www-form-urlencoded",
-    "user-agent": `opengeni/${currentXaiClientVersion()}`,
-    "x-grok-client-version": currentXaiClientVersion(),
+    "user-agent": `opengeni/${clientVersion}`,
+    "x-grok-client-version": clientVersion,
     "x-grok-client-surface": "headless",
   });
 }
@@ -109,24 +109,33 @@ function validateVerificationUri(uri: string): string {
 async function boundedFetchJson(
   label: string,
   input: string,
-  init: RequestInit,
+  init: Omit<RequestInit, "headers"> & { headers: (clientVersion: string) => Headers },
   options: Pick<XaiOAuthOptions, "fetch" | "timeoutMs">,
 ): Promise<{ response: Response; body: Record<string, unknown> }> {
   const fetchImpl = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? XAI_OAUTH_OPERATION_TIMEOUT_MS;
   const fetched = await runBoundedXaiOperation(async (signal) => {
-    const response = await fetchImpl(input, { ...init, signal });
-    const body = await readResponseJsonBounded<Record<string, unknown>>(
-      response,
-      OAUTH_MAX_RESPONSE_BYTES,
-      label,
-      { signal },
+    const response = await sendWithXaiClientVersion(
+      async (clientVersion) =>
+        await fetchImpl(input, { ...init, headers: init.headers(clientVersion), signal }),
     );
-    return { response, body };
+    const text = await readResponseTextBounded(response, OAUTH_MAX_RESPONSE_BYTES, label, {
+      signal,
+    });
+    // A refused client version says nothing about the account, so it must
+    // not be read as an expired sign-in.
+    const outdated = response.ok
+      ? null
+      : XaiSubscriptionClientOutdatedError.fromText(text, response.status);
+    if (outdated) return { outdated };
+    return { response, body: JSON.parse(text) as Record<string, unknown> };
   }, timeoutMs);
   if (!fetched.ok) {
     throw new XaiSubscriptionTransientError(`xAI ${label} ${fetched.reason}`);
   }
+  // The bounded operation reports any throw as a network error, so this
+  // refusal leaves it as a value.
+  if ("outdated" in fetched.value) throw fetched.value.outdated;
   return fetched.value;
 }
 
@@ -136,7 +145,7 @@ export async function requestXaiDeviceCode(options: XaiOAuthOptions = {}): Promi
     options.deviceAuthorizationUrl ?? XAI_DEVICE_AUTHORIZATION_URL,
     {
       method: "POST",
-      headers: oauthHeaders(),
+      headers: oauthHeaders,
       body: new URLSearchParams({
         client_id: options.clientId ?? XAI_OAUTH_CLIENT_ID,
         scope: XAI_OAUTH_SCOPES.join(" "),
@@ -188,7 +197,7 @@ export async function pollXaiDeviceCode(
     options.tokenUrl ?? XAI_TOKEN_URL,
     {
       method: "POST",
-      headers: oauthHeaders(),
+      headers: oauthHeaders,
       body: new URLSearchParams({
         grant_type: XAI_DEVICE_CODE_GRANT_TYPE,
         client_id: options.clientId ?? XAI_OAUTH_CLIENT_ID,
@@ -229,7 +238,7 @@ export async function refreshXaiToken(
     options.tokenUrl ?? XAI_TOKEN_URL,
     {
       method: "POST",
-      headers: oauthHeaders(),
+      headers: oauthHeaders,
       body: new URLSearchParams({
         grant_type: "refresh_token",
         refresh_token: refreshToken,

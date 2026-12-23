@@ -367,6 +367,81 @@ describe("the standard approval card on React Native", () => {
     expect(button("Decline all")).toBeDefined();
   });
 
+  // A held press runs whatever its button does when the finger lifts, and ends
+  // when its button goes: another request must never keep the same button.
+  test("another question or other arguments on the same call draw new buttons", async () => {
+    const asks = (round: number): PendingApproval => ({
+      ...item("a"),
+      elicitation: {
+        server: "Example mail",
+        round,
+        requests: [
+          {
+            id: "confirm",
+            message: `Archive batch ${round}?`,
+            requestedSchema: { type: "object", properties: {} },
+          },
+        ],
+      },
+    });
+    mounted = await renderComponent(strip([asks(1)]));
+    await flush();
+    const pressed = button("Allow")!;
+    // The same question told again keeps its button, and a press on it.
+    await mounted.rerender(strip([asks(1)]));
+    expect(button("Allow")).toBe(pressed);
+    await mounted.rerender(strip([asks(2)]));
+    await flush();
+    expect(button("Allow")).toBeDefined();
+    expect(pressed.isConnected).toBe(false);
+
+    await mounted.rerender(strip([item("a")]));
+    await flush();
+    const decline = button("Decline")!;
+    await mounted.rerender(strip([{ ...item("a"), arguments: { query: "label:invoices" } }]));
+    await flush();
+    expect(button("Decline")).toBeDefined();
+    expect(decline.isConnected).toBe(false);
+  });
+
+  test("Decline keeps its button, and a press on it, while the review loads in", async () => {
+    let settle: (value: ToolActionReview) => void = () => {};
+    const loading = new Promise<ToolActionReview>((resolve) => (settle = resolve));
+    mounted = await renderComponent(
+      createElement(ApprovalStrip, {
+        approvals: [item("a")],
+        loadReview: () => loading,
+        onDecide: async () => {},
+      }),
+    );
+    const decline = button("Decline")!;
+    await act(async () => settle(review("a")));
+    await flush();
+    expect(button("Archive")!.disabled).toBe(false);
+    expect(button("Decline")).toBe(decline);
+  });
+
+  test("Approve all and Decline all are new buttons once they decide other actions", async () => {
+    // One loader throughout, so nothing is read again in between.
+    const loadReview = async (approval: PendingApproval) =>
+      review(approval.id, { consequenceKind: undefined });
+    const waiting = (...ids: string[]) =>
+      createElement(ApprovalStrip, {
+        approvals: ids.map(item),
+        loadReview,
+        onDecide: async () => {},
+      });
+    mounted = await renderComponent(waiting("a", "b", "c"));
+    await flush();
+    const all = () => buttons().filter((entry) => / all\b/u.test(entry.textContent ?? ""));
+    const pressed = all();
+    expect(pressed.length).toBe(2);
+    await mounted.rerender(waiting("b", "c"));
+    await flush();
+    expect(all().length).toBe(2);
+    for (const entry of pressed) expect(entry.isConnected).toBe(false);
+  });
+
   test("a bulk run skips an action that changed after Approve all was pressed", async () => {
     const sent: string[] = [];
     let release: (() => void) | null = null;

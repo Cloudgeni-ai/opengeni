@@ -11,8 +11,8 @@ import {
   XAI_VIDEO_POLL_REQUEST_TIMEOUT_MS,
   XAI_VIDEO_START_TIMEOUT_MS,
 } from "./constants";
-import { currentXaiClientVersion } from "./client-version";
-import { XaiSubscriptionError } from "./errors";
+import { sendWithXaiClientVersion } from "./client-version-request";
+import { XaiSubscriptionClientOutdatedError, XaiSubscriptionError } from "./errors";
 import type { XaiFetchLike } from "./fetch";
 import type { XaiSubscriptionTokenSnapshot } from "./request-context";
 
@@ -47,18 +47,21 @@ export async function startXaiSubscriptionVideoWithBody(input: {
   const fetchImpl = input.fetch ?? defaultVideoFetch;
   const baseUrl = (input.baseUrl ?? XAI_PUBLIC_API_BASE_URL).replace(/\/+$/, "");
   const request = async (token: XaiSubscriptionTokenSnapshot) =>
-    await fetchWithDeadline(
-      fetchImpl,
-      `${baseUrl}/videos/generations`,
-      {
-        method: "POST",
-        redirect: "error",
-        headers: publicVideoHeaders(token, input.sessionId, true),
-        body: JSON.stringify(input.body),
-        ...(input.signal ? { signal: input.signal } : {}),
-      },
-      XAI_VIDEO_START_TIMEOUT_MS,
-      input.signal ?? AbortSignal.timeout(XAI_VIDEO_START_TIMEOUT_MS),
+    await sendWithXaiClientVersion(
+      async (clientVersion) =>
+        await fetchWithDeadline(
+          fetchImpl,
+          `${baseUrl}/videos/generations`,
+          {
+            method: "POST",
+            redirect: "error",
+            headers: publicVideoHeaders(token, input.sessionId, true, clientVersion),
+            body: JSON.stringify(input.body),
+            ...(input.signal ? { signal: input.signal } : {}),
+          },
+          XAI_VIDEO_START_TIMEOUT_MS,
+          input.signal ?? AbortSignal.timeout(XAI_VIDEO_START_TIMEOUT_MS),
+        ),
     );
   let response = await request(await input.getToken());
   if (response.status === 401) {
@@ -94,17 +97,20 @@ export async function getXaiSubscriptionVideoStatus(input: {
   const fetchImpl = input.fetch ?? defaultVideoFetch;
   const baseUrl = (input.baseUrl ?? XAI_PUBLIC_API_BASE_URL).replace(/\/+$/, "");
   const request = async (token: XaiSubscriptionTokenSnapshot) =>
-    await fetchWithDeadline(
-      fetchImpl,
-      `${baseUrl}/videos/${encodeURIComponent(input.providerJobId)}`,
-      {
-        method: "GET",
-        redirect: "error",
-        headers: publicVideoHeaders(token, input.sessionId, false),
-        ...(input.signal ? { signal: input.signal } : {}),
-      },
-      XAI_VIDEO_POLL_REQUEST_TIMEOUT_MS,
-      input.signal ?? AbortSignal.timeout(XAI_VIDEO_POLL_REQUEST_TIMEOUT_MS),
+    await sendWithXaiClientVersion(
+      async (clientVersion) =>
+        await fetchWithDeadline(
+          fetchImpl,
+          `${baseUrl}/videos/${encodeURIComponent(input.providerJobId)}`,
+          {
+            method: "GET",
+            redirect: "error",
+            headers: publicVideoHeaders(token, input.sessionId, false, clientVersion),
+            ...(input.signal ? { signal: input.signal } : {}),
+          },
+          XAI_VIDEO_POLL_REQUEST_TIMEOUT_MS,
+          input.signal ?? AbortSignal.timeout(XAI_VIDEO_POLL_REQUEST_TIMEOUT_MS),
+        ),
     );
   let response = await request(await input.getToken());
   if (response.status === 401) {
@@ -147,12 +153,13 @@ function publicVideoHeaders(
   token: XaiSubscriptionTokenSnapshot,
   sessionId: string | undefined,
   json: boolean,
+  clientVersion: string,
 ): Headers {
   return new Headers({
     accept: "application/json",
     authorization: `Bearer ${token.accessToken}`,
-    "user-agent": `opengeni/${currentXaiClientVersion()}`,
-    "x-grok-client-version": currentXaiClientVersion(),
+    "user-agent": `opengeni/${clientVersion}`,
+    "x-grok-client-version": clientVersion,
     "x-grok-client-identifier": "opengeni",
     "x-grok-client-mode": XAI_CLIENT_MODE,
     ...(sessionId ? { "x-grok-session-id": sessionId } : {}),
@@ -185,6 +192,8 @@ async function providerError(
     `xAI video ${phase} error`,
     { signal },
   ).catch(() => "");
+  const outdated = XaiSubscriptionClientOutdatedError.fromText(detail, response.status);
+  if (outdated) return outdated;
   return new XaiSubscriptionError(
     "provider_rejected",
     `xAI video ${phase} failed (${response.status})${detail ? `: ${detail.replace(/\s+/g, " ").trim().slice(0, 1_000)}` : ""}`,
