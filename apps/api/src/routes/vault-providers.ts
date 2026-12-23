@@ -77,6 +77,7 @@ import {
   linkProviderVault,
   preflightProviderVaultLink,
   listConnectionsMetadata,
+  listOrganizationVaults,
   listVaultsForSubject,
   revokeConnection,
   updateConnection,
@@ -818,6 +819,7 @@ export function registerVaultProviderRoutes(
       connectionId,
     );
     requireManageOnePasswordConnection(authorization, connection, metadata);
+    await requireLinkedVaultsWithinLimit(authorization, workspaceId, connectionId);
     if (connection.subjectId !== null && !isPersonalConnectionOwnerPrincipal(authorization)) {
       throw new HTTPException(403, {
         message: "Only a signed-in person can change a personal 1Password connection",
@@ -937,6 +939,7 @@ export function registerVaultProviderRoutes(
       connectionId,
     );
     requireManageOnePasswordConnection(authorization, connection, metadata);
+    await requireLinkedVaultsWithinLimit(authorization, workspaceId, connectionId);
     const context = vaultContextFor(authorization, workspaceId);
     const unlinkedVaultIds: string[] = [];
     try {
@@ -1144,6 +1147,7 @@ export function registerVaultProviderRoutes(
       const details = externalVaultConnectionDetails(connection.metadata)!;
       if (!canManageExternal(authorization, connection, details))
         throw new HTTPException(403, { message: "You cannot change this vault connection" });
+      await requireLinkedVaultsWithinLimit(authorization, workspaceId, connectionId);
       requireOwnership(authorization, details.ownership);
       const payload = await parseRequestJson(c, ReplaceVaultProviderCredentialsRequest);
       if (payload.credentials.provider !== details.provider)
@@ -1235,6 +1239,7 @@ export function registerVaultProviderRoutes(
       if (!canManageExternal(authorization, connection, details))
         throw new HTTPException(403, { message: "You cannot disconnect this vault connection" });
     }
+    await requireLinkedVaultsWithinLimit(authorization, workspaceId, connectionId);
     try {
       // Local unlink and credential revocation commit together; no vendor mutation.
       const unlinkedVaultIds = await db.transaction(async (tx) => {
@@ -1590,6 +1595,26 @@ export function registerVaultProviderRoutes(
       accountName: validated.accountName,
       operations: providerOperations(prepared.provider.capabilities()),
     };
+  }
+
+  /**
+   * Replacing or removing a connection's credential changes every organization
+   * vault linked through it, including the ones that don't reach this
+   * workspace, so a limited key or agent needs them all within its workspaces.
+   */
+  async function requireLinkedVaultsWithinLimit(
+    authorization: AccessGrantAuthorization,
+    workspaceId: string,
+    connectionId: string,
+  ): Promise<void> {
+    if (authorizationWorkspaceLimit(authorization).kind === "all" || !isAccountAdmin(authorization))
+      return;
+    const rows = await listOrganizationVaults(db, vaultContextFor(authorization, workspaceId), {
+      workspaceId,
+    });
+    for (const row of rows)
+      if (row.providerConnectionId === connectionId.toLowerCase())
+        requireOrganizationVaultWithinLimit(authorization, row.availability);
   }
 
   async function linkedVaultRows(

@@ -254,6 +254,7 @@ grant. A new operation ID is a new explicit grant, not a retry or automatic
 restoration of removed membership.
 
 For actual account-wide offboarding, the separate
-`updateExternalIdentityMembership` API requires `account:admin` and uses native
+`updateExternalIdentityMembership` API requires `account:admin` on a key for
+every workspace, and uses native
 organization lifecycle/retention. Do not offboard an entire external identity to
 remove it from one customer workspace.

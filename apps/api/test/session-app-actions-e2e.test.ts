@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { AccessGrant } from "@opengeni/contracts";
-import { turnAppActionGrant } from "@opengeni/core";
+import type { AccessContext, AccessGrant } from "@opengeni/contracts";
+import { type AccessGrantAuthorization, turnAppActionGrant } from "@opengeni/core";
 import {
   beginConnectorActionExecution,
   claimSessionWorkForAttempt,
@@ -21,6 +21,8 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 
+import { authorizationContexts } from "../../../packages/core/src/access/access-context";
+import { delegatedHumanContexts } from "../../../packages/core/src/access/delegated-human";
 import { createApp } from "../src/app";
 import {
   createSessionAdminReach,
@@ -350,27 +352,41 @@ describe("app actions in an ordinary chat end to end", () => {
     await embedded.allow("call-embed-invite", ownerInvite);
     const embeddedInvite = await embedded.call(ownerInvite);
     expect(textOf(embeddedInvite)).toStartWith("Nothing was run: this chat was opened through");
-    // A message sent with a key or token reads only this chat's workspace, so
-    // organization-wide Console data stays closed to it, whatever it may do.
+    // A token that holds organization administration still reads what it covers.
     const console_ = {
       id: "listConsoleSessions",
       pathParameters: { organizationId },
       query: {},
     };
     const administrator = { ...embedToken, permissions: ["workspace:admin"] } as AccessGrant;
-    const throughToken = await chatTurn(
-      turnAppActionGrant({
+    const sentWith = async (workspaceIds: string[] | null) => {
+      const authorization: AccessGrantAuthorization = {
+        ...embedAuthorization,
         grant: administrator,
-        authorization: {
-          ...embedAuthorization,
+        accountGrant: { ...embedAuthorization.accountGrant, permissions: ["account:admin"] },
+      };
+      const context = {} as AccessContext;
+      authorizationContexts.set(authorization, context);
+      delegatedHumanContexts.set(context, {
+        organizationId,
+        subjectId,
+        permissions: ["account:admin"],
+        workspaceScope: workspaceIds ? { kind: "selected", workspaceIds } : { kind: "all" },
+      });
+      return await chatTurn(
+        turnAppActionGrant({
           grant: administrator,
-          accountGrant: { ...embedAuthorization.accountGrant, permissions: ["account:admin"] },
-        },
-        delegatedSignInChangesEnabled: false,
-        workspaceSettings: false,
-      }),
-    );
-    expect(JSON.parse(textOf(await throughToken.call(console_)))).toMatchObject({ status: 403 });
+          authorization,
+          delegatedSignInChangesEnabled: false,
+          workspaceSettings: false,
+        }),
+      );
+    };
+    const throughToken = await sentWith(null);
+    expect(JSON.parse(textOf(await throughToken.call(console_)))).toMatchObject({ status: 200 });
+    // One limited to selected workspaces doesn't.
+    const throughLimited = await sentWith([workspaceId]);
+    expect(JSON.parse(textOf(await throughLimited.call(console_)))).toMatchObject({ status: 403 });
     expect(JSON.parse(textOf(await call(console_)))).toMatchObject({ status: 200 });
     expect(await invitations()).toHaveLength(1);
 

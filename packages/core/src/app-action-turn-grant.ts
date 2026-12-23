@@ -6,7 +6,10 @@ import {
   delegatedHumanAccessSetting,
   workspaceExternalPersonProofs,
 } from "./access/delegated-human";
-import { delegatedHumanWorkspaceLimit } from "./access/workspace-limit";
+import {
+  authorizationWorkspaceLimit,
+  delegatedHumanWorkspaceLimit,
+} from "./access/workspace-limit";
 
 /** The person's personal key or connected agent, limited to selected workspaces. */
 function sentWithLimitedCredential(authorization: AccessGrantAuthorization): boolean {
@@ -39,6 +42,8 @@ function sentWithLimitedCredential(authorization: AccessGrantAuthorization): boo
  *   change this workspace's settings (`workspaceSettings`, from
  *   workspaceSettingsAuthorized): a Personal workspace's owner holds no
  *   admin grant there, but configures it like one, and so does their chat.
+ * - A credential limited to selected workspaces never passes on
+ *   `account:admin`, which reads every workspace (Console, for example).
  */
 export function turnAppActionGrant(input: {
   grant: AccessGrant;
@@ -64,6 +69,7 @@ export function turnAppActionGrant(input: {
   const signedIn =
     authorization.canonicalManagedHumanSession || authorization.canonicalLocalHumanSession;
   const account = authorization.accountGrant;
+  const limited = authorizationWorkspaceLimit(authorization).kind === "selected";
   return {
     subjectId: grant.subjectId,
     changes:
@@ -72,11 +78,12 @@ export function turnAppActionGrant(input: {
         : "none",
     permissions: Permission.options.filter(
       (permission) =>
-        hasPermission(grant.permissions, permission, grant.permissionMode) ||
-        (account !== null &&
-          account.accountId === grant.accountId &&
-          hasLiteralPermission(account.permissions, permission)) ||
-        (permission === "workspace:admin" && input.workspaceSettings),
+        !(limited && permission === "account:admin") &&
+        (hasPermission(grant.permissions, permission, grant.permissionMode) ||
+          (account !== null &&
+            account.accountId === grant.accountId &&
+            hasLiteralPermission(account.permissions, permission)) ||
+          (permission === "workspace:admin" && input.workspaceSettings)),
     ),
   };
 }

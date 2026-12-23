@@ -1733,8 +1733,9 @@ manages only those workspaces, their members and budgets, and invites people
 only to them, as members. Console, tool servers, moving running chats,
 organization membership, and saving organization Skills and documents cover every
 workspace, so they need a credential for every workspace. A person signed in,
-and a change they confirm in their own chat, are not limited this way; app
-actions that only read, in a chat whose sender isn't signed in to the app, are.
+and a change they confirm in their own chat, are not limited this way. A chat
+message sent with a limited credential passes on neither app-action changes nor
+organization administration.
 
 Organization settings that aren't about which workspaces something reaches
 (name, retention, privacy, residency, single sign-on, model providers) follow

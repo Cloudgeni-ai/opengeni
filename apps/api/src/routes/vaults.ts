@@ -196,8 +196,14 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
     // Without organization administration the service refuses these changes.
     if (limit.kind === "all" || !actor.accountAdmin) return;
     const { vaults: organizationVaults } = await vaults().listOrganization(actor, workspaceId);
-    const stored = organizationVaults.find((vault) => vault.id === vaultId);
-    if (!stored) return;
+    // The database reads the id in any letter case.
+    const id = vaultId.toLowerCase();
+    const stored = organizationVaults.find((vault) => vault.id === id);
+    if (!stored) {
+      // A workspace or Only me vault has no organization reach to check.
+      if ((await vaults().list(actor, workspaceId)).some((vault) => vault.id === id)) return;
+      throw new VaultError("vault_not_found", "vault not found", { vaultId });
+    }
     requireAvailabilityWithinLimit(
       limit,
       [

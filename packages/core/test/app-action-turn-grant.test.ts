@@ -127,6 +127,32 @@ test("a person's own key or agent limited to selected workspaces never turns cha
   expect(sentWith({ kind: "selected", workspaceIds: ["ws-1"] }, true)).toBe("confirm");
 });
 
+test("a credential limited to selected workspaces passes on no organization administration", () => {
+  const value = grant();
+  const permissionsWith = (workspaceScope: DelegatedHumanAuthorization["workspaceScope"]) => {
+    const request = authorization(value, {
+      accountGrant: {
+        accountId: "org-1",
+        subjectId: member,
+        permissions: ["account:admin", "billing:read"],
+      },
+    });
+    const context = {} as Parameters<typeof delegatedHumanContexts.set>[0];
+    authorizationContexts.set(request, context);
+    delegatedHumanContexts.set(context, { workspaceScope } as DelegatedHumanAuthorization);
+    return turnAppActionGrant({
+      grant: value,
+      authorization: request,
+      delegatedSignInChangesEnabled: false,
+      workspaceSettings: false,
+    })?.permissions;
+  };
+  const limited = permissionsWith({ kind: "selected", workspaceIds: ["ws-1"] });
+  expect(limited).not.toContain("account:admin");
+  expect(limited).toContain("billing:read");
+  expect(permissionsWith({ kind: "all" })).toContain("account:admin");
+});
+
 test("workspace settings are recorded exactly when the request itself could change them", () => {
   // A Personal workspace's owner holds no admin grant there but configures it:
   // their chat records workspace:admin, and nothing else is added.

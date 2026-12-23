@@ -84,8 +84,8 @@ export type OrganizationActionContext = {
    */
   outsideAgent?: OutsideAgentReach;
   /**
-   * The caller is a person acting from their own chat, whose changes they
-   * confirm there, not a credential they limited to selected workspaces.
+   * The caller is a person acting from their own chat, not a credential they
+   * limited to selected workspaces.
    * Trusted server state only.
    */
   personInChat?: boolean;

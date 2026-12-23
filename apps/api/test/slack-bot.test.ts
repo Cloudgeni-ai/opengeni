@@ -203,6 +203,8 @@ describe("organization bot posting from ordinary chats", () => {
     ])
       expect(await limitedPut(body)).toEqual([403, true]);
     expect(await limitedPut({ enabled: false, workspaceIds: [] })).toEqual([200, false]);
+    // Omitted workspaces keep the chosen ones, so turning it on reaches no more.
+    expect(await limitedPut({ enabled: true })).toEqual([200, false]);
     expect((await put({ enabled: true, workspaceIds: [f.target.workspaceId] })).status).toBe(200);
     const prepared = await prepareSlackBotPost({
       db: client.db,

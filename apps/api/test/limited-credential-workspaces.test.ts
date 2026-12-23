@@ -73,6 +73,7 @@ beforeAll(async () => {
       environmentsEncryptionKey: randomBytes(32).toString("base64"),
       publicBaseUrl: origin,
       sandboxBackend: "none",
+      onePasswordFakeTokens: true,
       orgAgentsAccountIds: ["*"],
     }),
     db: client.db,
@@ -266,6 +267,47 @@ const provider = (
 });
 
 describe("credentials limited to selected workspaces", () => {
+  test("a vault connection changes only when every vault it links stays in its workspaces", async () => {
+    const limited = await personalKey(selected(inside));
+    const at = `/v1/workspaces/${inside}`;
+    // Built at runtime so no token-shaped literal sits in the source.
+    const token = ["ops", "fake", "healthy"].join("_");
+    const installed = await signedIn("POST", `${at}/connections/1password/install`, {
+      token,
+      ownership: "organization",
+    });
+    expect(installed.status, JSON.stringify(installed.body)).toBeLessThan(300);
+    const { connectionId } = installed.body;
+    const linked = await signedIn("POST", `${at}/vaults/link`, {
+      provider: "onepassword",
+      connectionId,
+      externalVaultId: installed.body.vaults[0].externalVaultId,
+      ownerKind: "organization",
+      mode: "read_only",
+    });
+    expect(linked.status, JSON.stringify(linked.body)).toBe(201);
+    // Set directly: the vault may not reach the workspace the request names.
+    const reachOf = (workspaceIds: string[] | null) =>
+      shared.admin`update vaults set allow_personal_workspaces = false,
+        allowed_workspace_ids = ${workspaceIds}::uuid[] where id = ${linked.body.id}`;
+    const connection = `${at}/connections/${connectionId}/1password`;
+    const generic = `${at}/vault-providers/connections/${connectionId}`;
+    for (const reach of [null, [outside], [inside, outside]]) {
+      await reachOf(reach);
+      expect(outcome(await limited("PUT", `${connection}/token`, { token }))).toEqual(LIMITED);
+      expect(outcome(await limited("DELETE", connection))).toEqual(LIMITED);
+      expect(outcome(await limited("DELETE", generic))).toEqual(LIMITED);
+    }
+    const [kept] = await shared.admin`select status from connections
+      where id = ${connectionId}`;
+    expect(kept!.status).toBe("active");
+    await reachOf([inside]);
+    expect((await limited("PUT", `${connection}/token`, { token })).status).toBe(200);
+    const gone = await limited("DELETE", connection);
+    expect(gone.status, JSON.stringify(gone.body)).toBe(200);
+    expect(gone.body.unlinkedVaultIds).toEqual([linked.body.id]);
+  }, 60_000);
+
   test("an agent or personal key gives organization keys only within its workspaces", async () => {
     const mint = (caller: Caller, scope: OrganizationWorkspaceScope) =>
       caller("POST", `${base()}/api-keys`, keyPolicy(["workspace:read", "sessions:read"], scope));
@@ -675,8 +717,14 @@ describe("credentials limited to selected workspaces", () => {
       vault({ allowedWorkspaceIds: [outside], allowPersonalWorkspaces: false }),
     );
     expect([wide.status, hidden.status]).toEqual([201, 201]);
-    for (const made of [wide, hidden]) {
-      const path = `${vaults}/${made.body.id}`;
+    // The database reads an id in any letter case, so the limit does too.
+    for (const [made, id] of [
+      [wide, wide.body.id],
+      [wide, wide.body.id.toUpperCase()],
+      [hidden, hidden.body.id],
+      [hidden, hidden.body.id.toUpperCase()],
+    ] as const) {
+      const path = `${vaults}/${id}`;
       expect(
         outcome(
           await limited("PATCH", path, {
@@ -689,6 +737,20 @@ describe("credentials limited to selected workspaces", () => {
         LIMITED,
       );
     }
+    const missing = `${vaults}/${crypto.randomUUID()}`;
+    expect((await limited("DELETE", missing, { confirmName: "Gone" })).status).toBe(404);
+    const workspaceVault = await limited("POST", vaults, {
+      name: `Vault ${crypto.randomUUID().slice(0, 8)}`,
+      ownerKind: "workspace",
+    });
+    expect(workspaceVault.status, JSON.stringify(workspaceVault.body)).toBe(201);
+    expect(
+      (
+        await limited("DELETE", `${vaults}/${workspaceVault.body.id}`, {
+          confirmName: workspaceVault.body.name,
+        })
+      ).status,
+    ).toBe(204);
     const listed = async (caller: Caller) =>
       (await caller("GET", `/v1/workspaces/${inside}/organization-vaults`)).body.vaults.map(
         ({ id }: { id: string }) => id,

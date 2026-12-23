@@ -159,7 +159,9 @@ export function registerSlackBotAccessRoutes(app: Hono, deps: ApiRouteDeps): voi
           workspaceId: grant.workspaceId,
           connectionId: connectionId.data,
         });
-        for (const sharing of [stored, request.data])
+        // Omitted workspaces keep the chosen ones, as the database does.
+        const requested = { workspaceIds: stored.workspaceIds, ...request.data };
+        for (const sharing of [stored, requested])
           requireReachWithinLimit(
             limit,
             sharing.enabled ? (sharing.workspaceIds ?? null) : [],
