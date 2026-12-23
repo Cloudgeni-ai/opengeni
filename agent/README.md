@@ -12,7 +12,7 @@ which installed machines and release tooling depend on. Older text in this
 directory that says "the agent" means the Runner.
 
 **How the control plane treats a Connected Machine** (canonical:
-[`../docs/architecture.md`](../docs/architecture.md) §3.8 and [`../AGENTS.md`](../AGENTS.md)):
+[`../docs/architecture.md`](../docs/architecture.md) §3.8 and [`../docs/rules/connected-machines.md`](../docs/rules/connected-machines.md)):
 a machine-targeted turn runs on this agent **directly** — the control plane
 establishes the session on the machine and does **not** create, lease, or bill a
 cloud box for it. It ships no durable Opengeni credential or platform Git setup,

@@ -3669,7 +3669,7 @@ PRs. First require the exact-head trusted full CI, `PR CI` (which
 `open-version-pr.yml` dispatches on the exact head), current-base source
 admission and release-head retention evidence described above. Also run the
 full relevant VM tests, obtain independent review, and post the genuine exact-head
-evidence comment required by `AGENTS.md`; bot-created PRs have no exemption.
+evidence comment; bot-created PRs have no exemption.
 The existing workflows create/update and validate Version PRs, but do not merge
 them automatically or fabricate that comment. The batcher tests it in a batch of
 its own and lands it as a merge commit; observe the actual landed merge SHA. A
