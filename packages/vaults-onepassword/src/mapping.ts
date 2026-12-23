@@ -1,11 +1,10 @@
-import { standardVaultFieldName, vaultItemCategoryToken } from "@opengeni/contracts";
+import { standardVaultFieldName, VAULT_LIMITS, vaultItemCategoryToken } from "@opengeni/contracts";
 import {
   decodeItemTypeMarker,
   encodeItemTypeMarker,
   isItemTypeMarkerName,
   nameKey,
   providerUsernameHint,
-  safeFieldName,
   safeSecretName,
   uniqueName,
   VAULT_TYPE_MARKER_FIELD,
@@ -168,6 +167,26 @@ function fieldExternalId(field: SdkItemField, duplicateIds: Set<string>): string
     : field.id;
 }
 
+// Saved references select a field by name (`vault/item/field`), and every sync
+// recomputes the mirror's names from this listing and binds each name to the
+// field listed under it. Field names therefore stay exactly what earlier
+// versions listed: de-duplicated while U+0080-U+009F are still in them, which
+// the mirror then turns into "-" and de-duplicates again. Replacing them here
+// first, as `safeFieldName` does, renumbers such fields, so a saved reference
+// could read a different field after a sync, or after a deploy or rollback
+// between versions.
+// oxlint-disable-next-line no-control-regex
+const FIELD_NAME_FORBIDDEN_CHARS = /[/{}#\\\u0000-\u001f\u007f]/g;
+
+function listedFieldName(raw: string, fallback: string): string {
+  const max = VAULT_LIMITS.nameMaxChars;
+  let name = raw.replace(FIELD_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max).trim();
+  if (!name)
+    name = fallback.replace(FIELD_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max) || "item";
+  if (/^id:/i.test(name)) name = `id-${name.slice(3)}`;
+  return nameKey(name) === "otp" ? "otp-code" : name;
+}
+
 /** Deterministic projection of an item's fields; values are never copied out. */
 export function mapItemFields(item: SdkItem): MappedField[] {
   const seen = new Set<string>();
@@ -188,7 +207,7 @@ export function mapItemFields(item: SdkItem): MappedField[] {
       source: "field",
       field,
       externalFieldId,
-      name: uniqueName(safeFieldName(field.title, field.id), taken),
+      name: uniqueName(listedFieldName(field.title, field.id), taken),
       kind,
     });
     // 1Password derives an SSH key's public key and fingerprint; both read as text.
@@ -227,7 +246,7 @@ export function mapItemFields(item: SdkItem): MappedField[] {
       source: "file",
       file: file.attributes,
       externalFieldId: `${FILE_FIELD_PREFIX}${file.attributes.id}`,
-      name: uniqueName(safeFieldName(file.attributes.name, file.attributes.id), taken),
+      name: uniqueName(listedFieldName(file.attributes.name, file.attributes.id), taken),
       kind: "file",
     });
   }
