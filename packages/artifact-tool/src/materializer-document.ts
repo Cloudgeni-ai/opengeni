@@ -172,7 +172,9 @@ function serializeNativeDocument(session: NativeDocumentSession): SerializedDocu
     return {
       id: sectionId,
       startBlockIndex: section.startBlockIndex,
-      ...(section.titlePage ? { titlePage: true } : {}),
+      // Always explicit: the reference model derives a missing setting from the
+      // stories, which would switch a disabled first-page header back on.
+      titlePage: section.titlePage,
       page: pageGeometry(section.page),
       headers: { default: story("header", 0), first: story("header", 1), even: story("header", 2) },
       footers: { default: story("footer", 0), first: story("footer", 1), even: story("footer", 2) },
@@ -232,8 +234,8 @@ function serializeNativeDocument(session: NativeDocumentSession): SerializedDocu
     revision: Number(
       summaryItem.revision > BigInt(Number.MAX_SAFE_INTEGER) ? 0n : summaryItem.revision,
     ),
-    ...(summaryItem.evenAndOddHeaders ? { evenAndOddHeaders: true } : {}),
-    ...(summaryItem.trackRevisions ? { trackRevisions: true } : {}),
+    evenAndOddHeaders: summaryItem.evenAndOddHeaders,
+    trackRevisions: summaryItem.trackRevisions,
     page: pageGeometry(summaryItem.page),
     blocks,
     sections,

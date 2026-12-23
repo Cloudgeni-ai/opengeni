@@ -603,6 +603,31 @@ describe("compiled native artifact materializer: documents and presentations", (
     });
   }, 60_000);
 
+  test("materializes documents whose first-page or even-page header is switched off", async () => {
+    const source = nativeDocumentFixture((document) => {
+      const section = document.sections.items[0]!;
+      section.headers.first.addParagraph("Cover");
+      section.headers.even.addParagraph("Even");
+      section.setTitlePage(false);
+      document.setEvenAndOddHeaders(false);
+      const block = document.blocks.addParagraph("Pending change");
+      document.changes.add({ block, start: 0, end: 7 }, "insert", "Author");
+      document.setTrackRevisions(false);
+    });
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "document", "docx"), source.snapshot),
+    );
+    const output = parseFrame(materialized.stdout);
+    expect(output.metadata).toMatchObject({ format: "docx" });
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    const restored = await ReferenceDocumentFile.importDocx(output.payload.slice().buffer);
+    expect(restored.sections.items[0]!.titlePage).toBe(false);
+    expect(restored.evenAndOddHeaders).toBe(false);
+    expect(restored.trackRevisions).toBe(false);
+  }, 60_000);
+
   test("materializes a native presentation as PPTX and independently verifies it", async () => {
     const source = presentationFixture();
     const materialized = await invoke(
@@ -863,6 +888,17 @@ describe("compiled native artifact materializer: documents and presentations", (
     }
   }, 60_000);
 });
+
+function nativeDocumentFixture(author: (document: ProductionDocument) => void): Fixture {
+  configureNativeFacade();
+  const document = ProductionDocument.create();
+  try {
+    author(document);
+    return nativeFixture(getArtifactCompositeDiagnostics(document), 1);
+  } finally {
+    disposeArtifact(document);
+  }
+}
 
 function documentFixture(): Fixture {
   configureNativeFacade();
