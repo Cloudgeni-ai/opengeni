@@ -404,9 +404,18 @@ test("another trigger can't delete a run's evidence as if its chat were deleted"
   await work(ctx, finished.sessionId);
   const open = await fire(ctx);
   // As deep as a foreign key's delete, by an owner without row security.
-  const nested = async (run: { runId: string; sessionId: string }, chat: "kept" | "gone") =>
+  // The fence itself is owned by the role bound by row security, or by one exempt from it.
+  const nested = async (
+    run: { runId: string; sessionId: string },
+    chat: "kept" | "gone",
+    fenceOwner: "bound" | "exempt",
+  ) =>
     await refusal(
       shared.admin.begin(async (sql) => {
+        if (fenceOwner === "exempt") {
+          await sql`alter function fence_scheduled_occurrence_evidence_delete() owner to current_user`;
+          await sql`alter table session_system_updates owner to current_user`;
+        }
         await sql`select set_config('opengeni.session_variable_set_attachments_v1', '1', true)`;
         await sql.unsafe("create temporary table nested_delete (run_id uuid) on commit drop");
         await sql.unsafe(`create function pg_temp.nested_delete() returns trigger language plpgsql
@@ -425,8 +434,10 @@ test("another trigger can't delete a run's evidence as if its chat were deleted"
       }),
     );
   const refused = { code: "42501", message: "scheduled occurrence evidence cannot be deleted" };
-  expect(await nested(finished, "kept")).toMatchObject(refused);
-  expect(await nested(open, "gone")).toMatchObject(refused);
+  for (const fenceOwner of ["bound", "exempt"] as const) {
+    expect(await nested(finished, "kept", fenceOwner)).toMatchObject(refused);
+    expect(await nested(open, "gone", fenceOwner)).toMatchObject(refused);
+  }
   expect((await evidence(finished.runId)).updates).toBe(1);
   expect((await evidence(open.runId)).updates).toBe(1);
 });
