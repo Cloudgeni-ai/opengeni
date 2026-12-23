@@ -33,6 +33,7 @@ import {
 } from "../src/canonical-human-identities";
 import {
   acquireOwnerPostureDatabase,
+  documentedCheck,
   ownerPostures,
   readAccountState,
   stateDifference,
@@ -294,7 +295,7 @@ async function organization(client: DbClient) {
     other,
     membership,
     names,
-    chats: { running, queued, appChat, appQueued, shared, othersPrivate },
+    chats: { running, queued, personalChat, appChat, appQueued, shared, othersPrivate },
     name,
   };
 }
@@ -607,4 +608,129 @@ describe("a membership command does the same whether or not its owner bypasses r
       120_000,
     );
   }
+});
+
+// What docs/deployment.md tells an operator to do about people whose private
+// chats a command before 2121 skipped.
+describe("a member an earlier release suspended or offboarded without their private chats", () => {
+  const claimGrant = { operation: "access_change", capability: "visibility:public.sessions" };
+  const asBefore2121 = async (
+    client: DbClient,
+    org: Organization,
+    kind: "suspend" | "offboard",
+  ) => {
+    const removed = await database.admin`
+      delete from opengeni_private.maintenance_claim_grants
+      where operation = ${claimGrant.operation} and capability = ${claimGrant.capability}
+      returning 1`;
+    expect(removed).toHaveLength(1);
+    try {
+      await transition(client, org, kind);
+    } finally {
+      await database.admin`
+        insert into opengeni_private.maintenance_claim_grants ${database.admin(claimGrant)}`;
+    }
+  };
+  const stillOpen = async (org: Organization) =>
+    (await documentedCheck(database.admin, "People suspended or offboarded before 2121")).filter(
+      (row) => row.account_id === org.accountId,
+    );
+  const skipped = (org: Organization, status: string) => ({
+    account_id: org.accountId,
+    membership_id: org.membership.id,
+    status,
+    still_open: { calls: 5, goals: 5, schedules: 2, turns: 11, updates: 5 },
+  });
+  /** Whether the next turn of a chat can start, without starting it. */
+  const start = async (client: DbClient, chat: { id: string; workspaceId: string }) => {
+    const undo = new Error("undo");
+    let action = "";
+    try {
+      await client.db.transaction(async (tx) => {
+        action = (
+          await claimSessionWorkForAttempt(tx as never, chat.workspaceId, {
+            sessionId: chat.id,
+            workflowId: `session-${chat.id}`,
+            workflowRunId: crypto.randomUUID(),
+            attemptId: crypto.randomUUID(),
+            dispatchId: crypto.randomUUID(),
+            trigger: { kind: "next" },
+          })
+        ).action;
+        throw undo;
+      });
+    } catch (error) {
+      if (error === undo) return action;
+      let cause = error as Error;
+      while (cause.cause instanceof Error) cause = cause.cause;
+      return cause.message;
+    }
+  };
+
+  test("a command leaves nothing the check counts", async () => {
+    for (const posture of ownerPostures)
+      for (const kind of ["suspend", "offboard"] as const)
+        await underOwnerPosture(database, posture, async (client) => {
+          const org = await organization(client);
+          await transition(client, org, kind);
+          expect(await stillOpen(org)).toEqual([]);
+        });
+  }, 180_000);
+
+  test("reactivated and suspended again, or offboarded: nothing is left", async () => {
+    for (const again of [["reactivate", "suspend"], ["offboard"]] as const)
+      await underOwnerPosture(database, "nobypassrls", async (client) => {
+        const org = await organization(client);
+        await asBefore2121(client, org, "suspend");
+        expect(await stillOpen(org)).toEqual([skipped(org, "suspended")]);
+        for (const kind of again) await transition(client, org, kind);
+        expect(await stillOpen(org)).toEqual([]);
+      });
+  }, 180_000);
+
+  test("reactivated: only a turn in the Personal workspace could start", async () => {
+    await underOwnerPosture(database, "nobypassrls", async (client) => {
+      const org = await organization(client);
+      const { queued, appQueued, personalChat } = org.chats;
+      // The turn that ran when the person was suspended ended long ago.
+      await database.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update session_turns set status = 'cancelled', active_attempt_id = null
+          where id = ${personalChat.turnId}`;
+        await tx`update session_turn_attempts set state = 'closed', outcome = 'cancelled',
+          closed_at = now(), quiesced_at = now() where turn_id = ${personalChat.turnId}`;
+        await tx`update sessions set status = 'queued', active_turn_id = null
+          where id = ${personalChat.id}`;
+      });
+      await asBefore2121(client, org, "suspend");
+      const unseen = "preference snapshot requires exact immutable initiating-human authority";
+      for (const chat of [queued, appQueued, personalChat])
+        expect(await start(client, chat)).toBe(unseen);
+      await transition(client, org, "reactivate");
+      for (const chat of [queued, appQueued])
+        expect(await start(client, chat)).toBe(
+          "initiating human lacks target-workspace membership",
+        );
+      expect(await start(client, personalChat)).toBe("claimed");
+      await transition(client, org, "suspend");
+      expect(await stillOpen(org)).toEqual([]);
+      expect(await start(client, personalChat)).not.toBe("claimed");
+    });
+  }, 120_000);
+
+  test("offboarded: no membership command reaches the chats", async () => {
+    await underOwnerPosture(database, "nobypassrls", async (client) => {
+      const org = await organization(client);
+      await asBefore2121(client, org, "offboard");
+      for (const kind of ["suspend", "reactivate", "offboard"] as const)
+        await expect(transition(client, org, kind)).rejects.toThrow();
+      await removeWorkspaceMember(client.db, {
+        accountId: org.accountId,
+        workspaceId: org.workspaceId,
+        actorSubjectId: org.owner,
+        targetSubjectId: org.member,
+      });
+      expect(await stillOpen(org)).toEqual([skipped(org, "revoked")]);
+    });
+  }, 120_000);
 });

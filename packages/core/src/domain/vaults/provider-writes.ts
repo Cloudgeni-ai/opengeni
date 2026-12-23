@@ -231,15 +231,29 @@ function planFieldWrites(
   existing: readonly VaultFieldRow[],
 ): PlannedField[] {
   return fields.map((input) => {
-    const current = existing.find(
-      (field) =>
-        (input.fieldId !== undefined && field.id === input.fieldId) ||
-        secretNameKey(field.name) === secretNameKey(input.name),
-    );
+    const named = existing.find((field) => secretNameKey(field.name) === secretNameKey(input.name));
+    const byId = !creating && input.fieldId !== undefined;
+    const current = byId ? existing.find((field) => field.id === input.fieldId) : named;
+    // An id names the field to change; its name never picks another one.
+    if (byId && !current) {
+      throw new VaultError(
+        "vault_field_not_found",
+        `${input.name} is no longer a field of this item; reload and retry`,
+        { field: input.name, fieldId: input.fieldId, vaultId: vault.id },
+      );
+    }
+    if (byId && named && named !== current) {
+      throw new VaultError(
+        "vault_name_conflict",
+        `Another field of this item is named ${named.name}; reload and retry, or use another name`,
+        { field: input.name, fieldId: input.fieldId, vaultId: vault.id },
+      );
+    }
     const kind: VaultFieldKind = input.kind ?? current?.kind ?? defaultKind(type, input.name);
     const base: ProviderWriteField = {
       ...(current?.providerFieldRef ? { externalFieldId: current.providerFieldRef } : {}),
       name: input.name,
+      ...(byId && !named ? { renamed: true as const } : {}),
       kind,
     };
     if (input.restoreVersion !== undefined) {
