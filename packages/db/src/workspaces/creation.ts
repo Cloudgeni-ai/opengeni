@@ -1,15 +1,8 @@
 import type { Workspace } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import {
-  type Database,
-  rawRows,
-  setRlsContext,
-  setSubjectRlsContext,
-  withRlsContext,
-} from "../database";
+import { type Database, setRlsContext } from "../database";
 import { mapWorkspace, workspaceControlProjection, workspaceKindProjection } from "./rows";
-import { requireWorkspace } from "./workspaces";
 
 export async function createWorkspace(
   db: Database,
@@ -257,50 +250,5 @@ export async function ensureWorkspaceByExternalIdentity(
       ),
       created: false,
     };
-  });
-}
-
-/**
- * Create one shared workspace through the direct managed-human organization
- * control plane. Organization authority is rechecked inside the lifecycle
- * function, the operation id is replay-safe, and no operational
- * workspace_memberships row is created for the actor.
- */
-export async function createOrganizationSharedWorkspace(
-  db: Database,
-  input: {
-    organizationId: string;
-    actorSubjectId: string;
-    name: string;
-    slug?: string | null;
-    agentInstructions?: string | null;
-    operationId: string;
-  },
-): Promise<Workspace> {
-  return await db.transaction(async (tx) => {
-    const txDb = tx as unknown as Database;
-    return await withRlsContext(
-      txDb,
-      { accountId: input.organizationId, workspaceId: null },
-      async (scopedDb) => {
-        await setSubjectRlsContext(scopedDb, input.actorSubjectId);
-        const [result] = await rawRows<{ result: { workspaceId?: unknown } }>(
-          scopedDb,
-          sql`select create_organization_shared_workspace(
-            ${input.organizationId}::uuid,
-            ${input.actorSubjectId},
-            ${input.name},
-            ${input.slug ?? null},
-            ${input.agentInstructions ?? null},
-            ${input.operationId}::uuid
-          ) as result`,
-        );
-        const workspaceId = result?.result?.workspaceId;
-        if (typeof workspaceId !== "string") {
-          throw new Error("Organization shared-workspace creation returned no workspace id");
-        }
-        return await requireWorkspace(scopedDb, workspaceId);
-      },
-    );
   });
 }

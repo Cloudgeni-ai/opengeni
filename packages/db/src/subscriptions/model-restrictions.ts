@@ -1,13 +1,14 @@
 import type {
   ClaudeProviderAccountAuthoritySnapshotV1,
   ConnectionMetadata,
+  SubscriptionPersonalAuthorityV2,
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, rlsContextForWorkspace, setSubjectRlsContext } from "../database";
 import {
   type ModelConnectionAccess,
   type ModelConnectionTarget,
-  updateModelConnectionAccess as updateModelConnectionAccessPolicy,
+  writeModelConnectionAccess,
 } from "../model-connection-access";
 import {
   listSubscriptionCoreCodexServingConnections,
@@ -58,9 +59,11 @@ export async function withTemporarySubjectRls<T>(
   return result;
 }
 
-/** Shared durable scoped-subscription waiter state machine. */
-
-/** Commit organization subscription policy and its durable capacity wake atomically. */
+/**
+ * Writes who may use a model connection. An organization's Codex and SuperGrok
+ * policies live on the shared core: for those this only checks that the actor
+ * administers them, and returns null.
+ */
 export async function updateModelConnectionAccess(
   db: Database,
   target: ModelConnectionTarget,
@@ -68,7 +71,7 @@ export async function updateModelConnectionAccess(
 ): Promise<ModelConnectionAccess | null> {
   // A Claude policy has no legacy pool to write (C4): the relation refuses it.
   if (target.workspaceId !== null || (target.kind !== "codex" && target.kind !== "supergrok")) {
-    return await updateModelConnectionAccessPolicy(db, target, policy);
+    return await writeModelConnectionAccess(db, target, policy);
   }
   const actor = { organizationId: target.accountId, actorSubjectId: target.subjectId };
   return await withOrganizationCodexAdministrator(db, actor, async (_tx) => {
@@ -85,13 +88,14 @@ export async function getWorkspaceConnectionModelRestrictions(
   claudeAuthoritySnapshot?: ClaudeProviderAccountAuthoritySnapshotV1,
   claudeCoreRestrictions?: ClaudeCoreModelRestrictions,
   workspaceConnections?: Promise<readonly ConnectionMetadata[] | undefined>,
+  acceptedPersonalAuthority?: SubscriptionPersonalAuthorityV2,
 ) {
   const sharedMetadata = workspaceConnections?.catch(() => undefined);
   return await resolveWorkspaceConnectionModelRestrictions(
     db,
     workspaceId,
     subjectId,
-    await codexAccountsForModelRestrictions(db, workspaceId, subjectId),
+    await codexAccountsForModelRestrictions(db, workspaceId, subjectId, acceptedPersonalAuthority),
     claudeAuthoritySnapshot,
     claudeCoreRestrictions,
     sharedMetadata,
@@ -106,6 +110,7 @@ async function codexAccountsForModelRestrictions(
   db: Database,
   workspaceId: string,
   subjectId: string,
+  acceptedPersonalAuthority: SubscriptionPersonalAuthorityV2 | undefined,
 ): Promise<
   Array<{ status: string; allocatorEnabled: boolean; allowedModelIds?: string[] | null }>
 > {
@@ -114,6 +119,7 @@ async function codexAccountsForModelRestrictions(
     accountId,
     workspaceId,
     subjectId,
+    acceptedPersonalAuthority,
   });
   return serving.map((connection) => ({
     status: "active",

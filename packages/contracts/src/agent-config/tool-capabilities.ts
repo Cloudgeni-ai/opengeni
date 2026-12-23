@@ -489,10 +489,6 @@ export const AGENT_BUILTIN_MCP_SERVER_CAPABILITIES = {
   "google-drive-publishing": "workspaceConnectors",
 } as const satisfies Record<string, AgentToolCapability>;
 
-export function firstPartyMcpToolCapability(tool: FirstPartyMcpToolName): AgentFirstPartyToolOwner {
-  return FIRST_PARTY_MCP_TOOL_CAPABILITIES[tool];
-}
-
 /** Availability narrows configuration; it never grants a disabled capability. */
 export type AgentToolEnvironment = {
   /** Explicit product MCPs are independent of ambient workspace connectors. */

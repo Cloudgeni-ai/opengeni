@@ -26,10 +26,7 @@ import {
 } from "@/components/capabilities/connector-row-health";
 import { partitionSimplifiedInterfaceServices } from "@/components/capabilities/simplified-interface-services";
 import { skillReleaseMessage } from "@/components/capabilities/skill-release-message";
-import {
-  useApiIntegrationOAuthCallback,
-  useFinishUnfinishedConnectSetups,
-} from "@/components/capabilities/use-api-integration-accounts";
+import { useFinishUnfinishedConnectSetups } from "@/components/capabilities/use-api-integration-accounts";
 import { useCatalogConnectionAccounts } from "@/components/capabilities/use-catalog-connection-accounts";
 import { useGitHubIntegration } from "@/components/capabilities/use-github-integration";
 import { useMicrosoftTeamsIntegration } from "@/components/capabilities/use-microsoft-teams-integration";
@@ -209,10 +206,7 @@ export function CapabilitiesBody({
   });
   const github = useGitHubIntegration({ workspaceId, pageOpen: openIntegration === "github" });
   // Outlook Mail/Calendar/Contacts and OneDrive: one row per provider, folding
-  // every connected account into that row's Connected accounts block. Every
-  // curated definition here is oauth2-only, so a single shared effect (below)
-  // handles the OAuth return for all of them.
-  useApiIntegrationOAuthCallback({ workspaceId, refresh, onRuntimeChanged });
+  // every connected account into that row's Connected accounts block.
   // A setup interrupted after sign-in (closed dialog, reload, closed app)
   // finishes here without reopening it.
   useFinishUnfinishedConnectSetups({ workspaceId, refresh, onRuntimeChanged });

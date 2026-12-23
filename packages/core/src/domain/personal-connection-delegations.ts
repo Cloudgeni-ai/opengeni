@@ -744,28 +744,6 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
   };
 }
 
-export function personalConnectionDelegationsEqual(
-  left: McpPersonalConnectionDelegation[],
-  right: McpPersonalConnectionDelegation[],
-): boolean {
-  if (left.length !== right.length) return false;
-  const byServer = new Map(right.map((delegation) => [delegation.serverId, delegation]));
-  return left.every((delegation) => {
-    const other = byServer.get(delegation.serverId);
-    return (
-      other?.connectionId === delegation.connectionId &&
-      other.canonicalServerId === delegation.canonicalServerId &&
-      other.originWorkspaceId === delegation.originWorkspaceId &&
-      other.ownerSubjectId === delegation.ownerSubjectId &&
-      sameProviderDomain(other.providerDomain, delegation.providerDomain) &&
-      other.kind === delegation.kind &&
-      other.connectionType === delegation.connectionType &&
-      JSON.stringify(other.personalGitHubRepositorySelection ?? null) ===
-        JSON.stringify(delegation.personalGitHubRepositorySelection ?? null)
-    );
-  });
-}
-
 export function personalConnectionDelegationForServer(
   delegations: McpPersonalConnectionDelegation[],
   server: Pick<McpServerConfig, "id" | "connectionRef">,

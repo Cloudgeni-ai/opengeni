@@ -55,36 +55,6 @@ export const AgentLearningContext = /* @__PURE__ */ defineSchema(() =>
 );
 export type AgentLearningContext = z.infer<typeof AgentLearningContext>;
 
-export const AgentLearningOwner = /* @__PURE__ */ defineSchema(() =>
-  z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("workspace"), workspaceId: z.uuid() }).strict(),
-    z.object({ kind: z.literal("personal"), subjectId: z.string().min(1).max(1024) }).strict(),
-  ]),
-);
-export type AgentLearningOwner = z.infer<typeof AgentLearningOwner>;
-
-export const AgentLearningSettings = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      owner: AgentLearningOwner,
-      version: primitives.nonnegativeInteger,
-      defaults: AgentLearningDefaults,
-    })
-    .strict(),
-);
-export type AgentLearningSettings = z.infer<typeof AgentLearningSettings>;
-
-export const AgentLearningContextSettings = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      context: AgentLearningContext,
-      version: primitives.nonnegativeInteger,
-      overrides: AgentLearningOverrides,
-    })
-    .strict(),
-);
-export type AgentLearningContextSettings = z.infer<typeof AgentLearningContextSettings>;
-
 /** Versioned settings returned by both central and contextual editors. */
 export const AgentLearningSettingsRecord = /* @__PURE__ */ defineSchema(() =>
   z.object({

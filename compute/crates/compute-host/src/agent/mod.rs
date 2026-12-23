@@ -545,10 +545,10 @@ enum Event<V> {
         host: Id,
         filled: Box<ready::Filled<V>>,
     },
-    /// The store told the length of an image creates wait for.
+    /// The store told the size of an image creates wait for.
     ImageSized {
         image: ImageId,
-        length: Result<Option<u64>, compute_engine::EngineError>,
+        size: Result<Option<crate::store::ImageSize>, compute_engine::EngineError>,
     },
     /// The fetch of an image creates wait for ended.
     ImageFetched {

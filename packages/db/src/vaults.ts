@@ -1039,25 +1039,6 @@ export type ProviderVaultItemMirror = {
 };
 
 /**
- * Replace a connected vault's metadata mirror with one complete inventory
- * (at most `VAULT_LIMITS.itemsPerVault` items; more is refused with
- * `provider_inventory_incomplete` and the old mirror kept). Items missing
- * from `items` are removed, and the vault's cache epoch advances (0789).
- */
-export async function upsertProviderVaultItems(
-  db: Database,
-  context: VaultDbContext,
-  input: { vaultId: string; contentVersion: string | null; items: ProviderVaultItemMirror[] },
-): Promise<void> {
-  await inVaultContext(db, context, async (scoped, principal) => {
-    await scoped.execute(
-      sql`select upsert_provider_vault_items(${input.vaultId}::uuid, ${input.contentVersion},
-        ${JSON.stringify(input.items)}::jsonb, ${principal}::jsonb)`,
-    );
-  });
-}
-
-/**
  * Record a connected vault's sync state. `operations` and `freshness` are
  * optional (0789): absent keeps the stored value, null clears it. The optional
  * mirror and status settle atomically, comparing `expectedCacheEpoch` under

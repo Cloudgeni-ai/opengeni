@@ -37,6 +37,9 @@
     "build": "bun ../../scripts/build-typescript-package.ts",
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
+  "dependencies": {
+    "@opengeni/contracts": "workspace:*"
+  },
   "devDependencies": {
     "@opengeni/testing": "workspace:*",
     "tsup": "^8.5.0",

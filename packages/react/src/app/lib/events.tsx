@@ -267,42 +267,6 @@ function failureRecoveryStreak(payload: Record<string, unknown>): number | null 
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-export function reasoningSummaryText(payload: unknown): string {
-  if (!payload || typeof payload !== "object") {
-    return "";
-  }
-  const directText = (payload as { text?: unknown }).text;
-  if (typeof directText === "string") {
-    return directText;
-  }
-  const item = (payload as { item?: unknown }).item;
-  const rawItem =
-    item && typeof item === "object" ? (item as { rawItem?: unknown }).rawItem : undefined;
-  const content =
-    rawItem && typeof rawItem === "object" ? (rawItem as { content?: unknown }).content : undefined;
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  return content
-    .map((part) =>
-      part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
-        ? (part as { text: string }).text
-        : "",
-    )
-    .filter(Boolean)
-    .join("");
-}
-
-export function failurePayloadMessage(payload: Record<string, unknown>): string | undefined {
-  if (typeof payload.error === "string" && payload.error.trim().length > 0) {
-    return payload.error;
-  }
-  if (typeof payload.message === "string" && payload.message.trim().length > 0) {
-    return payload.message;
-  }
-  return undefined;
-}
-
 // Human labels for NAMED sandbox operations (the op `name` on a
 // `sandbox.operation.*` payload), translated at the UI boundary so the raw op id
 // never renders as a label. Additive: an unknown op falls back to the generic

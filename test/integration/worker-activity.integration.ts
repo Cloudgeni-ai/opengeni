@@ -53,7 +53,6 @@ import {
   getSessionGoal,
   getBillingBalance,
   getActiveSessionHistoryItems,
-  getLatestRunState,
   getScheduledTaskForTemporalSync,
   getSessionHistoryItems,
   listSessions,
@@ -67,7 +66,6 @@ import {
   recordUsageEvent,
   registerPendingSessionToolCall,
   requestSessionTurnRecovery,
-  requireScheduledTask,
   saveRunState,
   mutateWorkspaceControlInTransaction,
   mutateSessionControlInTransaction,
@@ -120,6 +118,8 @@ import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
 import { testSettings } from "@opengeni/testing/settings";
 import { errorMessage } from "@opengeni/contracts/values";
+import { getLatestRunState } from "../../packages/db/test/helpers/session-rows";
+import { requireScheduledTask } from "../../packages/db/test/helpers/scheduled-task-rows";
 
 async function setSessionStatus(
   db: Database,

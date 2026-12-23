@@ -1,4 +1,3 @@
-import { getSessionRootId } from "@opengeni/db";
 import { resourcesIncludeRepository, type ResourceRef } from "@opengeni/contracts";
 import {
   assertTokenRepositoriesAttached,
@@ -428,12 +427,8 @@ async function prepareRunCredentialsObserved(
   const needsHostCredentialRoot = Boolean(
     connectionCredentials?.gitCredentials || personalGitHubCredentials,
   );
-  const hostCredentialRootSessionId = needsHostCredentialRoot
-    ? await getSessionRootId(db, input.workspaceId, input.sessionId)
-    : null;
-  if (needsHostCredentialRoot && !hostCredentialRootSessionId) {
-    throw new Error(`cannot resolve host credentials for missing session ${input.sessionId}`);
-  }
+  // The chat's place in its tree never changes, so the claimed session names its root.
+  const hostCredentialRootSessionId = needsHostCredentialRoot ? session.rootSessionId : null;
   /** The host's Git port, which never hears of a person who left. */
   const hostGitCredentials = (when: "start" | "now") => {
     const port = connectionCredentials?.gitCredentials;

@@ -37,6 +37,7 @@ import {
   onAgentMessageDelta,
   onHumanInputResponse,
   onReasoningDelta,
+  onSystemUpdateCancelled,
   onSystemUpdateDelivered,
   onSystemUpdateSettled,
   onUserMessage,
@@ -192,6 +193,10 @@ export function buildTimeline(
 
       case "system.update.settled":
         onSystemUpdateSettled(timeline, event, payload);
+        break;
+
+      case "system.update.cancelled":
+        onSystemUpdateCancelled(timeline, event, payload);
         break;
 
       case "system.update.delivered":

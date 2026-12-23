@@ -10,7 +10,6 @@ import {
   createSession,
   getRetainedScreenshotArtifact,
   getSessionRetainedScreenshotArtifacts,
-  getWorkspaceScreenshotQuota,
   initializeSessionStartAtomically,
   prepareRetainedScreenshotArtifact,
   promoteRetainedScreenshotMaintenanceCleanup,
@@ -38,6 +37,7 @@ import { validateComputerScreenshot } from "../src/activities/retained-screensho
 import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { RetainedAttachmentUnavailableError } from "../src/activities/retained-image-unavailable";
 import type { ActivityServices } from "../src/activities/types";
+import { getWorkspaceScreenshotQuota } from "../../../packages/db/test/helpers/media-rows";
 
 const PNG = Uint8Array.from(
   Buffer.from(

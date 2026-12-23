@@ -69,6 +69,11 @@ export const AGENT_AUTHORED_COMPANY_PROFILE_TOO_LONG_MESSAGE =
   "descriptive statement, no products, customers, goals, constraints, procedure, or marketing copy. Those " +
   "details belong in organization Documents and are retrieved as evidence when relevant.";
 
+/** @deprecated Use the destination-specific instruction or Skill style. */
+export const AGENT_AUTHORED_DURABLE_TEXT_STYLE =
+  "Write the shortest complete imperative rule in 1-3 sentences, with no numbered procedure, examples, " +
+  "rationale, or restated defaults. Split unrelated rules, and move conditional procedure into a Skill.";
+
 /**
  * Actionable over-budget message including the text the caller actually sent,
  * so the model can see how far over it is instead of guessing.

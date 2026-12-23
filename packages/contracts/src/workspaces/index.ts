@@ -43,7 +43,6 @@ export {
   resolveWorkspaceSessionToolDefaults,
   resolveWorkspaceMemoryPromptMode,
   resolveWorkspaceCodexCompactionDefault,
-  resolveWorkspaceEarlierTurnToolOutput,
   resolveWorkspaceAgentHumanInputEnabled,
   resolveWorkspaceVoiceInputEnabled,
   resolveWorkspaceSlackReactionSummonSettings,

@@ -21,11 +21,20 @@ import {
   pendingInboxReadWindow,
   planInboxBatch,
   recognizedInboxPayload,
+  refusalOfMessageFromPersonWhoLeft,
+  refusePendingUpdateInTransaction,
   systemUpdatesInModelOrder,
 } from "../system-update-batches";
 import { mapSessionSystemUpdate } from "../system-updates";
+import { namingRefusedUpdate, type RefusedSystemUpdate, whileAdmitting } from "../update-refusal";
 import { isPassiveCommandNotice, passiveCommandNoticeSql } from "../work-peek";
 import type { ClaimScope } from "./scope";
+
+type DeliveredUpdateRow = typeof schema.sessionSystemUpdates.$inferSelect;
+type RefusedMessage = {
+  update: RefusedSystemUpdate & { errorClass: string };
+  payload: Record<string, unknown>;
+};
 
 /** Moves the pending machine input a turn receives into its model memory batch, or rejects each update that no longer applies. */
 export async function deliverPendingUpdates(
@@ -59,6 +68,8 @@ export async function deliverPendingUpdates(
   childSessionIds: ConsumedChildEvidence[];
   events: SessionEventInsertWithPayload[];
   event: SessionEventInsertWithPayload | null;
+  /** Dropped here because the turn already runs; their events are in `events`. */
+  refused: Array<RefusedMessage["update"]>;
 }> {
   const { tx, workspaceId, input, session } = scope;
   const { sessionId } = input;
@@ -79,7 +90,23 @@ export async function deliverPendingUpdates(
               ),
             ),
         );
-  const [agentSteer] =
+  // The turn already runs, so a refusal can't end its claim: the update is
+  // dropped here, with the event that settling a refused claim writes.
+  const turnAlreadyRuns = options.pendingEventSequenceBeforeOrAt !== undefined;
+  const refusals: RefusedMessage[] = [];
+  const refuseIfPersonLeft = async (update: DeliveredUpdateRow): Promise<boolean> => {
+    const refusal = await refusalOfMessageFromPersonWhoLeft(tx, session, update);
+    if (!refusal) return false;
+    if (!turnAlreadyRuns) throw namingRefusedUpdate(update, refusal);
+    const dropped = await refusePendingUpdateInTransaction(tx, session, update.id, refusal.name);
+    if (dropped)
+      refusals.push({
+        update: { id: update.id, kind: update.kind, errorClass: refusal.name },
+        payload: dropped.payload,
+      });
+    return true;
+  };
+  let [agentSteer] =
     options.deliverUpdates === false
       ? []
       : await tx
@@ -100,6 +127,9 @@ export async function deliverPendingUpdates(
           )
           .limit(1)
           .for("update");
+  // Before it replaces anything: a dropped Steer supersedes no goal work.
+  if (turnAlreadyRuns && agentSteer && (await refuseIfPersonLeft(agentSteer)))
+    agentSteer = undefined;
   const supersededGoalUpdates =
     agentSteer || options.supersedeGoalContinuations
       ? await tx
@@ -171,7 +201,7 @@ export async function deliverPendingUpdates(
     agentSteer ? [agentSteer, ...ordinary] : ordinary,
     options.supersedeGoalContinuations === true,
   );
-  if (updates.length === 0 && supersededGoalUpdateIds.length === 0) {
+  if (updates.length === 0 && supersededGoalUpdateIds.length === 0 && refusals.length === 0) {
     return {
       receiverContext: null,
       selectionNotes: {},
@@ -185,6 +215,7 @@ export async function deliverPendingUpdates(
       childSessionIds: [],
       events: [],
       event: null,
+      refused: [],
     };
   }
   const validUpdates: typeof updates = [];
@@ -212,12 +243,14 @@ export async function deliverPendingUpdates(
       continue;
     }
     const scheduledAuthorityDenial = update.scheduledTaskRunId
-      ? await validateScheduledTargetExecutionAtClaim(tx, {
-          accountId,
-          workspaceId,
-          session: session!,
-          runId: update.scheduledTaskRunId,
-        })
+      ? await whileAdmitting(update, () =>
+          validateScheduledTargetExecutionAtClaim(tx, {
+            accountId,
+            workspaceId,
+            session: session!,
+            runId: update.scheduledTaskRunId!,
+          }),
+        )
       : null;
     if (update.scheduledTaskRunId && scheduledAuthorityDenial) {
       const scheduledTaskInactive =
@@ -242,10 +275,10 @@ export async function deliverPendingUpdates(
       continue;
     }
     if (input.validatePendingSystemUpdateAuthority) {
-      const validation = await input.validatePendingSystemUpdateAuthority(
-        tx,
-        mapSessionSystemUpdate(update),
-      );
+      // What this check throws never names the update: it also reads the chat,
+      // its settings and its connections. Its own refusals return `reject`.
+      const pending = whileAdmitting(update, () => mapSessionSystemUpdate(update));
+      const validation = await input.validatePendingSystemUpdateAuthority(tx, pending);
       if (validation.action === "reject") {
         await tx
           .update(schema.sessionSystemUpdates)
@@ -258,6 +291,7 @@ export async function deliverPendingUpdates(
         continue;
       }
     }
+    if (!(turnAlreadyRuns && update === agentSteer) && (await refuseIfPersonLeft(update))) continue;
     const payload = update.payload;
     if (payload.type === "goal_continuation") {
       const goalId = typeof payload.goalId === "string" ? payload.goalId : null;
@@ -305,6 +339,21 @@ export async function deliverPendingUpdates(
   if (deliverable.length === 0) {
     let sequence = nextSequence - 1;
     const cancellationEvents: SessionEventInsertWithPayload[] = [];
+    for (const { payload } of refusals) {
+      cancellationEvents.push({
+        accountId,
+        workspaceId,
+        sessionId,
+        turnId: null,
+        turnGeneration: null,
+        turnAttemptId: null,
+        turnAssociation: null,
+        sequence: ++sequence,
+        type: "system.update.cancelled",
+        payload,
+        occurredAt,
+      });
+    }
     if (supersededGoalUpdateIds.length > 0) {
       cancellationEvents.push({
         accountId,
@@ -415,6 +464,7 @@ export async function deliverPendingUpdates(
       childSessionIds: [],
       events: cancellationEvents,
       event: null,
+      refused: refusals.map(({ update }) => update),
     };
   }
   const modelOrdered = systemUpdatesInModelOrder(deliverable);
@@ -425,7 +475,7 @@ export async function deliverPendingUpdates(
   );
   const historyItemId = crypto.randomUUID();
   const historyItem = sessionSystemUpdateBatchHistoryItem(
-    modelOrdered.map((update) => mapSessionSystemUpdate(update)),
+    modelOrdered.map((update) => whileAdmitting(update, () => mapSessionSystemUpdate(update))),
     undefined,
     { deliveredAt: occurredAt, selectionNotes: planned.selectionNotes },
   ) as Record<string, unknown>;
@@ -457,12 +507,30 @@ export async function deliverPendingUpdates(
       updateId: update.id,
     });
     if (!marked) {
-      throw new Error("Video generation terminal update lost its delivery lease");
+      throw namingRefusedUpdate(
+        update,
+        new Error("Video generation terminal update lost its delivery lease"),
+      );
     }
   }
   const eventId = triggerEventId ?? crypto.randomUUID();
   let sequence = nextSequence - 1;
   const events: SessionEventInsertWithPayload[] = [];
+  for (const { payload } of refusals) {
+    events.push({
+      accountId,
+      workspaceId,
+      sessionId,
+      turnId: null,
+      turnGeneration: null,
+      turnAttemptId: null,
+      turnAssociation: null,
+      sequence: ++sequence,
+      type: "system.update.cancelled",
+      payload,
+      occurredAt,
+    });
+  }
   if (supersededGoalUpdateIds.length > 0) {
     events.push({
       accountId,
@@ -592,6 +660,7 @@ export async function deliverPendingUpdates(
     childSessionIds: consumedChildLifecycleSessionIds(deliverable, parsedPayloadsById),
     events,
     event,
+    refused: refusals.map(({ update }) => update),
   };
 }
 

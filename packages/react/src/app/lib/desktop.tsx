@@ -86,13 +86,6 @@ export function reportMissingDesktopBridge(routePattern?: () => string): void {
   );
 }
 
-/**
- * Whether the page runs in the macOS app.
- * @deprecated The desktop window bar now holds the window controls above the
- * page, so no page layout needs to make room for them.
- */
-export const windowControlsInPage = desktopPlatform === "macos";
-
 export function desktopCapability(capability: DesktopCapability): DesktopBridge | null {
   return hasDesktopCapability(desktopBridge, capability) ? desktopBridge : null;
 }

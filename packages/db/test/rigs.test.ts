@@ -13,7 +13,6 @@ import {
   claimRigVersionProviderImageBuild,
   claimSandboxCheckpointArtifactsForGc,
   countRigs,
-  countSessionsUsingRig,
   createDb,
   createRig,
   createRigChange,
@@ -21,14 +20,12 @@ import {
   createRigVersionForChangePromotion,
   createSession,
   deleteRig,
-  deleteRigIfNoActiveSessions,
   finalizeRigVersionProviderImageBuild,
   getRig,
   getRigByName,
   getRigChange,
   getRigVersion,
   getRigVersionById,
-  getRigVersionHealth,
   listRigChanges,
   listRigVersions,
   listRigs,
@@ -42,6 +39,7 @@ import {
   withWorkspaceSessionActivityRls,
   type Database,
   type DbClient,
+  revokeScopedRig,
 } from "../src/index";
 
 let available = true;
@@ -1169,27 +1167,11 @@ describe("rig change lifecycle", () => {
     expect((await getRigByName(db, ws.workspaceId, rig.name))?.activeVersionHealth).toEqual(
       expectedHealth,
     );
-    expect(await getRigVersionHealth(db, ws.workspaceId, rig.id, versionId)).toEqual(
-      expectedHealth,
-    );
   });
 });
 
 describe("rig delete guard", () => {
-  test("countSessionsUsingRig reflects referencing sessions", async () => {
-    if (!available) return;
-    const ws = await freshWorkspace();
-    const rig = await createRig(db, {
-      accountId: ws.accountId,
-      workspaceId: ws.workspaceId,
-      name: "referenced",
-    });
-    expect(await countSessionsUsingRig(db, ws.workspaceId, rig.id)).toBe(0);
-    await insertSessionForRig(ws, rig.id);
-    expect(await countSessionsUsingRig(db, ws.workspaceId, rig.id)).toBe(1);
-  });
-
-  test("deleteRigIfNoActiveSessions refuses active sessions under the rig lock", async () => {
+  test("a rig with an active chat is not deleted until that chat ends", async () => {
     if (!available) return;
     const ws = await freshWorkspace();
     const rig = await createRig(db, {
@@ -1198,22 +1180,24 @@ describe("rig delete guard", () => {
       name: "active-ref",
     });
     const sessionId = await insertSessionForRig(ws, rig.id);
-    expect(await deleteRigIfNoActiveSessions(db, ws.workspaceId, rig.id)).toEqual({
-      deleted: false,
-      activeSessionCount: 1,
-    });
+    const setStatus = async (status: "running" | "cancelled") =>
+      await withWorkspaceSessionActivityRls(db, ws.workspaceId, async (tx) => {
+        await tx.execute(
+          sql`update sessions set status = ${status}, updated_at = now() where workspace_id = ${ws.workspaceId} and id = ${sessionId}`,
+        );
+      });
+    await setStatus("running");
+    const access = { ...ws, subjectId: "test-user" };
+    await expect(
+      revokeScopedRig(db, access, rig.id).catch((error: Error) =>
+        Promise.reject(error.cause ?? error),
+      ),
+    ).rejects.toThrow("active sessions");
     expect(await getRig(db, ws.workspaceId, rig.id)).not.toBeNull();
 
-    await withWorkspaceSessionActivityRls(db, ws.workspaceId, async (tx) => {
-      await tx.execute(
-        sql`update sessions set status = 'cancelled', updated_at = now() where workspace_id = ${ws.workspaceId} and id = ${sessionId}`,
-      );
-    });
-    expect(await deleteRigIfNoActiveSessions(db, ws.workspaceId, rig.id)).toEqual({
-      deleted: true,
-      activeSessionCount: 0,
-    });
-    expect(await getRig(db, ws.workspaceId, rig.id)).toBeNull();
+    await setStatus("cancelled");
+    await revokeScopedRig(db, access, rig.id);
+    expect((await listRigs(db, access)).map((listed) => listed.id)).not.toContain(rig.id);
   });
 });
 

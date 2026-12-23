@@ -281,26 +281,6 @@ export async function prepareImageGenerationOperation(
   );
 }
 
-export async function getImageGenerationOperation(
-  db: Database,
-  workspaceId: string,
-  operationId: string,
-): Promise<ImageGenerationOperation | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(schema.imageGenerationOperations)
-      .where(
-        and(
-          eq(schema.imageGenerationOperations.workspaceId, workspaceId),
-          eq(schema.imageGenerationOperations.id, operationId),
-        ),
-      )
-      .limit(1);
-    return row ? mapImageGenerationOperation(row) : null;
-  });
-}
-
 export async function beginImageGenerationOperation(
   db: Database,
   input: {

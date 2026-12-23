@@ -3,6 +3,7 @@ import { createObservability, type Observability } from "@opengeni/observability
 import {
   ACTIVITY_MEMORY_LOG_GROWTH_BYTES,
   ACTIVITY_MEMORY_METRIC,
+  ACTIVITY_PHASE_METRIC,
   createActivityMemoryTelemetry,
   markActivityPhase,
 } from "../src/activity-memory-telemetry";
@@ -69,6 +70,28 @@ function harness(observability?: Pick<Observability, "observeHistogram" | "warn"
 }
 
 describe("per-activity memory telemetry", () => {
+  test("each named step records how long it took, the last one also when the activity fails", async () => {
+    const h = harness();
+    await expect(
+      h.run("maintainSandboxLeaseSweep", async () => {
+        h.advance(1_000);
+        markActivityPhase("warm_metering");
+        h.advance(2_500);
+        markActivityPhase("gauges");
+        h.advance(40_000);
+        throw new Error("timed out");
+      }),
+    ).rejects.toThrow("timed out");
+    expect(
+      h.histogram
+        .filter((entry) => entry.name === ACTIVITY_PHASE_METRIC)
+        .map(({ labels, value }) => ({ labels, value })),
+    ).toEqual([
+      { labels: { activity: "maintainSandboxLeaseSweep", phase: "warm_metering" }, value: 2.5 },
+      { labels: { activity: "maintainSandboxLeaseSweep", phase: "gauges" }, value: 40 },
+    ]);
+  });
+
   test("a spike during an activity is recorded and logged with the activity's name", async () => {
     const h = harness();
     let release!: () => void;

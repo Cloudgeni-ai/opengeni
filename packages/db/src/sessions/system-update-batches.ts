@@ -23,6 +23,7 @@ import { sessionMachineOwnerSubject, waitsForMachineOwnerSql } from "../machine-
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
 import { SessionControlInvariantError } from "../session-control/errors";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { UPDATE_ADMISSION_REFUSED_REASON } from "../session-meaningful-events";
 import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger/delegation";
 import {
   CLAIM_REFUSAL_METADATA_KEY,
@@ -33,8 +34,9 @@ import {
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { subscriptionAuthorityCompatForCarriersInTransaction } from "../subscription-core-acceptance-authority";
 import { namedSubjectLeftWorkspace } from "../workspaces/authority";
-import { agentSteerGivenAfter } from "./pending-steer";
+import { agentSteerGivenAfter, runnableAgentSteerUpdateIdTx } from "./pending-steer";
 import { readTurnDispatchMetadata } from "./turn-metadata";
+import { whileAdmitting } from "./update-refusal";
 
 export type SessionWorkTrigger = { kind: "next" } | { kind: "approval"; triggerEventId: string };
 
@@ -235,8 +237,12 @@ function systemUpdatesCanCoalesceForExecution<T extends BoundedSystemUpdate>(
   const first = selected[0];
   if (
     !first ||
-    systemUpdateExecutionAuthorityKey(first, compatAuthority(first)) !==
-      systemUpdateExecutionAuthorityKey(candidate, compatAuthority(candidate))
+    whileAdmitting(first, () =>
+      systemUpdateExecutionAuthorityKey(first, compatAuthority(first)),
+    ) !==
+      whileAdmitting(candidate, () =>
+        systemUpdateExecutionAuthorityKey(candidate, compatAuthority(candidate)),
+      )
   ) {
     return false;
   }
@@ -446,7 +452,11 @@ export async function planInboxBatch(
   >,
   updates: Array<typeof schema.sessionSystemUpdates.$inferSelect>,
   receivingTurn?: typeof schema.sessionTurns.$inferSelect,
-) {
+): Promise<{
+  updates: Array<typeof schema.sessionSystemUpdates.$inferSelect>;
+  receiverContext: typeof schema.sessionTurns.$inferSelect | null;
+  selectionNotes: Record<string, string>;
+}> {
   const loaded = await loadInboxExecutionContext(tx, {
     accountId: session.accountId,
     workspaceId: session.workspaceId,
@@ -531,7 +541,8 @@ export async function planInboxBatch(
     const causalKey = systemUpdateCausalExecutionKey(update, loaded.causalKeys, session.id);
     const ownKey = loaded.causalKeys.get(`${session.id}:${context.id}`);
     return (
-      systemUpdateExecutionAuthorityKey(update, ownCompat) ===
+      whileAdmitting(update, () => systemUpdateExecutionAuthorityKey(update, ownCompat)) ===
+        // The receiving context's data, not this update's.
         systemUpdateExecutionAuthorityKey(contextReceipt, receiptCompat) &&
       (causalKey === null || (ownKey !== null && causalKey === `target-human:${ownKey}`))
     );
@@ -550,6 +561,19 @@ export async function planInboxBatch(
           updates[0].kind === "secret_use_approval_decided") &&
           compatible(updates[0])))),
   );
+  // A turn in a receiving context carries that context's own accounts: the
+  // database allows no others. Once its person left, their accounts may not be
+  // used, so the input runs on its own authority, without them. Each of their
+  // accounts has a delegation.
+  if (
+    receiverOwned &&
+    !receivingTurn &&
+    loaded.context &&
+    loaded.context.personalConnectionDelegations.length > 0 &&
+    (await peopleWhoLeft(tx, session, [turnHuman(loaded.context)])).size > 0
+  ) {
+    return planInboxBatch(tx, { ...session, executionContextTurnId: null }, updates);
+  }
   const candidates = receiverOwned && updates[0] && !compatible(updates[0]) ? [] : updates;
   const selected = selectBoundedSystemUpdateBatch(
     candidates,
@@ -612,27 +636,25 @@ export type QueuedSessionClaim = {
   batch: Array<typeof schema.sessionTurns.$inferSelect>;
   /** Messages it would read, but whose sender has left: they end unread. */
   withdrawn: Array<typeof schema.sessionTurns.$inferSelect>;
+  /** The Agent Steer that may start a turn (`runnableAgentSteerUpdateIdTx`). */
+  agentSteerId: string | null;
 };
 
 /**
- * Which of these turns' senders provably left the workspace. An API key or
- * service never belongs to it, so only people count. Read live: access may have
- * come back since the claim was refused, and a bare refusal does not name its
- * cause.
+ * Which of these subjects are people who provably left the workspace. An API
+ * key or service never belongs to it, so only people count. Read live: access
+ * may have come back since.
  */
-async function turnsWhoseSenderLeft(
+async function peopleWhoLeft(
   tx: Database,
   session: Pick<typeof schema.sessions.$inferSelect, "accountId" | "workspaceId">,
-  turns: Array<typeof schema.sessionTurns.$inferSelect>,
+  subjects: Iterable<string | null>,
 ): Promise<Set<string>> {
-  const sender = (turn: (typeof turns)[number]): string | null => {
-    const human = turnHuman(turn)?.trim();
-    return human && /^(user|external_user):/.test(human) ? human : null;
-  };
   const left = new Set<string>();
-  for (const subjectId of new Set(turns.map(sender))) {
+  for (const subjectId of new Set(subjects)) {
     if (
       subjectId !== null &&
+      /^(user|external_user):/.test(subjectId) &&
       (await namedSubjectLeftWorkspace(tx, {
         accountId: session.accountId,
         workspaceId: session.workspaceId,
@@ -641,6 +663,105 @@ async function turnsWhoseSenderLeft(
     )
       left.add(subjectId);
   }
+  return left;
+}
+
+/** The person an agent's message or Steer speaks for left the workspace. */
+export class MessageSenderLeftWorkspaceError extends Error {
+  constructor() {
+    super("The person this agent message was sent for no longer has access to the workspace");
+    this.name = "MessageSenderLeftWorkspaceError";
+  }
+}
+
+/**
+ * An agent's message or Steer is new direction in the name of the person that
+ * agent works for. Once that person provably left, it is refused, like a
+ * message they sent themselves (`turnsWhoseSenderLeft`). Results and goals are
+ * not direction from them, so they still run.
+ */
+export async function refusalOfMessageFromPersonWhoLeft(
+  tx: Database,
+  session: Pick<typeof schema.sessions.$inferSelect, "accountId" | "workspaceId">,
+  update: Pick<BoundedSystemUpdate, "id" | "kind" | "lineage">,
+): Promise<MessageSenderLeftWorkspaceError | null> {
+  if (update.kind !== "agent_message" && update.kind !== "agent_steer_instruction") return null;
+  // The sender's frozen person, else the person of the turn that sent it.
+  let person = update.lineage?.connectionAuthoritySubjectId;
+  const actor = typeof person === "string" ? null : agentCommandCausalActor(update);
+  if (actor) {
+    const [turn] = await tx
+      .select({
+        initiatingHumanSubjectId: schema.sessionTurns.initiatingHumanSubjectId,
+        initiatorKind: schema.sessionTurns.initiatorKind,
+        initiatorSubjectId: schema.sessionTurns.initiatorSubjectId,
+      })
+      .from(schema.sessionTurns)
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, session.workspaceId),
+          eq(schema.sessionTurns.sessionId, actor.sessionId),
+          eq(schema.sessionTurns.id, actor.turnId),
+        ),
+      )
+      .limit(1);
+    person = turn && turnHuman(turn);
+  }
+  if (typeof person !== "string") return null;
+  return (await peopleWhoLeft(tx, session, [person.trim()])).size > 0
+    ? new MessageSenderLeftWorkspaceError()
+    : null;
+}
+
+/**
+ * Drop one pending update that can never be admitted and say so on the
+ * timeline: the payload of its `system.update.cancelled` event, which the
+ * caller writes in the same transaction. Null when it is no longer pending.
+ * The caller holds the session lock every claim takes.
+ */
+export async function refusePendingUpdateInTransaction(
+  tx: Database,
+  session: Pick<typeof schema.sessions.$inferSelect, "id" | "workspaceId">,
+  updateId: string,
+  errorClass: string | undefined,
+) {
+  const [refused] = await tx
+    .update(schema.sessionSystemUpdates)
+    .set({ state: "failed" })
+    .where(
+      and(
+        eq(schema.sessionSystemUpdates.workspaceId, session.workspaceId),
+        eq(schema.sessionSystemUpdates.sessionId, session.id),
+        eq(schema.sessionSystemUpdates.id, updateId),
+        eq(schema.sessionSystemUpdates.state, "pending"),
+      ),
+    )
+    .returning();
+  if (!refused) return null;
+  const automationNames = await automationNamesForUpdatesInTransaction(tx, session.workspaceId, [
+    refused,
+  ]);
+  return {
+    refused,
+    payload: {
+      updateIds: [refused.id],
+      count: 1,
+      reason: UPDATE_ADMISSION_REFUSED_REASON,
+      ...(errorClass ? { errorClass } : {}),
+      members: [internalUpdateEventMember(refused, automationNames)],
+    },
+  };
+}
+
+/** Which of these turns' senders provably left. A bare refusal does not name
+ * its cause, so this asks again. */
+async function turnsWhoseSenderLeft(
+  tx: Database,
+  session: Pick<typeof schema.sessions.$inferSelect, "accountId" | "workspaceId">,
+  turns: Array<typeof schema.sessionTurns.$inferSelect>,
+): Promise<Set<string>> {
+  const sender = (turn: (typeof turns)[number]) => turnHuman(turn)?.trim() ?? null;
+  const left = await peopleWhoLeft(tx, session, turns.map(sender));
   return new Set(turns.filter((turn) => left.has(sender(turn) ?? "")).map((turn) => turn.id));
 }
 
@@ -661,8 +782,12 @@ async function turnsWhoseSenderLeft(
 export async function selectQueuedSessionClaimBatch(
   tx: Database,
   session: typeof schema.sessions.$inferSelect,
-  pendingAgentSteerId: string | null,
 ): Promise<QueuedSessionClaim> {
+  const pendingAgentSteerId = await runnableAgentSteerUpdateIdTx(
+    tx,
+    session.workspaceId,
+    session.id,
+  );
   const machineOwner = await sessionMachineOwnerSubject(tx, {
     accountId: session.accountId,
     workspaceId: session.workspaceId,
@@ -752,7 +877,9 @@ export async function selectQueuedSessionClaimBatch(
     // Refused Steers given before it.
     ...run.filter((_, index) => yields[index] && index < headIndex),
   ];
-  if (claimable.length + taken.length === 0) return { before: [], batch: [], withdrawn: [] };
+  if (claimable.length + taken.length === 0) {
+    return { before: [], batch: [], withdrawn: [], agentSteerId: pendingAgentSteerId };
+  }
   const locked = await lockSessionEventWriteRows(tx, {
     workspaceId: session.workspaceId,
     controlLock: "already_locked",
@@ -851,5 +978,6 @@ export async function selectQueuedSessionClaimBatch(
       .map((row) => ({ turn: row.turn, waitedForMachineOwner: row.waits })),
     batch,
     withdrawn: read.filter((row) => left.has(row.id)).map((row) => row.turn),
+    agentSteerId: pendingAgentSteerId,
   };
 }

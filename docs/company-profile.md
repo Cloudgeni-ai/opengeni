@@ -146,7 +146,7 @@ reporting a profile conflict. The first reviewed confirmation still requires
 the exact content hash and the `P <= R < L` generation rule.
 
 This explicit administration path is not governed learning and never consults
-workspace learning mode. In particular, `learning_policy_off` cannot block the
+workspace learning mode. In particular, turning learning off cannot block the
 owner's explicit request to manage the organization profile. Agent behavior is
 instead controlled by the separate organization-level company-profile policy.
 The direct profile administration route remains direct-human-only, as do the

@@ -943,31 +943,6 @@ export async function putAgentSlackInstall(
   }
 }
 
-/**
- * Stop an agent answering in one Slack installation. Its channel routes, user
- * states, intro records and suggestions there go with it, and that
- * installation's threads and proposals lose their link to it. The agent, its
- * chats and its other installations stay.
- */
-export async function deleteAgentSlackInstall(
-  db: Database,
-  home: AgentHome,
-  input: { agentId: string; connectionId: string },
-): Promise<boolean> {
-  return await withRlsContext(db, home, async (tx) => {
-    const agent = await lockAgent(tx, home, input.agentId);
-    if (!agent) return false;
-    const install = (await installsOf(tx, home, agent.id)).find(
-      (candidate) => candidate.connectionId === input.connectionId,
-    );
-    if (!install) return false;
-    await tx.execute(sql`delete from agent_slack_installs where id = ${install.id}::uuid`);
-    await tx.execute(sql`update agents set version = version + 1, updated_at = now()
-      where id = ${agent.id}::uuid and workspace_id = ${home.workspaceId}::uuid`);
-    return true;
-  });
-}
-
 // --- Chats ---------------------------------------------------------------
 
 export type AgentChatRecord = {
