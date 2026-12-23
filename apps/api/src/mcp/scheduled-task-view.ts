@@ -372,6 +372,7 @@ export function scheduledTaskMcpSummary(task: ScheduledTask) {
     schedule: schedule.schedule,
     runMode: task.runMode,
     overlapPolicy: task.overlapPolicy,
+    ...(task.steersAnyTurn ? { steersAnyTurn: true } : {}),
     action:
       action.kind === "agent_turn"
         ? { kind: "agent_turn" as const }

@@ -19,7 +19,11 @@ import {
   renderRealtimeHumanInputResponseContext,
 } from "../session-realtime-mirror";
 import { closePendingSessionToolCallsInTransaction } from "../session-tool-call-settlement";
-import { pendingAgentSteerId, pendingSteerPromptId } from "../sessions/pending-steer";
+import {
+  pendingAgentSteerId,
+  pendingInterruptingRunUpdateId,
+  pendingSteerPromptId,
+} from "../sessions/pending-steer";
 import { deleteSubscriptionCoreWaitersForTurns } from "../subscription-core/waiters";
 import { loadQueuedTurns } from "./queue-order";
 import type { QueuedTurnRow, SessionEventInsertWithPayload } from "./types";
@@ -458,10 +462,17 @@ export async function resolveWaitingSteerInTransaction(
   const agentSteerId = waiting
     ? null
     : await pendingAgentSteerId(db, input.workspaceId, input.sessionId, input.turnId);
-  if (!waiting && agentSteerId === null) return null;
+  // An automation run that interrupts the chat replaces the wait the same way.
+  const runUpdateId =
+    waiting || agentSteerId !== null
+      ? null
+      : await pendingInterruptingRunUpdateId(db, input.workspaceId, input.sessionId, input.turnId);
+  if (!waiting && agentSteerId === null && runUpdateId === null) return null;
   const steeredBy = waiting
     ? (waiting.initiatingHumanSubjectId ?? waiting.initiatorSubjectId ?? "steer")
-    : "agent_steer";
+    : agentSteerId !== null
+      ? "agent_steer"
+      : "automation_steer";
   const operationId = crypto.randomUUID();
   const supersession = await supersedeSessionCurrentDirectionInTransaction(db, {
     accountId: input.accountId,
@@ -491,7 +502,9 @@ export async function resolveWaitingSteerInTransaction(
       turnId: input.turnId,
       payload: waiting
         ? { reason: "steer", targetTurnId: waiting.id }
-        : { reason: "agent_steer", targetUpdateId: agentSteerId },
+        : agentSteerId !== null
+          ? { reason: "agent_steer", targetUpdateId: agentSteerId }
+          : { reason: "steer", targetUpdateId: runUpdateId },
       occurredAt: now,
     },
     {
@@ -589,4 +602,26 @@ export function steerQueueOrder(
     waiting += 1;
   }
   return [...others.slice(0, waiting), ...steered, ...others.slice(waiting)];
+}
+
+/** {@link resolveWaitingSteer} for whichever turn is the chat's current one. */
+export async function resolveCurrentWaitingSteer(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string },
+): Promise<WaitingSteerResolution | null> {
+  return await withWorkspaceSessionActivityRls(db, input.workspaceId, async (scoped) => {
+    // Unlocked: the resolution re-checks under the lock that it is still current.
+    const [session] = await scoped
+      .select({ turnId: schema.sessions.activeTurnId })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.id, input.sessionId),
+        ),
+      )
+      .limit(1);
+    if (!session?.turnId) return null;
+    return await resolveWaitingSteerInTransaction(scoped, { ...input, turnId: session.turnId });
+  });
 }

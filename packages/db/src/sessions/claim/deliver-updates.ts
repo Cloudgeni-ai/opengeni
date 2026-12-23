@@ -52,6 +52,8 @@ export async function deliverPendingUpdates(
     pendingEventSequenceBeforeOrAt?: number;
     commandOnlyMayRun?: boolean;
     receivingTurn?: typeof schema.sessionTurns.$inferSelect;
+    /** The automation run that interrupts the chat, read before older input. */
+    firstUpdateId?: string | null;
   } = {},
 ): Promise<{
   receiverContext: typeof schema.sessionTurns.$inferSelect | null;
@@ -186,6 +188,9 @@ export async function deliverPendingUpdates(
             ),
           )
           .orderBy(
+            ...(options.firstUpdateId
+              ? [desc(eq(schema.sessionSystemUpdates.id, options.firstUpdateId))]
+              : []),
             // Command notices are retained context, not a reason to
             // strand later actionable input behind the read limit. A
             // passive idle-containment notice sorts after real command

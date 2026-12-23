@@ -23,6 +23,14 @@ export function scheduledTaskOverlapPolicyToolInput() {
   return ScheduledTaskOverlapPolicy.optional().describe(OVERLAP_POLICY_DESCRIPTION);
 }
 
+const STEERS_ANY_TURN_DESCRIPTION =
+  "Set true, together with overlapPolicy steer, to let a run interrupt the chat it continues whoever started the running turn: like session_steer, it reaches the chat at its next step, after running tool calls finish and with the work so far kept, and it closes a pending approval or question. Use it only when the user wants to be reached at once, for example on an incoming message. Runs caused only by this chat's own events wait instead. Omitted or false: a turn someone else started finishes first.";
+
+/** Whether a run also takes over from a turn the automation didn't start. */
+export function scheduledTaskSteersAnyTurnToolInput() {
+  return z.boolean().optional().describe(STEERS_ANY_TURN_DESCRIPTION);
+}
+
 /**
  * The contract's schedule shapes for agent tools. The contract defaults an
  * omitted zone to UTC; for an agent the server fills it from the message that
@@ -265,6 +273,7 @@ export function scheduledTaskCreateToolInput(options: { events: boolean } = { ev
           "Omit to schedule a message in this chat. Choose reusable_session or new_session_per_run only when the user requests a separate agent.",
         ),
         overlapPolicy: scheduledTaskOverlapPolicyToolInput(),
+        steersAnyTurn: scheduledTaskSteersAnyTurnToolInput(),
         targetSessionId: z
           .string()
           .uuid()

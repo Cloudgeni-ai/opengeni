@@ -1,9 +1,9 @@
 import * as schema from "../schema";
-import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import type { Database } from "../database";
 import { notWaitingForMachineOwnerSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
 import { rawRows } from "../database";
-import { sessionInputHoldTx } from "../session-input-hold";
+import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
 import { steerClaimRefusedSql, steerGivenSequenceSql } from "../steer-order";
 
 /** Sources of a turn that a person's message started. */
@@ -209,6 +209,123 @@ export async function pendingAgentSteerId(
   return (await agentSteerGivenAfter(db, workspaceId, sessionId, pending, given)) ? pending : null;
 }
 
+/**
+ * Correlated predicate over `session_system_updates`: the update delivers a run
+ * that interrupts the chat whoever started its turn (`steersAnyTurn`, decided
+ * for the run when it was dispatched). Like the rule below, the run must be
+ * deliverable as it stands, and turning the option off applies at once. The
+ * outer columns are written out, as in `steerGivenSequenceSql`.
+ */
+function interruptingRunUpdateSql(): SQL {
+  return sql`(session_system_updates.kind = 'scheduled_occurrence' and exists (
+    select 1 from scheduled_task_runs interrupting_run
+    join scheduled_tasks interrupting_task
+      on interrupting_task.workspace_id = interrupting_run.workspace_id
+      and interrupting_task.id = interrupting_run.task_id
+    where interrupting_run.workspace_id = session_system_updates.workspace_id
+      and interrupting_run.id = session_system_updates.scheduled_task_run_id
+      and interrupting_run.status = 'dispatched'
+      and interrupting_run.steer_outcome = 'interrupts'
+      and interrupting_run.accepted_execution_snapshot is not null
+      and interrupting_task.steers_any_turn
+      and interrupting_task.overlap_policy = 'steer'
+      and interrupting_task.status = 'active'
+      and interrupting_task.deleted_at is null))`;
+}
+
+/** What may start the chat's next turn ahead of its ordinary queued messages. */
+export type RunnableMachineSteer = {
+  /** The pending Agent Steer (`runnableAgentSteerUpdateIdTx`). */
+  agentSteerId: string | null;
+  /** Without one: the oldest pending automation run that interrupts the chat. */
+  interruptingRunUpdateId: string | null;
+};
+
+/** One locked read for both, so an ordinary claim costs what it did before. */
+export async function runnableMachineSteerTx(
+  tx: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<RunnableMachineSteer> {
+  const updates = schema.sessionSystemUpdates;
+  const [pending] = await tx
+    .select({ id: updates.id, kind: updates.kind })
+    .from(updates)
+    .where(
+      and(
+        eq(updates.workspaceId, workspaceId),
+        eq(updates.sessionId, sessionId),
+        eq(updates.state, "pending"),
+        or(eq(updates.kind, "agent_steer_instruction"), interruptingRunUpdateSql()),
+      ),
+    )
+    .orderBy(sql`${updates.kind} = 'scheduled_occurrence'`, asc(updates.createdAt), asc(updates.id))
+    .limit(1)
+    .for("update");
+  if (!pending) return { agentSteerId: null, interruptingRunUpdateId: null };
+  const hold = await sessionInputHoldTx(tx, workspaceId, sessionId);
+  // A pending Agent Steer lifts every hold that does not cover it.
+  if (hold === null)
+    return pending.kind === "agent_steer_instruction"
+      ? { agentSteerId: pending.id, interruptingRunUpdateId: null }
+      : { agentSteerId: null, interruptingRunUpdateId: pending.id };
+  const [past] = await tx
+    .select({ id: updates.id })
+    .from(updates)
+    .where(
+      and(
+        eq(updates.workspaceId, workspaceId),
+        eq(updates.sessionId, sessionId),
+        eq(updates.state, "pending"),
+        interruptingRunUpdateSql(),
+        systemUpdatePastHoldSql(tx, workspaceId, sessionId, hold),
+      ),
+    )
+    .orderBy(asc(updates.createdAt), asc(updates.id))
+    .limit(1);
+  return { agentSteerId: null, interruptingRunUpdateId: past?.id ?? null };
+}
+
+/**
+ * A waiting automation run that takes over from this current turn, whoever
+ * started it, or null. As with an Agent Steer, the newest direction wins: a
+ * person's message given after the run arrived runs first, and the run follows.
+ */
+export async function pendingInterruptingRunUpdateId(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<string | null> {
+  const updates = schema.sessionSystemUpdates;
+  const runs = schema.scheduledTaskRuns;
+  const events = schema.sessionEvents;
+  const [newest] = await db
+    .select({ id: updates.id, given: events.sequence })
+    .from(updates)
+    .innerJoin(
+      runs,
+      and(eq(runs.workspaceId, updates.workspaceId), eq(runs.id, updates.scheduledTaskRunId)),
+    )
+    .innerJoin(
+      events,
+      and(eq(events.workspaceId, updates.workspaceId), eq(events.id, runs.triggerEventId)),
+    )
+    .where(
+      and(
+        eq(updates.workspaceId, workspaceId),
+        eq(updates.sessionId, sessionId),
+        eq(updates.state, "pending"),
+        interruptingRunUpdateSql(),
+      ),
+    )
+    .orderBy(desc(events.sequence))
+    .limit(1);
+  if (!newest) return null;
+  const given = await currentTurnGivenSequence(db, workspaceId, sessionId, turnId);
+  return given === null || Number(newest.given) > given ? newest.id : null;
+}
+
 /** The single predicate for a Steer waiting for a running turn's next model step. */
 export async function pendingSteerExists(
   db: Database,
@@ -218,60 +335,63 @@ export async function pendingSteerExists(
 ): Promise<boolean> {
   if ((await pendingSteerPromptId(db, workspaceId, sessionId, turnId)) !== null) return true;
   if ((await pendingAgentSteerId(db, workspaceId, sessionId, turnId)) !== null) return true;
-  return await pendingAutomationSteerExists(db, workspaceId, sessionId, turnId);
+  const automation = await waitingAutomationRun(db, workspaceId, sessionId, turnId);
+  if (automation.own) return true;
+  if (!automation.interrupts) return false;
+  return (await pendingInterruptingRunUpdateId(db, workspaceId, sessionId, turnId)) !== null;
 }
 
 /**
- * A later run of the automation that owns the running turn waits in the chat,
- * and that automation hands its running turn over (`overlapPolicy: "steer"`).
- * Only the automation's own turn yields: a person's turn, a goal continuation
+ * What the automation runs waiting in the chat mean for its running turn, in
+ * one read, since this runs before every model request.
+ *
+ * `own`: a later run of the automation that owns the running turn waits, and
+ * that automation hands its running turn over (`overlapPolicy: "steer"`). Only
+ * the automation's own turn yields to it: a person's turn, a goal continuation
  * or another automation's run never matches, so they finish first and the run
- * is delivered after them as usual. The waiting run must be deliverable as it
- * stands (dispatched with its accepted execution, the claim's own preclaim
- * rule), so a run the claim would refuse never ends the turn for nothing.
+ * is delivered after them as usual.
+ *
+ * `interrupts`: a run waits that may take over from any turn
+ * (`pendingInterruptingRunUpdateId` decides against the turn's own message).
+ *
+ * Either run must be deliverable as it stands (dispatched with its accepted
+ * execution, the claim's own preclaim rule), so a run the claim would refuse
+ * never ends the turn for nothing.
  */
-export async function pendingAutomationSteerExists(
+async function waitingAutomationRun(
   db: Database,
   workspaceId: string,
   sessionId: string,
   turnId: string,
-): Promise<boolean> {
-  const turns = schema.sessionTurns;
-  const runs = schema.scheduledTaskRuns;
-  const tasks = schema.scheduledTasks;
-  const updates = schema.sessionSystemUpdates;
-  const [row] = await rawRows<{ present: number }>(
+): Promise<{ own: boolean; interrupts: boolean }> {
+  const [row] = await rawRows<{ own: boolean | null; interrupts: boolean | null }>(
     db,
-    sql`select 1 as present
-      from ${turns} running_turn
-      join ${runs} running_run
-        on running_run.workspace_id = running_turn.workspace_id
-        and running_run.id = running_turn.scheduled_task_run_id
-      join ${tasks} task
-        on task.workspace_id = running_run.workspace_id
-        and task.id = running_run.task_id
-      where running_turn.workspace_id = ${workspaceId}
-        and running_turn.session_id = ${sessionId}
-        and running_turn.id = ${turnId}
+    sql`select
+        bool_or(running_run.task_id = task.id and running_run.id <> waiting_run.id) as own,
+        bool_or(task.steers_any_turn and waiting_run.steer_outcome = 'interrupts') as interrupts
+      from ${schema.sessionSystemUpdates} waiting
+      join ${schema.scheduledTaskRuns} waiting_run
+        on waiting_run.workspace_id = waiting.workspace_id
+        and waiting_run.id = waiting.scheduled_task_run_id
+        and waiting_run.status = 'dispatched'
+        and waiting_run.accepted_execution_snapshot is not null
+      join ${schema.scheduledTasks} task
+        on task.workspace_id = waiting_run.workspace_id
+        and task.id = waiting_run.task_id
         and task.overlap_policy = 'steer'
         and task.status = 'active'
         and task.deleted_at is null
-        and exists (
-          select 1
-          from ${updates} waiting
-          join ${runs} waiting_run
-            on waiting_run.workspace_id = waiting.workspace_id
-            and waiting_run.id = waiting.scheduled_task_run_id
-          where waiting.workspace_id = running_turn.workspace_id
-            and waiting.session_id = running_turn.session_id
-            and waiting.kind = 'scheduled_occurrence'
-            and waiting.state = 'pending'
-            and waiting_run.task_id = task.id
-            and waiting_run.id <> running_run.id
-            and waiting_run.status = 'dispatched'
-            and waiting_run.accepted_execution_snapshot is not null
-        )
-      limit 1`,
+      left join ${schema.sessionTurns} running_turn
+        on running_turn.workspace_id = waiting.workspace_id
+        and running_turn.session_id = waiting.session_id
+        and running_turn.id = ${turnId}
+      left join ${schema.scheduledTaskRuns} running_run
+        on running_run.workspace_id = running_turn.workspace_id
+        and running_run.id = running_turn.scheduled_task_run_id
+      where waiting.workspace_id = ${workspaceId}
+        and waiting.session_id = ${sessionId}
+        and waiting.kind = 'scheduled_occurrence'
+        and waiting.state = 'pending'`,
   );
-  return row !== undefined;
+  return { own: row?.own === true, interrupts: row?.interrupts === true };
 }

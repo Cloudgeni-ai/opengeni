@@ -84,6 +84,8 @@ export type ScheduledTaskFormState = {
   machineSandboxId: string;
   workingDir: string;
   overlapPolicy: ScheduledTask["overlapPolicy"];
+  /** With "steer": runs reach the chat at its next step whoever started its turn. */
+  steersAnyTurn: boolean;
   includeOpenGeniTool: boolean;
   mcpServerIds?: string[];
   /**
@@ -207,6 +209,7 @@ export function newScheduledTaskFormState(
     machineSandboxId: machineDefault ? (defaults.defaultMachineSandboxId ?? "") : "",
     workingDir: "",
     overlapPolicy: "steer",
+    steersAnyTurn: false,
     includeOpenGeniTool,
     // A new schedule that starts its own session follows the defaults, like a new chat.
     followsWorkspaceDefaults: true,
@@ -247,6 +250,7 @@ export function recurringSessionTaskFormState(
     runMode: "existing_session",
     targetSessionId: sessionId,
     overlapPolicy: "skip",
+    steersAnyTurn: false,
   };
 }
 
@@ -322,6 +326,7 @@ export function formStateFromScheduledTask(
     machineSandboxId: task.agentConfig.machineTarget?.targetSandboxId ?? "",
     workingDir: task.agentConfig.machineTarget?.workingDir ?? "",
     overlapPolicy: task.overlapPolicy,
+    steersAnyTurn: task.steersAnyTurn === true,
     slackBotConnectionId: task.agentConfig.slackBotConnectionId ?? "",
     slackBotChannelId: task.agentConfig.slackBotChannelId ?? "",
     ...(task.agentConfig.agent?.capabilities !== undefined

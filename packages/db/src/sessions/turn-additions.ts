@@ -19,9 +19,9 @@ import { pendingSteerExists } from "./pending-steer";
  * Whether a Steer is waiting for this session's running turn: a queued prompt
  * marked `delivery: "steer"` (human, API, or a queue row an agent steered) or
  * a pending Agent Steer instruction, given after the running turn's own
- * message, or, while the running turn is a run of an
- * automation whose overlap is `steer`, a pending later run of that same
- * automation. Steer admission leaves a live attempt running, and the worker
+ * message, or a pending automation run: of the automation whose run the turn
+ * is, when its overlap is `steer`, or one that interrupts the chat whoever
+ * started the turn (`steersAnyTurn`). Steer admission leaves a live attempt running, and the worker
  * reads this before each model request: a pending Steer is delivered at that
  * model-step boundary by settling the running turn `superseded` (reason
  * `steer`, `atModelStep`), after the completed step's tool calls and results

@@ -87,6 +87,7 @@ const CHANGE_LABELS: Readonly<Record<string, string>> = {
   editAccess: "Who can edit it",
   runMode: "Where it runs",
   overlapPolicy: "If the last run is still going",
+  steersAnyTurn: "Interrupt whoever started the turn",
   "agentConfig.prompt": "Prompt",
   "agentConfigPatch.prompt": "Prompt",
   layout: "Sidebar",

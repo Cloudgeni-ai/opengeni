@@ -53,6 +53,8 @@ export const UpdateScheduledTaskRequest = /* @__PURE__ */ rejectingRemovedFields
       schedule: ScheduledTaskScheduleSpec.optional(),
       runMode: ScheduledTaskRunMode.optional(),
       overlapPolicy: ScheduledTaskOverlapPolicy.optional(),
+      /** With `steer`: a run also takes over from a turn someone else started. */
+      steersAnyTurn: z.boolean().optional(),
       action: ScheduledTaskAction.optional(),
       targetSessionId: z.string().uuid().nullable().optional(),
       /** Vault narrowing for every run. */

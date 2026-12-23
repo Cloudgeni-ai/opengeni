@@ -419,7 +419,7 @@ test("an automation that continues a chat can steer its own running run", async 
 
 test("an unpinned connector shows its current accounts and a message-only save sends no accounts", async () => {
   const { container, root } = await render();
-  expect(container.textContent).not.toContain("If the previous run is still working");
+  expect(container.textContent).not.toContain("If the chat is still working");
   expect(accountSwitches(container, "empty")[0]?.getAttribute("aria-checked")).toBe("true");
   expect(container.textContent).toContain(
     "Pinned for retained. Other connectors use your current accounts each run.",

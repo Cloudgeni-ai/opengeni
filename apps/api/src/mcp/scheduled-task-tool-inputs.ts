@@ -20,6 +20,7 @@ import {
   scheduledTaskCreateToolValidation,
   scheduledTaskEventsToolInput,
   scheduledTaskOverlapPolicyToolInput,
+  scheduledTaskSteersAnyTurnToolInput,
   scheduledTaskScheduleToolInput,
   scheduledTaskUpdateToolValidation,
 } from "./scheduled-task-input";
@@ -65,6 +66,7 @@ const buildScheduledTaskUpdateToolInput = (events: boolean) =>
         id: z4.string().uuid(),
         schedule: scheduledTaskScheduleToolInput().optional(),
         overlapPolicy: scheduledTaskOverlapPolicyToolInput(),
+        steersAnyTurn: scheduledTaskSteersAnyTurnToolInput(),
         action: CreateScheduledTaskRequest.options[1].out.shape.action.optional(),
         agentConfig: z4
           .object(ScheduledTaskAgentConfigInput.shape)
@@ -156,6 +158,8 @@ export function scheduledTaskUpdateChangesState(
   }
   if (update.runMode !== undefined && update.runMode !== task.runMode) return true;
   if (update.overlapPolicy !== undefined && update.overlapPolicy !== task.overlapPolicy)
+    return true;
+  if (update.steersAnyTurn !== undefined && update.steersAnyTurn !== (task.steersAnyTurn === true))
     return true;
   if (
     update.agentConfig !== undefined &&

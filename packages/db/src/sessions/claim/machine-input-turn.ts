@@ -1004,6 +1004,7 @@ export async function claimMachineInputTurn(
   claimed: {
     earlierMessages: QueuedSessionClaim["before"];
     withdrawnMessages: QueuedSessionClaim["withdrawn"];
+    interruptingRunUpdateId: QueuedSessionClaim["interruptingRunUpdateId"];
   },
 ): Promise<ClaimSessionWorkForAttemptResult> {
   const { tx, workspaceId, input, session, effectiveControl } = scope;
@@ -1066,7 +1067,10 @@ export async function claimMachineInputTurn(
     session.lastSequence + 1,
     now,
     triggerEventId,
-    { commandOnlyMayRun: commandWait.disposition === "held" },
+    {
+      commandOnlyMayRun: commandWait.disposition === "held",
+      firstUpdateId: claimed.interruptingRunUpdateId,
+    },
   );
   if (delivered.count === 0) {
     if (delivered.events.length > 0) {
