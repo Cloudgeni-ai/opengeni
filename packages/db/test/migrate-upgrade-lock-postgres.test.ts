@@ -243,7 +243,7 @@ describe("upgrade lock", () => {
         /upgrade lock within 0.2 seconds.*changed nothing/,
       );
       await expect(assertUpgradeLockHeld(waiter)).rejects.toThrow(
-        /Set OPENGENI_MIGRATIONS_DATABASE_URL to a direct connection\.$/,
+        /set OPENGENI_MIGRATIONS_DATABASE_URL, or pass a direct URL to runMigrations\(\)\.$/,
       );
     } finally {
       await Promise.all([holder.end(), waiter.end()]);

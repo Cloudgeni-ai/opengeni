@@ -1598,7 +1598,7 @@ application.
 
 Helm usually times out before that. The Job keeps waiting and may still upgrade
 the database later, even after `--atomic` has rolled the release back. Check
-`kubectl logs job/opengeni-migrate` (`job/<release>-opengeni-migrate` when the
+`kubectl logs job/<release>-migrate` (`job/<release>-opengeni-migrate` when the
 release name does not contain `opengeni`), or run `helm upgrade` again to
 replace the Job.
 
