@@ -54,6 +54,10 @@ function ownMessages({ db, workspaceId, sessionId, subjectId }: Person) {
     .orderBy(asc(events.sequence))
     .limit(1);
   const isFirst = eq(events.sequence, first);
+  const givesAccess = sql<boolean>`(
+    (${turns.lineage}->>'actor' is not null or ${isFirst})
+    and (${turns.startedAt} is not null or ${turns.status} not in ('cancelled', 'withdrawn_for_edit'))
+  )`;
   // Walks the chat's messages back from the newest and stops at the first match.
   // Relies on a message and its `turn.queued` event being written together.
   const newest = async (match: SQL | undefined) => {
@@ -61,9 +65,7 @@ function ownMessages({ db, workspaceId, sessionId, subjectId }: Person) {
       .select({
         id: turns.id,
         callEnd,
-        submitterKnown: sql<boolean>`(${turns.lineage}->>'actor' is not null or ${isFirst})`,
-        status: turns.status,
-        startedAt: turns.startedAt,
+        givesAccess,
         delegations: turns.personalConnectionDelegations,
         accountBindings: turns.mcpAccountBindings,
         accountIntent: turns.connectionAccountIntent,
@@ -82,13 +84,10 @@ function ownMessages({ db, workspaceId, sessionId, subjectId }: Person) {
       .orderBy(desc(events.sequence))
       .limit(1);
     if (!row) return null;
-    const { delegations, submitterKnown, status, startedAt, ...message } = row;
-    const givesAccess =
-      submitterKnown &&
-      (startedAt !== null || !["cancelled", "withdrawn_for_edit"].includes(status));
-    return { ...message, delegations: givesAccess ? delegations : null };
+    const { delegations, givesAccess: gives, ...message } = row;
+    return { ...message, delegations: gives ? delegations : null };
   };
-  return { own, isFirst, newest };
+  return { own, isFirst, givesAccess, newest };
 }
 
 /** The text a voice call leaves in the chat when it ends. */
@@ -146,9 +145,9 @@ type CallAccounts = {
  * The accounts a spoken request runs with: those of the newest message its
  * caller typed since the call began, or else those the call began with.
  *
- * A typed message that counts but gives no access leaves out Your GitHub and
- * changes nothing else. Read under the chat's lock, so a message accepted
- * before the request is seen.
+ * When that message counts but gives no access, the newest one before it that
+ * does decides instead, or else the call's start, and Your GitHub is left out.
+ * Read under the chat's lock, so a message accepted before the request is seen.
  */
 export async function callConnectionAccounts(
   person: Person & { realtimeId: string },
@@ -168,25 +167,29 @@ export async function callConnectionAccounts(
     )
     .orderBy(desc(events.sequence))
     .limit(1);
-  const { own, newest } = ownMessages(person);
-  const typed = await newest(
-    and(gt(events.sequence, began), own, not(callEnd), not(spokenRequest)),
-  );
-  if (!typed) return callStart;
-  if (typed.delegations === null) {
-    return {
-      ...callStart,
-      personalConnectionDelegations: callStart.personalConnectionDelegations.filter(
-        ({ connectionType }) => connectionType !== "github_personal",
-      ),
-    };
-  }
+  const { own, givesAccess, newest } = ownMessages(person);
+  const typed = and(gt(events.sequence, began), own, not(callEnd), not(spokenRequest));
+  const accountsOf = (message: Awaited<ReturnType<typeof newest>>): CallAccounts =>
+    message
+      ? {
+          personalConnectionDelegations: parsedPersonalConnectionDelegations(
+            message.delegations,
+            `session_turns:${workspaceId}:${sessionId}:call`,
+          ),
+          mcpAccountBindings: parseAcceptedMcpAccountBindings(message.accountBindings),
+          connectionAccountIntent: parseConnectionAccountIntent(message.accountIntent),
+        }
+      : callStart;
+  const latest = await newest(typed);
+  if (latest?.delegations !== null) return accountsOf(latest);
+  const accounts = accountsOf(await newest(and(typed, givesAccess)));
   return {
-    personalConnectionDelegations: parsedPersonalConnectionDelegations(
-      typed.delegations,
-      `session_turns:${workspaceId}:${sessionId}:call`,
+    ...accounts,
+    personalConnectionDelegations: accounts.personalConnectionDelegations.filter(
+      ({ connectionType }) => connectionType !== "github_personal",
     ),
-    mcpAccountBindings: parseAcceptedMcpAccountBindings(typed.accountBindings),
-    connectionAccountIntent: parseConnectionAccountIntent(typed.accountIntent),
+    // The choice cannot say "without Your GitHub", so work that continues this
+    // request copies its accounts instead of resolving the choice again.
+    connectionAccountIntent: null,
   };
 }

@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import type { McpPersonalConnectionDelegation, SessionTurnSurface } from "@opengeni/contracts";
+import type {
+  ConnectionAccountIntent,
+  McpPersonalConnectionDelegation,
+  SessionTurnSurface,
+} from "@opengeni/contracts";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -20,6 +24,8 @@ import {
   endSessionRealtimeInTransaction,
   getSession,
   getSessionTurn,
+  getSessionTurnConnectionAccountIntent,
+  getSessionTurnMcpAccountBindings,
   getSessionTurnSurfaces,
   initializeSessionStartAtomically,
   markSessionAttemptQuiesced,
@@ -58,6 +64,7 @@ afterAll(async () => {
 type Transaction = Parameters<typeof submitHumanPromptInTransaction>[0];
 type Scope = { accountId: string; workspaceId: string; subjectId: string };
 type GitHub = McpPersonalConnectionDelegation;
+type OtherAccounts = Awaited<ReturnType<typeof realtimeConnectionFixture>>;
 type Agent = {
   type: "agent_attempt";
   sessionId: string;
@@ -142,7 +149,8 @@ async function openChat(beside?: Scope, createdBy?: { agent: Agent; github: GitH
       surface?: SessionTurnSurface;
       turnMetadata?: Record<string, unknown>;
       expectedDraftRevision?: number;
-      other?: Awaited<ReturnType<typeof realtimeConnectionFixture>>;
+      other?: OtherAccounts;
+      connectionAccountIntent?: ConnectionAccountIntent;
     } = {},
   ): Promise<string> => {
     const { from = subjectId, as, delivery = "send", source = "user", other, ...rest } = options;
@@ -224,13 +232,13 @@ async function openChat(beside?: Scope, createdBy?: { agent: Agent; github: GitH
     );
   };
   /** Takes a waiting message back into the composer, and returns the draft's revision. */
-  const edit = async (turnId: string) => {
+  const edit = async (turnId: string, expectedDraftRevision = 0) => {
     const command = await queued(turnId);
     const edited = await transaction((tx) =>
       editQueuedTurnInTransaction(tx, {
         ...command,
         subjectId,
-        expectedDraftRevision: 0,
+        expectedDraftRevision,
         replaceDraft: true,
         actor: { type: "human", subjectId },
       }),
@@ -686,11 +694,15 @@ describe("what a voice call leaves when it ends", () => {
   });
 });
 
+const otherAccounts = async (chat: Chat) =>
+  await realtimeConnectionFixture(client.db, { ...chat, ownerSubjectId: chat.subjectId });
+
 /** A voice call the chat's person begins with `github`, and other accounts. */
 async function startCall(
   chat: Chat,
   github: GitHub | null,
-  other?: Awaited<ReturnType<typeof realtimeConnectionFixture>>,
+  other?: OtherAccounts,
+  connectionAccountIntent?: ConnectionAccountIntent,
 ) {
   const { accountId, workspaceId, sessionId, subjectId, transaction } = chat;
   const browser = {
@@ -711,6 +723,7 @@ async function startCall(
         ...(other?.personalConnectionDelegations ?? []),
       ],
       ...(other ? { mcpAccountBindings: other.mcpAccountBindings } : {}),
+      ...(connectionAccountIntent ? { connectionAccountIntent } : {}),
     }),
   );
   const target = { workspaceId, sessionId, realtimeId: mode.id };
@@ -868,10 +881,7 @@ describe("a spoken request", () => {
 
   test("follows the message's other accounts too, and loses only Your GitHub to one taken back", async () => {
     const { chat, github, message } = await repositoryChat();
-    const accounts = await realtimeConnectionFixture(client.db, {
-      ...chat,
-      ownerSubjectId: chat.subjectId,
-    });
+    const accounts = await otherAccounts(chat);
     const call = await startCall(chat, github, accounts);
     const connector = accounts.personalConnectionDelegations[0]!;
     expect(await call.speak()).toEqual([github, connector]);
@@ -891,6 +901,95 @@ describe("a spoken request", () => {
         and typed.mcp_account_bindings is not null and typed.source = 'user'
       order by typed.created_at desc limit 1`;
     expect(bindings).toEqual({ same: true });
+  });
+
+  test.each([
+    ["taken back", async (chat: Chat, turnId: string) => void (await chat.edit(turnId))],
+    ["stopped", async (chat: Chat) => await chat.stop()],
+    [
+      "deleted by someone else",
+      async (chat: Chat, turnId: string) => await chat.remove(turnId, await addMember(chat)),
+    ],
+  ])("never gets back what was left out before a message was %s", async (_how, withdraw) => {
+    const { chat, github, message } = await repositoryChat();
+    const accounts = await otherAccounts(chat);
+    const call = await startCall(chat, github, accounts);
+    await message(null);
+    expect(await call.speak()).toEqual([]);
+    await withdraw(chat, await chat.send(null));
+    expect(await call.speak()).toEqual([]);
+    expect(await call.hangUp()).toEqual([]);
+  });
+
+  test("keeps the accounts last sent with when later messages are taken back", async () => {
+    const { chat, github, message } = await repositoryChat();
+    const started = await otherAccounts(chat);
+    const typed = await otherAccounts(chat);
+    const call = await startCall(chat, github, started);
+    await message(github, { other: typed });
+    const expectTyped = async () => {
+      const { entry } = await call.accept();
+      const spoken = await chat.run();
+      expect(spoken).toMatchObject({
+        id: entry.turnId,
+        personalConnectionDelegations: typed.personalConnectionDelegations,
+      });
+      const { workspaceId, sessionId } = chat;
+      expect(
+        await getSessionTurnMcpAccountBindings(client.db, workspaceId, sessionId, spoken.id),
+      ).toEqual(typed.mcpAccountBindings);
+    };
+    const revision = await chat.edit(await chat.send(github, { other: typed }));
+    await expectTyped();
+    await chat.edit(await chat.send(github, { other: started }), revision);
+    await expectTyped();
+    expect(await call.hangUp()).toEqual(typed.personalConnectionDelegations);
+  });
+
+  test("carries the typed message's account choice, and none once Your GitHub is left out", async () => {
+    const { chat, github, message } = await repositoryChat();
+    const choice = (connectionId: string): ConnectionAccountIntent => ({
+      version: 1,
+      principal: { kind: "subject", subjectId: chat.subjectId },
+      selections: [{ serverId: "github:personal", connectionId }],
+    });
+    const started = choice(crypto.randomUUID());
+    const typed = choice(crypto.randomUUID());
+    const call = await startCall(chat, github, undefined, started);
+    const spokenChoice = async () => {
+      const { entry } = await call.accept();
+      const spoken = await chat.run();
+      expect(spoken.id).toBe(entry.turnId!);
+      const { workspaceId, sessionId } = chat;
+      return await getSessionTurnConnectionAccountIntent(
+        client.db,
+        workspaceId,
+        sessionId,
+        spoken.id,
+      );
+    };
+    expect(await spokenChoice()).toEqual(started);
+    await message(github, { connectionAccountIntent: typed });
+    expect(await spokenChoice()).toEqual(typed);
+    await chat.edit(await chat.send(github, { connectionAccountIntent: typed }));
+    expect(await spokenChoice()).toBeNull();
+  });
+
+  test("does not follow an earlier spoken request that was stopped before it ran", async () => {
+    const { chat, github } = await repositoryChat();
+    const call = await startCall(chat, github);
+    await call.accept();
+    await chat.stop();
+    expect(await call.speak()).toEqual([github]);
+  });
+
+  test("does not follow an earlier spoken request once the typed message is deleted", async () => {
+    const { chat, github } = await repositoryChat();
+    const call = await startCall(chat, github);
+    const typed = await chat.send(null);
+    expect(await call.speak()).toEqual([]);
+    await chat.remove(typed);
+    expect(await call.speak()).toEqual([github]);
   });
 
   test("follows only what was typed during its own call", async () => {

@@ -895,5 +895,8 @@ brought back. Scheduled runs keep exactly what their schedule was given.
 
 A spoken request uses the accounts of the newest message its caller typed since
 the call began, or those the call began with when they typed none. The same
-messages count as above, without automatic work or spoken requests. A message
-that counts but gives no access leaves out Your GitHub and changes nothing else.
+messages count as above, without automatic work or spoken requests. When the
+newest one counts but gives no access, the request leaves out Your GitHub and
+uses the other accounts of the newest typed message before it that does give
+access, or of the call's start when there is none. Work that continues such a
+request copies its accounts instead of choosing them again.
