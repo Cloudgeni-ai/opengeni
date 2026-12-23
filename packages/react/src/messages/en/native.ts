@@ -119,7 +119,8 @@ export const nativeMessages = {
   "native.presentation.waitingOnYou": "Waiting on you",
   "native.presentation.worker": "Worker",
   "native.presentation.you": "You",
-  "native.presentation.youAnswered": "You answered",
+  /** A person answered; the event does not say if it was the viewer. */
+  "native.presentation.youAnswered": "Answered",
   "native.presentation.youLetTheAgentDecide": "You let the agent decide",
   "native.presentation.yourInputIsNeeded": "Your input is needed",
   /** Heads the alert when an audio file shared to the app or picked with Import doesn't become a meeting. */
@@ -497,7 +498,8 @@ export const nativeMessages = {
   "native.timeline.messages.workedFor": "Worked for",
   "native.timeline.messages.workerDecision": "Worker decision",
   "native.timeline.messages.working": "Working",
-  "native.timeline.messages.youAnswered": "You answered",
+  /** A person answered; the event does not say if it was the viewer. */
+  "native.timeline.messages.youAnswered": "Answered",
   "native.timeline.messages.youLetTheAgentDecide": "You let the agent decide",
   "native.timeline.messages.yourDictationIsReady":
     "Your dictation is ready. Insert it into your draft?",

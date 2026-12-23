@@ -142,6 +142,7 @@ const attachmentsPath = new URL("../src/timeline/message-attachments.tsx", impor
 mock.module(attachmentsPath, () => ({ NativeMessageAttachments: () => null }));
 
 const { NativeSessionScreen } = await import("../src/timeline/session-screen");
+const { OpenGeniNativeSessionView } = await import("../src/session-view");
 const { OpenGeniContext } = await import("../../react/src/session-context");
 const { useSessionControl } = await import("../../react/src/hooks/use-session-control");
 const { flush } = await import("../../react/test/render-hook");
@@ -206,7 +207,7 @@ beforeEach(() => {
 });
 
 const noop = async () => {};
-function Screen() {
+function Screen({ view = "screen" }: { view?: "screen" | "session-view" }) {
   const [shownAnswerError, setShownAnswerError] = useState(answerError);
   const clearMutationError = useCallback(() => setShownAnswerError(null), []);
   const control = useSessionControl("session-a", {
@@ -267,6 +268,12 @@ function Screen() {
     error: null,
     refresh: noop,
   };
+  if (view === "session-view") {
+    return createElement(OpenGeniNativeSessionView, {
+      controller: controller as never,
+      renderComposer: () => null,
+    } as never);
+  }
   return createElement(NativeSessionScreen, {
     controller: controller as never,
     renderComposer: () => null,
@@ -615,4 +622,18 @@ test("an answer that came too late is said once, with what the person typed", as
   await flush();
   expect(alerts).toEqual([]);
   await other.view.unmount();
+});
+
+test("the packaged session view says it too, and drops the error", async () => {
+  answerError = new AnswerNotUsedError("answered", ["blue"]);
+  const view = await renderComponent(createElement(Screen, { view: "session-view" }));
+  await flush();
+  expect(alerts).toEqual([
+    ["This question was already answered. Your answer wasn't sent.", "You wrote: blue"],
+  ]);
+  // Drawing the view again says nothing more.
+  await view.rerender(createElement(Screen, { view: "session-view" }));
+  await flush();
+  expect(alerts).toHaveLength(1);
+  await view.unmount();
 });

@@ -763,6 +763,27 @@ describe("Chat pending actions", () => {
       expect(await respond(() => kept(null, { outcome: "expired" }))).toBe("closed");
     });
 
+    test("spaces around text and unanswered questions don't make another answer", async () => {
+      const unanswered = { questionId: "q2", values: [] };
+      const same = { outcome: "answered", answers: [...answers(" blue\n"), unanswered] };
+      expect(await respond(() => kept("other-tab", same))).toBe("not set");
+    });
+
+    test("picking the same options in another order is the same answer", async () => {
+      const picked = (...values: string[]) => [{ questionId: "q1", values }];
+      const settled = (...values: string[]) =>
+        fakeServer({
+          settled: () => kept("other-tab", { outcome: "answered", answers: picked(...values) }),
+        });
+      const reply = async (server: ReturnType<typeof fakeServer>) => {
+        const chat = await server.og.chat({ tenant: "acme", conversation: "c_9" });
+        await chat.send("ask me");
+        return chat.respond({ requestId: "hi_1", answers: picked("a", "b") });
+      };
+      expect("answerNotUsed" in (await reply(settled("b", "a")))).toBe(false);
+      expect(await reply(settled("b", "a", "c"))).toMatchObject({ answerNotUsed: "answered" });
+    });
+
     test("your own retry, or an API that says too little, sets nothing", async () => {
       const own = { outcome: "answered", answers: [{ ...answers("blue")[0], other: null }] };
       expect(await respond(() => kept("first-try", own))).toBe("not set");

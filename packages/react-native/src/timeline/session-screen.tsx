@@ -1,8 +1,6 @@
 import { NativeTimelineMessagesProvider, type NativeTimelineMessages } from "./messages";
 import type { ChatClient } from "@opengeni/sdk";
 import {
-  ANSWER_NOT_USED_MESSAGE,
-  AnswerNotUsedError,
   approvalsDecidable,
   conversationTimeline,
   personalMachineCopy,
@@ -50,6 +48,7 @@ import {
 } from "@opengeni/react/composer-messages";
 import { Icon } from "./icon";
 import { withAlpha } from "./primitives";
+import { useAnswerNotUsedAlert } from "../answer-not-used-alert";
 import type { OpenGeniNativeSessionController } from "../use-native-session";
 import type { NativeFileAttachmentsResult } from "../attachments";
 import {
@@ -470,19 +469,7 @@ function SessionScreenBody({
   // Known without a layout, so the composer makes the card's room at once.
   const approvalsShown = approvals.length > 0 && approvalsDecidable(status);
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";
-  // The question's card, which shows other failures, is gone by the time a late
-  // answer turns out not to have been used.
-  const { mutationError: answerError, clearMutationError: clearAnswerError } = humanInput;
-  useEffect(() => {
-    if (!(answerError instanceof AnswerNotUsedError)) return;
-    Alert.alert(
-      t(ANSWER_NOT_USED_MESSAGE[answerError.reason]),
-      answerError.typed.length > 0
-        ? t("humanInput.youWrote", { text: answerError.typed.join("\n") })
-        : undefined,
-    );
-    clearAnswerError();
-  }, [answerError, clearAnswerError, t]);
+  useAnswerNotUsedAlert(humanInput);
   const busy =
     composer.sending || composer.pausing || composer.resuming || composer.stopping === true;
   // A Stop waiting for confirmation has nothing left to ask once the work

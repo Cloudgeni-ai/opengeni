@@ -5,8 +5,6 @@ import type {
   SessionHumanInputRequest,
   SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
-import type { ReactElement } from "react";
-import * as Sonner from "sonner";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import {
   actRun,
@@ -26,7 +24,10 @@ registerDom();
  */
 
 const { SessionConversation, useHumanInputRequests } = await import("../src");
-const { useAnswerNotUsedToast } = await import("../src/app/lib/answer-not-used-toast");
+const { AnswerNotUsedError } = await import("../src/answer-not-used");
+const { TooltipProvider } = await import("../src/ui/tooltip");
+const { useAnswerNotUsedNotice } =
+  await import("../src/app/components/session/answer-not-used-notice");
 
 const ANSWERED = "This question was already answered. Your answer wasn't sent.";
 const CLOSED = "This question is no longer open. Your answer wasn't sent.";
@@ -200,6 +201,30 @@ describe("useHumanInputRequests", () => {
     await hook.unmount();
   });
 
+  test("option order, spaces around text and unanswered questions don't make another answer", async () => {
+    const answered = (...answers: unknown[]) =>
+      ({ outcome: "answered", answers }) as unknown as SubmitHumanInputResponseRequest;
+    const picked = (...values: string[]) => ({ questionId: "color", values });
+    const optional = { questionId: "note", values: [], other: null };
+    for (const [recorded, sent] of [
+      [answered(picked("red", "blue")), answered(picked("blue", "red"))],
+      [answered(picked("blue")), answered(picked("blue\n"))],
+      [answered(picked("blue")), answered(picked("blue"), optional)],
+      [answered(picked("blue"), optional), answered(picked("blue"))],
+    ]) {
+      const before = JSON.stringify(sent);
+      const { hook, respond } = await mountHook(() => kept("other-tab", recorded));
+      expect(await respond(sent!)).not.toBeNull();
+      expect(hook.result.current.mutationError).toBeNull();
+      expect(JSON.stringify(sent)).toBe(before);
+      await hook.unmount();
+    }
+    // One option more is another answer.
+    const more = await mountHook(() => kept("ann", answered(picked("red", "blue"))));
+    expect(await more.respond(answered(picked("blue")))).toBeNull();
+    await more.hook.unmount();
+  });
+
   test("a server that says too little keeps today's success", async () => {
     const { hook, respond } = await mountHook(() => kept(null));
     expect(await respond(answer("blue"))).not.toBeNull();
@@ -232,54 +257,92 @@ describe("where the person sees it", () => {
   afterEach(async () => {
     await view?.unmount();
     view = null;
-    Sonner.toast.dismiss();
   });
 
-  test("the app shows a lasting toast with what they typed", async () => {
+  const button = (label: string) =>
+    [...view!.container.querySelectorAll("button")].find(
+      (each) => each.textContent?.trim() === label || each.getAttribute("aria-label") === label,
+    );
+
+  test("the app keeps a notice above the message box with what they typed", async () => {
     const { client } = clientWith(() => kept("ann", answer("red")));
-    const hook = await renderHook(() => {
-      const human = useHumanInputRequests(SESSION_ID, {
-        client,
-        workspaceId: WORKSPACE_ID,
-        events: [],
-      });
-      useAnswerNotUsedToast(human);
-      return human;
-    }, undefined);
+    let human!: ReturnType<typeof useHumanInputRequests>;
+    function Page() {
+      human = useHumanInputRequests(SESSION_ID, { client, workspaceId: WORKSPACE_ID, events: [] });
+      const { answerNotUsedNotice, humanInputError } = useAnswerNotUsedNotice(
+        SESSION_ID,
+        human,
+        false,
+      );
+      return (
+        <>
+          {answerNotUsedNotice}
+          <p data-card-error="">{humanInputError}</p>
+        </>
+      );
+    }
+    view = await renderComponent(
+      <TooltipProvider>
+        <Page />
+      </TooltipProvider>,
+    );
     await flush(0);
     await actRun(async () => {
-      await hook.result.current.respond("request-1", answer("blue"));
+      await human.respond("request-1", answer("blue"));
     });
-    await flush(0);
-    const shown = Sonner.toast.getToasts() as {
-      title?: unknown;
-      description?: ReactElement<{ children: string }>;
-      duration?: number;
-      action?: { label: string; onClick: (event: unknown) => void };
-    }[];
-    expect(shown).toHaveLength(1);
-    expect(shown[0]).toMatchObject({ title: ANSWERED, duration: Number.POSITIVE_INFINITY });
-    expect(shown[0]!.description!.props.children).toBe("You wrote: blue");
+    const notice = view.container.querySelector('[role="alert"]');
+    expect(notice?.textContent).toContain(ANSWERED);
+    expect(notice?.textContent).toContain("You wrote: blue");
+    // The question's card is gone, so nothing is left for it to say.
+    expect(view.container.querySelector("[data-card-error]")?.textContent).toBe("");
 
-    // Copying takes only what they typed, and leaves the toast in place.
+    // Copying takes only what they typed, and leaves the notice in place.
     const copied: string[] = [];
     const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText: async (text: string) => void copied.push(text) },
     });
-    let stays = false;
     try {
-      shown[0]!.action!.onClick({ preventDefault: () => (stays = true) });
+      await actRun(() => button("Copy")!.click());
       await flush(0);
     } finally {
       if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
       else Reflect.deleteProperty(navigator, "clipboard");
     }
     expect(copied).toEqual(["blue"]);
-    expect(stays).toBe(true);
-    expect(hook.result.current.mutationError).toBeNull();
-    await hook.unmount();
+    expect(view.container.textContent).toContain(ANSWERED);
+    await actRun(() => button("Dismiss")!.click());
+    expect(view.container.textContent).not.toContain(ANSWERED);
+    expect(human.mutationError).toBeNull();
+  });
+
+  test("a sub-session's late answer shows only in the chat it was given in", async () => {
+    let show!: (error: InstanceType<typeof AnswerNotUsedError>) => void;
+    function Page({ sessionId }: { sessionId: string }) {
+      const notices = useAnswerNotUsedNotice(
+        sessionId,
+        { mutationError: new Error("Offline"), clearMutationError: () => {} },
+        true,
+      );
+      show = notices.showAnswerNotUsed;
+      return (
+        <>
+          {notices.answerNotUsedNotice}
+          <p data-card-error="">{notices.humanInputError}</p>
+        </>
+      );
+    }
+    view = await renderComponent(<Page sessionId="chat-a" />);
+    await actRun(() => show(new AnswerNotUsedError("answered", [])));
+    expect(view.container.textContent).toContain(ANSWERED);
+    // Only options were picked: nothing to give back.
+    expect(view.container.textContent).not.toContain("You wrote");
+    expect(button("Copy")).toBeUndefined();
+    // Any other failed send stays on the question's card.
+    expect(view.container.querySelector("[data-card-error]")?.textContent).toBe("Offline");
+    await view.rerender(<Page sessionId="chat-b" />);
+    expect(view.container.textContent).not.toContain(ANSWERED);
   });
 
   test("the embedded chat keeps the notice after the question is gone", async () => {
@@ -315,10 +378,6 @@ describe("where the person sees it", () => {
         propsKey
       ]!.onChange({ target: field });
     });
-    const button = (label: string) =>
-      [...root.querySelectorAll("button")].find(
-        (each) => each.textContent?.trim() === label || each.getAttribute("aria-label") === label,
-      );
     await actRun(() => button("Send answer")!.click());
     await flush(200);
     expect(root.querySelector('[data-human-input-question="color"]')).toBeNull();

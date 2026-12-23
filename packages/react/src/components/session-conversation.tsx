@@ -57,8 +57,8 @@ import type {
 import { SessionChrome } from "./session-chrome";
 import { type SessionChromeProps } from "./session-chrome/types";
 import { HumanInputSurface, type HumanInputSurfaceProps } from "./human-input-surface";
-import { ANSWER_NOT_USED_MESSAGE, AnswerNotUsedError } from "../answer-not-used";
-import { Notice } from "../ui/notice";
+import { AnswerNotUsedError } from "../answer-not-used";
+import { AnswerNotUsedNotice } from "./answer-not-used-notice";
 import { AuthNeededRow } from "./auth-needed-row";
 import { capabilityReconnectConnectionId } from "../auth-needed-presentation";
 import { MessageTimeline } from "./message-timeline";
@@ -922,19 +922,7 @@ function ConversationView({
               />
               {/* The question is gone by now, so this can't sit on its card. */}
               {answerNotUsed ? (
-                <Notice
-                  className="mx-auto w-full max-w-3xl"
-                  tone="waiting"
-                  live="assertive"
-                  title={t(ANSWER_NOT_USED_MESSAGE[answerNotUsed.reason])}
-                  onDismiss={human.clearMutationError}
-                >
-                  {answerNotUsed.typed.length > 0 ? (
-                    <span className="block max-h-15 overflow-y-auto whitespace-pre-wrap">
-                      {t("humanInput.youWrote", { text: answerNotUsed.typed.join("\n") })}
-                    </span>
-                  ) : null}
-                </Notice>
+                <AnswerNotUsedNotice error={answerNotUsed} onDismiss={human.clearMutationError} />
               ) : null}
               {/* Links in agent questions resolve like links in its replies. */}
               <OpenGeniLinkProvider

@@ -6,13 +6,28 @@ type RecordedResponse = {
   answers?: { questionId: string; values: string[]; other?: string | null | undefined }[];
 };
 
-/** The parts of a response that a person chose, in a comparable form. */
+/**
+ * The parts of a response that a person chose, in a comparable form. The order
+ * of picked options, spaces around typed text and unanswered questions don't
+ * make two responses different.
+ */
 function comparable(response: RecordedResponse): string {
   return JSON.stringify([
     response.outcome,
     response.agentDecides === true,
     (response.answers ?? [])
-      .map((answer) => [answer.questionId, answer.values, answer.other?.trim() || null] as const)
+      .map(
+        (answer) =>
+          [
+            answer.questionId,
+            answer.values
+              .map((value) => value.trim())
+              .filter(Boolean)
+              .sort(),
+            answer.other?.trim() || null,
+          ] as const,
+      )
+      .filter(([, values, other]) => values.length > 0 || other !== null)
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
   ]);
 }
