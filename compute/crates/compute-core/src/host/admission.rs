@@ -463,6 +463,45 @@ impl Host {
         })
     }
 
+    /// Whether a wake of `sandbox`, asked now, would be let in, queued
+    /// behind those already queued: what [`Self::admit_measured`] decides
+    /// once it is asked, told before anything of the sandbox changes. For
+    /// one whose wake is not queued yet: a queued one is counted twice.
+    /// Fits for one not known here, which needs nothing.
+    #[must_use]
+    pub fn wake_room(&self, now: At, sandbox: SandboxId) -> CreateRoom {
+        let Some(slot) = self.sandboxes.get(&sandbox) else {
+            return CreateRoom::Fits;
+        };
+        let queued = self.queued_wakes();
+        if let Some(cpu) = self.cpu_capacity() {
+            let wanted = queued.iter().map(|slot| i128::from(slot.cpu_need())).sum();
+            let (need, free) = (slot.cpu_need(), room(cpu.headroom(), 0, wanted));
+            if need > free {
+                return CreateRoom::Short(Resource::Cpu, need, free);
+            }
+        }
+        let mut awaits_reading = None;
+        if let Some((mut room, relief)) = self.queued_disk_room(now) {
+            let disk = slot.disk_need();
+            if let Err(short) = room.take(disk) {
+                if !room.may_take(disk, relief) {
+                    return CreateRoom::Short(short.resource, short.needed, short.free);
+                }
+                awaits_reading = Some(short);
+            }
+        }
+        let need = slot.wake_need(self.compressed_percent());
+        if let Some(free) = self.memory_room(now, Some(sandbox), 0, &queued)
+            && need > free
+        {
+            return CreateRoom::Short(Resource::Memory, need, free);
+        }
+        awaits_reading.map_or(CreateRoom::Fits, |short| {
+            CreateRoom::AwaitsReading(short.resource, short.needed, short.free)
+        })
+    }
+
     /// Sandboxes whose wake into memory is queued, in queue order.
     pub(super) fn queued_wakes(&self) -> Vec<&Sandbox> {
         Step::ALL

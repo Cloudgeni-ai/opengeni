@@ -31,7 +31,17 @@ function random(seed: number) {
   };
 }
 
-const STRINGS = ["", "acct-1", "ws-$1", "$2", "é😀", "a'b", "x\u0000y", crypto.randomUUID()];
+const STRINGS = [
+  "",
+  "acct-1",
+  "ws-$1",
+  "$2",
+  "é😀",
+  "a'b",
+  "x\u0000y",
+  crypto.randomUUID(),
+  "session-tenancy:ws-1",
+];
 
 function scope(rng: ReturnType<typeof random>): { input: RlsScopeInput; values: RlsScopeValues } {
   const locks: RlsScopeLock[] = Array.from({ length: rng.int(4) }, () => ({

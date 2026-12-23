@@ -201,7 +201,7 @@ export function FailedSessionBanner({
       ? codexUsage
       : null;
   const headline = codexUsageFailure
-    ? `Codex usage limit reached. ${codexUsageFailure.resetText}`
+    ? `${codexUsageFailure.headline} ${codexUsageFailure.resetText}`
     : machineAllow
       ? machineAccessNeededMessage(machineAllow.machineName)
       : freeModelLimit

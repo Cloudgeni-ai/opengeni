@@ -235,7 +235,8 @@ Temporal workflow file is unchanged in behaviour.
   the session runs the turn again, so the two runs overlap for at most a
   lease; a database failover shorter than about two leases keeps the turn,
   because the sweeper declares nothing lost until its own process reached
-  the database for a whole lease.
+  the database for a whole lease. A finished turn whose outcome could not be
+  written for a lost connection keeps its lease and repeats that write.
 - **Cancel (TRY_CANCEL).** The loop sets `cancel_requested_at` (fenced on
   its epoch) and sends a hint on `opengeni_orchestrator_cancel`. The owning
   worker re-reads the row and aborts only if the row asks for it (any login

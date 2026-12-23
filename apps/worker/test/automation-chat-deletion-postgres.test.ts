@@ -1,0 +1,313 @@
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import type { Model } from "@openai/agents";
+import { CreateScheduledTaskRequest, type AccessGrant } from "@opengeni/contracts";
+import { createValidatedScheduledTask } from "@opengeni/core";
+import {
+  bootstrapWorkspace,
+  createDb,
+  createWorkspace,
+  deleteSessionTreeIfQuiescent,
+  deleteWorkspaceIfQuiescent,
+  listScheduledTaskRuns,
+} from "@opengeni/db";
+import {
+  acquireRestrictedRuntimeTestDatabase,
+  type RestrictedRuntimeTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { testSettings } from "@opengeni/testing/settings";
+import { ScriptedModel, assistantMessage } from "@opengeni/testing/scripted-model";
+import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
+import { createActivityTestHarness } from "../src/activities";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
+import type { ActivityServices } from "../src/activities/types";
+
+// Deleting a chat an automation worked in. The run, its update and its turn
+// come from the real scheduled dispatch and worker turn: rows inserted by hand
+// miss the update and the turn, and those are what used to refuse the delete.
+// Real PostgreSQL in the production RLS posture; an offline ScriptedModel.
+setDefaultTimeout(180_000);
+let shared: RestrictedRuntimeTestDatabase;
+let app: ReturnType<typeof createDb>;
+const bus = new MemoryEventBus();
+
+beforeAll(async () => {
+  const acquired = await acquireRestrictedRuntimeTestDatabase("automation-chat-deletion");
+  if (!acquired) throw new Error("Native PostgreSQL required for automation chat deletion tests");
+  shared = acquired;
+  app = createDb(shared.appUrl, { searchPath: shared.schema });
+}, 600_000);
+
+afterAll(async () => {
+  await app?.close();
+  await shared?.release();
+}, 60_000);
+
+function settings() {
+  return testSettings({
+    databaseUrl: shared.appUrl,
+    openaiModel: "scripted-model",
+    sandboxBackend: "none",
+  });
+}
+
+async function fixture(
+  runMode: "new_session_per_run" | "reusable_session" = "new_session_per_run",
+) {
+  const subjectId = `user:automation-chat-deletion:${crypto.randomUUID()}`;
+  const access = await bootstrapWorkspace(app.db, {
+    accountExternalSource: "automation-chat-deletion",
+    accountExternalId: crypto.randomUUID(),
+    accountName: "Automation chat deletion",
+    workspaceExternalSource: "automation-chat-deletion",
+    workspaceExternalId: crypto.randomUUID(),
+    workspaceName: "Automation chat deletion",
+    subjectId,
+  });
+  const grant: AccessGrant = access.workspaceGrants[0]!;
+  // A scheduled run acts as its owner, who needs current organization membership.
+  const [personal] = await shared.admin<Array<{ id: string }>>`
+    insert into workspaces (account_id, name) values (${grant.accountId}, 'Personal') returning id`;
+  await shared.admin`insert into organization_memberships
+    (account_id, subject_id, status, personal_workspace_id)
+    values (${grant.accountId}, ${subjectId}, 'active', ${personal!.id})`;
+  const task = await createValidatedScheduledTask({
+    settings: settings(),
+    db: app.db,
+    objectStorage: null,
+    grant,
+    payload: CreateScheduledTaskRequest.parse({
+      name: "Check the deploys",
+      schedule: { type: "manual" },
+      agentConfig: { prompt: "Check the deploys", resources: [], tools: [], metadata: {} },
+      runMode,
+      overlapPolicy: runMode === "reusable_session" ? "buffer_one" : "allow_concurrent",
+    }),
+  });
+  return { grant, workspaceId: grant.workspaceId!, taskId: task.id };
+}
+type Ctx = Awaited<ReturnType<typeof fixture>>;
+
+/** The automation runs: its run, chat and update exist, and nothing has worked yet. */
+async function fire(ctx: Ctx) {
+  const known = new Set((await runs(ctx)).map((run) => run.id));
+  await createScheduledTaskActivities(
+    async () =>
+      ({
+        settings: settings(),
+        db: app.db,
+        bus,
+        wakeSessionWorkflow: async () => undefined,
+      }) as unknown as ActivityServices,
+  ).dispatchScheduledTaskRun({
+    workspaceId: ctx.workspaceId,
+    taskId: ctx.taskId,
+    triggerType: "scheduled",
+    producerKey: `automation-chat-deletion:${crypto.randomUUID()}`,
+  });
+  const run = (await runs(ctx)).find((candidate) => !known.has(candidate.id))!;
+  expect(run).toMatchObject({ status: "dispatched", error: null });
+  return { runId: run.id, sessionId: run.sessionId! };
+}
+
+async function runs(ctx: Ctx) {
+  return await listScheduledTaskRuns(app.db, ctx.workspaceId, ctx.taskId);
+}
+
+function offlineRuntime(model: Model): OpenGeniRuntime {
+  return {
+    ...createProductionAgentRuntime({ model }),
+    configure: () => {},
+    resolveTurnModel: () => ({
+      provider: { id: "test-chat", label: "Offline", kind: "api-key", api: "chat", builtin: false },
+      client: {} as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"],
+      model,
+      configured: {
+        id: "scripted-model",
+        label: "Offline",
+        providerId: "test-chat",
+        providerLabel: "Offline",
+        api: "chat",
+        contextWindowTokens: 250_000,
+        effectiveContextWindowTokens: 250_000,
+        autoCompactTokenLimit: 225_000,
+        reasoningEffort: false,
+        hostedWebSearch: false,
+      },
+    }),
+  };
+}
+
+/** The worker takes the chat's next turn and answers. */
+async function work(ctx: Ctx, sessionId: string) {
+  return await createActivityTestHarness({
+    settings: settings(),
+    db: app.db,
+    bus,
+    runtime: offlineRuntime(
+      new ScriptedModel([
+        { id: `answer-${crypto.randomUUID()}`, output: [assistantMessage("All good.")] },
+      ]),
+    ),
+  }).runAgentTurn({
+    accountId: ctx.grant.accountId,
+    workspaceId: ctx.workspaceId,
+    sessionId,
+    workflowId: `session-${sessionId}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+}
+
+async function remove(ctx: Ctx, sessionId: string) {
+  return await deleteSessionTreeIfQuiescent(app.db, {
+    workspaceId: ctx.workspaceId,
+    subjectId: ctx.grant.subjectId,
+    sessionId,
+  });
+}
+
+async function runRow(runId: string) {
+  const [row] = await shared.admin`select * from scheduled_task_runs where id = ${runId}`;
+  return row;
+}
+
+async function evidence(runId: string) {
+  const [row] = await shared.admin<Array<{ updates: number; turns: number }>>`
+    select (select count(*)::int from session_system_updates
+        where scheduled_task_run_id = ${runId}) as updates,
+      (select count(*)::int from session_turns
+        where scheduled_task_run_id = ${runId}) as turns`;
+  return row!;
+}
+
+async function refusal(statement: PromiseLike<unknown>) {
+  try {
+    await statement;
+  } catch (error) {
+    return error as { code?: string; message?: string };
+  }
+  return undefined;
+}
+
+test("a chat whose automation run has finished deletes, and the run stays as it was", async () => {
+  const ctx = await fixture();
+  const { runId, sessionId } = await fire(ctx);
+  expect((await work(ctx, sessionId)).status).toBe("idle");
+  const before = await runRow(runId);
+  expect(before).toMatchObject({ status: "succeeded", session_id: sessionId });
+  expect(await evidence(runId)).toEqual({ updates: 1, turns: 1 });
+
+  expect(await remove(ctx, sessionId)).toEqual({ status: "deleted", deletedSessionCount: 1 });
+  expect(await runRow(runId)).toEqual({ ...before, session_id: null });
+  expect(await evidence(runId)).toEqual({ updates: 0, turns: 0 });
+  expect(await runs(ctx)).toMatchObject([
+    { id: runId, status: "succeeded", sessionId: null, sessionDeleted: true },
+  ]);
+});
+
+test("deleting one chat leaves the automation's other runs and chats alone", async () => {
+  const ctx = await fixture();
+  const first = await fire(ctx);
+  const second = await fire(ctx);
+  await work(ctx, first.sessionId);
+  await work(ctx, second.sessionId);
+  const kept = await runRow(second.runId);
+  expect((await remove(ctx, first.sessionId)).status).toBe("deleted");
+  expect(await runRow(second.runId)).toEqual(kept);
+  expect(await evidence(second.runId)).toEqual({ updates: 1, turns: 1 });
+  const remaining = await runs(ctx);
+  expect(remaining.find((run) => run.id === second.runId)?.sessionDeleted).toBeUndefined();
+  // The automation still runs afterwards.
+  expect((await fire(ctx)).sessionId).toBeString();
+});
+
+test("a chat several runs shared deletes, and the next run gets a new chat", async () => {
+  const ctx = await fixture("reusable_session");
+  const first = await fire(ctx);
+  await work(ctx, first.sessionId);
+  const second = await fire(ctx);
+  expect(second.sessionId).toBe(first.sessionId);
+  // One finished run doesn't free a chat another run is still open in.
+  expect((await remove(ctx, first.sessionId)).status).not.toBe("deleted");
+  await work(ctx, first.sessionId);
+  expect((await remove(ctx, first.sessionId)).status).toBe("deleted");
+  for (const { runId } of [first, second])
+    expect(await runRow(runId)).toMatchObject({ status: "succeeded", session_id: null });
+  const third = await fire(ctx);
+  expect(third.sessionId).not.toBe(first.sessionId);
+  expect((await work(ctx, third.sessionId)).status).toBe("idle");
+});
+
+test("an update or a turn of a run isn't deleted on its own", async () => {
+  const ctx = await fixture();
+  const { runId, sessionId } = await fire(ctx);
+  await work(ctx, sessionId);
+  for (const table of ["session_system_updates", "session_turns"]) {
+    const attempt = shared.admin.begin(async (sql) => {
+      // As this version's processes identify themselves; another guard refuses the rest.
+      await sql`select set_config('opengeni.session_variable_set_attachments_v1', '1', true)`;
+      await sql`delete from ${sql(table)} where scheduled_task_run_id = ${runId}`;
+    });
+    expect(await refusal(attempt)).toMatchObject({
+      code: "42501",
+      message: "scheduled occurrence evidence cannot be deleted",
+    });
+  }
+  expect(await evidence(runId)).toEqual({ updates: 1, turns: 1 });
+});
+
+test("a chat whose automation run is still open isn't deleted, and says so", async () => {
+  const ctx = await fixture();
+  const { runId, sessionId } = await fire(ctx);
+  // The new chat is queued for its run; an idle chat can be waiting for one too.
+  expect(await remove(ctx, sessionId)).toEqual({ status: "active_sessions" });
+  await shared.admin`update sessions set status = 'idle' where id = ${sessionId}`;
+  expect(await remove(ctx, sessionId)).toEqual({ status: "unfinished_automation_run" });
+  // The database refuses it too, whoever asks.
+  expect(await refusal(shared.admin`delete from sessions where id = ${sessionId}`)).toMatchObject({
+    code: "42501",
+  });
+  expect(await runRow(runId)).toMatchObject({ status: "dispatched", session_id: sessionId });
+  expect((await evidence(runId)).updates).toBe(1);
+});
+
+test("a deletion while the run is finishing is refused, or finds it finished", async () => {
+  const ctx = await fixture();
+  const { runId, sessionId } = await fire(ctx);
+  const seen = new Set<string>();
+  const turn = { working: true };
+  const finishing = work(ctx, sessionId).finally(() => {
+    turn.working = false;
+  });
+  let deleted = false;
+  while (turn.working && !deleted) {
+    const { status } = await remove(ctx, sessionId);
+    seen.add(status);
+    deleted = status === "deleted";
+  }
+  await finishing;
+  if (!deleted) expect((await remove(ctx, sessionId)).status).toBe("deleted");
+  // Never the misleading "something else depends on it".
+  expect([...seen].filter((status) => status === "externally_referenced")).toEqual([]);
+  expect(await runRow(runId)).toMatchObject({ status: "succeeded", session_id: null });
+});
+
+test("a workspace with finished and open automation runs deletes as a whole", async () => {
+  const ctx = await fixture();
+  const finished = await fire(ctx);
+  await work(ctx, finished.sessionId);
+  const open = await fire(ctx);
+  await shared.admin`update sessions set status = 'idle' where id = ${open.sessionId}`;
+  // Deleting a workspace requires another one in the same organization.
+  await createWorkspace(app.db, { accountId: ctx.grant.accountId, name: "Surviving workspace" });
+  expect(
+    await deleteWorkspaceIfQuiescent(app.db, {
+      accountId: ctx.grant.accountId,
+      workspaceId: ctx.workspaceId,
+    }),
+  ).toMatchObject({ status: "deleted" });
+  expect(await runRow(finished.runId)).toBeUndefined();
+  expect(await runRow(open.runId)).toBeUndefined();
+});

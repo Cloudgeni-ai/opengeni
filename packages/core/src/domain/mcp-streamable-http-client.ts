@@ -6,7 +6,9 @@ import {
   SdkErrorCode,
   SdkHttpError,
   StreamableHTTPClientTransport,
+  isSpecType,
 } from "@modelcontextprotocol/client";
+import { McpToolListRepair } from "@opengeni/runtime/mcp-list-repair";
 
 export type McpStreamableHttpClient = Client;
 
@@ -150,6 +152,19 @@ export function isModernEraResultMismatch(
   }
 }
 
+/** One malformed tool must not cost a server its whole list, here as in turns. */
+class ToolListTransport extends StreamableHTTPClientTransport {
+  private readonly toolLists = new McpToolListRepair(isSpecType);
+
+  override onmessage: NonNullable<StreamableHTTPClientTransport["onmessage"]> = (message) =>
+    this.toolLists.received(message);
+
+  override send(...args: Parameters<StreamableHTTPClientTransport["send"]>) {
+    this.toolLists.sent(args[0]);
+    return super.send(...args);
+  }
+}
+
 async function connectOnce(
   input: McpStreamableHttpConnectInput,
   mode: "auto" | "legacy",
@@ -158,7 +173,7 @@ async function connectOnce(
     { name: input.clientName, version: input.clientVersion },
     { capabilities: input.capabilities ?? {}, versionNegotiation: { mode } },
   );
-  const transport = new StreamableHTTPClientTransport(new URL(input.url), {
+  const transport = new ToolListTransport(new URL(input.url), {
     ...(input.requestInit ? { requestInit: input.requestInit } : {}),
     ...(input.fetch ? { fetch: input.fetch } : {}),
   });

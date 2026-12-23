@@ -9,6 +9,7 @@ import {
 import { PERSONAL_GITHUB_CONNECTION_SURFACE_ID } from "@opengeni/contracts/personal-github";
 import {
   ConnectionAccountSelectionError,
+  PersonalGitHubAccountUnavailableError,
   freezeConnectionAccounts,
   scheduledConnectionTools,
   settingsWithEnabledCapabilityMcpServers,
@@ -103,6 +104,21 @@ export async function resolveOccurrenceConnections({
       authoritySelections: runPins,
     }).catch((error: unknown) => {
       if (error instanceof ConnectionAccountSelectionError) return error;
+      // Only a person can make their GitHub account usable again, so retrying
+      // the occurrence cannot help.
+      if (error instanceof PersonalGitHubAccountUnavailableError) {
+        return new ConnectionAccountSelectionError(error.message, {
+          version: 1,
+          reason: "selected_account_unavailable",
+          accounts: [
+            {
+              serverId: PERSONAL_GITHUB_CONNECTION_SURFACE_ID,
+              connectionId: null,
+              reason: error.reason,
+            },
+          ],
+        });
+      }
       throw error;
     });
   let taskConnections = await resolveTaskConnections();
