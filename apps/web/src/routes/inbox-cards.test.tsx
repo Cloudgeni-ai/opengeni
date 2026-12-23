@@ -11,6 +11,7 @@ const { AppContext } = await import("@opengeni/react/app/app-context");
 const { inboxRailBadge, inboxStoreFor } = await import("@opengeni/react/app/lib/inbox");
 const { createDecisionCardsFixture, DECISION_CARDS_FIXTURE_SUBJECT } =
   await import("@opengeni/react/testing/decision-cards");
+const { WindowBarPageTitle } = await import("@opengeni/react/app/components/window-bar");
 await import("../navigation-host");
 const { InboxRoute } = await import("./inbox");
 
@@ -194,6 +195,24 @@ test("cards are the inbox, and what isn't a card stays one click away", async ()
     expect(more.container.textContent).toContain(question.title);
   } finally {
     await more.unmount();
+  }
+});
+
+test("in the macOS app the page's name is in the window bar, not over the card too", async () => {
+  const { context } = fixture();
+  const view = await render(context, () => (
+    <WindowBarPageTitle enabled>
+      <InboxRoute workspaceId={workspaceId} />
+    </WindowBarPageTitle>
+  ));
+  try {
+    await until(() => current() !== null);
+    expect(view.container.querySelector("[data-window-bar-title]")?.textContent).toBe("Inbox");
+    const heading = view.container.querySelector("[data-decision-deck] h1");
+    expect(heading?.textContent).toBe("Inbox");
+    expect(heading?.className).toContain("sr-only");
+  } finally {
+    await view.unmount();
   }
 });
 
