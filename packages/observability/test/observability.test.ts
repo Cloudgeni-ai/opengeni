@@ -716,13 +716,17 @@ describe("observability", () => {
         attempt: 1,
         attempts: 3,
         delayMs: 100,
-        error: new Error("temporarily unavailable"),
+        error: new Error("temporarily unavailable at private-host", {
+          cause: Object.assign(new Error("connect private-host"), { code: "ECONNREFUSED" }),
+        }),
       });
     } finally {
       console.warn = originalWarn;
     }
 
-    expect(observed).toEqual(["Startup dependency Temporal check failed; retrying (1/3 in 100ms)"]);
+    expect(observed).toEqual([
+      "Startup dependency Temporal check failed; retrying (1/3 in 100ms); cause_class=Error; cause_code=ECONNREFUSED",
+    ]);
   });
 
   test("snapshot logs preserve closed provider classification and opaque lease correlation", () => {

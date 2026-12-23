@@ -549,9 +549,14 @@ sign-in rate limit; wait a few minutes and run it again.
 
 ## Upgrade and roll back
 
-Before an upgrade, read the release notes for the new version on the
-[releases page](https://github.com/Cloudgeni-ai/opengeni/releases), and
-[back up](#back-up).
+Before an upgrade, check the [deployment guide](deployment.md) for notes on
+the new version, such as a maintenance window. Then save the Secrets (see
+[Back up](#back-up)) and the database:
+
+```bash
+kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
+  pg_dump -U opengeni -Fc opengeni > opengeni-before-upgrade.dump
+```
 
 1. Delete `opengeni-chart` and download the new chart (step 3 of the
    install; `--version <version>` picks a given one). If you installed a
@@ -562,16 +567,38 @@ Before an upgrade, read the release notes for the new version on the
    out the profile and delete the database.
 3. Run the [check](#check-that-it-works).
 
-Database changes run before the new version starts, and almost all of them
-are compatible with the previous version. To roll back:
+Database changes run while the old version keeps serving, and almost all of
+them are compatible with the release right before. If you skip releases,
+Opengeni can stop answering partway through, until the new version has
+started. Upgrade at a quiet moment, or one release at a time.
+
+To roll back:
 
 ```bash
 helm history opengeni --namespace opengeni
 helm rollback opengeni <revision> --namespace opengeni
+kubectl -n opengeni get pods
 ```
 
-If the release notes say an upgrade needs a maintenance window, rolling back
-past it needs the backup taken before it.
+Helm reports success before the old version has started, so check that its
+pods become ready. If they don't, the old version can't use the upgraded
+database, and the new version keeps serving. Either roll back to the new
+version's revision, or restore the backup from before the upgrade. Restoring
+discards everything saved in the database since that backup:
+
+```bash
+kubectl -n opengeni scale deployment --replicas=0 \
+  opengeni-api opengeni-worker-control opengeni-worker-turns
+kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
+  dropdb -U opengeni --force opengeni
+kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
+  createdb -U opengeni opengeni
+kubectl -n opengeni exec -i opengeni-postgres-0 -c postgres -- \
+  pg_restore -U opengeni -d opengeni --exit-on-error \
+  < opengeni-before-upgrade.dump
+kubectl -n opengeni scale deployment --replicas=1 \
+  opengeni-api opengeni-worker-control opengeni-worker-turns
+```
 
 ## Back up
 
@@ -579,15 +606,18 @@ Three things hold your data:
 
 - **The Secrets**, above all `opengeni-runtime`: its encryption key protects
   stored model keys and connections. Without it, a restored database is
-  unreadable. Save them somewhere safe once, and again after you add keys:
+  unreadable. Save them somewhere safe once, and again after you add keys or
+  turn on compute:
 
   ```bash
-  kubectl -n opengeni get secret opengeni-runtime opengeni-postgres \
-    opengeni-migrations opengeni-garage -o yaml > opengeni-secrets.yaml
+  kubectl -n opengeni get secret -o yaml \
+    -l app.kubernetes.io/managed-by=opengeni-generated-secrets \
+    > opengeni-secrets.yaml
   ```
 
 - **Postgres**: chats, accounts and settings. Use [database backups](backups.md)
-  for nightly encrypted dumps.
+  for nightly encrypted dumps, or the `pg_dump` command under
+  [Upgrade and roll back](#upgrade-and-roll-back) for a single copy.
 - **Files**: on one VM, the Garage volume under `/var/lib/rancher/k3s/storage`.
 
 On a cloud VM, scheduled disk snapshots cover Postgres and files together.
@@ -599,6 +629,7 @@ On a cloud VM, scheduled disk snapshots cover Postgres and files together.
 | The install stops with a message naming a setting | Set that setting in `my-values.yaml` and run the install again. |
 | The install failed at the `opengeni-generated-secrets` hook | `kubectl -n opengeni logs job/opengeni-generated-secrets` shows why; if the Job was never created, the reason is in the `helm` output. Fix it and run the install again; a successful run removes the hook's temporary access. If you give up instead, remove it: `kubectl -n opengeni delete serviceaccount,role,rolebinding,configmap opengeni-generated-secrets`. |
 | The browser warns about the certificate | `kubectl -n opengeni describe certificate`. Let's Encrypt needs the DNS record to point at the machine and port 80 to be open. |
+| An upgrade stops with "another operation (install/upgrade/rollback) is in progress" | An earlier upgrade was cut off. Find the last `deployed` revision with `helm history opengeni -n opengeni`, run `helm rollback opengeni <revision> -n opengeni`, then run the install command again. |
 | Pods keep restarting long after the install | `kubectl -n opengeni get pods`, then `kubectl -n opengeni logs <pod>`. A setting error in the log names the variable to fix. |
 | Sign-up says the address is not allowed | Add it to `OPENGENI_ALLOWED_USER_EMAILS` and run the install again. |
 | Emails don't arrive | `kubectl -n opengeni logs -l app.kubernetes.io/component=api --tail=-1 \| grep ManagedEmail` names the error and the fix. With SES in the sandbox, verify the recipient or request production access. |

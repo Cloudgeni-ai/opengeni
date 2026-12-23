@@ -1,3 +1,4 @@
+import { fatalErrorLogCause } from "./failure-diagnostic";
 import type { Observability } from "./observability";
 
 export const PUBLIC_STARTUP_DEPENDENCIES = new Set([
@@ -26,8 +27,10 @@ export function logStartupDependencyRetry(
   event: StartupDependencyRetryEvent,
 ): void {
   const dependency = PUBLIC_STARTUP_DEPENDENCIES.has(event.label) ? event.label : "Dependency";
+  // Closed class and code only: a driver's message can carry a host or a credential.
+  const cause = fatalErrorLogCause(event.error, new Map());
   observability.warn(
-    `Startup dependency ${dependency} check failed; retrying (${event.attempt}/${event.attempts} in ${event.delayMs}ms)`,
+    `Startup dependency ${dependency} check failed; retrying (${event.attempt}/${event.attempts} in ${event.delayMs}ms); cause_class=${cause.kind}; cause_code=${cause.code}`,
     {
       dependency,
       attempt: event.attempt,

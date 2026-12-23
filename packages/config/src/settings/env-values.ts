@@ -145,10 +145,18 @@ export const EnvFirstPartyMcpTools = z.preprocess(
     .optional(),
 );
 
+const namesRead = new Set<string>();
+
+/** Names of the `OPENGENI_` variables read so far, set or not. */
+export function settingNamesRead(): ReadonlySet<string> {
+  return namesRead;
+}
+
 export function optionalEnvironmentValue(
   name: string,
   source: NodeJS.ProcessEnv,
 ): string | undefined {
+  if (name.startsWith("OPENGENI_")) namesRead.add(name);
   const value = source[name];
   return value && value.trim().length > 0 ? value : undefined;
 }

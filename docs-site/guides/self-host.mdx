@@ -238,6 +238,8 @@ Review sandbox preparation profiles and environment allowlists: they decide whic
   Some migrations require stopping every old API and worker first, and the old image must not be
   restarted afterward. Read the upgrade notes in the [deployment
   guide](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md) before every
+  upgrade. Upgrading across several releases at once can also interrupt service until the new
+  version has started, and `helm rollback` may then need the database backup from before the
   upgrade.
 </Warning>
 
