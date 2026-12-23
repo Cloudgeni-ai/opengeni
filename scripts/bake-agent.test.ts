@@ -59,6 +59,7 @@ async function fixture() {
     join(directory, ".gitignore"),
     [
       "/tools/",
+      "/node_modules/",
       "/tmp/",
       "/calls.jsonl",
       "/crates",
@@ -138,6 +139,13 @@ if (tool === "rustc") {
 } else if (tool === "bun") {
   if (args[0] === "--revision") {
     console.log(process.env.BAKE_FIXTURE_BUN ?? "1.0.0+fixture");
+  } else if (args[0] === "install") {
+    await mkdir(join(process.cwd(), "node_modules"), {recursive:true});
+  } else if (args[0] === "build" && args.includes("--outdir")) {
+    // The bundle the digest covers: the entry and the one module it imports.
+    if (process.env.BAKE_FIXTURE_SKIP === "bundle") process.exit(1);
+    const read = (path) => readFile(join(process.cwd(), path), "utf8").catch(() => "");
+    await output(join(args[args.indexOf("--outdir") + 1], "main.js"), await read("packages/browserd/src/main.ts") + await read("packages/contracts/src/used.ts"));
   } else if (args[0] === "build") {
     if (process.env.BAKE_FIXTURE_SKIP !== "browserd") await output(args[args.indexOf("--outfile") + 1], "browserd " + process.env.OPENGENI_RUNTIME_BUILD_ID);
   } else if (args[0] === "scripts/verify-baked-agent.ts") {
@@ -308,7 +316,7 @@ describe("exact-source canary interaction bundle", () => {
       const compiles = build.calls.filter(
         (call) =>
           (call.tool === "cargo" && call.args[0] === "zigbuild") ||
-          (call.tool === "bun" && call.args[0] === "build"),
+          (call.tool === "bun" && call.args.includes("--compile")),
       );
       expect(compiles).toHaveLength(6);
       expect(compiles.every((call) => call.buildId === sourceId)).toBe(true);
@@ -491,7 +499,9 @@ describe("exact-source canary interaction bundle", () => {
         expect(result.stderr).toContain("derived from the agent's inputs");
         expect(
           result.calls.every(
-            (call) => ["rustc", "cargo", "bun"].includes(call.tool) && call.args.length === 1,
+            (call) =>
+              (["rustc", "cargo", "bun"].includes(call.tool) && call.args.length === 1) ||
+              (call.tool === "bun" && ["install", "build"].includes(call.args[0]!)),
           ),
         ).toBe(true);
       } finally {
@@ -513,7 +523,7 @@ describe("exact-source canary interaction bundle", () => {
     }
   });
 
-  test("the input digest covers every input and nothing else", async () => {
+  test("the input digest covers every input and nothing else, browserd by its bundled program", async () => {
     const value = await fixture();
     try {
       const base = await value.inputs();
@@ -539,9 +549,7 @@ describe("exact-source canary interaction bundle", () => {
       for (const [path, body] of [
         ["agent/Cargo.toml", "[workspace]\nmembers = []\n"],
         ["packages/browserd/src/main.ts", "export const changed = 1;\n"],
-        ["packages/contracts/src/index.ts", "export {};\n"],
-        ["bun.lock", "{ }\n"],
-        ["patches/fixture.patch", "patch\n"],
+        ["packages/contracts/src/used.ts", "export {};\n"],
         ["docker/distrusted-roots.pem", "pem\n"],
       ] as const) {
         await mkdir(join(value.directory, path, ".."), { recursive: true });
@@ -552,6 +560,28 @@ describe("exact-source canary interaction bundle", () => {
         expect(seen.has(digest), path).toBe(false);
         seen.add(digest);
       }
+      // What browserd's bundle leaves out does not: other shared modules and
+      // tests, and changes to dependencies it does not use.
+      const before = await value.inputs();
+      for (const [path, body] of [
+        ["packages/contracts/src/other.ts", "export {};\n"],
+        ["packages/browserd/test/main.test.ts", "export {};\n"],
+        ["package.json", '{"version":"2.0.0"}\n'],
+        ["bun.lock", "{ }\n"],
+        ["patches/fixture.patch", "patch\n"],
+      ] as const) {
+        await mkdir(join(value.directory, path, ".."), { recursive: true });
+        await writeFile(join(value.directory, path), body);
+        await value.git("add", "-A");
+        await value.git("commit", "-qm", path);
+        expect(await value.inputs(), path).toBe(before);
+      }
+      // No digest without the bundle.
+      const failed = await value.run(["scripts/bake-agent.sh", "inputs"], {
+        BAKE_FIXTURE_SKIP: "bundle",
+      });
+      expect(failed.exit).not.toBe(0);
+      expect(failed.stdout).toBe("");
     } finally {
       await value.close();
     }
@@ -603,7 +633,9 @@ describe("exact-source canary interaction bundle", () => {
             (call.tool === "cargo" && call.args[0] !== "-V") ||
             call.tool === "python3" ||
             (call.tool === "bun" &&
-              !["--revision", "scripts/verify-baked-agent.ts"].includes(call.args[0]!)),
+              // The digest bundles browserd; nothing is compiled.
+              !call.args.includes("--outdir") &&
+              !["--revision", "install", "scripts/verify-baked-agent.ts"].includes(call.args[0]!)),
         ),
       ).toEqual([]);
       expect(

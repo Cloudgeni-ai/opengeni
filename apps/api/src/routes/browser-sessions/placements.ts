@@ -59,7 +59,6 @@ import {
   placementClientOptions,
   requireUuidParam,
   sameInteractionPlacement,
-  sourcePlacementElsewhereApiError,
 } from "./requests";
 
 function controllerOnlySession(url: string): BrowserControlPlacementSession {
@@ -269,6 +268,10 @@ export function createBrowserPlacements(
           retryControllerTransport: operation === "browser.read" || operation === "browser.action",
           allowOperationReplay,
           ...(expectedPlacement?.kind === "sandbox_group" ? { managedHome: true } : {}),
+          // A browser opens on its chat's machine, then stays reachable there.
+          ...(expectedPlacement?.kind === "connected_machine" && operation !== "browser.create"
+            ? { machineSandboxId: expectedPlacement.sandboxId }
+            : {}),
           ...(expectedPlacementInstanceId &&
           (expectedPlacement?.kind === "sandbox_group" ||
             expectedPlacement?.kind === "external_provider")
@@ -326,13 +329,7 @@ export function createBrowserPlacements(
                   message: wrongInteractionPlacementMessage(expectedPlacement.sandboxId),
                 });
               }
-              if ("hold" in caller) {
-                throw new BrowserSessionStateError("BrowserSession source placement changed");
-              }
-              throw sourcePlacementElsewhereApiError(
-                "browser_session",
-                expectedPlacement.sandboxId,
-              );
+              throw new BrowserSessionStateError("BrowserSession machine is unavailable");
             }
             const placementInstanceId = resolved.providerInstanceId ?? expectedPlacement.sandboxId;
             assertPlacementInstance(expectedPlacementInstanceId, placementInstanceId);
@@ -355,7 +352,9 @@ export function createBrowserPlacements(
               resolved.providerInstanceId &&
               resolved.providerInstanceId !== handle.lease.instanceId
             ) {
-              throw new BrowserSessionStateError("BrowserSession home placement fence changed");
+              throw new BrowserSessionStateError("BrowserSession home placement fence changed", {
+                rejectionReason: "controller_stale",
+              });
             }
             return await callback({
               placement: {
@@ -610,7 +609,9 @@ function isMissingLinkedComputerControllerSession(error: unknown): boolean {
 
 function assertPlacementInstance(expected: string | null, actual: string): void {
   if (expected !== null && expected !== actual) {
-    throw new BrowserSessionStateError("BrowserSession placement instance changed");
+    throw new BrowserSessionStateError("BrowserSession placement instance changed", {
+      rejectionReason: "controller_stale",
+    });
   }
 }
 

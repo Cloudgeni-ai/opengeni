@@ -201,6 +201,7 @@ export function omitOpaqueArtifactsFromPortableCompactionHistory(
 export function prepareCompactionPromptInput(
   items: readonly CompactionItem[],
   maxInputTokens: number,
+  toolOutputTruncationTokens: number,
 ): PreparedCompactionPromptInput {
   const budget = Math.max(0, Math.floor(maxInputTokens));
   let history = withSearchRecordsAfterOpenCalls(
@@ -233,7 +234,7 @@ export function prepareCompactionPromptInput(
     const cut =
       cuts.find((candidate) => estimatedInputTokens - prefixTokens[candidate]! <= budget) ??
       history.length;
-    history = sanitizeHistoryItemsForModel(history.slice(cut));
+    history = sanitizeHistoryItemsForModel(history.slice(cut), toolOutputTruncationTokens);
     estimatedInputTokens = estimateTokens(buildCompactionPromptInput(history));
     // The synthesized checkpoint instruction is the irreducible floor. The
     // real model budgets are far above it, but keep the helper total for tests

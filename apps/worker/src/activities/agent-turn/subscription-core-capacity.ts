@@ -622,8 +622,7 @@ export async function parkProviderCapacityTurn(
           { requireRow: false },
         );
       }
-      control.turnMetricOutcome = "recovering";
-      control.turnRecoveryCause = "provider";
+      control.turnMetricOutcome = "waiting_capacity";
       control.activityStatus = "waiting_capacity";
       return {
         exit: claimedResult({

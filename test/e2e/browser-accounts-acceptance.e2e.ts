@@ -2528,7 +2528,14 @@ async function openResponsiveAccountMenu(
   return opened;
 }
 
-async function closeResponsiveAccountMenu(page: Page, width: number): Promise<void> {
+async function closeResponsiveAccountMenu(
+  page: Page,
+  problems: BrowserProblems,
+  width: number,
+): Promise<void> {
+  // The open menu reads the person's usage, and closing it cancels that read
+  // on purpose. Let it finish first, so any aborted request is a real problem.
+  await waitForFiniteReadQuiescence(problems);
   await page.keyboard.press("Escape");
   if (width < 1_024) {
     await page.getByRole("button", { name: "Close navigation" }).click();
@@ -3065,7 +3072,7 @@ async function captureResponsiveEvidenceInBrowser(
         fullPage: true,
       });
       expect(screenshot.readUInt32BE(16)).toBe(capture.width);
-      await closeResponsiveAccountMenu(evidencePage, capture.width);
+      await closeResponsiveAccountMenu(evidencePage, evidenceProblems, capture.width);
       // Menu open/close and accessibility inspection can trigger ordinary
       // routed refreshes after the initial bootstrap has already settled.
       // Close that second finite-read window before applying the strict final
@@ -3111,7 +3118,7 @@ async function captureResponsiveEvidenceInBrowser(
       fullPage: true,
     });
     expect(forcedColorsScreenshot.readUInt32BE(16)).toBe(768);
-    await closeResponsiveAccountMenu(forcedColorsPage, 768);
+    await closeResponsiveAccountMenu(forcedColorsPage, forcedColorsProblems, 768);
     await waitForFiniteReadQuiescence(forcedColorsProblems);
     await expectNoBrowserProblems(forcedColorsProblems);
   } finally {
