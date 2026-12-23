@@ -43,7 +43,10 @@ import type {
   ValidatedBrowserSupervisorSessionOptions,
 } from "./supervisor/types";
 import { SupervisorWorkingCopies } from "./supervisor/working-copies";
-import { unavailable as workingRuntimeUnavailable } from "./working-runtime-journal";
+import {
+  lastRecordedBrowserProcess,
+  unavailable as workingRuntimeUnavailable,
+} from "./working-runtime-journal";
 
 /** One placement-local authority hosting many independently fenced browser sessions. */
 export class BrowserSupervisor extends SupervisorWorkingCopies {
@@ -485,9 +488,10 @@ export class BrowserSupervisor extends SupervisorWorkingCopies {
 
   /** Remove everything a finished browser session left on this machine. The
    * control plane names only sessions that can never be used again. One this
-   * controller holds, is starting, ending or adopting is left alone; a
+   * controller holds, is starting, ending or adopting is left alone. A
    * browser still running the private profile is stopped by verified identity
-   * first. `usesProfile` is one process inventory shared by a batch, because
+   * first, and the files stay (this throws) while any process may still use
+   * them. `usesProfile` is one process inventory shared by a batch, because
    * reading every process per session takes seconds on a busy machine; null
    * where there is none. Returns whether the session's files are gone. */
   async removeStoredSession(
@@ -505,8 +509,16 @@ export class BrowserSupervisor extends SupervisorWorkingCopies {
     await this.whileNoAdoption(browserSessionId, async () => {
       if (this.sessions.has(browserSessionId) || this.creating.has(browserSessionId)) return;
       const profileDirectory = join(sessionDirectory, "profile");
-      if (usesProfile?.(profileDirectory) !== false)
-        await this.stopEndedProcess(profileDirectory, null);
+      if (usesProfile?.(profileDirectory) !== false) {
+        // Only Linux finds a browser by its profile alone; macOS needs the
+        // process the session recorded.
+        const recorded = await lastRecordedBrowserProcess(sessionDirectory, browserSessionId);
+        await this.stopEndedProcess(
+          profileDirectory,
+          recorded?.profileDirectory === profileDirectory ? recorded : null,
+        );
+        await this.assertProfileUnused(profileDirectory);
+      }
       await rm(sessionDirectory, { recursive: true, force: true });
       await rm(join(this.rootDirectory, "set-aside", browserSessionId), {
         recursive: true,

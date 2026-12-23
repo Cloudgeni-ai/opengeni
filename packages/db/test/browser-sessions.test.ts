@@ -463,6 +463,25 @@ describe("durable BrowserSession lifecycle", () => {
     );
     expect(await finished([ids.failed!])).toEqual([ids.failed!]);
     expect(await finished([])).toEqual([]);
+
+    // The query names the workspace itself: a connection row security does not
+    // restrict still never gets another workspace's browser.
+    const other = await fixture();
+    const foreign = (await activeBrowser(other)).session.id;
+    await place(foreign, connectedSandboxId, states.ended);
+    const unrestricted = createDb(shared!.adminUrl);
+    try {
+      expect(
+        await listFinishedMachineBrowserSessions(unrestricted.db, {
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          connectedSandboxId,
+          browserSessionIds: [ids.failed!, foreign],
+        }),
+      ).toEqual([ids.failed!]);
+    } finally {
+      await unrestricted.close();
+    }
   });
 
   test("a capacity save claims a browser only while it is still idle on the same controller", async () => {

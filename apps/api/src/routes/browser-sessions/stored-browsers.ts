@@ -84,6 +84,8 @@ export function createStoredBrowserCleanup(deps: ApiRouteDeps, placements: Brows
         });
       }
     } catch (error) {
+      // Nothing was finished, so the next browser opened there tries again.
+      nextPassAt.delete(key);
       console.warn("browser.stored_sessions_cleanup_failed", {
         workspaceId: session.workspaceId,
         connectedSandboxId: session.placement.sandboxId,

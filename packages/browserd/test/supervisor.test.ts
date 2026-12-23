@@ -32,6 +32,7 @@ import { BROWSER_WAIT_HOLD_MAX_MS } from "@opengeni/contracts";
 import { engineContinuesProfile } from "../src/supervisor/restore-authority";
 import { offscreenBrowserNotice } from "../src/supervisor";
 import type { SqliteInteractionOperationJournal } from "../src/operation-journal";
+import { writeAttachedTabLedger } from "../src/attached-tab-ledger";
 import {
   adoptionPaths,
   readActiveAdoption,
@@ -4158,6 +4159,176 @@ describe("same-working-directory controller restart", () => {
       } finally {
         await second.close();
       }
+    });
+  });
+
+  describe("removing a finished session's files", () => {
+    async function withStored(
+      hooks: Pick<
+        Parameters<typeof BrowserSupervisor.open>[0],
+        "stopEndedProcess" | "assertProfileUnused"
+      >,
+      fn: (stored: {
+        supervisor: BrowserSupervisor;
+        id: string;
+        directory: string;
+        kept: () => Promise<boolean>;
+      }) => Promise<void>,
+    ) {
+      await withWorkingCrashFixture(async ({ options, rootDirectory }) => {
+        const supervisor = await BrowserSupervisor.open({
+          rootDirectory,
+          inspectOwnedProcess: async () => "live",
+          createDriver: async (context) => fakeDriver(context),
+          ...hooks,
+        });
+        await supervisor.releaseDetachedBrowsers();
+        await supervisor.releaseAttachedLeftovers();
+        const directory = join(rootDirectory, "sessions", options.browserSessionId);
+        const kept = async () =>
+          await stat(join(directory, "profile")).then(
+            () => true,
+            () => false,
+          );
+        try {
+          expect(await kept()).toBe(true);
+          await fn({ supervisor, id: options.browserSessionId, directory, kept });
+        } finally {
+          await supervisor.close();
+        }
+      });
+    }
+
+    test("stops the browser it recorded before its files go", async () => {
+      const events: unknown[] = [];
+      let profileKept: () => Promise<boolean> = async () => false;
+      await withStored(
+        {
+          stopEndedProcess: async (profileDirectory, recorded) => {
+            events.push({ profileDirectory, pid: recorded?.pid, kept: await profileKept() });
+          },
+          assertProfileUnused: async () => {
+            events.push({ checked: true, kept: await profileKept() });
+          },
+        },
+        async ({ supervisor, id, directory, kept }) => {
+          profileKept = kept;
+          expect(await supervisor.removeStoredSession(id, () => true)).toBe(true);
+          expect(events).toEqual([
+            { profileDirectory: join(directory, "profile"), pid: 2001, kept: true },
+            { checked: true, kept: true },
+          ]);
+          expect(await kept()).toBe(false);
+        },
+      );
+    });
+
+    test.each(["the browser cannot be stopped", "a process still uses the profile"])(
+      "keeps the files while %s",
+      async (reason) => {
+        const refuse = async () => {
+          throw new Error(reason);
+        };
+        const stopFails = reason === "the browser cannot be stopped";
+        await withStored(
+          {
+            stopEndedProcess: stopFails ? refuse : async () => undefined,
+            assertProfileUnused: stopFails ? async () => undefined : refuse,
+          },
+          async ({ supervisor, id, kept }) => {
+            // Without an inventory the profile counts as possibly in use.
+            for (const usesProfile of [() => true, null]) {
+              await expect(supervisor.removeStoredSession(id, usesProfile)).rejects.toThrow(reason);
+              expect(await kept()).toBe(true);
+            }
+          },
+        );
+      },
+    );
+
+    test("leaves a session alone that is held, starting, ending or being adopted", async () => {
+      await withStored({}, async ({ supervisor, id, kept }) => {
+        const internals = supervisor as unknown as Record<
+          "sessions" | "creating" | "ending" | "adopting" | "releasingDetached",
+          { delete(key: string): boolean } & (Map<string, unknown> | Set<string>)
+        >;
+        const claim = (name: keyof typeof internals) => {
+          const claims = internals[name];
+          if (claims instanceof Map) claims.set(id, Promise.resolve());
+          else claims.add(id);
+        };
+        for (const name of [
+          "sessions",
+          "creating",
+          "ending",
+          "adopting",
+          "releasingDetached",
+        ] as const) {
+          claim(name);
+          try {
+            expect([name, await supervisor.removeStoredSession(id, () => false)]).toEqual([
+              name,
+              false,
+            ]);
+            expect(await supervisor.storedSessions()).toEqual([]);
+            expect(await kept()).toBe(true);
+          } finally {
+            internals[name].delete(id);
+          }
+        }
+
+        // Taken while the removal waited for the adoption lock.
+        const locked = supervisor as unknown as {
+          withOwnedWorkingDirectory(
+            purpose: string,
+            input: unknown,
+            body: () => Promise<void>,
+          ): Promise<void>;
+        };
+        const original = locked.withOwnedWorkingDirectory.bind(supervisor);
+        for (const name of ["sessions", "creating"] as const) {
+          const spy = spyOn(locked, "withOwnedWorkingDirectory").mockImplementation(
+            async (purpose, input, body) =>
+              await original(purpose, input, async () => {
+                claim(name);
+                await body();
+              }),
+          );
+          try {
+            expect([name, await supervisor.removeStoredSession(id, () => false)]).toEqual([
+              name,
+              false,
+            ]);
+            expect(await kept()).toBe(true);
+          } finally {
+            spy.mockRestore();
+            internals[name].delete(id);
+          }
+        }
+        expect(await supervisor.removeStoredSession(id, () => false)).toBe(true);
+        expect(await kept()).toBe(false);
+      });
+    });
+
+    test("keeps the record of tabs still open in the person's own browser", async () => {
+      await withStored({}, async ({ supervisor, id, directory, kept }) => {
+        // Another live process on this machine still owns those tabs.
+        writeAttachedTabLedger(directory, {
+          version: 1,
+          browserSessionId: id,
+          deviceId: "22222222-2222-4222-8222-222222222222",
+          connectionGeneration: "33333333-3333-4333-8333-333333333333",
+          settled: false,
+          ownerPid: process.ppid,
+          createdTabs: ["1"],
+          attachedTabs: ["1"],
+          selectedTab: "1",
+          closedBlankTabs: [],
+          updatedAt: Date.now(),
+        });
+        expect(await supervisor.removeStoredSession(id, () => false)).toBe(false);
+        expect(await kept()).toBe(true);
+      });
     });
   });
 
