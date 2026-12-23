@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   createObservability,
+  mcpServerTelemetryKey,
   turnExecutionTelemetryKey,
   turnTelemetryKey,
   withTraceContext,
@@ -29,6 +30,15 @@ test("logical turn keys are deterministic, scoped, delimited and separate from e
   expect(key.slice(4)).not.toBe(
     turnExecutionTelemetryKey("workspace", "session", "turn").slice("turn_".length),
   );
+});
+
+test("MCP server keys are deterministic, scoped to a workspace and delimited", () => {
+  const key = mcpServerTelemetryKey("workspace", "server");
+  expect(key).toMatch(/^msk_[0-9a-f]{32}$/);
+  expect(mcpServerTelemetryKey("workspace", "server")).toBe(key);
+  expect(mcpServerTelemetryKey("other", "server")).not.toBe(key);
+  expect(mcpServerTelemetryKey("workspace", "other")).not.toBe(key);
+  expect(mcpServerTelemetryKey("ab", "c")).not.toBe(mcpServerTelemetryKey("a", "bc"));
 });
 
 test("opaque execution key links logs and exported trace without raw ids or metric labels", async () => {

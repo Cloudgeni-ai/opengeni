@@ -19,8 +19,13 @@ export const MCP_TOOL_LIST_FAILURE_REASONS = [
 ] as const;
 export type McpToolListFailureReason = (typeof MCP_TOOL_LIST_FAILURE_REASONS)[number];
 
-/** One server that lost its whole tool list in one turn attempt. */
-export type McpToolListFailure = { reason: McpToolListFailureReason; origin: McpServerOrigin };
+/** One server that lost its whole tool list in one turn attempt. `serverId` is
+ * for correlation only: hash it before logging and never label a metric with it. */
+export type McpToolListFailure = {
+  serverId: string;
+  reason: McpToolListFailureReason;
+  origin: McpServerOrigin;
+};
 
 export function mcpToolListFailureReason(
   error: unknown,

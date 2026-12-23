@@ -68,7 +68,8 @@ test("each lost list is told once, with a fixed reason and nothing from the serv
     }
     reasons[label] = failures.map((failure) => failure.reason);
     for (const failure of failures) {
-      expect(Object.keys(failure).sort()).toEqual(["origin", "reason"]);
+      expect(Object.keys(failure).sort()).toEqual(["origin", "reason", "serverId"]);
+      expect(failure.serverId).toBe("docs");
       expect(MCP_TOOL_LIST_FAILURE_REASONS).toContain(failure.reason);
       expect(["platform", "customer"]).toContain(failure.origin);
     }

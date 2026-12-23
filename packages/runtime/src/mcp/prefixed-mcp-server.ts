@@ -1061,6 +1061,7 @@ export class PrefixedMcpServer implements MCPServer {
     this.reportedListFailure = true;
     try {
       this.onToolListFailure?.({
+        serverId: this.registryId,
         reason: mcpToolListFailureReason(error, {
           tooLarge,
           authNeeded: this.setupAuthNeededReasons?.has(this.registryId) === true,

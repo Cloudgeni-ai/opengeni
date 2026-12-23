@@ -724,9 +724,11 @@ turn attempt, required servers included. `reason` is one of `auth_needed`,
 is `mcp_connect_failed`, not a lost list.
 
 Each count has one `mcp tool list unavailable` log line with `reason`,
-`mcpServerOrigin` and `turnKey`. `turnKey` is a one-way hash that is the same for
-every attempt of one turn, so distinct `turnKey` values are the affected turns. It is
-never a metric label, and neither signal names the server, connection or person.
+`mcpServerOrigin`, `mcpServerKey` and `turnKey`. Both keys are one-way hashes and
+never metric labels. `turnKey` is the same for every attempt of one turn;
+`mcpServerKey` is the same on every turn for one server in one workspace. The turns
+a server affected are the distinct `turnKey` values within its `mcpServerKey`.
+Neither signal names the server, connection or person.
 
 Two related warnings do not mean a lost list: `mcp_tools_list_malformed_tools`
 (some entries were left out; counts only) and error code `mcp_tool_name_overlap`

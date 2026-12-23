@@ -1,4 +1,8 @@
-import { type Observability, turnTelemetryKey } from "@opengeni/observability";
+import {
+  mcpServerTelemetryKey,
+  type Observability,
+  turnTelemetryKey,
+} from "@opengeni/observability";
 import type { McpToolListFailure, ToolPreparationPhaseMeasurement } from "@opengeni/runtime";
 import { TURN_STARTUP_PHASE_BUCKETS, recordTurnStartupPhase } from "./turn-startup";
 import { completedOperationSpan } from "./values";
@@ -18,7 +22,7 @@ export function recordMcpToolListCacheLookup(
 /**
  * One MCP server that lost its whole tool list. The counter counts every
  * attempt; the log line's `turnKey` is the same across a turn's attempts, so
- * distinct affected turns are counted there.
+ * the turns one server affected are the distinct `turnKey`s of its `mcpServerKey`.
  */
 export function recordMcpToolListFailure(
   observability: Observability,
@@ -33,6 +37,7 @@ export function recordMcpToolListFailure(
   observability.warn("mcp tool list unavailable", {
     reason: failure.reason,
     mcpServerOrigin: failure.origin,
+    mcpServerKey: mcpServerTelemetryKey(turn.workspaceId, failure.serverId),
     turnKey: turnTelemetryKey(turn.workspaceId, turn.sessionId, turn.turnId),
   });
 }

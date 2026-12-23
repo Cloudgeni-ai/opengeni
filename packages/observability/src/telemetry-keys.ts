@@ -36,6 +36,20 @@ export function turnExecutionTelemetryKey(
     .slice(0, 32)}`;
 }
 
+/** Content-free key for one MCP server route in one workspace: the same on every
+ * turn, so failures of one server can be told from failures of several. The
+ * workspace scopes it, so a guessable server id cannot be looked up or matched
+ * across workspaces. Logs only, never a metric label. */
+export function mcpServerTelemetryKey(workspaceId: string, serverId: string): string {
+  return `msk_${createHash("sha256")
+    .update("opengeni:mcp-server-telemetry:v1\0")
+    .update(workspaceId)
+    .update("\0")
+    .update(serverId)
+    .digest("hex")
+    .slice(0, 32)}`;
+}
+
 /** Content-free key for one logical turn. Unlike the execution key above it is
  * the same for every attempt, so distinct affected turns can be counted across
  * retries and worker restarts. Logs only, never a metric label. */
