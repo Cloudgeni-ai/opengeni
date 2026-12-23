@@ -996,7 +996,9 @@ for (const posture of ownerPostures)
           StoredFile,
           StoredFile,
         ];
-        await seed((tx) => fileNames["as a colleague's chat avatar"]!(tx, on, chat, dropped.id));
+        await seed(async (tx) => {
+          await fileNames["as a colleague's chat avatar"]!(tx, on, chat, dropped.id);
+        });
         await offboard(on);
         const { scope } = await claim(on);
         let finalizing!: ReturnType<typeof finalizeOrganizationRetentionDeletion>;
