@@ -1,6 +1,10 @@
 import type { SessionEvent } from "@opengeni/sdk";
 import { useMemo, useState } from "react";
-import { timelinePauseSpans, type TimelineLivePause, type TimelinePauseSpan } from "./projection";
+import {
+  timelinePauseSpans,
+  type TimelineLivePause,
+  type TimelinePauseSpan,
+} from "./projection/pauses";
 
 /** At most this many pauses seen only through the live control are kept. */
 const OBSERVED_PAUSE_LIMIT = 20;

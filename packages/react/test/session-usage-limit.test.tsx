@@ -15,7 +15,8 @@ import {
   isCreditExhaustion,
   isSessionUsageLimitSubmissionError,
 } from "../src/lib/format";
-import { buildTimeline, creditExhaustedFromEvents } from "../src/timeline/projection";
+import { buildTimeline } from "../src/timeline/projection";
+import { creditExhaustedFromEvents } from "../src/timeline/projection/usage-limits";
 import {
   sessionUsageLimitPercent,
   summarizeSessionUsageLimit,
@@ -23,7 +24,7 @@ import {
 import {
   sessionChromeGoalPillExplanation,
   sessionChromeGoalPillLabel,
-} from "../src/components/session-chrome";
+} from "../src/components/session-chrome/goal-pill";
 import { createOpenGeniText } from "../src/messages/runtime";
 
 const englishText = createOpenGeniText();

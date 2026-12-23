@@ -158,7 +158,15 @@ type BrowserProblems = {
   }>;
   consoleErrors: string[];
   phase: string;
-  pageErrorEvidence: Array<{ message: string; observedAt: number }>;
+  pageErrorEvidence: Array<{
+    message: string;
+    observedAt: number;
+    /**
+     * The error arrived while a navigation was replacing the document, and names
+     * a read Playwright never reported as a request.
+     */
+    unreportedReadOfReplacedDocument?: boolean;
+  }>;
   pageErrors: string[];
   failedRequests: string[];
   pendingFiniteReads: Map<object, PendingFiniteRead>;
@@ -1090,7 +1098,19 @@ function observeBrowser(page: Page): BrowserProblems {
   });
   page.on("pageerror", (error) => {
     const message = `[${problems.phase}] ${error.message}`;
-    problems.pageErrorEvidence.push({ message, observedAt: performance.now() });
+    // WebKit cuts off a read the outgoing document starts once its replacing
+    // navigation is under way before Playwright reports it as a request. Only
+    // the page error remains, always before the new document commits.
+    const readUrl = webKitAccessControlError(message)?.pathnameAndSearch;
+    const unreportedReadOfReplacedDocument =
+      readUrl !== undefined &&
+      documents.replacingDocument() &&
+      ![...problems.pendingFiniteReads.values()].some(({ url }) => url.endsWith(readUrl));
+    problems.pageErrorEvidence.push({
+      message,
+      observedAt: performance.now(),
+      ...(unreportedReadOfReplacedDocument ? { unreportedReadOfReplacedDocument } : {}),
+    });
     problems.pageErrors.push(message);
   });
   page.on("requestfailed", (request) => {
@@ -1586,17 +1606,25 @@ type WebKitReplacedDocumentPhase =
   | "slot-revocation-reauthentication"
   | "independent-set-after-other-logout-all";
 
+/** The workspace read a WebKit "access control checks" page error names, and its phase. */
+function webKitAccessControlError(
+  message: string,
+): { pathnameAndSearch: string; phase: string } | null {
+  const groups =
+    /^\[(?<phase>[a-z-]+)\] \/127\.0\.0\.1:\d+(?<pathnameAndSearch>\/v1\/workspaces\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[A-Za-z0-9_./?=&%-]+) due to access control checks\.$/u.exec(
+      message,
+    )?.groups;
+  return groups ? { pathnameAndSearch: groups.pathnameAndSearch!, phase: groups.phase! } : null;
+}
+
 function correlatedWebKitAccessControlTerminalIndex(
   pageError: BrowserProblems["pageErrorEvidence"][number],
   acceptedRequestTerminals: BrowserProblems["acceptedRequestTerminals"],
   phase: WebKitReplacedDocumentPhase,
 ): number | null {
-  const match =
-    /^\[(?<messagePhase>[a-z-]+)\] \/127\.0\.0\.1:\d+(?<pathnameAndSearch>\/v1\/workspaces\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[A-Za-z0-9_./?=&%-]+) due to access control checks\.$/u.exec(
-      pageError.message,
-    );
-  const pathnameAndSearch = match?.groups?.pathnameAndSearch;
-  if (pathnameAndSearch === undefined || match?.groups?.messagePhase !== phase) return null;
+  const error = webKitAccessControlError(pageError.message);
+  if (error?.phase !== phase) return null;
+  const { pathnameAndSearch } = error;
   const matchingTerminalIndexes = acceptedRequestTerminals
     .flatMap((terminal, index) => {
       const distance = Math.abs(pageError.observedAt - terminal.observedAt);
@@ -1626,23 +1654,36 @@ function optionalWebKitAccessControlPageErrors(
   // no terminal may authorize a second error. Playwright delivers renderer
   // page errors and request terminals independently, so either can arrive first.
   // Duplicate, late, concurrent, or stale evidence keeps the strict ledger red.
+  // The one error without a terminal is the one that can't have any: a read of
+  // the replaced document that Playwright never reported as a request.
   const available = problems.acceptedRequestTerminals.map((terminal, originalIndex) => ({
     originalIndex,
     terminal,
   }));
-  const candidates: Array<{ terminalIndex: number; message: string }> = [];
+  const candidates: Array<{ terminalIndex: number | null; message: string }> = [];
   for (const pageError of problems.pageErrorEvidence) {
     const availableIndex = correlatedWebKitAccessControlTerminalIndex(
       pageError,
       available.map(({ terminal }) => terminal),
       phase,
     );
-    if (availableIndex === null) return [];
+    if (availableIndex === null) {
+      const error = webKitAccessControlError(pageError.message);
+      if (
+        pageError.unreportedReadOfReplacedDocument !== true ||
+        error?.phase !== phase ||
+        available.some(({ terminal }) => terminal.pathnameAndSearch === error.pathnameAndSearch)
+      ) {
+        return [];
+      }
+      candidates.push({ terminalIndex: null, message: pageError.message });
+      continue;
+    }
     const [matched] = available.splice(availableIndex, 1);
     if (!matched) return [];
     candidates.push({ terminalIndex: matched.originalIndex, message: pageError.message });
   }
-  const terminalIndexes = candidates.map(({ terminalIndex }) => terminalIndex);
+  const terminalIndexes = candidates.flatMap(({ terminalIndex }) => terminalIndex ?? []);
   for (const terminalIndex of [...terminalIndexes].sort((left, right) => right - left)) {
     problems.acceptedRequestTerminals.splice(terminalIndex, 1);
   }
@@ -4202,6 +4243,53 @@ describe("provider-neutral browser account acceptance", () => {
         },
         "chromium",
         "independent-set-after-other-logout-all",
+      ),
+    ).toEqual([]);
+    // A read the outgoing document started once its reload was under way was
+    // never reported as a request, so it has no terminal. Only that evidence,
+    // in that phase, stands in for one.
+    const unreportedRead = {
+      message:
+        "[independent-set-after-other-logout-all] /127.0.0.1:29041/v1/workspaces/b5b5cb8f-1c47-4729-bdce-45a70fe50775/channels due to access control checks.",
+      observedAt: 330,
+      unreportedReadOfReplacedDocument: true,
+    };
+    const independentReloadErrors = (
+      pageErrorEvidence: BrowserProblems["pageErrorEvidence"],
+      acceptedRequestTerminals: BrowserProblems["acceptedRequestTerminals"] = [],
+      phase: WebKitReplacedDocumentPhase = "independent-set-after-other-logout-all",
+    ) =>
+      optionalWebKitAccessControlPageErrors(
+        { acceptedRequestTerminals, pageErrorEvidence },
+        "webkit",
+        phase,
+      );
+    expect(independentReloadErrors([unreportedRead])).toEqual([unreportedRead.message]);
+    expect(
+      independentReloadErrors(
+        [independentReloadPageError, unreportedRead],
+        [independentReloadCancellation],
+      ),
+    ).toEqual([independentReloadPageError.message, unreportedRead.message]);
+    expect(
+      independentReloadErrors([
+        { message: unreportedRead.message, observedAt: unreportedRead.observedAt },
+      ]),
+    ).toEqual([]);
+    expect(
+      independentReloadErrors([unreportedRead], [], "slot-revocation-reauthentication"),
+    ).toEqual([]);
+    // A terminal for the same read, however stale, must explain it itself.
+    expect(
+      independentReloadErrors(
+        [unreportedRead],
+        [
+          {
+            ...independentReloadCancellation,
+            observedAt: 330 + WEBKIT_PAGE_ERROR_TERMINAL_MATCH_WINDOW_MS + 1,
+            pathnameAndSearch: "/v1/workspaces/b5b5cb8f-1c47-4729-bdce-45a70fe50775/channels",
+          },
+        ],
       ),
     ).toEqual([]);
     expect(

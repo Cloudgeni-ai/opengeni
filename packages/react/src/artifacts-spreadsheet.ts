@@ -2,10 +2,12 @@
 export {
   SpreadsheetArtifactSurface,
   SpreadsheetGrid,
-  SpreadsheetProjectionGrid,
+  type SpreadsheetDimensionCommit,
+} from "./components/artifacts/spreadsheet-grid";
+export { SpreadsheetProjectionGrid } from "./components/artifacts/spreadsheet-grid/projection-grid";
+export {
   type SpreadsheetArtifactSurfaceProps,
   type SpreadsheetCommit,
-  type SpreadsheetDimensionCommit,
   type SpreadsheetRangeCommit,
   type SpreadsheetGridProps,
   type SpreadsheetGridProjection,
@@ -13,7 +15,7 @@ export {
   type SpreadsheetProjectionGridProps,
   type SpreadsheetSelection,
   type SpreadsheetViewport,
-} from "./components/artifacts/spreadsheet-grid";
+} from "./components/artifacts/spreadsheet-grid/types";
 export {
   EditableSpreadsheetArtifactSurface,
   EditableSpreadsheetGrid,

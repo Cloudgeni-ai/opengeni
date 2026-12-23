@@ -16,7 +16,7 @@ import {
   liveTranscriptRestriction,
   transcriptionModelUnavailableReason,
 } from "../src/meetings/meeting-settings";
-import { transcribeAgainModelOptions } from "../src/meetings/meeting-detail-page";
+import { transcribeAgainModelOptions } from "../src/meetings/meeting-detail-page/transcribe-again";
 import { createOpenGeniText } from "../src/messages/runtime";
 import {
   availabilityReasonLabel,

@@ -8,6 +8,8 @@ export {
   PresentationEditor,
   PresentationProjectionArtifactSurface,
   PresentationProjectionEditor,
+} from "./components/artifacts/presentation-editor";
+export {
   type PresentationArtifactSurfaceProps,
   type PresentationCommit,
   type PresentationCommitHandler,
@@ -33,4 +35,4 @@ export {
   type PresentationProjectionTextRun,
   type PresentationProjectionTextStyle,
   type PresentationSlideProjection,
-} from "./components/artifacts/presentation-editor";
+} from "./components/artifacts/presentation-editor/types";

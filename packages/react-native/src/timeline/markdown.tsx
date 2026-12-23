@@ -49,7 +49,7 @@ import { isStandaloneLinkGroup, soleTextGroupOf } from "./markdown-standalone-li
 import { DisplayMath, InlineMath } from "./markdown-math";
 import { markdownItMath } from "./markdown-math-parser";
 import { withAlpha as withAlphaColor } from "./primitives";
-import type { NativeMarkdownRenderer } from "./message-timeline";
+import type { NativeMarkdownRenderer } from "./message-timeline/types";
 import {
   fontStyle,
   insetSurface,

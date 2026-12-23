@@ -10,7 +10,9 @@ import { forwardRef, type ComponentProps } from "react";
 
 import { actRun, flush, registerDom, renderComponent } from "../../test/render-hook";
 import { useClientConfigFlags } from "../hooks/use-client-config-flags";
-import { createSlackLinkPrepareController, useAppState, type AppStateHost } from "./app-state";
+import { createSlackLinkPrepareController } from "./app-state/slack-link";
+import { useAppState } from "./app-state";
+import { type AppStateHost } from "./app-state/types";
 import { AppContext } from "./app-context";
 import { useConnectionAccounts } from "./components/capabilities/use-connection-accounts";
 import { WorkspaceComposerPlus } from "./components/workspace-composer-plus";

@@ -36,7 +36,7 @@ import {
 import { createCodexCreditGuard } from "../codex-credit-policy";
 import { providerRecoveryCountAfterModelRequestPhase } from "../errors/provider-recovery";
 import { logIncompleteModelRequest, publishModelRequestAudit } from "../model-usage/events";
-import type { TurnStreamAttemptDeps } from "../stream-attempt";
+import type { TurnStreamAttemptDeps } from "../stream-attempt/turn-stream";
 import type { EventingState } from "../turn-context";
 
 /**

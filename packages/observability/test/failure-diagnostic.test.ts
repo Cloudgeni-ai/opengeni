@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { API_SOURCE_FILES } from "../src/api-source-files";
 import { DATABASE_SOURCE_FILES } from "../src/database-source-files";
+import { WORKER_SOURCE_FILES } from "../src/worker-source-files";
 import {
   DIAGNOSTIC_SOURCE_FILES,
   failureDiagnostic,
@@ -294,4 +295,16 @@ test("stack frames in modules split out of the API entry points keep their revie
     "apps/api/src/mcp/goal-tools.ts:2:3",
     "apps/api/src/managed-auth-handler.ts:3:3",
   ]);
+});
+
+test("the reviewed source list names every module of the worker's turn and sandbox lease folders", () => {
+  const onDisk = ["agent-turn", "sandbox-lease"].flatMap((folder) => {
+    const path = `apps/worker/src/activities/${folder}`;
+    const root = fileURLToPath(new URL(`../../../${path}/`, import.meta.url));
+    return readdirSync(root, { recursive: true })
+      .map((name) => `${path}/${String(name).replaceAll("\\", "/")}`)
+      .filter((name) => name.endsWith(".ts"));
+  });
+  // Add a new module's path to packages/observability/src/worker-source-files.ts.
+  expect([...WORKER_SOURCE_FILES].sort()).toEqual(onDisk.sort());
 });

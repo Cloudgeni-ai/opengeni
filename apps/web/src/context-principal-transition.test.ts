@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { moduleSource, sourceUnit } from "../../../packages/testing/src/module-source";
 
 import {
   beginWorkspaceOperation,
@@ -11,11 +12,9 @@ import {
 // The web shell (context.tsx) composes the shared state machine (app-state.tsx).
 const contextSource = [
   await Bun.file(`${import.meta.dir}/context.tsx`).text(),
-  await Bun.file(`${import.meta.dir}/../../../packages/react/src/app/app-state.tsx`).text(),
+  moduleSource("packages/react/src/app/app-state.tsx"),
 ].join("\n");
-const sessionListSource = await Bun.file(
-  `${import.meta.dir}/../../../packages/react/src/app/components/rail/session-list.tsx`,
-).text();
+const sessionListSource = moduleSource("packages/react/src/app/components/rail/session-list.tsx");
 const transcriptionSettingsSource = await Bun.file(
   `${import.meta.dir}/../../../packages/react/src/app/components/transcription-settings.tsx`,
 ).text();
@@ -27,13 +26,8 @@ const slackIntegrationSource = await Bun.file(
   `${import.meta.dir}/components/capabilities/use-slack-integration.tsx`,
 ).text();
 
-function sourceBetween(start: string, end: string): string {
-  const startIndex = contextSource.indexOf(start);
-  const endIndex = contextSource.indexOf(end, startIndex + start.length);
-  expect(startIndex).toBeGreaterThanOrEqual(0);
-  expect(endIndex).toBeGreaterThan(startIndex);
-  return contextSource.slice(startIndex, endIndex);
-}
+/** One function or hook of the shell, wherever its neighbours live. */
+const sourceOf = (start: string) => sourceUnit(contextSource, start);
 
 describe("principal transition contract", () => {
   test("shared console queries follow the client replaced on every identity change", () => {
@@ -48,23 +42,18 @@ describe("principal transition contract", () => {
   });
 
   test("every credential and managed-principal mutation uses the complete invalidation seam", () => {
-    expect(sourceBetween("function saveAccessKey()", "function forgetAccessKey()")).toContain(
+    expect(sourceOf("function saveAccessKey()")).toContain("invalidatePrincipalWorkspaceState();");
+    expect(sourceOf("function forgetAccessKey()")).toContain(
       "invalidatePrincipalWorkspaceState();",
     );
-    expect(
-      sourceBetween("function forgetAccessKey()", "async function handleManagedAuth("),
-    ).toContain("invalidatePrincipalWorkspaceState();");
-    expect(
-      sourceBetween("async function handleManagedAuth(", "async function handleManagedSignOut()"),
-    ).toContain("invalidatePrincipalWorkspaceState({");
-    expect(
-      sourceBetween("async function handleManagedSignOut()", "const contextAddManualRepository"),
-    ).toContain("invalidatePrincipalWorkspaceState();");
-
-    const invalidation = sourceBetween(
-      "const invalidatePrincipalWorkspaceState",
-      "useEffect(() => {",
+    expect(sourceOf("async function handleManagedAuth(")).toContain(
+      "invalidatePrincipalWorkspaceState({",
     );
+    expect(sourceOf("async function handleManagedSignOut()")).toContain(
+      "invalidatePrincipalWorkspaceState();",
+    );
+
+    const invalidation = sourceOf("const invalidatePrincipalWorkspaceState");
     expect(invalidation).toContain("invalidatePrincipalTransition(");
     expect(invalidation).toContain("slackLink.clear()");
     expect(invalidation).toContain("options?.preservePendingSlackLink !== true");
@@ -72,7 +61,7 @@ describe("principal transition contract", () => {
     expect(invalidation).toContain("setManagedSelfContext(null)");
     expect(invalidation).toContain("resetWorkspaceState(null, true)");
 
-    const reset = sourceBetween("const resetWorkspaceState", "const prepareWorkspaceTransition");
+    const reset = sourceOf("const resetWorkspaceState");
     for (const requiredFence of [
       "activeCreateOperation.current = null",
       "pendingCreateAttempt.current = null",
@@ -91,24 +80,22 @@ describe("principal transition contract", () => {
   });
 
   test("only managed sign-in may preserve the raw scrubbed Slack continuation", () => {
-    const managedAuth = sourceBetween(
-      "async function handleManagedAuth(",
-      "async function handleManagedSignOut()",
-    );
+    const managedAuth = sourceOf("async function handleManagedAuth(");
     expect(managedAuth).toContain("preservePendingSlackLink: preserveSlackLinkForManagedAuth(");
     expect(managedAuth).toContain("slackLink.phase()");
 
     for (const unrelatedTransition of [
-      sourceBetween("function saveAccessKey()", "function forgetAccessKey()"),
-      sourceBetween("function forgetAccessKey()", "async function handleManagedAuth("),
-      sourceBetween("async function handleManagedSignOut()", "const contextAddManualRepository"),
+      sourceOf("function saveAccessKey()"),
+      sourceOf("function forgetAccessKey()"),
+      sourceOf("async function handleManagedSignOut()"),
     ]) {
       expect(unrelatedTransition).not.toContain("preservePendingSlackLink");
     }
   });
 
   test("access bootstrap is synchronously fenced by principal generation", () => {
-    const accessLoad = sourceBetween("void Promise.all([", "const repositoryGroups = useMemo(");
+    const bootstrap = sourceOf("export function useAppBootstrap(");
+    const accessLoad = bootstrap.slice(bootstrap.indexOf("void Promise.all(["));
     expect(accessLoad).toContain(
       "ownsPrincipalTransition(principalTransitionIdentity.current, acceptedPrincipal)",
     );
@@ -121,10 +108,7 @@ describe("principal transition contract", () => {
   });
 
   test("browser actor changes unmount the old routed tree before transport rotation", () => {
-    const transition = sourceBetween(
-      "async function handleBrowserActorTransition(",
-      "// Context actions keep one identity",
-    );
+    const transition = sourceOf("async function handleBrowserActorTransition(");
     expect(transition).toContain("flushSync(() => {");
     expect(transition.indexOf("flushSync(() => {")).toBeLessThan(
       transition.indexOf("configureManagedActorEpoch("),
@@ -161,24 +145,15 @@ describe("principal transition contract", () => {
 
   test("all remaining root workspace and session mutations use the invocation fence", () => {
     const sections = [
-      sourceBetween("async function createWorkspace(", "async function renameWorkspace("),
-      sourceBetween(
-        "async function renameWorkspace(",
-        "async function setWorkspaceInferenceControl(",
-      ),
-      sourceBetween("async function setWorkspaceInferenceControl(", "const refreshWorkspace"),
-      sourceBetween(
-        "const refreshWorkspace = useCallback",
-        "async function updateWorkspaceSettings(",
-      ),
-      sourceBetween(
-        "async function updateWorkspaceSettings(",
-        "async function setWorkspaceDefaultRig(",
-      ),
-      sourceBetween("async function setWorkspaceDefaultRig(", "async function updateSessionTitle("),
-      sourceBetween("async function updateSessionTitle(", "async function updateSessionPin("),
-      sourceBetween("async function updateSessionPin(", "async function deleteWorkspace("),
-      sourceBetween("async function deleteWorkspace(", "const refreshGitHub"),
+      sourceOf("async function createWorkspace("),
+      sourceOf("async function renameWorkspace("),
+      sourceOf("async function setWorkspaceInferenceControl("),
+      sourceOf("const refreshWorkspace = useCallback"),
+      sourceOf("async function updateWorkspaceSettings("),
+      sourceOf("async function setWorkspaceDefaultRig("),
+      sourceOf("async function updateSessionTitle("),
+      sourceOf("async function updateSessionPin("),
+      sourceOf("async function deleteWorkspace("),
     ];
     for (const section of sections) {
       expect(section).toContain("runCurrentTransitionInvocation({");
@@ -186,7 +161,7 @@ describe("principal transition contract", () => {
   });
 
   test("workspace deletion wires authoritative end-state reconciliation", () => {
-    const deletion = sourceBetween("async function deleteWorkspace(", "const refreshGitHub");
+    const deletion = sourceOf("async function deleteWorkspace(");
     expect(deletion).toContain("deleteWorkspaceWithReconciliation({");
     expect(deletion).toContain("client.deleteWorkspace(workspaceId)");
     expect(deletion).toContain("client.getWorkspace(workspaceId)");
@@ -236,10 +211,7 @@ describe("principal transition contract", () => {
   });
 
   test("session creation and MCP refresh consume the shared transition fences", () => {
-    const startSession = sourceBetween(
-      "async function startSession(",
-      "async function startGitHubAppManifestFlow",
-    );
+    const startSession = sourceOf("async function startSession(");
     expect(startSession).toContain("beginWorkspaceOperation(");
     expect(startSession).toContain("activeCreateOperation.current = operation");
     expect(startSession.match(/ownsWorkspaceOperation\(/g)).toHaveLength(2);
@@ -250,32 +222,23 @@ describe("principal transition contract", () => {
       "settleWorkspaceOperation(activeCreateOperation.current, operation)",
     );
 
-    const refreshMcp = sourceBetween(
-      "const refreshWorkspaceMcpServers",
-      "async function startSession(",
-    );
+    const refreshMcp = sourceOf("const refreshWorkspaceMcpServers");
     expect(refreshMcp).toContain("runCurrentWorkspaceRequest({");
     expect(refreshMcp).toContain("currentRequestId: () => mcpRefreshId.current");
   });
 
   test("every asynchronous GitHub mutation is invocation-bound before UI effects", () => {
-    const refresh = sourceBetween("const refreshGitHub", "const refreshWorkspaceMcpServers");
+    const refresh = sourceOf("const refreshGitHub = useCallback(");
     expect(refresh).toContain("const acceptedTransition = workspaceTransitionIdentity.current");
     expect(refresh).toContain("!ownsRefresh()");
 
-    const manifest = sourceBetween(
-      "async function startGitHubAppManifestFlow",
-      "async function disconnectGitHubInstallation",
-    );
+    const manifest = sourceOf("async function startGitHubAppManifestFlow");
     expect(manifest).toContain("runCurrentWorkspaceOperation({");
     expect(manifest.indexOf("ownsWorkspaceOperation(")).toBeLessThan(
       manifest.indexOf("submitGitHubManifest("),
     );
 
-    const disconnect = sourceBetween(
-      "async function disconnectGitHubInstallation",
-      "function toggleGitHubRepository",
-    );
+    const disconnect = sourceOf("async function disconnectGitHubInstallation");
     expect(disconnect).toContain("runCurrentWorkspaceOperation({");
     expect(disconnect.indexOf("ownsWorkspaceOperation(")).toBeLessThan(
       disconnect.indexOf("await refreshGitHub("),
@@ -283,10 +246,7 @@ describe("principal transition contract", () => {
   });
 
   test("workspace refreshes used by Slack cannot upsert after their route transition", () => {
-    const refreshWorkspace = sourceBetween(
-      "const refreshWorkspace = useCallback",
-      "async function updateWorkspaceSettings",
-    );
+    const refreshWorkspace = sourceOf("const refreshWorkspace = useCallback");
     expect(refreshWorkspace).toContain("captureWorkspaceInvocation(workspaceId)");
     expect(refreshWorkspace.indexOf("ownsWorkspaceInvocation(")).toBeLessThan(
       refreshWorkspace.indexOf("changeWorkspaces("),
@@ -294,10 +254,7 @@ describe("principal transition contract", () => {
   });
 
   test("ambiguous managed sign-out reconciles the cookie before access reload", () => {
-    const signOut = sourceBetween(
-      "async function handleManagedSignOut()",
-      "const contextAddManualRepository",
-    );
+    const signOut = sourceOf("async function handleManagedSignOut()");
     expect(signOut).not.toContain("previousAuthSession");
     expect(signOut).toContain("signOutWithAuthoritativeReconciliation<AuthSession>");
     expect(signOut).toContain("readSession: fetchAuthSession");

@@ -623,7 +623,14 @@ beforeAll(async () => {
 afterEach(async () => {
   if (!available) return;
   for (const ids of cleanupRows.splice(0).reverse()) {
-    await admin`delete from workspaces where id = ${ids.workspaceId}`;
+    // A background command refers to its workspace twice: one key cascades, the
+    // other only checks. Postgres runs them in the order of their generated
+    // names, which differs between databases, so defer the check as every
+    // workspace deletion does.
+    await admin.begin(async (tx) => {
+      await tx`select opengeni_private.defer_workspace_cascade_foreign_keys()`;
+      await tx`delete from workspaces where id = ${ids.workspaceId}`;
+    });
     await admin`delete from managed_accounts where id = ${ids.accountId}`;
   }
 }, 180_000);
