@@ -18,6 +18,7 @@ import {
   getSessionAuthorizationFacts,
   getSessionAuthorizationFactsBatch,
   isTransactionHandle,
+  type PrivateSubjectId,
   withSessionRlsActorContext,
   type Database,
   type SessionAuthorizationFacts,
@@ -254,7 +255,32 @@ export async function requireLiveAgentAttemptAuthorization(
   db: Database,
   grant: AccessGrant,
   callerSessionId: string,
-): Promise<Extract<SessionAuthorizationActor, { kind: "agent_attempt" }>> {
+): Promise<AgentAttemptActor> {
+  return (await requireLiveAgentAttempt(db, grant, callerSessionId)).actor;
+}
+
+type AgentAttemptActor = Extract<SessionAuthorizationActor, { kind: "agent_attempt" }>;
+
+export type LiveAgentAttempt = {
+  accountId: string;
+  workspaceId: string;
+  actor: AgentAttemptActor;
+  /**
+   * Whose private things this request may read, resolved by the statement that
+   * proved the attempt. `actor.initiatingHumanSubjectId` stays the person the
+   * turn works for, also after they left; never read private things by it.
+   */
+  privateSubject: PrivateSubjectId | null;
+  /** The turn works for a person who no longer has access to the workspace. */
+  personLeft: boolean;
+};
+
+/** {@link requireLiveAgentAttemptAuthorization}, for requests that read private things. */
+export async function requireLiveAgentAttempt(
+  db: Database,
+  grant: AccessGrant,
+  callerSessionId: string,
+): Promise<LiveAgentAttempt> {
   const reads = claimSessionAuthorizationReads();
   const claims = agentAttemptClaims(grant);
   const facts = claims
@@ -264,7 +290,14 @@ export async function requireLiveAgentAttemptAuthorization(
   if (actor.kind !== "agent_attempt" || actor.callerSessionId !== callerSessionId) {
     throw new SessionAuthorizationDeniedError("caller_stale");
   }
-  return actor;
+  const privateSubject = facts?.caller?.turn?.privateSubject ?? null;
+  return {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    actor,
+    privateSubject,
+    personLeft: Boolean(actor.initiatingHumanSubjectId) && privateSubject === null,
+  };
 }
 
 /**

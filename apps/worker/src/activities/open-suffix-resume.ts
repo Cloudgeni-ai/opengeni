@@ -121,12 +121,12 @@ export function remainingRunStatePendingApprovalsFromSuffix(
 export function openSuffixHistoryItems(
   row: OpenSuffixPendingToolCall,
   resultItem: Record<string, unknown>,
+  toolOutputTruncationTokens: number,
 ): Record<string, unknown>[] {
-  return sanitizeHistoryItemsForModel([
-    ...row.tiedReasoningItems,
-    row.callItem,
-    resultItem,
-  ]) as Record<string, unknown>[];
+  return sanitizeHistoryItemsForModel(
+    [...row.tiedReasoningItems, row.callItem, resultItem],
+    toolOutputTruncationTokens,
+  ) as Record<string, unknown>[];
 }
 
 export function matchingOpenSuffixCallId(input: {
@@ -494,7 +494,7 @@ export async function settleOpenSuffixResumeIfNeeded(input: {
     toolCallId: string;
     response: HumanInputResponse;
   } | null;
-  modelToolOutputTruncationTokens?: number;
+  modelToolOutputTruncationTokens: number;
   settle: OpenSuffixSettle;
   publish?: (
     events: Array<{ type: "agent.toolCall.output"; payload: { id: string; output: unknown } }>,
@@ -628,8 +628,7 @@ async function settleOpenSuffixTarget(
   input: Parameters<typeof settleOpenSuffixResumeIfNeeded>[0],
   target: OpenSuffixPendingToolCall,
 ): Promise<"settled" | "asked" | "open" | "cancelled"> {
-  const truncationTokens =
-    input.modelToolOutputTruncationTokens ?? target.modelToolOutputTruncationTokens ?? undefined;
+  const truncationTokens = input.modelToolOutputTruncationTokens;
   let resultItem = target.resultItem;
   if (!resultItem) {
     const member = await resultItemForOpenSuffixMember({
@@ -661,9 +660,7 @@ async function settleOpenSuffixTarget(
       executionGeneration: input.executionGeneration,
       attemptId: input.attemptId,
       callId: target.callId,
-      ...(truncationTokens !== undefined
-        ? { modelToolOutputTruncationTokens: truncationTokens }
-        : {}),
+      modelToolOutputTruncationTokens: truncationTokens,
       resultItem,
       eventOutput: member.eventOutput,
     });
@@ -697,7 +694,7 @@ async function settleOpenSuffixTarget(
       target.callId,
     )
   ) {
-    const historyItems = openSuffixHistoryItems(target, resultItem);
+    const historyItems = openSuffixHistoryItems(target, resultItem, truncationTokens);
     if (historyItems.length === 0) {
       throw new Error(`Open suffix resume for ${target.callId} produced no paired history`);
     }
@@ -713,9 +710,7 @@ async function settleOpenSuffixTarget(
       turnId: input.turnId,
       expectedExecutionGeneration: input.executionGeneration,
       expectedAttemptId: input.attemptId,
-      ...(truncationTokens !== undefined
-        ? { modelToolOutputTruncationTokens: truncationTokens }
-        : {}),
+      modelToolOutputTruncationTokens: truncationTokens,
       items: historyItems.map((item, offset) => ({
         position: nextPosition + offset,
         item,

@@ -87,6 +87,11 @@ export type ModelCallLifecycle = {
    * render.
    */
   promptEpoch?: PromptEpochResolver;
+  /**
+   * Set per request: the tools it sends only to keep the prefix, which this
+   * run does not have. A call to one is refused (`unavailableToolResult`).
+   */
+  keptTools?: ReadonlySet<string>;
   /** Shared prefix of this agent's own render, before SDK preparation. */
   stableSystemPrefix?: string | undefined;
   /**
@@ -161,7 +166,15 @@ export async function applyPromptEpoch(request: ModelRequest, model: Model): Pro
       model.provider.anthropic?.cacheTtl === "off" ? undefined : lifecycle?.stableSystemPrefix,
     );
   }
-  return await resolvePromptEpoch(request, lifecycle?.promptEpoch);
+  return await resolvePromptEpoch(request, lifecycle?.promptEpoch, (names) => {
+    if (lifecycle) lifecycle.keptTools = names;
+  });
+}
+
+/** Whether the current run's last request sent `name` without having the tool; bound now. */
+export function keptToolLookup(): (name: string) => boolean {
+  const lifecycle = modelCallLifecycle.getStore();
+  return (name) => lifecycle?.keptTools?.has(name) ?? false;
 }
 
 /** Stream one model request so that a Steer can preempt it (see streamWithPreemption). */
@@ -192,6 +205,17 @@ export function withModelRequestCapture<T>(
   return capture ? modelRequestCapture.run(capture, fn) : fn();
 }
 
+type ProviderRequestInspection = {
+  init: RequestInit | undefined;
+  /**
+   * Inspect the body, once; resolves when its observer has, and never rejects.
+   * Call it as soon as the request has left (or will not leave), so that
+   * parsing a large body never delays the request.
+   */
+  inspect: () => Promise<void>;
+  cancel: () => void;
+};
+
 /** Observe the final transport bytes, never reconstruct provider serialization.
  * Tee only while an inspector observer exists. Bound diagnostic memory; retain
  * an explicit unavailable receipt instead of a partial or older payload.
@@ -200,10 +224,10 @@ export function captureProviderRequestBody(
   provider: string,
   input: Parameters<typeof fetch>[0],
   init?: RequestInit,
-): { init: RequestInit | undefined; captured: Promise<void>; cancel: () => void } {
+): ProviderRequestInspection {
   const context = modelRequestCapture.getStore();
   const callback = context?.onProviderRequest;
-  if (!callback) return { init, captured: Promise.resolve(), cancel: () => {} };
+  if (!callback) return { init, inspect: () => Promise.resolve(), cancel: () => {} };
   // This request's exact wire body supersedes its SDK-prefix capture.
   pendingPrefixCaptures.delete(context);
   // Reserve identity at dispatch, not when asynchronous reading finishes.
@@ -214,13 +238,13 @@ export function captureProviderRequestBody(
   let body = init?.body;
   let nextInit = init;
   if (body instanceof ReadableStream) {
-    const [sent, inspected] = body.tee();
+    const [sent, copy] = body.tee();
     nextInit = { ...init, body: sent };
-    body = inspected;
+    body = copy;
   } else if (body == null && input instanceof Request) {
     body = input.clone().body;
   }
-  const captured = (async () => {
+  const read = async () => {
     const limit = 4 * 1024 * 1024;
     let text: string;
     if (typeof body === "string") {
@@ -272,8 +296,12 @@ export function captureProviderRequestBody(
       return;
     }
     await observer(provider, text);
-  })().catch(() => undefined); // Inspection cannot change inference.
-  return { init: nextInit, captured, cancel: () => cancel() };
+  };
+  let inspected: Promise<void> | null = null;
+  const inspect = () => (inspected ??= read().catch(() => undefined)); // Inspection cannot change inference.
+  // A teed upload is read as it is sent. Reading JSON text parses all of it.
+  if (typeof body !== "string") void inspect();
+  return { init: nextInit, inspect, cancel: () => cancel() };
 }
 
 const settledCapture = async (): Promise<void> => {};
