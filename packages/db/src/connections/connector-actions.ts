@@ -1081,6 +1081,50 @@ export async function resolveAttemptConnectorToolDecision(
   );
 }
 
+async function markConnectorActionUncertain(tx: Database, requestId: string, subjectId: string) {
+  const [uncertain] = await tx
+    .update(schema.connectorActionRequests)
+    .set({
+      status: "uncertain",
+      outcome: "retry_after_execution_started",
+      executionFinishedAt: new Date(),
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.connectorActionRequests.id, requestId))
+    .returning();
+  if (!uncertain) throw new Error("Executing connector action request disappeared");
+  await insertConnectorActionAudit(tx, {
+    row: uncertain,
+    action: "connector.action.execution_uncertain",
+    subjectId,
+    extra: { outcome: "retry_denied" },
+  });
+  return uncertain;
+}
+
+/** Closes the record of an approved action that an earlier attempt started and never finished. */
+export async function closeCutOffConnectorActionInTransaction(
+  tx: Database,
+  input: { workspaceId: string; sessionId: string; turnId: string; approvalId: string },
+): Promise<void> {
+  const requests = schema.connectorActionRequests;
+  const [row] = await tx
+    .select({ id: requests.id, subjectId: requests.initiatorSubjectId })
+    .from(requests)
+    .where(
+      and(
+        eq(requests.workspaceId, input.workspaceId),
+        eq(requests.sessionId, input.sessionId),
+        eq(requests.turnId, input.turnId),
+        eq(requests.approvalId, input.approvalId),
+        eq(requests.status, "executing"),
+      ),
+    )
+    .for("update")
+    .limit(1);
+  if (row) await markConnectorActionUncertain(tx, row.id, row.subjectId);
+}
+
 export async function beginConnectorActionExecution(
   db: Database,
   identity: ConnectorActionAttemptIdentity,
@@ -1261,23 +1305,11 @@ export async function beginConnectorActionExecution(
             actionFingerprint: row.actionFingerprint,
           } as const;
         }
-        const [uncertain] = await tx
-          .update(schema.connectorActionRequests)
-          .set({
-            status: "uncertain",
-            outcome: "retry_after_execution_started",
-            executionFinishedAt: new Date(),
-            updatedAt: new Date(),
-          })
-          .where(eq(schema.connectorActionRequests.id, row.id))
-          .returning();
-        if (!uncertain) throw new Error("Executing connector action request disappeared");
-        await insertConnectorActionAudit(tx, {
-          row: uncertain,
-          action: "connector.action.execution_uncertain",
-          subjectId: identity.initiator.subjectId,
-          extra: { outcome: "retry_denied" },
-        });
+        const uncertain = await markConnectorActionUncertain(
+          tx,
+          row.id,
+          identity.initiator.subjectId,
+        );
         return {
           allowed: false,
           managed: true,

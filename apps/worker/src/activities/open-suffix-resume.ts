@@ -10,6 +10,7 @@ import {
 import {
   appendSessionHistoryItems,
   getActiveSessionHistoryItems,
+  interruptedToolCallEventOutput,
   interruptedToolCallResult,
   listRecordedInteractionToolCallIds,
   listTurnApprovalDecisions,
@@ -17,6 +18,7 @@ import {
   nextSessionHistoryPosition,
   recordPendingSessionToolCallResult,
   replacePendingToolCallMcpInputRequest,
+  startPausedToolCall,
   type Database,
   type OpenSuffixPendingToolCall,
 } from "@opengeni/db";
@@ -338,7 +340,12 @@ function memberResult(input: {
  * the person another question, stays paused with that question.
  */
 export type OpenSuffixMemberOutcome =
-  | { resultItem: Record<string, unknown>; eventOutput: unknown }
+  | {
+      resultItem: Record<string, unknown>;
+      eventOutput: unknown;
+      /** How the event says that the call was cut off. */
+      recovery?: Record<string, unknown>;
+    }
   | { asked: McpInputRequest }
   /** Nothing answers this call yet: it stays open for its own answer. */
   | { open: true };
@@ -360,6 +367,46 @@ export function declinedMcpQuestionOutput(input: {
     ? `The person declined ${input.server}'s question and said: ${message}`
     : `The person declined ${input.server}'s question.`;
   return result.trim().length > 0 ? `${result}\n\n${note}` : note;
+}
+
+/**
+ * Whether settling this call with this decision runs its tool. Approving a
+ * person hand-off doesn't: its tool only returns what the person did.
+ */
+function decisionRunsTool(
+  row: OpenSuffixPendingToolCall,
+  trigger: Pick<SessionEvent, "payload">,
+): boolean {
+  const { decision } = trigger.payload as { decision?: unknown };
+  return (
+    row.interruptionKind === "approval" &&
+    (decision === "approve" || (decision === "reject" && row.mcpInputRequest != null))
+  );
+}
+
+const CUT_OFF_CALL_REASON = "the end of an earlier attempt";
+
+/** What a call gets that an earlier attempt started and that left no result, like any call cut off while it ran. */
+function cutOffMemberResult(row: OpenSuffixPendingToolCall): OpenSuffixMemberOutcome {
+  const eventOutput = interruptedToolCallEventOutput(CUT_OFF_CALL_REASON);
+  const resultItem = interruptedToolCallResult({
+    callType: row.callType,
+    callId: row.callId,
+    callItem: row.callItem,
+    reason: CUT_OFF_CALL_REASON,
+  });
+  if (!resultItem)
+    throw new Error(`Paused ${row.callType} ${row.callId} has no interrupted result`);
+  return {
+    resultItem,
+    eventOutput,
+    recovery: {
+      interrupted: true,
+      outcome: "unknown",
+      reason: CUT_OFF_CALL_REASON,
+      unsupportedCallShape: false,
+    },
+  };
 }
 
 export async function resultItemForOpenSuffixMember(input: {
@@ -497,7 +544,10 @@ export async function settleOpenSuffixResumeIfNeeded(input: {
   modelToolOutputTruncationTokens: number;
   settle: OpenSuffixSettle;
   publish?: (
-    events: Array<{ type: "agent.toolCall.output"; payload: { id: string; output: unknown } }>,
+    events: Array<{
+      type: "agent.toolCall.output";
+      payload: { id: string; output: unknown; recovery?: Record<string, unknown> };
+    }>,
   ) => Promise<unknown>;
   interactionRequests?: OpenSuffixInteractionRequests;
 }): Promise<OpenSuffixResumeOutcome> {
@@ -631,12 +681,26 @@ async function settleOpenSuffixTarget(
   const truncationTokens = input.modelToolOutputTruncationTokens;
   let resultItem = target.resultItem;
   if (!resultItem) {
-    const member = await resultItemForOpenSuffixMember({
-      agent: input.agent,
-      row: target,
-      trigger: input.trigger,
-      humanInputResume: input.humanInputResume,
-    });
+    const start = decisionRunsTool(target, input.trigger)
+      ? await startPausedToolCall(input.db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          executionGeneration: input.executionGeneration,
+          attemptId: input.attemptId,
+          callId: target.callId,
+        })
+      : { accepted: true, started: true };
+    if (!start.accepted) return "cancelled";
+    const member = start.started
+      ? await resultItemForOpenSuffixMember({
+          agent: input.agent,
+          row: target,
+          trigger: input.trigger,
+          humanInputResume: input.humanInputResume,
+        })
+      : cutOffMemberResult(target);
     if ("open" in member) return "open";
     if ("asked" in member) {
       const replaced = await replacePendingToolCallMcpInputRequest(input.db, {
@@ -682,7 +746,11 @@ async function settleOpenSuffixTarget(
       await input.publish([
         {
           type: "agent.toolCall.output",
-          payload: { id: target.callId, output: member.eventOutput },
+          payload: {
+            id: target.callId,
+            output: member.eventOutput,
+            ...(member.recovery ? { recovery: member.recovery } : {}),
+          },
         },
       ]);
     }
