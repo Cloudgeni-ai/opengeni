@@ -140,13 +140,20 @@ export function useSettingsLeave(leave: () => void): void {
   }, []);
 }
 
-/** A dialog or side panel is open over the page; the settings menu itself isn't one. */
+/**
+ * A dialog, side panel or the command menu is open over the page. The settings
+ * menu itself isn't one, nor is a popover, which has the same role.
+ */
 function dialogOpen(): boolean {
   return [
     ...document.querySelectorAll(
-      '[role="dialog"][data-slot="dialog-content"][data-state="open"], [role="alertdialog"][data-state="open"], [role="dialog"][data-slot="sheet-content"][data-state="open"], [aria-modal="true"]',
+      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [aria-modal="true"]',
     ),
-  ].some((dialog) => !dialog.matches("[data-settings-menu]"));
+  ].some(
+    (dialog) =>
+      !dialog.matches("[data-settings-menu]") &&
+      !dialog.closest("[data-radix-popper-content-wrapper]"),
+  );
 }
 
 /**

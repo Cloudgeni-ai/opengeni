@@ -125,7 +125,7 @@ export function useTimelineLayout({
     stopFollow,
   } = pin;
   const { snapToBottom } = input;
-  const { requestOlderIfUnderfilled, scheduleQuestionNav, driveFollow } = follow;
+  const { requestOlderIfUnderfilled, scheduleQuestionNav, driveFollow, placeHeldRef } = follow;
 
   // The single post-commit scroll authority. Runs after EVERY commit (no dep
   // list): any commit may change content height, and the decision is cheap.
@@ -229,6 +229,8 @@ export function useTimelineLayout({
         applyPinned(true);
         snapToBottom(node);
       }
+    } else if (placeHeldRef.current && !pinnedRef.current) {
+      // Just reopened where its reader was: that place is already set above.
     } else if (committedZeroOverlapOlderReplacement) {
       // An oldest-directed bounded page can replace every previously mounted
       // row. Its receipt is the only causal proof that this is backward

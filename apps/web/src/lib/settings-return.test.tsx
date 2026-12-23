@@ -24,6 +24,7 @@ const {
   useRememberPageBeforeSettings,
   useSettingsLeave,
 } = await import("./settings-return");
+const { FormDialog } = await import("@opengeni/react/ui/form-dialog");
 
 afterAll(() => GlobalRegistrator.unregister());
 beforeEach(() => {
@@ -247,24 +248,51 @@ describe("the desktop app's Settings shortcut", () => {
     await view.unmount();
   });
 
-  test("an open dialog keeps Settings; the settings menu on a narrow window doesn't", async () => {
+  test("an open dialog keeps Settings; a popover or the settings menu on a narrow window doesn't", async () => {
     const view = await app("/workspaces/w1/sessions/s1");
     await view.press();
-    const open = (slot: string) => {
-      const dialog = document.createElement("div");
-      dialog.setAttribute("role", "dialog");
-      dialog.dataset.slot = slot;
-      dialog.dataset.state = "open";
-      document.body.append(dialog);
-      return dialog;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const over = createRoot(host);
+    await act(async () =>
+      over.render(
+        <FormDialog
+          open
+          onOpenChange={() => {}}
+          title="Rename"
+          submitLabel="Rename"
+          onSubmit={() => {}}
+        >
+          <input defaultValue="Half typed" />
+        </FormDialog>,
+      ),
+    );
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await view.press();
+    expect(view.title()).toBe("Workspace");
+    expect(document.querySelector<HTMLInputElement>('[role="dialog"] input')?.value).toBe(
+      "Half typed",
+    );
+    await act(async () => over.unmount());
+
+    const open = (dialog: Record<string, string>, around: Record<string, string> = {}) => {
+      const [outer, inner] = [around, { role: "dialog", "data-state": "open", ...dialog }].map(
+        (attributes) => {
+          const element = document.createElement("div");
+          for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+          return element;
+        },
+      );
+      outer!.append(inner!);
+      document.body.append(outer!);
+      return outer!;
     };
-    for (const slot of ["dialog-content", "sheet-content"]) {
-      const dialog = open(slot);
-      await view.press();
-      expect(view.title()).toBe("Workspace");
-      dialog.remove();
-    }
-    open("sheet-content").dataset.settingsMenu = "";
+    const sheet = open({ "data-slot": "sheet-content" });
+    await view.press();
+    expect(view.title()).toBe("Workspace");
+    sheet.remove();
+    open({ "data-slot": "sheet-content", "data-settings-menu": "" });
+    open({}, { "data-radix-popper-content-wrapper": "" });
     await view.press();
     expect(view.title()).toBe("Chat");
     await view.unmount();

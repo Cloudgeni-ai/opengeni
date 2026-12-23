@@ -1,7 +1,7 @@
 // Leaving Settings reopens the chat where its reader was.
 import { beforeEach, expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
-import { createElement } from "react";
+import { type ReactNode, createElement, useLayoutEffect, useState } from "react";
 import type {
   TimelineReading,
   TimelineReadingPlace,
@@ -125,14 +125,28 @@ const events: SessionEvent[] = Array.from({ length: 6 }, (_, index) => ({
   turnId: null,
 }));
 
-async function timeline(restore: TimelineReadingPlace | null) {
+/** A page whose header, as in the app, takes its place right after the first commit. */
+function Page({ header, children }: { header: boolean; children: ReactNode }) {
+  const [shown, setShown] = useState(false);
+  useLayoutEffect(() => setShown(header), [header]);
+  return (
+    <>
+      {shown ? <header /> : null}
+      {children}
+    </>
+  );
+}
+
+async function timeline(restore: TimelineReadingPlace | null, header = false) {
   const reader = { current: null as (() => TimelineReading | null) | null };
   const view = await renderComponent(
-    createElement(
-      TimelineReadingPlaceContext.Provider,
-      { value: { reader, restore, restoring: false } },
-      <MessageTimeline events={events} status="idle" />,
-    ),
+    <Page header={header}>
+      {createElement(
+        TimelineReadingPlaceContext.Provider,
+        { value: { reader, restore, restoring: false } },
+        <MessageTimeline events={events} status="idle" turnSummary={{ rolling: true }} />,
+      )}
+    </Page>,
   );
   const scroller = view.container.querySelector<HTMLElement>("[data-og-timeline-scroller]")!;
   return { ...view, reader, scroller };
@@ -144,6 +158,7 @@ function layOut(): () => void {
     (name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)] as const,
   );
   const isScroller = (node: HTMLElement) => node.hasAttribute("data-og-timeline-scroller");
+  const viewTop = () => (document.querySelector("header") ? 56 : 0);
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
     get(this: HTMLElement) {
@@ -159,12 +174,12 @@ function layOut(): () => void {
   Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", {
     configurable: true,
     value(this: HTMLElement) {
-      if (isScroller(this)) return new DOMRect(0, 0, 600, 400);
+      if (isScroller(this)) return new DOMRect(0, viewTop(), 600, 400);
       const scroller = this.closest<HTMLElement>("[data-og-timeline-scroller]");
       const row = this.closest<HTMLElement>("[data-og-group-key]");
       if (!scroller || !row) return new DOMRect(0, 0, 0, 0);
       const rows = [...scroller.querySelectorAll("[data-og-group-key]")];
-      return new DOMRect(0, rows.indexOf(row) * 200 - scroller.scrollTop, 600, 200);
+      return new DOMRect(0, viewTop() + rows.indexOf(row) * 200 - scroller.scrollTop, 600, 200);
     },
   });
   return () => {
@@ -193,6 +208,24 @@ test("a timeline opens where its reader was, and says where that is", async () =
     await flush(60);
     expect(restored.scroller.scrollTop).toBe(430);
     expect(restored.scroller.dataset.ogBottomFollow).toBe("false");
+    expect(restored.reader.current?.()).toEqual(third);
+    await restored.unmount();
+  } finally {
+    restoreLayout();
+  }
+});
+
+test("the place holds when the page's header arrives right after", async () => {
+  const restoreLayout = layOut();
+  try {
+    const first = await timeline(null);
+    const key = [...first.container.querySelectorAll<HTMLElement>("[data-og-group-key]")][2]!
+      .dataset.ogGroupKey!;
+    await first.unmount();
+    const third = { key, offset: -30, sequence: 3 };
+    const restored = await timeline(third, true);
+    expect(restored.scroller.scrollTop).toBe(430);
+    await flush(60);
     expect(restored.reader.current?.()).toEqual(third);
     await restored.unmount();
   } finally {

@@ -221,27 +221,38 @@ export function useTimelineFollow({
 
   // Reopened from Settings: put the row the reader was at back where it was,
   // before the first paint. Without that row (it was inside an opened step),
-  // land on the group that holds the same moment.
+  // land on the group that holds the same moment. The page around the timeline
+  // (its header, an open side panel) can still take its place in the commits
+  // right after, so the place is held for two frames, as the tip is when a
+  // chat opens there. Meanwhile it wins over anchoring to the screen.
   const readingPlace = useContext(TimelineReadingPlaceContext);
   const restoredPlaceRef = useRef<object | null>(null);
+  const placeHeldRef = useRef(false);
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- retries each commit; ref-guarded to run once
   useLayoutEffect(() => {
     const place = readingPlace?.restore;
     const node = scrollRef.current;
-    if (!place || !node || restoredPlaceRef.current === place) return;
+    const arrived = restoredPlaceRef.current === place;
+    if (!place || !node || (arrived && !placeHeldRef.current)) return;
+    if (arrived && pinnedRef.current) {
+      placeHeldRef.current = false;
+      return;
+    }
     const index = timelineGroupIndexAtSequence(
       groups.map((entry) => entry.group),
       place.sequence,
     );
     const group = index >= 0 ? groups[index]?.key : undefined;
-    const top =
-      contentTopOf(node, place.key) ?? (group === undefined ? null : contentTopOf(node, group));
+    const row = contentTopOf(node, place.key);
+    const top = row ?? (group === undefined ? null : contentTopOf(node, group));
     if (top === null) return;
-    restoredPlaceRef.current = place;
-    const exact = contentTopOf(node, place.key) !== null;
-    releasePinFromReader();
-    writeScrollTop(node, Math.max(0, top - (exact ? place.offset : QUESTION_NAV_MARGIN_PX)));
+    if (!arrived) releasePinFromReader();
+    writeScrollTop(node, Math.max(0, top - (row === null ? QUESTION_NAV_MARGIN_PX : place.offset)));
     syncScrollBaseline(node);
+    if (arrived) return;
+    restoredPlaceRef.current = place;
+    placeHeldRef.current = true;
+    requestFrame(() => requestFrame(() => (placeHeldRef.current = false)));
     setRevealed(true);
     scheduleQuestionNav();
   });
@@ -502,6 +513,7 @@ export function useTimelineFollow({
     jumpToQuestion,
     driveFollow,
     returnToTip,
+    placeHeldRef,
   };
 }
 
