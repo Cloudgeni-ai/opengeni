@@ -373,8 +373,8 @@ END
 $hold_unstarted_events$;
 
 -- Only a change of status counts: deleting a chat also updates its runs, to
--- detach them, and must not give a used event back. (A chat the events reached
--- can't be deleted: scheduled_occurrence evidence is kept.)
+-- detach them, and must not give a used event back. (An event still held after
+-- its earlier chat was deleted is used up as undecided: take_held_events.)
 CREATE OR REPLACE TRIGGER hold_unstarted_event_run_insert_v1
   AFTER INSERT ON scheduled_task_runs FOR EACH ROW
   WHEN (NEW.trigger_type = 'event' AND NEW.producer_key IS NOT NULL)

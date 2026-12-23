@@ -699,11 +699,8 @@ test("an Only me chat the caller can't see is undecided, never free to repeat", 
   });
 });
 
-test("a chat the event reached can't be deleted, so it can always tell", async () => {
-  const started = await startRun();
-  await output(started, "agent.message.completed");
-  await settle(started, "failed");
-  // Not because the automation continues it: let that one make new chats.
+/** Deletes the run's chat, which the automation doesn't continue any more. */
+async function deleteChat(started: Started) {
   await shared.admin.begin(async (tx) => {
     await tx`set local session_replication_role = replica`;
     await tx`update scheduled_tasks set run_mode = 'new_session_per_run', reusable_session_id = null
@@ -714,8 +711,36 @@ test("a chat the event reached can't be deleted, so it can always tell", async (
     subjectId: started.grant.subjectId,
     sessionId: started.sessionId,
   });
-  expect(deleted.status).toBe("externally_referenced");
+  expect(deleted.status).toBe("deleted");
+}
+
+test("deleting the chat of a used event doesn't give the event back", async () => {
+  const started = await startRun();
+  await output(started, "agent.message.completed");
+  await settle(started, "failed");
+  await deleteChat(started);
   expect(await facts(started.grant, started.task.id)).toMatchObject(usedUp);
+});
+
+test("a held event whose earlier chat was deleted is used up, and its owner is told once", async () => {
+  const started = await startRun();
+  await settle(started, "failed");
+  expect(await facts(started.grant, started.task.id)).toMatchObject(heldOnce);
+  await deleteChat(started);
+  expect(await take(started.grant, started.task.id)).toBe(0);
+  expect(await facts(started.grant, started.task.id)).toMatchObject({
+    status: "batched",
+    undecided: true,
+  });
+  const undecided: Array<number | undefined> = [];
+  const review = () =>
+    reviewScheduledTaskBlockers(client.db, started.grant.workspaceId, started.task.id, (known) => {
+      undecided.push(known.held?.undecided);
+      return { kind: "none", reviewedRunId: null, eventsTold: true };
+    });
+  await review();
+  await review();
+  expect(undecided).toEqual([1, 0]);
 });
 
 test("an attempt that gave its event back can't start a run any more, and one with a run decides itself", async () => {
