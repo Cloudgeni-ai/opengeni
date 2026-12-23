@@ -285,6 +285,14 @@ test("leaves out dependencies and files the runtime never loads, keeping shared 
     await mkdir(join(parser, "dist"));
     await writeFile(join(parser, "dist/lib.js"), "export {}");
     await writeFile(join(parser, "dist/kept.node"), "x");
+    // Never read by a running server, in any third-party package.
+    for (const name of ["lib.js.map", "lib.d.ts", "lib.d.ts.map", "lib.d.mts", "lib.d.cts"]) {
+      await writeFile(join(parser, "dist", name), "x");
+    }
+    // Look-alikes a package may load.
+    for (const name of ["source.ts", "tiles.map", "map.js"]) {
+      await writeFile(join(parser, "dist", name), "x");
+    }
     for (const [from, name, target] of [
       [host, "compiler", compiler],
       [host, "shared", shared],
@@ -325,7 +333,13 @@ test("leaves out dependencies and files the runtime never loads, keeping shared 
     expect(existsSync(join(output, relative(root, compilerOnly)))).toBe(false);
     const outParser = join(output, relative(root, parser));
     expect((await readdir(outParser)).sort()).toEqual(["dist", "package.json"]);
-    expect((await readdir(join(outParser, "dist"))).sort()).toEqual(["kept.node", "lib.js"]);
+    expect((await readdir(join(outParser, "dist"))).sort()).toEqual([
+      "kept.node",
+      "lib.js",
+      "map.js",
+      "source.ts",
+      "tiles.map",
+    ]);
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }

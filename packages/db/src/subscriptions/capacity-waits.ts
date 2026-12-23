@@ -299,21 +299,6 @@ export async function readSubscriptionCoreWaiterInTransaction(
   return row ? mapSubscriptionCoreCodexWaiter(row) : null;
 }
 
-/** The session's waiting core Codex waiter, if any (workflow peek and recovery). */
-export async function getSubscriptionCoreCodexCapacityWaitForSession(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-): Promise<SubscriptionCoreCodexCapacityWait | null> {
-  return await withWorkspaceRls(db, workspaceId, (scopedDb) =>
-    readSubscriptionCoreWaiterInTransaction(scopedDb, {
-      workspaceId,
-      sessionId,
-      provider: "codex",
-    }),
-  );
-}
-
 /** Same lookup by the exact waiter id a workflow history recorded. */
 export async function getSubscriptionCoreCodexCapacityWaitById(
   db: Database,
@@ -1406,7 +1391,9 @@ export async function reconcileSubscriptionCoreCapacityWait(
                     ? { waitAccount: waitEvaluation.waitAccount }
                     : {}),
                 }),
-                // Same key: the open notification is updated in place, silently.
+                // Same key: an open notification is updated in place, silently.
+                // One the person dismissed comes back, with its alert, only
+                // when more than the reset changed (migration 2144).
                 replaced: openNotice !== null,
               })
             : null;

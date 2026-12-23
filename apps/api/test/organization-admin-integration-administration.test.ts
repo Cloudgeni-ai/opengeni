@@ -14,6 +14,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* End to end through the real app and PostgreSQL: an organization admin, like
    the owner, manages the organization's webhooks and credential provider, sees
@@ -81,6 +82,7 @@ describe("organization admins manage organization integrations", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name, email, password }),
       });
+      await settleDeferredManagedAuthEmails();
       await shared.admin`update auth_users set email_verified = true where email = ${email}`;
       const cookie = sessionCookie(
         await app.request("/v1/auth/sign-in/email", {

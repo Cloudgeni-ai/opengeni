@@ -504,6 +504,45 @@ async fn a_running_command_does_not_hold_up_a_checkpoint() {
     one.assert_clean();
 }
 
+/// A checkpoint whose upload takes several times as long as a sandbox may be
+/// quiet finishes while the host is short of memory all along: a sandbox
+/// whose guest runs a quiet command is in use, so pressure does not make
+/// its checkpoint give way (ADR 4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_checkpoint_of_a_quiet_command_finishes_under_steady_memory_pressure() {
+    let Some(dir) = shared_extents() else {
+        return;
+    };
+    let root = Lab::root_in(&dir);
+    let mut config = Lab::config(&root, super::commands::policy());
+    config.restore_notice_port = Some(53);
+    let store = Slow {
+        inner: Directory::new(root.join("shelf")),
+        delay: super::commands::BUSY_GRACE * 4,
+    };
+    let one = Lab::launch(root, Arc::default(), Delays::default(), config, store).await;
+    let sandbox = id(7);
+    let rules = SleepConfig {
+        checkpoint_every_ms: CHECKPOINTED.checkpoint_every_ms,
+        ..super::commands::SLEEPS_LATE
+    };
+    one.create(sandbox, rules).await;
+    assert_eq!(one.run(sandbox, &["start-command"]).await, ["ok"]);
+    let written = unix_ms();
+    *one.world.memory_room.lock().unwrap() = Some(0);
+    let done = checkpointed_since(&one, sandbox, written).await;
+    assert_eq!(done.level, LevelName::Running);
+    let status = one.status().await;
+    let (_, checkpoints) = status
+        .steps
+        .iter()
+        .find(|(name, _)| name == "checkpoint")
+        .expect("checkpoint statistics");
+    assert_eq!(checkpoints.cancelled, 0, "{checkpoints:?}");
+    *one.world.memory_room.lock().unwrap() = None;
+    one.assert_clean();
+}
+
 /// A guest working on its own throughout a checkpoint whose upload takes
 /// longer than its pause delay is not taken for idle: it runs on once the
 /// checkpoint ends, and sleeps only once it goes quiet.

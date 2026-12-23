@@ -438,7 +438,7 @@ impl Host {
     /// way back. A sandbox the host is putting to sleep is in that, not in
     /// what running sandboxes hold.
     fn levels(&self, now: At, available: u64, low_watermark: u64) -> MemoryLevels {
-        let grace = self.busy_grace();
+        let idle_rule = self.idle_rule();
         let (mut in_ram, mut base) = (0_u64, 0_u64);
         let (mut idle, mut busy) = (Vec::new(), Vec::new());
         for slot in self
@@ -450,7 +450,7 @@ impl Host {
             base = base.saturating_add(slot.in_ram().min(slot.size.request));
             let borrowed = slot.borrowed();
             if borrowed > 0 {
-                if releasable(slot, now, grace) {
+                if releasable(slot, now, idle_rule) {
                     idle.push(borrowed);
                 } else {
                     busy.push(borrowed);
@@ -498,7 +498,7 @@ impl Host {
         if !std::mem::take(&mut self.outgrown.fresh) {
             return;
         }
-        let grace = self.busy_grace();
+        let idle_rule = self.idle_rule();
         let mut levels = self.levels(now, available, memory.low_watermark);
         if levels.short {
             self.outgrown.short_since.get_or_insert(now);
@@ -550,7 +550,7 @@ impl Host {
             } else {
                 slot.paging.unheld_since = None;
             }
-            let idle = releasable(slot, now, grace);
+            let idle = releasable(slot, now, idle_rule);
             let level = if idle { levels.idle } else { levels.busy };
             let low = slot.size.request.saturating_add(slot.paging.compressed);
             let high = (slot.size.request.saturating_add(level) < slot.size.limit)
@@ -617,13 +617,13 @@ impl Host {
             .is_some_and(|since| now.saturating_since(since) >= rule.hold);
         let unheld = |slot: &Sandbox| slot.paging.unheld_due(rule).is_some_and(|due| now >= due);
         let levels = self.outgrown.levels;
-        let grace = self.busy_grace();
+        let idle_rule = self.idle_rule();
         // Only one that costs the others: the host is short, or the kernel
         // cannot hold it to its bound. An idle one goes to sleep instead.
         let Some((excess, id)) = self
             .sandboxes
             .iter()
-            .filter(|(_, slot)| slot.outgrows() && !releasable(slot, now, grace))
+            .filter(|(_, slot)| slot.outgrows() && !releasable(slot, now, idle_rule))
             .filter(|(_, slot)| short || unheld(slot))
             .map(|(id, slot)| (slot.held_above_request(), *id))
             .max()

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import sharp from "sharp";
+import { withImageMemory } from "./image-memory";
 
 export type SizedImage = {
   data: string;
@@ -42,16 +43,22 @@ export function sniffModelImageType(bytes: Uint8Array): string | null {
  * request: seconds for a few phone photos, paid again on every attempt.
  * Sizing is deterministic for the same bytes and settings, so a hit is exactly
  * what a fresh computation would return and the request stays byte-identical.
+ *
+ * Most images already fit, and their result is the caller's own text. The cache
+ * remembers only that they fit: a copy of the text would fill it with images
+ * that need no work and push out the ones that do.
  */
 const SIZED_IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const SIZED_IMAGE_CACHE_MAX_ENTRIES = 512;
-const sizedImages = new Map<string, SizedImage>();
+/** `data` is null when the image fits as it is. */
+type RememberedImage = SizedImage | (Omit<SizedImage, "data"> & { data: null });
+const sizedImages = new Map<string, RememberedImage>();
 /** A computation in progress: concurrent requests for one image share it. */
 const sizingImages = new Map<string, Promise<SizedImage>>();
 let sizedImageBytes = 0;
 
-function rememberSizedImage(key: string, image: SizedImage) {
-  const size = image.data.length;
+function rememberSizedImage(key: string, image: RememberedImage) {
+  const size = image.data?.length ?? 0;
   if (size > SIZED_IMAGE_CACHE_MAX_BYTES || sizedImages.has(key)) return;
   while (
     sizedImages.size &&
@@ -59,7 +66,7 @@ function rememberSizedImage(key: string, image: SizedImage) {
       sizedImages.size >= SIZED_IMAGE_CACHE_MAX_ENTRIES)
   ) {
     const oldest = sizedImages.keys().next().value!;
-    sizedImageBytes -= sizedImages.get(oldest)!.data.length;
+    sizedImageBytes -= sizedImages.get(oldest)!.data?.length ?? 0;
     sizedImages.delete(oldest);
   }
   sizedImages.set(key, image);
@@ -183,13 +190,13 @@ export function createModelImageSizer(
       // Most recently used last, so the images a long chat keeps sending stay.
       sizedImages.delete(key);
       sizedImages.set(key, prior);
-      return prior;
+      return prior.data === null ? { ...prior, data } : prior;
     }
     const pending = sizingImages.get(key);
     if (pending) return await pending;
-    const sizing = size(data)
+    const sizing = withImageMemory(() => size(data))
       .then((image) => {
-        rememberSizedImage(key, image);
+        rememberSizedImage(key, image.data === data ? { ...image, data: null } : image);
         return image;
       })
       .finally(() => sizingImages.delete(key));

@@ -62,6 +62,7 @@ import { isArtifactRuntimeConfigured } from "@opengeni/artifact-tool/runtime/dev
 import {
   createGitHubWebhookIntake,
   GITHUB_WEBHOOK_PROCESS_CONCURRENCY,
+  githubDeliveryRecordedEverywhere,
   githubWebhooksReachSources,
   installComputeAgentPlane,
   resolveCatalogSettings,
@@ -419,7 +420,8 @@ export async function startApi(options: StartApiOptions = {}) {
     // does not pay the provider import/build latency. This mirrors the turn
     // worker's startup boundary and is a no-op for provider-native image IDs,
     // public images, and non-Modal backends.
-    const { ensureModalRegistryImage } = await import("@opengeni/runtime/sandbox");
+    const { ensureModalRegistryImage, prepareModalSdk } = await import("@opengeni/runtime/sandbox");
+    prepareModalSdk(settings);
     await retryStartupDependency(
       "Modal private-registry image",
       () => ensureModalRegistryImage(settings),
@@ -751,6 +753,8 @@ export async function startApi(options: StartApiOptions = {}) {
         settings,
         github: githubRedelivery,
         observability,
+        deliveryRecorded: async (delivery) =>
+          await githubDeliveryRecordedEverywhere({ db: dbClient.db, settings, ...delivery }),
       })
     : async () => undefined;
   const stopBrowserHoldRenewalPump = startBrowserHoldRenewalPump(renewBrowserHolds, observability);
@@ -883,8 +887,9 @@ export async function startApi(options: StartApiOptions = {}) {
       await Promise.all([
         settleSlackEventRecordings(httpDrainDeadline),
         githubWebhookIntake?.settle(httpDrainDeadline),
-        // Signed-out reset and verification emails answered during the drain
-        // send after their answer; they need the database pools below. They
+        // Signed-out reset, verification email and email sign-up requests
+        // answered during the drain finish after their answer (lookup,
+        // account creation, send); they need the database pools below. They
         // get what is left of the drain budget, so the process still exits
         // within its shutdown grace.
         settleDeferredManagedAuthEmails(httpDrainDeadline - (Date.now() - httpDrainStartedAt)),

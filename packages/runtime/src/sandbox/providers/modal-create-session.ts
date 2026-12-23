@@ -20,7 +20,8 @@ import {
   materializeEnvironment,
   readOptionalString,
 } from "@openai/agents-core/sandbox/internal";
-import { Sandbox, type CloudBucketMount, type Image, type ModalClient } from "modal";
+import type { CloudBucketMount, Image, ModalClient } from "modal";
+import { modalSdk } from "../../modal-sdk-loader";
 import { createModalProviderCreateBoundary, type ModalCreateIntent } from "./modal-create-boundary";
 import { modalCommandStartCleanupIsSafe } from "./modal-command-start-errors";
 import {
@@ -269,7 +270,7 @@ export async function createModalSessionWithLifecycle(
       const constructorArgs = {
         modal,
         app,
-        sandbox: new Sandbox(modal, receipt.instanceId),
+        sandbox: new (modalSdk().Sandbox)(modal, receipt.instanceId),
         ownsSandbox: true,
         state: { ...state, sandboxId: receipt.instanceId, imageId: receipt.imageId },
         cloudBucketMounts,

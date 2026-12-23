@@ -12,9 +12,13 @@ export const SkillRemoveRequest = z
   })
   .strict();
 
-export function createSkillRemoveAttemptToolDefinition(input: {
-  authorize: () => Promise<void>;
-  remove: (request: z.infer<typeof SkillRemoveRequest>) => Promise<SkillWriteReceipt>;
+export function createSkillRemoveAttemptToolDefinition<Reader>(input: {
+  /** Proves the live attempt for this one call; what it answers is whose private Skills the call may read. */
+  authorize: () => Promise<Reader>;
+  remove: (
+    request: z.infer<typeof SkillRemoveRequest>,
+    reader: Reader,
+  ) => Promise<SkillWriteReceipt>;
 }): AttemptToolDefinition {
   return {
     identity: { serverId: "opengeni", toolName: "skill_remove" },
@@ -33,8 +37,8 @@ export function createSkillRemoveAttemptToolDefinition(input: {
     source: "opengeni",
     approval: "none",
     execute: async (args) => {
-      await input.authorize();
-      const output = await input.remove(SkillRemoveRequest.parse(args));
+      const reader = await input.authorize();
+      const output = await input.remove(SkillRemoveRequest.parse(args), reader);
       const text = JSON.stringify(output);
       return {
         isError: false,
