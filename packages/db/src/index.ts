@@ -232,6 +232,7 @@ export * from "./subscription-core-codex-catalog";
 export * from "./subscription-settings";
 export {
   readSubscriptionCoreFunding,
+  subscriptionModelNeedsPersonalConnection,
   readSubscriptionCoreReadiness,
 } from "./subscription-core/funding-readiness";
 // The provider-parameterized runtimes, reachable by provider binding (design
@@ -542,7 +543,6 @@ export * from "./workspace-instruction-policies";
 export * from "./organization-instruction-policies";
 export * from "./company-profile";
 export * from "./company-profile-agent-policy";
-export * from "./company-profile-agent-admin";
 export * from "./workspace-learning-policy";
 export * from "./usage-allowances";
 export * from "./governed-learning-evaluator";

@@ -42,6 +42,76 @@ const NameInput = z4
 const SITE_SQL_TOOL_EXPORT_DEFAULT_BYTES = 512 * 1024;
 const SITE_SQL_TOOL_EXPORT_MAX_BYTES = 2 * 1024 * 1024;
 
+const appSqlInspectInput = { siteId: SiteIdInput };
+
+const appSqlEnableInput = { siteId: SiteIdInput, enabled: z4.boolean() };
+
+const appSqlMigrateInput = {
+  siteId: SiteIdInput,
+  name: NameInput.describe("A unique migration name, such as create_votes."),
+  sql: z4
+    .string()
+    .min(1)
+    .max(2 * 1024 * 1024)
+    .describe("One or more statements, separated by semicolons. No :parameters."),
+};
+
+const appSqlDefineQueryInput = contractToolInput(
+  z4.object({
+    siteId: SiteIdInput,
+    name: NameInput,
+    action: z4
+      .enum(["upsert", "delete"])
+      .optional()
+      .describe("upsert (default) creates or replaces; delete removes the query."),
+    ...SiteSqlQueryDefinitionRequest.shape,
+    sql: SiteSqlQueryDefinitionRequest.shape.sql.optional().describe("Required for upsert."),
+  }),
+);
+
+const appSqlRunInput = contractToolInput(
+  z4.object({
+    siteId: SiteIdInput,
+    name: NameInput.describe("The named query, as defined with app_sql_define_query."),
+    ...SiteSqlRunRequest.shape,
+  }),
+);
+
+const appSqlExportInput = {
+  siteId: SiteIdInput,
+  format: SiteSqlExportFormat.optional().describe("sql (default), csv or json."),
+  table: z4
+    .string()
+    .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u)
+    .optional()
+    .describe("Only this table (required for csv)."),
+  cursor: z4
+    .string()
+    .min(1)
+    .max(4096)
+    .optional()
+    .describe("nextCursor from the previous piece, to continue the export."),
+  maxBytes: z4
+    .number()
+    .int()
+    .min(1024)
+    .max(SITE_SQL_TOOL_EXPORT_MAX_BYTES)
+    .optional()
+    .describe("Most bytes of this piece (default 512 KB, at most 2 MB)."),
+};
+
+const appSqlImportInput = contractToolInput(
+  z4.object({ siteId: SiteIdInput, ...SiteSqlImportRequest.shape }),
+);
+
+const appSqlResetInput = contractToolInput(
+  z4.object({ siteId: SiteIdInput, ...SiteSqlResetRequest.shape }),
+);
+
+const statementInput = contractToolInput(
+  z4.object({ siteId: SiteIdInput, ...SiteSqlStatementRequest.shape }),
+);
+
 /**
  * First-party Site SQL tools: optional per-Site Cloudflare storage (one SQLite
  * database per Site). Only the Site's managers (its owner, a workspace admin,
@@ -100,7 +170,7 @@ export function registerSiteSqlTools(
     {
       description:
         "Describe an app's SQL database (optional Cloudflare storage, one SQLite database per app): whether it is available and turned on, its migrations, named queries, usage and limits, and, when it exists, its tables, columns, row counts and indexes. Only the app's managers can use app SQL tools.",
-      inputSchema: { siteId: SiteIdInput },
+      inputSchema: appSqlInspectInput,
     },
     call(async ({ siteId }: { siteId: string }) => {
       const described = await describeSiteSql(deps, grant, siteId);
@@ -124,7 +194,7 @@ export function registerSiteSqlTools(
     {
       description:
         "Turn an app's SQL database on or off. Turn it on before adding migrations or queries. Turning it off stops app pages and SQL tools from using it but keeps its data, migrations and queries (export still works).",
-      inputSchema: { siteId: SiteIdInput, enabled: z4.boolean() },
+      inputSchema: appSqlEnableInput,
     },
     call((args: { siteId: string; enabled: boolean }) =>
       setSiteSqlSettings(deps, grant, args.siteId, { enabled: args.enabled }),
@@ -136,15 +206,7 @@ export function registerSiteSqlTools(
     {
       description:
         "Change an app's database schema with a named migration (CREATE TABLE, CREATE INDEX, ALTER TABLE, and optional seed INSERTs). Migrations are kept in order and replayed when the database is rebuilt; a name can be used once. Any earlier migration the database is missing is applied first.",
-      inputSchema: {
-        siteId: SiteIdInput,
-        name: NameInput.describe("A unique migration name, such as create_votes."),
-        sql: z4
-          .string()
-          .min(1)
-          .max(2 * 1024 * 1024)
-          .describe("One or more statements, separated by semicolons. No :parameters."),
-      },
+      inputSchema: appSqlMigrateInput,
     },
     call((args: { siteId: string; name: string; sql: string }) =>
       migrateSiteSql(deps, grant, args.siteId, { name: args.name, sql: args.sql }),
@@ -156,18 +218,7 @@ export function registerSiteSqlTools(
     {
       description:
         'Create, replace or delete a named query an app page runs with site.sql.run(name, params). Exactly one SELECT, INSERT, UPDATE, DELETE or REPLACE statement with :name parameters; pages pass values only, never SQL. :viewer (the viewer\'s principal, such as user:<id> or guest:<id>), :viewer_kind, :viewer_signed_in, :viewer_access (member, invited, user or guest) and :viewer_email (verified, lowercase, or NULL) are bound by the host, so a query can keep rows per viewer: e.g. INSERT INTO votes (voter, choice) VALUES (:viewer, :choice). audience: everyone (including anonymous guests of public apps), signed_in (default) or managers (agents and the console only). Set action to "delete" to remove the query.',
-      inputSchema: contractToolInput(
-        z4.object({
-          siteId: SiteIdInput,
-          name: NameInput,
-          action: z4
-            .enum(["upsert", "delete"])
-            .optional()
-            .describe("upsert (default) creates or replaces; delete removes the query."),
-          ...SiteSqlQueryDefinitionRequest.shape,
-          sql: SiteSqlQueryDefinitionRequest.shape.sql.optional().describe("Required for upsert."),
-        }),
-      ),
+      inputSchema: appSqlDefineQueryInput,
     },
     call(
       async (args: {
@@ -193,10 +244,6 @@ export function registerSiteSqlTools(
         return { query: result.query, created: result.created };
       },
     ),
-  );
-
-  const statementInput = contractToolInput(
-    z4.object({ siteId: SiteIdInput, ...SiteSqlStatementRequest.shape }),
   );
 
   server.registerTool(
@@ -253,13 +300,7 @@ export function registerSiteSqlTools(
     {
       description:
         "Run one of an app's named queries by name, as an app page does with site.sql.run(name, params). The query's audience applies to you as it would to the page's viewer; :viewer and the other principal parameters are bound from you, not from params. Use app_sql_inspect to list the queries.",
-      inputSchema: contractToolInput(
-        z4.object({
-          siteId: SiteIdInput,
-          name: NameInput.describe("The named query, as defined with app_sql_define_query."),
-          ...SiteSqlRunRequest.shape,
-        }),
-      ),
+      inputSchema: appSqlRunInput,
     },
     call(
       (args: {
@@ -323,28 +364,7 @@ export function registerSiteSqlTools(
     {
       description:
         "Export an app's database so its data can always leave Cloudflare: sql (schema, multi-row INSERT statements, then triggers; ready for app_sql_import or any SQLite), csv (one table; values become text) or json (schema and rows per table). SQL and JSON keep every value. One call returns at most maxBytes (default 512 KB); when nextCursor is set, call again with it as cursor and append the pieces in order (only the first piece has the schema or CSV header, only the last SQL piece has the triggers). Works while app SQL is off.",
-      inputSchema: {
-        siteId: SiteIdInput,
-        format: SiteSqlExportFormat.optional().describe("sql (default), csv or json."),
-        table: z4
-          .string()
-          .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u)
-          .optional()
-          .describe("Only this table (required for csv)."),
-        cursor: z4
-          .string()
-          .min(1)
-          .max(4096)
-          .optional()
-          .describe("nextCursor from the previous piece, to continue the export."),
-        maxBytes: z4
-          .number()
-          .int()
-          .min(1024)
-          .max(SITE_SQL_TOOL_EXPORT_MAX_BYTES)
-          .optional()
-          .describe("Most bytes of this piece (default 512 KB, at most 2 MB)."),
-      },
+      inputSchema: appSqlExportInput,
     },
     call(
       async (args: {
@@ -379,9 +399,7 @@ export function registerSiteSqlTools(
     {
       description:
         "Import data into an app's database (at most 2 MB per call). sql: schema statements (CREATE TABLE, INDEX, VIEW) are recorded as a migration first, the data statements run in batches, and triggers are recorded as a second migration after the data so they do not fire on imported rows; import the pieces of a large app_sql_export in order. csv: a header row of column names, then rows, into an existing table (an empty cell is NULL). json: rows as objects keyed by column, into an existing table. onConflict (csv, json): fail (default), replace or ignore. When a batch fails, earlier batches stay; the error says how much landed and which migration was recorded.",
-      inputSchema: contractToolInput(
-        z4.object({ siteId: SiteIdInput, ...SiteSqlImportRequest.shape }),
-      ),
+      inputSchema: appSqlImportInput,
     },
     call((args: { siteId: string } & Record<string, unknown>) => {
       const { siteId, ...rest } = args;
@@ -400,9 +418,7 @@ export function registerSiteSqlTools(
     {
       description:
         'Empty an app\'s database. schema "keep" (default) deletes every row and rebuilds the tables from the migrations; "drop" deletes the database and forgets every migration and named query. Export first if the data matters. Needs confirm: true.',
-      inputSchema: contractToolInput(
-        z4.object({ siteId: SiteIdInput, ...SiteSqlResetRequest.shape }),
-      ),
+      inputSchema: appSqlResetInput,
     },
     call((args: { siteId: string; schema?: "keep" | "drop" | undefined; confirm: true }) =>
       resetSiteSql(deps, grant, args.siteId, { schema: args.schema }),
