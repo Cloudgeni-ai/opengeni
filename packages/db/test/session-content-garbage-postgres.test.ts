@@ -262,7 +262,7 @@ async function deleteChosen(
     select opengeni_private.delete_session_content_garbage_v3(
       ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid, now() - interval '10 minutes',
       ${db.array(chosen.candidates)}::text[], ${chosen.rows}::text::tid[],
-      ${chosen.snapshotRows}::text::tid[], ${chosen.catalogRows}::text::tid[]) as deleted`;
+      ${chosen.snapshotRows}::text::text[], ${chosen.catalogRows}::text::text[]) as deleted`;
   return row!.deleted;
 }
 
@@ -1627,25 +1627,50 @@ describe("session content garbage under the content lock", () => {
       await shared.admin`
         update pg_class set reltuples = -1, relpages = 0
         where oid = 'session_content_blobs'::regclass`;
-      // Its own connection, whose counters start at zero.
-      const own = postgres(shared.adminUrl, { max: 1 });
-      try {
-        const { deleted, blocks } = await own.begin(async (tx) => {
-          const count = await deleteChosen(tx, scope, found);
-          const [read] = await tx<{ blocks: string }[]>`
-            select coalesce(sum(pg_stat_get_xact_blocks_fetched(oid)), 0)::text as blocks
-            from (${tx.unsafe(blobRelations)}) relation`;
-          return { deleted: count, blocks: Number(read!.blocks) };
-        });
-        expect(deleted).toBe(unnamed);
-        // A few blocks per candidate. Reading the session's blobs through an
-        // index read more than one block for each of them.
-        expect(blocks).toBeLessThan(10 * unnamed);
-      } finally {
-        await own.end();
+      // As a role held to the tables' row security, whose policy names the
+      // workspace, then as one that isn't.
+      await shared.admin.unsafe(`
+        create role content_garbage_restricted nologin nobypassrls;
+        grant usage on schema public, opengeni_private to content_garbage_restricted;
+        grant execute on all functions in schema opengeni_private to content_garbage_restricted;
+        grant select on all tables in schema public to content_garbage_restricted;
+        grant delete on session_content_blobs to content_garbage_restricted`);
+      for (const restricted of [true, false]) {
+        // Its own connection, whose counters start at zero.
+        const own = postgres(shared.adminUrl, { max: 1 });
+        const undone = new Error("undone");
+        try {
+          await own.begin(async (tx) => {
+            if (restricted) {
+              await tx`select set_config('opengeni.account_id', ${scope.accountId}, true),
+                set_config('opengeni.workspace_id', ${scope.workspaceId}, true)`;
+              await tx`set local role content_garbage_restricted`;
+            }
+            const deleted = await deleteChosen(tx, scope, found);
+            const [read] = await tx<{ blocks: string }[]>`
+              select coalesce(sum(pg_stat_get_xact_blocks_fetched(oid)), 0)::text as blocks
+              from (${tx.unsafe(blobRelations)}) relation`;
+            expect(deleted).toBe(unnamed);
+            // A few blocks per candidate. Reading the session's blobs through
+            // an index read more than one block for each of them.
+            expect(Number(read!.blocks)).toBeLessThan(10 * unnamed);
+            if (restricted) throw undone;
+          });
+        } catch (error) {
+          if (error !== undone) throw error;
+        } finally {
+          await own.end();
+        }
       }
       expect(await blobDigests(scope)).toEqual(referenced);
     } finally {
+      await shared.admin.unsafe(`
+        do $$ begin
+          if exists (select 1 from pg_roles where rolname = 'content_garbage_restricted') then
+            drop owned by content_garbage_restricted;
+            drop role content_garbage_restricted;
+          end if;
+        end $$`);
       await shared.admin`alter table session_content_blobs reset (autovacuum_enabled)`;
       await shared.admin`analyze session_content_blobs`;
     }
@@ -1750,12 +1775,9 @@ describe("session content garbage under the content lock", () => {
     expect(await blobDigests(scope)).toEqual(await referencedDigests(scope));
   });
 
-  test("rows replaced and vacuumed during a pass don't give their places to later rows", async () => {
-    if (!shared) return;
-    const scope = await fixture();
-    await replacedThenPartlyReused(scope);
-    // More of the session's snapshot rows, whose places churn below.
-    await shared.admin.begin(async (tx) => {
+  /** More of the session's snapshot rows, whose places `churnThenName` churns. */
+  async function moreSnapshotRows(scope: Scope): Promise<void> {
+    await shared!.admin.begin(async (tx) => {
       await tx`set local session_replication_role = replica`;
       await tx`
         insert into session_attempt_model_context_snapshots
@@ -1764,11 +1786,74 @@ describe("session content garbage under the content lock", () => {
         from session_attempt_model_context_snapshots named, generate_series(1, 40)
         where named.attempt_id = ${scope.attemptId}`;
     });
+  }
+
+  /**
+   * Replaces and vacuums every snapshot row of the session several times, then
+   * makes all of them name one unreferenced blob, whose digest it returns.
+   */
+  async function churnThenName(scope: Scope): Promise<string> {
+    const [candidate] = await shared!.admin<{ digest: string }[]>`
+      select blob.digest from session_content_blobs blob
+      where blob.session_id = ${scope.sessionId}
+        and blob.digest <> all(${shared!.admin.array(await referencedDigests(scope))}::text[])
+      order by blob.digest limit 1`;
+    for (let round = 0; round < 4; round += 1) {
+      await shared!.admin`
+        update session_attempt_model_context_snapshots
+        set content_refs = content_refs || jsonb_build_object('round', ${round}::int)
+        where session_id = ${scope.sessionId}`;
+      await shared!.admin`vacuum session_attempt_model_context_snapshots`;
+    }
+    await shared!.admin`
+      update session_attempt_model_context_snapshots
+      set content_refs = content_refs || jsonb_build_object('body',
+        (content_refs->'body') || jsonb_build_array(${candidate!.digest}::text))
+      where session_id = ${scope.sessionId}`;
+    return candidate!.digest;
+  }
+
+  /** How many of the session's snapshot rows now stand where the choice read one. */
+  async function placesReused(scope: Scope, rows: string): Promise<number> {
+    const [row] = await shared!.admin<{ count: number }[]>`
+      select count(*)::int as count from session_attempt_model_context_snapshots
+      where session_id = ${scope.sessionId}
+        and ctid::text in (select split_part(seen, '/', 1) from unnest(${rows}::text::text[]) seen)`;
+    return row!.count;
+  }
+
+  test("a later row stored where the choice read another still protects what it names", async () => {
+    if (!shared) return;
+    const scope = await fixture();
+    await replacedThenPartlyReused(scope);
+    await moreSnapshotRows(scope);
+    // Outside one statement nothing keeps the replaced rows, as on PostgreSQL 16
+    // once a pass outlasts old_snapshot_threshold.
+    const found = await choose(shared.admin, scope);
+    const candidate = await churnThenName(scope);
+    // All of the session's rows but those in reused places are gone, so only
+    // the reused places name the candidate.
+    await shared.admin`
+      delete from session_attempt_model_context_snapshots
+      where session_id = ${scope.sessionId} and ctid::text not in (
+        select split_part(seen, '/', 1) from unnest(${found.snapshotRows}::text::text[]) seen)`;
+    expect(await placesReused(scope, found.snapshotRows)).toBeGreaterThan(0);
+    expect(found.candidates).toContain(candidate);
+    expect(await deleteChosen(shared.admin, scope, found)).toBeGreaterThan(0);
+    expect(await blobDigests(scope)).toContain(candidate);
+    expect(await missingFrom(scope)).toEqual([]);
+  });
+
+  test("rows replaced and vacuumed during a pass don't give their places to later rows", async () => {
+    if (!shared) return;
+    const scope = await fixture();
+    await replacedThenPartlyReused(scope);
+    await moreSnapshotRows(scope);
     // The collector's two steps in one statement, as in a pass, with a wait
     // between them.
     await shared.admin.unsafe(`
       create function opengeni_private.test_pass_with_wait(
-        p_workspace_id uuid, p_session_id uuid, OUT chosen text[], OUT snapshot_rows tid[], OUT deleted integer)
+        p_workspace_id uuid, p_session_id uuid, OUT chosen text[], OUT snapshot_rows text[], OUT deleted integer)
       language plpgsql volatile as $body$
       declare v_found record;
       begin
@@ -1786,7 +1871,7 @@ describe("session content garbage under the content lock", () => {
     try {
       await holder`select pg_advisory_lock(hashtextextended('test-pass-wait', 0))`;
       const running = pass<{ chosen: string[]; snapshot_rows: string; deleted: number }[]>`
-        select chosen, snapshot_rows::text, deleted from opengeni_private.test_pass_with_wait(
+        select chosen, snapshot_rows::text as snapshot_rows, deleted from opengeni_private.test_pass_with_wait(
           ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid)`.execute();
       await until(async () => {
         const [waiting] = await shared!.admin<{ count: number }[]>`
@@ -1794,35 +1879,13 @@ describe("session content garbage under the content lock", () => {
             and database = (select oid from pg_database where datname = current_database())`;
         return waiting!.count > 0;
       });
-      const [candidate] = await shared.admin<{ digest: string }[]>`
-        select blob.digest from session_content_blobs blob
-        where blob.session_id = ${scope.sessionId}
-          and blob.digest <> all(${shared.admin.array(await referencedDigests(scope))}::text[])
-        order by blob.digest limit 1`;
-      // Every row the pass read is replaced and vacuumed, several times.
-      for (let round = 0; round < 4; round += 1) {
-        await shared.admin`
-          update session_attempt_model_context_snapshots
-          set content_refs = content_refs || jsonb_build_object('round', ${round}::int)
-          where session_id = ${scope.sessionId}`;
-        await shared.admin`vacuum session_attempt_model_context_snapshots`;
-      }
-      // Then all of them name a blob the pass chose.
-      await shared.admin`
-        update session_attempt_model_context_snapshots
-        set content_refs = content_refs || jsonb_build_object('body',
-          (content_refs->'body') || jsonb_build_array(${candidate!.digest}::text))
-        where session_id = ${scope.sessionId}`;
+      const candidate = await churnThenName(scope);
       await holder`select pg_advisory_unlock(hashtextextended('test-pass-wait', 0))`;
       const [result] = await running;
-      expect(result!.chosen).toContain(candidate!.digest);
-      const [reused] = await shared.admin<{ count: number }[]>`
-        select count(*)::int as count from session_attempt_model_context_snapshots
-        where session_id = ${scope.sessionId}
-          and ctid = any(${result!.snapshot_rows}::text::tid[])`;
-      expect(reused!.count).toBe(0);
+      expect(result!.chosen).toContain(candidate);
+      expect(await placesReused(scope, result!.snapshot_rows)).toBe(0);
       expect(result!.deleted).toBe(result!.chosen.length - 1);
-      expect(await blobDigests(scope)).toContain(candidate!.digest);
+      expect(await blobDigests(scope)).toContain(candidate);
       expect(await missingFrom(scope)).toEqual([]);
     } finally {
       await holder.end();

@@ -17,24 +17,21 @@
 --   every row written since it began.
 --
 -- Now the choosing statement (session_content_garbage_since_v2, the same rule
--- as since_v1) also returns where each candidate is stored and where each of
--- the session's snapshot and catalog rows it read is stored.
--- Under the lock, delete_session_content_garbage_v3 reads what the other rows
--- name, once. Every row committed after the choice is one of them: a row the
--- choice read is removed only by a transaction that commits after it, and the
--- pass's own statement, older than the choice, keeps such a row from being
--- pruned or vacuumed until the pass ends, so no later row takes its place.
--- Places, unlike transaction ids, are not given again: a frozen row keeps its
--- old id, which a transaction 2^32 ids later gets once more. Places are
--- compared before anything else is checked on a row, so a row the choice read
--- costs its index entry and header. An unrelated open transaction writes no
--- row of the session, so it adds nothing. Then one statement deletes the
--- remaining candidates by their stored rows, checking workspace, session, age
--- and that the row still holds the digest chosen there. It is written so that
--- no index applies: it reads the candidates' rows by place, or the table once
--- where the planner prices that lower. It prices both from the table's real
--- size and the number of candidates, not from statistics, so the work follows
--- the candidates and never the session's blobs per candidate.
+-- as since_v1) also returns where each candidate is stored, and the place and
+-- writing transaction of each of the session's snapshot and catalog rows it
+-- read. Under the lock, delete_session_content_garbage_v3 reads what the other
+-- rows name, once. Every row committed after the choice is one of them: a
+-- version stored where the choice read an older one was written by another
+-- transaction. Neither part would do alone: a place can be given again once
+-- its row is pruned, and a frozen row keeps its old transaction id, which a
+-- transaction 2^32 ids later gets once more. They are compared before anything
+-- else is checked on a row, so a row the choice read costs its index entry and
+-- header. An unrelated open transaction writes no row of the session, so it
+-- adds nothing. Then delete_session_content_rows_v1 deletes the remaining
+-- candidates by their stored rows, in one statement, checking workspace,
+-- session, age and that the row still holds the digest chosen there. It may
+-- only read by place, so it reads the candidates' rows and no others, whatever
+-- the statistics say and whatever row security adds to the statement.
 --
 -- What is deleted does not change: the candidates are the same, a candidate is
 -- deleted only when its row still has the digest, session, workspace and age
@@ -57,8 +54,8 @@ BEGIN
     CREATE OR REPLACE FUNCTION opengeni_private.session_content_garbage_since_v2(
       p_workspace_id uuid, p_session_id uuid, p_before timestamptz, p_limit integer,
       p_since timestamptz, p_rows_from bigint, p_blobs_from bigint,
-      OUT candidates text[], OUT candidate_rows tid[], OUT snapshot_rows tid[],
-      OUT catalog_rows tid[])
+      OUT candidates text[], OUT candidate_rows tid[], OUT snapshot_rows text[],
+      OUT catalog_rows text[])
     LANGUAGE sql
     STABLE
     SET search_path = pg_catalog, %1$I, pg_temp
@@ -139,23 +136,58 @@ BEGIN
         coalesce((SELECT array_agg(chosen.digest ORDER BY chosen.digest) FROM chosen), '{}'),
         coalesce((SELECT array_agg(chosen.row_id ORDER BY chosen.digest) FROM chosen), '{}'),
         -- Every snapshot and tool catalog row of the session this statement
-        -- read, whether or not it judged what the row names.
-        coalesce((SELECT array_agg(snapshot_row.ctid)
+        -- read, whether or not it judged what the row names: its place and the
+        -- transaction that wrote it.
+        coalesce((SELECT array_agg(snapshot_row.ctid::text || '/' || snapshot_row.xmin::text)
           FROM session_attempt_model_context_snapshots snapshot_row
           WHERE snapshot_row.workspace_id = p_workspace_id
             AND snapshot_row.session_id = p_session_id), '{}'),
-        coalesce((SELECT array_agg(catalog_row.ctid)
+        coalesce((SELECT array_agg(catalog_row.ctid::text || '/' || catalog_row.xmin::text)
           FROM session_attempt_tool_catalogs catalog_row
           WHERE catalog_row.workspace_id = p_workspace_id
             AND catalog_row.session_id = p_session_id), '{}')
     $body$
   $definition$, data_schema);
 
+  -- Every other way to read the table is off, so the planner can only read the
+  -- given rows by their places. Left to choose, it can read all the blobs of the
+  -- session, or through the row security policy of the workspace, when its
+  -- statistics are older than most of them.
+  EXECUTE pg_catalog.format($definition$
+    CREATE OR REPLACE FUNCTION opengeni_private.delete_session_content_rows_v1(
+      p_workspace_id uuid, p_session_id uuid, p_before timestamptz,
+      p_rows tid[], p_chosen jsonb)
+    RETURNS integer
+    LANGUAGE plpgsql
+    VOLATILE
+    SET search_path = pg_catalog, %1$I, pg_temp
+    SET enable_seqscan = off
+    SET enable_indexscan = off
+    SET enable_bitmapscan = off
+    SET enable_tidscan = on
+    AS $body$
+    DECLARE
+      v_deleted integer;
+    BEGIN
+      -- A row is deleted only while it is the blob chosen there: same digest,
+      -- session, workspace and age.
+      DELETE FROM session_content_blobs blob
+      WHERE blob.ctid = ANY(p_rows)
+        AND blob.workspace_id = p_workspace_id
+        AND blob.session_id = p_session_id
+        AND blob.created_at < p_before
+        AND p_chosen->>blob.digest = blob.ctid::text;
+      GET DIAGNOSTICS v_deleted = ROW_COUNT;
+      RETURN v_deleted;
+    END
+    $body$
+  $definition$, data_schema);
+
   EXECUTE pg_catalog.format($definition$
     CREATE OR REPLACE FUNCTION opengeni_private.delete_session_content_garbage_v3(
       p_workspace_id uuid, p_session_id uuid, p_before timestamptz,
-      p_candidates text[], p_candidate_rows tid[], p_snapshot_rows tid[],
-      p_catalog_rows tid[])
+      p_candidates text[], p_candidate_rows tid[], p_snapshot_rows text[],
+      p_catalog_rows text[])
     RETURNS integer
     LANGUAGE plpgsql
     VOLATILE
@@ -165,10 +197,7 @@ BEGIN
       v_named jsonb;
       v_rows tid[];
       v_chosen jsonb;
-      v_deleted integer;
     BEGIN
-      -- The rows must come from since_v2 in the same outer statement: only that
-      -- statement's snapshot keeps their places from being given to later rows.
       IF cardinality(p_candidates) IS DISTINCT FROM cardinality(p_candidate_rows) THEN
         RAISE EXCEPTION 'each candidate needs its row';
       END IF;
@@ -197,7 +226,7 @@ BEGIN
         WHERE snapshot_row.workspace_id = $1
           AND snapshot_row.session_id = $2
           AND snapshot_row.content_refs IS NOT NULL
-          AND NOT snapshot_row.ctid = ANY($3)
+          AND NOT (snapshot_row.ctid::text || '/' || snapshot_row.xmin::text) = ANY($3)
         UNION ALL
         SELECT jsonb_array_elements_text(
           CASE WHEN jsonb_typeof(catalog_row.content_refs->'entries') = 'array'
@@ -206,7 +235,7 @@ BEGIN
         WHERE catalog_row.workspace_id = $1
           AND catalog_row.session_id = $2
           AND catalog_row.content_refs IS NOT NULL
-          AND NOT catalog_row.ctid = ANY($4)
+          AND NOT (catalog_row.ctid::text || '/' || catalog_row.xmin::text) = ANY($4)
       )
       SELECT coalesce(jsonb_object_agg(changed.digest, true), '{}'::jsonb)
       FROM changed
@@ -223,20 +252,8 @@ BEGIN
       IF cardinality(v_rows) = 0 THEN
         RETURN 0;
       END IF;
-      -- A row is deleted only while it is the blob chosen there: same digest,
-      -- session, workspace and age. Planned with the rows known. The ids are
-      -- compared as text so that no index applies: with stale statistics the
-      -- planner would otherwise read all the session's blobs through one.
-      EXECUTE $delete$
-      DELETE FROM session_content_blobs blob
-      WHERE blob.ctid = ANY($1)
-        AND blob.workspace_id::text = $2::text
-        AND blob.session_id::text = $3::text
-        AND blob.created_at < $4
-        AND $5->>blob.digest = blob.ctid::text
-      $delete$ USING v_rows, p_workspace_id, p_session_id, p_before, v_chosen;
-      GET DIAGNOSTICS v_deleted = ROW_COUNT;
-      RETURN v_deleted;
+      RETURN opengeni_private.delete_session_content_rows_v1(
+        p_workspace_id, p_session_id, p_before, v_rows, v_chosen);
     END
     $body$
   $definition$, data_schema);
@@ -380,4 +397,6 @@ $session_content_collection_bounded_delete$;
 REVOKE ALL ON FUNCTION opengeni_private.session_content_garbage_since_v2(
   uuid, uuid, timestamptz, integer, timestamptz, bigint, bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_private.delete_session_content_garbage_v3(
-  uuid, uuid, timestamptz, text[], tid[], tid[], tid[]) FROM PUBLIC;
+  uuid, uuid, timestamptz, text[], tid[], text[], text[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_private.delete_session_content_rows_v1(
+  uuid, uuid, timestamptz, tid[], jsonb) FROM PUBLIC;
