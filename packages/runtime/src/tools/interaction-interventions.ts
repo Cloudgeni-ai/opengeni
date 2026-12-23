@@ -5,6 +5,7 @@ import {
   UNATTENDED_PERSON_REFUSAL_TEXT,
 } from "@opengeni/contracts";
 import { type ApprovalCapableAgent, NO_APPROVED_TOOL_CALLS } from "./approval-hooks";
+import { installMcpToolWrapper } from "./mcp-tool-wrappers";
 import { runWithModelToolInvocation } from "./tool-invocation";
 
 /** Why interaction_request_human arguments cannot be recorded as an
@@ -35,14 +36,10 @@ export function installInteractionInterventionPolicy(
   approvedToolCallIds: ReadonlySet<string> = NO_APPROVED_TOOL_CALLS,
   unattendedNow = false,
 ): void {
-  const approvalRequiredCallIds = new Set<string>();
-  const listMcpTools = agent.getMcpTools.bind(agent);
-  agent.getMcpTools = async (resolutionContext: unknown) => {
-    const tools = await listMcpTools(resolutionContext);
-    return tools.map((tool) => {
-      if (tool.type !== "function" || tool.name !== INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME) {
-        return tool;
-      }
+  installMcpToolWrapper(agent, () => {
+    const approvalRequiredCallIds = new Set<string>();
+    return () => (tool) => {
+      if (tool.name !== INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME) return tool;
       const originalNeedsApproval = tool.needsApproval.bind(tool);
       const originalInvoke = tool.invoke.bind(tool);
       return {
@@ -98,14 +95,6 @@ export function installInteractionInterventionPolicy(
           );
         },
       };
-    });
-  };
-  const originalClone = agent.clone?.bind(agent);
-  if (originalClone) {
-    agent.clone = (config: unknown) => {
-      const cloned = originalClone(config);
-      installInteractionInterventionPolicy(cloned, approvedToolCallIds, unattendedNow);
-      return cloned;
     };
-  }
+  });
 }

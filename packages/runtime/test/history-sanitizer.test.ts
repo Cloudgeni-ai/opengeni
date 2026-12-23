@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
 import {
   MODEL_ATTACHMENT_CATALOG_MARKER,
@@ -78,7 +79,10 @@ describe("sanitizeHistoryItemsForModel", () => {
       ...userMessage("annotated model text"),
       [MODEL_TIMELINE_ANNOTATIONS_FIELD]: [{ id: "annotation-1" }],
     };
-    const [sanitized] = sanitizeHistoryItemsForModel([item]);
+    const [sanitized] = sanitizeHistoryItemsForModel(
+      [item],
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(sanitized).toEqual(userMessage("annotated model text"));
     expect(item).toHaveProperty(MODEL_TIMELINE_ANNOTATIONS_FIELD);
   });
@@ -91,7 +95,10 @@ describe("sanitizeHistoryItemsForModel", () => {
         { kind: "file", fileId: "00000000-0000-4000-8000-000000000099" },
       ],
     };
-    const [sanitized] = sanitizeHistoryItemsForModel([item]);
+    const [sanitized] = sanitizeHistoryItemsForModel(
+      [item],
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(sanitized).toEqual(userMessage("[Opengeni retained attachment references]"));
     expect(item).toHaveProperty(MODEL_ATTACHMENT_CATALOG_MARKER);
     expect(item).toHaveProperty(MODEL_ATTACHMENT_REFS_FIELD);
@@ -106,7 +113,7 @@ describe("sanitizeHistoryItemsForModel", () => {
       functionResult("call_orphan"),
       assistantMessage("done"),
     ];
-    const result = sanitizeHistoryItemsForModel(items);
+    const result = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(result).toEqual([items[0], items[2]]);
     expect(result.some((item) => (item as any).type === "function_call_result")).toBe(false);
   });
@@ -116,7 +123,10 @@ describe("sanitizeHistoryItemsForModel", () => {
     const result = functionResult("call_late");
     // Result before its call: the API still rejects it.
     const items = [userMessage("hi"), result, call];
-    const sanitized = sanitizeHistoryItemsForModel(items);
+    const sanitized = sanitizeHistoryItemsForModel(
+      items,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     // The result is dropped; the now-dangling call is dropped too (no result
     // after it), leaving just the user message.
     expect(sanitized).toEqual([items[0]]);
@@ -124,7 +134,7 @@ describe("sanitizeHistoryItemsForModel", () => {
 
   test("drops a dangling function_call that has no result", () => {
     const items = [userMessage("hi"), reasoning("rs_1"), functionCall("call_dangling")];
-    const result = sanitizeHistoryItemsForModel(items);
+    const result = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     // The dangling call is dropped, and the reasoning item that produced it is
     // dropped with it (Responses API ties reasoning to its following call).
     expect(result).toEqual([items[0]]);
@@ -140,7 +150,9 @@ describe("sanitizeHistoryItemsForModel", () => {
         reasoningItems: [items[1]],
       },
     ]);
-    expect(sanitizeHistoryItemsForModel(items)).toEqual([items[0]]);
+    expect(
+      sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    ).toEqual([items[0]]);
   });
 
   test("paired history yields an empty open suffix", () => {
@@ -151,7 +163,9 @@ describe("sanitizeHistoryItemsForModel", () => {
       functionResult("call_ok"),
     ];
     expect(extractOpenSuffixMembers(items)).toEqual([]);
-    expect(sanitizeHistoryItemsForModel(items)).toEqual(items);
+    expect(
+      sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    ).toEqual(items);
   });
 
   test("keeps reasoning when its following call is well-formed", () => {
@@ -162,7 +176,7 @@ describe("sanitizeHistoryItemsForModel", () => {
       functionResult("call_ok"),
       assistantMessage("done"),
     ];
-    const result = sanitizeHistoryItemsForModel(items);
+    const result = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(result).toEqual(items);
   });
 
@@ -178,7 +192,7 @@ describe("sanitizeHistoryItemsForModel", () => {
       functionResult("call_b"),
       assistantMessage("b done"),
     ];
-    const result = sanitizeHistoryItemsForModel(items);
+    const result = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(result).toHaveLength(items.length);
     result.forEach((item, index) => {
       // Same reference, not a clone — the valid items pass through untouched.
@@ -198,7 +212,7 @@ describe("sanitizeHistoryItemsForModel", () => {
       functionResult("call_ghost"),
       assistantMessage("done"),
     ];
-    const result = sanitizeHistoryItemsForModel(items);
+    const result = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(result).toEqual([items[0], items[1], items[2], items[3], items[4], items[6]]);
   });
 
@@ -215,19 +229,24 @@ describe("sanitizeHistoryItemsForModel", () => {
       output: { type: "text", text: "ok" },
     };
     const items = [userMessage("hi"), call, result, orphan];
-    const sanitized = sanitizeHistoryItemsForModel(items);
+    const sanitized = sanitizeHistoryItemsForModel(
+      items,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(sanitized).toEqual([items[0], call, result]);
   });
 
   test("empty input returns empty", () => {
-    expect(sanitizeHistoryItemsForModel([])).toEqual([]);
+    expect(sanitizeHistoryItemsForModel([], DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toEqual(
+      [],
+    );
   });
 
   test("does not mutate the input array or its items", () => {
     const orphan = functionResult("call_x");
     const items = [userMessage("hi"), orphan];
     const snapshot = JSON.stringify(items);
-    sanitizeHistoryItemsForModel(items);
+    sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(items).toHaveLength(2);
     expect(JSON.stringify(items)).toBe(snapshot);
   });
@@ -726,20 +745,20 @@ describe("sanitizeHistoryItemsForModel: tool_search pairing (progressive connect
       toolSearchOutput("ts1"),
       assistantMessage("ok"),
     ];
-    const out = sanitizeHistoryItemsForModel(items);
+    const out = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(out).toEqual(items);
     expect(out[1]).toBe(items[1]); // same references
   });
 
   test("drops an orphaned tool_search_output whose call is absent (live 400: 'No tool call found for tool search output')", () => {
     const items = [userMessage("check mail"), toolSearchOutput("ts1"), assistantMessage("ok")];
-    const out = sanitizeHistoryItemsForModel(items);
+    const out = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(out.map((i) => i.type)).toEqual(["message", "message"]);
   });
 
   test("drops a dangling tool_search_call with no output (live 400: 'No tool output found for tool search call')", () => {
     const items = [userMessage("check mail"), toolSearchCall("ts1"), assistantMessage("ok")];
-    const out = sanitizeHistoryItemsForModel(items);
+    const out = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(out.map((i) => i.type)).toEqual(["message", "message"]);
   });
 
@@ -750,7 +769,7 @@ describe("sanitizeHistoryItemsForModel: tool_search pairing (progressive connect
       toolSearchCall("ts1"),
       assistantMessage("a"),
     ];
-    const out = sanitizeHistoryItemsForModel(items);
+    const out = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(out.map((i) => i.type)).toEqual(["message", "message"]);
   });
 
@@ -770,7 +789,9 @@ describe("sanitizeHistoryItemsForModel: tool_search pairing (progressive connect
       providerData: { call_id: "tsP" },
     };
     const items = [userMessage("q"), call, output];
-    expect(sanitizeHistoryItemsForModel(items)).toEqual(items);
+    expect(
+      sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    ).toEqual(items);
   });
 
   test("keeps the original native tool-search pair and drops a later recovery duplicate", () => {
@@ -794,7 +815,10 @@ describe("sanitizeHistoryItemsForModel: tool_search pairing (progressive connect
     };
     const items = [userMessage("q"), call, output, recoveryCall, recoveryOutput];
 
-    const repaired = sanitizeHistoryItemsForModel(items);
+    const repaired = sanitizeHistoryItemsForModel(
+      items,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
 
     expect(repaired).toEqual([items[0], call, output]);
     expect(repaired[1]).toBe(call);
@@ -822,7 +846,7 @@ describe("sanitizeHistoryItemsForModel: tool_search pairing (progressive connect
       toolSearchOutput("ts-orphan"), // orphan output — only this drops
       assistantMessage("done"),
     ];
-    const out = sanitizeHistoryItemsForModel(items);
+    const out = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(out.map((i) => (i as { type: string }).type)).toEqual([
       "message",
       "tool_search_call",

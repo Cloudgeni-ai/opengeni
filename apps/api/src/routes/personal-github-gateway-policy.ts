@@ -22,6 +22,8 @@ import {
 } from "@opengeni/core";
 import type { PersonalGitHubGitBrokerClaims } from "@opengeni/github";
 import { createHash } from "node:crypto";
+import { promisify } from "node:util";
+import { createGunzip, gunzip } from "node:zlib";
 import {
   ZERO_OID,
   packBoundary,
@@ -29,11 +31,13 @@ import {
   readPackCommits,
   receivePackRejection,
   type ReceivePackCommand,
+  type ReceivePackRequest,
 } from "../integrations/git-receive-pack";
 import {
   refRewriteFollowsPolicy,
   type GitHubGatewayAction,
 } from "../integrations/github-gateway-requests";
+import { createFairQueue } from "../fair-queue";
 
 /** The policy actions of `gh` and Git requests are the `github_personal` tools' own. */
 export const PERSONAL_GITHUB_POLICY_SERVER_ID = "github_personal";
@@ -446,6 +450,98 @@ export async function readBodyPrefix(
 }
 
 export const PUSH_INSPECTION_MAX_BYTES = 64 * 1024 * 1024;
+/** Most history read for all branches of a push together, in commits and extra parents. */
+const PUSH_WALK_MAX_WORK = 1_000_000;
+/** Commits where new history joins existing history that GitHub is asked about, per branch. */
+const MAX_ANCESTRY_CHECKS = 8;
+/** Reading a push takes memory and time, so one is read at a time, people taking turns. */
+const readInTurn = createFairQueue();
+/** Enough of a push for its first command line, which carries the capabilities. */
+const PUSH_HEAD_BYTES = 4096;
+
+/** The first `length` bytes a gzip body inflates to, or fewer when it is cut short or damaged. */
+async function gunzipHead(bytes: Uint8Array, length: number): Promise<Uint8Array> {
+  const inflated: Buffer[] = [];
+  let size = 0;
+  const stream = createGunzip();
+  try {
+    stream.end(bytes);
+    for await (const chunk of stream) {
+      inflated.push(chunk as Buffer);
+      size += (chunk as Buffer).length;
+      if (size >= length) break;
+    }
+  } catch {
+    // What came out before the damage still counts.
+  } finally {
+    stream.destroy();
+  }
+  return Buffer.concat(inflated).subarray(0, length);
+}
+
+/** What reading a push found, small enough to keep while GitHub or a person is asked. */
+type PushReading =
+  | { request: null; head: Uint8Array }
+  | {
+      request: ReceivePackRequest;
+      /** Branch updates; one is a fast-forward if its old tip is an ancestor of any of `joins`. */
+      updates: { command: ReceivePackCommand; fastForward: boolean; joins: string[] }[];
+    };
+
+async function readPush(
+  body: { bytes: Uint8Array; complete: boolean },
+  gzip: boolean,
+): Promise<PushReading> {
+  let raw: Uint8Array | null = body.bytes;
+  if (gzip) {
+    try {
+      // Off the event loop, and only to the same limit as a plain body: a push
+      // that inflates further is one this reader cannot read.
+      raw = body.complete
+        ? await promisify(gunzip)(body.bytes, { maxOutputLength: PUSH_INSPECTION_MAX_BYTES })
+        : null;
+    } catch {
+      raw = null;
+    }
+  }
+  const request = raw ? parseReceivePackRequest(raw) : null;
+  if (!request || !raw) {
+    // A compressed push is inflated only as far as its first bytes.
+    const head = raw
+      ? new Uint8Array(raw.subarray(0, PUSH_HEAD_BYTES))
+      : await gunzipHead(body.bytes, PUSH_HEAD_BYTES);
+    return { request: null, head };
+  }
+  const moved = request.commands.filter(
+    (command) => command.newOid !== ZERO_OID && command.oldOid !== ZERO_OID,
+  );
+  // Past the inspection limit the commits before the cut still count.
+  const pack =
+    moved.length > 0 && request.packOffset < raw.length
+      ? await readPackCommits(raw.subarray(request.packOffset))
+      : null;
+  const updates: Extract<PushReading, { request: ReceivePackRequest }>["updates"] = [];
+  let remaining = PUSH_WALK_MAX_WORK;
+  for (const command of moved) {
+    if (!pack?.commits.has(command.newOid)) {
+      // Moving a ref to a commit GitHub already has (no new objects).
+      updates.push({ command, fastForward: false, joins: [command.newOid] });
+      continue;
+    }
+    const walk = await packBoundary(pack.commits, command.newOid, command.oldOid, {
+      maxWork: remaining,
+    });
+    remaining -= walk.work;
+    // The new history joins existing history at these commits; the old tip
+    // must be an ancestor of one of them.
+    updates.push({
+      command,
+      fastForward: walk.reachedOld,
+      joins: walk.boundary.slice(0, MAX_ANCESTRY_CHECKS),
+    });
+  }
+  return { request, updates };
+}
 
 /** Whether `base` is an ancestor of (or equal to) `head` on GitHub; null when unknown. */
 export type GitHubAncestryCheck = (base: string, head: string) => Promise<boolean | null>;
@@ -453,6 +549,9 @@ export type GitHubAncestryCheck = (base: string, head: string) => Promise<boolea
 export type PushInspection =
   | { kind: "forward"; body: Uint8Array | ReadableStream<Uint8Array>; requestId: string | null }
   | { kind: "respond"; response: Response };
+
+/** A push waiting for its turn to be read: when that starts and ends, and whether its client left. */
+export type PushTurn = { signal: AbortSignal; waiting: () => void; started: () => void };
 
 function refLabel(ref: string): string {
   return ref.replace(/^refs\/heads\//u, "").replace(/^refs\/tags\//u, "tag ");
@@ -477,25 +576,28 @@ export async function inspectPersonalGitHubPush(input: {
   decide: GatewayDecider;
   /** The agent setup floor for an ordinary push; absent or null: it goes on as before. */
   pushFloor?: GatewayPushFloor | undefined;
+  turn?: PushTurn | undefined;
 }): Promise<PushInspection> {
   const prefix = await readBodyPrefix(input.body, PUSH_INSPECTION_MAX_BYTES);
   const forwardBody = prefix.stream ?? prefix.bytes;
-  let raw: Uint8Array | null = prefix.bytes;
-  if (input.gzip) {
-    try {
-      raw = prefix.complete ? (await import("node:zlib")).gunzipSync(prefix.bytes) : null;
-    } catch {
-      raw = null;
-    }
-  }
-  const request = raw ? parseReceivePackRequest(raw) : null;
+  // Taken once the body is here, so a slow upload holds up nobody.
+  input.turn?.waiting();
+  const reading = await readInTurn(
+    input.identity.claims.ownerSubjectId,
+    () => {
+      input.turn?.started();
+      return readPush(prefix, input.gzip);
+    },
+    input.turn?.signal,
+  );
+  const request = reading.request;
   // A body with nothing to push (a flush) goes on as before.
   if (request && request.commands.length === 0) {
     return { kind: "forward", body: forwardBody, requestId: null };
   }
   // A push this reader cannot read (compressed past the inspection limit, a
   // push certificate, ...): the person decides.
-  if (!request || !raw) {
+  if (!request) {
     if (prefix.bytes.byteLength === 0) {
       return { kind: "forward", body: forwardBody, requestId: null };
     }
@@ -513,20 +615,8 @@ export async function inspectPersonalGitHubPush(input: {
     await prefix.stream?.cancel().catch(() => undefined);
     // Git shows a side-band error (band 3) as `remote: ...`; without
     // side-band an `ERR` packet ends the push with the same text. The
-    // capabilities are on the first command line, so a compressed push is
-    // inflated only as far as its first bytes.
-    let head: Uint8Array = raw ?? prefix.bytes;
-    if (input.gzip && !raw) {
-      try {
-        const zlib = await import("node:zlib");
-        head = zlib.gunzipSync(prefix.bytes.subarray(0, 64 * 1024), {
-          finishFlush: zlib.constants.Z_SYNC_FLUSH,
-        });
-      } catch {
-        head = new Uint8Array();
-      }
-    }
-    const sideBand = Buffer.from(head.subarray(0, 4096)).includes("side-band");
+    // capabilities are on the first command line.
+    const sideBand = Buffer.from(reading.head).includes("side-band");
     const line = Buffer.from(
       `${sideBand ? "\u0003" : "ERR "}GitHub gateway: ${decision.message}\n`,
       "utf8",
@@ -547,21 +637,15 @@ export async function inspectPersonalGitHubPush(input: {
       }),
     };
   }
-  const deletions: ReceivePackCommand[] = [];
-  const updates: ReceivePackCommand[] = [];
-  for (const command of request.commands) {
-    if (command.newOid === ZERO_OID) deletions.push(command);
-    else if (command.oldOid !== ZERO_OID) updates.push(command);
-  }
+  const deletions = request.commands.filter((command) => command.newOid === ZERO_OID);
   const forced: ReceivePackCommand[] = [];
-  if (updates.length > 0) {
-    // Past the inspection limit the commits before the cut still count.
-    const pack =
-      request.packOffset < raw.length ? readPackCommits(raw.subarray(request.packOffset)) : null;
-    for (const update of updates) {
-      const fastForward = await isFastForward(update, pack?.commits ?? null, input.isAncestor);
-      if (!fastForward) forced.push(update);
+  for (const update of reading.updates) {
+    let fastForward = update.fastForward;
+    for (const join of update.joins) {
+      if (fastForward) break;
+      fastForward = (await input.isAncestor(update.command.oldOid, join)) === true;
     }
+    if (!fastForward) forced.push(update.command);
   }
   // An ordinary push (new refs, fast-forwards) is decided only where an
   // agent setup's chat asks first or blocks it; the decider applies that floor.
@@ -648,23 +732,4 @@ export async function inspectPersonalGitHubPush(input: {
 
 function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
-}
-
-async function isFastForward(
-  update: ReceivePackCommand,
-  commits: Map<string, string[]> | null,
-  isAncestor: GitHubAncestryCheck,
-): Promise<boolean> {
-  if (commits?.has(update.newOid)) {
-    const walk = packBoundary(commits, update.newOid, update.oldOid);
-    if (walk.reachedOld) return true;
-    // The new history joins existing history at these commits; the old tip
-    // must be an ancestor of one of them.
-    for (const boundary of walk.boundary.slice(0, 8)) {
-      if ((await isAncestor(update.oldOid, boundary)) === true) return true;
-    }
-    return false;
-  }
-  // Moving a ref to a commit GitHub already has (no new objects).
-  return (await isAncestor(update.oldOid, update.newOid)) === true;
 }

@@ -41,10 +41,12 @@ import {
 import { MultiProviderModelProvider } from "../model-provider";
 import {
   ModelRequestCaptureProvider,
+  keptToolLookup,
   withModelCallLifecycle,
   withModelRequestCapture,
 } from "../model-request-capture";
 import type { ModelRouteFallback } from "../model-route-fallback";
+import { unavailableToolResult } from "../prompt-epoch";
 import { withModelStepHandover } from "../model-step-handover";
 import {
   deferCompactionToModelBoundary,
@@ -437,7 +439,7 @@ async function runAgentStreamInternal(
     );
     const ownedRunOptions: RunOptions = {
       maxTurns: settings.agentMaxModelCallsPerTurn,
-      ...lazyToolRunBindings(agent, overrides.onToolCallTiming),
+      ...toolRunBindings(agent, overrides.onToolCallTiming),
       callModelInputFilter: ownedFilter,
       errorHandlers: withModelStepHandover(inputWaitYield?.errorHandlers),
       ...beforeToolExecutionRunOption(overrides),
@@ -630,7 +632,7 @@ async function runAgentStreamInternal(
   );
   const runOptions: RunOptions = {
     maxTurns: settings.agentMaxModelCallsPerTurn,
-    ...lazyToolRunBindings(agent, overrides.onToolCallTiming),
+    ...toolRunBindings(agent, overrides.onToolCallTiming),
     // Built-in per-call guard chain: normalize computer calls, optionally strip
     // provider ids, trim to the input budget on the client-compaction path, and
     // raise the proactive compaction signal. This runs for turn-start replay AND
@@ -690,17 +692,18 @@ async function runAgentStreamInternal(
  * Runner inherits the SDK's default config for everything else, identical to the
  * default runner. setDefaultModelProvider remains only as a boot-time fallback.
  */
-function lazyToolRunBindings(
+function toolRunBindings(
   agent: Agent<any, any>,
   onToolCallTiming?: (event: AgentToolCallTimingEvent) => void,
 ): {
-  toolNotFoundBehavior?: "return_error_to_model";
+  toolNotFoundBehavior: "return_error_to_model";
   resolveMissingFunctionTool?: ResolveMissingFunctionTool;
 } {
-  const runtime = lazyToolRuntimeForAgent(agent);
   const resolve = missingToolResolverForAgent(agent);
   return {
-    ...(runtime ? { toolNotFoundBehavior: "return_error_to_model" as const } : {}),
+    // Every agent can send a tool it no longer has (see `applyPromptEpochPrefix`),
+    // so a call without a tool answers the model instead of ending the run.
+    toolNotFoundBehavior: "return_error_to_model",
     resolveMissingFunctionTool: onToolCallTiming
       ? async (input) => {
           // Resolution can wait for the remote tool catalog; time it apart.
@@ -724,6 +727,7 @@ function runScopedRunner(
 ): Runner {
   const baseProvider = new MultiProviderModelProvider(settings, modelRouteFallback);
   const lazyRuntime = lazyToolRuntimeForAgent(agent);
+  const isKeptTool = keptToolLookup();
   // LazyToolModel already captures the post-hide request. Non-lazy string models
   // resolve through this provider, which is the actual getResponse seam.
   const runner = new Runner({
@@ -731,11 +735,13 @@ function runScopedRunner(
       ? new LazyToolModelProvider(baseProvider, lazyRuntime)
       : new ModelRequestCaptureProvider(baseProvider),
     // A call to a tool that does not exist is a failed call too, counted as
-    // an unknown tool: its name is the model's text. The SDK's own message
-    // is kept.
-    toolErrorFormatter: ({ kind }) => {
+    // an unknown tool: its name is the model's text. A tool the request
+    // still lists but this run no longer has says so; for any other name the
+    // SDK's own message is kept.
+    toolErrorFormatter: ({ kind, toolName }) => {
       const guard = toolFailureLoopGuardFor(agent);
       if (kind === "tool_not_found" && guard) recordToolResult(guard, UNKNOWN_TOOL_NAME, true);
+      if (kind === "tool_not_found" && isKeptTool(toolName)) return unavailableToolResult(toolName);
       return undefined;
     },
   });

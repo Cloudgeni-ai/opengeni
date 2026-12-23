@@ -44,6 +44,7 @@ use compute_protocol::fleet::Ruling;
 mod busy;
 mod capture;
 mod check;
+mod commands;
 mod config;
 mod disk;
 mod disk_meter;
@@ -69,11 +70,12 @@ mod steps;
 mod usage;
 mod warm;
 
-pub use config::{BusyRule, GuestChecks, HostConfig, PagerConfig};
+pub use config::{BusyRule, CommandAsks, GuestChecks, HostConfig, PagerConfig};
 pub use going_down::GoingDownSaves;
 use open::{open_root, open_rootfs, prepare_network};
 pub use sample::DiskGauge;
 use sample::ShareCheck;
+use steps::Running;
 
 /// How long a starting agent waits for the previous one to let go of the
 /// state root.
@@ -468,6 +470,9 @@ enum Event<V> {
     /// A check of whether a guest still takes connections ended (see
     /// [`check`]).
     Checked(check::Checked),
+    /// A guest asked ahead of time which commands it runs answered, or did
+    /// not (see [`commands`]).
+    CommandsTold(commands::Told),
     /// The check of a template found on disk ended.
     TemplateChecked {
         shape: Shape,
@@ -591,18 +596,6 @@ pub(crate) struct Leftover {
 }
 
 #[derive(Debug)]
-struct Running {
-    op: OpId,
-    step: Step,
-    cancel: CancellationToken,
-    started: Instant,
-    /// Why it runs.
-    why: observe::Why,
-    /// Where the sandbox's state was when it started.
-    before: Option<State>,
-}
-
-#[derive(Debug)]
 struct Slot<V> {
     paths: Arc<Paths>,
     spec: Arc<VmSpec>,
@@ -638,6 +631,8 @@ struct Slot<V> {
     usage: usage::Usage,
     /// Whether its running guest still takes connections (see [`check`]).
     check: Option<check::Check>,
+    /// What its running guest was asked of its commands (see [`commands`]).
+    commands: Option<commands::Asks>,
     /// The incarnation of the running VM and its memory statistics when
     /// last sampled running; see [`HostAgent::memory_use`].
     stats: Option<(u64, MemoryStats)>,
@@ -924,6 +919,7 @@ pub struct HostAgent<E: Engine, S: Store> {
     guest_ports: Arc<[GuestPort]>,
     restore_notice_port: Option<u32>,
     guest_checks: GuestChecks,
+    command_asks: CommandAsks,
     link: Option<compute_link::Hub>,
     #[cfg(target_os = "linux")]
     fetcher: Option<Arc<crate::lazy::Fetcher>>,
@@ -1109,6 +1105,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             guest_ports: config.guest_ports.into(),
             restore_notice_port: config.restore_notice_port,
             guest_checks: config.guest_checks,
+            command_asks: config.command_asks,
             link: config.agent_link,
             busy: config.busy,
             can_compress: config.can_compress && profile.compress,
@@ -1260,6 +1257,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 deferred: None,
                 usage: usage::Usage::default(),
                 check: None,
+                commands: None,
                 stats: None,
                 peak: 0,
                 reported: None,

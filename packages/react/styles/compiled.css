@@ -2914,6 +2914,9 @@
 :where(.og-root).appearance-none,:where(.og-root) .appearance-none {
     appearance: none;
   }
+:where(.og-root).break-inside-avoid,:where(.og-root) .break-inside-avoid {
+    break-inside: avoid;
+  }
 :where(.og-root).auto-cols-fr,:where(.og-root) .auto-cols-fr {
     grid-auto-columns: minmax(0, 1fr);
   }
@@ -4935,9 +4938,6 @@
   }
 :where(.og-root).align-\[-2px\],:where(.og-root) .align-\[-2px\] {
     vertical-align: -2px;
-  }
-:where(.og-root).align-\[-4px\],:where(.og-root) .align-\[-4px\] {
-    vertical-align: -4px;
   }
 :where(.og-root).align-baseline,:where(.og-root) .align-baseline {
     vertical-align: baseline;
@@ -10528,6 +10528,11 @@
     @media (width >= 40rem) {
       --tw-translate-y: calc(calc(1 / 2 * 100%) * -1);
       translate: var(--tw-translate-x) var(--tw-translate-y);
+    }
+  }
+:where(.og-root).sm\:columns-2,:where(.og-root) .sm\:columns-2 {
+    @media (width >= 40rem) {
+      columns: 2;
     }
   }
 :where(.og-root).sm\:grid-cols-2,:where(.og-root) .sm\:grid-cols-2 {

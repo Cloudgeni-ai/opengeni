@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { expect, test } from "bun:test";
 import { Agent, Runner, type ModelRequest } from "@openai/agents";
 import { getOrCreateTrace } from "@openai/agents-core";
@@ -119,6 +120,7 @@ function persisted(output: unknown[]): Array<Record<string, unknown>> {
         { type: "message", role: "user", content: "Continue" },
       ]),
     ).map(canonicalizePersistedHistoryItem),
+    DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
   ) as Array<Record<string, unknown>>;
 }
 

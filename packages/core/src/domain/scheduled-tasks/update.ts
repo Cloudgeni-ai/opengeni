@@ -822,7 +822,6 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
       workspaceId: input.existing.workspaceId,
       model: nextAgentConfig.model,
       subjectId: input.existing.ownerSubjectId,
-      authorizationSurface: input.authorizationSurface,
       task: input.existing,
     });
   if (
