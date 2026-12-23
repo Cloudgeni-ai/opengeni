@@ -195,6 +195,27 @@ A file whose row is also still there, such as another member's private file, was
 kept on purpose. If the query or the listing shows anything else, keep both
 results and contact the maintainers; there is no repair command yet.
 
+## Stored files of deleted workspaces (2172)
+
+The migration is rolling and needs no configuration. Deleting a workspace now
+also removes its uploaded and generated files, recordings, app pages, captures,
+browser state and feedback screenshots from object storage. Until now only app
+package files and Site Data files went. It works from the moment the migration
+has run, also for a workspace the previous release deletes.
+
+The API removes the files after the deletion, at most 64 a second per replica.
+A workspace with 100,000 files therefore takes about half an hour or more, and
+its deletion takes a few seconds longer. Rows in
+`workspace_deletion_cleanup_outbox` show what is left, and `last_error` why
+something failed. A person's private files are not the workspace's and stay.
+
+Files of workspaces deleted earlier are still in the bucket, and no row names
+them any more. To find them, list the workspace ids under `workspaces/`,
+`workspace-captures/` and `feedback/<account_id>/`, and compare them with the
+`workspaces` table. Keep any object that `files.object_key` or
+`editable_artifact_blob_refs.object_reference` still names. There is no command
+for this yet.
+
 ## Azure AI Foundry connections and endpoint request options (2080)
 
 The migration is rolling: it adds two nullable columns (`compatible_auth_header`,
