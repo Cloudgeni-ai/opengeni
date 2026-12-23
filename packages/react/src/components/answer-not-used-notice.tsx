@@ -22,7 +22,14 @@ export function AnswerNotUsedNotice({
       tone="waiting"
       live="assertive"
       title={t(ANSWER_NOT_USED_MESSAGE[error.reason])}
-      action={typed ? <CopyButton text={typed} reveal="always" /> : undefined}
+      action={
+        typed ? (
+          // Level with the close button next to it.
+          <span className="-my-1 flex">
+            <CopyButton text={typed} reveal="always" />
+          </span>
+        ) : undefined
+      }
       onDismiss={onDismiss}
     >
       {typed ? (

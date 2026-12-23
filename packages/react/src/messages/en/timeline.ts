@@ -251,7 +251,7 @@ export const timelineMessages = {
   "messageTimeline.attemptFailedRetried": "Attempt failed · retried",
   /** A person answered; the event does not say if it was the viewer. */
   "messageTimeline.youAnswered": "Answered",
-  "messageTimeline.youLetTheAgentDecide": "You let the agent decide",
+  "messageTimeline.youLetTheAgentDecide": "Left to the agent",
   "timeline.activityRail.archived": "Archived.",
   "timeline.activityRail.brief": "Brief",
   "timeline.activityRail.decision": "Decision",
