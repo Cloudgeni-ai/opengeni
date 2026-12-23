@@ -2462,10 +2462,30 @@ or not the account exists and however long the provider takes. The lookup and
 the send then run in the API process after the answer. A rolling restart waits
 for them with what is left of its HTTP drain budget; a crash, or sends still
 running when that budget ends, lose those emails, and the person asks again.
-With 1,000 such sends already running in one API process, a new request gets
+With 1,000 such sends for the same endpoint already running in one API
+process, a new request to it gets
 503 `EMAIL_REQUESTS_BUSY` with `Retry-After: 5` instead, decided before the
 lookup. A signed-in verification resend still sends before answering and gets
 the coded delivery errors.
+
+Email sign-up works the same way when email verification is required (every
+managed deployment except local, unless `OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION`
+turns it off). After the refusals that don't depend on the address (allowed
+addresses, paused sign-ups, the signup challenge, the setup code, a breached
+password, an invalid address or password, and Heedeo scoring, which now covers
+every such sign-up; docs/signup-abuse-protection.md),
+every sign-up gets Better Auth's "check your email" answer for the address it
+names, before the address is looked up. Creating the account, replacing an
+unverified account's password, and sending the verification email then run in
+the API process after the answer, under the same restart behaviour and its own
+1,000-send limit. So the account exists a moment after the answer rather than
+at it. Two sign-ups for one new address at the same moment both get their
+link (the one that loses the race to create the account goes again as a
+repeated sign-up, so the newest password wins); a sign-up whose account
+creation fails for another reason, such as a database error, gets the same
+answer and no email, where it used to get an error.
+A reserved `.invalid` address, which reaches no one, is still refused in the
+request.
 
 ### Durable invited-user email delivery (0351)
 

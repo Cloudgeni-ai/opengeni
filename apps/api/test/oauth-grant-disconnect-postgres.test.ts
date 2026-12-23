@@ -18,6 +18,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
 import { GOOGLE_OAUTH_REVOKE_URL } from "../src/integrations/oauth-grant-revocation";
 import { GOOGLE_SUBJECT_KEY } from "../src/integrations/oauth-profiles";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* Disconnecting a Google OAuth connection ends the grant at Google and leaves
    no Google tokens in the revoked row, even when Google is unreachable. The
@@ -98,6 +99,7 @@ async function signedInPerson(): Promise<Person> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ name: "Ada", email, password }),
   });
+  await settleDeferredManagedAuthEmails();
   await shared.admin`update auth_users set email_verified = true where email = ${email}`;
   const signin = await app.request("/v1/auth/sign-in/email", {
     method: "POST",

@@ -8,6 +8,7 @@ import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
 import { createManagedAuth } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -144,6 +145,7 @@ describe("managed sign-up funnel metrics", () => {
         opengeniAttribution: { ref: "producthunt", utmCampaign: "launch-day" },
       }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(signUp.status).toBeLessThan(300);
     expect(
       await counter(observability, "opengeni_auth_events_total", {
@@ -175,6 +177,7 @@ describe("managed sign-up funnel metrics", () => {
         callbackURL: "/?auth_event=email_verified&utm_source=producthunt",
       }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(duplicate.status).toBeLessThan(300);
     expect(
       await counter(observability, "opengeni_auth_events_total", {
