@@ -32616,6 +32616,7 @@
         "$.knowledgeSummary": "ref(KnowledgeSourceSyncRunSummary)! null",
         "$.knowledgeSyncRunId": "string! null",
         "$.scheduledAt": "string! null",
+        "$.sessionDeleted": "const?=[\"true\"]",
         "$.sessionId": "string! null",
         "$.status": "ref(ScheduledTaskRunStatus)!",
         "$.syncSummary": "ref(AppSyncRunSummary)? null",
