@@ -125,6 +125,11 @@ export type SessionConversationLabels = {
   sitePreviewUnavailable: string;
 };
 
+/** The cards a host draws, or sets up, inside messages. */
+type HostCards = Pick<SessionConversationProps, "timelineProps" | "computerConnection">;
+
+const NO_HOST_CARDS: HostCards = {};
+
 /** One object for every render, so an unchanged chat's messages are not redrawn. */
 const TURN_SUMMARY = { rolling: true };
 
@@ -430,7 +435,9 @@ function RetryingConversation(props: Omit<SessionConversationProps, "baseUrl">) 
 
 function Conversation(props: SessionConversationProps & { onRetry: () => void }) {
   const conversation = useSessionConversation(props.sessionId, props);
-  return <ConversationView {...props} conversation={conversation} />;
+  // The same object while only the conversation changes, a new one each time the
+  // host renders.
+  return <ConversationView {...props} conversation={conversation} hostRender={props} />;
 }
 
 /** Stock view for a controller mounted in a stable host. No second event feed or draft. */
@@ -440,7 +447,12 @@ export function SessionConversationView(props: SessionConversationViewProps) {
     props.conversation.sessionId,
   );
   return (
-    <ConversationView key={identity} {...props} onRetry={() => void props.conversation.retry()} />
+    <ConversationView
+      key={identity}
+      {...props}
+      onRetry={() => void props.conversation.retry()}
+      hostRender={props}
+    />
   );
 }
 
@@ -480,7 +492,12 @@ function ConversationView({
   humanInputProps,
   approvalProps,
   onRetry,
-}: SessionConversationViewProps & { onRetry: () => void }) {
+  hostRender,
+}: SessionConversationViewProps & {
+  onRetry: () => void;
+  /** What the host passed, as one object per render of the host. */
+  hostRender: HostCards;
+}) {
   const t = useOpenGeniText();
   const signals = resolveAgentSignals(agentSignals);
   const hostChrome = withoutHiddenSignals(chromeProps, signals);
@@ -647,18 +664,30 @@ function ConversationView({
   );
   // Every message's row holds this, so it changes only with what it reads; a
   // new function on each render would redraw the whole conversation.
-  const renderHostAuthNeeded = timelineProps?.renderAuthNeeded;
+  // What a host draws in a row may read the host's own changing data through an
+  // unchanged function, so those rows are drawn again whenever the host renders.
+  const hostDrawsInRows = Boolean(
+    renderMessageText ||
+    renderInteractiveBlock ||
+    renderAllowanceExhausted ||
+    timelineProps ||
+    toolRegistry ||
+    resolveLink ||
+    resolveSessionTitle ||
+    computerConnection,
+  );
+  const hostCards = hostDrawsInRows ? hostRender : NO_HOST_CARDS;
   const { client: cardClient, workspaceId: cardWorkspaceId } = context;
   const chatConnections = config.chatConnections;
   const returnUrl = typeof window === "undefined" ? "" : window.location.href;
   const renderAuthNeeded = useCallback(
     (item: AuthNeededItem) => {
-      const hostCard = renderHostAuthNeeded?.(item);
+      const hostCard = hostCards.timelineProps?.renderAuthNeeded?.(item);
       if (hostCard !== undefined && hostCard !== null) return hostCard;
-      if (item.capability?.id === "api:connected-machine" && computerConnection)
+      if (item.capability?.id === "api:connected-machine" && hostCards.computerConnection)
         return (
           <ThisComputerCard
-            {...computerConnection}
+            {...hostCards.computerConnection}
             rationale={item.capability.rationale}
             stepKey={item.id}
           />
@@ -705,8 +734,7 @@ function ConversationView({
       );
     },
     [
-      renderHostAuthNeeded,
-      computerConnection,
+      hostCards,
       sessionId,
       importedArchive,
       connectSupport,
