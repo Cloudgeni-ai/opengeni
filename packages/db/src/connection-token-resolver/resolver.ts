@@ -23,7 +23,10 @@ import {
   connectionGrantTokenEndpoint,
   effectiveConnectionOAuthClient,
 } from "../connection-oauth-client";
-import { withConnectionRefreshLease } from "../connection-refresh-lease";
+import {
+  ConnectionRefreshNotAttemptedError,
+  withConnectionRefreshLease,
+} from "../connection-refresh-lease";
 import { loadCustomApiAppRefreshClient } from "../custom-api-oauth-apps";
 import type { Database } from "../database";
 import {
@@ -362,9 +365,15 @@ export function buildConnectionTokenResolver(
   const refreshSingleFlight = (
     cred: ConnectionCredentialForBroker,
     ref: McpServerConnectionRef,
-    waitThroughPause = true,
+    wait = true,
   ): Promise<ConnectionCredentialForBroker> => {
-    const key = `${cred.subjectId ?? "workspace"}:${cred.id}:${cred.version}`;
+    // A caller whose token still works never joins another request's refresh,
+    // and one that must wait never joins a refresh that gives up instead.
+    const waiting = `${cred.subjectId ?? "workspace"}:${cred.id}:${cred.version}`;
+    const key = wait ? waiting : `${waiting}:ahead`;
+    if (!wait && (inflight.has(waiting) || inflight.has(key))) {
+      return Promise.reject(new ConnectionRefreshNotAttemptedError());
+    }
     const existing = inflight.get(key);
     if (existing) {
       return measureMcpPhase("oauth_wait", () => existing);
@@ -389,7 +398,7 @@ export function buildConnectionTokenResolver(
           record: (lease, refreshed) =>
             deps.recordRefresh(db, { ...refreshed, ...(lease ? { lease } : {}) }),
         },
-        { waitThroughPause },
+        { wait },
       );
       leaseWait.end();
       const latest = await current();
@@ -669,9 +678,8 @@ export function buildConnectionTokenResolver(
       credentialResolutionMode === "execution" &&
       shouldRefresh(cred, input.forceRefresh === true, now)
     ) {
+      const works = input.forceRefresh !== true && cred.expiresAt !== null && cred.expiresAt > now;
       try {
-        const works =
-          input.forceRefresh !== true && cred.expiresAt !== null && cred.expiresAt > now;
         cred = await refreshSingleFlight(cred, ref, !works);
       } catch (error) {
         // Only a rejected grant may poison the connection; transient failures
@@ -689,7 +697,11 @@ export function buildConnectionTokenResolver(
               checkGrantSiblings(cred).catch(() => undefined),
             );
           }
-        } else if (!(error instanceof ConnectionNotRefreshableError)) {
+        } else if (
+          !(error instanceof ConnectionNotRefreshableError) &&
+          // Another request is refreshing it, and this one didn't need to wait.
+          !(works && error instanceof ConnectionRefreshNotAttemptedError)
+        ) {
           options.onTransientRefreshFailure?.({ connectionId: cred.id });
         }
         // A token refreshed ahead of its expiry still works until then, unless

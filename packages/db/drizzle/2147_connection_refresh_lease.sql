@@ -8,9 +8,10 @@
 -- stores the answer only while the row still carries that owner and
 -- generation (packages/db/src/connection-refresh-lease.ts).
 --
--- refresh_lease_owner, _generation, _expires_at: the current claim. The
---   generation only grows. Without an owner nobody is refreshing; an expiry
---   still in the future is then the pause after a failed attempt.
+-- refresh_lease_owner, _generation, _expires_at: the current claim, which its
+--   holder keeps extending until it is done. The generation only grows.
+--   Without an owner nobody is refreshing; an expiry still in the future is
+--   then the pause after a failed attempt.
 -- refresh_lease_failures: attempts that failed since the last stored answer.
 --   The pause grows with it.
 --
@@ -29,7 +30,12 @@
 --
 -- pg_locks is read only for a row under a live lease. The schema owner passes:
 -- definer routines, backfills and account deletion never refresh a token.
--- After a rollback, a lease nobody settled ends within a minute.
+-- After a rollback, a lease nobody settled ends within 20 seconds.
+--
+-- documents.indexing_run_id: the newest indexing run of a document. Parsing
+-- and embedding no longer hold a transaction either, so two runs of one
+-- document can overlap, and only the newest may write its status. The previous
+-- release ignores the column.
 --
 -- Nullable or constant-default columns: no rewrite, no backfill; existing rows
 -- have no lease. ALTER TABLE and CREATE POLICY hold ACCESS EXCLUSIVE for an
@@ -39,6 +45,11 @@ ALTER TABLE connections
   ADD COLUMN IF NOT EXISTS refresh_lease_generation bigint NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS refresh_lease_expires_at timestamptz,
   ADD COLUMN IF NOT EXISTS refresh_lease_failures integer NOT NULL DEFAULT 0;
+
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS indexing_run_id uuid;
+
+COMMENT ON COLUMN documents.indexing_run_id IS
+  'The newest indexing run, the only one that may write this document''s status; null before the first run.';
 
 COMMENT ON COLUMN connections.refresh_lease_owner IS
   'The process call currently exchanging this connection''s refresh token (connection-refresh-lease.ts); null when nobody is.';

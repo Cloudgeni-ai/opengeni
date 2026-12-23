@@ -6,7 +6,6 @@ import { REFRESH_LEASE_MS, type RefreshLeaseClaim, runRefreshLease } from "./ref
 
 export {
   ConnectionRefreshNotAttemptedError,
-  REFRESH_EXCHANGE_DEADLINE_MS as CONNECTION_REFRESH_EXCHANGE_DEADLINE_MS,
   REFRESH_LEASE_MS as CONNECTION_REFRESH_LEASE_MS,
 } from "./refresh-lease";
 
@@ -36,7 +35,7 @@ export async function withConnectionRefreshLease<R>(
   db: Database,
   credential: ConnectionCredentialForBroker,
   work: ConnectionRefreshLeaseWork<R>,
-  options: { waitThroughPause?: boolean } = {},
+  options: { wait?: boolean } = {},
 ): Promise<ConnectionRefreshLeaseResult> {
   if (isTransactionHandle(db)) {
     throw new Error("A connection token refresh cannot run inside a transaction");
@@ -45,6 +44,7 @@ export async function withConnectionRefreshLease<R>(
     {
       claim: (failuresBefore) => claimConnectionRefresh(db, credential, failuresBefore),
       exchange: (_lease, signal) => work.exchange(signal),
+      renew: (lease) => renewConnectionRefresh(db, credential, lease),
       record: work.record,
       release: (lease, outcome) => releaseConnectionRefresh(db, credential, lease, outcome),
     },
@@ -57,7 +57,8 @@ export async function withConnectionRefreshLease<R>(
 
 type ClaimOutcome = RefreshLeaseClaim<ConnectionRefreshLease, "changed">;
 
-async function claimConnectionRefresh(
+/** One try at claiming, in a transaction of its own. */
+export async function claimConnectionRefresh(
   db: Database,
   credential: ConnectionCredentialForBroker,
   failuresBefore: number | undefined,
@@ -119,6 +120,30 @@ async function claimConnectionRefresh(
         status: "claimed",
         lease: { owner, generation: Number(claimed.generation), credentialDigest: row.digest },
       };
+    },
+  );
+}
+
+async function renewConnectionRefresh(
+  db: Database,
+  credential: ConnectionCredentialForBroker,
+  lease: ConnectionRefreshLease,
+): Promise<boolean> {
+  return await withConnectionSubjectRls(
+    db,
+    credential.workspaceId,
+    credential.subjectId,
+    async (tx) => {
+      const renewed = await rawRows(
+        tx,
+        sql`update connections set refresh_lease_expires_at = clock_timestamp()
+            + ${REFRESH_LEASE_MS} * interval '1 millisecond'
+        where id = ${credential.id}::uuid and workspace_id = ${credential.workspaceId}::uuid
+          and refresh_lease_owner = ${lease.owner}::uuid
+          and refresh_lease_generation = ${lease.generation}
+        returning id`,
+      );
+      return renewed.length > 0;
     },
   );
 }
