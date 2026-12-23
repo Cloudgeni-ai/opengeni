@@ -4699,7 +4699,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "list_due_event_trigger_tasks_v2(integer)",
-      "sync_decision_card_pushes_v1(uuid)",
       "check_usage_allowance_balances_v1(integer, integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);

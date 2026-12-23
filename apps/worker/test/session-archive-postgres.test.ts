@@ -31,6 +31,7 @@ import {
   readSessionArchiveTranscriptEvents,
   requestSessionArchive,
   scrubSessionSecretHistory,
+  settleDecisionCardInTransaction,
   submitHumanPromptInTransaction,
   toPostgresLosslessJson,
   unarchiveSession,
@@ -1128,6 +1129,43 @@ describe("restoring an archived chat from long-term storage", () => {
     expect(await place()).toBe(false);
     expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
     expect(await place()).toBe(true);
+  }, 180_000);
+
+  test("a chat stays while a card in it waits, also where the workspace chose a shorter time", async () => {
+    const asking = [await idleSession(), await idleSession()];
+    const cards = [await postCard(asking[0]!), await postCard(asking[1]!)];
+    // One workspace follows the deployment's thirty days, the other has its own.
+    await shared.admin`update workspaces
+      set settings = settings || '{"sessionArchiveIdleDays": 5}'::jsonb
+      where id = ${asking[1]!.workspaceId}`;
+    const activities = inMemoryArchive(new Map(), 30, [], 365);
+    const states = async () =>
+      await Promise.all(
+        asking.map(async (scope) => (await contentState(scope.sessionId)).content_archive_state),
+      );
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual([null, null]);
+    const open = async () =>
+      (
+        await shared.admin<{ open: boolean }[]>`select open from decision_card_places
+          where card_id = any(${cards.map((card) => card.cardId)}::uuid[])`
+      ).map((row) => row.open);
+    expect(await open()).toEqual([true, true]);
+    for (const [index, { cardId }] of cards.entries()) {
+      const scope = asking[index]!;
+      await withWorkspaceSubjectRls(client.db, scope.workspaceId, scope.subjectId, (tx) =>
+        settleDecisionCardInTransaction(tx, {
+          ...scope,
+          cardId,
+          revision: 1,
+          answerId: crypto.randomUUID(),
+          answer: "yes",
+          said: "Yes",
+        }),
+      );
+    }
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual(["archived", "archived"]);
   }, 180_000);
 
   test("a scrub clears earlier recovery copies without queuing the new archive", async () => {

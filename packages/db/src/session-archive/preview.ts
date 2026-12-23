@@ -46,6 +46,10 @@ export async function countSessionsIdleFor(
               where g.workspace_id = s.workspace_id and g.session_id = s.id
                 and g.status = 'active' and s.status <> 'failed')
             and not exists (
+              select 1 from decision_cards d
+              where d.workspace_id = s.workspace_id and d.session_id = s.id
+                and d.state = 'waiting')
+            and not exists (
               select 1 from scheduled_tasks k
               where k.workspace_id = s.workspace_id and k.reusable_session_id = s.id
                 and k.deleted_at is null)

@@ -892,22 +892,22 @@ describe("what the tool returns and refuses", () => {
     const release = await agent();
     const { admin } = shared!;
     const sync = "opengeni_private.sync_decision_card_pushes_v1(uuid)";
-    // Until a later release grants it, no alert goes out, and none is claimed.
-    expect(await release.tool({ action: "post", key: "a", card: card("A?") })).toMatchObject({
-      position: 1,
-      phoneAlerted: false,
-    });
-    await admin.unsafe(`grant execute on function ${sync} to opengeni_app`);
+    // Where the database withholds it, no alert goes out, and none is claimed.
+    await admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
     try {
-      expect(
-        await release.tool({ action: "post", key: "b", card: card("B?"), place: "top" }),
-      ).toMatchObject({ position: 1, phoneAlerted: true });
-      expect(await release.tool({ action: "post", key: "c", card: card("C?") })).toMatchObject({
+      expect(await release.tool({ action: "post", key: "a", card: card("A?") })).toMatchObject({
+        position: 1,
         phoneAlerted: false,
       });
     } finally {
-      await admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
+      await admin.unsafe(`grant execute on function ${sync} to opengeni_app`);
     }
+    expect(
+      await release.tool({ action: "post", key: "b", card: card("B?"), place: "top" }),
+    ).toMatchObject({ position: 1, phoneAlerted: true });
+    expect(await release.tool({ action: "post", key: "c", card: card("C?") })).toMatchObject({
+      phoneAlerted: false,
+    });
   });
 });
 

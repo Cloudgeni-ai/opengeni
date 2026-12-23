@@ -105,10 +105,17 @@ its person: a deleted chat, a workspace they left, or one that turned cards off
 sends nothing. An FYI never alerts. Something that can't wait for the person to
 look needs a call.
 
-The database routine that queues these alerts is installed without permission to
-run it, because the release before it would not start next to one that can run.
-Phones are alerted once a later release grants it; until then cards wait in the
-stack without a phone alert.
+Migration 2143 installs the database routine that queues these alerts without
+permission to run it, because the release before it would not start next to one
+that can run, and 2164 grants it. While a database withholds it, cards wait in
+the stack without a phone alert, and the agent is told so.
+
+## Archiving
+
+Archiving a chat takes its cards out of every stack, and restoring it brings the
+waiting ones back. A chat with a waiting card is never archived for being idle:
+it stays until the card is answered or withdrawn, like a chat with a pending
+question.
 
 ## The agent's tool
 

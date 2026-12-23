@@ -232,8 +232,9 @@ export async function nameBlockers(
 
 /**
  * The sub-chats among `sessionIds` that are still in use, in a stable order:
- * running or holding running commands, waiting for input or an answer,
- * working on an active goal, or messaged directly by a person recently.
+ * running or holding running commands, waiting for input or an answer (to a
+ * question or a decision card), working on an active goal, or messaged directly
+ * by a person recently.
  * A failed sub-chat is not working on its goal: an active goal there reads as
  * paused until a message revives the chat (projectGoalStoppedBySessionFailure).
  * A paused sub-chat (its `sessionActivity` is `paused`) is not running, even
@@ -286,6 +287,9 @@ export async function readActiveSubChats(
           when s.input_wait_until is not null
             or exists (select 1 from session_human_input_requests h
               where h.workspace_id = s.workspace_id and h.session_id = s.id and h.status = 'pending')
+            or exists (select 1 from decision_cards d
+              where d.workspace_id = s.workspace_id and d.session_id = s.id
+                and d.kind = 'decision' and d.state = 'waiting')
             then 'waiting'
           when exists (select 1 from session_goals g
               where g.workspace_id = s.workspace_id and g.session_id = s.id and g.status = 'active')
