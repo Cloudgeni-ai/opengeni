@@ -90,6 +90,7 @@
     "expo-audio": "~57.0.5",
     "expo-modules-core": "57.0.20",
     "mathjax-full": "^3.2.2",
+    "react-native-gesture-handler": "~2.32.0",
     "react-native-markdown-display": "^7.0.2",
     "react-native-safe-area-context": "~5.7.0",
     "react-native-screens": "~4.26.0",
@@ -109,6 +110,7 @@
     "expo-modules-core": "*",
     "react": ">=19",
     "react-native": ">=0.80",
+    "react-native-gesture-handler": ">=2.20",
     "react-native-markdown-display": ">=7",
     "react-native-reanimated": ">=4",
     "react-native-safe-area-context": ">=5",
@@ -118,6 +120,9 @@
     "react-native-webview": ">=13"
   },
   "peerDependenciesMeta": {
+    "react-native-gesture-handler": {
+      "optional": true
+    },
     "react-native-markdown-display": {
       "optional": true
     },

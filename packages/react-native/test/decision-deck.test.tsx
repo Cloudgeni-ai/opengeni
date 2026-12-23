@@ -19,31 +19,30 @@ import type { OpenGeniReactNativeAdapters } from "../src/adapters";
  * The phone's stack of decision cards: what is on top, what each control
  * sends, what a swipe does, and undo. Bun cannot parse react-native's Flow
  * sources, so host components are DOM stand-ins and a swipe is played through
- * the handlers the card gives PanResponder.
+ * the gesture the card describes.
  */
-type Gesture = {
-  dx: number;
-  dy: number;
-  vx: number;
-  moveX: number;
-  numberActiveTouches: number;
-};
-type PanHandlers = {
-  onMoveShouldSetPanResponderCapture: (event: unknown, gesture: Gesture) => boolean;
-  onPanResponderGrant: () => void;
-  onPanResponderMove: (event: unknown, gesture: Gesture) => void;
-  onPanResponderRelease: (event: unknown, gesture: Gesture) => void;
+type PanEvent = { absoluteX: number; velocityX: number };
+/** What a card asks of the pan gesture, by the name of each builder call. */
+type Pan = {
+  enabled: boolean;
+  maxPointers: number;
+  hitSlop: { left: number };
+  activeOffsetX: [number, number];
+  failOffsetY: [number, number];
+  onBegin: (event: PanEvent) => void;
+  onStart: (event: PanEvent) => void;
+  onUpdate: (event: PanEvent) => void;
+  onEnd: (event: PanEvent, finished: boolean) => void;
 };
 type HostProps = {
   children?: ReactNode;
-  pan?: PanHandlers;
   accessibilityLabel?: string;
   accessibilityRole?: string;
   accessibilityElementsHidden?: boolean;
 };
 
-/** The handlers of each card on screen, by its element. */
-const pans = new WeakMap<Element, PanHandlers>();
+/** The gesture of each card on screen, by the element around it. */
+const pans = new WeakMap<Element, Pan>();
 /** What typing in the field on screen calls. */
 let typed: ((text: string) => void) | undefined;
 function host(tag: string) {
@@ -51,10 +50,6 @@ function host(tag: string) {
     return createElement(
       tag,
       {
-        ref: (element: Element | null) => {
-          if (element && props.pan) pans.set(element, props.pan);
-        },
-        "data-card": props.pan ? "" : undefined,
         "aria-label": props.accessibilityLabel,
         "data-role": props.accessibilityRole,
         "aria-hidden": props.accessibilityElementsHidden ? "true" : undefined,
@@ -126,7 +121,6 @@ mock.module("react-native", () => {
     KeyboardAvoidingView: host("div"),
     Linking: { openURL: async () => {} },
     Modal: host("div"),
-    PanResponder: { create: (pan: PanHandlers) => ({ panHandlers: { pan } }) },
     PixelRatio: { get: () => 3, getFontScale: () => 1, roundToNearestPixel: (n: number) => n },
     Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
     Pressable,
@@ -154,6 +148,34 @@ mock.module("react-native-svg", () => {
     Stop: nothing,
   };
 });
+mock.module("react-native-gesture-handler", () => ({
+  Gesture: {
+    Pan: () => {
+      const pan: Record<string, unknown> = {};
+      const builder: unknown = new Proxy(pan, {
+        get: (target, name: string) =>
+          name === "described"
+            ? target
+            : (value: unknown) => {
+                target[name] = value;
+                return builder;
+              },
+      });
+      return builder;
+    },
+  },
+  GestureDetector: (props: { gesture: { described: Pan }; children: ReactNode }) =>
+    createElement(
+      "div",
+      {
+        "data-card": "",
+        ref: (element: Element | null) => {
+          if (element) pans.set(element, props.gesture.described);
+        },
+      },
+      props.children,
+    ),
+}));
 const layoutAnimation = { duration: () => layoutAnimation, delay: () => layoutAnimation };
 const curve = () => (value: number) => value;
 mock.module("react-native-reanimated", () => ({
@@ -194,7 +216,6 @@ registerDom({ clock: "virtual" });
 const { OpenGeniReactNativeProvider } = await import("../src/environment");
 const { NativeDecisionDeck, useNativeDecisionStackStore } =
   await import("../src/decision-cards/index");
-const { startsSwipe } = await import("../src/decision-cards/card");
 
 function adapters(storage: Map<string, string>): OpenGeniReactNativeAdapters {
   return {
@@ -285,24 +306,34 @@ const tap = async (label: string) => {
   if (!target) throw new Error(`No button ${label} in: ${buttons().map(nameOf)}`);
   await actRun(() => target.click());
 };
-const topCard = () => [...mounted.container.querySelectorAll("[data-card]")].find(visible)!;
-const drag = async (dx: number, options: { from?: number; vx?: number; dy?: number } = {}) => {
+/** The card that can be reached: the only one that takes a swipe. */
+const topCard = () =>
+  [...mounted.container.querySelectorAll("[data-card]")].find((each) =>
+    visible(each.firstElementChild!),
+  )!;
+/** Where the cards begin on the screen. */
+const CARD_LEFT = 12;
+/** Plays a finger over the card on top; false when it was never a swipe. */
+const drag = async (
+  dx: number,
+  options: { from?: number; vx?: number; dy?: number; cancelled?: boolean } = {},
+) => {
   const pan = pans.get(topCard())!;
   const from = options.from ?? 200;
-  const at = (x: number): Gesture => ({
-    dx: x,
-    dy: options.dy ?? 0,
-    vx: options.vx ?? 0,
-    moveX: from + x,
-    numberActiveTouches: 1,
+  const at = (x: number): PanEvent => ({
+    absoluteX: from + x,
+    velocityX: (options.vx ?? 0) * 1000,
   });
-  const claimed = pan.onMoveShouldSetPanResponderCapture({}, at(Math.sign(dx) * 12));
-  if (!claimed) return false;
+  if (!pan.enabled || from < CARD_LEFT - pan.hitSlop.left) return false;
+  await act(async () => pan.onBegin(at(0)));
+  const dy = options.dy ?? 0;
+  if (dy < pan.failOffsetY[0] || dy > pan.failOffsetY[1]) return false;
+  if (dx > pan.activeOffsetX[0] && dx < pan.activeOffsetX[1]) return false;
   await act(async () => {
-    pan.onPanResponderGrant();
-    pan.onPanResponderMove({}, at(dx));
+    pan.onStart(at(Math.sign(dx) * 30));
+    pan.onUpdate(at(dx));
   });
-  await act(async () => pan.onPanResponderRelease({}, at(dx)));
+  await act(async () => pan.onEnd(at(dx), !options.cancelled));
   return true;
 };
 
@@ -352,11 +383,18 @@ describe("the stack of decision cards on a phone", () => {
 
   test("a swipe right says yes and left says no; a short one does nothing", async () => {
     await open();
+    expect(await drag(8)).toBe(false);
     expect(await drag(60)).toBe(true);
+    expect(text()).toContain(MERGE);
+    // The phone took the finger away, for a call or the app switcher.
+    expect(await drag(200, { cancelled: true })).toBe(true);
     expect(text()).toContain(MERGE);
     await drag(120);
     expect(text()).toContain(USAGE);
-    await drag(-120);
+    // A flick doesn't have to go far, if it goes the way the card did.
+    await drag(-60, { vx: 1.2 });
+    expect(text()).toContain(USAGE);
+    await drag(-60, { vx: -1.2 });
     await flush(6_000);
     expect(fixture.answers.map((each) => each.answer)).toEqual(["yes", "no"]);
   });
@@ -459,13 +497,4 @@ describe("the stack of decision cards on a phone", () => {
     await flush(600);
     expect(text()).toContain(MERGE);
   });
-});
-
-test("where a swipe starts", () => {
-  const finger = { dx: 12, dy: 2, moveX: 212, numberActiveTouches: 1 };
-  expect(startsSwipe(finger)).toBe(true);
-  expect(startsSwipe({ ...finger, dx: 8 })).toBe(false);
-  expect(startsSwipe({ ...finger, dy: 11 })).toBe(false);
-  expect(startsSwipe({ ...finger, moveX: 35 })).toBe(false);
-  expect(startsSwipe({ ...finger, numberActiveTouches: 2 })).toBe(false);
 });
