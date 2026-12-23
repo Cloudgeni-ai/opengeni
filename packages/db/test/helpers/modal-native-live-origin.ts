@@ -1,5 +1,6 @@
+/** Reads the live-origin projection (migration 0632), so the tests can check that database function. */
 import { sql } from "drizzle-orm";
-import { rawRows, type Database } from "./database";
+import { rawRows, type Database } from "../../src/database";
 
 /** Structural V2 correlation scope. This is deliberately NOT an actor/grant. */
 export type ModalNativeLiveOriginScope = Readonly<{

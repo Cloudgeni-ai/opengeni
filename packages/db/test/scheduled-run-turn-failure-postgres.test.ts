@@ -18,13 +18,20 @@ import {
   createScheduledTask,
   createScheduledTaskRun,
   createSession,
+  failSessionWorkBeforeAttemptClaim,
   getNestedAgentDepthDeploymentPolicy,
+  getScheduledTargetSessionExecution,
   initializeSessionStartAtomically,
+  listSessionEvents,
+  peekSessionWork,
+  refusedSystemUpdate,
   reviewScheduledTaskBlockers,
   settleScheduledTaskRunInTransaction,
+  type ClaimSessionWorkForAttemptInput,
   type DbClient,
   type ScheduledTaskBlockerFacts,
 } from "../src/index";
+import * as schema from "../src/schema";
 
 // A scheduled run settled by its turn keeps the turn's own failure, so the
 // schedule's blocker review can tell a failure only a person can fix from one
@@ -45,8 +52,8 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 
-/** A schedule's dispatched run whose new chat's first turn is running. */
-async function runningScheduledTurn() {
+/** A schedule's dispatched run, waiting in its new chat. */
+async function dispatchedScheduledRun() {
   const suffix = crypto.randomUUID();
   const access = await bootstrapWorkspace(client.db, {
     accountExternalSource: "scheduled-run-turn-failure-test",
@@ -200,6 +207,12 @@ async function runningScheduledTurn() {
     },
   );
   if (!delivered.added) throw new Error("scheduled occurrence was not delivered");
+  return { task, run, session, updateId: delivered.update.id };
+}
+
+/** Such a run whose chat's first turn is running. */
+async function runningScheduledTurn() {
+  const { task, run, session } = await dispatchedScheduledRun();
   const attemptId = crypto.randomUUID();
   const claimed = await claimSessionWorkForAttempt(client.db, task.workspaceId, {
     sessionId: session.id,
@@ -357,3 +370,102 @@ describe("a scheduled run settled by its turn", () => {
     expect(done.runs[0]?.turnFailure).toBeNull();
   }, 120_000);
 });
+
+/** Changes rows as only a defect or an outside write could. */
+async function rewrite(write: (tx: typeof shared.admin) => Promise<unknown>): Promise<void> {
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await write(tx as unknown as typeof shared.admin);
+  });
+}
+
+async function claimFailure(
+  workspaceId: string,
+  sessionId: string,
+  hooks: Pick<ClaimSessionWorkForAttemptInput, "validatePendingSystemUpdateAuthority"> = {},
+): Promise<unknown> {
+  return await claimSessionWorkForAttempt(client.db, workspaceId, {
+    sessionId,
+    workflowId: `session-${sessionId}`,
+    workflowRunId: crypto.randomUUID(),
+    dispatchId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+    ...hooks,
+  }).then(
+    () => null,
+    (error: unknown) => error,
+  );
+}
+
+test("a scheduled run whose input can never be admitted fails, and its chat rests", async () => {
+  const { task, run, session, updateId } = await dispatchedScheduledRun();
+  // Its own stored accounts cannot be read.
+  await rewrite(
+    (tx) => tx`update session_system_updates
+      set personal_connection_delegations = '[{"serverId":"broken"}]'::jsonb
+      where id = ${updateId}`,
+  );
+  const refusal = await claimFailure(task.workspaceId, session.id);
+  const refusedUpdate = refusedSystemUpdate(refusal);
+  expect(refusedUpdate).toEqual({ id: updateId, kind: "scheduled_occurrence" });
+  expect(
+    await failSessionWorkBeforeAttemptClaim(client.db, task.workspaceId, {
+      accountId: task.accountId,
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      trigger: { kind: "next" },
+      error: "Agent turn admission failed before attempt claim.",
+      admissionFailure: { disposition: "permanent", code: "claim_invariant", errorClass: "Error" },
+      refusedUpdate: refusedUpdate!,
+    }),
+  ).toMatchObject({ action: "refused" });
+  const [row] = await shared.admin`select status from scheduled_task_runs where id = ${run.id}`;
+  expect(row).toEqual({ status: "failed" });
+  expect(await peekSessionWork(client.db, task.workspaceId, session.id)).toEqual({ kind: "idle" });
+  const refused = (await listSessionEvents(client.db, task.workspaceId, session.id)).find(
+    (event) => event.type === "system.update.cancelled",
+  );
+  expect(refused?.payload).toMatchObject({
+    reason: "admission_refused",
+    members: [{ id: updateId, kind: "scheduled_occurrence" }],
+  });
+}, 120_000);
+
+test("a scheduled run whose chat changed while it was admitted doesn't blame the run", async () => {
+  const { task, run, session } = await dispatchedScheduledRun();
+  // The run was accepted for this chat as it is now.
+  const target = await getScheduledTargetSessionExecution(client.db, task.workspaceId, session.id);
+  await rewrite(
+    (tx) => tx`update scheduled_task_runs run
+      set accepted_execution_snapshot = accepted.snapshot,
+        accepted_execution_digest =
+          encode(sha256(convert_to(accepted.snapshot::text, 'UTF8')), 'hex')
+      from (
+        select id, jsonb_set(accepted_execution_snapshot, '{targetSessionExecution}',
+          ${shared.admin.json(target as never)}) as snapshot
+        from scheduled_task_runs where id = ${run.id}
+      ) accepted
+      where run.id = accepted.id`,
+  );
+  let changed = 0;
+  // The claim compares the chat twice; it changes in between.
+  const refusal = await claimFailure(task.workspaceId, session.id, {
+    validatePendingSystemUpdateAuthority: async (tx) => {
+      await tx.insert(schema.sessionMcpServers).values({
+        accountId: task.accountId,
+        workspaceId: task.workspaceId,
+        sessionId: session.id,
+        serverId: "added-later",
+        url: "https://added-later.test/mcp",
+      });
+      changed += 1;
+      return { action: "accept" };
+    },
+  });
+  expect(changed).toBe(1);
+  expect(String((refusal as Error).message)).toContain(
+    "target execution session authority changed",
+  );
+  expect(refusedSystemUpdate(refusal)).toBeNull();
+}, 120_000);

@@ -993,9 +993,11 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
       kind: "run",
       connectionId: sharedTarget,
     });
+    // Nor does a used-up shared account make them serve.
+    await fixture.exhausted(org.accountId, sharedTarget);
+    expect(await evaluate(fixture.client.db, home, next)).toMatchObject({ kind: "wait" });
     // The Personal workspace needs no switch (D-28).
     const personal = await fixture.turn(org, { workspaceId: org.personalWorkspaceId });
-    await fixture.exhausted(org.accountId, sharedTarget);
     expect(await place(fixture.client.db, home, personal)).toMatchObject({
       kind: "run",
       connectionId: ownTarget,

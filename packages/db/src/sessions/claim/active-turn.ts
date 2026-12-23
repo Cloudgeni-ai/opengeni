@@ -27,7 +27,11 @@ import {
 import { mapSessionTurnForExecution } from "../turns";
 import type { ClaimScope } from "./scope";
 import type { ClaimSessionWorkForAttemptResult } from "./contract";
-import { deliverPendingUpdates, persistDeliveredUpdateBatch } from "./deliver-updates";
+import {
+  type DeliveredInput,
+  deliverPendingUpdates,
+  persistDeliveredUpdateBatch,
+} from "./deliver-updates";
 import { registerAttempt, rejectScheduledTurnBeforeNewAttempt } from "./register-attempt";
 
 /** Claims the session's active turn: re-enters a running attempt, resumes after an approval, or recovers a lost worker. */
@@ -102,6 +106,7 @@ export async function claimActiveTurn(
     activeTurn.activeAttemptId === input.attemptId &&
     parsedDispatch.attempt?.id === input.dispatchId
   ) {
+    let refusedUpdates: DeliveredInput["refused"] = [];
     if (input.attachPendingUpdatesToRunningAttempt) {
       const now = new Date();
       let pendingEventSequenceBeforeOrAt = parsedDispatch.attempt?.pendingUpdateBoundarySequence;
@@ -146,6 +151,7 @@ export async function claimActiveTurn(
           receivingTurn: activeTurn,
         },
       );
+      refusedUpdates = delivered.refused;
       await persistDeliveredUpdateBatch(scope, delivered, session.accountId, activeTurn.id);
       await acknowledgeConsumedChildLifecycleNotices(tx, {
         workspaceId,
@@ -167,6 +173,7 @@ export async function claimActiveTurn(
     return {
       action: "claimed",
       turn: mapSessionTurnForExecution(activeTurn),
+      ...(refusedUpdates.length > 0 ? { refusedUpdates } : {}),
     };
   }
   if (activeTurn?.status === "requires_action") {

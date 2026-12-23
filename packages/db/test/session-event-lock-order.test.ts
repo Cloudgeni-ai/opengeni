@@ -41,7 +41,6 @@ import {
   SessionControlInvariantError,
   SessionEventPersistenceError,
   settleSessionIdleWithParentOutbox,
-  updateSessionGoal,
   updateSessionTitle,
   withWorkspaceSessionActivityRls as withWorkspaceRls,
   type SessionActivityDatabase,
@@ -50,6 +49,7 @@ import {
 } from "../src/index";
 import { writerApplicationName } from "../src/application-name";
 import * as schema from "../src/schema";
+import { updateSessionGoal } from "./helpers/session-rows";
 
 const BARRIER_CLASS = 630_063;
 const RAW_SESSION_EVENT_TYPES = new Set<string>(SESSION_EVENT_RAW_DELTA_TYPES);

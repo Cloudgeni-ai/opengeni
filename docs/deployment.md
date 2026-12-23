@@ -3680,7 +3680,7 @@ PRs. First require the exact-head trusted full CI, `PR CI` (which
 `open-version-pr.yml` dispatches on the exact head), current-base source
 admission and release-head retention evidence described above. Also run the
 full relevant VM tests, obtain independent review, and post the genuine exact-head
-evidence comment required by `AGENTS.md`; bot-created PRs have no exemption.
+evidence comment; bot-created PRs have no exemption.
 The existing workflows create/update and validate Version PRs, but do not merge
 them automatically or fabricate that comment. The batcher tests it in a batch of
 its own and lands it as a merge commit; observe the actual landed merge SHA. A
@@ -6853,8 +6853,7 @@ adoption writers remain compatible. New writers stamp the existing accepted
 attempt; terminal commands use that receipt without creating a personal grant.
 Historical managed rows may derive it from their exact retained process, while
 unattributed Connected Machine rows remain service-owned. Deploy the new API and
-worker together to enable command and wait-timeout causal admission; this source
-change does not itself deploy or authorize pre-claim recovery.
+worker together to enable command and wait-timeout causal admission.
 
 ### Connection access policies (migration 0424)
 

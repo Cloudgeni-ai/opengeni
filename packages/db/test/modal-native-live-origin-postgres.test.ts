@@ -13,8 +13,6 @@ import {
   updateOrganizationPrivateSessionSettings,
   transitionSessionVisibility,
   withSessionRlsActorContext,
-  lockLiveNativeOriginalOriginTx,
-  type ModalNativeLiveOriginScope,
   type DbClient,
   withWorkspaceSessionActivityRls,
   withWorkspaceSubjectSessionActivityRls,
@@ -30,6 +28,10 @@ import { nestedPostgresSqlState } from "../src/persistence-errors";
 import { writerApplicationName } from "../src/application-name";
 import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import {
+  type ModalNativeLiveOriginScope,
+  lockLiveNativeOriginalOriginTx,
+} from "./helpers/modal-native-live-origin";
 
 let fixture: OwnerMigratedTestDatabase;
 let client: DbClient;

@@ -389,6 +389,7 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
         retryPolicy?: unknown;
         errorClass?: unknown;
         turnIds?: unknown;
+        refusedUpdate?: unknown;
       }
     | undefined;
   if (
@@ -440,7 +441,28 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
     /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(detail.errorClass)
       ? detail.errorClass
       : undefined;
-  return { disposition, code: detail.code, ...(errorClass ? { errorClass } : {}) };
+  const refusedUpdate =
+    detail.code === "claim_invariant" || detail.code === "contract_skew"
+      ? preClaimRefusedUpdate(detail.refusedUpdate)
+      : undefined;
+  return {
+    disposition,
+    code: detail.code,
+    ...(errorClass ? { errorClass } : {}),
+    ...(refusedUpdate ? { refusedUpdate } : {}),
+  };
+}
+
+/** A malformed name is no name: the settlement never guesses. */
+function preClaimRefusedUpdate(value: unknown): PreClaimFailureDetail["refusedUpdate"] {
+  if (!value || typeof value !== "object") return undefined;
+  const { id, kind } = value as { id?: unknown; kind?: unknown };
+  return typeof id === "string" &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) &&
+    typeof kind === "string" &&
+    /^[a-z][a-z0-9_]{0,63}$/.test(kind)
+    ? { id, kind }
+    : undefined;
 }
 
 /**
