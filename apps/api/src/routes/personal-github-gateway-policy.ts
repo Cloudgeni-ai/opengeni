@@ -550,6 +550,9 @@ export type PushInspection =
   | { kind: "forward"; body: Uint8Array | ReadableStream<Uint8Array>; requestId: string | null }
   | { kind: "respond"; response: Response };
 
+/** A push waiting for its turn to be read: when that starts and ends, and whether its client left. */
+export type PushTurn = { signal: AbortSignal; waiting: () => void; started: () => void };
+
 function refLabel(ref: string): string {
   return ref.replace(/^refs\/heads\//u, "").replace(/^refs\/tags\//u, "tag ");
 }
@@ -573,12 +576,19 @@ export async function inspectPersonalGitHubPush(input: {
   decide: GatewayDecider;
   /** The agent setup floor for an ordinary push; absent or null: it goes on as before. */
   pushFloor?: GatewayPushFloor | undefined;
+  turn?: PushTurn | undefined;
 }): Promise<PushInspection> {
   const prefix = await readBodyPrefix(input.body, PUSH_INSPECTION_MAX_BYTES);
   const forwardBody = prefix.stream ?? prefix.bytes;
   // Taken once the body is here, so a slow upload holds up nobody.
-  const reading = await readInTurn(input.identity.claims.ownerSubjectId, () =>
-    readPush(prefix, input.gzip),
+  input.turn?.waiting();
+  const reading = await readInTurn(
+    input.identity.claims.ownerSubjectId,
+    () => {
+      input.turn?.started();
+      return readPush(prefix, input.gzip);
+    },
+    input.turn?.signal,
   );
   const request = reading.request;
   // A body with nothing to push (a flush) goes on as before.

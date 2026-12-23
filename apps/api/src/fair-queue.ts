@@ -1,7 +1,8 @@
 /**
  * Runs one piece of work at a time, taking the keys in turn, so someone who
  * queues a lot waits behind their own work rather than holding up everyone
- * else. A failure hands the turn on as a result does.
+ * else. A failure hands the turn on as a result does, and work whose `signal`
+ * aborts while it waits leaves the queue without running.
  */
 export function createFairQueue() {
   // Keys in the order of their next turn, each with its waiting work.
@@ -22,10 +23,27 @@ export function createFairQueue() {
     start();
   };
 
-  return async <T>(key: string, work: () => Promise<T>): Promise<T> => {
+  /** Takes one waiting start back out; the others keep their place. */
+  const leave = (key: string, start: () => void) => {
+    const starts = (waiting.get(key) ?? []).filter((candidate) => candidate !== start);
+    if (starts.length > 0) waiting.set(key, starts);
+    else waiting.delete(key);
+  };
+
+  return async <T>(key: string, work: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
+    signal?.throwIfAborted();
     if (current === null) current = key;
     else {
-      await new Promise<void>((start) => {
+      await new Promise<void>((resolve, reject) => {
+        const start = () => {
+          signal?.removeEventListener("abort", abort);
+          resolve();
+        };
+        const abort = () => {
+          leave(key, start);
+          reject(signal!.reason);
+        };
+        signal?.addEventListener("abort", abort, { once: true });
         const starts = waiting.get(key);
         if (starts) starts.push(start);
         else waiting.set(key, [start]);

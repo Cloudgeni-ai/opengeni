@@ -1143,6 +1143,28 @@ describe("pushes the gateway cannot read", () => {
     ]);
     expect(checked).toEqual(["large", "other", "small"]);
   }, 60_000);
+
+  test("a push reports when its wait starts and ends, and is not read once its client left", async () => {
+    const events: string[] = [];
+    const inspect = (signal: AbortSignal) =>
+      inspectPersonalGitHubPush({
+        body: stream(Buffer.from("0000")),
+        gzip: false,
+        repositoryFullName: "acme/widgets",
+        isAncestor: async () => true,
+        identity,
+        decide: recordingDecider({ kind: "allow" }).decide,
+        turn: {
+          signal,
+          waiting: () => events.push("waiting"),
+          started: () => events.push("started"),
+        },
+      });
+    expect((await inspect(new AbortController().signal)).kind).toBe("forward");
+    expect(events).toEqual(["waiting", "started"]);
+    await expect(inspect(AbortSignal.abort(new Error("gone")))).rejects.toThrow("gone");
+    expect(events).toEqual(["waiting", "started", "waiting"]);
+  });
 });
 
 describe("request digests", () => {
