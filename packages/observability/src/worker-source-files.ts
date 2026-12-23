@@ -91,6 +91,7 @@ export const WORKER_SOURCE_FILES = [
   "apps/worker/src/activities/agent-turn/optional-repositories.ts",
   "apps/worker/src/activities/agent-turn/org-agent-tool-logins.ts",
   "apps/worker/src/activities/agent-turn/owned-sandbox-setup.ts",
+  "apps/worker/src/activities/agent-turn/permission-mode.ts",
   "apps/worker/src/activities/agent-turn/persistence-diagnostic.ts",
   "apps/worker/src/activities/agent-turn/persistent-transport-recovery.ts",
   "apps/worker/src/activities/agent-turn/personal-github-login.ts",

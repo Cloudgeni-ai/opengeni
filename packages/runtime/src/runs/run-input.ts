@@ -27,6 +27,8 @@ export type AgentSegmentInput =
       // Canonical conversation truth. When omitted, this is a fresh first
       // message; ordinary messages never deserialize an SDK RunState.
       historyItems?: AgentInputItem[] | null;
+      /** The model's tool output limit: the replayed history keeps this bound. */
+      toolOutputTruncationTokens: number;
       sandboxEnvelope?: Record<string, unknown> | null;
       /** Internal proof that the caller projected the durable history clone. */
       modelInputAlreadyProjected?: boolean;
@@ -140,6 +142,7 @@ export async function prepareRunInput(
     // non-fatal; stored audit rows remain untouched.
     const sanitizedHistory = sanitizeHistoryItemsForModel(
       (input.historyItems ?? []) as unknown as Array<Record<string, unknown>>,
+      input.toolOutputTruncationTokens,
     ) as unknown as AgentInputItem[];
     const sandboxSessionState = input.sandboxEnvelope
       ? await restoredSandboxSessionStateFromEntry(input.sandboxEnvelope, options.sandboxClient)

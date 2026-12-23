@@ -6051,17 +6051,25 @@ prevent delivery; this recovery contract does not claim to remove that outage.
 
 ### Repeated identical tool calls
 
-A model can get stuck calling one tool with the same arguments over and over
+A model can get stuck making one read with the same arguments over and over
 while nothing changes. `installRepeatedToolCallGuard`
-(`packages/runtime/src/repeated-tool-call-guard.ts`) wraps every function tool
-of the turn's agent, its clones, and tools bound by name. Once one exact call
-(same tool, same arguments in any key order) has returned the same result 8
-times in a row, an identical call started within 30 seconds of the last one
-that ran returns a short notice as its result instead of running, and the run
-continues. A changed result restarts the count, so calls whose results change
+(`packages/runtime/src/repeated-tool-call-guard.ts`) wraps the function tools
+of the turn's agent, its clones, and tools bound by name, and acts only on
+tools declared read-only: `readOnlyHint: true` without `destructiveHint: true`
+in the server's listing, or Opengeni's own `tool_list`, `tool_search`,
+`skill_read` and `tool_result_read`. Once one exact call (same tool, same
+arguments in any key order) has returned exactly the same result 8 times in a
+row, an identical call started within 30 seconds of the last one that ran
+returns a short notice as its result instead of running, and the run
+continues. A changed result restarts the count, so reads whose results change
 are never affected; polling slower than 30 seconds always runs. The notice is
 the call's ordinary tool result, so it is recorded with the turn's other
 results; there is no separate event.
+
+An action always runs, however often it repeats with the same result: pressing
+Tab again moves to the next field although each press returns the same text.
+Shell commands declare nothing, so they count as actions. A model that repeats
+one succeeding command is therefore not stopped by this guard.
 
 ### Failing tool-call loops
 
@@ -7092,6 +7100,17 @@ History reconciliation persists these notices at their original positions,
 including when replayed for remote compaction. Their status is historical on
 later turns; current authorization and tool availability remain independently
 enforced. Other unscoped synthetic system messages remain excluded.
+
+The notice also carries how changes made with app actions run in the chat
+(`permission-mode.ts` in the worker): full access is on, approvals are on, or
+full access is off. The line is decided from the live history and the current
+grant: it is sent when the live history has none (a new chat, or after a
+compaction) and when the mode changed, never repeated in every turn. Approvals
+are not mentioned in a chat without the app action tools or in a turn where
+nobody can confirm, but a live line that says full access is on is always
+followed by one that says it ended. The line only informs the model; every call
+is still checked when it is made. Without a readable mode the turn runs without
+the line.
 
 Attachment receipt text derives only from the durable file reference and mount
 directory. Resolving or renaming live file metadata does not rewrite that text,
