@@ -10,16 +10,19 @@ import { HTTPException } from "hono/http-exception";
  * Only a person has an inbox: a signed-in person, or the one human of a local
  * install. Keys, services and agents act through sessions.
  */
-export function requirePerson(context: AccessContext): string {
+export function requirePerson(context: AccessContext, what = "an inbox"): string {
   const subjectId = inboxSubjectForContext(context);
   if (!subjectId) {
-    throw new HTTPException(403, { message: "Only a signed-in person has an inbox" });
+    throw new HTTPException(403, { message: `Only a signed-in person has ${what}` });
   }
   return subjectId;
 }
 
 /** Every organization the person belongs to. */
-export async function personAccounts(deps: ApiRouteDeps, context: AccessContext): Promise<string[]> {
+export async function personAccounts(
+  deps: ApiRouteDeps,
+  context: AccessContext,
+): Promise<string[]> {
   const accounts = new Set<string>([
     ...context.accountGrants.map((grant) => grant.accountId),
     ...context.workspaceGrants.map((grant) => grant.accountId),

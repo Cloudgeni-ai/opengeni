@@ -73,7 +73,7 @@ async function presentOne(deps: ApiRouteDeps, card: PlacedDecisionCardRow): Prom
 export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/decision-cards", async (c) => {
     const context = await requireAccessContext(c, deps);
-    const subjectId = requirePerson(context);
+    const subjectId = requirePerson(context, "decision cards");
     const accounts = await personAccounts(deps, context);
     const readable = await readableWorkspaces(
       c,
@@ -112,7 +112,7 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
 
   app.post("/v1/workspaces/:workspaceId/decision-cards/:cardId/answers", async (c) => {
     await requireAiProcessingConsent(c, deps);
-    const subjectId = requirePerson(await requireAccessContext(c, deps));
+    const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(
       c,
@@ -138,7 +138,7 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
   });
 
   app.patch("/v1/workspaces/:workspaceId/decision-cards/:cardId", async (c) => {
-    const subjectId = requirePerson(await requireAccessContext(c, deps));
+    const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
     const workspaceId = c.req.param("workspaceId");
     const cardId = c.req.param("cardId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
@@ -171,13 +171,8 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
 
   // The person's own settings, in the organization the workspace belongs to.
   app.get("/v1/workspaces/:workspaceId/decision-card-settings", async (c) => {
-    const subjectId = requirePerson(await requireAccessContext(c, deps));
-    const grant = await requireAccessGrant(
-      c,
-      deps,
-      c.req.param("workspaceId"),
-      "sessions:read",
-    );
+    const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
+    const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "sessions:read");
     c.header("cache-control", "private, no-store");
     return c.json(
       DecisionCardSettings.parse({
@@ -187,7 +182,7 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
   });
 
   app.put("/v1/workspaces/:workspaceId/decision-card-settings", async (c) => {
-    const subjectId = requirePerson(await requireAccessContext(c, deps));
+    const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
     const settings = parseRequestBody(DecisionCardSettings, await c.req.json().catch(() => null), {

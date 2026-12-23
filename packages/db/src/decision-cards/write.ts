@@ -404,7 +404,7 @@ export async function setDecisionCardsArchivedInTransaction(
 ): Promise<void> {
   if (input.sessionIds.length === 0) return;
   const cards = await tx
-    .select({ id: decisionCards.id })
+    .select()
     .from(decisionCards)
     .where(
       and(
@@ -417,7 +417,7 @@ export async function setDecisionCardsArchivedInTransaction(
     .for("update");
   if (cards.length === 0) return;
   const ids = cards.map((card) => card.id);
-  await tx
+  const places = await tx
     .update(decisionCardPlaces)
     .set({ open: !input.archived, updatedAt: sql`now()` })
     .where(
@@ -425,8 +425,17 @@ export async function setDecisionCardsArchivedInTransaction(
         eq(decisionCardPlaces.workspaceId, input.workspaceId),
         inArray(decisionCardPlaces.cardId, ids),
       ),
-    );
-  if (!input.archived) return;
+    )
+    .returning();
+  if (!input.archived) {
+    // What the person put away still tells them when it returns.
+    for (const { cardId, subjectId, awayUntil } of places) {
+      const card = cards.find((each) => each.id === cardId);
+      if (!card || !awayUntil || awayUntil <= new Date()) continue;
+      await alertReturn(tx, card, { ...card, cardId }, subjectId, awayUntil);
+    }
+    return;
+  }
   await tx
     .delete(decisionCardAlerts)
     .where(

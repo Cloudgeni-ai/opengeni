@@ -1,0 +1,166 @@
+// Decision cards where every role is bound by row security, as in production
+// with FORCE RLS: the tables' owner runs the migration and the push triggers
+// without superuser or BYPASSRLS, and still sees no private chat's card.
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  acquireOwnerMigratedTestDatabase,
+  type OwnerMigratedTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import { sql } from "drizzle-orm";
+import {
+  claimNativePushDeliveries,
+  createDb,
+  type DbClient,
+  registerNativePushDevice,
+  updateDecisionCardPlace,
+  withWorkspaceSubjectRls,
+} from "../src";
+import {
+  ensureCanonicalHumanIdentityForAuthUser,
+  getCanonicalHumanExactLoginBindingForAuthUser,
+  getCanonicalHumanIdentityProjection,
+  synchronizeCanonicalHumanLoginBindings,
+} from "../src/canonical-human-identities";
+import { rawRows } from "../src/database";
+import { migrate } from "../src/migrate";
+import { provisionRoles } from "../src/provision-roles";
+import { decisionCardDraft, decisionCardFixture } from "./fixtures/decision-cards";
+
+setDefaultTimeout(60_000);
+
+let owned: OwnerMigratedTestDatabase | null = null;
+let app: DbClient;
+let owner: DbClient;
+
+beforeAll(async () => {
+  owned = await acquireOwnerMigratedTestDatabase("decision-cards-owner");
+  if (!owned) throw new Error("Real PostgreSQL is required");
+  await migrate(owned.ownerUrl);
+  await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword, rlsStrategy: "force" });
+  const appUrl = new URL(owned.ownerUrl);
+  appUrl.username = "opengeni_app";
+  appUrl.password = owned.appPassword;
+  app = createDb(appUrl.toString(), { max: 4, rlsStrategy: "force" });
+  owner = createDb(owned.ownerUrl, { max: 2, rlsStrategy: "force" });
+}, 1_800_000);
+
+afterAll(async () => {
+  await app?.close();
+  await owner?.close();
+  await owned?.release();
+}, 60_000);
+
+/** Ada, signed in on a phone that wants to hear when something needs her. */
+async function signedInOnPhone(): Promise<string> {
+  const admin = owned!.admin;
+  const userId = crypto.randomUUID();
+  await admin`
+    insert into auth_users (id, name, email, email_verified)
+    values (${userId}, 'Ada', ${`ada-${userId}@example.test`}, true)`;
+  await admin`
+    insert into auth_identities (id, user_id, account_id, provider_id, created_at, updated_at)
+    values (${crypto.randomUUID()}, ${userId}, ${userId}, 'credential', now(), now())`;
+  await ensureCanonicalHumanIdentityForAuthUser(app.db, userId);
+  await synchronizeCanonicalHumanLoginBindings(app.db, userId);
+  const { activeIdentity } = await getCanonicalHumanIdentityProjection(app.db, userId);
+  const binding = await getCanonicalHumanExactLoginBindingForAuthUser(app.db, {
+    authUserId: userId,
+    providerId: "credential",
+  });
+  const authSessionId = crypto.randomUUID();
+  await admin`
+    insert into auth_sessions (
+      id, user_id, token, expires_at, user_agent,
+      identity_id, identity_revision, auth_revision, login_binding_id, login_binding_revision
+    ) values (
+      ${authSessionId}, ${userId}, ${crypto.randomUUID()}, now() + interval '7 days',
+      'OpenGeni app (iOS)', ${activeIdentity.id}, ${activeIdentity.identityRevision},
+      ${activeIdentity.authRevision}, ${binding.id}, ${binding.revision}
+    )`;
+  await registerNativePushDevice(app.db, {
+    authSessionId,
+    platform: "ios",
+    appId: "ai.opengeni.app",
+    environment: "development",
+    token: "e".repeat(64),
+    rules: ["needs_input"],
+  });
+  return `user:${userId}`;
+}
+
+const pushes = async (cardId: string) =>
+  (await claimNativePushDeliveries(app.db, { claimId: crypto.randomUUID() }))
+    .map((delivery) => delivery.payload)
+    .filter((payload) => payload.cardId === cardId);
+
+describe("row security also binds the tables' owner", () => {
+  test("a private chat's card, answer and alert are its owner's alone", async () => {
+    const { scope, ada, bea, chat, post, settle } = await decisionCardFixture(app.db, owned!.admin);
+    const session = await chat("user_private");
+    await post(session.id, "waiting");
+    const answered = await post(session.id, "answered");
+    await settle(answered.cardId);
+    for (const { db } of [app, owner]) {
+      const seen = async (subjectId: string) =>
+        await withWorkspaceSubjectRls(db, scope.workspaceId, subjectId, async (tx) => {
+          const [row] = await rawRows(
+            tx,
+            sql`select
+              (select count(*)::int from decision_cards) as cards,
+              (select count(*)::int from decision_card_answers) as answers,
+              (select count(*)::int from decision_card_alerts) as alerts`,
+          );
+          return row;
+        });
+      expect(await seen(ada)).toEqual({ cards: 2, answers: 1, alerts: 1 });
+      expect(await seen(bea)).toEqual({ cards: 0, answers: 0, alerts: 0 });
+      const unscoped = await rawRows<{ cards: number; places: number }>(
+        db,
+        sql`select (select count(*)::int from decision_cards) as cards,
+          (select count(*)::int from decision_card_places) as places`,
+      );
+      expect(unscoped).toEqual([{ cards: 0, places: 0 }]);
+    }
+  });
+});
+
+describe("the phone alert", () => {
+  test("goes out once with the card's id and what waiting costs", async () => {
+    const ada = await signedInOnPhone();
+    const { chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
+    const session = await chat("user_private");
+    const { cardId } = await post(session.id, "Ship 2.4 now?");
+    expect(await pushes(cardId)).toEqual([
+      expect.objectContaining({
+        rule: "needs_input",
+        cardId,
+        sessionId: session.id,
+        title: "Ship 2.4 now?",
+        body: "If you wait: Nothing ships",
+        collapseKey: `card:${cardId}`,
+      }),
+    ]);
+    expect(await pushes(cardId)).toEqual([]);
+  });
+
+  test("is dropped when the card is answered or put away before it leaves", async () => {
+    const ada = await signedInOnPhone();
+    const { db, scope, chat, post, settle } = await decisionCardFixture(app.db, owned!.admin, {
+      ada,
+    });
+    const session = await chat();
+    const answered = await post(session.id, "answered");
+    await settle(answered.cardId);
+    expect(await pushes(answered.cardId)).toEqual([]);
+    const away = await post(session.id, "away", { draft: decisionCardDraft("away") });
+    await updateDecisionCardPlace(db, {
+      ...scope,
+      cardId: away.cardId,
+      subjectId: ada,
+      awayUntil: new Date(Date.now() + 1_500),
+    });
+    expect(await pushes(away.cardId)).toEqual([]);
+    await Bun.sleep(2_000);
+    expect(await pushes(away.cardId)).toHaveLength(1);
+  });
+});
