@@ -456,6 +456,8 @@ lands between every patch's admission and its check, and about 9 s in
 practice.
 Data paths (filters, sorts, keys, increments, indexes, CSV headers) refuse
 `__proto__`, `prototype` and `constructor`.
+Values PostgreSQL cannot store (a NUL character, half of a surrogate pair, a
+number out of range, an impossible date) are refused with a validation error.
 
 ## Surfaces
 
@@ -880,7 +882,9 @@ cannot load back yet, so SQL is the lossless round trip); CSV turns every
 value into text (an empty cell imports as NULL) and blobs into base64. SQL
 dumps write up to 500 rows per INSERT and
 keep each statement under the Durable Object's 100 KB statement limit; a
-single row larger than that needs a JSON export and import.
+single row larger than that needs a JSON export and import. SQL dumps leave
+generated columns out of the INSERTs, since SQLite computes them; CSV and JSON
+exports include their values, and JSON names them in `generatedColumns`.
 
 An export is not a point-in-time snapshot: each piece reads the database as
 it is then, so writes between pieces can show up in later pieces only. For a
