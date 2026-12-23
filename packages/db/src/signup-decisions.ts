@@ -17,7 +17,10 @@ import { signupRuleMatches, type SignupDecision, type SignupRecord } from "./sig
 
 const FACTS = "opengeni_private.signup_rule_facts_v1(uuid,boolean)";
 const RECORD = "opengeni_private.record_signup_rule_matches_v1(uuid,text,bigint,jsonb,jsonb)";
-/** How long "not granted yet" is believed. A grant is never taken back. */
+/**
+ * How long "not granted yet" is believed. To go back to the SQL rules, revoke
+ * only the storing routine: that failure is caught below, a refused read is not.
+ */
 const RECHECK_MS = 60_000;
 let access = { granted: false, checkedAt: Number.NEGATIVE_INFINITY };
 

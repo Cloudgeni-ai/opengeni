@@ -1077,6 +1077,17 @@ until a later release grants them. `signup-rules-postgres.test.ts` runs both on
 the same signups and requires the same evidence and holds, so change a rule or a
 threshold in both places until the SQL rules are removed.
 
+To let the SQL rules decide again after the grant, revoke only the storing
+routine as the owner. Running processes follow at their next evaluation, without
+a restart; evaluations already kept stand until they end as above. Don't revoke
+`signup_rule_facts_v1`: processes that have used it would fail their model calls.
+
+```sql
+REVOKE EXECUTE ON FUNCTION
+  opengeni_private.record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)
+  FROM opengeni_app;
+```
+
 ## Replaying the rules
 
 Before a rule or its settings change, replay the rules on the stored signups to
@@ -1091,8 +1102,8 @@ in one owner transaction that is rolled back, so nothing changes. It uses the
 settings in force now and covers what is still stored: signup networks for 90 days,
 mail domains for 45 days. The rules are `packages/db/src/signup-rules.ts` (network
 velocity, denied network and email clusters) with the mail domain lists in
-`signup-mail-domains.ts`. Additional-organization
-holds, farm signals and the shared-machine rule are not replayed.
+`signup-mail-domains.ts`. Additional-organization holds, farm signals and the
+shared-machine rule are not replayed.
 
 - `held` and `heldByRule`: organizations an enforced rule holds. `realCustomers`
   among them pay, bought credit or were released by an operator, and are not

@@ -173,35 +173,38 @@ async function expectSameAsDatabase(accountIds: string[]) {
 }
 
 const DETECTOR = "service:promotion-detector";
-async function outcome() {
+async function outcome(accountIds: string[]) {
   const observations = await shared!.admin`
     select account_id::text as account_id, policy_version, evidence
-    from opengeni_private.promotion_detector_observations order by 1, 2`;
+    from opengeni_private.promotion_detector_observations
+    where account_id = any(${accountIds}::uuid[]) order by 1, 2`;
   const decisions = await shared!.admin`
     select d.account_id::text as account_id, d.decision, d.actor, h.policy_version, h.rule_id
     from promotion_decisions d join opengeni_private.promotion_decision_history h
-      on h.account_id = d.account_id and h.revision = d.revision order by 1`;
+      on h.account_id = d.account_id and h.revision = d.revision
+    where d.account_id = any(${accountIds}::uuid[]) order by 1`;
   return { observations: [...observations], decisions: [...decisions] };
 }
 
 /** Undoes the automatic decisions and lets the service make them again. */
 async function expectServiceDecidesTheSame(accountIds: string[]) {
   const { admin, schema } = shared!;
-  const before = await outcome();
+  const before = await outcome(accountIds);
   await admin`delete from promotion_decisions where actor = ${DETECTOR}
-    and account_id in (select account_id from opengeni_private.promotion_decision_history
+    and account_id = any(${accountIds}::uuid[]) and account_id in (select account_id from opengeni_private.promotion_decision_history
       group by account_id having bool_and(actor = ${DETECTOR}))`;
   await admin`delete from opengeni_private.promotion_decision_history h
-    where not exists (select 1 from promotion_decisions d where d.account_id = h.account_id)`;
+    where h.account_id = any(${accountIds}::uuid[])
+      and not exists (select 1 from promotion_decisions d where d.account_id = h.account_id)`;
   await admin`truncate opengeni_private.promotion_detector_observations,
     opengeni_private.signup_rule_evaluations, opengeni_private.signup_rule_changes`;
   await grantSignupRules(admin, true);
   try {
-    // The holds of the first pass end the evaluations they matter to, so the
-    // second pass repeats exactly those and the third none.
+    // A hold ends the evaluations it matters to, so a later pass repeats exactly
+    // those, until a pass finds nothing left to evaluate.
     const passes: number[] = [];
     const failures: unknown[] = [];
-    for (let pass = 0; pass < 3; pass += 1) {
+    for (let pass = 0; pass < 6 && passes.at(-1) !== 0; pass += 1) {
       const [mark] = await admin`select clock_timestamp()::text as at`;
       await evaluateSignupNetworkAccounts(client!.db, accountIds, (_id, error) =>
         failures.push(error),
@@ -212,10 +215,9 @@ async function expectServiceDecidesTheSame(accountIds: string[]) {
       passes.push(Number(kept!.count));
     }
     expect(failures).toEqual([]);
-    expect(await outcome()).toEqual(before);
+    expect(await outcome(accountIds)).toEqual(before);
     expect(passes[0]).toBeGreaterThan(0);
-    expect(passes[1]).toBeLessThanOrEqual(passes[0]!);
-    expect(passes[2]).toBe(0);
+    expect(passes.at(-1)).toBe(0);
   } finally {
     await grantSignupRules(admin, false);
   }

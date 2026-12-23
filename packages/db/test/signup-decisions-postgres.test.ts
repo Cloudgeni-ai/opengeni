@@ -354,6 +354,22 @@ test("when the service cannot store its matches, the SQL rules decide in the sam
   expect(await decision(orgs[0]!)).toBe("held ip-velocity-exact-v1");
 }, 180_000);
 
+test("revoking only the storing routine hands back to the SQL rules without a restart", async () => {
+  if (!shared) return;
+  const source = network();
+  const orgs = [await owner(source), await owner(source), await owner(source)];
+  await evaluate(await owner(network())); // this process has used both routines
+  const routine = "opengeni_private.record_signup_rule_matches_v1(uuid,text,bigint,jsonb,jsonb)";
+  await shared.admin.unsafe(`revoke execute on function ${routine} from opengeni_app`);
+  try {
+    await evaluate(orgs[0]!);
+  } finally {
+    await shared.admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
+  }
+  expect(await keptAt(orgs[0]!)).toBeNull();
+  expect(await decision(orgs[0]!)).toBe("held ip-velocity-exact-v1");
+}, 180_000);
+
 test("the runtime role decides only for the organization in scope and reads no table", async () => {
   if (!shared) return;
   const [one, other] = [await owner(network()), await owner(network())];
@@ -406,7 +422,7 @@ test("the class of a mail domain comes from the service, for the stored address 
   expect(await stored(await setup("other-company.io"))).toMatchObject({ domain_kind: "company" });
 }, 180_000);
 
-test("the slowest check, on a network with many signups, stays small", async () => {
+test("an evaluation on a network with many signups is kept, not repeated", async () => {
   if (!shared) return;
   const source = network();
   const org = await owner(source);
@@ -416,13 +432,8 @@ test("the slowest check, on a network with many signups, stays small", async () 
       now() - n * interval '1 second' from generate_series(1, 5000) n`;
   await evaluate(org);
   expect(await decision(org)).toBe("held ip-velocity-exact-v1");
-  const time = async () => {
-    const start = performance.now();
-    await evaluate(org);
-    return performance.now() - start;
-  };
   const kept = await keptAt(org);
-  const runs = [await time(), await time(), await time()];
+  await evaluate(org);
+  await evaluate(org);
   expect(await keptAt(org)).toBe(kept);
-  console.log("kept evaluation, ms", runs.map(Math.round));
 }, 180_000);
