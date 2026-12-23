@@ -38,7 +38,7 @@ export class PolicyMcpServer extends FirstPartyMcpServer {
     /** A ready-made agent's guided setup chat: it lists `setupChatRequired` tools. */
     private readonly setupChat = false,
   ) {
-    super({ name: "opengeni", version: "1.0.0" }, failureLog);
+    super({ name: "opengeni", version: "1.0.0" }, failureLog, grant.workspaceId);
     // Hidden aliases (FIRST_PARTY_MCP_TOOL_ALIASES): a call by a tool's former
     // name runs the registered tool under its current name. Lookups by name
     // resolve the alias; listing enumerates only registered names, so

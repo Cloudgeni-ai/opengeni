@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { AccessGrant, Permission } from "@opengeni/contracts";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import {
@@ -234,7 +236,7 @@ describe("session tools on a chat in another workspace", () => {
         turnId: claimed.turn.id,
         attemptId,
         executionGeneration: claimed.turn.executionGeneration,
-        firstPartyMcpTools: [...SESSION_TOOLS],
+        firstPartyMcpTools: [...SESSION_TOOLS, "session_create"],
       },
     };
     // As the API builds it for a chat a person started: app actions always,
@@ -251,7 +253,7 @@ describe("session tools on a chat in another workspace", () => {
       buildOpenGeniMcpServer(deps, agent, { appActions: appActions(false) });
 
     // Every session tool offers workspaceId, with or without full access.
-    for (const name of SESSION_TOOLS.filter((tool) => tool !== "sessions_list")) {
+    for (const name of SESSION_TOOLS) {
       const tools = (
         withoutFullAccess() as unknown as {
           _registeredTools: Record<string, { inputSchema?: unknown }>;
@@ -260,8 +262,38 @@ describe("session tools on a chat in another workspace", () => {
       expect(JSON.stringify(tools[name]?.inputSchema ?? {}), name).toContain("workspaceId");
     }
 
+    // A tool that works only here refuses another workspace's id before it
+    // does anything: no chat is created, here or there.
+    const countChats = async () =>
+      (await shared.admin<{ count: number }[]>`select count(*)::int as count from sessions`)[0]!
+        .count;
+    const chats = await countChats();
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const mcp = new Client({ name: "agent", version: "1" });
+    await withFullAccess().connect(serverTransport);
+    await mcp.connect(clientTransport);
+    const create = {
+      initialMessage: "Look into it.",
+      idempotencyKey: crypto.randomUUID(),
+      workspaceId: other,
+    };
+    const elsewhere = await mcp.callTool({ name: "session_create", arguments: create });
+    expect(elsewhere.isError).toBe(true);
+    expect(elsewhere.content).toEqual([
+      {
+        type: "text",
+        text: "session_create works only in this workspace and has no workspaceId argument, so nothing was run.",
+      },
+    ]);
+    expect(await countChats()).toBe(chats);
+    await mcp.close();
+
     // Without full access: session tools reach only this workspace, said
     // plainly, whether or not the chat exists.
+    const listRefused = await call(withoutFullAccess(), "sessions_list", { workspaceId: other });
+    expect(listRefused.isError).toBe(true);
+    expect(listRefused.text).toContain("Session tools reach only chats in this workspace");
+    expect(listRefused.text).not.toContain(target);
     const refusedReal = await call(withoutFullAccess(), "session_get", {
       sessionId: target,
       workspaceId: other,
@@ -335,6 +367,25 @@ describe("session tools on a chat in another workspace", () => {
     expect(read.text).toContain(target);
     // Its link is in its own workspace.
     expect(JSON.parse(read.text)).toMatchObject({ id: target, chatUrl: link(other, target) });
+
+    // List that workspace's chats, not this one's; its own id lists this one's.
+    const ids = async (workspaceId?: string) => {
+      const listed = await call(withFullAccess(), "sessions_list", { limit: 50, workspaceId });
+      expect(listed.isError, listed.text).toBe(false);
+      return (JSON.parse(listed.text) as { sessions: Array<{ id: string; chatUrl?: string }> })
+        .sessions;
+    };
+    const there = await ids(other);
+    expect(there.find((row) => row.id === target)?.chatUrl).toBe(link(other, target));
+    expect(there.map((row) => row.id)).not.toContain(local);
+    expect((await ids(home)).map((row) => row.id)).toContain(local);
+    const unknownWorkspace = await call(withFullAccess(), "sessions_list", {
+      workspaceId: crypto.randomUUID(),
+    });
+    expect(unknownWorkspace).toEqual({
+      isError: true,
+      text: "There is no workspace with that id that the person who gave this session full access can use.",
+    });
 
     // Message it: the person's prompt, sent by this session for them.
     const idempotencyKey = crypto.randomUUID();

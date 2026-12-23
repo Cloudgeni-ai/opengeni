@@ -137,7 +137,7 @@ function canonicalJson(value: unknown): unknown {
  * call the earlier one accepted) and any keyword not listed here. `then` and
  * `else` widen only beside an equal `if` (see `widens`).
  */
-const WIDENING_SCHEMA_MAPS = new Set(["properties", "patternProperties", "dependentSchemas"]);
+const WIDENING_SCHEMA_MAPS = new Set(["patternProperties", "dependentSchemas"]);
 const WIDENING_SCHEMA_LISTS = new Set(["allOf", "anyOf", "prefixItems"]);
 const WIDENING_SCHEMAS = new Set([
   "additionalProperties",
@@ -192,6 +192,34 @@ function widensEach(current: unknown, earlier: unknown): boolean {
   );
 }
 
+/**
+ * Whether an object's named properties only widen: each earlier one is still
+ * there and only widens, and the rest are new. A new one is optional, because
+ * `required` must be equal, so a call without it stays valid. It must not have
+ * been an ordinary value before: an object that named no property, or that
+ * described its other ones, took any name.
+ */
+function widensProperties(
+  now: Record<string, unknown>,
+  before: Record<string, unknown>,
+  earlier: Record<string, unknown>,
+): boolean {
+  const names = Object.keys(before);
+  if (!names.every((name) => Object.hasOwn(now, name) && widens(now[name], before[name]))) {
+    return false;
+  }
+  const added = Object.keys(now).filter((name) => !Object.hasOwn(before, name));
+  if (added.length === 0) return true;
+  const required: unknown[] = Array.isArray(earlier.required) ? earlier.required : [];
+  return (
+    (names.length > 0 || earlier.additionalProperties === false) &&
+    typeof (earlier.additionalProperties ?? true) === "boolean" &&
+    typeof (earlier.unevaluatedProperties ?? true) === "boolean" &&
+    earlier.patternProperties === undefined &&
+    !added.some((name) => required.includes(name))
+  );
+}
+
 /** `widenedSchema` on two annotation-free schemas. */
 function widens(current: unknown, earlier: unknown): boolean {
   if (!isRecord(current) || !isRecord(earlier)) return sameJson(current, earlier);
@@ -212,6 +240,9 @@ function widens(current: unknown, earlier: unknown): boolean {
     if (UPPER_BOUND_KEYWORDS.has(key) || LOWER_BOUND_KEYWORDS.has(key)) {
       if (typeof now !== "number" || typeof before !== "number") return sameJson(now, before);
       return UPPER_BOUND_KEYWORDS.has(key) ? now >= before : now <= before;
+    }
+    if (key === "properties" && isRecord(now) && isRecord(before)) {
+      return widensProperties(now, before, earlier);
     }
     if (WIDENING_SCHEMA_MAPS.has(key) && isRecord(now) && isRecord(before)) {
       const names = Object.keys(now);
@@ -252,13 +283,13 @@ function widens(current: unknown, earlier: unknown): boolean {
 
 /**
  * Whether `current` only widens `earlier`: the same schema without its
- * annotations, except that an `enum` may list more values and a length,
- * count or numeric bound may be looser, at the top or inside the subschemas
- * of `WIDENING_SCHEMA_MAPS`, `WIDENING_SCHEMA_LISTS`, `WIDENING_SCHEMAS`,
+ * annotations, except that an `enum` may list more values, a length, count or
+ * numeric bound may be looser and an object may have new optional properties,
+ * at the top or inside `properties`, the subschemas of `WIDENING_SCHEMA_MAPS`, `WIDENING_SCHEMA_LISTS`, `WIDENING_SCHEMAS`,
  * `items` and draft-7 `dependencies` (`then` and `else` only beside an equal
  * `if`). Every other keyword must be exactly equal, so every call `earlier`
  * allows is a call the current tool accepts. Anything else, such as a new
- * property, a removed value, a changed type or a looser schema under `not`,
+ * required property, a removed value, a changed type or a looser schema under `not`,
  * `oneOf`, `if`, `contains` or `$defs`, is a changed shape.
  */
 export function widenedPromptEpochSchema(current: unknown, earlier: unknown): boolean {
@@ -271,7 +302,7 @@ export function widenedPromptEpochSchema(current: unknown, earlier: unknown): bo
 /**
  * Whether a request sends `frozen`'s description and parameters for a tool
  * with `parameters`: they have the epoch's shape, or only widen it (a release
- * added an enum value, for example). A widened tool keeps the epoch's text
+ * added an enum value or an optional argument, for example). A widened tool keeps the epoch's text
  * and narrower parameters until the next epoch, since every call they allow
  * is one the current tool accepts, and the model learns the new values then.
  */
@@ -341,8 +372,8 @@ export function extendPromptEpochTools(
  *   rendered without instructions keeps none);
  * - tools the epoch holds come first, in the epoch's order, and a function
  *   tool whose parameters have the epoch's shape, or only widen it, keeps
- *   the epoch's description and parameters, so a reworded tool text or an
- *   added enum value waits for the next epoch;
+ *   the epoch's description and parameters, so a reworded tool text, an added
+ *   enum value or an added optional argument waits for the next epoch;
  * - a tool whose parameters changed shape is sent as rendered (its calls must
  *   match the tool that runs them); tools new since the epoch follow in their
  *   rendered order;
