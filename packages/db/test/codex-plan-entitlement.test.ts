@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
-import { codexPlanExcludesModel } from "../src/codex-plan-entitlement";
+import {
+  CODEX_PLAN_ENTITLEMENT_EXCLUSION_TTL_MS,
+  activeCodexPlanExclusions,
+  codexPlanExcludesModel,
+} from "../src/codex-plan-entitlement";
 import {
   buildCodexTokenResolver,
   type CodexAuthDeps,
@@ -26,6 +30,25 @@ describe("Codex plan entitlement exclusion", () => {
     // A later observation of a different plan (an upgrade) makes it inert.
     expect(excludes("pro", "codex/gpt-6-sol")).toBe(false);
     expect(codexPlanExcludesModel({ planType: "free" }, "codex/gpt-6-sol", now)).toBe(false);
+  });
+
+  test("expires after a day, for allocation and for the account view alike", () => {
+    const account = (hours: number) => ({
+      planType: "free",
+      planEntitlementExclusion: exclusion(hoursAgo(hours)),
+    });
+    expect(codexPlanExcludesModel(account(23), "codex/gpt-6-sol", now)).toBe(true);
+    expect(codexPlanExcludesModel(account(24), "codex/gpt-6-sol", now)).toBe(false);
+    expect(activeCodexPlanExclusions(account(23), now)).toEqual([
+      {
+        modelId: "codex/gpt-6-sol",
+        excludedAt: hoursAgo(23),
+        expiresAt: new Date(hoursAgo(23).getTime() + CODEX_PLAN_ENTITLEMENT_EXCLUSION_TTL_MS),
+      },
+    ]);
+    expect(activeCodexPlanExclusions(account(24), now)).toEqual([]);
+    // Another plan makes the exclusion inert here too.
+    expect(activeCodexPlanExclusions({ ...account(1), planType: "pro" }, now)).toEqual([]);
   });
 });
 

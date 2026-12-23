@@ -28,7 +28,6 @@ export function artifactPrivateOwnerMessage(noun: ArtifactAudienceNoun): string 
   return `Only a person can have an Only me ${noun}.`;
 }
 
-export const SITE_PRIVATE_OWNER_MESSAGE = artifactPrivateOwnerMessage("app");
 export const SITE_PRIVATE_DISABLED_MESSAGE = "Only me is turned off for this organization.";
 
 /**

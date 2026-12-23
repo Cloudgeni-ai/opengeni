@@ -26,18 +26,6 @@ export type RecordingDeletionWorkflowInput = {
   ownerSubjectId: string;
 };
 
-export function recordingTranscriptWorkflowId(versionId: string): string {
-  return `recording-transcript:${versionId}`;
-}
-
-export function recordingDeletionWorkflowId(recordingId: string): string {
-  return `recording-deletion:${recordingId}`;
-}
-
-export function recordingSpeakerScanWorkflowId(recordingId: string): string {
-  return `recording-speaker-scan:${recordingId}`;
-}
-
 export type RecordingImportedSummaryWorkflowInput = {
   accountId: string;
   workspaceId: string;
@@ -52,10 +40,6 @@ export function recordingImportedSummaryWorkflowId(versionId: string): string {
 }
 
 export type BrowserRecordingVideoWorkflowInput = BrowserRecordingVideoInput;
-
-export function browserRecordingVideoWorkflowId(recordingId: string): string {
-  return `recording-browser-video:${recordingId}`;
-}
 
 /**
  * Transcribing an hour of audio can take several minutes at the provider,

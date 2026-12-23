@@ -1683,25 +1683,6 @@ async function messageInput(
   };
 }
 
-export async function userMessageTextWithAttachments(
-  db: Database,
-  accountId: string,
-  workspaceId: string,
-  subjectId: string | null,
-  text: string,
-  resources: ResourceRef[],
-): Promise<string> {
-  const fileAttachments = await resolveUserMessageFileAttachments(
-    db,
-    accountId,
-    workspaceId,
-    subjectId,
-    resources,
-  );
-  const attachmentContext = userMessageAttachmentsContext(fileAttachments);
-  return attachmentContext ? [text, "", attachmentContext].join("\n") : text;
-}
-
 type UserMessageFileAttachment = {
   resource: Extract<ResourceRef, { kind: "file" }>;
   file: FileAsset;

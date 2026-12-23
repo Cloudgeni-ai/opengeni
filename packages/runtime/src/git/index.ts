@@ -1,5 +1,4 @@
 export { GitBrokerCredentialDeliveryError } from "./broker-credential-delivery";
-export { GIT_COMMAND_WRAPPER_SCRIPT } from "./command-wrapper";
 export { gitCredentialBindingHash } from "./credential-bindings";
 export { SANDBOX_GIT_CREDENTIAL_MISSING_HELPER } from "./credential-helper";
 export type {
