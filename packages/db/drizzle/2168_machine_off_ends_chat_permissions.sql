@@ -1,4 +1,5 @@
 -- deployment-mode: rolling
+-- contract-step: nothing is withdrawn from the previous release. The only revokes are from PUBLIC on the two functions this file creates; "revoke scope mismatch" is an existing error message.
 -- Turning your own Connected Machine off in a workspace now stops it in every
 -- chat there (docs/design/ownership-and-reach.md, rules 5 and 8).
 --
