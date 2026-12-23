@@ -142,6 +142,21 @@ function insideOtherOverlay(target: EventTarget | null): boolean {
   return Boolean(overlay && !overlay.closest("[data-og-command-menu],[data-og-shortcut-sheet]"));
 }
 
+/** A menu's row goes away with the menu; what opened the menu stays. */
+function menuOpener(element: Element | null): Element | null {
+  let current = element;
+  for (
+    let menu = current?.closest('[role="menu"]');
+    menu;
+    menu = current?.closest('[role="menu"]')
+  ) {
+    const opener = document.getElementById(menu.getAttribute("aria-labelledby") ?? "");
+    if (!opener || menu.contains(opener)) break;
+    current = opener;
+  }
+  return current;
+}
+
 function insideCommandMenu(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest("[data-og-command-menu]"));
 }
@@ -375,7 +390,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       returnFocus.current = drawerTrigger;
       return;
     }
-    const active = document.activeElement;
+    const active = menuOpener(document.activeElement);
     returnFocus.current = active instanceof HTMLElement && active !== document.body ? active : null;
   }, []);
   const openCommandMenu = useCallback(

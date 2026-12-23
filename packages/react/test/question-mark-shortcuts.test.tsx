@@ -5,6 +5,13 @@ import { createRoot, type Root } from "react-dom/client";
 
 let root: Root | undefined;
 let Shell: typeof import("./react-18-session-shell-fixture").EmbeddedSessionShell;
+let useShortcutSheet: typeof import("../src/app/lib/actions/actions-provider").useShortcutSheet;
+let openSheet: (() => void) | undefined;
+
+function SheetOpener() {
+  openSheet = useShortcutSheet()?.open;
+  return null;
+}
 
 beforeAll(async () => {
   // Narrow, so the chat list stays in its closed drawer and asks for no data.
@@ -13,6 +20,7 @@ beforeAll(async () => {
     globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
   ({ EmbeddedSessionShell: Shell } = await import("./react-18-session-shell-fixture"));
+  ({ useShortcutSheet } = await import("../src/app/lib/actions/actions-provider"));
   // The sheet loads on first use; have it ready.
   await import("../src/app/components/command-menu/shortcut-sheet");
 });
@@ -31,6 +39,7 @@ async function show(children: ReactNode) {
   await act(async () =>
     root!.render(
       <Shell container={document.body} keyboardShortcuts>
+        <SheetOpener />
         {children}
       </Shell>,
     ),
@@ -123,5 +132,23 @@ describe("? opens the shortcut sheet", () => {
     );
     expect(await press(document.querySelector('[role="dialog"] button')!, US)).toBe(true);
     expect(sheet()).toBeNull();
+  });
+
+  test("opened from a menu, it gives focus back to the button that opened the menu", async () => {
+    await show(<p>Page</p>);
+    // A row in a submenu, as the account menu's Help has; both menus close with the choice.
+    const menus = document.body.appendChild(document.createElement("div"));
+    menus.innerHTML = `
+      <button id="account" type="button">Account</button>
+      <div role="menu" aria-labelledby="account"><button id="help" role="menuitem">Help</button></div>
+      <div role="menu" aria-labelledby="help"><button data-row="" role="menuitem">Keyboard shortcuts</button></div>`;
+    menus.querySelector<HTMLElement>("[data-row]")!.focus();
+    await act(async () => openSheet!());
+    for (const menu of menus.querySelectorAll('[role="menu"]')) menu.remove();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(sheet()).not.toBeNull();
+    await press(sheet()!, US);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(document.activeElement?.id).toBe("account");
   });
 });

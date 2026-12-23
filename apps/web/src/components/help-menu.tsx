@@ -47,7 +47,7 @@ export function HelpMenu({ documentationUrl, supportEmail, onSendFeedback }: Hel
         <CircleHelpIcon />
         Help &amp; feedback
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="w-52">
+      <DropdownMenuSubContent className="w-60">
         {href ? (
           <DropdownMenuItem asChild>
             <a href={href} target="_blank" rel="noopener noreferrer">
