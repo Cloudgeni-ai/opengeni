@@ -2637,11 +2637,13 @@ describe("Workspace file transfer jobs (real local box)", () => {
       // box does); the directory stays, with a heartbeat that ages.
       process.kill(runner, "SIGKILL");
       process.kill(-pid, "SIGKILL");
+      for (let i = 0; i < 50 && (processAlive(runner) || processAlive(pid)); i++)
+        await Bun.sleep(20);
+      // Aged once, with nothing left to write it: a file written while the
+      // directory is being removed would leave the directory behind.
+      writeFileSync(`${dir}/heartbeat`, String(Math.floor(Date.now() / 1000) - 600));
       let error: unknown = undefined;
       for (let i = 0; i < 300 && error === undefined; i++) {
-        if (existsSync(dir)) {
-          writeFileSync(`${dir}/heartbeat`, String(Math.floor(Date.now() / 1000) - 600));
-        }
         error = await Promise.race([outcome, Bun.sleep(100).then(() => undefined)]);
       }
       expect(error).toBeInstanceOf(ChannelAUnavailableError);

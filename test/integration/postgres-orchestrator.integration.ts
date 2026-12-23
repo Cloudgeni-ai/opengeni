@@ -94,6 +94,32 @@ function recordingObservability() {
   return { observability, stages, warnings };
 }
 
+/**
+ * How long this machine keeps a 10 ms timer and one trivial query waiting,
+ * sampled until `stop`, which returns the slowest sample in milliseconds. A
+ * wake-up is a timer and queries too, so its lateness is judged against this
+ * and not against a fixed time a busy runner exceeds.
+ */
+function measureStalls(db: OrchestratorTestDatabase["db"]): { stop: () => Promise<number> } {
+  const stopped = new AbortController();
+  const sampling = (async () => {
+    let slowest = 0;
+    while (!stopped.signal.aborted) {
+      const startedAt = performance.now();
+      await Bun.sleep(10);
+      await db.execute(sql`select 1`);
+      slowest = Math.max(slowest, performance.now() - startedAt - 10);
+    }
+    return slowest;
+  })();
+  return {
+    stop: async () => {
+      stopped.abort();
+      return await sampling;
+    },
+  };
+}
+
 /** A durable-queue stand-in: each queued item is one turn; idle once empty. */
 function queueActivities(
   queue: string[],
@@ -644,6 +670,7 @@ describe("Postgres orchestrator", () => {
         { parkAfterMs: 500, claimPollMs: 1_000, observability },
       );
       const run = worker.run();
+      const stalls = measureStalls(database.db);
       try {
         const client = postgresSessionClient(database.db);
         const handles = [];
@@ -659,6 +686,7 @@ describe("Postgres orchestrator", () => {
           );
         }
         await Promise.all(handles.map((handle) => handle.result()));
+        const slowest = Math.round(await stalls.stop());
         const late = [...deadlines].map(([sessionId, at]) => expiries.get(sessionId)! - at);
         const timers = stages
           .filter((entry) => entry.stage === "timer_lateness")
@@ -666,13 +694,15 @@ describe("Postgres orchestrator", () => {
           .sort((a, b) => a - b);
         const p95 = timers[Math.ceil(0.95 * timers.length) - 1]!;
         console.log(
-          `timer_lateness ms p50 ${timers[Math.floor(timers.length / 2)]} p95 ${p95} max ${timers.at(-1)}; expiry after deadline ms max ${Math.max(...late)}`,
+          `timer_lateness ms p50 ${timers[Math.floor(timers.length / 2)]} p95 ${p95} max ${timers.at(-1)}; expiry after deadline ms max ${Math.max(...late)}; slowest stall ${slowest} ms`,
         );
         expect(timers.length).toBeGreaterThanOrEqual(deadlines.size);
-        expect(p95).toBeLessThan(200);
+        // Left to the next claim poll a timer is up to 1.2 s late.
+        expect(p95).toBeLessThan(200 + 3 * slowest);
         expect(Math.min(...late)).toBeGreaterThanOrEqual(-50);
-        expect(Math.max(...late)).toBeLessThan(400);
+        expect(Math.max(...late)).toBeLessThan(400 + 3 * slowest);
       } finally {
+        await stalls.stop();
         worker.shutdown();
         await run;
       }
@@ -688,7 +718,10 @@ describe("Postgres orchestrator", () => {
       // each loop ended (four claims a timer); now a process's wake claims
       // are 50-75 ms apart and back off while another process takes the rows.
       const taskQueue = `pg-orch-${crypto.randomUUID()}`;
-      const firstAt = Date.now() + 6_000;
+      let firstAt = 0;
+      // Every loop waits here until all sessions are started, so the deadlines
+      // do not depend on how long 300 starts take.
+      const { promise: allStarted, resolve: setDeadlines } = Promise.withResolvers<void>();
       const deadlines = new Map<string, number>();
       const expiries = new Map<string, number>();
       const claims: number[] = [];
@@ -707,14 +740,16 @@ describe("Postgres orchestrator", () => {
       });
       const { observability, stages } = recordingObservability();
       const activities = {
-        peekSessionWork: async (input: { sessionId: string }) =>
-          expiries.has(input.sessionId)
+        peekSessionWork: async (input: { sessionId: string }) => {
+          await allStarted;
+          return expiries.has(input.sessionId)
             ? { kind: "idle" }
             : {
                 kind: "approval-wait",
                 humanInputRequestId: "request-1",
                 expiresAt: new Date(deadlines.get(input.sessionId)!).toISOString(),
-              },
+              };
+        },
         markSessionIdle: async () => undefined,
         failSessionAttempt: async () => undefined,
         expireSessionHumanInput: async (input: { sessionId: string }) => {
@@ -732,36 +767,51 @@ describe("Postgres orchestrator", () => {
         }),
       );
       const runs = workers.map((worker) => worker.run());
+      let stalls: ReturnType<typeof measureStalls> | undefined;
       try {
         const client = postgresSessionClient(database.db);
-        const handles = [];
-        for (let i = 0; i < 300; i += 1) {
-          const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
-          deadlines.set(s.sessionId, firstAt + i * 10);
-          handles.push(
-            await client.workflow.start("sessionWorkflow", {
+        const sessions = Array.from({ length: 300 }, () => ({
+          ...scope(),
+          workflowId: `session-${crypto.randomUUID()}`,
+        }));
+        const handles = await Promise.all(
+          sessions.map((s) =>
+            client.workflow.start("sessionWorkflow", {
               taskQueue,
               workflowId: s.workflowId,
               args: [s],
             }),
-          );
-        }
-        expect(Date.now()).toBeLessThan(firstAt - 1_000);
+          ),
+        );
+        firstAt = Date.now() + 6_000;
+        sessions.forEach((s, i) => deadlines.set(s.sessionId, firstAt + i * 10));
+        setDeadlines();
+        await waitFor(() => workers.every((worker) => worker.coordinator!.activeLoops === 0));
+        expect(Date.now()).toBeLessThan(firstAt);
+        stalls = measureStalls(database.db);
         await Promise.all(handles.map((handle) => handle.result()));
+        const slowest = Math.round(await stalls.stop());
         const lastAt = firstAt + 299 * 10;
         const inWindow = claims.filter((at) => at >= firstAt - 20 && at <= lastAt + 300).length;
         const timers = stages
           .filter((entry) => entry.stage === "timer_lateness")
           .map((entry) => Math.round(entry.seconds * 1000))
           .sort((a, b) => a - b);
-        const p95 = timers[Math.ceil(0.95 * timers.length) - 1]!;
+        const p50 = timers[Math.floor(timers.length / 2)]!;
         console.log(
-          `dense timers: ${inWindow} claims for ${deadlines.size} timers (${(inWindow / deadlines.size).toFixed(2)} a timer); timer_lateness ms p50 ${timers[Math.floor(timers.length / 2)]} p95 ${p95} max ${timers.at(-1)}`,
+          `dense timers: ${inWindow} claims for ${deadlines.size} timers (${(inWindow / deadlines.size).toFixed(2)} a timer); timer_lateness ms p50 ${p50} p95 ${timers[Math.ceil(0.95 * timers.length) - 1]} max ${timers.at(-1)}; slowest stall ${slowest} ms`,
         );
         expect(expiries.size).toBe(deadlines.size);
         expect(inWindow / deadlines.size).toBeLessThan(1);
-        expect(p95).toBeLessThan(200);
+        // The timers themselves must claim, and take what is due. The claim
+        // polls alone make about 13 claims here and leave the median timer
+        // 200 ms late; with wake claims there are over 100, and the median is
+        // below 40 ms. The least accepted is what one process makes alone,
+        // held up by this run's slowest stall before every claim.
+        expect(inWindow).toBeGreaterThan((lastAt - firstAt) / (75 + slowest));
+        expect(p50).toBeLessThan(120 + slowest);
       } finally {
+        await stalls?.stop();
         for (const worker of workers) worker.shutdown();
         await Promise.all(runs);
       }

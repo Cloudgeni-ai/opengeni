@@ -486,9 +486,18 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
     });
 
     const run = {};
+    // Each operation's wall time as its caller sees it: the upper bound of its
+    // busy time, measured by the same clock in the same run.
+    let callerMs = 0;
+    const exec = async (cmd: string) => {
+      const startedAt = performance.now();
+      await proxy.exec({ cmd });
+      callerMs += performance.now() - startedAt;
+    };
     await runToolCallWithSandboxTiming(run, "call-a", async () => {
-      await proxy.exec({ cmd: "first" });
-      await proxy.exec({ cmd: "second" });
+      await exec("first");
+      await Bun.sleep(20);
+      await exec("second");
     });
     await proxy.exec({ cmd: "outside a call" });
 
@@ -514,9 +523,10 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
     const call = takeToolCallSandboxTiming(run, "call-a");
     expect(call?.operations).toBe(2);
     const operationsMs = routed[0]!.durationMs + routed[1]!.durationMs;
-    // Sequential operations: busy time is their wall time.
+    // Sequential operations: busy time is their wall time, without the pause
+    // between them.
     expect(call!.routedMs).toBeGreaterThanOrEqual(operationsMs);
-    expect(call!.routedMs).toBeLessThan(operationsMs + 5);
+    expect(call!.routedMs).toBeLessThanOrEqual(callerMs);
     expect(call!.phasesMs.admission).toBeGreaterThanOrEqual(8);
     expect(call!.phasesMs.settlement).toBeGreaterThanOrEqual(8);
     const named = Object.values(call!.phasesMs).reduce((total, ms) => total + (ms ?? 0), 0);

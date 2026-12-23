@@ -2528,6 +2528,7 @@ describe("Temporal workflow integration", () => {
       const queuedTurns = [first];
       const runs: WorkflowTestTurn[] = [];
       const controls: unknown[] = [];
+      const stale: string[] = [];
       const admission = createTurnAdmission(queuedTurns, async (_input, turn) => {
         runs.push(turn);
         return { status: runs.length === 1 ? "requires_action" : "idle" };
@@ -2536,7 +2537,14 @@ describe("Temporal workflow integration", () => {
         ...admission.activities,
         markSessionIdle: async () => undefined,
         failSessionAttempt: async () => undefined,
-        settleSessionInterruptions: async (input: unknown) => {
+        settleSessionInterruptions: async (input: { attemptId: string }) => {
+          // Like the real settlement: an attempt nobody interrupted is stale.
+          // The user message can wake the loop, which then settles the first
+          // attempt before the control signal arrives, during the second run.
+          if (!admission.interrupted(input.attemptId)) {
+            stale.push(input.attemptId);
+            return { action: "stale" as const };
+          }
           controls.push(input);
           admission.supersede();
           return { action: "continue" as const };
@@ -2559,6 +2567,8 @@ describe("Temporal workflow integration", () => {
         expect(controls).toEqual([
           { ...scope, sessionId, attemptId: expect.any(String), workflowId },
         ]);
+        // The interrupted attempt is settled once, not asked for again.
+        expect(stale).not.toContain((controls[0] as { attemptId: string }).attemptId);
         expect(runs[1]).toEqual(second);
       } finally {
         worker.shutdown();
@@ -5579,6 +5589,10 @@ function createTurnAdmission(
     requestInterruption() {
       if (!currentAttemptId) throw new Error("cannot interrupt without a current attempt");
       interruptionPending = true;
+    },
+    /** Whether an interruption of this attempt is waiting to be settled. */
+    interrupted(attemptId: string) {
+      return interruptionPending && currentAttemptId === attemptId;
     },
     commitCapacityWait(ref: NonNullable<typeof capacityRef>) {
       if (!current || currentState !== "running") {
