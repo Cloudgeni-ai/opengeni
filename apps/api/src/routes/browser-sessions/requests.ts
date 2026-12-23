@@ -486,7 +486,7 @@ export function placementClientOptions(placement: BrowserPlacement): {
 export function connectController(
   deps: ApiRouteDeps,
   grant: Pick<AccessGrant, "accountId">,
-  record: BrowserSessionControlRecord,
+  record: { session: Pick<BrowserSessionValue, "workspaceId" | "placement"> },
   placement: BrowserPlacement,
 ): BrowserControlClient {
   return new BrowserControlClient(placement.session, {
