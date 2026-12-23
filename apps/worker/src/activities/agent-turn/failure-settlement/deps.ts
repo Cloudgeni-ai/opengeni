@@ -1,14 +1,11 @@
 import type { Settings } from "@opengeni/config";
-import type {
-  RunAgentTurnInput,
-  RunAgentTurnResult,
-  TurnActivityServices as ActivityServices,
-} from "../../types";
+import type { RunAgentTurnInput, TurnActivityServices as ActivityServices } from "../../types";
 import type { createTurnCredentialLeases } from "../credential-leases";
 import type { createTurnHistorySink } from "../history-sink";
 import type {
   AttemptIdentityState,
   BillingState,
+  ClaimedResult,
   EventingState,
   ProviderTurnState,
   TurnControlState,
@@ -35,12 +32,7 @@ export type TurnFailureDeps = {
   providerTurn: ProviderTurnState;
   leases: ReturnType<typeof createTurnCredentialLeases>;
   historySink: ReturnType<typeof createTurnHistorySink>;
-  claimedResult: (
-    result: Omit<
-      Extract<RunAgentTurnResult, { status: Exclude<RunAgentTurnResult["status"], "unclaimed"> }>,
-      "turnId" | "attemptId"
-    >,
-  ) => RunAgentTurnResult;
+  claimedResult: ClaimedResult;
   flushRuntimeBatcher: () => Promise<void>;
   acknowledgeLostAttemptOwnership: () => void;
   acknowledgeRecoveryQuiescence: () => void;

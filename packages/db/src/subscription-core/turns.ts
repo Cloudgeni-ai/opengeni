@@ -78,6 +78,12 @@ import {
   type SubscriptionCoreProvider,
 } from "./provider";
 import { projectSubscriptionCoreWait, type SubscriptionCoreWaitPresentation } from "./wait-reason";
+import {
+  isSubscriptionCapacityRefusal,
+  subscriptionTurnCapacityRefusalsSql,
+  subscriptionTurnCountedRefusalsSql,
+  subscriptionTurnRefusalsSql,
+} from "./turn-refusals";
 
 /** The exact accepted turn plus its immutable v2 authority, read once per attempt. */
 export type SubscriptionCoreTurnIdentity = SubscriptionCoreAcceptedTurnIdentity & {
@@ -1661,9 +1667,14 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
           set failure_kind = excluded.failure_kind,
               -- Every refusal of this turn by this connection is counted, so
               -- the per-turn failover bound covers alternating accounts too.
+              -- Those that meant "out of capacity" are also counted apart:
+              -- they never use up that bound.
               recovery_evidence = excluded.recovery_evidence || jsonb_build_object(
                 'refusals',
-                coalesce((subscription_turn_failures.recovery_evidence->>'refusals')::integer, 1) + 1
+                ${subscriptionTurnRefusalsSql("subscription_turn_failures")} + 1,
+                'capacityRefusals',
+                ${subscriptionTurnCapacityRefusalsSql("subscription_turn_failures")}
+                  + ${isSubscriptionCapacityRefusal(failure.kind) ? 1 : 0}
               )
           where subscription_turn_failures.account_id = excluded.account_id
         returning turn_id::text as turn_id`,
@@ -1674,8 +1685,11 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
   }
 
   /**
-   * How many times connections refused this exact turn (each failure receipt
-   * counts its refusals). The in-turn failover bound reads it after recording
+   * How many times connections refused this exact turn for another reason than
+   * being out of capacity (each failure receipt counts its refusals). A turn
+   * may outlive any number of exhausted accounts: each such refusal keeps
+   * placement away from its account until it recovers, and placement answers
+   * "wait" once none is left. The in-turn failover bound reads it after recording
    * the refusal it is settling. Null when the turn is not visible or the gate
    * is off, which callers treat as "do not fail over".
    */
@@ -1686,7 +1700,8 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     const access = await withSubscriptionCoreAcceptedTurn(db, identity, async (tx) => {
       const [row] = await rawRows<{ refusals: number | string | null }>(
         tx,
-        sql`select coalesce(sum(coalesce((recovery_evidence->>'refusals')::integer, 1)), 0) as refusals
+        sql`select coalesce(sum(${subscriptionTurnCountedRefusalsSql("subscription_turn_failures")}), 0)
+          as refusals
         from subscription_turn_failures
         where account_id = ${identity.accountId}::uuid
           and workspace_id = ${identity.workspaceId}::uuid

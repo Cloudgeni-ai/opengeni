@@ -34,7 +34,7 @@ import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
 import type { SessionLiveEvents } from "../session-live-events";
 import type { createRuntimeBatcher } from "../streaming";
 import { createTurnHeartbeat, type TurnHeartbeat } from "../turn-heartbeat";
-import type { RunAgentTurnResult } from "../types";
+import type { ClaimedTurnEnd, RunAgentTurnResult } from "../types";
 import type { ModelRequestPreDispatchStage } from "../../observability-metrics/streaming";
 import type { TurnOutcome, TurnRecoveryCause } from "../../observability-metrics/turn-lifecycle";
 import type { ResumedTurnSandbox, TurnSandboxLeaseHolderId } from "../../sandbox-resume/services";
@@ -44,12 +44,7 @@ import type { TurnSandboxProvisioner } from "./sandbox-provision";
 import { InitialModelWireDispatchClock } from "./model-wire-dispatch";
 
 /** Stamps the claimed turn/attempt ids onto a phase's own outcome. */
-export type ClaimedResult = (
-  result: Omit<
-    Extract<RunAgentTurnResult, { status: Exclude<RunAgentTurnResult["status"], "unclaimed"> }>,
-    "turnId" | "attemptId"
-  >,
-) => RunAgentTurnResult;
+export type ClaimedResult = (result: ClaimedTurnEnd) => RunAgentTurnResult;
 
 export type TurnSettleInput = {
   events: Array<Omit<AppendEventInput, "producerId" | "producerSeq" | "turnId">>;

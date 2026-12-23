@@ -56,6 +56,7 @@ import { turnPersonWhoLeft } from "../host-credential-identity";
 import type {
   RunAgentTurnInput,
   RunAgentTurnResult,
+  ClaimedTurnEnd,
   TurnActivityServices as ActivityServices,
 } from "../types";
 import { type BuildTurnAgentOk, buildTurnAgent } from "./agent-build";
@@ -243,19 +244,24 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       control.acknowledgeQuiescence = true;
       noteCancellationRequested();
     };
-    const claimedResult = (
-      result: Omit<
-        Extract<RunAgentTurnResult, { status: Exclude<RunAgentTurnResult["status"], "unclaimed"> }>,
-        "turnId" | "attemptId"
-      >,
-    ): RunAgentTurnResult => {
+    const claimedResult = (result: ClaimedTurnEnd): RunAgentTurnResult => {
       if (!attempt.turnId)
         throw new Error("Claimed activity result produced before turn admission");
+      if (result.status === "cancelled") {
+        observability.info("Turn attempt ended without settling its turn", {
+          exitReason: result.exitReason,
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: attempt.turnId,
+          attemptId: input.attemptId,
+        });
+      }
       return {
         ...result,
         turnId: attempt.turnId,
         attemptId: input.attemptId,
-      } as RunAgentTurnResult;
+      };
     };
     // The Connected Machine op observer for this turn: meters every op AND buffers
     // the eventable ones (infra failures + healed recoveries) as machine.op.* session

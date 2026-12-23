@@ -324,6 +324,7 @@ async function answeredLane(settles: string[], options: { continuesAfterResponse
 describe("Claude refusal settlement on the core", () => {
   test("a 429 cools the turn's model on the leased connection and the same turn re-places", async () => {
     const runtime = coreRuntime({ refusals: 1 });
+    spy(db, "countSubscriptionTurnCapacityRefusals").mockResolvedValue(1);
     const recovery = recoveringRecovery();
     const { deps, counters, releaseCurrent, settle } = failureDeps(
       new Error("wrapped", { cause: anthropic(429, "rate_limit_error", { "retry-after": "30" }) }),
@@ -359,8 +360,6 @@ describe("Claude refusal settlement on the core", () => {
         provider: "claude-subscription",
         credentialId: "connection-core",
         failureKind: "rate_limited",
-        failoverCount: 1,
-        maxFailovers: SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT - 1,
       },
     });
     expect(settle).not.toHaveBeenCalled();
@@ -591,13 +590,52 @@ describe("Claude refusal settlement on the core", () => {
     expectNoLegacyClaudeSettlement(recovery);
   });
 
+  test("an account that is out of capacity never fails the turn, however many it met", async () => {
+    // Neither bound applies, not even when it is used up or unreadable.
+    coreRuntime({ refusals: null });
+    spy(db, "readSubscriptionCoreTurnFailoverBudget").mockResolvedValue({
+      changes: 4,
+      refusals: 4,
+      steps: 8,
+    });
+    spy(db, "countSubscriptionTurnCapacityRefusals").mockResolvedValue(1);
+    const recovery = recoveringRecovery();
+    const { deps, settle } = failureDeps(anthropic(429, "rate_limit_error"), core());
+    Object.assign(deps.settings, { subscriptionCrossProviderFailoverEnabled: true });
+    expect(await settleTurnFailure(deps as never)).toEqual({
+      status: "recovering",
+      turnId: "turn-1",
+    } as never);
+    expect(settle).not.toHaveBeenCalled();
+    expect(recovery.mock.calls[0]![2].retryAfterMs).toBeUndefined();
+  });
+
+  test("the same account out of capacity again pauses the turn before it asks once more", async () => {
+    coreRuntime({ refusals: 0 });
+    const counted = spy(db, "countSubscriptionTurnCapacityRefusals");
+    const recovery = recoveringRecovery();
+    for (const [refusals, delay] of [
+      [2, 1_000],
+      [3, 2_000],
+      [40, 60_000],
+    ] as const) {
+      counted.mockResolvedValue(refusals);
+      const { deps } = failureDeps(anthropic(429, "rate_limit_error"), core());
+      expect(await settleTurnFailure(deps as never)).toMatchObject({
+        status: "recovering",
+        continueDelayMs: delay,
+      });
+      expect(recovery.mock.calls.at(-1)![2]).toMatchObject({ retryAfterMs: delay });
+    }
+  });
+
   test("the refusal that reaches the shared bound fails the turn with Claude copy", async () => {
     coreRuntime({ refusals: SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT });
     const recovery = spy(db, "requestSessionTurnRecovery");
     const parent = spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(
       undefined as never,
     );
-    const { deps, settle, counters } = failureDeps(anthropic(429, "rate_limit_error"), core());
+    const { deps, settle, counters } = failureDeps(subscriptionHttp403(), core());
     expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
     expect(recovery).not.toHaveBeenCalled();
     const settled = settle.mock.calls[0]![0] as {
@@ -631,10 +669,7 @@ describe("Claude refusal settlement on the core", () => {
       steps: 4,
     });
     spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
-    const { deps, settle, releaseCurrent } = failureDeps(
-      anthropic(429, "rate_limit_error"),
-      core(),
-    );
+    const { deps, settle, releaseCurrent } = failureDeps(subscriptionHttp403(), core());
     Object.assign(deps.settings, { subscriptionCrossProviderFailoverEnabled: true });
     expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
     expect(recovery).not.toHaveBeenCalled();

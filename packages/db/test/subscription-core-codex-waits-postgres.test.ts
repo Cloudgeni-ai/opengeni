@@ -1511,6 +1511,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     const turn = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
     expect(await arm({ ...turn, attemptId: crypto.randomUUID() }, null)).toEqual({
       action: "stale",
+      reason: "attempt_mismatch",
       events: [],
     });
     expect(await rowState(turn)).toMatchObject({ turn_status: "running" });
@@ -2516,7 +2517,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     void other;
   });
 
-  test("refusals accumulate per turn across connections and repeats", async () => {
+  test("only refusals that are not about capacity count toward the turn's failover bound", async () => {
     const org = await organization();
     const first = await sharedConnection(org, "count-a");
     const second = await sharedConnection(org, "count-b");
@@ -2530,7 +2531,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
         await recordSubscriptionCoreCodexTurnFailure(client!.db, turn.identity, ref, { kind }),
       ).toBe(true);
     }
-    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(2);
+    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(0);
     // Re-place the same attempt on the other connection and refuse there too.
     const other = placed.connectionId === first ? second : first;
     await exhaust(org, placed.connectionId, Date.now() + 60_000);
@@ -2547,7 +2548,17 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
         },
       ),
     ).toBe(true);
-    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(3);
+    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(1);
+    // A quota refusal by that same connection leaves its earlier one counted.
+    expect(
+      await recordSubscriptionCoreCodexTurnFailure(
+        client!.db,
+        turn.identity,
+        leaseOf(turn, other),
+        { kind: "quota" },
+      ),
+    ).toBe(true);
+    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(1);
   });
 
   test("compaction since the last model call releases a warm automatic binding", async () => {
