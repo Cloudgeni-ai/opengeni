@@ -146,6 +146,10 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 self.keep_image(image, before);
                 let _ = reply.send(Ok(()));
             }
+            Command::Stay { reply } => {
+                self.hand_off_terms.stay();
+                let _ = reply.send(Ok(()));
+            }
             Command::Status { reply } => {
                 let _ = reply.send(self.status());
             }

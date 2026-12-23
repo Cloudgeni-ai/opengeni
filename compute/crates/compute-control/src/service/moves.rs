@@ -44,6 +44,9 @@ const RESTART_WAIT: Duration = Duration::from_secs(120);
 const SLEEP_WAIT: Duration = Duration::from_secs(10);
 /// How long a host may take to say how its sandboxes are.
 const STATUS_WAIT: Duration = Duration::from_secs(10);
+/// How long a host may take to answer that it stays, which it answers at
+/// once.
+const STAY_WAIT: Duration = Duration::from_secs(5);
 /// How many hand-offs a drain runs at once.
 const DRAIN_AT_ONCE: usize = 16;
 /// How many times a resize reads its sandbox's row, each time writing the
@@ -733,13 +736,43 @@ impl<S: Store> Service<S> {
         Ok(forsaken)
     }
 
-    /// Takes the host named `name` back into placement after a drain.
+    /// Takes the host named `name` back into placement after a drain, and
+    /// tells it so. Asked again, it tells it again.
     pub async fn undrain(&self, name: &str) -> Result<bool, Failure> {
         let known = self.view.named(name).ok_or(Failure::NotFound)?;
-        Ok(self
+        let taken = self
             .store
             .set_state(known.target.host, HostState::Draining, HostState::Live)
-            .await?)
+            .await?;
+        self.stays(name, known.target.host).await;
+        Ok(taken)
+    }
+
+    /// Tells `host`, named `name` and taken back after a drain, that no
+    /// sandbox is to leave it any more: until it hears so, it stores each
+    /// one it was asked for at every sleep, until all of it is stored once.
+    /// The host is taken back whether it hears or not. One from before the
+    /// request refuses it, and never stored any for a drain.
+    async fn stays(&self, name: &str, host: HostId) {
+        let Some(target) = self.view.target(host) else {
+            return;
+        };
+        let told = self.hosts.call(&target, None, &Request::Stay, STAY_WAIT);
+        let error = match told.await {
+            Ok(answered)
+                if answered.outcome() == Outcome::Done
+                    || answered.code() == Some(ErrorCode::Invalid) =>
+            {
+                return;
+            }
+            Ok(answered) => host_failure(&answered).to_string(),
+            Err(error) => error.to_string(),
+        };
+        tracing::warn!(
+            %error,
+            host = name,
+            "a host taken back was not told so; undrain it again to tell it"
+        );
     }
 
     /// Takes the host named `name`, which the leader drained to remove it,
@@ -748,9 +781,12 @@ impl<S: Store> Service<S> {
     /// leader after this one does not drain it again at once.
     pub async fn take_back_slow(&self, name: &str) -> Result<bool, Failure> {
         let known = self.view.named(name).ok_or(Failure::NotFound)?;
-        Ok(self
-            .store
-            .take_back_slow(known.target.host, now_ms())
-            .await?)
+        let host = known.target.host;
+        let taken = self.store.take_back_slow(host, now_ms()).await?;
+        // Not taken back, someone else may have drained it since.
+        if taken {
+            self.stays(name, host).await;
+        }
+        Ok(taken)
     }
 }
