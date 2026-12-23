@@ -1,13 +1,13 @@
 -- deployment-mode: rolling
 -- online-safety-exception: explicit-lock: ADD COLUMN and CREATE TRIGGER take these locks anyway and only change the catalog; locking sessions first matches event writers (session, then cursor), so a writer waits instead of deadlocking
 -- session_event_cursors.project_list_key: which project's list shows a chat,
--- on the row its activity lives on (1878), so 2146's index can hold each
+-- on the row its activity lives on (1878), so 2180's index can hold each
 -- project's chats in activity order. Without it, the newest few chats of one
 -- project are found by reading all of its chats, or by walking the whole
 -- workspace's activity.
 --
--- 2146's index holds a project's ordinary chats first, then its automations'
--- runs, one automation at a time. It is built after 2143's fill, and the
+-- 2180's index holds a project's ordinary chats first, then its automations'
+-- runs, one automation at a time. It is built after 2177's fill, and the
 -- application offers the project chats view only once it is valid.
 --
 -- NULL unless an active project list can show the chat: in a project, not a
@@ -20,10 +20,10 @@
 --
 -- A new cursor starts with its session's key, and a sessions trigger copies
 -- every later change in the same transaction. The key is spelled out three
--- times (both functions here and 2143's fill), because a shared function would
--- need its own grants; migration-2141-session-project-list-key.test.ts holds
--- them together. Chats created before are filled by 2143 through
--- owner-only policies: the one below and 2142's, dropped by 2144 and 2145.
+-- times (both functions here and 2177's fill), because a shared function would
+-- need its own grants; migration-2175-session-project-list-key.test.ts holds
+-- them together. Chats created before are filled by 2177 through
+-- owner-only policies: the one below and 2176's, dropped by 2178 and 2179.
 --
 -- Rolling: the previous release neither names nor reads the column, and the
 -- triggers fill it for its writes too. The new trigger function is SECURITY
@@ -53,7 +53,7 @@ BEGIN
   -- inserted session has no durable event history yet.
   -- 1878: the cursor starts with the session's activity.
   -- 1924: and with the automation it is a run of.
-  -- 2141: and with the project list that shows it.
+  -- 2175: and with the project list that shows it.
   SELECT id, account_id, workspace_id, 0, updated_at, activity_xid, scheduled_task_id,
     CASE
       WHEN channel_id IS NULL OR parent_session_id IS NOT NULL OR archived_at IS NOT NULL
@@ -151,10 +151,10 @@ BEGIN
 END
 $pin$;
 
--- 2143's batches read and lock sessions and write cursors as the migration
+-- 2177's batches read and lock sessions and write cursors as the migration
 -- owner, which FORCE RLS otherwise binds to the GUC-scoped workspace policy.
 -- Only the exact table owner with the transaction-local setting migrate.ts
--- sets for that file passes; the application role never does. 2142 adds the
+-- sets for that file passes; the application role never does. 2176 adds the
 -- same policy to sessions.
 CREATE POLICY session_project_list_key_backfill ON session_event_cursors
   AS PERMISSIVE FOR ALL

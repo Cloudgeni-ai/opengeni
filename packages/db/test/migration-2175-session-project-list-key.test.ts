@@ -41,7 +41,7 @@ beforeAll(async () => {
   if (!realDatabase) return;
   owned = await acquireOwnerMigratedTestDatabase("project-list-key");
   if (!owned) throw new Error("Real PostgreSQL is required for the project list key fill");
-  await migrateBefore("2141_");
+  await migrateBefore("2175_");
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";
@@ -55,7 +55,7 @@ afterAll(async () => {
   for (const prefix of prefixes) await rm(prefix, { recursive: true, force: true });
 }, 180_000);
 
-describe.skipIf(!realDatabase)("2141-2146 session_event_cursors.project_list_key", () => {
+describe.skipIf(!realDatabase)("2175-2180 session_event_cursors.project_list_key", () => {
   test("fills existing chats while writers continue, then follows every change of a session", async () => {
     const admin = owned!.admin;
     const db = client!.db;
@@ -176,7 +176,7 @@ describe.skipIf(!realDatabase)("2141-2146 session_event_cursors.project_list_key
 
     // Both policies are in place before a write is held open: adding one waits
     // for writers and gives up after its lock timeout.
-    await migrateBefore("2143_");
+    await migrateBefore("2177_");
     // The key follows writes at once, before the fill has reached older chats.
     const between = await chat({ channelId: second });
     const read = async (id: string) =>
@@ -215,7 +215,7 @@ describe.skipIf(!realDatabase)("2141-2146 session_event_cursors.project_list_key
       await moveMayCommit;
     });
     await moveWritten;
-    const filling = migrateBefore("2144_");
+    const filling = migrateBefore("2178_");
     let fillWaited = false;
     for (let attempt = 0; attempt < 400 && !fillWaited; attempt += 1) {
       const [waiting] = await admin<{ waiting: boolean }[]>`
@@ -232,7 +232,7 @@ describe.skipIf(!realDatabase)("2141-2146 session_event_cursors.project_list_key
     expect(await previews()).toEqual({ available: false, projects: [] });
     // Each batch seeks to where the last one stopped, as the owner row security
     // applies to, rather than filtering every chat before it.
-    const [fill] = (await readdir(source)).filter((name) => name.startsWith("2143_"));
+    const [fill] = (await readdir(source)).filter((name) => name.startsWith("2177_"));
     const batch = await readFile(join(source, fill!), "utf8");
     const ownerSql = postgres(owned!.ownerUrl, { max: 1 });
     try {

@@ -1,11 +1,11 @@
 -- deployment-mode: rolling
 -- opengeni:batched-backfill batch-size=500 lock-timeout=5s statement-timeout=120s
 -- online-safety-exception: unbatched-data: each transaction reads at most 500 chats in primary-key order and fills only their cursors, committing before the next batch.
--- Fills session_event_cursors.project_list_key (2141) for the chats that
+-- Fills session_event_cursors.project_list_key (2175) for the chats that
 -- existed before its triggers, while writers continue. The batches walk the
 -- chats a project list shows once, by id: the last id read is kept in a
 -- session setting (as in 1891), so an interrupted run starts over and skips
--- the cursors already filled. Chats created meanwhile get their key from 2141.
+-- the cursors already filled. Chats created meanwhile get their key from 2175.
 -- The whole start value is one subquery: row security lets the owner seek in
 -- the index to a plain value, but would filter by a COALESCE around one, and
 -- each batch would then read every chat before it again.
@@ -18,7 +18,7 @@
 --
 -- Both tables are FORCE RLS: migrate.ts sets
 -- opengeni.session_project_list_key_backfill = 1 in each batch transaction for
--- 2141's and 2142's owner-only policies; the statement sets it again where the RLS
+-- 2175's and 2176's owner-only policies; the statement sets it again where the RLS
 -- backfill guard reads it.
 WITH capability AS MATERIALIZED (
   SELECT pg_catalog.set_config('opengeni.session_project_list_key_backfill', '1', true) AS active

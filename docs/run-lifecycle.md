@@ -3391,7 +3391,7 @@ dual-write/parity phase, not the allocator cutover: writers must keep locking
 and updating `sessions.lastSequence` until Pause/Steer admission and every event
 writer share the narrow cursor lock.
 
-The cursor row also carries `project_list_key` (migrations 2141 to 2146): the
+The cursor row also carries `project_list_key` (migrations 2175 to 2180): the
 project list that shows the chat, so an index can hold each project's chats in
 activity order for `view=project_chats`. Triggers write it with every change of
 the session, in the same transaction; nothing else may. It only narrows what is

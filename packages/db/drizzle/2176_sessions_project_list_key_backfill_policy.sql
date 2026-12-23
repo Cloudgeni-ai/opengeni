@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
--- Lets 2143's batches read and lock sessions as the migration owner; see 2141.
--- Only the catalog changes, and 2144 drops it.
+-- Lets 2177's batches read and lock sessions as the migration owner; see 2175.
+-- Only the catalog changes, and 2178 drops it.
 
 CREATE POLICY session_project_list_key_backfill ON sessions
   AS PERMISSIVE FOR ALL
