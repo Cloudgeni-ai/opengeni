@@ -30,6 +30,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
+import { PersonalGitHubUnavailableError } from "./personal-github-unavailable";
 
 const PERSONAL_GITHUB_SERVER_ID = "github:personal";
 
@@ -121,7 +122,9 @@ export function buildPersonalGitHubGitCredentials(
       resolution.attribution.connectionGeneration !== snapshot.connectionAuthorityGeneration ||
       resolution.attribution.ownerSubjectId !== delegation.ownerSubjectId
     ) {
-      throw new Error("personal GitHub Git connection authority is no longer current");
+      throw new PersonalGitHubUnavailableError(
+        "personal GitHub Git connection authority is no longer current",
+      );
     }
 
     const connection = await getConnectionMetadata(
@@ -142,7 +145,7 @@ export function buildPersonalGitHubGitCredentials(
       !personalGitHubTokenScopesAccepted(connection.grantedScopes) ||
       !isPersonalGitHubConnection(connection)
     ) {
-      throw new Error("personal GitHub Git connection is unavailable");
+      throw new PersonalGitHubUnavailableError("personal GitHub Git connection is unavailable");
     }
     const metadata = PersonalGitHubConnectionMetadata.parse(connection.metadata);
     const currentSelection = await getPersonalGitHubRepositorySelectionState(db, {
@@ -156,7 +159,7 @@ export function buildPersonalGitHubGitCredentials(
       currentSelection.credentialBindingId !== snapshot.credentialBindingId ||
       currentSelection.credentialBindingId !== metadata.credentialBindingId
     ) {
-      throw new Error("personal GitHub repository authority changed");
+      throw new PersonalGitHubUnavailableError("personal GitHub repository authority changed");
     }
     // The shared Your GitHub allowlist decision (All my repositories or the
     // saved list). The Git broker also asks GitHub on every Git request.
@@ -175,7 +178,7 @@ export function buildPersonalGitHubGitCredentials(
             decision.selected.canonicalUrl !== repository.canonicalUrl ||
             decision.selected.selectionGeneration !== repository.selectionGeneration))
       ) {
-        throw new Error("personal GitHub repository authority changed");
+        throw new PersonalGitHubUnavailableError("personal GitHub repository authority changed");
       }
     }
 
@@ -320,7 +323,7 @@ function exactPersonalGitHubDelegation(
     !delegation.originWorkspaceId ||
     !delegation.personalGitHubRepositorySelection
   ) {
-    throw new Error("personal GitHub Git delegation is unavailable");
+    throw new PersonalGitHubUnavailableError("personal GitHub Git delegation is unavailable");
   }
   return delegation;
 }
@@ -339,7 +342,9 @@ export function acceptedRequestedRepositories(
   >["repositories"],
 ): Array<Omit<PersonalGitHubGitBrokerRepositoryClaim, "routeId">> {
   if (refs.length === 0 || refs.length > snapshots.length) {
-    throw new Error("personal GitHub Git request does not match the accepted repository set");
+    throw new PersonalGitHubUnavailableError(
+      "personal GitHub Git request does not match the accepted repository set",
+    );
   }
   const byCanonicalUrl = new Map(
     snapshots.map((repository) => [repository.canonicalUrl, repository]),
@@ -358,7 +363,9 @@ export function acceptedRequestedRepositories(
       ref.ref !== snapshot.ref ||
       ref.access !== snapshot.access
     ) {
-      throw new Error("personal GitHub Git request exceeds the accepted repository authority");
+      throw new PersonalGitHubUnavailableError(
+        "personal GitHub Git request exceeds the accepted repository authority",
+      );
     }
     seen.add(ref.uri);
     return snapshot;

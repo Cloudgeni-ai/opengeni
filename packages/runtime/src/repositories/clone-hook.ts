@@ -11,6 +11,7 @@ import {
 import {
   gitTokenSeedExportPrefix,
   runtimeGitHttpBrokerRouteDescriptors,
+  unavailableRepositories,
 } from "../git/credential-bindings";
 import type { GitTokenSeeds } from "../git/credential-seeds";
 import { personalGitHubGatewayDescriptor } from "../git/personal-github";
@@ -71,6 +72,24 @@ function skippedOptionalRepositoryPaths(
   return [...skipped].sort();
 }
 
+/** Tells the model which repositories this turn has no Git access to, and why. */
+function unavailableRepositoriesNote(
+  unavailable: ReadonlyMap<Extract<ResourceRef, { kind: "repository" }>, string>,
+): string {
+  const byReason = new Map<string, string[]>();
+  for (const [resource, reason] of unavailable) {
+    const folders = byReason.get(reason) ?? [];
+    folders.push(`/workspace/${resourceMountPath(resource)}`);
+    byReason.set(reason, folders);
+  }
+  return [...byReason]
+    .map(
+      ([reason, folders]) =>
+        `Not cloned or updated in this turn: ${folders.sort().join(", ")}. ${reason}`,
+    )
+    .join("\n");
+}
+
 export async function runRepositoryCloneHook(
   session: SandboxSessionLike,
   resources: Extract<ResourceRef, { kind: "repository" }>[],
@@ -117,12 +136,21 @@ export async function runRepositoryCloneHook(
         ghGatewayKit:
           personalGitHubGatewayDescriptor(
             runtimeGitHttpBrokerRouteDescriptors(resources, gitCredentialBindings),
+            gitCredentialBindings,
           ) !== null,
         ...(options.brokerSeedRetryDelaysMs
           ? { retryDelaysMs: options.brokerSeedRetryDelaysMs }
           : {}),
       },
     );
+    const unavailable = unavailableRepositories(resources, gitCredentialBindings);
+    if (unavailable.size > 0) {
+      console.warn("[sandbox] repositories without Your GitHub access were not cloned or updated", {
+        unavailableCount: unavailable.size,
+        repositoryCount: resources.length,
+      });
+      context.onSetupNotice?.(unavailableRepositoriesNote(unavailable));
+    }
     // Per run, inline with the seeds, so the staged program stays reusable.
     const noticeToken = repositoryRecoveryNoticeToken();
     const seedPrefix = [

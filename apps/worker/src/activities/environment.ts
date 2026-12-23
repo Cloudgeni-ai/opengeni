@@ -39,6 +39,7 @@ export {
   type GitTokenExpiries,
   type GitTokenSeeds,
   type MintedRunGitCredentials,
+  type RunGitCredentialOptions,
 } from "@opengeni/core/git-credentials";
 
 export {

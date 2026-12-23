@@ -118,7 +118,9 @@ export async function stageGitHttpBrokerBindingSeeds(
   /** Staged GH_GATEWAY_KIT_SCRIPT, or null when not requested or not delivered. */
   ghGatewayKit: string | null;
 }> {
-  const brokered = bindings.filter((binding) => binding.transport?.kind === "http_broker");
+  const brokered = bindings.filter(
+    (binding) => binding.transport?.kind === "http_broker" && !binding.unavailable,
+  );
   if (brokered.length === 0) return { editor: null, staged: [], ghGatewayKit: null };
   const editor = session.createEditor?.(runAs);
   if (!editor) {

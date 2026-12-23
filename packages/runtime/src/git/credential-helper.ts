@@ -81,7 +81,7 @@ export function gitCredentialHelperCommandLines(
 ): string[] {
   const brokerRoutes = runtimeGitHttpBrokerRouteDescriptors(resources, bindings);
   const hostProviderCases = gitAskpassHostProviderCaseLines(resources, brokerRoutes);
-  const personalGateway = personalGitHubGatewayDescriptor(brokerRoutes);
+  const personalGateway = personalGitHubGatewayDescriptor(brokerRoutes, bindings);
   const bindingCases = [
     ...gitCredentialHelperBindingCaseLines(resources, bindings),
     ...gitCredentialHelperBrokerCaseLines(brokerRoutes),
@@ -143,16 +143,29 @@ export function gitCredentialHelperCommandLines(
           .filter(([, ids]) => ids.size > 1)
           .map(([provider]) => provider)
       : [];
+  // The CLI wrapper asks whether a binding is brokered; for an unavailable one
+  // it stops there with the reason (gitCredentialTokenWriterCommandLines).
+  const unavailableStop = (binding: GitCredentialBindingSeed) =>
+    `cat "$opengeni_git_session_dir/${gitCredentialBindingHash(binding.credentialBindingId)}-token-missing" >&2; exit 2`;
+  const unavailableStops = new Map(
+    bindings
+      .filter((binding) => binding.unavailable)
+      .map((binding) => [
+        gitCredentialBindingHash(binding.credentialBindingId),
+        unavailableStop(binding),
+      ]),
+  );
   const brokeredOriginCases = brokerRoutes.flatMap((route) => {
     return gitRemoteUriAliases(route.repositoryUri, route.provider).map(
-      (uri) => `    ${shellQuote(`${route.provider}|${uri}`)}) return 0 ;;`,
+      (uri) =>
+        `    ${shellQuote(`${route.provider}|${uri}`)}) ${unavailableStops.get(route.bindingHash) ?? "return 0"} ;;`,
     );
   });
   const brokeredBindingHashCases = bindings
     .filter((binding) => binding.transport?.kind === "http_broker")
     .map(
       (binding) =>
-        `    ${shellQuote(`${binding.provider}|${gitCredentialBindingHash(binding.credentialBindingId)}`)}) return 0 ;;`,
+        `    ${shellQuote(`${binding.provider}|${gitCredentialBindingHash(binding.credentialBindingId)}`)}) ${binding.unavailable ? unavailableStop(binding) : "return 0"} ;;`,
     );
   const providerBindingKinds = new Map<
     GitCredentialProvider,
@@ -170,6 +183,14 @@ export function gitCredentialHelperCommandLines(
   const brokerOnlyProviders = [...providerBindingKinds.entries()]
     .filter(([, counts]) => counts.brokered > 0 && counts.direct === 0)
     .map(([provider]) => provider);
+  // The one account behind a broker-only provider is unavailable: outside the
+  // attached repositories the tools stop with its reason too.
+  const unavailableProviderCases = brokerOnlyProviders.flatMap((provider) => {
+    const [binding, ...others] = bindings.filter((candidate) => candidate.provider === provider);
+    return binding?.unavailable && others.length === 0
+      ? [`    ${shellQuote(provider)}) ${unavailableStop(binding)} ;;`]
+      : [];
+  });
   return [
     ...gitCredentialTokenWriterCommandLines(bindings, stagedSeeds),
     ...gitCredentialBindingInventoryCommandLines(resources, bindings),
@@ -269,9 +290,18 @@ export function gitCredentialHelperCommandLines(
     `  "https|github.com|"*) [ ! -x ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER} ] || printf 'path=%s\\n' "$path" | ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER} get; exit 0 ;;`,
     "  *) exit 0 ;;",
     "esac",
-    '[ -r "$token_file" ] || exit 0',
-    'password="$(cat "$token_file" 2>/dev/null || true)"',
-    '[ -n "$password" ] || exit 0',
+    ...(brokerRoutes.length > 0
+      ? [
+          // Without a pass, print the reason setup or renewal left; `quit`
+          // stops Git before it asks another helper or a prompt.
+          'password="$(cat "$token_file" 2>/dev/null || true)"',
+          '[ -n "$password" ] || { cat "$token_file-missing" >&2 2>/dev/null && echo quit=1; exit 0; }',
+        ]
+      : [
+          '[ -r "$token_file" ] || exit 0',
+          'password="$(cat "$token_file" 2>/dev/null || true)"',
+          '[ -n "$password" ] || exit 0',
+        ]),
     'printf \'username=%s\\npassword=%s\\n\' "$username" "$password"',
     "GIT_CREDENTIAL_HELPER_EOF",
     'chmod 0755 "$git_session_helper.tmp.$$"',
@@ -398,6 +428,9 @@ export function gitCredentialHelperCommandLines(
     '  if [ -n "$binding_hash" ]; then',
     '    token_file="$opengeni_git_session_dir/$binding_hash-token"',
     "  else",
+    ...(unavailableProviderCases.length > 0
+      ? ['    case "$provider" in', ...unavailableProviderCases, "    esac"]
+      : []),
     '    case " $broker_only_providers " in',
     '      *" $provider "*) printf \'%s\\n\' "$tool provider API authentication is host-brokered for this session; use the configured provider MCP tools" >&2; exit 2 ;;',
     "    esac",
