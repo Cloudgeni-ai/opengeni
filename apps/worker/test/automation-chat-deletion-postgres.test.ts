@@ -409,6 +409,7 @@ test("another trigger can't delete a run's evidence as if its chat were deleted"
     run: { runId: string; sessionId: string },
     chat: "kept" | "gone",
     fenceOwner: "bound" | "exempt",
+    by: "trigger" | "statement" = "trigger",
   ) =>
     await refusal(
       shared.admin.begin(async (sql) => {
@@ -430,13 +431,16 @@ test("another trigger can't delete a run's evidence as if its chat were deleted"
           await sql`delete from sessions where id = ${run.sessionId}`;
           await sql`set local session_replication_role = origin`;
         }
-        await sql`insert into nested_delete values (${run.runId})`;
+        if (by === "trigger") await sql`insert into nested_delete values (${run.runId})`;
+        else
+          await sql`delete from session_system_updates where scheduled_task_run_id = ${run.runId}`;
       }),
     );
   const refused = { code: "42501", message: "scheduled occurrence evidence cannot be deleted" };
   for (const fenceOwner of ["bound", "exempt"] as const) {
     expect(await nested(finished, "kept", fenceOwner)).toMatchObject(refused);
     expect(await nested(open, "gone", fenceOwner)).toMatchObject(refused);
+    expect(await nested(finished, "gone", fenceOwner, "statement")).toMatchObject(refused);
   }
   expect((await evidence(finished.runId)).updates).toBe(1);
   expect((await evidence(open.runId)).updates).toBe(1);
