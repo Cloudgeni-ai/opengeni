@@ -12,6 +12,7 @@ import {
   createSession,
   listInboxEntries,
   registerNativePushDevice,
+  updateInboxItemAttention,
   type DbClient,
   type InboxItemRow,
 } from "../src/index";
@@ -1270,6 +1271,111 @@ describe("1954-1957 a schedule's notes collapse to one current note", () => {
       expect(JSON.stringify(hints)).not.toContain("Secret title");
     } finally {
       await listener.end();
+    }
+  });
+});
+
+// 2144: posting under a dismissed item's key. New content opens it again and
+// alerts; an unchanged repeat stays dismissed.
+describe("an inbox item posted again after the person dismissed it", () => {
+  const dismiss = async (owner: Person) => {
+    for (const item of await listInboxEntries(db(), {
+      accountId: owner.scope.accountId,
+      subjectId: owner.subjectId,
+    })) {
+      await updateInboxItemAttention(db(), {
+        itemId: item.id,
+        accountId: owner.scope.accountId,
+        subjectId: owner.subjectId,
+        dismissed: true,
+      });
+    }
+  };
+  const openItems = async (owner: Person) =>
+    await listInboxEntries(db(), {
+      accountId: owner.scope.accountId,
+      subjectId: owner.subjectId,
+    });
+
+  test("a notification opens again on new content only, whichever part of it is new", async () => {
+    if (!client) return;
+    const owner = await person("again");
+    const { id } = await chat(owner, "again");
+    const base = { key: "build", title: "Build", body: "Started" };
+    const post = async (payload: Record<string, unknown>) => {
+      await appendSessionEvents(db(), owner.scope.workspaceId, id, [
+        { type: "session.notification.posted", payload: { ...base, ...payload } },
+      ]);
+      return { open: (await openItems(owner)).length, alerts: (await agentPushes(owner)).length };
+    };
+    expect(await post({})).toEqual({ open: 1, alerts: 1 });
+    // Still open: a change updates it in place without an alert.
+    expect(await post({ body: "Halfway" })).toEqual({ open: 1, alerts: 1 });
+    await dismiss(owner);
+    expect(await post({ body: "Halfway" })).toEqual({ open: 0, alerts: 1 });
+    let alerts = 1;
+    let content: Record<string, unknown> = { body: "Halfway" };
+    for (const change of [
+      { body: "Failed" },
+      { title: "Build failed" },
+      { subtitle: "Billing" },
+      { facts: [{ label: "Tests", value: "3 failed" }] },
+      { link: { url: "https://example.test/build", label: "Open build" } },
+      { urgency: "time_sensitive" },
+    ]) {
+      content = { ...content, ...change };
+      alerts += 1;
+      expect(await post(content)).toEqual({ open: 1, alerts });
+      const [item] = await openItems(owner);
+      expect(item).toMatchObject({ ...change, unread: true, status: "open" });
+      await dismiss(owner);
+      expect(await post(content)).toEqual({ open: 0, alerts });
+    }
+    // Less urgent is nothing new to read.
+    expect(await post({ ...content, urgency: "normal" })).toEqual({ open: 0, alerts });
+  });
+
+  test("an item that opens again drops the snooze it was dismissed with", async () => {
+    if (!client) return;
+    const owner = await person("snoozed");
+    const { id } = await chat(owner, "snoozed");
+    await note(owner, id, null, { key: "k", title: "Started" });
+    const [item] = await openItems(owner);
+    await updateInboxItemAttention(db(), {
+      itemId: item!.id,
+      accountId: owner.scope.accountId,
+      subjectId: owner.subjectId,
+      snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+      dismissed: true,
+    });
+    await note(owner, id, null, { key: "k", title: "Failed" });
+    expect(await openItems(owner)).toMatchObject([{ title: "Failed", snoozedUntil: null }]);
+  });
+
+  test("a reply is new even in the same words; a paused goal and a question follow the rule", async () => {
+    if (!client) return;
+    const owner = await person("kinds");
+    const { id } = await chat(owner, "kinds");
+    const open = async (kind: string, key: string, title: string, details = {}) => {
+      const [row] = await owned!.admin<Array<{ outcome: string }>>`
+        select opengeni_private.open_inbox_item_v2(
+          ${owner.scope.accountId}::uuid, ${owner.scope.workspaceId}::uuid, ${id}::uuid,
+          ${owner.subjectId}, ${kind}, ${key}, ${title}, '', 'normal', '[]'::jsonb,
+          ${owned!.admin.json(details)}::jsonb) as outcome`;
+      return row!.outcome;
+    };
+    expect(await open("reply", "reply", "Done.", { replySequence: 5 })).toBe("opened");
+    await owned!
+      .admin`select opengeni_private.mark_inbox_item_event_v1(${id}, 'reply', 'reply', 5)`;
+    await dismiss(owner);
+    expect(await open("reply", "reply", "Done.", { replySequence: 5 })).toBe("still_dismissed");
+    expect(await open("reply", "reply", "Done.", { replySequence: 9 })).toBe("opened");
+    for (const kind of ["goal_paused", "question", "approval"]) {
+      expect(await open(kind, "one", "Which way?")).toBe("opened");
+      expect(await open(kind, "one", "Which way now?")).toBe("updated");
+      await dismiss(owner);
+      expect(await open(kind, "one", "Which way now?")).toBe("still_dismissed");
+      expect(await open(kind, "one", "Left or right?")).toBe("opened");
     }
   });
 });

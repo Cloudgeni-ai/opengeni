@@ -1,7 +1,9 @@
 // Reaching the person the calling turn works for. A notification is a session event:
 // it stays in the timeline, reaches webhook subscribers, opens an item in the
 // person's inbox and, when new, alerts their phones. Posting the same key again
-// updates that item in place without a new alert. Agents can withdraw their own
+// updates that item in place without a new alert; once the person dismissed it,
+// changed content opens it again and an unchanged repeat stays dismissed (the
+// database decides, and notify_user reports which). Agents can withdraw their own
 // notifications and, as the person allows, tidy others' or look after the whole
 // inbox (see, snooze and dismiss any item) — but never answer a question or
 // decide an approval on the person's behalf.
@@ -31,6 +33,7 @@ import {
   dismissInboxNotification,
   getInboxTidyPolicy,
   getManagedUserByEmail,
+  readInboxNoticeOutcome,
   readWorkspacePeople,
   workspacePersonId,
   type WorkspacePerson,
@@ -42,6 +45,7 @@ import {
   listWorkspaceMembers,
   updateInboxItemAttention,
   type InboxItemRow,
+  type InboxNoticeOutcome,
 } from "@opengeni/db";
 import { appendAndPublishEvents, appendAndPublishTurnEventsFenced } from "@opengeni/events";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -209,13 +213,32 @@ export function agentNotificationKey(key: string): string {
   return parsed;
 }
 
+/** Why a post reached nobody, for the agent that made it; empty when it did. */
+function undelivered(target: string | null, outcome: InboxNoticeOutcome | null) {
+  if (target === null) return { undeliveredReason: "no_human_recipient" };
+  if (outcome === "still_dismissed") {
+    return {
+      undeliveredReason: "dismissed_unchanged",
+      note: "They dismissed this notification and nothing in it changed, so it stays dismissed and they were not alerted.",
+    };
+  }
+  if (outcome === null) {
+    return {
+      undeliveredReason: "not_in_inbox",
+      note: "It is in this session's timeline, but it did not reach their inbox.",
+    };
+  }
+  return {};
+}
+
 export function registerNotificationTools(input: RegisterNotificationToolsInput): void {
   const { server, deps, grant, sessionId, authorize, attempt, json } = input;
 
   const appendOwn = async (
     events: Array<{ type: string; payload: unknown }>,
-  ): Promise<Array<{ id: string }>> => {
+  ): Promise<{ id: string | null; outcome: InboxNoticeOutcome | null }> => {
     const claims = attempt();
+    let outcome: InboxNoticeOutcome | null = null;
     const appended = await appendAndPublishTurnEventsFenced(
       deps.db,
       deps.bus,
@@ -225,11 +248,22 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
       claims.callerExecutionGeneration,
       claims.callerAttemptId,
       events as Parameters<typeof appendAndPublishTurnEventsFenced>[7],
+      undefined,
+      {
+        rowProjection: "event",
+        mutate: async () => true,
+        // What the inbox made of the post, read in the transaction that wrote it.
+        project: async (tx, _fence, inserted) => {
+          outcome = null;
+          const posted = inserted.find((event) => event.type === "session.notification.posted");
+          if (posted) outcome = await readInboxNoticeOutcome(tx, posted.id);
+        },
+      },
     );
     if (!appended.accepted) {
       throw new ToolRefusal("The calling turn was replaced before the notification committed.");
     }
-    return appended.events;
+    return { id: appended.events[0]?.id ?? null, outcome };
   };
 
   server.registerTool(
@@ -239,7 +273,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         "Notify the person who owns this session: it goes to their inbox and, when new, to their phone. It always links back to this point in this session, so never add a link to the session yourself.",
         "Use it sparingly, for something they would want to know while away: a long task finished, a result is ready, or you are blocked on them. Questions and approvals already reach them; don't duplicate those.",
         "Write it like a good phone notification. title: what happened, a few words ('Release 2.4 is live'). subtitle (optional): what it's about ('Billing service'). message (optional): one or two short sentences or up to four '- ' bullets; **bold**, `code` and [links](https://…) render in the inbox and become plain text on the lock screen. facts (optional): up to four short label/value pairs for the numbers that matter ('Tests' / '412 passed'). link (optional): one https place outside the session worth opening, such as a pull request or dashboard. Keep secrets out.",
-        "Give each notification a stable key: posting the same key again updates it in place without a new alert (for progress such as '7 of 10 done'). urgency time_sensitive breaks through Focus on their phone; use it only for what cannot wait. Withdraw it with notification_withdraw when it no longer applies.",
+        "Give each notification a stable key: posting the same key again updates it in place without a new alert (for progress such as '7 of 10 done'). If they dismissed it, changed content brings it back and alerts them again, and an unchanged repeat stays dismissed. urgency time_sensitive breaks through Focus on their phone; use it only for what cannot wait. Withdraw it with notification_withdraw when it no longer applies.",
         "recipient (optional): notify another member of this workspace instead, by their person id (as another tool result gave it), email or name. They see who it came from (the person this session works for). It only reaches people who allow other members' agents to notify them; otherwise you get an error saying so. Don't retry then: tell the person you work for.",
       ].join(" "),
       inputSchema: {
@@ -354,17 +388,19 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         );
       }
       const payload = parsed.data;
-      const [posted] = await appendOwn([{ type: "session.notification.posted", payload }]);
+      const { id: postedEventId, outcome } = await appendOwn([
+        { type: "session.notification.posted", payload },
+      ]);
       // No person owns this session (a key or service started it): Opengeni
       // notifies nobody itself, but an integration subscribed to notifications
       // through a webhook receives it and delivers it. Runs of an ownerless
       // scheduled task are not offered this tool at all.
       const handedToIntegration =
-        target === null && posted
+        target === null && postedEventId
           ? (await countWebhookDeliveriesForEvent(deps.db, {
               accountId: grant.accountId,
               workspaceId: grant.workspaceId,
-              eventId: posted.id,
+              eventId: postedEventId,
             })) > 0
           : false;
       return json({
@@ -377,11 +413,11 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
               note: "No person owns this session, so no one was notified directly. The notification was handed to the integration that delivers this workspace's notifications; don't retry it or report it as failed.",
             }
           : {
-              delivered: target !== null,
-              ...(target === null ? { undeliveredReason: "no_human_recipient" } : {}),
+              delivered: outcome !== null && outcome !== "still_dismissed",
+              ...undelivered(target, outcome),
             }),
         ...(member ? { recipient: member.label, recipientId: member.personId } : {}),
-        updatedInPlace: Boolean(existing),
+        updatedInPlace: outcome === "updated",
       });
     },
   );

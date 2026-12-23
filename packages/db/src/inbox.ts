@@ -350,6 +350,39 @@ export async function dismissInboxNotification(
   return Boolean(row?.id);
 }
 
+/**
+ * What the inbox made of a posted notification (2144): it opened (again) and
+ * alerts, opened without a new alert (a schedule's repeated or late note),
+ * changed an open item in place, or repeated one the person had dismissed.
+ */
+export type InboxNoticeOutcome = "opened" | "opened_quietly" | "updated" | "still_dismissed";
+
+const INBOX_NOTICE_OUTCOMES: ReadonlySet<string> = new Set<InboxNoticeOutcome>([
+  "opened",
+  "opened_quietly",
+  "updated",
+  "still_dismissed",
+]);
+
+/**
+ * The outcome of the notification event just inserted in this transaction.
+ * Null when it reached no inbox item (nobody to notify, a member who doesn't
+ * allow it, or an inbox write that failed).
+ */
+export async function readInboxNoticeOutcome(
+  tx: Database,
+  eventId: string,
+): Promise<InboxNoticeOutcome | null> {
+  const [row] = await rawRows<{ value: string | null }>(
+    tx,
+    sql`select current_setting('opengeni.inbox_notice_outcome', true) as value`,
+  );
+  const [postedId, outcome] = (row?.value ?? "").split(":");
+  return postedId === eventId && outcome && INBOX_NOTICE_OUTCOMES.has(outcome)
+    ? (outcome as InboxNoticeOutcome)
+    : null;
+}
+
 export type InboxTidyPolicyValue = "own_sessions" | "any_agent" | "full_access";
 
 export async function getInboxTidyPolicy(

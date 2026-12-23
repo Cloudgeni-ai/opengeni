@@ -1866,6 +1866,17 @@ chats retain that intent; an accepted occurrence retains its exact catalog.
 Ordinary `notify_user` notifications reach the calling turn's initiating human,
 not the destination chat's creator. A turn with no human has no default recipient.
 
+An inbox item posted again under the same key follows one rule for every kind
+(`opengeni_private.inbox_item_reopens_v1`, migration 2144): a settled or
+withdrawn item opens again; one the person dismissed opens again, unread and
+with its alert, exactly when there is something new to read or it became
+time-sensitive; an unchanged repeat stays dismissed; an open item changes in
+place without an alert. The database decides under the item's row lock and
+leaves the outcome of a posted notification in the transaction-local setting
+`opengeni.inbox_notice_outcome`, which `notify_user` reads before the post
+commits, so an agent is never told that a hidden post was delivered. Each reply
+is a new message, even in the same words.
+
 A schedule's notes to that person form one thread (`schedule:<task id>`,
 migrations 1954-1957): the thread is the posting turn's timed, manual or first
 run, or else the run the scheduler started the chat for, while no later run of

@@ -12,6 +12,7 @@ import {
   listInboxItems,
   listSessionEvents,
   setMemberNotificationsAllowed,
+  updateInboxItemAttention,
   type DbClient,
   type InboxItemRow,
 } from "@opengeni/db";
@@ -255,6 +256,46 @@ describe("notifying another member of the workspace", () => {
     await call("notification_withdraw", { key: "review", recipient: "Bea" });
     expect(await inboxOf(bea)).toEqual([]);
     expect((await inboxOf(ada)).map((item) => item.title)).toEqual(["Review sent to Bea"]);
+  });
+
+  test("a repost after a dismissal says whether it reached them", async () => {
+    if (!shared) return;
+    const { scope, ada, notify, inboxOf } = await setup();
+    const post = { title: "Deploy", message: "Started", key: "deploy" };
+    const dismiss = async () => {
+      const [item] = await inboxOf(ada);
+      await updateInboxItemAttention(client.db, {
+        itemId: item!.id,
+        accountId: scope.accountId,
+        subjectId: ada,
+        dismissed: true,
+      });
+    };
+    expect(await notify(post)).toEqual({
+      ok: true,
+      key: "deploy",
+      delivered: true,
+      updatedInPlace: false,
+    });
+    expect(await notify({ ...post, message: "Halfway" })).toMatchObject({
+      delivered: true,
+      updatedInPlace: true,
+    });
+    await dismiss();
+    expect(await notify({ ...post, message: "Halfway" })).toMatchObject({
+      ok: true,
+      delivered: false,
+      undeliveredReason: "dismissed_unchanged",
+      updatedInPlace: false,
+    });
+    expect(await inboxOf(ada)).toEqual([]);
+    expect(await notify({ ...post, message: "Failed" })).toMatchObject({
+      delivered: true,
+      updatedInPlace: false,
+    });
+    expect((await inboxOf(ada)).map((item) => [item.body, item.unread])).toEqual([
+      ["Failed", true],
+    ]);
   });
 
   test("the inbox itself refuses an event for a member who has not allowed it", async () => {
