@@ -519,6 +519,22 @@ describe("a turn for somebody who may change only their own private logins", () 
     const inTask = await succeed("secret_save", { ...login("This task", "x"), saveTo: "task" });
     await succeed("secret_save", { ...login("This task", "y"), saveTo: "task", mode: "update" });
 
+    // A colleague saved this one in the same chat's task vault.
+    const theirs = await succeed("secret_save", { ...login("Theirs", "x"), saveTo: "task" });
+    const saved = async () => {
+      const [item] = await shared.admin`select * from vault_items where id = ${theirs.item.id}`;
+      return JSON.stringify(item);
+    };
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update vault_items set created_by_subject_id = ${`user:${crypto.randomUUID()}`}
+        where id = ${theirs.item.id}`;
+    });
+    const before = await saved();
+    await refused("secret_save", { ...login("Theirs", "y"), saveTo: "task" });
+    await refused("secret_save", { ...login("Theirs", "y"), saveTo: "task", mode: "update" });
+    expect(await saved()).toBe(before);
+
     const deployKey = formatSecretReference({ itemId: teamItem.item.id });
     await refused("secret_save", { ...login("New", "x"), saveTo: "workspace" });
     await refused("secret_save", { ...login("New", "x"), vault: "Team" });
@@ -614,6 +630,18 @@ test("a turn a service started for a person follows that person", async () => {
   });
   expect((await turn.call("goal_set", goal)).text).toBe(refusal("manage goals"));
   expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
+});
+
+test("a turn that records no person follows who started it", async () => {
+  const turn = await turnFor({ permissions: without("goals:manage") });
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update session_turns set initiating_human_subject_id = null
+      where id = ${turn.attempt.turnId}`;
+  });
+  expect((await turn.call("goal_set", goal)).text).toBe(refusal("manage goals"));
+  await turn.setPermissions(MEMBER);
+  expect((await turn.call("goal_set", goal)).isError).toBe(false);
 });
 
 test("asking again during a long response keeps the limit", async () => {
