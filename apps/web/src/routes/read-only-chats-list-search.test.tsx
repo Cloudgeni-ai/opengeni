@@ -24,7 +24,7 @@ const listSessionSummaryPage = mock(async (_workspace: string, request: { search
   ),
   nextCursor: null,
 }));
-const context = { client: { listSessionSummaryPage }, clientConfig: {} };
+const context = { client: { listSessionSummaryPage }, clientConfig: {}, workspaces: [] };
 const AppContextModule = await import("@opengeni/react/app/app-context");
 mock.module("@opengeni/react/app/app-context", () => ({
   ...AppContextModule,
