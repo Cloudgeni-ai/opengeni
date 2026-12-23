@@ -15,7 +15,7 @@ import {
   type DocumentSelection,
 } from "../src/artifacts-document";
 import {
-  breakableCellText,
+  breakableCellRuns,
   displayFontFamily,
   fittedTableLayout,
 } from "../src/components/artifacts/document-editor/display-style";
@@ -219,13 +219,34 @@ describe("artifact document surface", () => {
   test("lets a long token in a table cell break without changing its text", async () => {
     const url = "https://example.com/reports/2026/0123456789abcdef";
     const text = `See ${url} and ${url}, a counterrevolutionary word`;
-    const pieces = breakableCellText(text);
+    const pieces = breakableCellRuns([text])[0]!;
     expect(pieces.join("")).toBe(text);
     // No unbreakable stretch is longer than an ordinary word.
     expect(Math.max(...pieces.flatMap((piece) => piece.split(" ")).map((s) => s.length))).toBe(20);
-    for (const plain of ["", "Taylor", "a counterrevolutionary word", "漢字".repeat(20)]) {
-      expect(breakableCellText(plain)).toEqual([plain]);
+    // Joined letters and scripts the browser breaks itself are left alone.
+    for (const plain of [
+      "",
+      "Taylor",
+      "a counterrevolutionary word",
+      "漢字".repeat(20),
+      "ا".repeat(30),
+      "ก".repeat(30),
+    ]) {
+      expect(breakableCellRuns([plain])).toEqual([[plain]]);
     }
+    expect(breakableCellRuns(["идентификаторзаписижурнала"])).toEqual([
+      ["идентификато", "рзаписижурна", "ла"],
+    ]);
+    // A combining mark stays with its letter.
+    expect(breakableCellRuns(["e\u0301".repeat(24)])).toEqual([
+      ["e\u0301".repeat(12), "e\u0301".repeat(12)],
+    ]);
+    // A token styled in parts breaks as one; the second run starts at a break.
+    expect(breakableCellRuns(["0123456789ab", "cdef0123456789", " end"])).toEqual([
+      ["0123456789ab"],
+      ["", "cdef01234567", "89"],
+      [" end"],
+    ]);
 
     const document = Document.create();
     document.blocks.addTable([[text, "Short"]], { columnWidthsPt: [400, 50], widthPt: 450 });
@@ -240,15 +261,26 @@ describe("artifact document surface", () => {
 
   test("scrolls a table at its authored width when its columns can't stay readable", () => {
     // The test DOM drops min(), so check the value: below this width the table scrolls.
-    const scrollsBelow = (cells: string[], style: { columnWidthsPt?: number[]; widthPt: number }) =>
-      fittedTableLayout({ rows: [cells.map((text) => [{ text, style: {} }])], style }).minWidth;
+    const scrollsBelow = (
+      cells: string[],
+      style: { columnWidthsPt?: number[]; widthPt: number },
+      contentWidthsPt?: number[],
+    ) =>
+      fittedTableLayout(
+        { rows: [cells.map((text) => [{ text, style: {} }])], style },
+        contentWidthsPt,
+      ).minWidth;
     // 30% of 225, the 54pt minimum, and the authored 45.
     expect(scrollsBelow(["a", "b", "c"], { columnWidthsPt: [225, 180, 45], widthPt: 450 })).toBe(
       "min(450pt, calc((167pt - 100%) * 9999))",
     );
-    // A long word needs its own width: 16 letters at 6.05pt plus 12pt padding.
+    // A column whose text was measured wider than that needs the measured width.
     expect(
-      scrollsBelow(["Responsibilities", "b"], { columnWidthsPt: [225, 225], widthPt: 450 }),
+      scrollsBelow(
+        ["Responsibilities", "b"],
+        { columnWidthsPt: [225, 225], widthPt: 450 },
+        [109, 20],
+      ),
     ).toBe("min(450pt, calc((177pt - 100%) * 9999))");
     // Without column widths the authored total is shared equally.
     expect(scrollsBelow(["a", "b", "c", "d"], { widthPt: 240 })).toBe(

@@ -3,9 +3,12 @@ import {
   type CSSProperties,
   Fragment,
   type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
   memo,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import { cn } from "../../../lib/cn";
 import { useOpenGeniText } from "../../../messages/runtime";
@@ -17,7 +20,12 @@ import {
   stabilizeCaretAfterTrailingNewline,
   syncTrailingBreak,
 } from "./caret";
-import { breakableCellText, displayFontFamily, fittedTableLayout } from "./display-style";
+import {
+  breakableCellRuns,
+  displayFontFamily,
+  fittedTableLayout,
+  measureColumnContentPt,
+} from "./display-style";
 import {
   type DocumentViewBlock,
   type DocumentViewChange,
@@ -338,7 +346,9 @@ function DocumentTableView({
   table: DocumentViewTable;
   viewBlockId: string;
 }) {
-  const layout = useMemo(() => fittedTableLayout(table), [table]);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const contentWidthsPt = useColumnContentWidths(tableRef, table);
+  const layout = useMemo(() => fittedTableLayout(table, contentWidthsPt), [table, contentWidthsPt]);
   const headerColor = tableHeaderTextColor(table.style.headerFill);
   return (
     <div
@@ -347,6 +357,7 @@ function DocumentTableView({
       className="w-full max-w-full overflow-x-auto py-2"
     >
       <table
+        ref={tableRef}
         className="w-full border-collapse text-left"
         style={{
           fontSize: "0.92em",
@@ -371,6 +382,7 @@ function DocumentTableView({
               {row.map((cell, columnIndex) => {
                 const header = rowIndex < (table.style.headerRows ?? 0);
                 const Cell = header ? "th" : "td";
+                const pieces = breakableCellRuns(cell.map((run) => run.text));
                 return (
                   <Cell
                     // Column position is its identity in the document table model.
@@ -390,7 +402,7 @@ function DocumentTableView({
                       // Run position is stable within the immutable cell projection.
                       // oxlint-disable-next-line react/no-array-index-key
                       <span key={index} style={toRunStyle(run.style)}>
-                        {breakableCellText(run.text).map((piece, pieceIndex) => (
+                        {pieces[index]!.map((piece, pieceIndex) => (
                           // Piece position is stable within the immutable run.
                           // oxlint-disable-next-line react/no-array-index-key
                           <Fragment key={pieceIndex}>
@@ -409,6 +421,43 @@ function DocumentTableView({
       </table>
     </div>
   );
+}
+
+/** Measured before paint, and again once hidden text is shown or its fonts have loaded. */
+function useColumnContentWidths(
+  tableRef: RefObject<HTMLTableElement | null>,
+  table: DocumentViewTable,
+): number[] | undefined {
+  const [widths, setWidths] = useState<number[]>();
+  useLayoutEffect(() => {
+    const element = tableRef.current;
+    if (!element) return;
+    let measured = false;
+    const measure = () => {
+      const next = measureColumnContentPt(element);
+      measured = next.some((width) => width > 0);
+      setWidths((current) =>
+        current?.length === next.length && current.every((width, index) => width === next[index])
+          ? current
+          : next,
+      );
+    };
+    measure();
+    const fonts = element.ownerDocument.fonts;
+    fonts?.addEventListener?.("loadingdone", measure);
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            if (!measured) measure();
+          });
+    observer?.observe(element);
+    return () => {
+      fonts?.removeEventListener?.("loadingdone", measure);
+      observer?.disconnect();
+    };
+  }, [table, tableRef]);
+  return widths;
 }
 
 /** Choose a theme-independent header color only when both light and dark backdrops allow one. */

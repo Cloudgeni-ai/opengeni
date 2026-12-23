@@ -30,52 +30,58 @@ function genericFor(name: string): string {
   return "sans-serif";
 }
 
-const LONG_TOKEN = /[!-~\u00c0-\u024f]{21,}/g;
-const LONG_TOKEN_PIECE = /.{1,12}/g;
+/**
+ * Text of scripts whose letters stand alone, so a line may break between any
+ * two. Others keep the browser's own breaks: it knows Thai or Japanese ones,
+ * and an extra break would disconnect joined letters such as Arabic.
+ */
+const LONG_TOKEN =
+  /(?:[!-~]|\p{Script=Latin}|\p{Script=Cyrillic}|\p{Script=Greek}|\p{Script=Armenian}|\p{Script=Georgian}|\p{Script=Hebrew}|\p{M}){21,}/gu;
+/** Combining marks stay with their letter. */
+const LONG_TOKEN_PIECE = /(?:.\p{M}*){1,12}/gu;
 
 /**
- * Cell text split where a line may break inside a long token (a URL or an id),
- * so one token can't push a table past its space. Ordinary words stay whole:
- * a column still widens for its longest word.
+ * Each text run of a cell, split where a line may break inside a long token (a
+ * URL or an id), so one token can't push a table past its space. A token may
+ * span runs; a break at the start of a run gives it an empty first piece.
+ * Ordinary words stay whole: a column still widens for its longest word.
  */
-export function breakableCellText(text: string): string[] {
-  const pieces: string[] = [];
-  let end = 0;
-  for (const token of text.matchAll(LONG_TOKEN)) {
-    const [first = "", ...rest] = token[0].match(LONG_TOKEN_PIECE) ?? [];
-    // Text between two tokens belongs to the piece before it, or starts the first.
-    const between = text.slice(end, token.index);
-    if (pieces.length > 0) {
-      pieces[pieces.length - 1] += between + first;
-      pieces.push(...rest);
-    } else {
-      pieces.push(between + first, ...rest);
+export function breakableCellRuns(runs: readonly string[]): string[][] {
+  const breaks: number[] = [];
+  for (const token of runs.join("").matchAll(LONG_TOKEN)) {
+    let offset = token.index;
+    for (const piece of token[0].match(LONG_TOKEN_PIECE) ?? []) {
+      if (offset > token.index) breaks.push(offset);
+      offset += piece.length;
     }
-    end = token.index + token[0].length;
   }
-  const tail = text.slice(end);
-  if (pieces.length === 0) return [tail];
-  pieces[pieces.length - 1] += tail;
-  return pieces;
+  let start = 0;
+  return runs.map((text) => {
+    const from = start;
+    start += text.length;
+    const cuts = breaks.filter((offset) => offset >= from && offset < start);
+    return [from, ...cuts].map((cut, index) =>
+      text.slice(cut - from, (cuts[index] ?? start) - from),
+    );
+  });
 }
 
 /** A column is not fitted below this width, or below this share of its authored width. */
 const MIN_FITTED_COLUMN_PT = 54;
 const MIN_FITTED_COLUMN_SHARE = 0.3;
-/** Typical letter width relative to the font size. The browser still never cuts a word. */
-const LETTER_WIDTH_EM = 0.55;
-const DEFAULT_FONT_PT = 11;
-/** Text without a break opportunity: no space or hyphen, and no East Asian text. */
-const UNBROKEN_TEXT = /[^\s\-\u2e80-\ud7ff\uf900-\uffef]+/g;
 
 /**
  * Limits and columns for a full-width table, so it fits the space it is shown
  * in and never exceeds its authored width. Columns keep their proportions
  * unless a word needs more room. A table without room for readable columns
  * keeps its authored width and scrolls.
+ * `contentWidthsPt` is the narrowest each column's text gets, as measured.
  * Display only: the document keeps its authored widths.
  */
-export function fittedTableLayout(table: Pick<DocumentViewTable, "rows" | "style">): {
+export function fittedTableLayout(
+  table: Pick<DocumentViewTable, "rows" | "style">,
+  contentWidthsPt: readonly number[] = [],
+): {
   maxWidth: string | undefined;
   minWidth: string | undefined;
   columns: string[] | undefined;
@@ -86,7 +92,10 @@ export function fittedTableLayout(table: Pick<DocumentViewTable, "rows" | "style
     columnWidthsPt ?? Array.from({ length: columnCount }, () => (widthPt ?? 0) / columnCount);
   const total = widths.reduce((sum, width) => sum + width, 0);
   const needed = Math.ceil(
-    widths.reduce((sum, width, column) => sum + readableColumnWidth(table, column, width), 0),
+    widths.reduce((sum, width, column) => {
+      const readable = Math.max(MIN_FITTED_COLUMN_PT, width * MIN_FITTED_COLUMN_SHARE);
+      return sum + Math.max(Math.min(width, readable), contentWidthsPt[column] ?? 0);
+    }, 0),
   );
   return {
     maxWidth: widthPt ? `${widthPt}pt` : undefined,
@@ -100,25 +109,25 @@ export function fittedTableLayout(table: Pick<DocumentViewTable, "rows" | "style
   };
 }
 
-function readableColumnWidth(
-  table: Pick<DocumentViewTable, "rows" | "style">,
-  column: number,
-  authored: number,
-): number {
-  let longestWord = 0;
+const PT_PER_CSS_PX = 0.75;
+
+/** The narrowest each column of a shown table gets without cutting a word. */
+export function measureColumnContentPt(table: HTMLTableElement): number[] {
+  const { width, minWidth } = table.style;
+  const scrollLeft = table.parentElement?.scrollLeft ?? 0;
+  table.style.width = "1px";
+  table.style.minWidth = "0";
+  const widths: number[] = [];
   for (const row of table.rows) {
-    for (const run of row[column] ?? []) {
-      const letterWidth = (run.style.fontSizePt ?? DEFAULT_FONT_PT) * LETTER_WIDTH_EM;
-      for (const piece of breakableCellText(run.text)) {
-        for (const word of piece.match(UNBROKEN_TEXT) ?? []) {
-          longestWord = Math.max(longestWord, word.length * letterWidth);
-        }
-      }
+    if (row.cells.length <= widths.length) continue;
+    widths.length = 0;
+    // offsetWidth is rounded, so one pixel more is always enough.
+    for (const cell of row.cells) {
+      widths.push(cell.offsetWidth && (cell.offsetWidth + 1) * PT_PER_CSS_PX);
     }
   }
-  const padding = 2 * (table.style.cellPaddingPt ?? 6);
-  return Math.min(
-    authored,
-    Math.max(MIN_FITTED_COLUMN_PT, authored * MIN_FITTED_COLUMN_SHARE, longestWord + padding),
-  );
+  table.style.width = width;
+  table.style.minWidth = minWidth;
+  if (table.parentElement) table.parentElement.scrollLeft = scrollLeft;
+  return widths;
 }
