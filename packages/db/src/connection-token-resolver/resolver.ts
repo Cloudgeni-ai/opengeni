@@ -43,6 +43,7 @@ import {
   ConnectionNotRefreshableError,
   ConnectionRefreshHttpError,
   isPermanentRefreshError,
+  refreshRefusal,
   stringRecord,
   stringValue,
 } from "./oauth-refresh";
@@ -748,9 +749,10 @@ async function refreshAutoConnectedCredential(
     return await refreshIdJagConnectionCredential(db, settings, cred, ref, transport ?? {});
   } catch (error) {
     if (error instanceof IdJagExchangeError)
-      throw new ConnectionRefreshHttpError(
+      throw refreshRefusal(
         error.httpStatus === 0 ? 503 : error.httpStatus,
         error.oauthErrorCode,
+        { deploymentClient: false },
         error.message,
       );
     throw error;

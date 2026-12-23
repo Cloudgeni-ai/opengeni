@@ -216,10 +216,9 @@ export async function refreshOAuthConnectionCredential(
     throw new ConnectionRefreshHttpError(response.status);
   }
   if (!response.ok) {
-    throw new ConnectionRefreshHttpError(
-      response.status,
-      await readOAuthRefreshErrorCode(response),
-    );
+    throw refreshRefusal(response.status, await readOAuthRefreshErrorCode(response), {
+      deploymentClient: personalGitHub || client?.deploymentClient === true,
+    });
   }
   const payload = await readOAuthTokenResponse(response);
   const accessToken = stringValue(payload.access_token);
@@ -327,15 +326,41 @@ async function readOAuthTokenResponse(response: Response): Promise<Record<string
   return payload;
 }
 
+/** OAuth error codes that say the provider is busy, whatever status carries them. */
+const BUSY_OAUTH_REFRESH_ERRORS = new Set(["slow_down", "temporarily_unavailable", "server_error"]);
+/** Codes that say our client's ID or secret is wrong, not the person's grant. */
+const CLIENT_OAUTH_REFRESH_ERRORS = new Set(["incorrect_client_credentials", "invalid_client"]);
+
+/**
+ * A 4xx answer whose OAuth code says the grant itself was not refused. A busy
+ * provider answers again later. A deployment client's wrong or expired secret
+ * is fixed by the operator for every connection at once, and reconnecting
+ * would use the same secret. A connection's own registered client is
+ * different: when it is refused, only a new sign-in helps.
+ */
+export function refreshRefusal(
+  httpStatus: number,
+  code: string | null,
+  options: { deploymentClient: boolean },
+  message?: string,
+): ConnectionRefreshHttpError {
+  const transient =
+    code !== null &&
+    (BUSY_OAUTH_REFRESH_ERRORS.has(code) ||
+      (options.deploymentClient && CLIENT_OAUTH_REFRESH_ERRORS.has(code)));
+  return new ConnectionRefreshHttpError(
+    transient && httpStatus >= 400 && httpStatus < 500 ? 503 : httpStatus,
+    code,
+    message ?? `connection refresh failed with HTTP ${httpStatus}`,
+  );
+}
+
 // OAuth error codes in a 200 answer that do not mean the person's grant is
 // gone: the provider is busy, or our own client credentials are wrong (a
 // deployment fault that reconnecting cannot fix). They stay transient.
 const TRANSIENT_OAUTH_REFRESH_ERRORS = new Set([
-  "slow_down",
-  "temporarily_unavailable",
-  "server_error",
-  "incorrect_client_credentials",
-  "invalid_client",
+  ...BUSY_OAUTH_REFRESH_ERRORS,
+  ...CLIENT_OAUTH_REFRESH_ERRORS,
 ]);
 
 /**
@@ -425,6 +450,8 @@ type RefreshClient = {
   formEncodedBasic?: boolean;
   /** The workspace's custom API sign-in app (`custom_api_app`). */
   customApiApp?: true;
+  /** The deployment's own client; its secret comes from settings. */
+  deploymentClient?: true;
 };
 
 /**
@@ -538,6 +565,7 @@ function refreshClient(
     ...(client.clientSecret ? { clientSecret: client.clientSecret } : {}),
     authMethod: client.tokenEndpointAuthMethod,
     tokenEndpoint: binding.tokenEndpoint,
+    deploymentClient: true,
   };
 }
 

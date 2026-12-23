@@ -442,11 +442,13 @@ export async function refreshIdJagConnectionCredential(
       scopes,
     });
   } catch (error) {
-    // The organization no longer signs for this person: permanent.
+    // A failed database read or signature is retried on the next use. Only
+    // the organization no longer signing for this person is permanent.
+    if (!(error instanceof AutoConnectUnavailableError)) throw error;
     throw new IdJagExchangeError(
       401,
       "invalid_grant",
-      error instanceof Error ? error.message : "Auto-connect is unavailable",
+      error.message,
     );
   }
   const token = await exchangeIdJag(
