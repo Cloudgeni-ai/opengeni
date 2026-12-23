@@ -52,6 +52,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
           fetch-depth: 0
+          # Every commit and tree; old file contents arrive when read
+          # (scripts/ci/git-blobs.ts).
+          filter: blob:none
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -137,6 +140,7 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.head }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -220,6 +224,7 @@ jobs:
           ref: ${{ needs.plan.outputs.head }}
           # As the fast checks: some unit files read origin/main.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:

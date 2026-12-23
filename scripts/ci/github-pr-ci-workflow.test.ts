@@ -154,6 +154,12 @@ test("PR shared-module tests run the plan's shards through the fast checks' unit
   const checkout = (j: any) => j.steps.find((s: any) => s.uses?.startsWith("actions/checkout@"));
   expect(checkout(job).with).toEqual(checkout(jobs.fast).with);
   expect(checkout(job).with["fetch-depth"]).toBe(0);
+  // Complete history without old file contents, which no job may lack silently:
+  // scripts/ci/git-blobs.ts fetches the ones that are read.
+  for (const j of [jobs.plan, jobs.fast, job]) {
+    expect(checkout(j).with["fetch-depth"]).toBe(0);
+    expect(checkout(j).with.filter).toBe("blob:none");
+  }
   expect(readFileSync("scripts/ci/pr-fast-plan.ts", "utf8")).toContain(
     "prSharedUnitTests: shared.unitTests",
   );
