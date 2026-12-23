@@ -133,6 +133,8 @@ const routinePosture = async () =>
 
 // Earlier syncs cut this title through its number.
 const LONG = `${"y".repeat(108)} (2024)`;
+// ... and could cut one like this at the bracket when adding a number.
+const OPEN = [105, 106].map((length) => `${"y".repeat(length)} (20`);
 
 test("names the previous routine stored stay, and then follow their fields", async () => {
   if (!client) return;
@@ -153,6 +155,9 @@ test("names the previous routine stored stay, and then follow their fields", asy
       field("d4", "- (3)"),
     ]),
     item("case", "Case", [field("upper", "PIN"), field("lower", "pin (2)")]),
+    ...OPEN.map((title, n) =>
+      item(`open-${n}`, "Open", [field("oa", title), field("ob", `${title} (2)`)]),
+    ),
     item("long", "Long", [field("la", LONG), field("lb", `${LONG} (2)`)]),
   ];
   await sync(listing);
@@ -201,12 +206,15 @@ test("names the previous routine stored stay, and then follow their fields", asy
       field("d1", "- (3)"),
     ]),
     item("case", "Case", [field("lower", "pin"), field("upper", "PIN (2)")]),
+    ...OPEN.map((title, n) =>
+      item(`open-${n}`, "Open", [field("ob", title), field("oa", `${title} (2)`)]),
+    ),
     item("long", "Long", [field("lb", LONG), field("la", `${LONG} (2)`)]),
   ]);
   const reversed = await mirrored();
   const rowOf = (rows: string[][]) =>
     Object.fromEntries(rows.map(([name, ref, id]) => [ref, [name, id]]));
-  for (const key of ["door", "dash", "case", "long"]) {
+  for (const key of ["door", "dash", "case", "long", ...OPEN.map((_, n) => `open-${n}`)]) {
     expect(rowOf(reversed[key]!)).toEqual(rowOf(before[key]!));
   }
   expect((await names()).door!.slice(0, 3)).toEqual([

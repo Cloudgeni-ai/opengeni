@@ -13,7 +13,8 @@
 -- as items already are by provider_item_ref:
 --   * A listed field that is already mirrored keeps its stored name while its
 --     listed name differs only in trailing numbers ("pin", "pin (2)",
---     "pin (2) (2)"). Any other rename names it like a new field.
+--     "pin (2) (2)"), whole or cut off partway by the length limit. Any other
+--     rename names it like a new field.
 --   * A new field takes its listed name unless that name is taken or it is
 --     listed as one of several that share a name of which one is mirrored
 --     already; then it takes one above the highest number in use there
@@ -266,7 +267,9 @@ BEGIN
     in_families := in_keys;
     in_stems := '{}';
     FOR i IN 1 .. field_count LOOP
-      in_stems := in_stems || pg_catalog.regexp_replace(in_keys[i], '( \([0-9]+\))+$', '');
+      -- Names are compared without the numbers at their end. The length limit
+      -- can cut anywhere in those, so parts of one and spaces go too.
+      in_stems := in_stems || pg_catalog.regexp_replace(in_keys[i], '( +(\([0-9]*\)?)?)+$', '');
       -- "pin (3)" is a duplicate's number when "pin" and "pin (2)" are listed
       -- too, and otherwise part of the title.
       LOOP
@@ -280,22 +283,9 @@ BEGIN
         in_bases[i] := pg_catalog.left(in_bases[i], -(pg_catalog.length(number_text) + 3));
       END LOOP;
     END LOOP;
-    ex_stems := ARRAY(SELECT pg_catalog.regexp_replace(mirrored.key, '( \([0-9]+\))+$', '')
+    ex_stems := ARRAY(SELECT pg_catalog.regexp_replace(mirrored.key, '( +(\([0-9]*\)?)?)+$', '')
       FROM pg_catalog.unnest(ex_keys) WITH ORDINALITY AS mirrored(key, ordinal)
       ORDER BY mirrored.ordinal);
-    -- A long name can be cut anywhere in its own numbers, here or by an
-    -- earlier sync, with another number after that: whole numbers, parts of
-    -- one and spaces at its end all go.
-    FOR i IN 1 .. field_count LOOP
-      IF pg_catalog.length(in_stems[i]) >= 111 THEN
-        in_stems[i] := pg_catalog.regexp_replace(in_stems[i], '( +(\([0-9]*\)?)?)+$', '');
-      END IF;
-    END LOOP;
-    FOR j IN 1 .. pg_catalog.cardinality(ex_stems) LOOP
-      IF pg_catalog.length(ex_stems[j]) >= 111 THEN
-        ex_stems[j] := pg_catalog.regexp_replace(ex_stems[j], '( +(\([0-9]*\)?)?)+$', '');
-      END IF;
-    END LOOP;
     ex_taken := pg_catalog.array_fill(false, ARRAY[pg_catalog.cardinality(ex_ids)]);
     bound_ids := pg_catalog.array_fill(NULL::uuid, ARRAY[field_count]);
     final_names := pg_catalog.array_fill(NULL::text, ARRAY[field_count]);
@@ -428,8 +418,8 @@ BEGIN
     -- the kinds differ, by the listing's `primaryFieldRef`).
     IF previous_primary IS DISTINCT FROM picked_primary AND EXISTS (
       SELECT 1 FROM vault_item_fields current_field, vault_item_fields picked,
-        LATERAL (SELECT pg_catalog.regexp_replace(current_field.name_key, '( \([0-9]+\))+$', '') AS current_stem,
-          pg_catalog.regexp_replace(picked.name_key, '( \([0-9]+\))+$', '') AS picked_stem) stems
+        LATERAL (SELECT pg_catalog.regexp_replace(current_field.name_key, '( +(\([0-9]*\)?)?)+$', '') AS current_stem,
+          pg_catalog.regexp_replace(picked.name_key, '( +(\([0-9]*\)?)?)+$', '') AS picked_stem) stems
       WHERE current_field.id = previous_primary AND current_field.item_id = item_row.id
         AND picked.id = picked_primary
         AND (((current_field.kind = 'totp') = (picked.kind = 'totp') AND stems.current_stem = stems.picked_stem)
