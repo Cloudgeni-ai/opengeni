@@ -163,6 +163,76 @@ async function queuedDocument() {
   return { accountId, workspaceId, documentId, storage };
 }
 
+for (const newer of ["is still parsing", "has finished"] as const) {
+  test(`an older run that fails for its own reason leaves a newer run alone: it ${newer}`, async () => {
+    const { workspaceId, documentId, storage } = await queuedDocument();
+    const gate = () => {
+      let open!: () => void;
+      return { opened: new Promise<void>((resolve) => (open = resolve)), open: () => open() };
+    };
+    const [older, olderAtWork, parse, newerParsing] = [gate(), gate(), gate(), gate()];
+    const broken = {
+      getObjectBytes: async () => {
+        olderAtWork.open();
+        await older.opened;
+        throw new Error("socket hang up");
+      },
+    } as unknown as ObjectStorage;
+    const services = {
+      parser: {
+        name: "test",
+        parse: async () => {
+          newerParsing.open();
+          await parse.opened;
+          return { text: "Newer text" };
+        },
+      },
+    } as unknown as DocumentServices;
+    const first = indexDocumentNow(client.db, broken, workspaceId, documentId, services);
+    await olderAtWork.opened;
+    const second = indexDocumentNow(client.db, storage, workspaceId, documentId, services);
+    await newerParsing.opened;
+    if (newer === "has finished") {
+      parse.open();
+      expect((await second).status).toBe("ready");
+      older.open();
+      expect((await first).status).toBe("ready");
+    } else {
+      older.open();
+      expect((await first).status).toBe("indexing");
+      parse.open();
+      expect(await second).toMatchObject({ status: "ready", chunkCount: 1 });
+    }
+    const [row] =
+      await shared.admin`SELECT status, error, chunk_count FROM documents WHERE id=${documentId}`;
+    expect(row).toMatchObject({ status: "ready", error: null, chunk_count: 1 });
+    const [revisions] = await shared.admin`SELECT count(*)::int AS count
+      FROM knowledge_entry_revisions r JOIN knowledge_entries e ON e.id=r.entry_id
+      WHERE e.legacy_document_id=${documentId}`;
+    expect(revisions!.count).toBe(1);
+  });
+}
+
+test("a run that fails alone marks the document failed, and a retry recovers it", async () => {
+  const { workspaceId, documentId, storage } = await queuedDocument();
+  const services = {
+    parser: { name: "test", parse: async () => ({ text: "Text" }) },
+  } as unknown as DocumentServices;
+  const broken = {
+    getObjectBytes: async () => Promise.reject(new Error("socket hang up")),
+  } as unknown as ObjectStorage;
+  const failed = await indexDocumentNow(client.db, broken, workspaceId, documentId, services);
+  expect(failed).toMatchObject({ status: "failed", error: "socket hang up" });
+  // Now the original can't be claimed at all: that is told too.
+  await shared.admin`UPDATE documents SET status='queued', error=NULL WHERE id=${documentId}`;
+  await shared.admin`UPDATE files SET status='failed' WHERE id=(SELECT file_id FROM documents WHERE id=${documentId})`;
+  const refused = await indexDocumentNow(client.db, storage, workspaceId, documentId, services);
+  expect(refused.status).toBe("failed");
+  await shared.admin`UPDATE files SET status='ready' WHERE id=(SELECT file_id FROM documents WHERE id=${documentId})`;
+  const retried = await indexDocumentNow(client.db, storage, workspaceId, documentId, services);
+  expect(retried).toMatchObject({ status: "ready", error: null });
+});
+
 test("a run overtaken by a newer run of the same document leaves its result alone", async () => {
   const { workspaceId, documentId, storage } = await queuedDocument();
   let finishFirst!: () => void;

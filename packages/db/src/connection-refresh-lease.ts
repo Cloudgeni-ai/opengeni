@@ -2,22 +2,12 @@ import { sql } from "drizzle-orm";
 import { withConnectionSubjectRls } from "./connection-metadata";
 import type { ConnectionCredentialForBroker } from "./connection-token-resolver";
 import { type Database, isTransactionHandle, rawRows } from "./database";
+import { REFRESH_LEASE_MS, type RefreshLeaseClaim, runRefreshLease } from "./refresh-lease";
 
-/** How long one claim stays exclusive unless it is settled earlier. */
-export const CONNECTION_REFRESH_LEASE_MS = 60_000;
-
-/**
- * The provider is never asked later than this after the claim began, and its
- * answer is not awaited longer. Well under the lease, so a claim that expired
- * has no request of its own left in flight.
- */
-export const CONNECTION_REFRESH_EXCHANGE_DEADLINE_MS = 30_000;
-
-/** Until when an answer that arrived but could not be stored is stored again. */
-const RECORD_DEADLINE_MS = CONNECTION_REFRESH_LEASE_MS - 5_000;
-
-const FIRST_POLL_MS = 100;
-const MAX_POLL_MS = 1_000;
+export {
+  ConnectionRefreshNotAttemptedError,
+  REFRESH_LEASE_MS as CONNECTION_REFRESH_LEASE_MS,
+} from "./refresh-lease";
 
 /** One claim of the right to exchange a connection's refresh token. */
 export type ConnectionRefreshLease = {
@@ -40,114 +30,35 @@ export type ConnectionRefreshLeaseResult =
   /** The connection no longer holds the credential the caller read. */
   | { status: "changed" };
 
-/** The attempt this request would have shared failed; the next use tries again. */
-export class ConnectionRefreshNotAttemptedError extends Error {
-  constructor() {
-    super("Another refresh of this connection just failed");
-    this.name = "ConnectionRefreshNotAttemptedError";
-  }
-}
-
-/**
- * Exchange a rotating refresh token in one process at a time, holding no
- * database connection while the provider answers.
- *
- * The claim is one short transaction that writes an owner, a new generation
- * and an expiry on the connection's row. The provider is called after that
- * commits, and the answer is stored only while the row still carries this
- * owner and generation. Others poll in short transactions of their own, and
- * fail along with the attempt they waited for, so an outage never makes a
- * queue of requests ask the provider one after another.
- *
- * What happens to the lease afterwards:
- * - stored: cleared by the write itself;
- * - refused, no answer, or an unreadable one: released with a short pause
- *   (1, 2, 4, at most 8 seconds) before the token may be sent again. Without
- *   an answer nobody holds a successor of the token, so trying again can only
- *   save the sign-in;
- * - the answer could not be stored: tried again while the lease lasts, since
- *   only this process holds the new token;
- * - the process died: the lease expires and the next use claims it. The dead
- *   claim can no longer store anything (owner and generation) or be waiting
- *   for the provider (CONNECTION_REFRESH_EXCHANGE_DEADLINE_MS).
- *
- * `waitThroughPause: false` is for a caller whose access token still works: it
- * gets ConnectionRefreshNotAttemptedError during a pause instead of waiting.
- */
+/** `runRefreshLease` for one integration connection's OAuth token. */
 export async function withConnectionRefreshLease<R>(
   db: Database,
   credential: ConnectionCredentialForBroker,
   work: ConnectionRefreshLeaseWork<R>,
-  options: { waitThroughPause?: boolean } = {},
+  options: { wait?: boolean } = {},
 ): Promise<ConnectionRefreshLeaseResult> {
   if (isTransactionHandle(db)) {
     throw new Error("A connection token refresh cannot run inside a transaction");
   }
-  let pollMs = FIRST_POLL_MS;
-  // The failures counted when this request first found another attempt running.
-  let failuresBefore: number | undefined;
-  for (;;) {
-    const startedAt = performance.now();
-    const claim = await claimConnectionRefresh(db, credential, failuresBefore);
-    if (claim.status === "changed") return claim;
-    if (claim.status === "failed") throw new ConnectionRefreshNotAttemptedError();
-    if (claim.status === "claimed") {
-      return await settleClaim(db, credential, claim.lease, startedAt, work);
-    }
-    if (claim.status === "held") failuresBefore ??= claim.failures;
-    else if (options.waitThroughPause === false) throw new ConnectionRefreshNotAttemptedError();
-    await sleep(pollMs * (0.5 + Math.random() / 2));
-    pollMs = Math.min(pollMs * 2, MAX_POLL_MS);
-  }
-}
-
-async function settleClaim<R>(
-  db: Database,
-  credential: ConnectionCredentialForBroker,
-  lease: ConnectionRefreshLease,
-  startedAt: number,
-  work: ConnectionRefreshLeaseWork<R>,
-): Promise<ConnectionRefreshLeaseResult> {
-  // Counted from before the claim, so never from later than the lease itself.
-  const elapsed = () => performance.now() - startedAt;
-  const signal = AbortSignal.timeout(
-    Math.max(0, Math.floor(CONNECTION_REFRESH_EXCHANGE_DEADLINE_MS - elapsed())),
+  const result = await runRefreshLease<ConnectionRefreshLease, "changed", R>(
+    {
+      claim: (failuresBefore) => claimConnectionRefresh(db, credential, failuresBefore),
+      exchange: (_lease, signal) => work.exchange(signal),
+      renew: (lease) => renewConnectionRefresh(db, credential, lease),
+      record: work.record,
+      release: (lease, outcome) => releaseConnectionRefresh(db, credential, lease, outcome),
+    },
+    options,
   );
-  let exchanged: R;
-  try {
-    exchanged = await work.exchange(signal);
-  } catch (error) {
-    await releaseConnectionRefresh(db, credential, lease, "failed");
-    throw error;
-  }
-  for (let waitMs = FIRST_POLL_MS; ; waitMs = Math.min(waitMs * 2, MAX_POLL_MS)) {
-    let recorded: boolean;
-    try {
-      recorded = await work.record(lease, exchanged);
-    } catch (error) {
-      if (elapsed() + waitMs >= RECORD_DEADLINE_MS) throw error;
-      await sleep(waitMs);
-      continue;
-    }
-    // Refused because somebody signed in again: that credential needs no lease.
-    if (!recorded) await releaseConnectionRefresh(db, credential, lease, "superseded");
-    return { status: "completed", recorded };
-  }
+  return result.status === "refused"
+    ? { status: result.reason }
+    : { status: "completed", recorded: result.recorded };
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+type ClaimOutcome = RefreshLeaseClaim<ConnectionRefreshLease, "changed">;
 
-type ClaimOutcome =
-  | { status: "claimed"; lease: ConnectionRefreshLease }
-  /** Somebody is asking the provider now. */
-  | { status: "held"; failures?: number }
-  /** An attempt just failed; nobody asks again before the pause is over. */
-  | { status: "paused" }
-  /** The attempt this request waited for failed. */
-  | { status: "failed" }
-  | { status: "changed" };
-
-async function claimConnectionRefresh(
+/** One try at claiming, in a transaction of its own. */
+export async function claimConnectionRefresh(
   db: Database,
   credential: ConnectionCredentialForBroker,
   failuresBefore: number | undefined,
@@ -187,7 +98,7 @@ async function claimConnectionRefresh(
         where id = ${credential.id}::uuid and workspace_id = ${credential.workspaceId}::uuid
         for no key update`,
       );
-      if (!row?.unchanged) return { status: "changed" };
+      if (!row?.unchanged) return { status: "refused", reason: "changed" };
       if (failuresBefore !== undefined && row.failures > failuresBefore) {
         return { status: "failed" };
       }
@@ -200,11 +111,11 @@ async function claimConnectionRefresh(
           refresh_lease_owner = ${owner}::uuid,
           refresh_lease_generation = refresh_lease_generation + 1,
           refresh_lease_expires_at = clock_timestamp()
-            + ${CONNECTION_REFRESH_LEASE_MS} * interval '1 millisecond'
+            + ${REFRESH_LEASE_MS} * interval '1 millisecond'
         where id = ${credential.id}::uuid and workspace_id = ${credential.workspaceId}::uuid
         returning refresh_lease_generation as generation`,
       );
-      if (!claimed) return { status: "changed" };
+      if (!claimed) return { status: "refused", reason: "changed" };
       return {
         status: "claimed",
         lease: { owner, generation: Number(claimed.generation), credentialDigest: row.digest },
@@ -213,7 +124,30 @@ async function claimConnectionRefresh(
   );
 }
 
-/** If this write fails too, the lease simply runs out. */
+async function renewConnectionRefresh(
+  db: Database,
+  credential: ConnectionCredentialForBroker,
+  lease: ConnectionRefreshLease,
+): Promise<boolean> {
+  return await withConnectionSubjectRls(
+    db,
+    credential.workspaceId,
+    credential.subjectId,
+    async (tx) => {
+      const renewed = await rawRows(
+        tx,
+        sql`update connections set refresh_lease_expires_at = clock_timestamp()
+            + ${REFRESH_LEASE_MS} * interval '1 millisecond'
+        where id = ${credential.id}::uuid and workspace_id = ${credential.workspaceId}::uuid
+          and refresh_lease_owner = ${lease.owner}::uuid
+          and refresh_lease_generation = ${lease.generation}
+        returning id`,
+      );
+      return renewed.length > 0;
+    },
+  );
+}
+
 async function releaseConnectionRefresh(
   db: Database,
   credential: ConnectionCredentialForBroker,
@@ -237,5 +171,5 @@ async function releaseConnectionRefresh(
           and refresh_lease_owner = ${lease.owner}::uuid
           and refresh_lease_generation = ${lease.generation}`,
       ),
-  ).catch(() => undefined);
+  );
 }
