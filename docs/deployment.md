@@ -2479,9 +2479,11 @@ names, before the address is looked up. Creating the account, replacing an
 unverified account's password, and sending the verification email then run in
 the API process after the answer, under the same restart behaviour and its own
 1,000-send limit. So the account exists a moment after the answer rather than
-at it, and the rare sign-up whose account creation fails (for example two
-sign-ups for one new address at the same moment) gets the same answer and no
-second email, where it used to get an error.
+at it. Two sign-ups for one new address at the same moment both get their
+link (the one that loses the race to create the account goes again as a
+repeated sign-up, so the newest password wins); a sign-up whose account
+creation fails for another reason, such as a database error, gets the same
+answer and no email, where it used to get an error.
 A reserved `.invalid` address, which reaches no one, is still refused in the
 request.
 

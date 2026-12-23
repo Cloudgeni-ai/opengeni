@@ -760,7 +760,9 @@ enforce can refuse each of them. Turn it on only after the release has rolled
 out everywhere (older processes don't score), and after reviewing shadow
 verdicts. Privacy: the script reads the browser on Heedeo's full collection
 profile (its default), and Heedeo receives the email and address of each new
-signup; mention Heedeo in the privacy policy before turning it on.
+signup, and of each repeated email sign-up for an existing address where email
+verification is required; mention Heedeo in the privacy policy before turning
+it on.
 
 ## Farm signals
 
