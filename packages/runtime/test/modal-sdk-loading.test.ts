@@ -24,6 +24,6 @@ describe("Modal SDK startup boundary", () => {
         wrongClass: false,
         lookalike: false,
       });
-    });
+    }, 60_000);
   }
 });

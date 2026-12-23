@@ -110,10 +110,12 @@ export async function deliverSmtpEmail(
 
   // Loaded on the first SMTP send: installs with another or no email provider
   // never need the library.
-  const [{ default: MailComposer }, { default: SmtpConnection }] = await Promise.all([
+  const library = await Promise.all([
     import("nodemailer/lib/mail-composer"),
     import("nodemailer/lib/smtp-connection"),
-  ]);
+  ]).catch(() => null);
+  if (!library) return refused("smtp_library_unavailable");
+  const [{ default: MailComposer }, { default: SmtpConnection }] = library;
 
   let raw: Buffer;
   try {
