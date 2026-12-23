@@ -110,6 +110,24 @@ MCP source the trigger also holds the subscription arguments the server's
      (default 30; schedules and manual runs never count). Further events wait
      in the inbox and arrive together in the next allowed run. The owner is
      told once, in the automation's chat, each time the guard engages.
+   - *Events nobody worked on*: an event is used up only when a run has worked
+     on it (agent output or a tool call after the event reached the chat). A
+     run that is refused before it starts, or fails before that, gives its
+     events back to the inbox as `held` (migration 2131). They are tried again
+     for 24 hours after they arrived: 5 seconds doubling to 10 minutes while
+     no chat was started, 10 minutes doubling to 4 hours in a new chat after
+     an attempt that left one. A cause that lasts is one run a day in the
+     automation's history, however often its events are tried. After 24 hours,
+     and until the 30-day retention, only a person starts them (Run now or
+     Dismiss on the automation's page, `events.held` in the API). The owner is
+     told at the first refusal when the cause needs a person, and otherwise
+     when the 24 hours are over; the automation pauses itself only when
+     nothing is tried again any more and the same cause is still there. A
+     person's own pause drops the events that were being tried. A run a person
+     stopped, an overlap `skip`, and the rules that leave events out (chain
+     limit, one run per agent, owner-only) use events up. When nobody can tell
+     whether an earlier chat worked on an event, it is used up and its owner
+     is told that it may not have been handled.
    - *Once*: an automation can finish after its first run, whichever trigger
      fires first. "Wake me when X, or at 17:00 anyway" is one once-automation
      with an event trigger and a one-time (or manual) schedule. It is then
