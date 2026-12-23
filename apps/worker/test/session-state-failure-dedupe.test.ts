@@ -1057,6 +1057,92 @@ describe("failSessionAttempt child-terminal identity", () => {
     expect(parentWakeCalls).toHaveLength(1);
   });
 
+  for (const status of ["queued", "failed"]) {
+    test(`drops a named refused update of a ${status} chat, logs and counts it, and goes on`, async () => {
+      const refusedUpdate = { id: "update-1", kind: "child_terminal_result" };
+      const settle = mock(async () => ({
+        action: "refused" as const,
+        turnId: null,
+        events: [{ id: "event-1", type: "system.update.cancelled" }],
+      }));
+      const warn = mock((_message: string, _attributes: unknown) => undefined);
+      const incrementCounter = mock((_counter: unknown) => undefined);
+      const notifyParent = mock(async () => undefined);
+      const publish = mock(async () => undefined);
+      const activities = createSessionStateActivities(
+        async () =>
+          ({
+            db: {},
+            bus: { publish: async () => undefined },
+            settings: {},
+            observability: { warn, incrementCounter },
+            wakeSessionWorkflow: null,
+          }) as any,
+        {
+          requireSession: mock(
+            async () => ({ status, temporalWorkflowId: "session-child-1" }) as any,
+          ),
+          getSessionTurnForAttempt: mock(async () => null),
+          getSessionAttemptActivityRef: mock(async () => null),
+          failSessionWorkBeforeAttemptClaim: settle as any,
+          publishDurableSessionEvents: publish,
+          deliverFailedChildTurnToParent: notifyParent,
+        },
+      );
+      const input = {
+        accountId: "account-1",
+        workspaceId: "workspace-1",
+        sessionId: "child-1",
+        attemptId: "attempt-never-created",
+        workflowId: "session-child-1",
+        preClaimFailureDisposition: "permanent" as const,
+        preClaimFailure: {
+          disposition: "permanent" as const,
+          code: "claim_invariant" as const,
+          errorClass: "TypeError",
+          refusedUpdate,
+        },
+        trigger: { kind: "next" } as const,
+        error: "Agent turn admission failed before attempt claim.",
+      };
+      expect(await activities.failSessionAttempt(input)).toEqual({ action: "stale" });
+      expect(settle).toHaveBeenCalledWith(
+        expect.anything(),
+        "workspace-1",
+        expect.objectContaining({ refusedUpdate }),
+      );
+      const dropped = () =>
+        warn.mock.calls.filter(([message]) => message.startsWith("Dropped a pending update"));
+      expect(dropped()).toHaveLength(1);
+      expect(dropped()[0]![1]).toEqual({
+        sessionId: "child-1",
+        workspaceId: "workspace-1",
+        updateId: "update-1",
+        updateKind: "child_terminal_result",
+        errorClass: "TypeError",
+      });
+      expect(incrementCounter.mock.calls).toEqual([
+        [
+          expect.objectContaining({
+            name: "opengeni_worker_refused_system_updates_total",
+            labels: { kind: "child_terminal_result", error_class: "TypeError" },
+          }),
+        ],
+      ]);
+      expect(publish).toHaveBeenCalledTimes(1);
+      // The chat has not failed, so no failure is reported to its parent here.
+      expect(notifyParent).not.toHaveBeenCalled();
+
+      // The retry finds nothing left to drop: no second line or count.
+      settle.mockImplementation(
+        async () => ({ action: "stale" as const, turnId: null, events: [] }) as any,
+      );
+      expect(await activities.failSessionAttempt(input)).toEqual({ action: "stale" });
+      expect(dropped()).toHaveLength(1);
+      expect(incrementCounter).toHaveBeenCalledTimes(1);
+    });
+  }
+
   test("retries contract skew and records a permanent failure's error class", async () => {
     const enqueue = mock(async () => 1);
     const terminalSettlement = mock(async () => ({

@@ -4,7 +4,7 @@ import {
 } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withWorkspaceRls } from "../database";
+import { type Database } from "../database";
 import { SessionControlConflictError } from "../session-control/errors";
 import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { admitRequestedRepositories } from "../session-resource-removal";
@@ -408,24 +408,4 @@ export async function recordSessionSpawnDenial(
     if (existing) return existing;
   }
   throw new Error("Failed to record session spawn denial");
-}
-
-export async function getSessionSpawnDenialByIdempotencyKey(
-  db: Database,
-  workspaceId: string,
-  createIdempotencyKey: string,
-): Promise<SessionSpawnDenial | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(schema.sessionSpawnDenials)
-      .where(
-        and(
-          eq(schema.sessionSpawnDenials.workspaceId, workspaceId),
-          eq(schema.sessionSpawnDenials.idempotencyKey, createIdempotencyKey),
-        ),
-      )
-      .limit(1);
-    return row ? mapSessionSpawnDenial(row) : null;
-  });
 }

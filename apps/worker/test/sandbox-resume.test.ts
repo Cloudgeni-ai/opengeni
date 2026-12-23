@@ -33,7 +33,7 @@ import {
   commitWarmingToWarm,
   createSession,
   createDb,
-  heartbeatLeaseHolder,
+  heartbeatLeaseHolderStatus,
   initializeSessionStartAtomically,
   markSandboxRestoreVerifying,
   markWarmLeaseInstanceLost,
@@ -191,6 +191,13 @@ afterAll(async () => {
   }
   await shared?.release();
 }, 180_000);
+
+/** Whether the beat extended the lease: false for a stale epoch, a rotation or a lost holder. */
+async function heartbeatLeaseHolder(
+  ...input: Parameters<typeof heartbeatLeaseHolderStatus>
+): Promise<boolean> {
+  return (await heartbeatLeaseHolderStatus(...input)).leaseExtended;
+}
 
 describe("P1.2 resumeBoxForTurn — stateless resume-by-id (local backend, real lease + RLS)", () => {
   test("(1) FLAG-ON slice: spawner wins cold->warming, establishes (box manifest carries the threaded env), commits warm, returns a LIVE session; release -> draining", async () => {

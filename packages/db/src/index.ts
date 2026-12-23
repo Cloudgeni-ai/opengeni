@@ -144,12 +144,6 @@ export {
 } from "./session-stop";
 export { SESSION_STOPPED_REASON, STOP_HOLD_NEW_INTENT_KINDS } from "./session-input-hold";
 export {
-  lockLiveNativeOriginalOriginTx,
-  type ModalNativeLiveOriginScope,
-  type ModalNativeLiveOriginProjection,
-  type ModalNativeLiveOriginResult,
-} from "./modal-native-live-origin";
-export {
   abandonSubscriptionCapacityWakeDelivery,
   acquireSubscriptionOperationLease,
   acquireSubscriptionTurnLease,
@@ -407,7 +401,6 @@ export {
   claimScheduledTaskFire,
   ObsoleteScheduledTaskFire,
   markScheduledTaskTemporalSpecSynced,
-  readScheduledTaskClockRevision,
   SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS,
   type ScheduledTaskFireClaim,
 } from "./scheduled-task-fire-state";

@@ -1853,7 +1853,10 @@ personal-resource grants, fences membership-owned sessions, terminally cancels
 their nonterminal work, and cancels shared-session work whose frozen initiating
 human is the suspended subject. Active realtime modes owned by that subject are
 ended with `authority_revoked`; their connections close and the durable workflow
-wake makes teardown repairable.
+wake makes teardown repairable. Afterwards, an agent's message or Steer sent for
+them is refused, like a message of their own: it is new direction in their name.
+Work already accepted that still names them, such as a child's result or a goal
+in a colleague's chat, runs without their own connections.
 Session, workspace-control, combined live, and interaction SSE connections
 re-resolve the current human access projection before every emitted frame and
 also on the bounded idle timer. A buffered or replayed event therefore fails
@@ -2034,8 +2037,8 @@ wrapped `organization_membership_command_0263`, and the 0275
 ... FOR UPDATE` and took the canonical per-workspace prefix
 (`workspace_inference_controls FOR SHARE` -> `workspaces FOR KEY SHARE`) only
 afterwards. An ordinary workspace writer is forced into the opposite order and
-cannot avoid it: it locks its own `workspaces` row first - AGENTS.md's canonical
-event-write prefix - and only then reaches `managed_accounts` _implicitly_, through
+cannot avoid it: it locks its own `workspaces` row first - the canonical
+event-write prefix in `docs/rules/run-lifecycle.md` - and only then reaches `managed_accounts` _implicitly_, through
 the account foreign-key check of a row it inserts. `sessions`,
 `session_events`, `session_turns`, `session_goals`, and
 `session_system_updates` all reference `managed_accounts`, and an FK check takes

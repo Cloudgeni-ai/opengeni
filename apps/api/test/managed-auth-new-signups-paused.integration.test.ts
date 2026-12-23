@@ -5,7 +5,6 @@ import {
   createDb,
   createOrganizationInvitation,
   ensureManagedAccessForUserWithOrganizationMemberships,
-  ensureOrganizationUserSetupIntent,
   listSelfOrganizationMemberships,
   type DbClient,
 } from "@opengeni/db";
@@ -20,6 +19,7 @@ import {
 } from "../src/auth/managed-auth";
 import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { deriveOrganizationUserSetupToken } from "../src/auth/organization-user-setup";
+import { ensureOrganizationUserSetupIntent } from "../../../packages/db/test/helpers/workspace-rows";
 
 // The launch-load safety switch must refuse every new account while existing
 // humans keep working. Each case runs twice: through the operator runtime
