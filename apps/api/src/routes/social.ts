@@ -19,6 +19,7 @@ import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import {
+  externalActorContinuationForAuthorization,
   requireAccessGrant,
   requireAccessGrantAuthorization,
   requireWorkspaceSettingsGrant,
@@ -31,6 +32,10 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import { boundedLimit } from "../http/common";
 import { completeSocialOAuthCallback, startSocialOAuth } from "../integrations/social-oauth";
+import {
+  oauthBrowserBindingForStart,
+  oauthCallbackBrowser,
+} from "../integrations/oauth-browser-binding";
 import { parseRequestBody, parseRequestJson } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -141,6 +146,9 @@ export function registerSocialRoutes(app: Hono, deps: ApiRouteDeps): void {
         personalOwnershipAllowed,
         requestUrl: c.req.url,
         payload: withDesktopAppReturnPath(c, payload),
+        browserBinding: oauthBrowserBindingForStart(c, settings, access, {
+          externalContinuation: externalActorContinuationForAuthorization(access),
+        }),
       },
     );
     return c.json(OAuthStartResponse.parse(result));
@@ -153,12 +161,17 @@ export function registerSocialRoutes(app: Hono, deps: ApiRouteDeps): void {
         code: c.req.query("code"),
         state: c.req.query("state"),
         error: c.req.query("error"),
+        browser: await oauthCallbackBrowser(c, deps),
         requestUrl: c.req.url,
       },
     );
-    return result.exactReturn
-      ? new Response(null, { status: 302, headers: { location: result.redirectTo } })
-      : c.redirect(result.redirectTo, 302);
+    if (result.exactReturn)
+      return new Response(null, { status: 302, headers: { location: result.redirectTo } });
+    // The console may be served from another origin than this API.
+    const redirectTo = settings.webBaseUrl
+      ? new URL(result.redirectTo, settings.webBaseUrl).toString()
+      : result.redirectTo;
+    return c.redirect(redirectTo, 302);
   });
 
   app.get("/v1/workspaces/:workspaceId/social/posts", async (c) => {

@@ -28,6 +28,7 @@ import {
 } from "./lossless-json";
 import { runIdempotentPersistenceTransaction } from "./persistence-errors";
 import * as schema from "./schema";
+import { sent } from "./sent-together";
 
 export class CodemodeOperationConflictError extends Error {
   readonly code = "codemode_operation_conflict";
@@ -143,111 +144,128 @@ async function admitCodemodeOperation(
       await withRlsContext(
         db,
         { accountId: input.accountId, workspaceId: input.workspaceId },
-        async (scopedDb) =>
-          await scopedDb.transaction(async (tx) => {
-            // Serialize the caller-owned id before testing for an existing row.
-            // Without this fence, two first submissions can both observe absence
-            // and the later insert fails its unique constraint instead of replaying.
-            await tx.execute(sql`
+        async (tx) => {
+          // Serialize the caller-owned id before testing for an existing row.
+          // Without this fence, two first submissions can both observe absence
+          // and the later insert fails its unique constraint instead of replaying.
+          const lockingOperation = sent(
+            tx.execute(sql`
           select pg_advisory_xact_lock(
             hashtextextended(${`codemode-operation:${input.workspaceId}:${call.operationId}`}, 0)
           )
-        `);
-            // A replay of an existing id consumes no budget: it takes the
-            // admission fence without the turn's budget. The operation lock
-            // above keeps the id's absence stable until this transaction ends.
-            const [known] = await tx
+        `),
+          );
+          // A replay of an existing id consumes no budget: it takes the
+          // admission fence without the turn's budget. The operation lock
+          // above keeps the id's absence stable until this transaction ends.
+          const readingKnown = sent(
+            tx
               .select({ operationId: schema.sessionAttemptCodemodeCalls.operationId })
               .from(schema.sessionAttemptCodemodeCalls)
               .where(eq(schema.sessionAttemptCodemodeCalls.operationId, call.operationId))
-              .limit(1);
-            if (!known) {
-              // The budget comes before every row lock. Taken after the shared
-              // admission fence, each submit queued on it would keep the
-              // session, turn and attempt share-locked, and hold off the
-              // session's event appends (which lock those rows for update).
-              await lockTurnBudgetTx(tx, input, call.operationId, budget);
-            }
-            const fence = await lockTurnAttemptAdmissionFenceTx(tx as unknown as Database, input);
-            if (
-              !fence.allowed ||
-              fence.turn.accountId !== input.accountId ||
-              fence.turn.status !== "running"
-            )
-              throw new CodemodeOperationNotExecutableError();
-            const [existing] = await tx
-              .select()
-              .from(schema.sessionAttemptCodemodeCalls)
-              .where(eq(schema.sessionAttemptCodemodeCalls.operationId, call.operationId))
-              .for("update")
-              .limit(1);
-            if (existing) {
-              assertExistingRequest(existing, input, requestDigest);
-              return { operation: mapCodemodeOperation(existing), created: false };
-            }
-            if (known) {
-              // Removed after the first read (its turn's cascade). Nothing to
-              // replay; the next attempt re-reads and takes the budget.
-              throw new CodemodeOperationNotExecutableError();
-            }
-
-            const catalog = await loadVerifiedAttemptToolCatalogTx(tx, {
-              workspaceId: input.workspaceId,
-              attemptId: input.attemptId,
-              digest: call.catalogDigest,
-            });
-            if (!catalog) throw new CodemodeOperationNotExecutableError();
-            if (
-              catalog.accountId !== input.accountId ||
-              catalog.workspaceId !== input.workspaceId ||
-              catalog.sessionId !== input.sessionId ||
-              catalog.turnId !== input.turnId ||
-              catalog.attemptId !== input.attemptId ||
-              catalog.executionGeneration !== input.executionGeneration
-            ) {
-              throw new CodemodeOperationNotExecutableError();
-            }
-            const catalogEntry = catalog.entries.find(
-              (entry) =>
-                entry.identity.serverId === call.identity.serverId &&
-                entry.identity.toolName === call.identity.toolName,
-            );
-            if (!catalogEntry) {
-              throw new CodemodeToolNotInCatalogError();
-            }
-            if (catalogEntry.approval === "human" && input.durableApproval !== true) {
-              throw new CodemodeToolApprovalRequiredError();
-            }
-
-            const room = await readTurnBudgetTx(tx, input, budget);
-            if (room === "full") throw new CodemodeOperationLimitError();
-            if (room === "unsure") return null;
-
-            const [created] = await tx
-              .insert(schema.sessionAttemptCodemodeCalls)
-              .values({
-                operationId: call.operationId,
-                accountId: input.accountId,
+              .limit(1),
+          );
+          await lockingOperation;
+          const [known] = await readingKnown;
+          // A stored catalog never changes, so it is read and verified before
+          // the turn's budget rather than while other calls wait for it.
+          const catalog = known
+            ? null
+            : await loadVerifiedAttemptToolCatalogTx(tx, {
                 workspaceId: input.workspaceId,
-                sessionId: input.sessionId,
-                turnId: input.turnId,
                 attemptId: input.attemptId,
-                executionGeneration: input.executionGeneration,
-                catalogDigest: call.catalogDigest,
-                requestDigest,
-                durableApproval: input.durableApproval === true,
-                serverId: call.identity.serverId,
-                toolName: call.identity.toolName,
-                arguments: call.arguments,
-                callerSubjectId: call.caller.subjectId,
-                ...(input.executionSandboxId
-                  ? { callerExecutionSandboxId: input.executionSandboxId }
-                  : {}),
-              })
-              .returning();
-            if (!created) throw new Error("Failed to create Codemode operation");
-            return { operation: mapCodemodeOperation(created), created: true };
-          }),
+                digest: call.catalogDigest,
+              });
+          // The budget comes before every row lock. Taken after the shared
+          // admission fence, each submit queued on it would keep the session,
+          // turn and attempt share-locked, and hold off the session's event
+          // appends (which lock those rows for update). It lasts until commit,
+          // and everything up to the insert is sent behind it at once.
+          const lockingBudget = known
+            ? null
+            : lockTurnBudgetTx(tx, input, call.operationId, budget);
+          let readingExisting!: ReturnType<typeof lockCodemodeCall>;
+          let readingRoom!: ReturnType<typeof readTurnBudgetTx>;
+          const fencing = sent(
+            lockTurnAttemptAdmissionFenceTx(tx, {
+              ...input,
+              behindLocks: () => {
+                readingExisting = lockCodemodeCall(tx, call.operationId);
+                readingRoom = readTurnBudgetTx(tx, input, budget);
+              },
+            }),
+          );
+          await lockingBudget;
+          const fence = await fencing;
+          if (
+            !fence.allowed ||
+            fence.turn.accountId !== input.accountId ||
+            fence.turn.status !== "running"
+          )
+            throw new CodemodeOperationNotExecutableError();
+          const [existing] = await readingExisting;
+          if (existing) {
+            assertExistingRequest(existing, input, requestDigest);
+            return { operation: mapCodemodeOperation(existing), created: false };
+          }
+          if (known) {
+            // Removed after the first read (its turn's cascade). Nothing to
+            // replay; the next attempt re-reads and takes the budget.
+            throw new CodemodeOperationNotExecutableError();
+          }
+
+          if (!catalog) throw new CodemodeOperationNotExecutableError();
+          if (
+            catalog.accountId !== input.accountId ||
+            catalog.workspaceId !== input.workspaceId ||
+            catalog.sessionId !== input.sessionId ||
+            catalog.turnId !== input.turnId ||
+            catalog.attemptId !== input.attemptId ||
+            catalog.executionGeneration !== input.executionGeneration
+          ) {
+            throw new CodemodeOperationNotExecutableError();
+          }
+          const catalogEntry = catalog.entries.find(
+            (entry) =>
+              entry.identity.serverId === call.identity.serverId &&
+              entry.identity.toolName === call.identity.toolName,
+          );
+          if (!catalogEntry) {
+            throw new CodemodeToolNotInCatalogError();
+          }
+          if (catalogEntry.approval === "human" && input.durableApproval !== true) {
+            throw new CodemodeToolApprovalRequiredError();
+          }
+
+          const room = await readingRoom;
+          if (room === "full") throw new CodemodeOperationLimitError();
+          if (room === "unsure") return null;
+
+          const [created] = await tx
+            .insert(schema.sessionAttemptCodemodeCalls)
+            .values({
+              operationId: call.operationId,
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              turnId: input.turnId,
+              attemptId: input.attemptId,
+              executionGeneration: input.executionGeneration,
+              catalogDigest: call.catalogDigest,
+              requestDigest,
+              durableApproval: input.durableApproval === true,
+              serverId: call.identity.serverId,
+              toolName: call.identity.toolName,
+              arguments: call.arguments,
+              callerSubjectId: call.caller.subjectId,
+              ...(input.executionSandboxId
+                ? { callerExecutionSandboxId: input.executionSandboxId }
+                : {}),
+            })
+            .returning();
+          if (!created) throw new Error("Failed to create Codemode operation");
+          return { operation: mapCodemodeOperation(created), created: true };
+        },
       ),
   );
 }
@@ -342,93 +360,91 @@ export async function claimCodemodeOperation(
       await withRlsContext(
         db,
         { accountId: input.accountId, workspaceId: input.workspaceId },
-        async (scopedDb) =>
-          await scopedDb.transaction(async (tx) => {
-            const fence = await lockTurnAttemptAdmissionFenceTx(tx as unknown as Database, input);
-            if (
-              !fence.allowed ||
-              fence.turn.accountId !== input.accountId ||
-              fence.turn.status !== "running"
-            )
-              return { status: "rejected", operation: null };
-            let [row] = await tx
-              .select()
-              .from(schema.sessionAttemptCodemodeCalls)
-              .where(eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId))
-              .for("update")
-              .limit(1);
-            if (!row || !operationMatchesAuthority(row, input)) {
-              return { status: "rejected", operation: row ? mapCodemodeOperation(row) : null };
+        async (tx) => {
+          let readingRow!: ReturnType<typeof lockCodemodeCall>;
+          const fence = await lockTurnAttemptAdmissionFenceTx(tx, {
+            ...input,
+            behindLocks: () => {
+              readingRow = lockCodemodeCall(tx, input.operationId);
+            },
+          });
+          if (
+            !fence.allowed ||
+            fence.turn.accountId !== input.accountId ||
+            fence.turn.status !== "running"
+          )
+            return { status: "rejected", operation: null };
+          let [row] = await readingRow;
+          if (!row || !operationMatchesAuthority(row, input)) {
+            return { status: "rejected", operation: row ? mapCodemodeOperation(row) : null };
+          }
+          const now = input.now ?? new Date();
+          const claimExpiresAt = new Date(now.getTime() + boundedClaimLeaseMs(input.claimLeaseMs));
+          let reclaimed = false;
+          if (row.state === "running") {
+            if (!row.claimExpiresAt || row.claimExpiresAt.getTime() > now.getTime()) {
+              return { status: "already_running", operation: mapCodemodeOperation(row) };
             }
-            const now = input.now ?? new Date();
-            const claimExpiresAt = new Date(
-              now.getTime() + boundedClaimLeaseMs(input.claimLeaseMs),
-            );
-            let reclaimed = false;
-            if (row.state === "running") {
-              if (!row.claimExpiresAt || row.claimExpiresAt.getTime() > now.getTime()) {
-                return { status: "already_running", operation: mapCodemodeOperation(row) };
+            if (row.executionStartedAt) {
+              if (!row.claimId) {
+                throw new Error("Codemode running operation is missing its claim id");
               }
-              if (row.executionStartedAt) {
-                if (!row.claimId) {
-                  throw new Error("Codemode running operation is missing its claim id");
-                }
-                return {
-                  status: "execution_owner_lost",
-                  operation: mapCodemodeOperation(row),
-                  claimId: row.claimId,
-                };
-              }
-              const [requeued] = await tx
-                .update(schema.sessionAttemptCodemodeCalls)
-                .set({
-                  state: "queued",
-                  claimId: null,
-                  claimedAt: null,
-                  claimExpiresAt: null,
-                  updatedAt: now,
-                })
-                .where(
-                  and(
-                    eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId),
-                    eq(schema.sessionAttemptCodemodeCalls.state, "running"),
-                    eq(schema.sessionAttemptCodemodeCalls.claimId, row.claimId!),
-                  ),
-                )
-                .returning();
-              if (!requeued) throw new Error("Codemode expired claim recovery lost its row lock");
-              row = requeued;
-              reclaimed = true;
+              return {
+                status: "execution_owner_lost",
+                operation: mapCodemodeOperation(row),
+                claimId: row.claimId,
+              };
             }
-            if (row.state === "waiting_for_approval")
-              return { status: "terminal", operation: mapCodemodeOperation(row) };
-            if (isTerminalState(row.state))
-              return { status: "terminal", operation: mapCodemodeOperation(row) };
-
-            const [claimed] = await tx
+            const [requeued] = await tx
               .update(schema.sessionAttemptCodemodeCalls)
               .set({
-                state: "running",
-                claimId: input.claimId,
-                claimedAt: now,
-                claimExpiresAt,
+                state: "queued",
+                claimId: null,
+                claimedAt: null,
+                claimExpiresAt: null,
                 updatedAt: now,
               })
               .where(
                 and(
                   eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId),
-                  eq(schema.sessionAttemptCodemodeCalls.state, "queued"),
+                  eq(schema.sessionAttemptCodemodeCalls.state, "running"),
+                  eq(schema.sessionAttemptCodemodeCalls.claimId, row.claimId!),
                 ),
               )
               .returning();
-            if (!claimed) throw new Error("Codemode operation claim lost its row lock");
-            return {
-              status: "claimed",
-              operation: mapCodemodeOperation(claimed),
+            if (!requeued) throw new Error("Codemode expired claim recovery lost its row lock");
+            row = requeued;
+            reclaimed = true;
+          }
+          if (row.state === "waiting_for_approval")
+            return { status: "terminal", operation: mapCodemodeOperation(row) };
+          if (isTerminalState(row.state))
+            return { status: "terminal", operation: mapCodemodeOperation(row) };
+
+          const [claimed] = await tx
+            .update(schema.sessionAttemptCodemodeCalls)
+            .set({
+              state: "running",
               claimId: input.claimId,
-              reclaimed,
-            };
-          }),
+              claimedAt: now,
+              claimExpiresAt,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId),
+                eq(schema.sessionAttemptCodemodeCalls.state, "queued"),
+              ),
+            )
+            .returning();
+          if (!claimed) throw new Error("Codemode operation claim lost its row lock");
+          return {
+            status: "claimed",
+            operation: mapCodemodeOperation(claimed),
+            claimId: input.claimId,
+            reclaimed,
+          };
+        },
       ),
   );
 }
@@ -441,47 +457,45 @@ export async function markCodemodeOperationExecutionStarted(
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) =>
-      scopedDb.transaction(async (tx) => {
-        const [operation] = await tx
-          .select()
-          .from(schema.sessionAttemptCodemodeCalls)
-          .where(eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId))
-          .limit(1);
-        if (
-          !operation ||
-          operation.accountId !== input.accountId ||
-          (operation.executionAttemptId ?? operation.attemptId) !== input.attemptId
+    async (tx) => {
+      const [operation] = await tx
+        .select()
+        .from(schema.sessionAttemptCodemodeCalls)
+        .where(eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId))
+        .limit(1);
+      if (
+        !operation ||
+        operation.accountId !== input.accountId ||
+        (operation.executionAttemptId ?? operation.attemptId) !== input.attemptId
+      )
+        return false;
+      const fence = await lockTurnAttemptAdmissionFenceTx(tx, {
+        workspaceId: input.workspaceId,
+        sessionId: operation.sessionId,
+        turnId: operation.turnId,
+        attemptId: input.attemptId,
+        executionGeneration: operation.executionAttemptGeneration ?? operation.executionGeneration,
+      });
+      if (!fence.allowed || fence.turn.status !== "running") return false;
+      const now = input.now ?? new Date();
+      const rows = await tx
+        .update(schema.sessionAttemptCodemodeCalls)
+        .set({
+          executionStartedAt: sql`coalesce(${schema.sessionAttemptCodemodeCalls.executionStartedAt}, now())`,
+          claimExpiresAt: new Date(now.getTime() + boundedClaimLeaseMs(input.claimLeaseMs)),
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId),
+            sql`coalesce(${schema.sessionAttemptCodemodeCalls.executionAttemptId}, ${schema.sessionAttemptCodemodeCalls.attemptId}) = ${input.attemptId}`,
+            eq(schema.sessionAttemptCodemodeCalls.state, "running"),
+            eq(schema.sessionAttemptCodemodeCalls.claimId, input.claimId),
+          ),
         )
-          return false;
-        const fence = await lockTurnAttemptAdmissionFenceTx(tx as unknown as Database, {
-          workspaceId: input.workspaceId,
-          sessionId: operation.sessionId,
-          turnId: operation.turnId,
-          attemptId: input.attemptId,
-          executionGeneration:
-            operation.executionAttemptGeneration ?? operation.executionGeneration,
-        });
-        if (!fence.allowed || fence.turn.status !== "running") return false;
-        const now = input.now ?? new Date();
-        const rows = await tx
-          .update(schema.sessionAttemptCodemodeCalls)
-          .set({
-            executionStartedAt: sql`coalesce(${schema.sessionAttemptCodemodeCalls.executionStartedAt}, now())`,
-            claimExpiresAt: new Date(now.getTime() + boundedClaimLeaseMs(input.claimLeaseMs)),
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId),
-              sql`coalesce(${schema.sessionAttemptCodemodeCalls.executionAttemptId}, ${schema.sessionAttemptCodemodeCalls.attemptId}) = ${input.attemptId}`,
-              eq(schema.sessionAttemptCodemodeCalls.state, "running"),
-              eq(schema.sessionAttemptCodemodeCalls.claimId, input.claimId),
-            ),
-          )
-          .returning({ id: schema.sessionAttemptCodemodeCalls.operationId });
-        return rows.length === 1;
-      }),
+        .returning({ id: schema.sessionAttemptCodemodeCalls.operationId });
+      return rows.length === 1;
+    },
   );
 }
 
@@ -686,6 +700,18 @@ function assertExistingRequest(
   ) {
     throw new CodemodeOperationConflictError();
   }
+}
+
+/** Locks one call's row, sent at once. */
+function lockCodemodeCall(tx: Database, operationId: string) {
+  return sent(
+    tx
+      .select()
+      .from(schema.sessionAttemptCodemodeCalls)
+      .where(eq(schema.sessionAttemptCodemodeCalls.operationId, operationId))
+      .for("update")
+      .limit(1),
+  );
 }
 
 function operationMatchesAuthority(

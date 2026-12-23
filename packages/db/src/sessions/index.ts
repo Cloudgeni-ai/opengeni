@@ -34,13 +34,12 @@ export {
   type SessionAuthorityProjection,
   getSessionAuthorityProjection,
   getSessionAuthorityProjections,
+  getTurnAuthorityProjection,
   getSessionAccessProjection,
   type SessionAuthorizationCallerFacts,
   type SessionAuthorizationFacts,
   getSessionAuthorizationFacts,
   getSessionAuthorizationFactsBatch,
-  resolveSessionMemoryAgentScope,
-  memoryAgentScopeForSessionAccess,
 } from "./authorization";
 export {
   SessionBackgroundCommandAdoptionFencedError,

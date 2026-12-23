@@ -384,7 +384,9 @@ export function createComputerPlacements(deps: ApiRouteDeps) {
               resolved.providerInstanceId &&
               resolved.providerInstanceId !== handle.lease.instanceId
             ) {
-              throw new ComputerSessionStateError("ComputerSession home placement fence changed");
+              throw new ComputerSessionStateError("ComputerSession home placement fence changed", {
+                rejectionReason: "controller_stale",
+              });
             }
             return await callback({
               placement: {
@@ -603,7 +605,9 @@ export function createActiveComputerControllers(
         );
       }
       if (record.session.lifecycle !== "active" || !record.session.controller) {
-        throw new ComputerSessionStateError("ComputerSession is not active");
+        throw new ComputerSessionStateError("ComputerSession is not active", {
+          rejectionReason: "computer_session_not_active",
+        });
       }
       const binding = record.session.controller;
       const admitted = await touchComputerSessionController(deps.db, {
@@ -613,7 +617,9 @@ export function createActiveComputerControllers(
         controllerGeneration: binding.controllerGeneration,
       });
       if (!admitted) {
-        throw new ComputerSessionStateError("ComputerSession controller authority changed");
+        throw new ComputerSessionStateError("ComputerSession controller authority changed", {
+          rejectionReason: "controller_stale",
+        });
       }
       const run = async (placement: ComputerPlacement): Promise<T> => {
         authorizationReads.handOffToToolDispatch();
@@ -735,7 +741,9 @@ export type ActiveComputerControllers = ReturnType<typeof createActiveComputerCo
 
 function assertPlacementInstance(expected: string | null, actual: string): void {
   if (expected !== null && expected !== actual) {
-    throw new ComputerSessionStateError("ComputerSession placement instance changed");
+    throw new ComputerSessionStateError("ComputerSession placement instance changed", {
+      rejectionReason: "controller_stale",
+    });
   }
 }
 

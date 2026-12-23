@@ -9,10 +9,12 @@ import {
   configureManagedActorEpoch,
   configureClientAuth,
   createOpenGeniClient,
+  fetchClientConfig,
   handleManagedActorPageHide,
   managedActorTrackedResponse,
   managedActorMutationBusySnapshot,
   managedActorFetch,
+  managedSignInExpected,
   redeemCodexResetCredit,
   resolveApiBaseUrl,
   signInEmail,
@@ -1763,6 +1765,38 @@ describe("createOpenGeniClient", () => {
       }
     };
   }
+
+  test("remembers whether the last configuration used managed sign-in", async () => {
+    const restoreLocalStorage = installTestLocalStorage();
+    const originalFetch = globalThis.fetch;
+    let mode = "managedSession";
+    globalThis.fetch = (async () =>
+      Response.json({
+        apiContractRevision: OPENGENI_API_CONTRACT_REVISION,
+        deploymentRevision: "",
+        auth: { mode },
+      })) as unknown as typeof fetch;
+    try {
+      expect(managedSignInExpected()).toBe(false);
+      await fetchClientConfig();
+      expect(managedSignInExpected()).toBe(true);
+      mode = "none";
+      await fetchClientConfig();
+      expect(managedSignInExpected()).toBe(false);
+
+      // Full or refused storage only costs the head start.
+      localStorage.setItem = () => {
+        throw new DOMException("Full", "QuotaExceededError");
+      };
+      mode = "managedSession";
+      expect((await fetchClientConfig()).auth.mode).toBe("managedSession");
+      expect(managedSignInExpected()).toBe(false);
+    } finally {
+      restoreLocalStorage();
+      globalThis.fetch = originalFetch;
+      configureClientAuth({ mode: "none" });
+    }
+  });
 
   test("routes SDK calls through canonical workspace paths with cookies and access-key headers", async () => {
     const restoreLocalStorage = installTestLocalStorage();

@@ -53,6 +53,7 @@ import {
   prepareConnectorActionApproval,
   previewConnectorActionApproval,
   readPreparedBotMessage,
+  type PrivateSubjectId,
   readRecordingMediaIndex,
   recordNangoUsageEvent,
   recordUsageEvent,
@@ -90,6 +91,7 @@ import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { buildGitHubRestMcpForTurn } from "../../../github-rest-mcp";
 import {
   recordMcpToolListCacheLookup,
+  recordMcpToolListFailure,
   recordToolPreparationPhase,
 } from "../../../observability-metrics/tool-preparation";
 import { recordSkillCheckout, recordSkillRead } from "../../../observability-metrics/skills";
@@ -228,7 +230,8 @@ export type PrepareTurnToolRuntimeDeps = {
   toolResultStore: ToolResultStore;
   turn: ClaimTurnOk["turn"];
   session: ClaimTurnOk["session"];
-  fileAuthoritySubjectId: ClaimTurnOk["fileAuthoritySubjectId"];
+  /** Whose personal Skills the turn's Skill index may list; null once that person left. */
+  privateSubject: PrivateSubjectId | null;
   capabilitySettings: ClaimTurnOk["capabilitySettings"];
   installedApiIntegrations: ClaimTurnOk["installedApiIntegrations"];
   capabilityServerCategories?: ClaimTurnOk["capabilityServerCategories"];
@@ -900,7 +903,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     settings: runSettings,
     accountId: input.accountId,
     workspaceId: input.workspaceId,
-    ...(deps.fileAuthoritySubjectId ? { subjectId: deps.fileAuthoritySubjectId } : {}),
     actor: {
       kind: "agent",
       sessionId: input.sessionId,
@@ -1624,6 +1626,12 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         // Remote servers' tool lists are kept across this worker's turns.
         mcpToolListCache: processMcpToolListCache,
         onMcpToolListCacheLookup: (outcome) => recordMcpToolListCacheLookup(observability, outcome),
+        onMcpToolListFailure: (failure) =>
+          recordMcpToolListFailure(
+            observability,
+            { workspaceId: input.workspaceId, sessionId: input.sessionId, turnId: turn.id },
+            failure,
+          ),
         onAttemptToolCatalog: async (catalog) => {
           await persistAttemptToolCatalog(db, catalog);
         },
@@ -1730,6 +1738,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     connectorActionPolicy,
     mcpServers: runSettings.mcpServers,
     mcpAvailabilityNote,
+    selectsAppActions: selectedFirstPartyMcpTools.includes("admin_action_call"),
     generateSessionTitleInParallel: titleToolPlan.generateTitleInParallel,
     postToolPreparationStartedAt,
     // Set when buildTurnAgent reports the "tools" step at the eager list join.

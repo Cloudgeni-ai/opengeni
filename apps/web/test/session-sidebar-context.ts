@@ -13,6 +13,9 @@ import { SessionChannelProjectionAuthority } from "@opengeni/react/app/lib/sessi
 import type { Session } from "@opengeni/react/app/types";
 import { siteViewPreviewClient } from "./site-view-preview-client";
 
+// The rail's own handlers use the real hook.
+export { useLatestCallback } from "@opengeni/react/app/app-context";
+
 export const workspaceId = "11111111-1111-4111-8111-111111111111";
 export const subjectId = "sidebar-preview";
 export const redesignId = "00000000-0000-4000-8000-000000000001";

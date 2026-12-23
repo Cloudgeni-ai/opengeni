@@ -60,9 +60,8 @@ export function decodeDocumentMigrationAuditCursor(
       timestamp: typeof parsed.t === "string" ? parsed.t : null,
       id: parsed.i,
     };
-  } catch (error) {
-    throw new Error("invalid document migration audit cursor", {
-      cause: error,
-    });
+  } catch {
+    // No cause: the API answers by the innermost message, which must stay this one.
+    throw new Error("invalid document migration audit cursor");
   }
 }

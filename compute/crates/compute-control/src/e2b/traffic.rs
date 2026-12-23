@@ -49,6 +49,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::envd::{self, Access};
 use super::lifecycle::{self, OnTraffic, State};
 use super::ops;
 use super::route::{self, HOP_BY_HOP, TRAFFIC_TOKEN, Target};
@@ -272,10 +273,29 @@ async fn carry<S: Store>(
     let Some(row) = front.store().lifecycle(id).await? else {
         return Ok(not_found(id));
     };
-    // Before anything that could resume it: a request without the traffic
-    // token changes nothing.
-    if target.port != ENVD_PORT
-        && let Some(token) = &row.record.traffic_token
+    // Before anything that could resume it: a request without the token its
+    // port asks for changes nothing.
+    if target.port == ENVD_PORT {
+        let access = envd::access(
+            request.method(),
+            request.uri(),
+            request.headers(),
+            &row.record.envd_token,
+            ops::now_ms() / 1000,
+        );
+        match access {
+            Access::Granted => {}
+            Access::Health => {
+                return Ok(match row.record.state {
+                    State::Running => envd::healthy(),
+                    State::Creating | State::Pausing => transitioning(target),
+                    State::Paused | State::Killing => not_found(id),
+                });
+            }
+            Access::Preflight => return Ok(envd::preflight(request.headers())),
+            Access::Refused(message) => return Ok(envd::refusal(message)),
+        }
+    } else if let Some(token) = &row.record.traffic_token
         && let Some(refusal) = refuse_token(request.headers(), token)
     {
         return Ok(refusal);

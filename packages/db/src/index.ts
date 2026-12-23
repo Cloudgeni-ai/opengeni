@@ -48,6 +48,7 @@ export * from "./scheduled-task-run-summaries";
 export * from "./session-target";
 export * from "./session-prompt-persona";
 export * from "./personal-instructions";
+export * from "./private-subject";
 export * from "./session-resource-removal";
 export * from "./session-repository-attach";
 export * from "./github-gateway";
@@ -232,6 +233,7 @@ export * from "./subscription-core-codex-catalog";
 export * from "./subscription-settings";
 export {
   readSubscriptionCoreFunding,
+  subscriptionModelNeedsPersonalConnection,
   readSubscriptionCoreReadiness,
 } from "./subscription-core/funding-readiness";
 // The provider-parameterized runtimes, reachable by provider binding (design
@@ -542,8 +544,8 @@ export * from "./workspace-instruction-policies";
 export * from "./organization-instruction-policies";
 export * from "./company-profile";
 export * from "./company-profile-agent-policy";
-export * from "./company-profile-agent-admin";
 export * from "./workspace-learning-policy";
+export * from "./usage-allowance-balance-check";
 export * from "./usage-allowances";
 export * from "./governed-learning-evaluator";
 export * from "./slack-task-policy";
@@ -595,6 +597,7 @@ export * from "./agent-calls";
 export * from "./inbox";
 export * from "./vaults";
 export * from "./persistence-errors";
+export { retryDatabaseConnectionLoss } from "./connection-loss-retry";
 export * from "./runtime-posture";
 export * from "./ai-processing-consent";
 export * from "./appearance-preferences";
@@ -867,6 +870,7 @@ export * from "./computer-sessions";
 export * from "./browser-identities";
 export * from "./browser-state-artifacts";
 export * from "./browser-auth";
+export * from "./interaction-source-sessions";
 export * from "./browser-downloads";
 export * from "./attached-browser-devices";
 export * from "./interaction-revisions";
