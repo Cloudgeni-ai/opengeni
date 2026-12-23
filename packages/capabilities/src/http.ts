@@ -114,6 +114,8 @@ function requestCouldHaveStarted(method: string | undefined): boolean {
 export interface IntegrationCallRead {
   /** Whether the call may have changed something at the provider. */
   readonly mutates: boolean;
+  /** Whether the reply has no body by definition: its headers describe the one it left out. */
+  readonly headersOnly?: boolean;
   /** Longest wait for the next part of the body. A steady download has no deadline. */
   readonly idleTimeoutMs?: number;
   readonly signal?: AbortSignal | undefined;
@@ -188,8 +190,11 @@ async function readCallBody(
   label: string,
   call: IntegrationCallRead,
 ): Promise<Uint8Array> {
-  // Such as a HEAD reply, whose content-length describes the body it left out.
   if (!response.body) return new Uint8Array();
+  if (call.headersOnly) {
+    await response.body.cancel().catch(() => undefined);
+    return new Uint8Array();
+  }
   const idleTimeoutMs = call.idleTimeoutMs ?? DEFAULT_INTEGRATION_TIMEOUT_MS;
   const stalled = new AbortController();
   const stall = () => stalled.abort();

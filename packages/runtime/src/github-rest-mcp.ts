@@ -30,6 +30,7 @@ import {
   assertResolvedAuthority,
 } from "./github-rest-mcp/authority";
 import {
+  CHECKS_PAGE_SIZE,
   CHECKS_SCAN_PAGES,
   CHECKS_SUMMARY_ITEMS,
   GITHUB_API_VERSION,
@@ -951,6 +952,9 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
         ...(checkRuns.length > CHECKS_SUMMARY_ITEMS
           ? {
               totalCheckRuns: checks.total,
+              ...(checks.items.length < checks.total
+                ? { checkRunsCounted: checks.items.length }
+                : {}),
               checkRunCounts: countBy(checkRuns, (run) => run.conclusion ?? run.status),
             }
           : {}),
@@ -959,6 +963,9 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
         ...(statusItems.length > CHECKS_SUMMARY_ITEMS
           ? {
               totalStatuses: statuses.total,
+              ...(statuses.items.length < statuses.total
+                ? { statusesCounted: statuses.items.length }
+                : {}),
               statusCounts: countBy(statusItems, (item) => item.state),
             }
           : {}),
@@ -967,7 +974,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
     );
   }
 
-  /** Every check run or status of a commit; GitHub returns at most 100 at a time. */
+  /** The check runs or statuses of a commit, up to CHECKS_SCAN_PAGES pages of them. */
   private async checkPages(
     repository: GitHubRestRepository,
     path: string,
@@ -978,7 +985,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
       const last = await this.request(
         "checks_summary",
         repository,
-        `${path}?per_page=100&page=${page}`,
+        `${path}?per_page=${CHECKS_PAGE_SIZE}&page=${page}`,
         { method: "GET" },
         true,
       );

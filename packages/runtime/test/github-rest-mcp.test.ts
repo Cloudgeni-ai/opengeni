@@ -201,6 +201,38 @@ describe("GitHubRestMcpServer", () => {
     expect(data.checkRuns.slice(0, 3).map((item: { id: number }) => item.id)).toEqual([70, 125, 0]);
     expect(data.totalCheckRuns).toBe(130);
     expect(data.checkRunCounts).toEqual({ success: 128, failure: 1, in_progress: 1 });
+    expect(data).not.toHaveProperty("checkRunsCounted");
+  });
+
+  test("reads checks with long output, and says when it did not count them all", async () => {
+    const summary = async (total: number, text: string) => {
+      const server = buildServer(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/status")) {
+          return response({ state: "success", statuses: [], total_count: 0 });
+        }
+        const size = Number(url.searchParams.get("per_page"));
+        const start = (Number(url.searchParams.get("page") ?? 1) - 1) * size;
+        const runs = Array.from({ length: Math.min(size, total - start) }, (_, index) => ({
+          id: start + index,
+          name: "check",
+          status: "completed",
+          conclusion: "success",
+          output: { text },
+        }));
+        return response({ total_count: total, check_runs: runs });
+      });
+      const result = await server.callToolResult("checks_summary", {
+        repository: repository.fullName,
+      });
+      return result.structuredContent.data;
+    };
+    expect((await summary(100, "x".repeat(45_000))).checkRunCounts).toEqual({ success: 100 });
+    expect(await summary(1_500, "")).toMatchObject({
+      totalCheckRuns: 1_500,
+      checkRunsCounted: 1_000,
+      checkRunCounts: { success: 1_000 },
+    });
   });
 
   test("marks a mutation rejected before I/O as not executed", async () => {

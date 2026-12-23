@@ -2385,6 +2385,7 @@ describe("buildConnectionTokenResolver", () => {
       "auth_needed",
     ],
     ["the connection was revoked", new ConnectionRefreshHttpError(503), 30_000, "revoked"],
+    ["another worker refreshed it", new ConnectionRefreshHttpError(503), -1_000, "newer"],
   ] as const)(
     "an early refresh failing because %s uses the token only while it is valid",
     async (_, error, remainingMs, expected) => {
@@ -2403,6 +2404,13 @@ describe("buildConnectionTokenResolver", () => {
         refresh: async () => {
           counts.refresh += 1;
           if (expected === "revoked") current = { ...stale, status: "revoked" };
+          if (expected === "newer")
+            current = {
+              ...stale,
+              version: 4,
+              credential: { ...stale.credential, access_token: "NEW" },
+              expiresAt: new Date(Date.now() + 3_600_000),
+            };
           throw error;
         },
       });
@@ -2417,8 +2425,10 @@ describe("buildConnectionTokenResolver", () => {
         connectionRef: { providerDomain: "oauth.example.com", kind: "oauth2" },
       });
       expect(counts.refresh).toBe(1);
-      expect(result.status).toBe(expected === "ok" ? "ok" : "auth_needed");
-      if (result.status === "ok") expect(result.headers).toEqual({ authorization: "Bearer AC" });
+      const token = { ok: "AC", newer: "NEW", auth_needed: null, revoked: null }[expected];
+      expect(result.status).toBe(token ? "ok" : "auth_needed");
+      if (result.status === "ok")
+        expect(result.headers).toEqual({ authorization: `Bearer ${token}` });
     },
   );
 

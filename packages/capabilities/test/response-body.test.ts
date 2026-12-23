@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { buildSchema, introspectionFromSchema } from "graphql";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import {
   compileGraphqlRevision,
   compileOpenApiRevision,
+  createPinnedIntegrationTransport,
   directIntegrationTransport,
   invokeGraphqlOperation,
   invokeOpenApiOperation,
@@ -90,9 +93,33 @@ describe("an API integration's response body", () => {
   }, 2_000);
 
   test("that a HEAD reply leaves out doesn't count toward the size limit", async () => {
-    const headers = { "content-type": "application/pdf", "content-length": "50000000" };
-    const result = await invoke("orders_check", new Response(null, { headers }));
-    expect(result).toMatchObject({ ok: true, data: null });
+    const provider = createServer((_request, reply) => {
+      reply.writeHead(200, { "content-type": "application/pdf", "content-length": "50000000" });
+      reply.end();
+    });
+    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = provider.address() as AddressInfo;
+      // The transport production uses, which gives a HEAD reply an empty stream.
+      const pinned = createPinnedIntegrationTransport({
+        network: { environment: "test" },
+      });
+      const result = await invokeOpenApiOperation(
+        {
+          revision,
+          authority: { accountId: "account-1", workspaceId: "workspace-1" },
+          transport: directIntegrationTransport((_input, init) =>
+            pinned.fetch(`http://127.0.0.1:${port}/orders`, init),
+          ),
+        },
+        "orders_check",
+        {},
+      );
+      expect(result).toMatchObject({ ok: true, contentType: "application/pdf", data: null });
+    } finally {
+      provider.closeAllConnections();
+      provider.close();
+    }
   });
 
   test("that can't be read leaves a change unconfirmed unless it was refused", async () => {

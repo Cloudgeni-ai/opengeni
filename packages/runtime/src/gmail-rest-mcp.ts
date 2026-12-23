@@ -629,10 +629,12 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
           {},
           true,
           full ? GMAIL_BINARY_RESPONSE_MAX_BYTES : GOOGLE_RESPONSE_MAX_BYTES,
-        ),
+        ).then(async (found) => {
+          if (full && found.message) await this.hydrateBody(found.message, "list_drafts");
+          return found;
+        }),
       );
       if (!detail) return null;
-      if (full && detail.message) await this.hydrateBody(detail.message, "list_drafts");
       return {
         ...(detail.message ? projectMessage(detail.message, full ? "full" : "metadata") : {}),
         id: detail.id ?? draft.id,
@@ -840,10 +842,12 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
             { signal: signal ?? null },
             true,
             GMAIL_BINARY_RESPONSE_MAX_BYTES,
-          ),
+          ).then(async (found) => {
+            if (view === "full") await this.hydrateBody(found, tool, signal);
+            return found;
+          }),
         );
         if (!detail) return null;
-        if (view === "full") await this.hydrateBody(detail, tool, signal);
         return projectMessage(detail, view);
       });
       return {

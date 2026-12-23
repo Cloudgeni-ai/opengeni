@@ -592,6 +592,7 @@ async function sendReviewedOperation(
     options.maxResponseBytes ?? DEFAULT_INTEGRATION_RESPONSE_BYTES,
     {
       mutates: !isReplaySafeMethod(binding.method),
+      headersOnly: binding.method === "head",
       ...(options.timeoutMs !== undefined ? { idleTimeoutMs: options.timeoutMs } : {}),
       signal,
     },

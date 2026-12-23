@@ -433,9 +433,9 @@ export function buildConnectionTokenResolver(
   };
 
   /**
-   * The credential as stored now, when it is the one that failed to refresh
-   * and its token has not expired. Null when it was revoked, replaced or
-   * ran out while the refresh was tried.
+   * The credential as stored now, when its token has not expired: the one that
+   * failed to refresh, or a newer one another worker saved meanwhile. Null when
+   * the sign-in was revoked, replaced or ran out while the refresh was tried.
    */
   const currentUnexpiredCredential = async (
     cred: ConnectionCredentialForBroker,
@@ -447,7 +447,7 @@ export function buildConnectionTokenResolver(
       ...(cred.subjectId ? { subjectId: cred.subjectId } : {}),
     }).catch(() => null);
     return current?.status === "active" &&
-      current.version === cred.version &&
+      current.version >= cred.version &&
       current.authorityGeneration === cred.authorityGeneration &&
       current.expiresAt !== null &&
       current.expiresAt.getTime() > deps.now().getTime()

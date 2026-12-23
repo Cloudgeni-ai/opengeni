@@ -293,6 +293,22 @@ describe("Gmail complete mailbox operations", () => {
     expect(limited.isError).toBe(true);
   });
 
+  test("an item deleted before its separately stored body is read is left out", async () => {
+    const server = make(async (input) => {
+      const path = new URL(input.toString()).pathname.replace("/gmail/v1/users/me/", "");
+      const [kind, id, stored] = path.split("/") as [string, string?, string?];
+      if (stored) return Response.json({ error: { message: "x" } }, { status: 404 });
+      if (!id) return Response.json({ [kind]: [{ id: "a" }, { id: "gone" }] });
+      const body = id === "gone" ? { attachmentId: "big", size: 5 } : { data: "aGk", size: 2 };
+      const message = { id, payload: { mimeType: "text/plain", body } };
+      return Response.json(kind === "messages" ? message : { id, message });
+    });
+    const messages = await value(server, "search_messages", { messageFormat: "FULL_CONTENT" });
+    expect(messages.messages.map((item: any) => item.id)).toEqual(["a"]);
+    const drafts = await value(server, "list_drafts", { view: "DRAFT_VIEW_FULL" });
+    expect(drafts.drafts.map((item: any) => item.id)).toEqual(["a"]);
+  });
+
   test("a change refused with an HTML page is a refusal, not an uncertain outcome", async () => {
     const send = async (status: number) =>
       await make(

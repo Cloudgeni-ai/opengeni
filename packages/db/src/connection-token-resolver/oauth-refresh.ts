@@ -418,7 +418,7 @@ function expiresAtFromTokenResponse(
 const MAX_LIFETIME_SECONDS = 100 * 365 * 24 * 60 * 60;
 
 /** Seconds as a number, or as the numeric string some providers send. */
-function positiveSeconds(value: unknown): number | undefined {
+export function positiveSeconds(value: unknown): number | undefined {
   const seconds =
     typeof value === "string" && /^\s*\d+(?:\.\d+)?\s*$/.test(value) ? Number(value) : value;
   return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
