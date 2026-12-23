@@ -836,6 +836,8 @@ function dropFilename(preferred: string | undefined): string {
 }
 
 function documentHttpException(error: unknown): HTTPException {
+  // Already an HTTP answer, such as a refused query parameter.
+  if (error instanceof HTTPException) return error;
   const message = documentDomainErrorMessage(error);
   if (message.includes("organization document") && message.includes("exact account authority")) {
     return new MissingPermissionRefusal("account:admin");
@@ -893,7 +895,7 @@ function documentHttpException(error: unknown): HTTPException {
   ) {
     return new HTTPException(400, { message });
   }
-  return new HTTPException(500, { message });
+  return new HTTPException(500, { message, cause: error });
 }
 
 function documentDomainErrorMessage(error: unknown): string {

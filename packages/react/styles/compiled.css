@@ -2670,6 +2670,9 @@
 :where(.og-root).basis-56,:where(.og-root) .basis-56 {
     flex-basis: calc(var(--spacing) * 56);
   }
+:where(.og-root).basis-60,:where(.og-root) .basis-60 {
+    flex-basis: calc(var(--spacing) * 60);
+  }
 :where(.og-root).basis-72,:where(.og-root) .basis-72 {
     flex-basis: calc(var(--spacing) * 72);
   }

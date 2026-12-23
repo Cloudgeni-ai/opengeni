@@ -30,7 +30,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use compute_core::{Host, Input, Level, SandboxId};
+use compute_core::{CreateRoom, Host, Input, Level, SandboxId};
 use compute_engine::{Engine, Readable};
 use compute_protocol::fleet::{Ruling, Verdict};
 use tokio::sync::oneshot;
@@ -729,7 +729,10 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     /// [`HostConfig::hand_off_unwakeable`], and later cancelling it, as an
     /// agent restart before its last step does. Its waiters hear why; the
     /// wake that follows cancels any archive under way, and the sandbox
-    /// runs again here from its local copy.
+    /// runs again here from its local copy. While the host has no room for
+    /// that wake it is refused as before: it could only be told the host is
+    /// full, and the hand-off, which takes the sandbox to a host with room,
+    /// would have to store its copy all over again.
     pub(super) fn wake_past_hand_off(&mut self, id: Id) -> Result<(), HostError> {
         let Some(hand_off) = self.handing_off.get(&id.0) else {
             return Ok(());
@@ -737,7 +740,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         let ran = hand_off
             .since
             .map_or(Duration::ZERO, |since| since.elapsed());
-        if ran < self.hand_off_unwakeable {
+        if ran < self.hand_off_unwakeable
+            || matches!(self.core.wake_room(self.now(), id.0), CreateRoom::Short(..))
+        {
             return Err(HostError::HandingOff(id));
         }
         tracing::warn!(

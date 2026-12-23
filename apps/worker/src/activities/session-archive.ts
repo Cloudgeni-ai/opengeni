@@ -10,6 +10,7 @@ import {
   SESSION_ARCHIVE_FORMAT_VERSION,
   SESSION_ARCHIVE_TRANSCRIPT_FORMAT,
   abandonSessionArchive,
+  abandonSessionArchiveAttempt,
   beginSessionArchive,
   claimSessionArchiveObjectDeletions,
   completeSessionArchive,
@@ -335,7 +336,9 @@ export function createSessionArchiveActivities(
       }
       return "archived";
     } catch (error) {
-      await abandonSessionArchive(db, scope).catch(() => undefined);
+      await abandonSessionArchiveAttempt(db, scope, [keys.bundle, keys.transcript]).catch(
+        () => undefined,
+      );
       throw error;
     } finally {
       await rm(directory, { recursive: true, force: true });

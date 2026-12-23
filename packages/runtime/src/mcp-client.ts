@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import type { MCPServerStreamableHttp } from "@openai/agents";
+import { McpToolListRepair } from "./mcp-list-repair";
 
 type MCPServerStreamableHttpOptions = ConstructorParameters<typeof MCPServerStreamableHttp>[0];
 
@@ -44,8 +45,10 @@ function loadMcpClientModule(): Promise<McpClientModule> {
     // response before the SDK handles it, without changing the message or error.
     class ObservedTransport extends sdk.StreamableHTTPClientTransport {
       private readonly toolCalls = new Map<string | number, McpToolCallObservation>();
+      private readonly toolLists = new McpToolListRepair(sdk.isSpecType);
 
       override onmessage: NonNullable<StreamableHTTPClientTransport["onmessage"]> = (message) => {
+        this.toolLists.received(message);
         if (!sdk.isJSONRPCErrorResponse(message) && !sdk.isJSONRPCResultResponse(message)) return;
         if (message.id === undefined || message.id === null) return;
         const observation = this.toolCalls.get(message.id);
@@ -57,6 +60,7 @@ function loadMcpClientModule(): Promise<McpClientModule> {
 
       override send(...args: Parameters<StreamableHTTPClientTransport["send"]>) {
         const [message] = args;
+        this.toolLists.sent(message);
         const scope = toolCallObservations.getStore();
         if (
           scope &&

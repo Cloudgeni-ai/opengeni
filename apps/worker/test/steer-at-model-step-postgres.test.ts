@@ -363,6 +363,62 @@ test("a Steer withdrawn before the handover commits leaves the turn working", as
   expect(historyShape(history)).toEqual(["user:task", "call:local_fixture", "result", "assistant"]);
 });
 
+test("a Steer waiting when a step asks for approval still takes over after the database connection drops", async () => {
+  const ctx = await fixture();
+  const session = await startSession(ctx);
+  const scripted = new ScriptedModel([
+    {
+      id: `step-1-${session.id}`,
+      output: [
+        functionCall("local_fixture", {}, "call-1"),
+        functionCall("needs_approval", {}, "call-2"),
+      ],
+    },
+  ]);
+  const base = scriptedRuntime(scripted, async () => {
+    await send(ctx, session.id, "What is the status?", "steer");
+  });
+  const runtime: OpenGeniRuntime = {
+    ...base,
+    buildAgent: (...args) => {
+      const agent = base.buildAgent(...args);
+      agent.tools.push(
+        tool({
+          name: "needs_approval",
+          description: "Offline step a person approves",
+          parameters: { type: "object", properties: {}, additionalProperties: false },
+          strict: false,
+          needsApproval: true,
+          execute: async () => "approved step done",
+        }),
+      );
+      return agent;
+    },
+  };
+  const resolve = opengeniDb.resolveWaitingSteer;
+  let attempts = 0;
+  const dropped = spyOn(opengeniDb, "resolveWaitingSteer").mockImplementation(
+    async (...args: Parameters<typeof resolve>) => {
+      attempts += 1;
+      if (attempts === 1)
+        throw Object.assign(new Error("terminating connection due to administrator command"), {
+          code: "57P01",
+        });
+      return await resolve(...args);
+    },
+  );
+  try {
+    const result = await runTurn(ctx, session.id, runtime);
+    expect(result.status).toBe("idle");
+  } finally {
+    dropped.mockRestore();
+  }
+  expect(attempts).toBe(2);
+  const [taskTurn, steerTurn] = await turns(session.id);
+  expect(taskTurn).toMatchObject({ status: "superseded" });
+  expect(steerTurn).toMatchObject({ status: "queued", source: "user" });
+});
+
 test("a handover after parallel tool calls keeps every call and result, even with slow persistence", async () => {
   const ctx = await fixture();
   const session = await startSession(ctx);

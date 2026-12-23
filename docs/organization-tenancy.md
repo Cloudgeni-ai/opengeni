@@ -783,7 +783,8 @@ The managed-human API surface is:
 - `DELETE /v1/organizations/:organizationId/workspaces/:workspaceId` for the
   same quiescence-fenced deletion used by a direct workspace administrator,
   after a transaction-scoped organization owner/admin check that excludes
-  Personal workspaces; and
+  Personal workspaces. The person is set for that check only, so the deletion
+  also waits for work in private chats the administrator can't open; and
 - `GET|PATCH /v1/organizations/:organizationId/retention-policy`.
 
 Workspace deletion is a hard delete, not an archive or retirement command.
@@ -2138,6 +2139,14 @@ the attempt through its foreign key; `setActiveSandbox`, when an agent moves its
 own turn to a personal machine and the admission check holds both rows; and the
 work-claim writers, whose authority check holds both before they update the
 session.
+
+The sessions in that list include the ones the member only has a voice call in.
+A call's heartbeat and end lock session -> `session_realtime_modes`, so since
+migration 2122 the preparation seam locks those sessions too, before the command
+locks the calls. The same goes for machines: `setActiveSandbox` and attempt claim
+lock session -> `enrollments`, so changing a Connected Machine's audience and
+removing the machine lock the sessions that use it first, after the tenancy
+fences of the workspaces those sessions are in and in UUID order.
 
 The 0345 session-tenancy cutover extends the same prefix to every privileged
 membership lifecycle entry point, including the preparation seam and the
