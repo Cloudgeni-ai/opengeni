@@ -2696,13 +2696,18 @@ When it is on, the control worker's browser maintenance (every 15 minutes)
 ends a browser that nobody has used for that many days, if all of this holds:
 
 - an agent opened it, and nobody but agents ever used, watched, stopped or
-  answered for it. An app or API key counts as a person, because its purpose is
-  unknown. `browser_sessions.person_last_used_at` records this; browsers from
-  before migration 2174 count as a person's and are never removed;
-- it does not work from a saved identity, and no sign-in run was made in it
-  (cookies from signing in by hand are not seen, so they do not keep it);
-- every chat it belongs to is archived or gone, private chats included;
-- no schedule reuses such a chat or names the browser.
+  answered for it, also not through the desktop its window is on. An app or API
+  key counts as a person, because its purpose is unknown. Someone who sits at
+  the machine itself is not seen;
+- it does not work from a saved identity, no sign-in run was made in it, and no
+  agent used a saved password or passkey in it. An agent that signed in any
+  other way is not seen;
+- every chat that opened or used it is archived or gone, private chats included.
+  A chat of another workspace that uses it only counts as use;
+- no schedule names the browser, or reuses or names one of those chats, by ID.
+
+`browser_sessions.person_last_used_at` records the first two. Browsers from
+before migration 2174 count as a person's and are never removed.
 
 Every rule is checked again while the browser's row is locked, so a use that
 comes first keeps it. Ending it only changes the record: the machine removes the

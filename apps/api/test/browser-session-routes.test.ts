@@ -1776,7 +1776,10 @@ describe("BrowserSession route discipline", () => {
 
   test("admits every controller call through the durable generation fence", async () => {
     const source = moduleSource("apps/api/src/routes/browser-sessions");
-    expect(source).toContain("touchBrowserSessionController(deps.db");
+    // One place admits and records who uses it, so no caller can leave that out.
+    expect(source.split("touchBrowserSessionController(")).toHaveLength(2);
+    expect(source).toContain("...interactionUse(grant),");
+    expect(source.split("await admitBrowserUse(")).toHaveLength(4);
     expect(source).toContain("BrowserSession controller authority changed");
     const activeController = sourceUnit(
       source,
@@ -1887,6 +1890,12 @@ describe("BrowserSession route discipline", () => {
     );
     expect(route).toContain("texts: browserActionSecretTexts(request.action)");
     expect(route).toContain('surface: "browser"');
+    // A saved login marks the browser before it is typed.
+    expect(route.indexOf("if (usesSecretValues(secretValues)) await signedIn()")).toBeLessThan(
+      route.indexOf("sessionClient.action("),
+    );
+    expect(route).toContain("if (usesSecretValues(secretValues)) await signedIn()");
+    expect(route).toContain("onUsed: signedIn");
     // Passkeys sync before (taking over the principal's lease, settled before
     // dispatch) and after the action, never instead of it.
     expect(route.match(/passkeySync\((?:true|false)\)/g)?.length).toBe(2);
@@ -2650,7 +2659,7 @@ test("working copy routes carry the browser record's exact authority, and only a
         explainsExclusions: true,
         routedThroughChild: true,
         // An agent working for a person is not that person.
-        touchedBy: ["agent"],
+        touchedBy: ["agent's chat"],
       },
       {
         scenario: "child-elsewhere",
@@ -2802,8 +2811,12 @@ async function workingCopyRoutesFixture() {
                 ? randomUUID()
                 : machineId,
           },
-    touchBrowserSessionController: async (_db: unknown, input: { usedByPerson?: boolean }) => {
-      touchedBy.push(input.usedByPerson ? "person" : "agent");
+    touchBrowserSessionController: async (
+      _db: unknown,
+      input: { usedByPerson?: boolean; usingChat?: { sessionId: string } },
+    ) => {
+      const ownChat = input.usingChat?.sessionId === childSessionId;
+      touchedBy.push(input.usedByPerson ? "person" : ownChat ? "agent's chat" : "unknown");
       return scenario !== "holder-lost";
     },
     getUnusedBrowserRemovalMessage: async () => REMOVED_UNUSED,

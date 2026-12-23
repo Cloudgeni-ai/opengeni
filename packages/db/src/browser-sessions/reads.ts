@@ -172,6 +172,7 @@ export async function listBrowserSessions(
                   where ${schema.browserSessionAssociations.workspaceId} = ${input.workspaceId}
                     and ${schema.browserSessionAssociations.browserSessionId} = ${schema.browserSessions.id}
                     and ${schema.browserSessionAssociations.sessionId} = ${input.associatedSessionId}
+                    and ${schema.browserSessionAssociations.relationship} = 'created'
                 )`
               : undefined,
           ),
