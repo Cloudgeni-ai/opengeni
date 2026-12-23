@@ -7,6 +7,7 @@ import {
   next as nextStep,
   type JobStepContext,
   type JobStepDefinition,
+  type JobStepFailure,
   type JobStepOutcome,
   type OrchestratorJobData,
   type OrchestratorWorkflowStart,
@@ -104,6 +105,30 @@ const FILE_UPLOAD_SWEEPS = [
 
 const SPEAKER_SCAN_INTERVAL_MS = 30_000;
 
+/** The runtime reports only failures that end a run; a handled one is reported here. */
+function warnStepFailed(context: JobStepContext, failure: JobStepFailure): void {
+  context.log.warn(
+    orchestratorLogMessage("Postgres orchestrator step failed; its workflow continues", {
+      workflowType: context.data.workflowType,
+      workflowId: context.data.workflowId,
+      step: context.data.step,
+      exhaustedBy: failure.exhaustedBy,
+      error: jobStepErrorFacts(failure.error),
+    }),
+  );
+}
+
+type FileUploadSweepState = { index: number; error?: string };
+
+/** The next sweep; after the last, the run's end: failed when any sweep failed. */
+function nextFileUploadSweep(state: FileUploadSweepState): JobStepOutcome {
+  const index = state.index + 1;
+  if (index < FILE_UPLOAD_SWEEPS.length) {
+    return next("sweep", "fileUploadSweep", { state: { ...state, index } });
+  }
+  return state.error === undefined ? done() : failed(state.error);
+}
+
 type RecordingInput = {
   accountId: string;
   workspaceId: string;
@@ -138,6 +163,14 @@ type PublishMoveState = {
 
 const finishMove = (finish: Record<string, unknown>) =>
   next("finish", "orgAgentPublishMove", { state: { finish } });
+
+/** A move that fails for good ends its operation as failed, then its run. */
+const failMove: NonNullable<JobStepDefinition["onFailure"]> = (context, failure) => {
+  warnStepFailed(context, failure);
+  return next("finish", "orgAgentPublishMove", {
+    state: { finish: { status: "failed", remainingDeferred: 0 }, error: failure.message },
+  });
+};
 
 const isScheduledFire = (input: ScheduledTaskFireWorkflowInput) =>
   input.triggerType === "scheduled" || input.triggerType === "event";
@@ -215,15 +248,19 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
   },
   browserDeadlineCheckpointWorkflow: { checkpoint: single("checkpointBrowserBeforeDeadline") },
   documentIndexWorkflow: { index: single("indexDocument") },
+  // The sweeps are independent: one that fails does not stop the ones after it.
   fileUploadReaperWorkflow: {
     sweep: {
       activityType: "fileUploadSweep",
       run: async (context) => {
-        const index: number = context.state?.index ?? 0;
-        await context.activity(FILE_UPLOAD_SWEEPS[index]!)();
-        return index + 1 < FILE_UPLOAD_SWEEPS.length
-          ? next("sweep", "fileUploadSweep", { state: { index: index + 1 } })
-          : done();
+        const state: FileUploadSweepState = context.state ?? { index: 0 };
+        await context.activity(FILE_UPLOAD_SWEEPS[state.index]!)();
+        return nextFileUploadSweep(state);
+      },
+      onFailure: (context, failure) => {
+        warnStepFailed(context, failure);
+        const state: FileUploadSweepState = context.state ?? { index: 0 };
+        return nextFileUploadSweep({ ...state, error: state.error ?? failure.message });
       },
     },
   },
@@ -247,6 +284,7 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
           } satisfies PublishMoveState,
         });
       },
+      onFailure: failMove,
     },
     batch: {
       activityType: "moveOrgAgentChatsBatch",
@@ -286,6 +324,7 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
           },
         });
       },
+      onFailure: failMove,
     },
     finish: {
       activityType: "finishOrgAgentPublishMove",
@@ -294,7 +333,7 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
           ...context.input,
           ...context.state.finish,
         });
-        return done();
+        return context.state.error === undefined ? done() : failed(context.state.error);
       },
     },
   },
@@ -650,8 +689,19 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
         await context.activity("maintainSessionStorage")();
         return next("archive", "archiveIdleSessions");
       },
+      // Idle chats are archived even when the storage pass fails.
+      onFailure: (context, failure) => {
+        warnStepFailed(context, failure);
+        return next("archive", "archiveIdleSessions", { state: { error: failure.message } });
+      },
     },
-    archive: single("archiveIdleSessions", () => []),
+    archive: {
+      activityType: "archiveIdleSessions",
+      run: async (context) => {
+        const result = await context.activity("archiveIdleSessions")();
+        return context.state?.error === undefined ? done(result) : failed(context.state.error);
+      },
+    },
   },
   sessionTitleWorkflow: {
     reconcile: {
