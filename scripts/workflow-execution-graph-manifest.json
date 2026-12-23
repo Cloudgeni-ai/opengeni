@@ -69,6 +69,10 @@
       "sha256": "574176ad44c69831ee617230032d11b66e89dec36cd03cc5361c166c2d5b4314"
     },
     {
+      "path": ".github/workflows/desktop-floating-windows.yml",
+      "sha256": "0969a18e04324a87808bff1308f4779ba4163deeafe02f13d926096121b525c1"
+    },
+    {
       "path": ".github/workflows/local-startup.yml",
       "sha256": "6116a294acb71bdffef3a3c60beebe300f7bce526f2f5f5512673b57e456cdf2"
     },
