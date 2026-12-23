@@ -242,3 +242,4 @@ export {
 } from "./usage/allowance-copy";
 export { DEFAULT_SESSION_USAGE_LIMIT_LABELS } from "./usage/session-usage-limit";
 export { learningRefusalBody, learningRefusalTitle } from "./timeline/learning-refusal-copy";
+export { refusedUpdateText } from "./timeline/refused-update-copy";

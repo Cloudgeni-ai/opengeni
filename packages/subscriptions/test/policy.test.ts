@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   applyQuotaObservation,
   authorizationIneligibility,
@@ -1255,18 +1256,30 @@ describe("provider details", () => {
 });
 
 describe("package boundary", () => {
-  test("the policy package imports nothing but its own modules and uses no clock or randomness", () => {
+  /** The published wait reasons, imported as types only: the one module from outside. */
+  const PUBLISHED_WAIT_REASONS = "@opengeni/contracts/subscription-capacity-wait";
+
+  test("the policy package imports only its own modules and the published wait-reason types, and uses no clock or randomness", () => {
     const source = join(import.meta.dir, "..", "src");
     for (const file of readdirSync(source)) {
       const text = readFileSync(join(source, file), "utf8");
       for (const match of text.matchAll(/(?:from|import)\s+["']([^"']+)["']/g)) {
+        if (match[1] === PUBLISHED_WAIT_REASONS) continue;
         expect({ file, module: match[1] }).toEqual({
           file,
           module: expect.stringMatching(/^\.\//),
         });
       }
+      // Type-only, so the built package never loads it.
+      expect(text).not.toMatch(/\bimport\s+(?!type\s)[^;]*from\s+["']@opengeni\//);
       expect(text).not.toMatch(/\bimport\(|\brequire\(|\bfetch\(|Date\.now|Math\.random/);
     }
+    // And that module imports nothing itself, so the package stays self-contained.
+    const published = readFileSync(
+      fileURLToPath(import.meta.resolve(PUBLISHED_WAIT_REASONS)),
+      "utf8",
+    );
+    expect([...published.matchAll(/(?:from|import)\s+["']([^"']+)["']/g)]).toEqual([]);
   });
 
   test("placement never imports the reference model, and the reference model imports nothing", () => {

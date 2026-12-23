@@ -217,28 +217,6 @@ export function payerShortLabel(row: { billingClass: string; providerLabel: stri
   }
 }
 
-/** Who pays for a model, in product words: "Codex plan", "Opengeni credits". */
-export function payerLabel(billingClass: string, fallback?: string): string {
-  switch (billingClass) {
-    case "codex_subscription":
-      return "Codex plan";
-    case "claude_subscription":
-      return "Claude plan";
-    case "supergrok_subscription":
-      return "SuperGrok plan";
-    case "antigravity_subscription":
-      return "Google Antigravity plan";
-    case "opengeni_credits":
-      return "Opengeni credits";
-    case "byok":
-      return "Workspace API key";
-    case "organization_byok":
-      return "Organization API key";
-    default:
-      return fallback ?? "Provider account";
-  }
-}
-
 /** "3 usage limit resets", or nothing. */
 export function resetsLabel(count: number | null | undefined): string | null {
   if (typeof count !== "number" || count <= 0) return null;

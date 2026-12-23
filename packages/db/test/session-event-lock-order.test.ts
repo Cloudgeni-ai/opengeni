@@ -40,7 +40,6 @@ import {
   SessionControlInvariantError,
   SessionEventPersistenceError,
   settleSessionIdleWithParentOutbox,
-  updateSessionGoal,
   updateSessionTitle,
   withWorkspaceSessionActivityRls as withWorkspaceRls,
   type SessionActivityDatabase,
@@ -49,6 +48,7 @@ import {
 } from "../src/index";
 import { writerApplicationName } from "../src/application-name";
 import * as schema from "../src/schema";
+import { updateSessionGoal } from "./helpers/session-rows";
 
 const BARRIER_CLASS = 630_063;
 const externalAdminUrl = process.env.OPENGENI_EVENT_ORDER_POSTGRES_ADMIN_URL?.trim();

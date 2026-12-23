@@ -255,7 +255,10 @@ export const sessionContentBlobs = pgTable(
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
-    session: index("session_content_blobs_session_idx").on(table.sessionId),
+    sessionCreated: index("session_content_blobs_session_created_idx").on(
+      table.sessionId,
+      table.createdAt,
+    ),
     sharedRef: index("session_content_blobs_shared_ref_idx")
       .on(table.workspaceId, table.digest)
       .where(sql`${table.value} is null`),

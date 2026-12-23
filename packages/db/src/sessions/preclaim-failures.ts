@@ -2,17 +2,14 @@ import {
   type HumanInputQuestion,
   type SessionEvent,
   type SessionTurnStatus,
-  isChildLifecycleSystemUpdateKind,
-  stableJson,
 } from "@opengeni/contracts";
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
-import { createHash } from "node:crypto";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { cancelTurnInteractionInterventionsInTransaction } from "../browser-auth/interventions";
 import { settleSessionMaintenanceInTransaction } from "../browser-auth/maintenance-settlement";
-import { UUID_PATTERN } from "../column-values";
 import { type Database, rawRows, retrySessionActivityRls } from "../database";
-import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
+import { runnableQueuedTurnExists } from "../machine-owner-wait";
+import { withLosslessContentWriteVersion } from "../lossless-json";
 import { markScheduledTaskRunAuthorityRejectedInTransaction } from "../scheduled-tasks/runs";
 import {
   sessionAttemptPendingWritersSql,
@@ -37,10 +34,6 @@ import {
 } from "../session-work-reconciler";
 import { readSubscriptionCoreWaiterInTransaction } from "../subscriptions/capacity-waits";
 import {
-  backgroundCommandCausalAuthorityTx,
-  sameSessionCausalAuthorityTx,
-} from "./background-command-settlement";
-import {
   enqueueChildRequiresActionResolvedOutboxTx,
   enqueueFailedChildOutboxForTurnTx,
   enqueueFailedChildOutboxWithoutTurnTx,
@@ -49,12 +42,13 @@ import {
 import { mapEvent } from "./event-rows";
 import {
   type SessionWorkTrigger,
+  refusePendingUpdateInTransaction,
   selectQueuedSessionClaimBatch,
-  systemUpdateCausalHumanTurnId,
 } from "./system-update-batches";
 import { isPauseResponseTriggerOf, sessionEventPayloadRecord } from "./turn-metadata";
 import { isTerminalSessionTurnStatus } from "./turn-settlement";
-import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
+import type { RefusedSystemUpdate } from "./update-refusal";
+import { pendingSystemUpdateWakeClassesTx } from "./work-peek";
 
 export type FailSessionWorkBeforeAttemptClaimInput = {
   accountId: string;
@@ -77,10 +71,15 @@ export type FailSessionWorkBeforeAttemptClaimInput = {
     /** Class name of the underlying error, never its message. */
     errorClass?: string;
   };
+  /** The one pending update the failed claim was admitting, when it could
+   * say. Only that update is dropped; everything else runs as before. */
+  refusedUpdate?: RefusedSystemUpdate;
 };
 
 export type FailSessionWorkBeforeAttemptClaimResult =
   | { action: "failed"; turnId: string | null; events: SessionEvent[] }
+  /** One pending update was dropped; the chat claims its remaining work. */
+  | { action: "refused"; turnId: null; events: SessionEvent[] }
   | { action: "terminal"; turnId: null; events: [] }
   | { action: "stale"; turnId: null; events: [] };
 
@@ -92,26 +91,6 @@ export type InterruptedTurnRetirementProof = {
   expectedLastSequence: number;
   operationId: string;
 };
-
-export type RecoverSessionWorkFailedBeforeAttemptClaimInput = {
-  accountId: string;
-  sessionId: string;
-  workflowId: string;
-  operationId: string;
-  expectedFailureEventSequence: number;
-  expectedLastSequence: number;
-  failedUpdateIds: string[];
-};
-
-export type RecoverSessionWorkFailedBeforeAttemptClaimResult =
-  | {
-      action: "recovered";
-      event: SessionEvent;
-      workflowWakeRevision: number;
-      restoredUpdateIds: string[];
-    }
-  | { action: "already_recovered"; event: SessionEvent }
-  | { action: "stale"; event: null };
 
 /**
  * Terminally settle a permanent admission failure that happened before an
@@ -327,6 +306,65 @@ export async function recordRetiredChildNotice(
   );
 }
 
+/**
+ * Drop the one pending update whose claim was refused for good, with a visible
+ * timeline event. The caller holds the session lock every claim takes, so two
+ * settlements of the same refusal, or a claim that already delivered it, find
+ * it no longer pending and change nothing (null).
+ *
+ * `failsSession`: a refused goal continuation with nothing else to run. The
+ * workflow would write the same continuation again at the next idle boundary,
+ * so the chat fails instead of looping.
+ */
+async function refusePendingUpdateTx(
+  tx: Database,
+  session: typeof schema.sessions.$inferSelect & { lastSequence: number },
+  input: { refusedUpdate: RefusedSystemUpdate; errorClass?: string },
+): Promise<{ event: SessionEvent; failsSession: boolean } | null> {
+  const refusal = await refusePendingUpdateInTransaction(
+    tx,
+    session,
+    input.refusedUpdate.id,
+    input.errorClass,
+  );
+  if (!refusal) return null;
+  const { refused, payload } = refusal;
+  const [event] = await tx
+    .insert(schema.sessionEvents)
+    .values(
+      withLosslessContentWriteVersion(
+        withBoundSessionEventPayloads([
+          {
+            accountId: session.accountId,
+            workspaceId: session.workspaceId,
+            sessionId: session.id,
+            sequence: session.lastSequence + 1,
+            type: "system.update.cancelled" as const,
+            payload,
+            occurredAt: new Date(),
+          },
+        ]),
+        "payload",
+        "payloadCodecVersion",
+      ),
+    )
+    .returning();
+  if (!event) throw new SessionControlInvariantError("Refused update has no timeline event");
+  let failsSession = false;
+  if (refused.kind === "goal_continuation" && !session.activeTurnId) {
+    const queued = await runnableQueuedTurnExists(tx, {
+      accountId: session.accountId,
+      workspaceId: session.workspaceId,
+      sessionId: session.id,
+    });
+    const remaining = await pendingSystemUpdateWakeClassesTx(tx, session.workspaceId, session.id, {
+      hold: await sessionInputHoldTx(tx, session.workspaceId, session.id),
+    });
+    failsSession = !queued && !remaining.immediate && !remaining.deferred;
+  }
+  return { event: mapEvent(event), failsSession };
+}
+
 export async function settleSessionWorkBeforeAttemptClaim(
   db: Database,
   workspaceId: string,
@@ -361,7 +399,14 @@ export async function settleSessionWorkBeforeAttemptClaim(
             `Session ${input.sessionId} does not belong to account ${input.accountId}`,
           );
         }
-        if (session.status === "failed" || session.status === "cancelled") {
+        // A failed chat can still be asked to run by the updates it holds, so
+        // a named refusal is settled there too; it never fails a chat again.
+        const refusalOnFailedSession =
+          session.status === "failed" && !!input.refusedUpdate && !retirement;
+        if (
+          (session.status === "failed" && !refusalOnFailedSession) ||
+          session.status === "cancelled"
+        ) {
           if (retirement && session.status === "failed") {
             const [prior] = await tx
               .select({ id: schema.sessionEvents.id })
@@ -424,6 +469,24 @@ export async function settleSessionWorkBeforeAttemptClaim(
           return { action: "stale", turnId: null, events: [] } as const;
         }
 
+        let failedSystemUpdateIds: string[] = [];
+        let refusalEvents: SessionEvent[] = [];
+        if (input.refusedUpdate && !retirement) {
+          const refusal = await refusePendingUpdateTx(tx as unknown as Database, session, {
+            refusedUpdate: input.refusedUpdate,
+            ...(input.admissionFailure?.errorClass
+              ? { errorClass: input.admissionFailure.errorClass }
+              : {}),
+          });
+          if (!refusal) return { action: "stale", turnId: null, events: [] } as const;
+          if (!refusal.failsSession || refusalOnFailedSession) {
+            return { action: "refused", turnId: null, events: [refusal.event] } as const;
+          }
+          failedSystemUpdateIds = [input.refusedUpdate.id];
+          session.lastSequence = refusal.event.sequence;
+          refusalEvents = [refusal.event];
+        }
+
         let turn: typeof schema.sessionTurns.$inferSelect | null = null;
         if (session.activeTurnId) {
           const exactLocks = await lockSessionEventWriteRows(tx as unknown as Database, {
@@ -481,26 +544,9 @@ export async function settleSessionWorkBeforeAttemptClaim(
           if (input.trigger.kind === "approval") {
             return { action: "stale", turnId: null, events: [] } as const;
           }
-          const [pendingAgentSteer] = await tx
-            .select({ id: schema.sessionSystemUpdates.id })
-            .from(schema.sessionSystemUpdates)
-            .where(
-              and(
-                eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
-                eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
-                eq(schema.sessionSystemUpdates.kind, "agent_steer_instruction"),
-                eq(schema.sessionSystemUpdates.state, "pending"),
-              ),
-            )
-            .orderBy(
-              desc(schema.sessionSystemUpdates.createdAt),
-              desc(schema.sessionSystemUpdates.id),
-            )
-            .limit(1);
           const { batch: queuedBatch } = await selectQueuedSessionClaimBatch(
             tx as unknown as Database,
             session,
-            pendingAgentSteer?.id ?? null,
           );
           if (queuedBatch.length > 0) {
             turn = queuedBatch.at(-1) ?? null;
@@ -513,12 +559,14 @@ export async function settleSessionWorkBeforeAttemptClaim(
             ) {
               return { action: "stale", turnId: null, events: [] } as const;
             }
-          } else if (!session.compactRequested) {
-            // Mirrors the claim: input held by a terminal compaction failure
-            // is not runnable work unless an Agent Steer or newer input exists.
-            const inputHold = pendingAgentSteer
-              ? null
-              : await sessionInputHoldTx(tx as unknown as Database, workspaceId, input.sessionId);
+          } else if (!session.compactRequested && failedSystemUpdateIds.length === 0) {
+            // Mirrors the claim: held input is not runnable work unless
+            // something past the hold exists.
+            const inputHold = await sessionInputHoldTx(
+              tx as unknown as Database,
+              workspaceId,
+              input.sessionId,
+            );
             const [pendingUpdate] = await tx
               .select({ id: schema.sessionSystemUpdates.id })
               .from(schema.sessionSystemUpdates)
@@ -679,7 +727,6 @@ export async function settleSessionWorkBeforeAttemptClaim(
           questions: HumanInputQuestion[];
           turnGeneration: number;
         }> = [];
-        let failedSystemUpdateIds: string[] = [];
         if (turn) {
           await cancelTurnInteractionInterventionsInTransaction(tx as unknown as Database, {
             accountId: session.accountId,
@@ -748,7 +795,9 @@ export async function settleSessionWorkBeforeAttemptClaim(
           workspaceId,
           sessionId: input.sessionId,
         });
-        if (!turn || retirement) {
+        // The claim could not say which update it was admitting, so none is
+        // dropped: they stay pending and ride with the next newer input.
+        if (retirement) {
           const failedUpdates = await tx
             .update(schema.sessionSystemUpdates)
             .set({ state: "failed" })
@@ -764,22 +813,20 @@ export async function settleSessionWorkBeforeAttemptClaim(
               scheduledTaskRunId: schema.sessionSystemUpdates.scheduledTaskRunId,
             });
           failedSystemUpdateIds = failedUpdates.map((update) => update.id).sort();
-          if (retirement) {
-            // Settle only the exact occurrences whose pending inputs were
-            // retired. Dispatched is accepted source truth, not a running
-            // agent status; use its canonical lifecycle capability, never a
-            // broad session-wide update of dispatch history.
-            const runIds = [
-              ...new Set(failedUpdates.flatMap((update) => update.scheduledTaskRunId ?? [])),
-            ].sort();
-            for (const runId of runIds)
-              await markScheduledTaskRunAuthorityRejectedInTransaction(tx as unknown as Database, {
-                workspaceId,
-                sessionId: session.id,
-                runId,
-                error: input.error,
-              });
-          }
+          // Settle only the exact occurrences whose pending inputs were
+          // retired. Dispatched is accepted source truth, not a running
+          // agent status; use its canonical lifecycle capability, never a
+          // broad session-wide update of dispatch history.
+          const runIds = [
+            ...new Set(failedUpdates.flatMap((update) => update.scheduledTaskRunId ?? [])),
+          ].sort();
+          for (const runId of runIds)
+            await markScheduledTaskRunAuthorityRejectedInTransaction(tx as unknown as Database, {
+              workspaceId,
+              sessionId: session.id,
+              runId,
+              error: input.error,
+            });
         }
         if (retirement && turn) {
           await tx
@@ -1000,531 +1047,7 @@ export async function settleSessionWorkBeforeAttemptClaim(
         return {
           action: "failed",
           turnId: turn?.id ?? null,
-          events: [...closedToolEvents, ...inserted.map(mapEvent)],
-        } as const;
-      }),
-  );
-}
-
-/**
- * Repair the exact terminal shape written by an older worker after a
- * session-level pre-claim database failure. This is deliberately narrower than
- * Resume: it accepts only a failed session with no live turn/attempt, an exact
- * root-session `pre_claim_failure` status event with no turn association, and
- * the caller-named complete set of undelivered failed child updates durably
- * tied to that failure epoch whose frozen parent turns still carry human
- * authority. The restored updates, audit event, runnable session state, and
- * signal-with-start wake commit atomically.
- */
-export async function recoverSessionWorkFailedBeforeAttemptClaim(
-  db: Database,
-  workspaceId: string,
-  input: RecoverSessionWorkFailedBeforeAttemptClaimInput,
-): Promise<RecoverSessionWorkFailedBeforeAttemptClaimResult> {
-  const operationId = input.operationId.trim();
-  if (!operationId || operationId.length > 200) {
-    throw new Error("A bounded recovery operation id is required");
-  }
-  if (
-    !Number.isSafeInteger(input.expectedFailureEventSequence) ||
-    input.expectedFailureEventSequence <= 0 ||
-    !Number.isSafeInteger(input.expectedLastSequence) ||
-    input.expectedLastSequence < input.expectedFailureEventSequence
-  ) {
-    throw new Error("Recovery event sequence fences are invalid");
-  }
-  const expectedUpdateIds = [...input.failedUpdateIds].sort();
-  if (
-    expectedUpdateIds.length === 0 ||
-    new Set(expectedUpdateIds).size !== expectedUpdateIds.length
-  ) {
-    throw new Error("Recovery requires a non-empty unique failed-update set");
-  }
-  const expectedUpdateIdsSha256 = createHash("sha256")
-    .update(stableJson(expectedUpdateIds), "utf8")
-    .digest("hex");
-
-  return await retrySessionActivityRls(
-    db,
-    workspaceId,
-    {
-      stage: "session_lifecycle_outbox.recover_failed_before_attempt_claim",
-      eventTypes: ["session.status.changed", "system.update.pending"],
-      maxAttempts: 3,
-    },
-    async (scopedDb) =>
-      await scopedDb.transaction(async (tx) => {
-        const locks = await lockChildLifecycleOutboxWriteRowsTx(
-          tx as unknown as Database,
-          workspaceId,
-          { sessionId: input.sessionId },
-        );
-        const session = locks.session;
-        if (session.accountId !== input.accountId) {
-          throw new SessionControlInvariantError(
-            `Session ${input.sessionId} does not belong to account ${input.accountId}`,
-          );
-        }
-        if (
-          session.temporalWorkflowId !== null &&
-          session.temporalWorkflowId !== input.workflowId
-        ) {
-          return { action: "stale", event: null } as const;
-        }
-
-        const [priorRecovery] = await rawRows<{
-          id: string;
-          sequence: number;
-          payload: unknown;
-          payload_codec_version: number | null;
-          occurred_at: Date | string;
-        }>(
-          tx as unknown as Database,
-          sql`select id, sequence, payload, payload_codec_version, occurred_at
-              from session_events
-              where workspace_id = ${workspaceId}
-                and session_id = ${input.sessionId}
-                and type = 'session.status.changed'
-                and payload->>'code' = 'pre_claim_failure_recovered'
-                and payload->>'recoveryOperationId' = ${operationId}
-              order by sequence desc
-              limit 1`,
-        );
-        if (priorRecovery) {
-          const priorRecoveryPayload = sessionEventPayloadRecord(
-            priorRecovery.payload,
-            priorRecovery.payload_codec_version,
-          );
-          if (
-            priorRecoveryPayload?.recoveredFailureEventSequence !==
-              input.expectedFailureEventSequence ||
-            priorRecoveryPayload.recoveredLastSequence !== input.expectedLastSequence ||
-            priorRecoveryPayload.restoredUpdateCount !== expectedUpdateIds.length ||
-            priorRecoveryPayload.restoredUpdateIdsSha256 !== expectedUpdateIdsSha256
-          ) {
-            return { action: "stale", event: null } as const;
-          }
-          return {
-            action: "already_recovered",
-            event: {
-              id: priorRecovery.id,
-              workspaceId,
-              sessionId: input.sessionId,
-              sequence: priorRecovery.sequence,
-              type: "session.status.changed",
-              payload: fromPostgresLosslessJson(
-                priorRecovery.payload,
-                priorRecovery.payload_codec_version,
-              ),
-              occurredAt:
-                priorRecovery.occurred_at instanceof Date
-                  ? priorRecovery.occurred_at.toISOString()
-                  : new Date(priorRecovery.occurred_at).toISOString(),
-              clientEventId: null,
-              turnId: null,
-              turnGeneration: null,
-              turnAttemptId: null,
-              turnAssociation: null,
-              duplicateOfEventId: null,
-              duplicateReason: null,
-            },
-          } as const;
-        }
-        if (
-          session.status !== "failed" ||
-          session.activeTurnId !== null ||
-          session.parentSessionId !== null ||
-          session.lastSequence !== input.expectedLastSequence ||
-          !session.temporalWorkflowId
-        ) {
-          return { action: "stale", event: null } as const;
-        }
-        const effectiveControl = await evaluateSessionControl(
-          tx as unknown as Database,
-          workspaceId,
-          input.sessionId,
-          { workspaceControl: locks.control ?? undefined },
-        );
-        if (!locks.workspace || effectiveControl.state !== "active") {
-          return { action: "stale", event: null } as const;
-        }
-
-        const [failureEvent] = await tx
-          .select({
-            sequence: schema.sessionEvents.sequence,
-            payload: schema.sessionEvents.payload,
-            payloadCodecVersion: schema.sessionEvents.payloadCodecVersion,
-            turnId: schema.sessionEvents.turnId,
-          })
-          .from(schema.sessionEvents)
-          .where(
-            and(
-              eq(schema.sessionEvents.workspaceId, workspaceId),
-              eq(schema.sessionEvents.sessionId, input.sessionId),
-              eq(schema.sessionEvents.type, "session.status.changed"),
-            ),
-          )
-          .orderBy(desc(schema.sessionEvents.sequence))
-          .limit(1);
-        const failurePayload = failureEvent
-          ? sessionEventPayloadRecord(failureEvent.payload, failureEvent.payloadCodecVersion)
-          : null;
-        if (
-          failureEvent?.sequence !== input.expectedFailureEventSequence ||
-          failurePayload?.status !== "failed" ||
-          failurePayload.code !== "pre_claim_failure" ||
-          failureEvent.turnId !== null
-        ) {
-          return { action: "stale", event: null } as const;
-        }
-
-        const [liveAttempt] = await tx
-          .select({ id: schema.sessionTurnAttempts.id })
-          .from(schema.sessionTurnAttempts)
-          .where(
-            and(
-              eq(schema.sessionTurnAttempts.workspaceId, workspaceId),
-              eq(schema.sessionTurnAttempts.sessionId, input.sessionId),
-              inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
-            ),
-          )
-          .limit(1);
-        const [liveTurn] = await tx
-          .select({ id: schema.sessionTurns.id })
-          .from(schema.sessionTurns)
-          .where(
-            and(
-              eq(schema.sessionTurns.workspaceId, workspaceId),
-              eq(schema.sessionTurns.sessionId, input.sessionId),
-              inArray(schema.sessionTurns.status, [
-                "queued",
-                "running",
-                "recovering",
-                "requires_action",
-                "waiting_capacity",
-              ]),
-            ),
-          )
-          .limit(1);
-        if (liveAttempt || liveTurn) {
-          return { action: "stale", event: null } as const;
-        }
-
-        const failedUpdates = await tx
-          .select({
-            id: schema.sessionSystemUpdates.id,
-            kind: schema.sessionSystemUpdates.kind,
-            sourceId: schema.sessionSystemUpdates.sourceId,
-            dedupeKey: schema.sessionSystemUpdates.dedupeKey,
-            lineage: schema.sessionSystemUpdates.lineage,
-            deliveredTurnId: schema.sessionSystemUpdates.deliveredTurnId,
-            deliveredHistoryItemId: schema.sessionSystemUpdates.deliveredHistoryItemId,
-            deliveredAt: schema.sessionSystemUpdates.deliveredAt,
-          })
-          .from(schema.sessionSystemUpdates)
-          .where(
-            and(
-              eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
-              eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
-              eq(schema.sessionSystemUpdates.state, "failed"),
-            ),
-          )
-          .orderBy(schema.sessionSystemUpdates.id)
-          .for("update");
-        const actualFailedUpdateIds = failedUpdates.map((update) => update.id).sort();
-        if (
-          actualFailedUpdateIds.length !== expectedUpdateIds.length ||
-          actualFailedUpdateIds.some((updateId, index) => updateId !== expectedUpdateIds[index])
-        ) {
-          return { action: "stale", event: null } as const;
-        }
-
-        const failurePayloadUpdateIdsValue = failurePayload.failedSystemUpdateIds;
-        if (failurePayloadUpdateIdsValue !== undefined) {
-          if (
-            !Array.isArray(failurePayloadUpdateIdsValue) ||
-            failurePayloadUpdateIdsValue.some((updateId) => typeof updateId !== "string")
-          ) {
-            return { action: "stale", event: null } as const;
-          }
-          const failurePayloadUpdateIds = [...failurePayloadUpdateIdsValue].sort();
-          if (
-            failurePayloadUpdateIds.length !== expectedUpdateIds.length ||
-            failurePayloadUpdateIds.some((updateId, index) => updateId !== expectedUpdateIds[index])
-          ) {
-            return { action: "stale", event: null } as const;
-          }
-        } else {
-          // Older workers did not persist the exact failed set on the status
-          // event. Recover only when durable event history still proves that
-          // every named row entered the pending queue after the previous
-          // pre-claim failure and has no independent lifecycle settlement.
-          const [previousFailure] = await rawRows<{ sequence: number }>(
-            tx as unknown as Database,
-            sql`select sequence
-                from session_events
-                where workspace_id = ${workspaceId}
-                  and session_id = ${input.sessionId}
-                  and type = 'session.status.changed'
-                  and payload->>'code' = 'pre_claim_failure'
-                  and sequence < ${input.expectedFailureEventSequence}
-                order by sequence desc
-                limit 1`,
-          );
-          const expectedUpdateValues = sql.join(
-            expectedUpdateIds.map((updateId) => sql`(${updateId}::text)`),
-            sql`, `,
-          );
-          const legacyProof = await rawRows<{
-            update_id: string;
-            pending_count: number;
-            terminal_count: number;
-          }>(
-            tx as unknown as Database,
-            sql`with expected(update_id) as (values ${expectedUpdateValues})
-                select
-                  expected.update_id,
-                  count(*) filter (
-                    where event.type = 'system.update.pending'
-                      and event.sequence > ${previousFailure?.sequence ?? 0}
-                      and event.sequence < ${input.expectedFailureEventSequence}
-                      and event.payload->>'updateId' = expected.update_id
-                  )::int as pending_count,
-                  count(*) filter (
-                    where event.type in (
-                      'system.update.delivered',
-                      'system.update.cancelled',
-                      'system.update.superseded',
-                      'system.update.settled'
-                    )
-                      and (
-                        event.payload->>'updateId' = expected.update_id
-                        or event.payload @> jsonb_build_object(
-                          'updateIds', jsonb_build_array(expected.update_id)
-                        )
-                      )
-                  )::int as terminal_count
-                from expected
-                left join session_events event
-                  on event.workspace_id = ${workspaceId}
-                 and event.session_id = ${input.sessionId}
-                 and event.sequence <= ${input.expectedLastSequence}
-                group by expected.update_id`,
-          );
-          if (
-            legacyProof.length !== expectedUpdateIds.length ||
-            legacyProof.some((proof) => proof.pending_count !== 1 || proof.terminal_count !== 0)
-          ) {
-            return { action: "stale", event: null } as const;
-          }
-        }
-
-        const causalTurnIds = new Set<string>();
-        const repairedAuthorities = new Map<
-          string,
-          NonNullable<Awaited<ReturnType<typeof sameSessionCausalAuthorityTx>>>
-        >();
-        for (const update of failedUpdates) {
-          let causalTurnId = systemUpdateCausalHumanTurnId(update);
-          const lineage =
-            update.lineage && typeof update.lineage === "object" && !Array.isArray(update.lineage)
-              ? (update.lineage as Record<string, unknown>)
-              : null;
-          if (
-            update.deliveredTurnId !== null ||
-            update.deliveredHistoryItemId !== null ||
-            update.deliveredAt !== null
-          )
-            return { action: "stale", event: null } as const;
-          if (isChildLifecycleSystemUpdateKind(update.kind)) {
-            if (!causalTurnId || lineage?.parentSessionId !== input.sessionId) {
-              return { action: "stale", event: null } as const;
-            }
-          } else if (update.kind === "background_command_result") {
-            if (
-              !update.sourceId ||
-              !UUID_PATTERN.test(update.sourceId) ||
-              update.dedupeKey !== `background-command-result:${update.sourceId}`
-            ) {
-              return { action: "stale", event: null } as const;
-            }
-            const authority = await backgroundCommandCausalAuthorityTx(tx as unknown as Database, {
-              accountId: session.accountId,
-              workspaceId,
-              sessionId: input.sessionId,
-              commandId: update.sourceId,
-            });
-            if (!authority) return { action: "stale", event: null } as const;
-            repairedAuthorities.set(update.id, authority);
-            causalTurnId = authority.lineage.causalTurnId;
-          } else if (update.kind === "session_wait_timeout") {
-            if (
-              !update.sourceId ||
-              !UUID_PATTERN.test(update.sourceId) ||
-              update.dedupeKey !== `session-input-wait-timeout:${update.sourceId}`
-            ) {
-              return { action: "stale", event: null } as const;
-            }
-            const [timeoutProof] = await tx.execute(sql`
-              select id from session_events
-              where workspace_id = ${workspaceId} and session_id = ${input.sessionId}
-                and type = 'session.wait.finished'
-                and payload ->> 'waitTurnId' = ${update.sourceId}
-                and payload ->> 'outcome' = 'timeout'
-                and sequence < ${input.expectedFailureEventSequence}
-              limit 1`);
-            if (!timeoutProof) return { action: "stale", event: null } as const;
-            const authority = await sameSessionCausalAuthorityTx(tx as unknown as Database, {
-              accountId: session.accountId,
-              workspaceId,
-              sessionId: input.sessionId,
-              turnId: update.sourceId,
-            });
-            if (!authority) return { action: "stale", event: null } as const;
-            repairedAuthorities.set(update.id, authority);
-            causalTurnId = authority.lineage.causalTurnId;
-          } else return { action: "stale", event: null } as const;
-          if (!causalTurnId) return { action: "stale", event: null } as const;
-          causalTurnIds.add(causalTurnId);
-        }
-        const causalTurns = await tx
-          .select({
-            id: schema.sessionTurns.id,
-            status: schema.sessionTurns.status,
-            initiatingHumanSubjectId: schema.sessionTurns.initiatingHumanSubjectId,
-          })
-          .from(schema.sessionTurns)
-          .where(
-            and(
-              eq(schema.sessionTurns.workspaceId, workspaceId),
-              eq(schema.sessionTurns.sessionId, input.sessionId),
-              inArray(schema.sessionTurns.id, [...causalTurnIds]),
-            ),
-          );
-        if (
-          causalTurns.length !== causalTurnIds.size ||
-          causalTurns.some(
-            (turn) =>
-              turn.status !== "completed" ||
-              !turn.initiatingHumanSubjectId ||
-              !causalTurnIds.has(turn.id),
-          )
-        ) {
-          return { action: "stale", event: null } as const;
-        }
-
-        // Only after every exact failed member and causal receipt passes do
-        // we repair typed authority; message/event content is never rewritten.
-        for (const update of failedUpdates) {
-          const authority = repairedAuthorities.get(update.id);
-          if (!authority) continue;
-          await tx
-            .update(schema.sessionSystemUpdates)
-            .set({
-              personalConnectionDelegations: authority.personalConnectionDelegations,
-              mcpAccountBindings: authority.mcpAccountBindings,
-              xaiProviderAccountAuthoritySnapshot: authority.xaiProviderAccountAuthoritySnapshot,
-              claudeProviderAccountAuthoritySnapshot:
-                authority.claudeProviderAccountAuthoritySnapshot,
-              lineage: { ...update.lineage, ...authority.lineage },
-            })
-            .where(
-              and(
-                eq(schema.sessionSystemUpdates.id, update.id),
-                eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
-                eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
-                eq(schema.sessionSystemUpdates.state, "failed"),
-              ),
-            );
-        }
-        const restored = await tx
-          .update(schema.sessionSystemUpdates)
-          .set({ state: "pending" })
-          .where(
-            and(
-              eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
-              eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
-              eq(schema.sessionSystemUpdates.state, "failed"),
-              inArray(schema.sessionSystemUpdates.id, expectedUpdateIds),
-            ),
-          )
-          .returning({ id: schema.sessionSystemUpdates.id });
-        if (restored.length !== expectedUpdateIds.length) {
-          throw new SessionControlInvariantError(
-            `Failed to restore the exact pre-claim update set for session ${input.sessionId}`,
-          );
-        }
-
-        const now = new Date();
-        const [event] = await tx
-          .insert(schema.sessionEvents)
-          .values(
-            withLosslessContentWriteVersion(
-              {
-                accountId: session.accountId,
-                workspaceId,
-                sessionId: input.sessionId,
-                sequence: session.lastSequence + 1,
-                type: "session.status.changed" as const,
-                payload: {
-                  status: "queued",
-                  code: "pre_claim_failure_recovered",
-                  recoveryOperationId: operationId,
-                  recoveredFailureEventSequence: input.expectedFailureEventSequence,
-                  recoveredLastSequence: input.expectedLastSequence,
-                  restoredUpdateCount: restored.length,
-                  restoredUpdateIdsSha256: expectedUpdateIdsSha256,
-                },
-                occurredAt: now,
-              },
-              "payload",
-              "payloadCodecVersion",
-            ),
-          )
-          .returning();
-        if (!event) {
-          throw new SessionControlInvariantError(
-            `Failed to append pre-claim recovery event for session ${input.sessionId}`,
-          );
-        }
-        const [updatedSession] = await tx
-          .update(schema.sessions)
-          .set({
-            status: "queued",
-            queueVersion: session.queueVersion + 1,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(schema.sessions.workspaceId, workspaceId),
-              eq(schema.sessions.id, input.sessionId),
-              eq(schema.sessions.status, "failed"),
-              // No sequence predicate: the session row is locked above, and
-              // the event insert just made was sequenced against the event
-              // cursor, the sequence authority.
-            ),
-          )
-          .returning({ id: schema.sessions.id });
-        if (!updatedSession) {
-          throw new SessionControlInvariantError(
-            `Pre-claim recovery lost the session fence for ${input.sessionId}`,
-          );
-        }
-        const workflowWakeRevision = await enqueueSessionWorkflowWakeInTransaction(
-          tx as unknown as Database,
-          {
-            accountId: session.accountId,
-            workspaceId,
-            sessionId: input.sessionId,
-            temporalWorkflowId: session.temporalWorkflowId,
-            reason: "pre_claim_failure_recovered",
-          },
-        );
-        return {
-          action: "recovered",
-          event: mapEvent(event),
-          workflowWakeRevision,
-          restoredUpdateIds: restored.map((update) => update.id).sort(),
+          events: [...refusalEvents, ...closedToolEvents, ...inserted.map(mapEvent)],
         } as const;
       }),
   );

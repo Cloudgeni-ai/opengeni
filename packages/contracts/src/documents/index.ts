@@ -35,7 +35,6 @@ export {
   IndexedDocumentSource,
   IndexedDocumentProvenance,
   IndexedDocumentSummary,
-  ListIndexedDocumentsRequest,
   ListIndexedDocumentsResponse,
   CreateDocumentBaseRequest,
   AddDocumentRequest,

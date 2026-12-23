@@ -3,6 +3,7 @@ import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import type { Database } from "../database";
 import { notWaitingForMachineOwnerSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
 import { rawRows } from "../database";
+import { sessionInputHoldTx } from "../session-input-hold";
 import { steerClaimRefusedSql, steerGivenSequenceSql } from "../steer-order";
 
 /** Sources of a turn that a person's message started. */
@@ -123,9 +124,10 @@ export async function pendingAgentSteerUpdateId(
   db: Database,
   workspaceId: string,
   sessionId: string,
+  options: { lock?: boolean } = {},
 ): Promise<string | null> {
   const updates = schema.sessionSystemUpdates;
-  const [pending] = await db
+  const query = db
     .select({ id: updates.id })
     .from(updates)
     .where(
@@ -137,7 +139,25 @@ export async function pendingAgentSteerUpdateId(
       ),
     )
     .limit(1);
+  const [pending] = await (options.lock ? query.for("update") : query);
   return pending?.id ?? null;
+}
+
+/**
+ * The pending Agent Steer that may start a turn, locked for the caller. One that
+ * an input hold covers (it was already pending when admission failed) starts
+ * nothing and holds nothing back until another turn has started. The claim, the
+ * peek and the settlement of a failed claim must all see the same one.
+ */
+export async function runnableAgentSteerUpdateIdTx(
+  tx: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<string | null> {
+  const updateId = await pendingAgentSteerUpdateId(tx, workspaceId, sessionId, { lock: true });
+  if (updateId === null) return null;
+  // A pending Agent Steer lifts every hold that does not cover it.
+  return (await sessionInputHoldTx(tx, workspaceId, sessionId)) === null ? updateId : null;
 }
 
 /**

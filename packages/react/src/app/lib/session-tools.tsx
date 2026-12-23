@@ -226,30 +226,6 @@ export function buildOpenGeniUiTools(
   return buildTools(existing, [...selectableSessionMcpServerIds(selectedMcpServerIds)]);
 }
 
-function canonicalToolIds(tools: ToolRef[]): string[] {
-  return [...new Set(tools.map((tool) => `${tool.kind}:${tool.id}`))].sort();
-}
-
-/**
- * Materialize the picker's selection only when it narrows/pins the inherited
- * baseline. `undefined` is the wire-level omitted-tools contract.
- */
-export function toolsForPolicySelection(input: {
-  existing?: ToolRef[] | undefined;
-  selectedMcpServerIds: Iterable<string>;
-  baselineMcpServerIds: Iterable<string>;
-  forceExplicit?: boolean | undefined;
-}): ToolRef[] | undefined {
-  const selected = buildOpenGeniUiTools(input.existing, input.selectedMcpServerIds);
-  if (input.forceExplicit === true) {
-    return selected;
-  }
-  const baseline = buildOpenGeniUiTools(undefined, input.baselineMcpServerIds);
-  return canonicalToolIds(selected).join("\u0000") === canonicalToolIds(baseline).join("\u0000")
-    ? undefined
-    : selected;
-}
-
 /** Canonical persisted new-session policy, including the omitted/explicit bit. */
 export function newSessionDraftToolPolicy(input: {
   selectedMcpServerIds: Iterable<string>;

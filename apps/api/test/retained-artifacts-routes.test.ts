@@ -17,11 +17,9 @@ import {
   createSession,
   initializeSessionStartAtomically,
   admitVideoGenerationOperation,
-  markVideoGenerationAccepted,
   markVideoGenerationProviderStarted,
   markVideoGenerationRetaining,
   markVideoGenerationSubmissionIntent,
-  markFileUploadFailed,
   prepareGeneratedImageArtifact,
   prepareRetainedScreenshotArtifact,
   settleGeneratedImageArtifactReady,
@@ -40,6 +38,10 @@ import {
   USER_MEDIA_CONTENT_SECURITY_POLICY,
 } from "../src/http/user-content";
 import { registerFileRoutes } from "../src/routes/files";
+import {
+  markFileUploadFailed,
+  markVideoGenerationAccepted,
+} from "../../../packages/db/test/helpers/media-rows";
 
 const SECRET = "retained-artifacts-route-test-secret";
 const explicitDatabaseUrl = process.env.OPENGENI_RETAINED_ARTIFACTS_TEST_DATABASE_URL;
@@ -451,7 +453,6 @@ async function createGeneratedVideoArtifact(
     accountId: workspace.accountId,
     workspaceId: workspace.workspaceId,
     operationId,
-    requestDigest,
   });
   await markVideoGenerationSubmissionIntent(client.db, {
     accountId: workspace.accountId,
