@@ -25,7 +25,6 @@ registerDom();
 
 const { SessionConversation, useHumanInputRequests } = await import("../src");
 const { AnswerNotUsedError } = await import("../src/answer-not-used");
-const { TooltipProvider } = await import("../src/ui/tooltip");
 const { useAnswerNotUsedNotice } =
   await import("../src/app/components/session/answer-not-used-notice");
 
@@ -264,6 +263,25 @@ describe("where the person sees it", () => {
       (each) => each.textContent?.trim() === label || each.getAttribute("aria-label") === label,
     );
 
+  /** Presses Copy and returns what reached the clipboard. */
+  async function copyTyped() {
+    const copied: string[] = [];
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void copied.push(text) },
+    });
+    try {
+      await actRun(() => button("Copy")!.focus());
+      await actRun(() => button("Copy")!.click());
+      await flush(0);
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+    return copied;
+  }
+
   test("the app keeps a notice above the message box with what they typed", async () => {
     const { client } = clientWith(() => kept("ann", answer("red")));
     let human!: ReturnType<typeof useHumanInputRequests>;
@@ -281,11 +299,7 @@ describe("where the person sees it", () => {
         </>
       );
     }
-    view = await renderComponent(
-      <TooltipProvider>
-        <Page />
-      </TooltipProvider>,
-    );
+    view = await renderComponent(<Page />);
     await flush(0);
     await actRun(async () => {
       await human.respond("request-1", answer("blue"));
@@ -297,24 +311,54 @@ describe("where the person sees it", () => {
     expect(view.container.querySelector("[data-card-error]")?.textContent).toBe("");
 
     // Copying takes only what they typed, and leaves the notice in place.
-    const copied: string[] = [];
-    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: async (text: string) => void copied.push(text) },
-    });
-    try {
-      await actRun(() => button("Copy")!.click());
-      await flush(0);
-    } finally {
-      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
-      else Reflect.deleteProperty(navigator, "clipboard");
-    }
-    expect(copied).toEqual(["blue"]);
+    expect(await copyTyped()).toEqual(["blue"]);
     expect(view.container.textContent).toContain(ANSWERED);
     await actRun(() => button("Dismiss")!.click());
     expect(view.container.textContent).not.toContain(ANSWERED);
     expect(human.mutationError).toBeNull();
+  });
+
+  test("each late answer stays until dismissed, whatever is answered next", async () => {
+    let next: () => SessionEvent = () => kept("ann", answer("red"));
+    const { client } = clientWith(() => next());
+    let human!: ReturnType<typeof useHumanInputRequests>;
+    function Page() {
+      human = useHumanInputRequests(SESSION_ID, { client, workspaceId: WORKSPACE_ID, events: [] });
+      const notices = useAnswerNotUsedNotice(SESSION_ID, human, false);
+      return (
+        <>
+          {notices.answerNotUsedNotice}
+          <p data-card-error="">{notices.humanInputError}</p>
+        </>
+      );
+    }
+    view = await renderComponent(<Page />);
+    await flush(0);
+    const respond = (value: string) =>
+      actRun(async () => {
+        await human.respond("request-1", answer(value));
+      });
+    const alerts = () =>
+      [...view!.container.querySelectorAll('[role="alert"]')].map((each) => each.textContent);
+    await respond("blue");
+    // The next answer is used, and one after that fails.
+    next = () => kept(null, answer("green"));
+    await respond("green");
+    expect(alerts()).toHaveLength(1);
+    next = () => {
+      throw new Error("Offline");
+    };
+    await respond("green");
+    expect(alerts()).toHaveLength(1);
+    expect(view.container.querySelector("[data-card-error]")?.textContent).toBe("Offline");
+    // A second late answer joins the first.
+    next = () => kept("ann", answer("red"));
+    await respond("yellow");
+    expect(alerts()).toHaveLength(2);
+    await actRun(() => button("Dismiss")!.click());
+    expect(alerts()).toHaveLength(1);
+    await actRun(() => button("Dismiss")!.click());
+    expect(alerts()).toHaveLength(0);
   });
 
   test("a sub-session's late answer shows only in the chat it was given in", async () => {
@@ -385,6 +429,8 @@ describe("where the person sees it", () => {
       each.textContent?.includes(ANSWERED),
     );
     expect(notice?.textContent).toContain("You wrote: blue");
+    expect(await copyTyped()).toEqual(["blue"]);
+    expect(root.textContent).toContain(ANSWERED);
     await actRun(() => button("Dismiss")!.click());
     expect(root.textContent).not.toContain(ANSWERED);
   });
