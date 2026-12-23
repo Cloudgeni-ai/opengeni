@@ -21,7 +21,6 @@ import {
   prepareBrowserSessionSuspend,
   resolveInteractionIntervention,
   touchBrowserSessionController,
-  unusedAgentBrowserCleanupAvailable,
 } from "../src";
 
 const DAY = 24 * 60 * 60;
@@ -143,11 +142,56 @@ const lifecycle = async (target: Awaited<ReturnType<typeof browser>>) =>
   (await getBrowserSession(client.db, target)).lifecycle;
 
 describe("agents' unused browsers", () => {
-  test("stay until a release grants the runtime the routine", async () => {
+  test("the grant keeps every browser that existed before it", async () => {
     if (!shared) return;
-    expect(await unusedAgentBrowserCleanupAvailable(client.db)).toBe(false);
-    await shared.admin.unsafe(`grant execute on function ${ROUTINE} to opengeni_app`);
-    expect(await unusedAgentBrowserCleanupAvailable(client.db)).toBe(true);
+    const scope = await fixture();
+    // Looks agent-only: made while 2174 rolled out, or by agents since.
+    const unrecorded = await browser(scope);
+    const persons = await browser(scope);
+    await shared.admin`update browser_sessions set person_last_used_at = '2026-01-02T03:04:05Z'
+      where id = ${persons.browserSessionId}`;
+    expect(await listed(unrecorded.browserSessionId)).toBe(true);
+    const source = await Bun.file(
+      new URL("../drizzle/2176_unused_agent_browsers_runtime_grant.sql", import.meta.url),
+    ).text();
+    // As the real migration owner: no superuser and bound by row security.
+    const [owner] = await shared.admin<{ name: string; bypass: boolean }[]>`
+      select r.rolname as name, r.rolsuper or r.rolbypassrls as bypass
+      from pg_class c join pg_roles r on r.oid = c.relowner
+      where c.oid = 'browser_sessions'::regclass`;
+    const role = owner!.bypass ? "browser_grant_owner" : owner!.name;
+    const undo = new Error("undo");
+    await shared.admin
+      .begin(async (tx) => {
+        await tx.unsafe(`revoke execute on function ${ROUTINE} from opengeni_app`);
+        if (owner!.bypass) {
+          await tx.unsafe(`create role ${role} nosuperuser nobypassrls`);
+          await tx.unsafe(`grant usage, create on schema public, opengeni_private to ${role}`);
+          // The table's trigger asks its owner to hold the function owner's rights.
+          await tx.unsafe(`grant "${owner!.name}" to ${role}`);
+          await tx.unsafe(`alter table browser_sessions owner to ${role}`);
+          await tx.unsafe(`alter function ${ROUTINE} owner to ${role}`);
+        }
+        await tx.unsafe(`set local role ${role}`);
+        await tx.unsafe(source);
+        await tx`reset role`;
+        const rows = await tx<{ id: string; at: Date | null }[]>`
+          select id, person_last_used_at as at from browser_sessions`;
+        expect(rows.filter((row) => row.at === null)).toEqual([]);
+        const at = (id: string) => rows.find((row) => row.id === id)!.at!.toISOString();
+        expect(at(persons.browserSessionId)).toBe("2026-01-02T03:04:05.000Z");
+        expect(
+          await tx`select relforcerowsecurity as forced,
+              has_function_privilege('opengeni_app', ${ROUTINE}, 'execute') as granted
+            from pg_class where oid = 'browser_sessions'::regclass`,
+        ).toMatchObject([{ forced: true, granted: true }]);
+        throw undo;
+      })
+      .catch((error: unknown) => {
+        if (error !== undo) throw error;
+      });
+    // One created afterwards can be removed.
+    expect(await listed((await browser(scope)).browserSessionId)).toBe(true);
   }, 60_000);
 
   test("the migration marks every earlier browser as a person's without rewriting the table", async () => {

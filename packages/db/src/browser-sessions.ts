@@ -38,7 +38,6 @@ export {
   endUnusedAgentBrowser,
   getUnusedBrowserRemovalMessage,
   listUnusedAgentBrowsers,
-  unusedAgentBrowserCleanupAvailable,
   type UnusedAgentBrowser,
 } from "./browser-sessions/unused";
 export type {

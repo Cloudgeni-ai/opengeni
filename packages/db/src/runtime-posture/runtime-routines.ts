@@ -229,8 +229,6 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * notice about one; until both are granted, nobody is told.
  * 2127 withholds the due list that also names automations with a held event;
  * until it is granted, the dispatcher uses the first version.
- * 2174 withholds the list of agents' unused browsers; until it is granted, the
- * clean-up removes none, also where it is turned on.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -249,7 +247,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "list_due_event_trigger_tasks_v2(integer)",
-  "unused_agent_browsers_v1(bigint, integer, uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**

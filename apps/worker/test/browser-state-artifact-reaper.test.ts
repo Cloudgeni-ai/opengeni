@@ -144,7 +144,6 @@ describe("unused browser cleanup", () => {
     const activity = createBrowserStateArtifactMaintenanceActivities(services(), {
       claimArtifacts: async () => [],
       claimUploads: async () => [],
-      unusedBrowsersAvailable: touched,
       listUnusedBrowsers: touched,
       endUnusedBrowser: touched,
     });
@@ -152,24 +151,11 @@ describe("unused browser cleanup", () => {
     expect(touched).not.toHaveBeenCalled();
   });
 
-  test("waits for the grant a later release brings", async () => {
-    const list = mock(async () => []);
-    const activity = createBrowserStateArtifactMaintenanceActivities(services(undefined, on), {
-      claimArtifacts: async () => [],
-      claimUploads: async () => [],
-      unusedBrowsersAvailable: async () => false,
-      listUnusedBrowsers: list,
-    });
-    await activity.maintainBrowserStateArtifacts();
-    expect(list).not.toHaveBeenCalled();
-  });
-
   test("ends a bounded batch with the configured idle time, also without object storage", async () => {
     const ended: string[] = [];
     const activity = createBrowserStateArtifactMaintenanceActivities(
       services(undefined, { ...on, objectStorage: null }),
       {
-        unusedBrowsersAvailable: async () => true,
         listUnusedBrowsers: async (_db, input) => {
           expect(input).toEqual({ idleSeconds, limit: 50 });
           return [browser("a"), browser("b")];
@@ -194,7 +180,6 @@ describe("unused browser cleanup", () => {
         claimUploads: async () => [],
         deleteObject: async () => undefined,
         completeArtifact: async () => true,
-        unusedBrowsersAvailable: async () => true,
         listUnusedBrowsers: async () => {
           if (listFails) throw new Error("private detail");
           return [browser("a"), browser("b")];

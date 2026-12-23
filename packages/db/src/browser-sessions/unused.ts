@@ -14,18 +14,6 @@ export type UnusedAgentBrowser = {
   browserSessionId: string;
 };
 
-/** False while the runtime's EXECUTE is withheld
- * (DEFERRED_RUNTIME_PRIVATE_ROUTINES) or the routine does not exist yet. */
-export async function unusedAgentBrowserCleanupAvailable(db: Database): Promise<boolean> {
-  const [grant] = await rawRows<{ granted: boolean | null }>(
-    db,
-    sql`select has_function_privilege(to_regprocedure(
-      'opengeni_private.unused_agent_browsers_v1(bigint, integer, uuid)')::oid, 'EXECUTE')
-      as granted`,
-  );
-  return grant?.granted === true;
-}
-
 /** Browsers of every workspace that may be removed now, least recently used
  * first. The rules are in the SQL routine (migration 2174). */
 export async function listUnusedAgentBrowsers(

@@ -4674,7 +4674,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "list_due_event_trigger_tasks_v2(integer)",
-      "unused_agent_browsers_v1(bigint, integer, uuid)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

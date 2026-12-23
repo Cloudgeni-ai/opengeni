@@ -2698,7 +2698,7 @@ ends a browser that nobody has used for that many days, if all of this holds:
 - an agent opened it, and nobody but agents ever used, watched, stopped or
   answered for it. An app or API key counts as a person, because its purpose is
   unknown. `browser_sessions.person_last_used_at` records this; browsers from
-  before migration 2174 count as a person's and are never removed;
+  before migration 2176 count as a person's and are never removed;
 - it does not work from a saved identity, and no sign-in run was made in it
   (cookies from signing in by hand are not seen, so they do not keep it);
 - every chat it belongs to is archived or gone, private chats included;
@@ -2709,10 +2709,6 @@ comes first keeps it. Ending it only changes the record: the machine removes the
 files of its ended browsers itself, an offline one when it is back. An agent
 that asks for a removed browser is told when it was last used and removed, and
 to open a new one.
-
-Migration 2174 withholds the list's runtime grant for one release (see
-[Migrations](migrations-expand-contract.md)). Until a later release grants it,
-the clean-up removes nothing and the worker says so in its log.
 
 Managed Chrome on Linux drains browser stderr through a private launch
 wrapper. The last 64 KiB are retained in the session's owner-only

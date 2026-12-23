@@ -5,7 +5,6 @@ import {
   completeBrowserStateUploadCleanup,
   endUnusedAgentBrowser,
   listUnusedAgentBrowsers,
-  unusedAgentBrowserCleanupAvailable,
   type BrowserStateArtifactCleanupClaim,
   type BrowserStateUploadCleanupClaim,
 } from "@opengeni/db";
@@ -41,7 +40,6 @@ export type BrowserStateArtifactMaintenanceOptions = {
   completeArtifact?: typeof completeBrowserStateArtifactCleanup;
   claimUploads?: typeof claimBrowserStateUploadCleanup;
   completeUpload?: typeof completeBrowserStateUploadCleanup;
-  unusedBrowsersAvailable?: typeof unusedAgentBrowserCleanupAvailable;
   listUnusedBrowsers?: typeof listUnusedAgentBrowsers;
   endUnusedBrowser?: typeof endUnusedAgentBrowser;
   /** Failure-injection seam; production uses the configured provider delete. */
@@ -65,8 +63,6 @@ export function createBrowserStateArtifactMaintenanceActivities(
   const completeUpload = options.completeUpload ?? completeBrowserStateUploadCleanup;
   const deleteObject = options.deleteObject ?? ((storage, key) => storage.deleteObject(key));
 
-  const unusedBrowsersAvailable =
-    options.unusedBrowsersAvailable ?? unusedAgentBrowserCleanupAvailable;
   const listUnusedBrowsers = options.listUnusedBrowsers ?? listUnusedAgentBrowsers;
   const endUnusedBrowser = options.endUnusedBrowser ?? endUnusedAgentBrowser;
 
@@ -85,10 +81,6 @@ export function createBrowserStateArtifactMaintenanceActivities(
     let removed = 0;
     let failed = 0;
     try {
-      if (!(await unusedBrowsersAvailable(db))) {
-        observability.warn("unused browser cleanup is on but its database routine is not granted");
-        return;
-      }
       const candidates = await listUnusedBrowsers(db, {
         idleSeconds,
         limit: UNUSED_BROWSER_CLEANUP_BATCH_SIZE,
