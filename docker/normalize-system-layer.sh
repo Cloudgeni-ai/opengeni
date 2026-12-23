@@ -4,7 +4,9 @@
 # that RUN changed anything.
 #
 # Package files keep the modification times their .deb carries, so the same
-# package versions give the same bytes. What differs between two builds is
+# package versions give the same bytes. git's package carries three programs
+# twice, in /usr/bin and in its exec path; identical copies become one file
+# under both names, so the layer holds each once. What differs between two builds is
 # only build-time state: the time stamps of files and directories the RUN
 # created or changed, the install logs, ldconfig's auxiliary cache, and
 # fontconfig's caches, which record each font directory's time stamp. This
@@ -30,6 +32,12 @@ stamp() {
   find / -xdev \( "$@" -path /proc \) -prune \
     -o -newermt "$since" -exec touch -h -d @0 {} +
 }
+
+for program in git git-shell scalar; do
+  if cmp -s "/usr/bin/$program" "/usr/lib/git-core/$program"; then
+    ln -f "/usr/bin/$program" "/usr/lib/git-core/$program"
+  fi
+done
 
 find /var/log -xdev -type f -newermt "$since" -exec truncate -s 0 {} +
 rm -f /var/cache/ldconfig/aux-cache
