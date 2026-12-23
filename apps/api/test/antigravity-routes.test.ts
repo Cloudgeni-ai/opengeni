@@ -513,8 +513,10 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
         "Only a personal account serves this model here, and this automation's runs can't use it. Choose another model.",
     };
     await expect(save(sharedWorkspaceId, model)).rejects.toMatchObject(refused);
-    // An agent's save is unchanged for now.
-    const unusable = await save(sharedWorkspaceId, model, "first_party_mcp");
+    // The same for an agent, whose tool answers with this message.
+    await expect(save(sharedWorkspaceId, model, "first_party_mcp")).rejects.toMatchObject(refused);
+    // Saved before this check existed.
+    const unusable = await scheduledTask(sharedWorkspaceId, model);
     const usable = await save(sharedWorkspaceId);
     expect(await save(workspaceId, model)).toMatchObject({ agentConfig: { model } });
     await expect(edit(usable, { agentConfigPatch: { model } })).rejects.toMatchObject(refused);

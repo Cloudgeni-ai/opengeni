@@ -1,7 +1,6 @@
 import type { Settings } from "@opengeni/config";
 import {
   EMPTY_SUBSCRIPTION_PERSONAL_AUTHORITY_V2,
-  type SessionAuthorizationSurface,
   type SubscriptionPersonalAuthorityV2,
 } from "@opengeni/contracts";
 import {
@@ -48,7 +47,7 @@ export async function scheduledModelNeedsPersonalAccount(
 
 /**
  * Refuse saving a schedule whose own model every run would be refused on, so
- * the person choosing it is told at once. `task` is the saved schedule being
+ * the person or agent choosing it is told at once. `task` is the saved schedule being
  * edited: every later save copies the accounts it froze when it was created
  * (EP-T15), so one connected since then never reaches its runs, and in a
  * Personal workspace creating it again is what helps. A new one there freezes
@@ -61,11 +60,9 @@ export async function assertScheduledModelServesRuns(input: {
   workspaceId: string;
   model: string | null | undefined;
   subjectId: string | null;
-  authorizationSurface: SessionAuthorizationSurface | undefined;
   task?: { id: string; authorityRevision: number };
 }): Promise<void> {
-  // An agent's save is not told yet: that text is read by a model.
-  if (!input.model || input.authorizationSurface === "first_party_mcp") return;
+  if (!input.model) return;
   const shared = (await requireWorkspace(input.db, input.workspaceId)).kind === "shared";
   if (!input.task && !shared) return;
   const acceptedPersonalAuthority =
