@@ -1,3 +1,4 @@
+import { boundedHttpUrl } from "../src/interaction/primitives";
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
@@ -1224,4 +1225,10 @@ describe("interaction contracts", () => {
         .success,
     ).toBe(false);
   });
+});
+
+test("a malformed HTTP address is a validation failure, never a throw", () => {
+  expect(boundedHttpUrl.safeParse("not an absolute URL").success).toBe(false);
+  expect(boundedHttpUrl.safeParse("https://user:pass@example.com/").success).toBe(false);
+  expect(boundedHttpUrl.safeParse("https://example.com/").success).toBe(true);
 });

@@ -18,6 +18,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
+import { refuseInvalidJson } from "../http/request-body";
 import {
   requireMemberServiceAccount,
   requireOrganizationApiKeyControlPermission,
@@ -48,19 +49,23 @@ export function registerOrganizationServiceAccountRoutes(app: Hono, deps: ApiRou
     );
   });
 
-  app.post(path, zValidator("json", CreateOrganizationServiceAccountRequest), async (c) => {
-    const { organizationId, context } = await requireControl(c, deps);
-    const body = c.req.valid("json");
-    if (body.role === "admin") requireOrganizationAdmin(context, organizationId);
-    const created = await createOrganizationServiceAccount(deps.db, {
-      accountId: organizationId,
-      name: body.name,
-      description: body.description ?? null,
-      role: body.role,
-      createdBySubjectId: context.subjectId,
-    });
-    return c.json(OrganizationServiceAccount.parse(created), 201);
-  });
+  app.post(
+    path,
+    zValidator("json", CreateOrganizationServiceAccountRequest, refuseInvalidJson),
+    async (c) => {
+      const { organizationId, context } = await requireControl(c, deps);
+      const body = c.req.valid("json");
+      if (body.role === "admin") requireOrganizationAdmin(context, organizationId);
+      const created = await createOrganizationServiceAccount(deps.db, {
+        accountId: organizationId,
+        name: body.name,
+        description: body.description ?? null,
+        role: body.role,
+        createdBySubjectId: context.subjectId,
+      });
+      return c.json(OrganizationServiceAccount.parse(created), 201);
+    },
+  );
 
   app.get(`${path}/:serviceAccountId`, async (c) => {
     const { organizationId } = await requireControl(c, deps);
@@ -71,7 +76,7 @@ export function registerOrganizationServiceAccountRoutes(app: Hono, deps: ApiRou
 
   app.patch(
     `${path}/:serviceAccountId`,
-    zValidator("json", UpdateOrganizationServiceAccountRequest),
+    zValidator("json", UpdateOrganizationServiceAccountRequest, refuseInvalidJson),
     async (c) => {
       const { organizationId, context, control } = await requireControl(c, deps);
       const body = c.req.valid("json");

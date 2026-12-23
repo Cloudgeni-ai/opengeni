@@ -60,6 +60,7 @@ import {
 } from "@opengeni/core";
 import { requireLimit } from "@opengeni/core";
 import { sha256Hex } from "@opengeni/contracts/values";
+import { refuseInvalidJson } from "../http/request-body";
 
 export { organizationApiKeyAccess } from "@opengeni/core";
 
@@ -130,7 +131,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.post(
     "/v1/workspaces/:workspaceId/api-keys",
-    zValidator("json", CreateApiKeyRequest.omit({ workspaceId: true })),
+    zValidator("json", CreateApiKeyRequest.omit({ workspaceId: true }), refuseInvalidJson),
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
       const authorization = await requireWorkspaceApiKeyControl(c, deps, workspaceId);
@@ -180,7 +181,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.post(
     "/v1/organizations/:organizationId/api-keys",
-    zValidator("json", CreateOrganizationApiKeyRequest),
+    zValidator("json", CreateOrganizationApiKeyRequest, refuseInvalidJson),
     async (c) => {
       const organizationId = c.req.param("organizationId");
       const context = await requireAccessContext(c, deps);
@@ -248,7 +249,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.patch(
     "/v1/organizations/:organizationId/api-keys/:apiKeyId",
-    zValidator("json", UpdateOrganizationApiKeyRequest),
+    zValidator("json", UpdateOrganizationApiKeyRequest, refuseInvalidJson),
     async (c) => {
       const organizationId = c.req.param("organizationId");
       const context = await requireAccessContext(c, deps);

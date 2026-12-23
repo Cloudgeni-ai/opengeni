@@ -644,6 +644,12 @@ describe("API Integration routes", () => {
       `/integrations/${encodedCapabilityId}/instances/${encodedInstanceKey}/uninstall-preview`,
     );
     expect(uninstallPreviewResponse.status).toBe(200);
+    for (const impossible of ["a".repeat(129), "Not a key"]) {
+      const response = await request(
+        `/integrations/${encodedCapabilityId}/instances/${encodeURIComponent(impossible)}/uninstall-preview`,
+      );
+      expect(response.status).toBe(404);
+    }
     const uninstallPreview = await uninstallPreviewResponse.json();
     expect(uninstallPreview).toMatchObject({
       installed: true,

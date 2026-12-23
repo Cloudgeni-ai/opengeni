@@ -375,8 +375,8 @@ Operations:
       `monitoring` and `summary`.
     - Streams accept only `after` and `transport`, the queue takes none and
       human input only `status`.
-  - **Streams** resume after the gateway-forwarded `Last-Event-ID` when the
-    query has no `after`.
+  - **Streams** resume after the gateway-forwarded `Last-Event-ID` or the
+    query's `after`, whichever is further.
   - **Composer drafts** are text only. A draft or submit with resources,
     timeline annotations, credential updates, connection accounts, model
     context or a personal resource attachment returns 400

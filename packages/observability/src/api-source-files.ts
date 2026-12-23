@@ -30,6 +30,7 @@ export const API_SOURCE_FILES = [
   "apps/api/src/http/path-identifier.ts",
   "apps/api/src/http/readiness.ts",
   "apps/api/src/http/registered-route-label.ts",
+  "apps/api/src/http/rejected-value.ts",
   "apps/api/src/http/rejection-telemetry.ts",
   "apps/api/src/http/request-body.ts",
   "apps/api/src/http/request-errors.ts",

@@ -84,7 +84,7 @@ If you embed `BrowserViewer` or `ComputerViewer`, serve the viewer and relay on 
 - Apply your CSRF protection to every method except GET and HEAD.
 - Cap request bodies you parse (1 MiB is plenty) and don't log bodies or keys.
 - Stream request bodies, responses and SSE unbuffered, and close the upstream request when the browser disconnects.
-- Store each tenant's workspace id. Create it once with `POST /v1/workspaces/external` (the SDK's `ensureWorkspace`). Users are added to it on their first request.
+- Store each tenant's workspace id. Create it once with `PUT /v1/workspaces/external` (the SDK's `ensureWorkspace`). Users are added to it on their first request.
 
 ## Django example
 
@@ -119,6 +119,12 @@ def upstream_headers(request, user_id):
             headers[name] = value
     return headers
 
+def private_json(data, status=200):
+    response = JsonResponse(data, status=status, safe=False)
+    response["Cache-Control"] = "no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
 def opengeni_proxy(request, rest):
     user = request.user  # your auth; CsrfViewMiddleware covers every unsafe method
     if not user.is_authenticated:
@@ -142,13 +148,15 @@ def opengeni_proxy(request, rest):
         return JsonResponse({"error": {"code": "route_not_allowed"}}, status=404)
     body = request.body if request.method not in ("GET", "HEAD") else None
     # Apply the message rules here; if your server owns chat setup, build the
-    # full request for POST .../sessions. Scope workspaces and access/me to ws.
+    # full request for POST .../sessions.
     headers = upstream_headers(request, str(user.id))
+    if path == "workspaces":  # only this workspace, never the user's others
+        segments = ["workspaces", ws]
     url = f"{API}/v1/" + "/".join(urllib.parse.quote(s, safe="") for s in segments)
+    query = request.GET.copy()
     if path in ("config/client", "inbox") or path.startswith("inbox/items/"):
-        params = {**request.GET.dict(), "workspaceId": ws}
-    else:
-        params = request.GET
+        query["workspaceId"] = ws
+    params = query.urlencode()  # keeps repeated values
     if path.endswith("/stream"):
         client = httpx.Client(timeout=None)
         upstream = client.send(
@@ -168,6 +176,16 @@ def opengeni_proxy(request, rest):
         return response
     upstream = httpx.request(request.method, url, headers=headers, params=params,
                              content=body, timeout=60)
+    if path == "workspaces" and upstream.status_code in (200, 403, 404):
+        return private_json([upstream.json()] if upstream.status_code == 200 else [])
+    if path == "access/me" and upstream.status_code == 200:
+        grant = httpx.get(f"{API}/v1/workspaces/{ws}/access/grant", headers=headers, timeout=60)
+        if grant.status_code != 200:
+            return private_json(grant.json(), status=grant.status_code)
+        access = upstream.json()
+        access.pop("credential", None)
+        access["workspaceGrants"] = [grant.json()]
+        return private_json(access)
     if path == "config/client" and upstream.status_code == 200:
         config = upstream.json()
         config["apiContractRevision"] = request.headers.get(
@@ -175,7 +193,7 @@ def opengeni_proxy(request, rest):
         config["workspaceId"] = ws
         config.pop("artifacts", None)
         config.pop("sessionUsageLimits", None)
-        return JsonResponse(config)
+        return private_json(config)
     response = HttpResponse(upstream.content, status=upstream.status_code,
                             content_type=upstream.headers.get("content-type", "application/json"))
     for name, value in upstream.headers.items():
