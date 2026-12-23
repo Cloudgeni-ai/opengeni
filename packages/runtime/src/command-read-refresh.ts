@@ -145,8 +145,8 @@ class CommandRefreshes {
  * the refreshes live exactly as long as this read.
  *
  * One API call holds the caller's whole wait, and the live refreshes run beside
- * it. The API sees what a refresh recorded, reauthorizes every second, and
- * answers once the commands settle (all, or any for `waitFor: "any"`), at the
+ * it. The API sees what a refresh recorded, reauthorizes on every recheck and
+ * before the final read, and answers once the commands settle (all, or any for `waitFor: "any"`), at the
  * deadline, or on a yield; new output alone does not end it. Asking again every
  * second instead would set up and authorize a whole request each time. */
 export async function executeCommandReadWithRefresh(input: {

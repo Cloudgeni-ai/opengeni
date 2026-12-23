@@ -42,7 +42,11 @@ import {
   type SandboxRetainedProcess,
   type SandboxWorkspaceMutationAdmission,
 } from "@opengeni/db";
-import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
+import {
+  appendAndPublishEvents,
+  publishDurableEventsBySession,
+  type EventBus,
+} from "@opengeni/events";
 import {
   backgroundCommandWakeSender,
   directRequestInternalJobCustody,
@@ -894,6 +898,11 @@ export function wrapChannelABoxWithRouting(
               diagnostic: "provider_not_found_during_routed_operation",
             });
             if (marked.status === "marked" && bus) {
+              await publishDurableEventsBySession(
+                bus,
+                ids.workspaceId,
+                marked.backgroundCommandEvents,
+              );
               await appendAndPublishEvents(db, bus, ids.workspaceId, ids.sessionId, [
                 {
                   type: "sandbox.box.lost",
