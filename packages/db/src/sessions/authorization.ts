@@ -7,7 +7,7 @@ import type {
 } from "@opengeni/contracts";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withWorkspaceRls } from "../database";
+import { type Database, rawRows, withWorkspaceRls, readInWorkspace } from "../database";
 import { externalLinkWorkSnapshotIsLive } from "../external-link-work";
 import type { MemoryAgentScope } from "../memory-domain";
 import type { SlackInteraction } from "../slack/installations";
@@ -130,7 +130,7 @@ export async function getSessionAuthorityProjections(
   sessionIds: readonly string[],
 ): Promise<Map<string, SessionAuthorityProjection>> {
   if (sessionIds.length === 0) return new Map();
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const rows = await scopedDb
       .select({
         sessionId: schema.sessions.id,
