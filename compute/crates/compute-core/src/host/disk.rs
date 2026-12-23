@@ -20,7 +20,9 @@
 //! room is free. Only one that starves, overdue by as long as it may take
 //! to come due at all ([`Sandbox::starves`]), keeps room: its own, one
 //! sandbox at a time, and from new sandboxes alone, which another host can
-//! take; a wake still has it give way ([`Host::kept_checkpoint`]).
+//! take; a wake still has it give way ([`Host::kept_checkpoint`]). Only
+//! after three intervals without a new copy does it keep that room from
+//! wakes too ([`Host::held_checkpoint`]).
 
 use core::fmt;
 
@@ -43,6 +45,10 @@ pub enum Resource {
     Memory,
     /// Local disk for saves, in bytes; see [`crate::DiskPolicy`].
     Disk,
+    /// Local disk, in bytes, for a wake that would fit but for the room
+    /// kept for a checkpoint too late to give way to wakes; see
+    /// [`crate::DiskPolicy`].
+    LateCheckpoint,
     /// Local disk inodes for saves.
     Inodes,
     /// Processor time, in millicores; see [`crate::HostPolicy::cpu_budget`].
@@ -54,6 +60,7 @@ impl fmt::Display for Resource {
         f.write_str(match self {
             Self::Memory => "memory",
             Self::Disk => "disk",
+            Self::LateCheckpoint => "disk kept for a late checkpoint",
             Self::Inodes => "disk inodes",
             Self::Cpu => "processor time",
         })
@@ -226,7 +233,7 @@ pub(super) enum Asker {
     /// take it, so it leaves the room a starving checkpoint keeps.
     Create,
     /// A wake, or anything else only this host can do now: every
-    /// checkpoint gives way for it.
+    /// checkpoint gives way for it but one held from wakes.
     Wake,
 }
 
@@ -567,6 +574,43 @@ impl Host {
         })
     }
 
+    /// [`Self::disk_room`] without the room held from wakes, if any, and
+    /// that room (see [`Self::held_checkpoint`]): what wakes may book.
+    pub(super) fn wakes_room(&self, now: At) -> Option<(DiskRoom, DiskSpace)> {
+        let mut room = self.disk_room()?;
+        let held = self
+            .held_checkpoint(now)
+            // One that runs books its room itself.
+            .filter(|slot| slot.in_flight.is_none_or(InFlight::yields))
+            .map(Sandbox::checkpoint_need)
+            .unwrap_or_default();
+        room.charge(held);
+        Some((room, held))
+    }
+
+    /// `short`, what a wake that needs `need` lacks in `room` with `relief`
+    /// to come, put down to the checkpoint held from wakes if the wake
+    /// would fit with what that one takes, `held` (see
+    /// [`Self::held_from_wakes`]).
+    pub(super) fn blamed(
+        short: Short,
+        room: &DiskRoom,
+        need: DiskSpace,
+        relief: DiskSpace,
+        held: DiskSpace,
+    ) -> Short {
+        if short.resource == Resource::Disk
+            && !held.is_empty()
+            && room.may_take(need, relief.add(held))
+        {
+            return Short {
+                resource: Resource::LateCheckpoint,
+                ..short
+            };
+        }
+        short
+    }
+
     /// Takes in [`Input::Unsynced`]: `sandbox`'s paused VM may hold writes
     /// in its memory alone, so it books the save it gets before its VM ends
     /// (see [`Sandbox::books_save`]).
@@ -659,7 +703,7 @@ impl Host {
     /// create, without the room a starving checkpoint keeps (see
     /// [`Self::kept_checkpoint`]). `None` without a disk policy.
     pub(super) fn queued_disk_room(&self, now: At, asker: Asker) -> Option<(DiskRoom, DiskSpace)> {
-        let mut room = self.disk_room()?;
+        let (mut room, _) = self.wakes_room(now)?;
         let relief = self.disk_spent.add(self.disk_relief(now, Asker::Wake));
         for slot in self.queued_wakes() {
             room.book(slot.disk_need(), relief);
@@ -670,7 +714,9 @@ impl Host {
         if let Some(slot) = self
             .kept_checkpoint(now)
             .and_then(|kept| self.sandboxes.get(&kept))
-            // One that runs books its room itself.
+            // One held from wakes is left out already, and one that runs
+            // books its room itself.
+            .filter(|slot| !slot.holds_from_wakes(now))
             .filter(|slot| slot.in_flight.is_none_or(InFlight::yields))
         {
             room.charge(slot.checkpoint_need());
@@ -687,12 +733,15 @@ impl Host {
     /// Placement counts it as free.
     #[must_use]
     pub fn reclaimable_disk(&self, now: At) -> u64 {
-        let (Some((free, _)), Some((room, _))) = (
+        let (Some((_, held)), Some((mut free, _)), Some((room, _))) = (
+            self.wakes_room(now),
             self.queued_disk_room(now, Asker::Wake),
             self.queued_disk_room(now, Asker::Create),
         ) else {
             return 0;
         };
+        // [`DiskCapacity::free`] counts what is held from wakes.
+        free.give_back(held);
         let relief = i128::from(self.disk_relief(now, Asker::Create).bytes);
         u64::try_from((room.bytes + relief).max(0) - free.bytes.max(0)).unwrap_or(0)
     }
@@ -710,7 +759,9 @@ impl Host {
         }
         let kept = match asker {
             Asker::Create => self.kept_checkpoint(now),
-            Asker::Wake => None,
+            Asker::Wake => self
+                .kept_checkpoint(now)
+                .filter(|id| self.holds_from_wakes(*id, now)),
         };
         self.yielding_checkpoints()
             .filter(|checkpoint| Some(checkpoint.sandbox) != kept)
@@ -779,19 +830,56 @@ impl Host {
             .map(|(_, id)| id)
     }
 
+    /// The sandbox [`Self::kept_checkpoint`] names, once it went three
+    /// intervals without a new copy ([`Sandbox::holds_from_wakes`]): its
+    /// checkpoint's room is kept from wakes too until it is done.
+    fn held_checkpoint(&self, now: At) -> Option<&Sandbox> {
+        self.kept_checkpoint(now)
+            .and_then(|id| self.sandboxes.get(&id))
+            .filter(|slot| slot.holds_from_wakes(now))
+    }
+
+    fn holds_from_wakes(&self, id: SandboxId, now: At) -> bool {
+        self.sandboxes
+            .get(&id)
+            .is_some_and(|slot| slot.holds_from_wakes(now))
+    }
+
+    /// What wakes lack for the checkpoint held from them: the room kept
+    /// for it, or while it runs, what its end would free. Nothing when
+    /// none is.
+    pub(super) fn held_from_wakes(&self, now: At) -> DiskSpace {
+        self.held_checkpoint(now)
+            .map(|slot| {
+                if slot.in_flight.is_none_or(InFlight::yields) {
+                    slot.checkpoint_need()
+                } else {
+                    slot.checkpoint_frees().unwrap_or_default()
+                }
+            })
+            .unwrap_or_default()
+    }
+
     /// Has running checkpoints give way for the wakes queued and the work
     /// that waits for disk relief, where what readings may yet show free,
     /// relief under way, idle copies and caches do not cover them: the
     /// newest first, which lost the least work, and as few as cover it. A
     /// queued wake that not even all of them would let in counts for
     /// nothing, since it is refused. The one that starves gives way last,
-    /// and never for a create. Returns whether any did.
+    /// and never for a create; one held from wakes never does. Returns
+    /// whether any did.
     fn yield_checkpoints(&mut self, now: At) -> bool {
-        let mut running: Vec<Yielding> = self.yielding_checkpoints().collect();
+        let kept = self.kept_checkpoint(now);
+        let mut running: Vec<Yielding> = self
+            .yielding_checkpoints()
+            .filter(|checkpoint| {
+                Some(checkpoint.sandbox) != kept || !self.holds_from_wakes(checkpoint.sandbox, now)
+            })
+            .collect();
         if running.is_empty() {
             return false;
         }
-        let Some(mut room) = self.disk_room() else {
+        let Some((mut room, _)) = self.wakes_room(now) else {
             return false;
         };
         room.give_back(
@@ -827,7 +915,6 @@ impl Host {
         } else {
             DiskSpace::default()
         };
-        let kept = self.kept_checkpoint(now);
         running.sort_unstable_by_key(|checkpoint| {
             (
                 Some(checkpoint.sandbox) == kept,

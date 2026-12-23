@@ -1504,7 +1504,7 @@ impl Host {
     /// [`crate::Admission`]. Returns whether other sandboxes must be
     /// reconciled because of it.
     fn admit(&mut self, now: At, out: &mut Vec<Action>) -> bool {
-        let mut left = self.left();
+        let mut left = self.left(now);
         let mut changed = false;
         for step in Step::ALL {
             if let Some(left) = left.as_mut().filter(|_| admission::needs_memory(step)) {

@@ -688,6 +688,16 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         }
     }
 
+    /// `error`, what an adopt is refused with, counted as a refused wake if
+    /// it is this host being full: the adopt is the wake of a sandbox to
+    /// bring here.
+    pub(super) fn adopt_refused(&self, error: HostError) -> HostError {
+        if let HostError::HostFull { resource, .. } = error {
+            self.observer.metrics().wake_refused(resource);
+        }
+        error
+    }
+
     /// Ends the booking of new sandbox `id`'s first wake, and of the disk
     /// it waited for disk relief to free, if it did (see
     /// [`Input::Wants`]): its create or adopt failed before the sandbox

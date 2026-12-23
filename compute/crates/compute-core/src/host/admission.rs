@@ -448,6 +448,12 @@ impl Host {
             let disk = FirstWake::new(size, policy, remote, now).disk().add(files);
             if let Err(short) = room.take(disk) {
                 if !room.may_take(disk, relief) {
+                    let short = match asker {
+                        Asker::Wake => {
+                            Self::blamed(short, &room, disk, relief, self.held_from_wakes(now))
+                        }
+                        Asker::Create => short,
+                    };
                     return CreateRoom::Short(short.resource, short.needed, short.free);
                 }
                 awaits_reading = Some(short);
@@ -597,12 +603,14 @@ impl Host {
 
     /// What wakes may take in one decision, or `None` when every wake is
     /// admitted.
-    pub(super) fn left(&self) -> Option<Left> {
+    pub(super) fn left(&self, now: At) -> Option<Left> {
+        let (disk, held) = self.wakes_room(now).unzip();
         let left = Left {
             memory: self.capacity().map(|capacity| capacity.headroom()),
             cpu: self.cpu_capacity().map(|capacity| capacity.headroom()),
             waiting: 0,
-            disk: self.disk_room(),
+            disk,
+            held: held.unwrap_or_default(),
         };
         (left.memory.is_some() || left.cpu.is_some() || left.disk.is_some()).then_some(left)
     }
@@ -630,6 +638,7 @@ impl Host {
         let limit = self.policy.limits.get(step);
         let percent = self.compressed_percent();
         let relief = self.disk_spent.add(self.disk_relief(now, Asker::Wake));
+        let held = self.held_from_wakes(now);
         let mut changed = false;
         let keys: Vec<QueueKey> = self.queues[index].iter().copied().collect();
         for key in keys {
@@ -670,6 +679,7 @@ impl Host {
                     disk.charge(save);
                     continue;
                 }
+                let short = Self::blamed(short, disk, save, relief, held);
                 left.give_back_cpu(cpu);
                 self.refuse(key, step, short.resource, short.needed, short.free, out);
                 changed = true;
@@ -720,9 +730,16 @@ impl Host {
     pub(super) fn admit_checkpoints(
         &mut self,
         now: At,
-        left: Option<&mut Left>,
+        mut left: Option<&mut Left>,
         out: &mut Vec<Action>,
     ) {
+        // What was held from the wakes was held for these.
+        if let Some(left) = left.as_mut() {
+            let held = core::mem::take(&mut left.held);
+            if let Some(room) = left.disk.as_mut() {
+                room.give_back(held);
+            }
+        }
         let index = Step::Checkpoint.index();
         if self.queues[index].is_empty() {
             return;
@@ -781,7 +798,7 @@ impl Host {
                 .sum::<i128>();
         }
         let relief = self.disk_spent.add(self.disk_relief(now, Asker::Wake));
-        let mut disk = self.disk_room();
+        let mut disk = self.wakes_room(now).map(|(room, _)| room);
         if let Some(room) = disk.as_mut() {
             for slot in &queued {
                 // What a wake already queued cannot book even with disk
@@ -1098,6 +1115,9 @@ pub(super) struct Left {
     waiting: u64,
     /// Disk saves may still book; `None` without a disk policy.
     disk: Option<DiskRoom>,
+    /// Disk left out of that for the checkpoint held from wakes; see
+    /// [`Host::wakes_room`].
+    held: DiskSpace,
 }
 
 impl Left {

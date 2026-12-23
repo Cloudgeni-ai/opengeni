@@ -425,7 +425,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 return;
             }
             Err(error) => {
-                let _ = reply.send(Err(error));
+                let _ = reply.send(Err(self.adopt_refused(error)));
                 return;
             }
         };
@@ -527,7 +527,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 return;
             }
             Err(refused) => {
-                self.prepared(id, ordinal, Err(refused), reply, None, None);
+                let refused = Err(self.adopt_refused(refused));
+                self.prepared(id, ordinal, refused, reply, None, None);
                 return;
             }
         }

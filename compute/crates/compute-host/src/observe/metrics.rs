@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
-use compute_core::{Failure, Outcome, Step};
+use compute_core::{Failure, Outcome, Resource, Step};
 // Every way a step ends, and the classes durations are kept by, as named
 // on events and metrics.
 use compute_protocol::host_metrics::{
@@ -19,6 +19,7 @@ use compute_protocol::host_metrics::{
 use crate::protocol::ErrorCode;
 
 use super::ended::{CommandsRun, EndedBy};
+use super::refused::{SHORTAGES, shortage_name};
 
 mod gauges;
 
@@ -486,6 +487,7 @@ pub struct Metrics {
     shrink_freed: AtomicU64,
     processes_ended: AtomicU64,
     ended: [[AtomicU64; CommandsRun::ALL.len()]; EndedBy::ALL.len()],
+    wakes_refused: [AtomicU64; SHORTAGES.len()],
     gauges: Mutex<Gauges>,
 }
 
@@ -510,6 +512,7 @@ impl Default for Metrics {
             shrink_freed: AtomicU64::new(0),
             processes_ended: AtomicU64::new(0),
             ended: from_fn(|_| zeros()),
+            wakes_refused: zeros(),
             gauges: Mutex::new(Gauges::default()),
         }
     }
@@ -550,6 +553,18 @@ impl Metrics {
         let kind = index_of(&RequestKind::ALL, &kind);
         self.requests[kind][result_index(result)].fetch_add(1, Relaxed);
         self.request_time[kind].record(took);
+    }
+
+    /// Counts a wake refused because the host was short of `resource`.
+    pub(crate) fn wake_refused(&self, resource: Resource) {
+        self.wakes_refused[index_of(&SHORTAGES, &resource)].fetch_add(1, Relaxed);
+    }
+
+    /// How many wakes were refused because the host was short of
+    /// `resource`.
+    #[must_use]
+    pub fn wakes_refused(&self, resource: Resource) -> u64 {
+        self.wakes_refused[index_of(&SHORTAGES, &resource)].load(Relaxed)
     }
 
     /// Counts a stream established.
@@ -755,6 +770,13 @@ impl Metrics {
                 count.load(Relaxed),
             );
         }
+        for (resource, count) in SHORTAGES.iter().zip(&self.wakes_refused) {
+            each.sum(
+                "compute.wake.refused",
+                &label(&[("compute.reason", shortage_name(*resource))]),
+                count.load(Relaxed),
+            );
+        }
         self.visit_shrinks(each);
         self.visit_canary(each);
         for (signal, reasons) in SIGNALS.iter().zip(&self.dropped) {
@@ -930,6 +952,7 @@ mod tests {
             names(&DropReason::ALL.map(DropReason::name)),
             listed::DROP_REASONS
         );
+        assert_eq!(names(&SHORTAGES.map(shortage_name)), listed::SHORTAGES);
         assert_eq!(names(&LEVELS.map(level_name)), listed::LEVELS);
         assert_eq!(
             names(&Step::ALL.map(crate::protocol::step_name)),

@@ -557,9 +557,9 @@ impl Sandbox {
         self.checkpoint_times().map(|(due, _)| due)
     }
 
-    /// When its next checkpoint is due, and when it starves; see
-    /// [`Self::starves`].
-    fn checkpoint_times(&self) -> Option<(At, At)> {
+    /// When its next checkpoint is due, and how long it took to come due:
+    /// its interval, or until its first copy the shorter time to that.
+    fn checkpoint_times(&self) -> Option<(At, Duration)> {
         if self.state.level != Level::Running {
             return None;
         }
@@ -567,7 +567,7 @@ impl Sandbox {
         let from = self
             .copied
             .map_or(self.running_since, |copied| copied.max(self.running_since));
-        Some((from + after, from + after + after))
+        Some((from + after, after))
     }
 
     /// Whether its checkpoint has been due for as long as it took to come
@@ -577,7 +577,15 @@ impl Sandbox {
     /// limit follows the rules of each sandbox.
     pub fn starves(&self, now: At) -> bool {
         self.checkpoint_times()
-            .is_some_and(|(_, starves)| starves <= now)
+            .is_some_and(|(due, after)| due + after <= now)
+    }
+
+    /// Whether three of its intervals passed without a new copy: its
+    /// checkpoint then gives way to wakes no more, which bounds what losing
+    /// the host costs it on a host whose wakes never stop.
+    pub fn holds_from_wakes(&self, now: At) -> bool {
+        self.checkpoint_times()
+            .is_some_and(|(due, after)| due + after * 2 <= now)
     }
 
     /// Has its running checkpoint end, to give its disk `to` something
@@ -663,7 +671,9 @@ impl Sandbox {
                 .map(|after| self.last_activity + after)
         };
         let balloon = self.balloon_retry.map(|(at, _)| at);
-        let (checkpoint, starves) = self.checkpoint_times().unzip();
+        let times = self.checkpoint_times();
+        let checkpoint = times.map(|(due, _)| due);
+        let starves = times.map(|(due, after)| due + after);
         [
             retry,
             lease,

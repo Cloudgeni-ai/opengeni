@@ -41,8 +41,16 @@ had 7 GB left to book and refused hundreds of wakes as host full.
   a time, the longest due, no more than its checkpoint books, and until
   it is done. One that would not fit even were nothing else booked keeps
   nothing.
-- **A wake always wins.** Another host can take a create; a wake has
-  someone waiting. So a wake ends a starving checkpoint too.
+- **A wake ends a starving checkpoint too, for three intervals.** Another
+  host can take a create; a wake has someone waiting. But where wakes never
+  stop, one sandbox's checkpoint would be held off for hours. So once three
+  intervals passed without a new copy, 30 minutes by default, the sandbox
+  whose room is kept keeps it from wakes too, and its checkpoint runs to
+  its end. That bounds what losing the host costs. One that failed and
+  waits to be tried again keeps nothing meanwhile.
+- **A wake refused for that says so.** The metric `compute.wake.refused`
+  counts refused wakes by what was short, and `late_checkpoint` is a wake
+  that would have fitted with the room a late checkpoint keeps.
 - **A late checkpoint shows.** `compute.checkpoint.late` tells how overdue
   it is, how many times it gave way and to what, as it starts to starve
   and each time it gives way after. The gauge `compute.checkpoint.overdue`
@@ -55,20 +63,30 @@ had 7 GB left to book and refused hundreds of wakes as host full.
   disks and people's sandboxes beside CI jobs. The first column is the
   sandboxes and the seconds between jobs. The others are the share of
   wakes refused, the share of creates refused and the longest any sandbox
-  ran without a newer copy:
+  ran without a newer copy. In the last four, "booked first" already
+  refuses over a quarter of the wakes: the host is overloaded, and no rule
+  makes room that is not there:
 
   | Load | Booked first | Room always kept for one | This rule |
   | --- | --- | --- | --- |
   | 20, 240 s | 2.5%, 6.9%, 26 min | 1.9%, 3.4%, 23 min | 0.5%, 3.4%, 28 min |
-  | 24, 240 s | 12%, 26%, 25 min | 9.5%, 20%, 31 min | 4.8%, 18%, 37 min |
-  | 28, 240 s | 31%, 47%, 42 min | 23%, 44%, 31 min | 16%, 48%, 58 min |
-  | 24, 120 s | 28%, 44%, 30 min | 24%, 42%, 34 min | 17%, 44%, 45 min |
-  | 36, 240 s | 59%, 76%, 72 min | 55%, 76%, 33 min | 48%, 86%, 236 min |
-  | 36, 60 s | 67%, 80%, 44 min | 64%, 79%, 32 min | 52%, 89%, 266 min |
+  | 24, 240 s | 12%, 26%, 25 min | 9.5%, 20%, 31 min | 5.1%, 18%, 36 min |
+  | 28, 240 s | 31%, 47%, 42 min | 23%, 44%, 31 min | 18%, 45%, 46 min |
+  | 24, 120 s | 28%, 44%, 30 min | 24%, 42%, 34 min | 17%, 44%, 41 min |
+  | 36, 240 s | 59%, 76%, 72 min | 55%, 76%, 33 min | 54%, 82%, 69 min |
+  | 36, 60 s | 67%, 80%, 44 min | 64%, 79%, 32 min | 58%, 87%, 66 min |
 
-- On a host that already refuses half its wakes, the wakes it still takes
-  can hold one sandbox's checkpoint off for hours. Such a host is far too
-  small for its load, and the event and the gauge say so.
+- The price is longer gaps between copies at most loads and, at the two
+  heaviest, more refused creates.
+- Without the limit of three intervals the longest gap in the last two
+  loads was 236 and 266 minutes, with 48% and 52% of the wakes refused.
+- The limit is on when a checkpoint stops giving way, not on when it is
+  done. One sandbox goes at a time and each copy takes its time, so on an
+  overloaded host the last of several late ones waits longer.
+- A sandbox without any copy yet is due after a minute at most, so its
+  first checkpoint stops giving way to wakes after three.
+- While a late checkpoint runs, a wake that needs its room is refused for
+  as long as the copy takes.
 - A wake that ends a checkpoint waits for it: `FICLONE` cannot be
   interrupted, so a clone being made is finished first.
 - While a starving checkpoint runs, creates are held off by its booking

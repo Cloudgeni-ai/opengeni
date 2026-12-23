@@ -973,6 +973,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 free,
             } => {
                 tracing::warn!(%id, %resource, needed, free, "wake refused: host full");
+                self.observer.metrics().wake_refused(resource);
                 // Requests on its agent link that asked to be told hear it
                 // now, rather than waiting for a wake that does not come:
                 // their senders wake it through the fleet, which moves it

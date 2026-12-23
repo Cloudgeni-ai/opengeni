@@ -1576,9 +1576,10 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   - `compute.step.oldest_age` above the step's usual time, for example
     ten minutes for an archive.
   - `compute.checkpoint.overdue` (seconds) above two checkpoint intervals,
-    20 minutes by default: some sandbox's checkpoint keeps giving way to
-    wakes for the disk it books
-    ([ADR 51](adr/0051-a-checkpoint-gives-way.md)), or keeps failing.
+    20 minutes by default: some sandbox's checkpoint gets no room for the
+    disk it books, though after three intervals it gives way to nothing
+    any more ([ADR 51](adr/0051-a-checkpoint-gives-way.md)), or it keeps
+    failing.
     Losing the host now would cost it its work since. The
     `compute.checkpoint.late` events name the sandbox, how overdue it is
     (`compute.checkpoint.overdue_us`), how many of its checkpoints gave
@@ -1586,6 +1587,13 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     the last gave way to (`compute.checkpoint.gave_way_to`: `wake` or
     `create`). Many of them say the host's disk is too small for what it
     runs.
+  - `compute.wake.refused` rising: the host refuses wakes, its own
+    sandboxes' and those of sandboxes to bring here, because it is full.
+    `compute.reason` says what was short: `memory`, `disk`, `inodes`,
+    `cpu`, or `late_checkpoint` for a wake that would fit but for the disk
+    a checkpoint three intervals late keeps
+    ([ADR 51](adr/0051-a-checkpoint-gives-way.md)). Each time it is refused
+    counts, so a caller that tries again counts again.
   - `compute.sandbox.unhealthy` above zero: sandboxes broken, blocked or
     unsavable need a person. A sandbox blocked as `not recovered, tried
     again later` after an agent restart is tried again on its own, about

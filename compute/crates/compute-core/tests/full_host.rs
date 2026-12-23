@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use compute_core::{
     Action, At, CreateRoom, DiskPolicy, DiskSpace, Durability, HoldId, Host, HostPolicy, Input,
-    Level, Notice, OpId, Outcome, Priority, SandboxId, Size, SleepPolicy, SleepRules, State, Step,
-    StepLimits,
+    Level, Notice, OpId, Outcome, Priority, Resource, SandboxId, Size, SleepPolicy, SleepRules,
+    State, Step, StepLimits,
 };
 
 const GIB: u64 = 1 << 30;
@@ -102,6 +102,8 @@ pub struct Found {
     pub creates_refused: u64,
     pub wakes: u64,
     pub wakes_refused: u64,
+    /// Those of them refused for the room a late checkpoint keeps.
+    pub wakes_held: u64,
     /// The longest a waking sandbox waited for the disk, in seconds.
     pub wake_waited: u64,
     pub checkpoints: u64,
@@ -274,8 +276,11 @@ impl Sim {
                 }
                 Action::Notify {
                     sandbox,
-                    notice: Notice::HostFull { .. },
-                } if self.waking.contains_key(&sandbox) => self.refused(sandbox),
+                    notice: Notice::HostFull { resource, .. },
+                } if self.waking.contains_key(&sandbox) => {
+                    self.found.wakes_held += u64::from(resource == Resource::LateCheckpoint);
+                    self.refused(sandbox);
+                }
                 _ => {}
             }
         }
@@ -619,6 +624,7 @@ fn run(load: Load, seeds: u64, hours: u64) -> Found {
         sum.creates_refused += found.creates_refused;
         sum.wakes += found.wakes;
         sum.wakes_refused += found.wakes_refused;
+        sum.wakes_held += found.wakes_held;
         sum.wake_waited = sum.wake_waited.max(found.wake_waited);
         sum.checkpoints += found.checkpoints;
         sum.cancelled += found.cancelled;
@@ -646,6 +652,22 @@ fn checkpoints_give_way_on_a_nearly_full_host_and_still_get_done() {
     assert!(found.cancelled > 0, "none ever had to give way");
     assert!(found.uncopied < 5 * EVERY.as_secs(), "{found:?}");
     assert!(found.late * 100 < found.ran * 4, "{found:?}");
+}
+
+/// On a host far too small for its load, where wakes never stop coming, no
+/// sandbox runs for long without a newer copy. If checkpoints gave way to
+/// wakes without a limit, one would run for hours.
+#[test]
+fn checkpoints_get_done_on_an_overloaded_host() {
+    let load = Load {
+        drive: 800 * GIB,
+        people: 36,
+        job_every: 60,
+    };
+    let found = run(load, 8, 12);
+    println!("{found:?}");
+    assert!(found.wakes_held > 0, "none ever stood in a wake's way");
+    assert!(found.uncopied < 9 * EVERY.as_secs(), "{found:?}");
 }
 
 /// Prints how the rule does under a range of loads, to compare rules by.

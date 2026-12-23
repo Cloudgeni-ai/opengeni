@@ -279,6 +279,7 @@ fn shortage(resource: Resource) -> &'static str {
     match resource {
         Resource::Memory => "bytes of memory reserved",
         Resource::Disk => "bytes of local disk booked",
+        Resource::LateCheckpoint => "bytes of local disk booked besides a late checkpoint's",
         Resource::Inodes => "local disk inodes booked",
         Resource::Cpu => "millicores of processor time reserved",
     }

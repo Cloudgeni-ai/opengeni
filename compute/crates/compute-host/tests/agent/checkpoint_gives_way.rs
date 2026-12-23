@@ -1,15 +1,15 @@
 //! A checkpoint books its sandbox's whole disk again while its clone
-//! shares it. That room is never kept from a create or a wake: the
-//! checkpoint ends, its clone goes, and a reading then lets the work in.
-//! One that gets no room for long is told of.
+//! shares it. A create or a wake that needs that room has the checkpoint
+//! end, its clone go, and a reading then let the work in. One that gets no
+//! room for long is told of, and after three intervals gives way no more.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use compute_core::{DiskPolicy, DiskSpace, HostPolicy};
+use compute_core::{DiskPolicy, DiskSpace, HostPolicy, Resource};
 use compute_host::observe::{Event, ObserveConfig, Observer};
-use compute_host::protocol::{Id, LevelName, SandboxConfig, SleepConfig};
+use compute_host::protocol::{ErrorCode, Id, LevelName, Reply, SandboxConfig, SleepConfig};
 use compute_host::{Directory, DiskGauge};
 use tokio::time::{Instant, sleep};
 
@@ -40,12 +40,12 @@ async fn read(gauge: &DiskGauge, lab: &Lab, bytes: u64) -> u64 {
 
 /// A lab under `dir` whose uploads take half a minute, with sandbox 1 in
 /// use and checkpointed `every_ms`, its disk full of its own blocks, and
-/// what its agent tells.
+/// what its agent counts and tells.
 async fn in_use(
     dir: &Path,
     gauge: &DiskGauge,
     every_ms: u64,
-) -> (Lab, tokio::sync::mpsc::Receiver<Event>) {
+) -> (Lab, Observer, tokio::sync::mpsc::Receiver<Event>) {
     let root = Lab::root_in(dir);
     let mut config = Lab::config(
         &root,
@@ -68,6 +68,7 @@ async fn in_use(
         tap: Some(tap),
         ..ObserveConfig::default()
     });
+    let observer = config.observer.clone();
     let store = Slow {
         inner: Directory::new(root.join("shelf")),
         delay: Duration::from_secs(30),
@@ -86,7 +87,7 @@ async fn in_use(
     let ones = vec![1_u8; usize::try_from(DISK).unwrap()];
     std::os::unix::fs::FileExt::write_all_at(&file, &ones, 0).unwrap();
     file.sync_all().unwrap();
-    (lab, told)
+    (lab, observer, told)
 }
 
 fn step(lab_status: &compute_host::protocol::HostStatus, sandbox: Id) -> Option<String> {
@@ -103,7 +104,7 @@ async fn a_create_has_a_running_checkpoint_give_way() {
     };
     let gauge = DiskGauge::default();
     // Due as long again it would starve, and keep its room from the create.
-    let (lab, _told) = in_use(&dir, &gauge, 8_000).await;
+    let (lab, _, _told) = in_use(&dir, &gauge, 8_000).await;
     let clone = lab.sandbox_dir(id(1)).join("checkpoint.disk");
     let alone = read(&gauge, &lab, PLENTY).await;
     lab.wait_until("a checkpoint under way", |status| {
@@ -158,7 +159,7 @@ async fn a_checkpoint_that_gets_no_room_is_told_of() {
         return;
     };
     let gauge = DiskGauge::default();
-    let (lab, mut told) = in_use(&dir, &gauge, 2_000).await;
+    let (lab, _, mut told) = in_use(&dir, &gauge, 2_000).await;
     let alone = read(&gauge, &lab, PLENTY).await;
     read(&gauge, &lab, alone + DISK / 2).await;
     let late = tokio::time::timeout(Duration::from_secs(20), async {
@@ -179,5 +180,41 @@ async fn a_checkpoint_that_gets_no_room_is_told_of() {
         "{late}"
     );
     assert_eq!(late["compute.checkpoint.gave_way"], 0);
+    lab.assert_clean();
+}
+
+/// A checkpoint that went three intervals without a new copy runs on when
+/// a wake lacks its room, and the wake refused for it is counted as such.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_checkpoint_stands_and_the_wake_it_refuses_is_counted() {
+    let Some(dir) = shared_extents() else {
+        return;
+    };
+    let gauge = DiskGauge::default();
+    let (lab, observer, _told) = in_use(&dir, &gauge, 1_000).await;
+    lab.create(id(2), NEVER).await;
+    // Its create booked its first wake, so it is the second that lacks room.
+    lab.run(id(2), &["set kept"]).await;
+    assert_eq!(lab.sleep_to(id(2), LevelName::Saved).await, Reply::Done);
+    lab.wait_level(id(2), LevelName::Saved).await;
+    let clone = lab.sandbox_dir(id(1)).join("checkpoint.disk");
+    lab.wait_until("a checkpoint under way", |status| {
+        step(status, id(1)).as_deref() == Some("checkpoint") && clone.exists()
+    })
+    .await;
+    // Three intervals, its first copy still not there.
+    sleep(Duration::from_secs(4)).await;
+    let copying = read(&gauge, &lab, PLENTY).await;
+    // Less than the wake books, and more once the checkpoint ended.
+    read(&gauge, &lab, copying + DISK / 4).await;
+    let reply = lab.wake(id(2)).await;
+    assert!(
+        matches!(&reply, Reply::Error { code: ErrorCode::HostFull, message } if message.contains("late checkpoint")),
+        "{reply:?}"
+    );
+    assert!(clone.exists(), "the checkpoint runs on");
+    let metrics = observer.metrics();
+    assert_eq!(metrics.wakes_refused(Resource::LateCheckpoint), 1);
+    assert_eq!(metrics.wakes_refused(Resource::Disk), 0);
     lab.assert_clean();
 }

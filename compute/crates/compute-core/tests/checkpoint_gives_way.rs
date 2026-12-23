@@ -1,15 +1,15 @@
 //! A checkpoint takes no room from work that needs it: while one runs, what
 //! it books besides its sandbox's own disk gives way to a wake or a create,
 //! the newest first and no more than they need; and one that starves for it
-//! keeps its own room from creates, one sandbox at a time, never from a
-//! wake.
+//! keeps its own room from creates, one sandbox at a time, and from wakes
+//! only after three intervals without a new copy.
 
 use std::time::Duration;
 
 use compute_core::{
-    Action, At, CacheId, CreateRoom, DiskPolicy, DiskSpace, Durability, GaveWay, HoldId, Host,
-    HostPolicy, Input, Level, Notice, OpId, Outcome, Priority, SandboxId, Size, SleepPolicy,
-    SleepRules, State, Step,
+    Action, At, CacheId, CreateRoom, DiskPolicy, DiskSpace, Durability, Failure, GaveWay, HoldId,
+    Host, HostPolicy, Input, Level, Notice, OpId, Outcome, Priority, Resource, SandboxId, Size,
+    SleepPolicy, SleepRules, State, Step,
 };
 
 const GIB: u64 = 1 << 30;
@@ -180,6 +180,17 @@ fn late(actions: &[Action]) -> Vec<(u128, u64, u32, Option<GaveWay>)> {
     actions.iter().filter_map(late).collect()
 }
 
+/// What the wake of sandbox `id` was refused for, if it was.
+fn refused(actions: &[Action], id: u128) -> Option<Resource> {
+    actions.iter().find_map(|action| match action {
+        Action::Notify {
+            sandbox,
+            notice: Notice::HostFull { resource, .. },
+        } if sandbox.0 == id => Some(*resource),
+        _ => None,
+    })
+}
+
 /// Two sandboxes whose checkpoints run, the second's the newest, and
 /// `free` bytes left besides.
 fn two_checkpoints(free: u64) -> (Rig, [OpId; 2]) {
@@ -313,7 +324,7 @@ fn a_wake_nothing_can_make_room_for_ends_no_checkpoint() {
 /// from nothing else: a wake still takes it, and ends the checkpoint where
 /// it runs.
 #[test]
-fn a_starving_checkpoint_keeps_its_room_from_creates_and_never_from_a_wake() {
+fn a_starving_checkpoint_keeps_its_room_from_creates_and_not_from_a_wake() {
     let mut rig = Rig::new(2, 5 * GIB);
     assert_eq!(started(&rig.at(600)), [], "6 GiB do not fit in 5");
     rig.at(1199);
@@ -377,4 +388,108 @@ fn a_short_disk_alone_ends_no_checkpoint() {
     let (mut rig, _) = two_checkpoints(0);
     let actions = rig.disk(2 * GROWS + DISK - GROWS);
     assert_eq!(cancelled(&actions), []);
+}
+
+/// After three intervals without a new copy a checkpoint gives way to no
+/// wake either, one sandbox at a time and until it is done, and the wake
+/// refused for it says so.
+#[test]
+fn a_checkpoint_three_intervals_late_gives_way_to_no_wake() {
+    // 8 GiB are free only once both checkpoints end.
+    let wake_at = |secs| {
+        let (mut rig, ops) = two_checkpoints(GIB);
+        rig.at(secs);
+        let actions = rig.add(3, 8 * GIB);
+        (rig, ops, actions)
+    };
+    let (_, _, actions) = wake_at(1799);
+    assert_eq!(cancelled(&actions).len(), 2, "both give way until then");
+    assert_eq!(refused(&actions, 3), None);
+
+    let (mut rig, ops, actions) = wake_at(1800);
+    assert_eq!(cancelled(&actions), [], "the other alone does not cover it");
+    assert_eq!(refused(&actions, 3), Some(Resource::LateCheckpoint));
+    // A smaller wake has the other give way, and the late one run on.
+    let actions = rig.add(4, 7 * GIB);
+    assert_eq!(cancelled(&actions), [(2, ops[1])]);
+    assert_eq!(refused(&actions, 4), None);
+    rig.finish(2, ops[1], Outcome::Cancelled);
+    let actions = rig.disk(2 * GROWS + 2 * (DISK - GROWS) + GIB);
+    assert_eq!(started(&actions)[0].0, 4);
+}
+
+/// The room a waiting checkpoint three intervals late lacks goes to it
+/// before any wake, and the wakes get theirs once it is done.
+#[test]
+fn a_checkpoint_three_intervals_late_waits_for_its_room_before_wakes() {
+    let mut rig = Rig::new(2, 5 * GIB);
+    assert_eq!(started(&rig.at(1799)), [], "6 GiB do not fit in 5");
+    let adopt = |rig: &Rig, remote| {
+        let size = Size { disk: 0, ..SIZE };
+        let files = space(5 * GIB);
+        rig.host
+            .create_room(rig.now, SandboxId(99), size, policy(), remote, files)
+    };
+    assert_eq!(adopt(&rig, true), CreateRoom::Fits);
+    rig.at(1800);
+    let short = |room| match room {
+        CreateRoom::Short(resource, ..) => Some(resource),
+        _ => None,
+    };
+    let late = Some(Resource::LateCheckpoint);
+    assert_eq!(short(adopt(&rig, true)), late, "one to bring here");
+    assert_eq!(short(adopt(&rig, false)), Some(Resource::Disk), "a create");
+    assert_eq!(refused(&rig.add(3, 5 * GIB), 3), late);
+    // Its room frees up: it starts, and what is over is too little for the
+    // other or for the wake.
+    let steps = started(&rig.disk(2 * GROWS + 10 * GIB));
+    assert_eq!(steps.len(), 1);
+    assert_eq!((steps[0].0, steps[0].1), (1, Step::Checkpoint));
+    rig.finish(1, steps[0].2, Outcome::Done);
+    // Then the other's comes before the wake, which has the rest.
+    let steps = started(&rig.disk(2 * GROWS + 10 * GIB));
+    assert_eq!(steps.len(), 1);
+    assert_eq!((steps[0].0, steps[0].1), (2, Step::Checkpoint));
+    rig.finish(2, steps[0].2, Outcome::Done);
+    let steps = started(&rig.disk(2 * GROWS + 10 * GIB));
+    assert_eq!((steps.len(), steps[0].0), (1, 3), "nothing is late now");
+}
+
+/// A wake no checkpoint stands in the way of is short of disk, whatever is
+/// kept for a late one.
+#[test]
+fn a_wake_short_of_disk_anyway_is_not_put_down_to_a_late_checkpoint() {
+    let (mut rig, _) = two_checkpoints(0);
+    rig.at(1800);
+    rig.send(Input::Add {
+        sandbox: SandboxId(3),
+        state: State::new(Level::Archived, Durability::Remote, false),
+        policy: policy(),
+        size: Size {
+            disk: 13 * GIB,
+            ..SIZE
+        },
+        last_activity: rig.now,
+    });
+    let actions = rig.send(Input::Hold {
+        sandbox: SandboxId(3),
+        hold: HoldId(1),
+        until: None,
+        priority: Priority::Interactive,
+    });
+    assert_eq!(refused(&actions, 3), Some(Resource::Disk));
+}
+
+/// A checkpoint that failed keeps no room from wakes until it is tried
+/// again.
+#[test]
+fn a_late_checkpoint_that_backs_off_keeps_nothing_from_wakes() {
+    let mut rig = Rig::new(1, 6 * GIB);
+    let op = started(&rig.at(600))[0].2;
+    rig.at(1800);
+    rig.finish(1, op, Outcome::Failed(Failure::Transient));
+    rig.disk(GROWS + 6 * GIB);
+    let actions = rig.add(3, 6 * GIB);
+    assert_eq!(started(&actions).len(), 1);
+    assert_eq!(refused(&actions, 3), None);
 }
