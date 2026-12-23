@@ -8,6 +8,7 @@ import {
   renderPoolerConfig,
   renderPoolerMetrics,
   renderPoolerUsers,
+  waitForAnotherPooler,
 } from "../src/pooler-agent";
 
 const url = "postgres://app:s3cret@db.example:5433/opengeni";
@@ -116,6 +117,43 @@ test("a drain closes idle clients, then lets a waiting one go before the pooler 
   expect(busy.remaining).toBe(1);
   expect(busy.commands).toHaveLength(5 + stop.length);
   expect(busy.commands.slice(-3)).toEqual(stop);
+});
+
+test("a stopping pooler looks again when a look fails, and stops waiting in time", async () => {
+  const wait = async (
+    looks: Array<"fails" | "clients" | "none">,
+    serves: () => Promise<boolean>,
+    waitMs = 5_000,
+  ) => {
+    let index = 0;
+    const console = {
+      run: async () => {
+        const look = looks[Math.min(index, looks.length - 1)]!;
+        index += 1;
+        if (look === "fails") throw new Error("the console did not answer");
+        return look === "none" ? [] : [{ database: "opengeni" }];
+      },
+      close: async () => undefined,
+    };
+    const giveUpAt = Date.now() + waitMs;
+    const next = await waitForAnotherPooler(console, {
+      database: "opengeni",
+      giveUpAt,
+      serves,
+      pauseMs: 1,
+    });
+    return { next, looks: index };
+  };
+  let asked = 0;
+  const thirdTime = async () => {
+    asked += 1;
+    if (asked === 1) throw new Error("nobody answers yet");
+    return asked === 3;
+  };
+  expect(await wait(["fails", "clients"], thirdTime)).toEqual({ next: true, looks: 4 });
+  expect(await wait(["fails", "none"], async () => true)).toEqual({ next: false, looks: 2 });
+  expect((await wait(["fails"], async () => true, 50)).next).toBe(false);
+  expect((await wait(["clients"], async () => false, 50)).next).toBe(false);
 });
 
 test("the pooler's metrics add up its pools and leave its own console out", () => {

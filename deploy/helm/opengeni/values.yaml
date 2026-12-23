@@ -361,7 +361,9 @@ pgbouncer:
   # Optional kubernetes.io/tls Secret: clients then must use TLS to the pooler.
   clientTlsSecret: ""
   # Within this time a stopping pod waits until another one serves (all but 30 s
-  # of it) and moves its clients there. Raise it where a new pod needs longer.
+  # of it) and moves its clients there. When the other one comes last, transactions
+  # that still run after the move have about 5 to 10 s to finish. Raise it where a
+  # new pod needs longer.
   terminationGracePeriodSeconds: 90
   priorityClassName: ""
   podSecurityContext:

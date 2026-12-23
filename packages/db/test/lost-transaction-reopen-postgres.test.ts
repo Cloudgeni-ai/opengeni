@@ -19,9 +19,9 @@ afterAll(async () => {
   await shared?.release();
 });
 
-/** What PgBouncer sends a client before it closes its connection. */
-function goodbye(message: string): Buffer {
-  const fields = Buffer.from(`SFATAL\0VFATAL\0C08P01\0M${message}\0\0`);
+/** What a server or PgBouncer sends a client before it closes its connection. */
+function goodbye(message: string, code: string): Buffer {
+  const fields = Buffer.from(`SFATAL\0VFATAL\0C${code}\0M${message}\0\0`);
   const header = Buffer.alloc(5);
   header.write("E");
   header.writeInt32BE(fields.length + 4, 1);
@@ -30,7 +30,7 @@ function goodbye(message: string): Buffer {
 
 /** Passes everything on, except that it drops a connection that sends `text`. */
 async function startCutter() {
-  let cuts: { text: string; times: number; message?: string | undefined } | undefined;
+  let cuts: { text: string; times: number; message?: string | undefined; code: string } | undefined;
   let made = 0;
   const target = new URL(shared.adminUrl);
   const sockets = new Set<Socket>();
@@ -47,7 +47,7 @@ async function startCutter() {
       if (cuts && cuts.times > 0 && chunk.toString("latin1").toLowerCase().includes(cuts.text)) {
         cuts.times -= 1;
         made += 1;
-        if (cuts.message) client.end(goodbye(cuts.message));
+        if (cuts.message) client.end(goodbye(cuts.message, cuts.code));
         else client.destroy();
         return;
       }
@@ -60,9 +60,9 @@ async function startCutter() {
   url.port = String((server.address() as { port: number }).port);
   return {
     url: url.toString(),
-    cut(text: string, times: number, message?: string) {
+    cut(text: string, times: number, message?: string, code = "08P01") {
       made = 0;
-      cuts = { text, times, message };
+      cuts = { text, times, message, code };
     },
     made: () => made,
     close: async () => {
@@ -132,6 +132,22 @@ test("a transaction moves to another connection only before it has begun", async
       expect(entered).toBe(1);
     }
     expect(await ids()).toEqual([1, 5, 10, 11]);
+
+    // PostgreSQL can stop while the connection for a transaction is logging in.
+    const fresh = createDb(cutter.url, { max: 1, rlsStrategy: "scoped" });
+    try {
+      entered = 0;
+      cutter.cut("application_name", 1, "terminating connection", "57P01");
+      await fresh.db.transaction(async (tx) => {
+        entered += 1;
+        await tx.execute(sql`insert into reopen_probe values (20)`);
+      });
+      expect(cutter.made()).toBe(1);
+      expect(entered).toBe(1);
+      expect(await ids()).toEqual([1, 5, 10, 11, 20]);
+    } finally {
+      await fresh.close();
+    }
 
     // A server that keeps dropping connections fails the caller.
     entered = 0;

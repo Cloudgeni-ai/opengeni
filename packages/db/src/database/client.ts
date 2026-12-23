@@ -791,9 +791,10 @@ async function retryingStalePreparedResults<T>(
 }
 
 /**
- * An open connection that went away: socket errors, and PostgreSQL's shutdown.
- * PgBouncer also sends a last error before it closes a connection, but the
- * driver reports that statement as CONNECTION_CLOSED.
+ * A connection that went away. PostgreSQL and PgBouncer send a last error before
+ * they close an open one, but the driver reports its statement as
+ * CONNECTION_CLOSED. PostgreSQL's own code for it (57P01) arrives only when it
+ * ends a connection that is still logging in.
  */
 const LOST_CONNECTION_CODES = new Set(["CONNECTION_CLOSED", "ECONNRESET", "EPIPE", "57P01"]);
 /** After this long the server is overloaded or absent, which another try would not help. */

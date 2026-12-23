@@ -1993,7 +1993,9 @@ retry as they do on a direct connection.
 
 **Restarts.** A stopping pod first waits until another one serves, then closes
 its clients' connections between transactions, starts no further ones and lets
-those that run finish. A transaction that had not begun opens again elsewhere.
+those that run finish. A transaction that had not begun opens again elsewhere,
+unless it has already waited more than 5 seconds for a connection (a full pool):
+then it fails with `CONNECTION_CLOSED`.
 A single statement outside a transaction can meet the closing connection and
 fail with `CONNECTION_CLOSED`: 2 of about 5,460 did in one measured rollout.
 Nobody can tell whether such a statement ran, so it is not repeated.
@@ -2009,7 +2011,11 @@ Nobody can tell whether such a statement ran, so it is not repeated.
   closes a connection. With one pod, no pooled transaction can start until its
   replacement runs.
 
-A transaction still running when `terminationGracePeriodSeconds` is up fails.
+The last 30 s of `terminationGracePeriodSeconds` are for the move itself: closing
+idle clients takes up to 10 s, and the pooler gets its final stop signal 10 s
+before the end. So when the replacement serves only at the end of the wait, a
+transaction still running after the clients have moved has about 5 to 10 s left.
+One that runs longer fails.
 
 **Two pods.** `pgbouncer.replicas=2` keeps one pooler serving through an eviction
 and the loss of a node. Each has its own pool: up to twice `poolSize` and its
