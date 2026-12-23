@@ -666,6 +666,7 @@ function ConversationView({
   // new function on each render would redraw the whole conversation.
   // What a host draws in a row may read the host's own changing data through an
   // unchanged function, so those rows are drawn again whenever the host renders.
+  // Add here anything new that lets a host draw, link or name things in a row.
   const hostDrawsInRows = Boolean(
     renderMessageText ||
     renderInteractiveBlock ||
@@ -673,6 +674,7 @@ function ConversationView({
     timelineProps ||
     toolRegistry ||
     resolveLink ||
+    inheritedLinks ||
     resolveSessionTitle ||
     computerConnection,
   );

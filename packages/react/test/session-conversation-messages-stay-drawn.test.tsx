@@ -7,6 +7,7 @@ import {
   SessionConversation,
   type SessionConversationProps,
 } from "../src/components/session-conversation";
+import { OpenGeniLinkProvider, type OpenGeniLinkResolver } from "../src/components/open-geni-links";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";
 
@@ -62,7 +63,11 @@ function drawnProps(node: Element): unknown {
 
 type HostProps = Partial<SessionConversationProps>;
 
-async function openChat(first: HostProps = {}, events: SessionEvent[] = history) {
+async function openChat(
+  first: HostProps = {},
+  events: SessionEvent[] = history,
+  providerLinks?: OpenGeniLinkResolver,
+) {
   const pending: SessionEvent[] = [];
   let wake: (() => void) | null = null;
   const effectiveControl = {
@@ -100,7 +105,7 @@ async function openChat(first: HostProps = {}, events: SessionEvent[] = history)
     },
     updateSessionAttention: async () => ({}) as never,
   });
-  const chat = (className: string, host: HostProps) => (
+  const conversation = (className: string, host: HostProps) => (
     <SessionConversation
       client={client}
       workspaceId={WORKSPACE_ID}
@@ -110,6 +115,14 @@ async function openChat(first: HostProps = {}, events: SessionEvent[] = history)
       {...(host as object)}
     />
   );
+  const chat = (className: string, host: HostProps) =>
+    providerLinks ? (
+      <OpenGeniLinkProvider resolveLink={providerLinks}>
+        {conversation(className, host)}
+      </OpenGeniLinkProvider>
+    ) : (
+      conversation(className, host)
+    );
   const view = await renderComponent(chat("first", first));
   const messages = () => [...view.container.querySelectorAll("[data-og-timeline-group-anchor]")];
   for (let i = 0; i < 100 && messages().length < 2; i++) await flush(10);
@@ -250,6 +263,23 @@ describe("what a host draws in the packaged chat stays current", () => {
     } finally {
       console.error = reported;
       await chat.view.unmount();
+    }
+  });
+
+  test("messages follow a link resolver given as a prop or through the provider", async () => {
+    const resolveLink: OpenGeniLinkResolver = () => null;
+    for (const throughProvider of [false, true]) {
+      const chat = throughProvider
+        ? await openChat({}, history, resolveLink)
+        : await openChat({ resolveLink });
+      try {
+        await typeText(chat, ["T", "Th"]);
+        expect(chat.redrawn()).toEqual(chat.none);
+        await chat.rerender("second");
+        expect(chat.redrawn()).toEqual(chat.none.map(() => true));
+      } finally {
+        await chat.view.unmount();
+      }
     }
   });
 
