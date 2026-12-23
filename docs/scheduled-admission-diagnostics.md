@@ -122,6 +122,15 @@ a person resumes, pauses or deletes the schedule. `GET /scheduled-tasks` and
 `GET /scheduled-tasks/:id` return the current `blocker` (`state` `paused` or
 `notified`, `reason`, `message`, `runId`, `since`), and the schedule page shows it.
 
+The text says in plain words what stopped the run and what to do, from the
+refusal or the failed turn's recorded code (`turn_failure`); only a failure
+without a wording points to the run. For an event run it also says that the
+event isn't tried again. Every API process delivers pending notices, so a
+notice is taken and its event written in one transaction: it is posted once,
+and one whose text changed meanwhile waits for its own delivery. An agent's or
+schedule's notice reaches the phones of a person who has agent notifications
+on for that phone; the inbox item is there either way.
+
 ### Owner notices
 
 An automation whose runs were all refused before their chats started (a pull
