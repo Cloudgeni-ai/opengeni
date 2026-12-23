@@ -139,7 +139,6 @@ $search_paths$;
 REVOKE ALL ON FUNCTION opengeni_private.blocker_review_leaves_out_replaced_runs_v1() FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_private.slack_delivery_stays_open_for_newer_run_v1() FROM PUBLIC;
 
-SET LOCAL lock_timeout = '5s';
 DROP TRIGGER IF EXISTS scheduled_task_blocker_reviews_leave_out_replaced_runs_v1 ON scheduled_task_blocker_reviews;
 CREATE TRIGGER scheduled_task_blocker_reviews_leave_out_replaced_runs_v1
   BEFORE INSERT ON scheduled_task_blocker_reviews
