@@ -27,9 +27,3 @@ export type SessionTurnSource = z.infer<typeof SessionTurnSource>;
 export const SessionControlState = /* @__PURE__ */ defineSchema(() => z.enum(["active", "paused"]));
 
 export type SessionControlState = z.infer<typeof SessionControlState>;
-
-export const WorkspaceInferenceState = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["active", "paused"]),
-);
-
-export type WorkspaceInferenceState = z.infer<typeof WorkspaceInferenceState>;

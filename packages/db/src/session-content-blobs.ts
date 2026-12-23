@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { perCatalogEntry } from "@opengeni/codemode";
 import type { AttemptToolCatalog, ModelContextSnapshot } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import type { Database } from "./database";
@@ -339,12 +340,19 @@ function addBlob(blobs: Map<string, unknown>, value: unknown): string {
   return digest;
 }
 
+/** Most entries of a catalog are those of earlier catalogs: digest each of them once. */
+const catalogEntryDigest = perCatalogEntry(digestContentValue);
+
 /** Externalize every catalog entry; the stored catalog keeps all identity fields. */
 export function encodeAttemptToolCatalogContent(
   catalog: AttemptToolCatalog,
 ): EncodedValue<AttemptToolCatalog, AttemptToolCatalogContentRefs> {
   const blobs = new Map<string, unknown>();
-  const entries = catalog.entries.map((entry) => addBlob(blobs, entry));
+  const entries = catalog.entries.map((entry) => {
+    const digest = catalogEntryDigest(entry);
+    if (!blobs.has(digest)) blobs.set(digest, entry);
+    return digest;
+  });
   return {
     stored: { ...catalog, entries: [] },
     refs: { v: SESSION_CONTENT_REFS_VERSION, entries },

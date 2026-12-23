@@ -275,12 +275,13 @@ async fn a_registering_host_refuses_work_waiting_for_a_disk_reading() {
     let host = Host::start(Some(gate.clone())).await;
     let (first, save) = host.measure(id(1)).await;
 
-    // Two sandboxes more leave room neither for another's first files and
-    // first wake nor for the image's fetch, until a reading shows what
-    // their first files wrote.
-    host.read(3 * save + 2 * first + 1).await;
-    host.create(id(2), None).await.unwrap().unwrap();
-    host.create(id(5), None).await.unwrap().unwrap();
+    // Four sandboxes more leave room neither for another's first files and
+    // first wake nor for the image's fetch with those of its create, until
+    // a reading shows what their first files wrote.
+    host.read(5 * save + 4 * first + 1).await;
+    for n in [2, 5, 6, 7] {
+        host.create(id(n), None).await.unwrap().unwrap();
+    }
     let create = host.create(id(3), None);
     let fetch = host.create(id(4), Some(host.image));
     sleep(WAITS).await;
@@ -299,7 +300,7 @@ async fn a_registering_host_refuses_work_waiting_for_a_disk_reading() {
     .expect("the list does not wait for work only a reading could decide");
     let mut held: Vec<Id> = listed.sandboxes.iter().map(|held| held.id).collect();
     held.sort_unstable();
-    assert_eq!(held, [id(1), id(2), id(5)]);
+    assert_eq!(held, [1, 2, 5, 6, 7].map(id));
     for refused in [create.await.unwrap(), fetch.await.unwrap()] {
         assert!(
             matches!(refused, Err(HostError::NotAdmitted)),
@@ -698,10 +699,10 @@ async fn a_disk_not_read_whole_books_all_it_may_take() {
     lab.assert_clean();
 }
 
-/// A running disk whose read does not return in time, as on a host whose
-/// file system makes extent reads wait (#6976), books all it may take for
-/// that reading, and as before once it can be read again. The agent never
-/// waits for it: the test is watched from outside its runtime.
+/// A running disk that cannot be read in time, and is not the file its
+/// latest reading was of, books all it may take for that reading, and as
+/// before once it can be read again. The agent never waits for it (#6976):
+/// the test is watched from outside its runtime.
 #[test]
 fn a_running_disk_read_late_books_all_it_may_take() {
     super::stuck_disk::within(|| async {
@@ -720,6 +721,43 @@ fn a_running_disk_read_late_books_all_it_may_take() {
             assert!(
                 Instant::now() < deadline,
                 "the disk was not booked as before once readable: {written} then {read}"
+            );
+        }
+        lab.assert_clean();
+    });
+}
+
+/// One running disk that takes longer to read than a sample waits, as one
+/// in a hundred thousand pieces does, makes no other book all it may take:
+/// the others go by their latest readings meanwhile. What their guests
+/// free is booked for them all the same.
+#[test]
+fn a_running_disk_read_late_makes_no_other_book_all_it_may_take() {
+    super::stuck_disk::within(|| async {
+        let gauge = DiskGauge::default();
+        let (lab, disk, _) = awake_with_written_disk(&gauge).await;
+        let slow = id(2);
+        lab.create(slow, NEVER).await;
+        lab.run(slow, &["set awake"]).await;
+        // Its disk holds nothing, so it books all it may take, stuck or not.
+        read_free(&gauge, &lab, None).await;
+        let written = read_free(&gauge, &lab, None).await;
+        let stuck = super::stuck_disk::Stuck::at(&lab.sandbox_dir(slow).join("root/disk.ext4"));
+        for _ in 0..4 {
+            assert_taken_again(written, read_free(&gauge, &lab, None).await);
+        }
+        let freed = disk.clone();
+        let raced = read_free(&gauge, &lab, Some(Box::new(move || trim(&freed)))).await;
+        assert_booked_again(written, raced);
+        assert_booked_again(written, read_free(&gauge, &lab, None).await);
+        // Read again, it books what it holds no more.
+        write_again(&disk);
+        drop(stuck);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while read_free(&gauge, &lab, None).await.abs_diff(written) > WRITTEN / 256 {
+            assert!(
+                Instant::now() < deadline,
+                "the disk was not booked as before once readable"
             );
         }
         lab.assert_clean();

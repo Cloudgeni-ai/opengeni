@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   createCodexFleetReplayRecordV1,
-  replayCodexFleetDecisionV1,
+  evaluateCodexFleetDecisionV1,
   type CodexFleetDecisionInputV1,
   type CodexFleetReplayRecordV1,
 } from "@opengeni/contracts";
@@ -287,9 +287,9 @@ describe("durable Codex fleet shadow decisions", () => {
     );
     for (const event of durable) {
       const payload = event.payload as { replay: CodexFleetReplayRecordV1 };
-      expect(replayCodexFleetDecisionV1(payload.replay)).toMatchObject({
-        matches: true,
-      });
+      expect(evaluateCodexFleetDecisionV1(payload.replay.input, payload.replay.policy)).toEqual(
+        payload.replay.decision,
+      );
     }
 
     expect(

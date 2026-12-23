@@ -17,7 +17,6 @@ import {
   createDb,
   createSession,
   deleteAgent,
-  deleteAgentSlackInstall,
   deleteSlackAgent,
   getAgent,
   getSessionAgent,
@@ -401,21 +400,6 @@ describe("agents data layer (restricted runtime role)", () => {
         (install) => install.open,
       ),
     ).toEqual([true, true]);
-
-    // Off in one installation: the other installation, the agent and its revisions stay.
-    expect(
-      await deleteAgentSlackInstall(app.db, org.homeScope, {
-        agentId: agent.id,
-        connectionId: org.connectionId,
-      }),
-    ).toBe(true);
-    expect(
-      (await listAgentSlackInstalls(app.db, org.homeScope, [agent.id])).map(
-        (install) => install.connectionId,
-      ),
-    ).toEqual([org.otherConnectionId]);
-    expect(await getAgent(app.db, org.homeScope, agent.id)).not.toBeNull();
-    expect(await revisionCount(agent.id)).toBe(2);
   }, 120_000);
 
   test("the Slack agent functions write through agents", async () => {
@@ -720,10 +704,9 @@ describe("agents data layer (restricted runtime role)", () => {
     ).toEqual(["C0ONE", "C0TWO"]);
     expect(await counts()).toEqual({ states: 3, intros: 3 });
 
-    await deleteAgentSlackInstall(app.db, org.homeScope, {
-      agentId: agent.id,
-      connectionId: org.connectionId,
-    });
+    await shared.admin`
+      delete from agent_slack_installs
+      where agent_id = ${agent.id} and connection_id = ${org.connectionId}`;
     expect(await counts()).toEqual({ states: 2, intros: 2 });
     const left = await shared.admin<{ connection_id: string }[]>`
       select distinct connection_id::text from slack_agent_user_states

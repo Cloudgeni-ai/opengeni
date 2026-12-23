@@ -37,7 +37,6 @@ import {
   recordUserActivityPresence,
   registerHostExportConsumer,
   revokeConnection,
-  saveSlackBotUserLink,
   upsertOrganizationModelProviderConnection,
   withSessionRlsActorContext,
   type DbClient,
@@ -55,6 +54,7 @@ import { SUBSCRIPTION_CORE_CODEX } from "../src/subscription-core-codex-adapter"
 import { SUBSCRIPTION_CORE_XAI } from "../src/subscription-core-xai-adapter";
 import { connectSubscriptionCoreConnection } from "../src/subscription-core/connections";
 import type { SubscriptionCoreProvider } from "../src/subscription-core/provider";
+import { saveSlackBotUserLink } from "./helpers/slack-rows";
 
 const SUBSCRIPTION_PROVIDERS = {
   codex: SUBSCRIPTION_CORE_CODEX,

@@ -155,14 +155,6 @@ export function resolveWorkspaceDefaultSandboxImage(settings: unknown): string |
   return parsed.success ? (parsed.data.defaultSandboxImage ?? null) : null;
 }
 
-// Resolve the effective memoryEnabled flag from a raw settings bag. Omission
-// defaults on; malformed settings still fail closed so invalid state cannot
-// unexpectedly enable durable retention.
-export function resolveWorkspaceMemoryEnabled(settings?: unknown): boolean {
-  const parsed = WorkspaceSettingsSchema.safeParse(settings === undefined ? {} : settings);
-  return parsed.success ? parsed.data.memoryEnabled !== false : false;
-}
-
 /** Explicit defaults for new chats/schedules, or null for deployment defaults. */
 export function resolveWorkspaceSessionDefaults(
   settings: unknown,
@@ -179,39 +171,11 @@ export function resolveWorkspaceSessionToolDefaults(
   return parsed.success ? (parsed.data.sessionToolDefaults ?? null) : null;
 }
 
-/**
- * Memory V1 prompt mode. Always `retrieval_only`: the standing pinned/recency
- * block is retired, so an absent, unrecognized, or stored-`legacy_standing`
- * setting all resolve the same way. Kept as a function so the call sites and
- * the frozen SQL snapshot keep agreeing without each one having to learn that
- * the choice is gone.
- */
-export function resolveWorkspaceMemoryPromptMode(): "retrieval_only" {
-  return "retrieval_only";
-}
-
 /** Default Codex compaction mode for new Codex sessions (remote_v2 when unset). */
 export function resolveWorkspaceCodexCompactionDefault(settings: unknown): CodexCompactionMode {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
   if (!parsed.success) return "remote_v2";
   return parsed.data.codexCompactionDefault ?? "remote_v2";
-}
-
-/**
- * @deprecated The `earlierTurnToolOutput` setting no longer has any effect;
- * nothing reads it. Kept so existing imports keep compiling.
- */
-export function resolveWorkspaceEarlierTurnToolOutput(
-  settings: unknown,
-  fallback: EarlierTurnToolOutputMode,
-): EarlierTurnToolOutputMode {
-  // Read only this field, so an unreadable unrelated setting never changes it.
-  const value =
-    settings && typeof settings === "object" && !Array.isArray(settings)
-      ? (settings as Record<string, unknown>).earlierTurnToolOutput
-      : undefined;
-  const parsed = EarlierTurnToolOutputMode.safeParse(value);
-  return parsed.success ? parsed.data : fallback;
 }
 
 /** Whether agents may request structured human input (enabled when unset). */

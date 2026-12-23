@@ -6,17 +6,18 @@ import {
   SessionNotificationWithdrawnPayload,
 } from "@opengeni/contracts";
 import {
+  appendScheduledTaskBlockerNotice,
+  dropScheduledTaskBlockerNotice,
   getPendingScheduledTaskBlockerNotice,
   listScheduledTaskBlockerReviews,
   reviewScheduledTaskBlockers,
-  settleScheduledTaskBlockerNotice,
   type Database,
   type ScheduledTaskBlockerDecision,
   type ScheduledTaskBlockerFacts,
   type ScheduledTaskBlockerRun,
   type ScheduledTaskBlockerTurnFailure,
 } from "@opengeni/db";
-import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
+import { publishDurableSessionEvents, type EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
 import { errorMessage } from "@opengeni/contracts/values";
 
@@ -115,6 +116,121 @@ function turnFailureHardBlocker(failure: ScheduledTaskBlockerTurnFailure): Block
     };
   }
   return null;
+}
+
+/** What stopped a turn, as "the run failed because …", and what a person can do about it. */
+type FailureText = { cause: string; fix: string };
+
+const RECONNECT_OR_CHOOSE = "Reconnect the account or choose another model for it.";
+const CONNECT_OR_CHOOSE = "Connect another account or choose another model for it.";
+
+const ACCOUNT_REFUSAL_TEXT: Record<string, FailureText> = {
+  sign_in: { cause: "its model account needs a new sign-in", fix: RECONNECT_OR_CHOOSE },
+  forbidden: {
+    cause: "its model account refused the request",
+    fix: "Check that account or choose another model for it.",
+  },
+  entitlement: {
+    cause: "its model account's plan doesn't include the model",
+    fix: "Choose another model for it or connect an account whose plan includes the model.",
+  },
+  access_lost: {
+    cause: "it isn't allowed to use the model account it was given",
+    fix: "Choose another model for it. A scheduled or event run can't use anyone's personal account in a shared workspace.",
+  },
+};
+
+const CAPACITY_FAILURE_TEXT: Record<string, FailureText> = {
+  pinned_account_disabled: {
+    cause: "the model account it is set to use is turned off",
+    fix: "Turn that account on or choose another one.",
+  },
+  pinned_account_unavailable: {
+    cause: "the model account it is set to use had no capacity",
+    fix: "Choose another account or let it use any connected account.",
+  },
+  pinned_account_ineligible: {
+    cause: "the model account it is set to use can't run this model",
+    fix: "Choose another account or another model for it.",
+  },
+  no_eligible_capacity: {
+    cause: "no connected account had capacity for its model",
+    fix: CONNECT_OR_CHOOSE,
+  },
+  model_not_allowed: {
+    cause: "no connected account may run its model",
+    fix: "Choose another model for it or change the accounts' model settings.",
+  },
+  codex_relogin_required: {
+    cause: "its Codex account needs a new sign-in",
+    fix: RECONNECT_OR_CHOOSE,
+  },
+  codex_plan_no_capacity: {
+    cause: "no connected ChatGPT plan can run its model",
+    fix: CONNECT_OR_CHOOSE,
+  },
+};
+
+const TURN_FAILURE_TEXT: Record<string, FailureText> = {
+  subscription_account_refused: {
+    cause: "its model account can't be used",
+    fix: "Check that account or choose another model for it.",
+  },
+  subscription_capacity_unavailable: {
+    cause: "no model account was available",
+    fix: CONNECT_OR_CHOOSE,
+  },
+  subscription_failover_exhausted: {
+    cause: "none of the model accounts it tried could finish the work",
+    fix: "Check the connected accounts or choose another model for it.",
+  },
+  codex_usage_limit_reached: {
+    cause: "its model account has no usage left",
+    fix: "Wait for the usage to reset or choose another model for it.",
+  },
+  codex_included_usage_exhausted: {
+    cause: "its model account has no usage left",
+    fix: "Wait for the usage to reset or choose another model for it.",
+  },
+  provider_billing_error: {
+    cause: "its model provider reported a billing problem",
+    fix: "Check billing with that provider or choose another model for it.",
+  },
+};
+
+/** Plain words for a turn's failure, or null for one this release doesn't word. */
+function turnFailureText(
+  failure: ScheduledTaskBlockerTurnFailure | null | undefined,
+): FailureText | null {
+  if (!failure) return null;
+  return (
+    (failure.code === "subscription_account_refused"
+      ? ACCOUNT_REFUSAL_TEXT[failure.refusal ?? ""]
+      : failure.code === "subscription_capacity_unavailable"
+        ? CAPACITY_FAILURE_TEXT[failure.waitReason ?? ""]
+        : undefined) ??
+    TURN_FAILURE_TEXT[failure.code] ??
+    null
+  );
+}
+
+/**
+ * What became of the events that started these runs, or nothing when none did.
+ * A run uses up its event whatever its outcome: one that never started did
+ * nothing with it, one that failed under way may have done part of the work.
+ */
+function eventsText(runs: readonly ScheduledTaskBlockerRun[]): string {
+  const count = runs.filter((run) => run.event).length;
+  if (count === 0) return "";
+  const started = runs.some((run) => run.event && run.error === "scheduled_turn_failed");
+  if (count === 1) {
+    return started
+      ? " The event that started it may not have been handled and isn't tried again."
+      : " The event that started it wasn't handled and isn't tried again.";
+  }
+  return started
+    ? ` The ${count} events that started them may not have been handled and aren't tried again.`
+    : ` The ${count} events that started them weren't handled and aren't tried again.`;
 }
 
 /**
@@ -303,6 +419,17 @@ function streakBlocker(
     };
   }
   const latest = streak[0]!;
+  const failure = turnFailureText(latest.turnFailure);
+  if (failure) {
+    return {
+      reason: latest.error ?? latest.status,
+      text: `${
+        count === 1
+          ? `The last ${kind}run failed because`
+          : `The last ${count} ${kind}runs failed or were skipped, the latest because`
+      } ${failure.cause}. ${failure.fix} ${keepsTrying}`,
+    };
+  }
   return {
     reason: latest.error ?? latest.status,
     text: `${
@@ -369,6 +496,13 @@ function notice(
   return { sessionId, key, payload };
 }
 
+function withEvents<B extends Blocker | null>(
+  blocker: B,
+  runs: readonly ScheduledTaskBlockerRun[],
+): B {
+  return blocker && { ...blocker, text: `${blocker.text}${eventsText(runs)}` };
+}
+
 /** The pure review of one schedule's newest settled scheduled run. */
 export function decideScheduledTaskBlocker(
   facts: ScheduledTaskBlockerFacts,
@@ -396,7 +530,7 @@ export function decideScheduledTaskBlocker(
   }
   // Runs before the last edit or resume say nothing about the schedule now.
   const current = (run: ScheduledTaskBlockerRun) => run.createdAt >= task.updatedAt;
-  const hard = current(latest) ? scheduledRunHardBlocker(task, latest) : null;
+  const hard = withEvents(current(latest) ? scheduledRunHardBlocker(task, latest) : null, [latest]);
   if (hard) {
     return {
       kind: "block",
@@ -419,11 +553,14 @@ export function decideScheduledTaskBlocker(
   if (streak.length < cadence.streak && latest.error !== SCHEDULED_PREVIOUS_RUN_PAUSED) {
     return none(latest.id);
   }
-  const soft = streakBlocker(streak, cadence.laterRuns, {
-    events: Boolean(task.events),
-    eventsRepeat: Boolean(task.events && !task.events.once),
-    scheduleRepeats: scheduleRunsAgain(task.schedule, latest),
-  });
+  const soft = withEvents(
+    streakBlocker(streak, cadence.laterRuns, {
+      events: Boolean(task.events),
+      eventsRepeat: Boolean(task.events && !task.events.once),
+      scheduleRepeats: scheduleRunsAgain(task.schedule, latest),
+    }),
+    streak,
+  );
   const first = streak.at(-1)!;
   return {
     kind: "block",
@@ -451,7 +588,11 @@ function sessionMissing(error: unknown): boolean {
   return error instanceof Error && /^Session not found: /u.test(error.message);
 }
 
-/** Post or withdraw the owner notice a review left pending. */
+/**
+ * Post or withdraw the owner notice a review left pending. Every API process
+ * runs this, so the notice is taken and written in one transaction: exactly
+ * one of them posts it.
+ */
 export async function deliverScheduledTaskBlockerNotice(
   deps: Dependencies,
   workspaceId: string,
@@ -459,28 +600,31 @@ export async function deliverScheduledTaskBlockerNotice(
 ): Promise<void> {
   const pending = await getPendingScheduledTaskBlockerNotice(deps.db, workspaceId, taskId);
   if (!pending) return;
+  const event =
+    pending.pending === "post"
+      ? {
+          type: "session.notification.posted" as const,
+          payload: SessionNotificationPostedPayload.parse({
+            ...pending.payload,
+            ...(pending.blocker
+              ? { origin: scheduledTaskBlockerNoticeOrigin(taskId, pending.blocker) }
+              : {}),
+          }),
+        }
+      : {
+          type: "session.notification.withdrawn" as const,
+          payload: SessionNotificationWithdrawnPayload.parse({ key: pending.key }),
+        };
   try {
-    await appendAndPublishEvents(deps.db, deps.bus, workspaceId, pending.sessionId, [
-      pending.pending === "post"
-        ? {
-            type: "session.notification.posted",
-            payload: SessionNotificationPostedPayload.parse({
-              ...pending.payload,
-              ...(pending.blocker
-                ? { origin: scheduledTaskBlockerNoticeOrigin(taskId, pending.blocker) }
-                : {}),
-            }),
-          }
-        : {
-            type: "session.notification.withdrawn",
-            payload: SessionNotificationWithdrawnPayload.parse({ key: pending.key }),
-          },
-    ] as Parameters<typeof appendAndPublishEvents>[4]);
+    const appended = await appendScheduledTaskBlockerNotice(deps.db, workspaceId, taskId, pending, [
+      event,
+    ]);
+    await publishDurableSessionEvents(deps.bus, workspaceId, pending.sessionId, appended);
   } catch (error) {
     // A deleted chat cannot carry the notice; the schedule page still shows why.
     if (!sessionMissing(error)) throw error;
+    await dropScheduledTaskBlockerNotice(deps.db, workspaceId, taskId, pending);
   }
-  await settleScheduledTaskBlockerNotice(deps.db, workspaceId, taskId, pending);
 }
 
 /** One bounded pass over schedules with a run to review or a notice to deliver. */

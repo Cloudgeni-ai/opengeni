@@ -7,7 +7,6 @@ import {
   ACTIVE_SESSION_HISTORY_MAX_JSON_PROPERTIES,
   ACTIVE_SESSION_HISTORY_MAX_ROWS,
   ActiveSessionHistoryLimitExceededError,
-  ApprovalRunStateLimitExceededError,
   addSessionSystemUpdate,
   applyContextCompaction,
   applySessionTurnSettlement,
@@ -22,7 +21,6 @@ import {
   getActiveSessionHistoryItemsPaged,
   pinHistoryPasteProjections,
   readActiveSessionHistory,
-  getLatestRunState,
   getSession,
   getSessionGoal,
   getSessionGoalWithContinuation,
@@ -420,9 +418,6 @@ describe("standalone context compaction execution", () => {
           ${finished!.id}, coalesce(max(sequence), 0) + 1, 'agent.message.completed',
           ${shared.admin.json({ text: "We kept one key per session." })}
         from session_events where session_id = ${session.id}`;
-      await shared.admin`update sessions set last_sequence = (
-          select max(sequence) from session_events where session_id = ${session.id})
-        where id = ${session.id}`;
       const update = await addSessionSystemUpdate(client.db, {
         accountId: grant.accountId,
         workspaceId,
@@ -1010,7 +1005,7 @@ describe("standalone context compaction execution", () => {
     ).rejects.toMatchObject({ limitKind: "json_properties", actual: 2, maximum: 1 });
   });
 
-  test("withholds approval RunState before decoding when any materialization bound fails", async () => {
+  test("refuses to save an approval RunState over any materialization bound", async () => {
     const suffix = crypto.randomUUID();
     const access = await bootstrapWorkspace(client.db, {
       accountExternalSource: "test",
@@ -1033,60 +1028,6 @@ describe("standalone context compaction execution", () => {
       latencyMode: "standard",
       sandboxBackend: "none",
     });
-    await withWorkspaceRls(client.db, grant.workspaceId!, async (db) => {
-      await db.insert(schema.agentRunStates).values({
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        stateVersion: 1,
-        serializedRunState: JSON.stringify({
-          schemaVersion: "test",
-          history: [{ type: "message", role: "user", content: "bounded" }],
-        }),
-        pendingApprovals: [{ id: "approval-1" }, { id: "approval-2" }],
-      });
-    });
-
-    const defaults = {
-      maximumJsonBytes: 100_000,
-      maximumJsonNodes: 100,
-      maximumJsonProperties: 100,
-      maximumPendingApprovalBytes: 100_000,
-      maximumPendingApprovalItems: 10,
-    };
-    await expect(
-      getLatestRunState(client.db, grant.workspaceId!, session.id, {
-        ...defaults,
-        maximumJsonBytes: 10,
-      }),
-    ).rejects.toMatchObject({
-      code: "approval_run_state_too_large",
-      limitKind: "json_bytes",
-    });
-    await expect(
-      getLatestRunState(client.db, grant.workspaceId!, session.id, {
-        ...defaults,
-        maximumJsonNodes: 1,
-      }),
-    ).rejects.toMatchObject({ limitKind: "json_nodes", actual: 2, maximum: 1 });
-    await expect(
-      getLatestRunState(client.db, grant.workspaceId!, session.id, {
-        ...defaults,
-        maximumJsonProperties: 1,
-      }),
-    ).rejects.toMatchObject({ limitKind: "json_properties", actual: 2, maximum: 1 });
-    await expect(
-      getLatestRunState(client.db, grant.workspaceId!, session.id, {
-        ...defaults,
-        maximumPendingApprovalBytes: 2,
-      }),
-    ).rejects.toBeInstanceOf(ApprovalRunStateLimitExceededError);
-    await expect(
-      getLatestRunState(client.db, grant.workspaceId!, session.id, {
-        ...defaults,
-        maximumPendingApprovalItems: 1,
-      }),
-    ).rejects.toMatchObject({ limitKind: "pending_approval_items", actual: 2, maximum: 1 });
 
     await requestSessionCompaction(client.db, grant.workspaceId!, session.id);
     const attemptId = crypto.randomUUID();

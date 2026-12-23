@@ -223,6 +223,9 @@ export type TurnInputOptions = {
   materializeModelHistory?: ModelHistoryMaterializer;
   projectModelHistory?: ModelHistoryAttachmentProjector;
   loadActiveHistory?: ActiveHistoryLoader;
+  /** Where the attempt reads these beside other work; by default they are read here. */
+  loadSystemUpdates?: () => ReturnType<typeof listSessionSystemUpdatesForTurn>;
+  loadSandboxEnvelope?: () => ReturnType<typeof getSandboxSessionEnvelope>;
   /**
    * The recording lines this message carries, if any: the reference to the
    * call or dictation it came from, led once per chat by the notice naming
@@ -1207,12 +1210,13 @@ export async function turnInput(
     options,
     "system_update_load",
     async () =>
-      await listSessionSystemUpdatesForTurn(
-        db,
-        trigger.workspaceId,
-        trigger.sessionId,
-        options.turnId,
-      ),
+      await (options.loadSystemUpdates?.() ??
+        listSessionSystemUpdatesForTurn(
+          db,
+          trigger.workspaceId,
+          trigger.sessionId,
+          options.turnId,
+        )),
   );
   // A logical turn can receive another atomic batch when an interrupted
   // attempt resumes. Every update must retain its durable receipt, but the
@@ -1480,7 +1484,9 @@ async function messageInput(
     TurnInputOptions,
     "onPreparationPhase" | "servingProviderId" | "omitRemoteCompactionItems" | "searchRecords"
   > &
-    Partial<Pick<TurnInputOptions, "turnId" | "recordingMediaContext">> = {},
+    Partial<
+      Pick<TurnInputOptions, "turnId" | "recordingMediaContext" | "loadSandboxEnvelope">
+    > = {},
 ): Promise<PreparedTurnInput> {
   const currentAttachmentRefs = currentAttachments.map((attachment) => attachment.resource);
   const [activeHistory, envelope] = await Promise.all([
@@ -1488,7 +1494,9 @@ async function messageInput(
       loadActiveHistory(db, trigger.workspaceId, trigger.sessionId),
     ),
     measureHistoryPreparationPhase(preparationOptions, "sandbox_envelope_load", async () =>
-      getSandboxSessionEnvelope(db, trigger.workspaceId, trigger.sessionId),
+      preparationOptions.loadSandboxEnvelope
+        ? preparationOptions.loadSandboxEnvelope()
+        : getSandboxSessionEnvelope(db, trigger.workspaceId, trigger.sessionId),
     ),
   ]);
   const stored = preparationOptions.omitRemoteCompactionItems

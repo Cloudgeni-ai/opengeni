@@ -120,7 +120,9 @@ one fails that test until it is on the list with its reason.
 Dark surfaces step up clearly: canvas (page) `#0d0d0d`, rail `#141414`, cards and inputs
 `#1a1a1a`, raised fills `#232323` and `#2c2c2c`, all solid. Every text token keeps 4.5:1 as 11-12px
 text on the canvas, the rail, `surface` and `surface-2`, and `fg`, `fg-label`, `fg-muted` and the
-status hues keep it on the selected row too (`fg-subtle` there is for icons only). Titles stand
+status hues keep it on the selected row too. On a raised fill (`surface-3`, `selection`, the hover
+wash) `fg-subtle` becomes `fg-muted` by itself: the fill utilities say so in `styles.css` and
+`app.css`. A raised fill they don't paint (`bg-surface-3/90`, a `var()`) adds `og-raised`. Titles stand
 well apart from body text: `fg` is at least 2.5:1 against `fg-muted` in luminance terms in both
 themes. `design-token-contrast.test.ts` checks all of this from `tokens.css`.
 

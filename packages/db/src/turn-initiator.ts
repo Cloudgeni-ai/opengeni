@@ -168,6 +168,103 @@ export function creatorColumns(value: FrozenTurnInitiator): {
   };
 }
 
+/** `usage_events` refuses a context above this many bytes of `jsonb::text`. */
+const MAX_USAGE_INITIATOR_CONTEXT_BYTES = 4096;
+
+// Who acted: never dropped to make a usage record fit.
+const REQUIRED_USAGE_CONTEXT_KEYS: ReadonlySet<string> = new Set([
+  "label",
+  "credentialRestriction",
+]);
+
+// What was charged. Opengeni's own values are small and always fit; an embedding
+// host may send the same names at any size, so an oversized one is dropped last.
+const BILLING_USAGE_CONTEXT_KEYS: ReadonlySet<string> = new Set([
+  "creditDebitAttribution",
+  "statelessUsage",
+  "model",
+]);
+
+/**
+ * Bytes of a value as PostgreSQL prints jsonb: a space after each `,` and `:`,
+ * and every number in plain decimal. JavaScript writes 1e21 as `1e+21` and
+ * 1e-7 as `1e-7`; jsonb keeps all the digits (`1000000000000000000000`,
+ * `0.0000001`).
+ */
+function jsonbTextBytes(value: unknown): number {
+  const json = JSON.stringify(value);
+  const outsideStrings = json.replace(/"(?:[^"\\]|\\.)*"/g, "");
+  const separators = outsideStrings.match(/[,:]/g)?.length ?? 0;
+  let expanded = 0;
+  for (const number of outsideStrings.matchAll(/-?(\d+)(?:\.(\d+))?e([+-]?\d+)/g)) {
+    expanded += plainDecimalLength(number) - number[0].length;
+  }
+  return Buffer.byteLength(json) + separators + expanded;
+}
+
+/** Characters of `-?D[.F]eX` written without an exponent, as PostgreSQL's numeric prints it. */
+function plainDecimalLength([text, whole, fraction = "", exponent]: RegExpMatchArray): number {
+  const digits = whole!.length + fraction.length;
+  const scale = fraction.length - Number(exponent);
+  const sign = text.startsWith("-") ? 1 : 0;
+  if (scale <= 0) return sign + digits - scale;
+  return sign + Math.max(1, digits - scale) + 1 + scale;
+}
+
+/**
+ * The initiator context a usage record keeps. A session's or turn's own context
+ * can be larger than a usage record may store (a long agent chain, a large
+ * batch of coalesced updates), and it stays complete there, on the row the
+ * usage record names. The usage record then keeps who is responsible, the first
+ * hop of the chain and as many of its nearest hops as fit. `contextTruncated`
+ * marks such a shortened copy, and `viaTruncated` a chain with hops missing.
+ */
+export function usageInitiatorContext(context: TurnInitiatorContext): TurnInitiatorContext {
+  const fits = (value: TurnInitiatorContext) =>
+    jsonbTextBytes(value) <= MAX_USAGE_INITIATOR_CONTEXT_BYTES;
+  if (fits(context)) return context;
+
+  const { via, updateIds: _updateIds, ...rest } = context;
+  const bounded: TurnInitiatorContext = { ...rest, contextTruncated: true };
+  if (typeof bounded.label === "string") bounded.label = [...bounded.label].slice(0, 256).join("");
+  const largestFirst = Object.keys(rest)
+    .filter((key) => !REQUIRED_USAGE_CONTEXT_KEYS.has(key))
+    .sort((left, right) => jsonbTextBytes([rest[right]]) - jsonbTextBytes([rest[left]]));
+  const hops = validAgentHops(via).map(({ context: _context, ...hop }) => hop);
+  const withHops = (kept: Array<Record<string, unknown>>): TurnInitiatorContext => ({
+    ...bounded,
+    ...(hops.length > 0 ? { via: kept } : {}),
+    ...(kept.length < hops.length ? { viaTruncated: true } : {}),
+  });
+  // The first and the nearest hop come before keys only the embedding host reads.
+  const ends = hops.length > 1 ? [hops[0]!, hops.at(-1)!] : hops;
+  for (const key of largestFirst) {
+    if (BILLING_USAGE_CONTEXT_KEYS.has(key)) continue;
+    if (fits(withHops(ends))) break;
+    delete bounded[key];
+  }
+  for (const key of largestFirst) {
+    if (fits(withHops([]))) break;
+    delete bounded[key];
+  }
+  if (!fits(withHops(ends))) return withHops([]);
+  let kept = ends;
+  for (let index = hops.length - 2; index > 0; index--) {
+    const next = [hops[0]!, ...hops.slice(index)];
+    if (!fits(withHops(next))) break;
+    kept = next;
+  }
+  return withHops(kept);
+}
+
+/** The initiator columns of a `usage_events` row (see {@link usageInitiatorContext}). */
+export function usageInitiatorColumns(
+  value: FrozenTurnInitiator,
+): ReturnType<typeof initiatorColumns> {
+  const columns = initiatorColumns(value);
+  return { ...columns, initiatorContext: usageInitiatorContext(columns.initiatorContext) };
+}
+
 function validAgentHops(value: unknown): Array<Record<string, unknown>> {
   if (!Array.isArray(value)) return [];
   return value.filter(

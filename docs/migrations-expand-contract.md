@@ -436,7 +436,7 @@ compatibility never permits relaxing an old object's RLS or widening its grants.
 **Writer-protocol changes** (for example a trigger that rejects writes without
 a new advisory fence, as in 0345). First ship binaries that follow the old and
 the new protocol together, taking locks in application order (see the lock-order
-rule in `AGENTS.md`). Install the enforcing trigger in a later release, marked
+rule in `docs/rules/migrations.md`). Install the enforcing trigger in a later release, marked
 `-- contract-step:` with the release that first followed the new protocol. A
 trigger that rejects old writers in the same release as the code that satisfies
 it is a maintenance migration.
@@ -448,6 +448,14 @@ until commit, so use that window only for small tables. For large or hot tables,
 add a GUC-gated owner policy arm in the expand migration, run the backfill with
 `-- opengeni:batched-backfill` and give it a closed, per-file transaction-local setting in the batched-backfill
 path of `packages/db/src/migrate.ts`, then validate in a separate migration.
+
+**Routines in an installation's own schema.** The application's tables are in
+`public` only by default; an installation can keep them in a schema of its own.
+Never write `public` in a routine's `search_path` or body. Build the routine in a
+`DO` block from `current_schema()`, with `format()` and `%I`, and leave everything
+else pinned: `SET search_path = pg_catalog, %I, pg_temp`. The check in
+`packages/db/test/schema-isolation.test.ts` migrates into a schema of its own and
+fails for a routine that looks in `public` instead.
 
 ## When maintenance is justified
 

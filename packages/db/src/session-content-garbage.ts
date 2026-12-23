@@ -13,8 +13,10 @@ import { rawRows, withRlsContext, type Database } from "./database";
  * older than ten minutes, and the session's content lock is free (writers and
  * snapshot readers hold it shared; see `lockSessionContentShared`). Candidates
  * are chosen without the lock; under it the collector only re-reads the rows
- * that changed since and deletes the candidates none of them names
- * (migration 1988), so writers wait at most for one batch's delete.
+ * written since and deletes the candidates none of them names, so writers wait
+ * at most for one batch's delete. A pass reads what was written since an
+ * earlier one, and the whole session only when no earlier pass can stand in
+ * for it (migration 2117).
  *
  * Discovery and deletion are SECURITY DEFINER routines (migration 1359): the
  * worker cannot enumerate FORCE-RLS workspaces and the runtime may not delete

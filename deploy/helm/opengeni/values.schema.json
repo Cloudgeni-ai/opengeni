@@ -15,6 +15,7 @@
         "turns": {
           "type": "object",
           "properties": {
+            "minReadySeconds": { "type": ["integer", "null"], "minimum": 0, "maximum": 599 },
             "terminationGracePeriodSeconds": { "type": ["integer", "null"], "minimum": 0 },
             "shutdown": {
               "type": "object",

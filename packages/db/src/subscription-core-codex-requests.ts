@@ -24,9 +24,6 @@ type Request = { requestId: string; transportAttempt: number };
 const core = subscriptionCoreRequests(SUBSCRIPTION_CORE_CODEX);
 
 export const reserveSubscriptionCoreCodexRequest = core.reserveSubscriptionCoreRequest;
-/** Read-only credential probes retain exact turn authority, not model custody. */
-export const reserveSubscriptionCoreCodexTurnCredentialRequest =
-  core.reserveSubscriptionCoreTurnCredentialRequest;
 export const reserveSubscriptionCoreCodexOperationRequest =
   core.reserveSubscriptionCoreOperationRequest;
 export const settleSubscriptionCoreCodexRequest = core.settleSubscriptionCoreRequest;

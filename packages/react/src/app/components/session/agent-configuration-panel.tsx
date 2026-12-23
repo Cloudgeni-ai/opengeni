@@ -60,11 +60,6 @@ export function workspaceAgentDefaultsHref(workspaceId: string): string {
   return `/workspaces/${workspaceId}/settings?section=general&view=agent-defaults`;
 }
 
-/** Settings > Agent learning: the workspace and private-chat defaults. */
-export function agentLearningHref(workspaceId: string): string {
-  return `/workspaces/${workspaceId}/settings?section=learning`;
-}
-
 export function AgentConfigurationPanel(props: {
   session: Session;
   /** The latest change to these settings, when one is in the loaded events. */

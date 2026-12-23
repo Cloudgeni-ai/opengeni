@@ -239,6 +239,27 @@ test("commit hints coalesce, roll back, and ignore raw deltas and unrelated meta
   expect(changes).toHaveLength(1);
   expect(changes[0]?.sessionId).toBe(session.id);
   changes.length = 0;
+  // Activity hints come from the event cursor (2113): the semantic event above
+  // never wrote the sessions row, and a session write that only moves its
+  // activity reaches the cursor through the 1878 mirror, so it still sends
+  // exactly one hint, not one per table.
+  const [cursorTrigger] = await shared.admin`select count(*)::int as count from pg_trigger
+    where tgrelid = 'session_event_cursors'::regclass
+      and tgname = 'session_event_cursors_list_activity_update'`;
+  expect(cursorTrigger!.count).toBe(1);
+  await shared.admin`update sessions set updated_at = updated_at + interval '1 second'
+    where id=${session.id}`;
+  await drain();
+  expect(changes).toEqual([
+    {
+      schema: "public",
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      subjectId: null,
+      all: false,
+    },
+  ]);
+  changes.length = 0;
   await setSessionPin(client.db, {
     workspaceId: grant.workspaceId,
     sessionId: session.id,

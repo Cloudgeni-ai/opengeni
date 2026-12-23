@@ -7,12 +7,10 @@ import type {
 } from "@opengeni/contracts";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withWorkspaceRls } from "../database";
+import { type Database, rawRows, withWorkspaceRls, readInWorkspace } from "../database";
 import { externalLinkWorkSnapshotIsLive } from "../external-link-work";
-import type { MemoryAgentScope } from "../memory-domain";
 import type { SlackInteraction } from "../slack/installations";
 import { initiatorFromStorage } from "../turn-initiator";
-import { getActiveSessionTurnForExecution } from "./turns";
 
 /** The stored audience of a chat this request can already see, or null. */
 export async function getVisibleSessionTenancyVisibility(
@@ -130,7 +128,7 @@ export async function getSessionAuthorityProjections(
   sessionIds: readonly string[],
 ): Promise<Map<string, SessionAuthorityProjection>> {
   if (sessionIds.length === 0) return new Map();
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const rows = await scopedDb
       .select({
         sessionId: schema.sessions.id,
@@ -455,49 +453,4 @@ export async function getSessionAuthorizationFactsBatch(
     }
     return results;
   });
-}
-
-/**
- * The typed Memory selector an agent on this session reads and writes. The
- * user subject comes from the verified active execution, not a conversation
- * label or its original creator. Task notes own temporary tree-local data.
- * Null when the session does not exist in the workspace.
- */
-export async function resolveSessionMemoryAgentScope(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  caller?: { turnId?: unknown; attemptId?: unknown; executionGeneration?: unknown },
-): Promise<MemoryAgentScope | null> {
-  const access = await getSessionAccessProjection(db, workspaceId, sessionId);
-  if (!access) return null;
-  if (access.memoryScope === "user") {
-    const turn = await getActiveSessionTurnForExecution(db, workspaceId, sessionId);
-    const subjectId =
-      turn?.initiatingHumanSubjectId ??
-      (turn?.initiator.kind === "subject" ? turn.initiator.subjectId : null);
-    if (
-      !turn ||
-      !caller ||
-      turn.id !== caller.turnId ||
-      turn.activeAttemptId !== caller.attemptId ||
-      turn.executionGeneration !== caller.executionGeneration ||
-      !subjectId ||
-      !/^(?:user:|external_user:)/u.test(subjectId)
-    ) {
-      return { mode: "off", userSubjectId: null, rootSessionId: access.rootSessionId };
-    }
-    return memoryAgentScopeForSessionAccess({ ...access, scopeSubjectId: subjectId });
-  }
-  return memoryAgentScopeForSessionAccess(access);
-}
-
-export function memoryAgentScopeForSessionAccess(
-  access: Pick<SessionAccessProjection, "rootSessionId" | "scopeSubjectId" | "memoryScope">,
-): MemoryAgentScope {
-  return {
-    mode: access.memoryScope,
-    userSubjectId: access.scopeSubjectId,
-    rootSessionId: access.rootSessionId,
-  };
 }

@@ -24,9 +24,8 @@ These packages no longer export names that nothing in Opengeni used. `@opengeni/
 Some of the removed names were marked as deprecated or kept for compatibility:
 
 - `@opengeni/config`: `productShortLabelForModelId`; show the model's full `label`.
-- `@opengeni/contracts`: `SESSION_ADMIN_ACCESS_TOOL_NAMES` and `SESSION_ADMIN_ACCESS_TOOL_NAME_SET`, now `SESSION_APP_ACTION_TOOL_NAMES` and `SESSION_APP_ACTION_TOOL_NAME_SET`; `SubscriptionReconnectAccount`, now `SubscriptionWaitAccount`; `RetainedOutputAvailableEvidence`, now `RetainedArtifactReference`; `DEFAULT_FREE_SITE_LIMITS`, now `DEFAULT_SITE_LIMITS`; `OPENGENI_SLACK_BOT_FORBIDDEN_SCOPES`, now `evaluateOpenGeniSlackBotScopes`; and `AGENT_AUTHORED_DURABLE_TEXT_STYLE`.
-- `@opengeni/db`: `listEntraSsoJoinActorCandidates`, now `listOrganizationJoinActorCandidates`; `MEMORY_ACTIVE_RECORD_CAP`, now `MEMORY_VISIBLE_RECORD_CAP`; `DATABASE_CREDENTIAL_STALE_FAILURE_GRACE_MS`, which was 0 and unused; and `upsertWorkspaceVercelAiGatewayConnection` and `rotateWorkspaceVercelAiGatewayConnection`.
-- `@opengeni/runtime`: `appendGenesisTitleDirective`.
+- `@opengeni/db`: `DATABASE_CREDENTIAL_STALE_FAILURE_GRACE_MS`, which was 0 and unused; and `upsertWorkspaceVercelAiGatewayConnection` and `rotateWorkspaceVercelAiGatewayConnection`.
+- `@opengeni/runtime`: `appendGenesisTitleDirective`, and `CompanyProfilePromptLimitError`, which was never thrown.
 
 The other removed names, by package:
 

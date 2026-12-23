@@ -1020,57 +1020,6 @@ export async function upsertSessionGoalWithEvent(
 }
 
 /**
- * Low-level semantic goal revision. The established lifecycle version still
- * advances so stale continuation updates are cancelled, while the migration
- * trigger advances the separate objective revision. A semantic rewrite does
- * not synthesize or consume another continuation.
- */
-export async function updateSessionGoal(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  input: {
-    text?: string;
-    successCriteria?: string | null;
-    mutationPolicy?: SessionGoalMutationPolicy;
-  },
-): Promise<SessionGoal> {
-  if (input.text !== undefined) {
-    assertSessionGoalFieldBytes(input.text, SESSION_GOAL_TEXT_MAX_BYTES, "goal text");
-  }
-  if (input.successCriteria !== null && input.successCriteria !== undefined) {
-    assertSessionGoalFieldBytes(
-      input.successCriteria,
-      SESSION_GOAL_SUCCESS_CRITERIA_MAX_BYTES,
-      "goal success criteria",
-    );
-  }
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .update(schema.sessionGoals)
-      .set({
-        ...(input.text !== undefined ? { text: input.text } : {}),
-        ...(input.successCriteria !== undefined ? { successCriteria: input.successCriteria } : {}),
-        ...(input.mutationPolicy !== undefined ? { mutationPolicy: input.mutationPolicy } : {}),
-        version: sql`${schema.sessionGoals.version} + 1`,
-        ...SESSION_GOAL_SUPPRESSION_CLEARED,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(schema.sessionGoals.workspaceId, workspaceId),
-          eq(schema.sessionGoals.sessionId, sessionId),
-        ),
-      )
-      .returning();
-    if (!row) {
-      throw new Error(`Session goal not found: ${sessionId}`);
-    }
-    return mapSessionGoal(row);
-  });
-}
-
-/**
  * Agent goal_update: session sequence ownership, goal mutation, and its audit
  * event commit together. Locking the session before the goal also matches an
  * active turn's event-write order and avoids the workspace->session inversion

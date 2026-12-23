@@ -17,8 +17,7 @@ over this summary. Canonical sources:
   continueAsNew.
 - `apps/worker/src/activities/agent-turn/` — the turn activity, the
   conversation-truth reconcile, `historyRowsToAppend`, `modelUsageSourceKey`.
-- `packages/db/src/sessions/` — `orphanedResultRowIndicesForRepair`,
-  `claimNextSessionExecution`, the reusable-session locked update.
+- `packages/db/src/sessions/` — `claimNextSessionExecution`, the reusable-session locked update.
 - `packages/core/src/domain/scheduled-tasks/` — the manual-trigger idempotency
   helpers and `assertReusableSessionRevivable`.
 
@@ -178,10 +177,6 @@ turn). Migration 0014 strips them **once**, paired and audited:
   already exceed the sanitized length (legacy orphans)` and `orphan-free active
   history: sanitized seed equals raw count (common path unchanged)` pin the fix
   and the no-regression common path.
-- Unit (`packages/db/test/orphan-repair.test.ts`): the pure-TS
-  `orphanedResultRowIndicesForRepair` spec — which mirrors the migration's WHERE
-  clause — covers the brick, valid pairs, ordering, dangling calls, snake/camel
-  ids, every SDK pair, interleaving, and duplicate-result existence semantics.
 - Integration (real Postgres): `db.integration` — *migration 0014 repair strips a
   legacy orphaned function_call_result, audits it, and spares valid pairs +
   dangling calls*; `worker-activity.integration` — *runs a turn whose stored

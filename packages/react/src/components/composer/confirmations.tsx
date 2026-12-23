@@ -5,6 +5,10 @@ import type { ComposerStopConfirmation } from "../../hooks/use-composer/types";
 import { useOpenGeniText } from "../../messages/runtime";
 import { STOP_CONFIRM_ARM_MS } from "./restored-resources";
 
+/** The red confirm button. Its label is red on red, so the fill stays light, hovered too. */
+const CONFIRM_ACTION_CLASS =
+  "rounded-og-md border border-og-status-failed/50 bg-og-status-failed/10 px-2.5 py-1 text-og-sm text-og-status-failed hover:bg-og-status-failed/15 disabled:opacity-50 pointer-coarse:min-h-11";
+
 /**
  * Asks before a Stop that would also end agents or background commands. It
  * takes the footer's place, like a dangerous slash command's confirmation;
@@ -85,7 +89,7 @@ export function StopConfirmBar({
             if (Date.now() - shownAtRef.current < STOP_CONFIRM_ARM_MS) return;
             onConfirm();
           }}
-          className="rounded-og-md border border-og-status-failed/50 bg-og-status-failed/15 px-2.5 py-1 text-og-sm text-og-status-failed hover:bg-og-status-failed/25 disabled:opacity-50 pointer-coarse:min-h-11"
+          className={CONFIRM_ACTION_CLASS}
         >
           {messages.stopConfirmAction ?? messages.stopAriaLabel ?? t("composer.stop")}
         </button>
@@ -140,12 +144,7 @@ export function ConfirmBar({
         >
           {messages.cancel}
         </button>
-        <button
-          ref={confirmRef}
-          type="button"
-          onClick={onConfirm}
-          className="rounded-og-md border border-og-status-failed/50 bg-og-status-failed/15 px-2.5 py-1 text-og-sm text-og-status-failed hover:bg-og-status-failed/25 pointer-coarse:min-h-11"
-        >
+        <button ref={confirmRef} type="button" onClick={onConfirm} className={CONFIRM_ACTION_CLASS}>
           {messages.runCommand(command.name)}
         </button>
       </span>

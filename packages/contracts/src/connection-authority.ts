@@ -206,29 +206,3 @@ export const ConnectionUseAttribution = /* @__PURE__ */ defineSchema(() =>
   }).superRefine(refineConnectionUseAttribution),
 );
 export type ConnectionUseAttribution = z.infer<typeof ConnectionUseAttribution>;
-
-export const ConnectionUseAuditFact = /* @__PURE__ */ defineSchema(() =>
-  ConnectionUseAttributionFields.extend({
-    outcome: z.enum(["authorized", "denied"]),
-    denialReason: ConnectionUseDenialReason.nullable(),
-    occurredAt: primitives.string.datetime({ offset: true }),
-  }).superRefine((value, context) => {
-    refineConnectionUseAttribution(value, context);
-    if ((value.outcome === "denied") !== (value.denialReason !== null)) {
-      context.addIssue({
-        code: "custom",
-        path: ["denialReason"],
-        message: "only denied connection use carries a denial reason",
-      });
-    }
-  }),
-);
-export type ConnectionUseAuditFact = z.infer<typeof ConnectionUseAuditFact>;
-
-export const ConnectionUseAuthorizationResult = /* @__PURE__ */ defineSchema(() =>
-  z.discriminatedUnion("status", [
-    z.object({ status: z.literal("authorized"), attribution: ConnectionUseAttribution }).strict(),
-    z.object({ status: z.literal("denied"), reason: ConnectionUseDenialReason }).strict(),
-  ]),
-);
-export type ConnectionUseAuthorizationResult = z.infer<typeof ConnectionUseAuthorizationResult>;

@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withRlsContext, withWorkspaceRls } from "../database";
+import { type Database, withRlsContext, readInWorkspace } from "../database";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
 
 /**
@@ -55,7 +55,7 @@ export async function getSandboxSessionEnvelope(
   workspaceId: string,
   sessionId: string,
 ): Promise<Record<string, unknown> | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select({
         envelope: schema.sandboxSessionEnvelopes.envelope,

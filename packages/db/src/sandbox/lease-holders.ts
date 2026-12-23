@@ -493,22 +493,6 @@ async function heartbeatLeaseHolderInScope(
   };
 }
 
-export async function heartbeatLeaseHolder(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sandboxGroupId: string;
-    kind: LeaseHolderKind;
-    holderId: string;
-    leaseTtlMs: number;
-    expectedEpoch: number;
-    billingMode?: "usage_only" | "shadow" | "credits";
-  },
-): Promise<boolean> {
-  return (await heartbeatLeaseHolderStatus(db, input)).leaseExtended;
-}
-
 export type ReinstateTurnLeaseHolderResult =
   | { status: "present" | "reinstated"; lease: LeaseSnapshot }
   | {
@@ -628,7 +612,7 @@ export async function reinstateTurnLeaseHolder(
  * HOLDER-LIVENESS touch: refresh ONLY this holder's last_heartbeat_at. The
  * warmup phase of a turn (acquire -> waitForWarm -> establish/cold-restore ->
  * display stack) can legitimately run for many minutes BEFORE the full turn
- * heartbeat (heartbeatLeaseHolder) starts, and the dead-worker turn-holder
+ * heartbeat (heartbeatLeaseHolderStatus) starts, and the dead-worker turn-holder
  * reap judges liveness by this timestamp. Touching our own holder row needs no
  * lease-epoch fence — supersession is handled by the fenced
  * acquire/establish paths. Canonical turn holders are still attempt-fenced;

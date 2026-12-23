@@ -221,7 +221,6 @@ export {
   SLACK_REST_MCP_TOOLS,
   SlackRestMcpServer,
   OFFICIAL_SLACK_MCP_URL,
-  slackRestToolIsMutation,
   isOfficialSlackMcpConfig,
   type SlackRestMcpServerOptions,
   type SlackApiRateLimiter,
@@ -426,10 +425,8 @@ export {
   type WorkspaceGovernanceContext,
 } from "./workspace-governance";
 export {
-  buildModelContextSnapshot,
   buildModelContextSnapshotFromRequest,
   buildProviderRequestCapture,
-  createModelVisibleContextCaptureFilter,
   joinPersistentAgentInstructionLayers,
   type ModelContextParts,
   type ModelVisibleContextCapture,
@@ -502,10 +499,8 @@ export {
   callModelInputFilterForSettings,
   contextRobustnessFilterForSettings,
   incrementalModelInputProjectionFilter,
-  normalizeComputerCallsFilter,
   projectModelInputForCapabilities,
   projectModelInputForImageSupport,
-  restoreLazyToolProviderHistoryFilter,
   stripProviderItemIdsFilter,
 } from "./model-input";
 export type {
@@ -747,6 +742,7 @@ export {
 export { REPOSITORY_SKILL_READ_TOOL_NAME, TOOL_SEARCH_NAME } from "./lazy-tool-transport/constants";
 export { connectableIntegrationsNamedIn } from "./lazy-tool-transport/connectable-integrations";
 export { McpToolListCache, processMcpToolListCache } from "./mcp-tool-list-cache";
+export type { McpToolListFailure, McpToolListFailureReason } from "./mcp/tool-list-failure";
 export { HARNESS_CONTROL_FIRST_PARTY_TOOLS } from "./codex-tool-search";
 export type { LazyToolTransport } from "./lazy-tool-transport";
 export { createToolSelector } from "./tool-discovery-decision";

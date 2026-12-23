@@ -1,4 +1,4 @@
-import type { ModelRequest, RunContext, SerializedTool, Tool } from "@openai/agents";
+import type { ModelRequest, SerializedTool } from "@openai/agents";
 import type {
   ModelContextInstructionLayer,
   ModelContextInstructionLayerId,
@@ -926,95 +926,6 @@ export function skillsFromGovernanceLayer(content: string): ModelContextSkill[] 
     cursor = end;
   }
   return skills;
-}
-
-export async function buildModelContextSnapshot(input: {
-  agent: { getAllTools: (runContext: RunContext) => Promise<Tool[]> };
-  capturedInstructions: string;
-  persistentLayers: readonly PersistentAgentInstructionLayerDraft[];
-  genesisTitleDirective: string;
-  requestIndex: number;
-  serializeVisibleTools: (agent: {
-    getAllTools: (runContext: RunContext) => Promise<Tool[]>;
-  }) => Promise<SerializedTool[]>;
-  skillSelections: readonly EffectiveSkillSelection[];
-  now?: Date;
-}): Promise<ModelContextSnapshot> {
-  const layers = splitCapturedInstructions({
-    persistentLayers: input.persistentLayers,
-    capturedInstructions: input.capturedInstructions,
-    genesisTitleDirective: input.genesisTitleDirective,
-  });
-  const visibleTools = await input.serializeVisibleTools(input.agent);
-  const visibleNames = new Set(
-    visibleTools.map((tool) => {
-      const name = (tool as { name?: string }).name;
-      return typeof name === "string" ? name : "";
-    }),
-  );
-  const tools: ModelContextTool[] = visibleTools.map((tool) =>
-    serializedToolToModelContextTool(tool, "eager"),
-  );
-  const runtime = lazyToolRuntimeForAgent(input.agent);
-  for (const searchable of runtime?.inspectSearchableTools() ?? []) {
-    if (visibleNames.has(searchable.name)) continue;
-    tools.push(
-      countedTool({
-        name: searchable.name,
-        type: "function",
-        visibility: "searchable",
-        description: searchable.description,
-        schema: searchable.parameters,
-      }),
-    );
-  }
-  const governance = layers.find((layer) => layer.id === "workspace_governance")?.content ?? "";
-  const skills = [
-    ...skillsFromGovernanceLayer(governance),
-    ...skillsFromSelections(input.skillSelections),
-  ];
-  return {
-    version: MODEL_CONTEXT_SNAPSHOT_VERSION,
-    capturedAt: (input.now ?? new Date()).toISOString(),
-    source: "model_request",
-    requestIndex: input.requestIndex,
-    instructions: input.capturedInstructions,
-    layers,
-    tools,
-    skills,
-    tokens: onWireTokenCounts(input.capturedInstructions, tools),
-  };
-}
-
-export function createModelVisibleContextCaptureFilter(input: {
-  persistentLayers: readonly PersistentAgentInstructionLayerDraft[];
-  genesisTitleDirective: string;
-  serializeVisibleTools: (agent: {
-    getAllTools: (runContext: RunContext) => Promise<Tool[]>;
-  }) => Promise<SerializedTool[]>;
-  skillSelectionsFor: (agent: object) => readonly EffectiveSkillSelection[];
-  onCapture: (snapshot: ModelContextSnapshot) => void | Promise<void>;
-}): import("@openai/agents").CallModelInputFilter {
-  let requestIndex = 0;
-  return async ({ modelData, agent }) => {
-    requestIndex += 1;
-    const instructions = typeof modelData.instructions === "string" ? modelData.instructions : "";
-    try {
-      const snapshot = await buildModelContextSnapshot({
-        agent,
-        capturedInstructions: instructions,
-        persistentLayers: input.persistentLayers,
-        genesisTitleDirective: input.genesisTitleDirective,
-        requestIndex,
-        serializeVisibleTools: input.serializeVisibleTools,
-        skillSelections: input.skillSelectionsFor(agent),
-      });
-      await input.onCapture(snapshot);
-    } catch {
-      // Capture is observational. A failure must never change model execution.
-    }
-    return modelData;
-  };
 }
 
 export function buildModelContextSnapshotFromRequest(input: {

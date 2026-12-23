@@ -15,7 +15,6 @@ import {
   createOrganizationInvitation,
   ensureManagedAccessForUser,
   ensureManagedAccessForUserWithOrganizationMemberships,
-  ensureOrganizationUserSetupIntent,
   expirePlanCreditPeriod,
   freePlanCreditEligible,
   getBillingBalance,
@@ -31,6 +30,7 @@ import {
 import { rawRows, type Database } from "../src/database";
 import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { ensureOrganizationUserSetupIntent } from "./helpers/workspace-rows";
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;

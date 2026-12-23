@@ -29,7 +29,6 @@ export {
   MachineRemovalRevisionConflictError,
   removeEnrollment,
   revokeEnrollment,
-  revokeEnrollmentByGeneration,
 } from "./enrollment-removal";
 export type {
   SandboxKind,
@@ -43,7 +42,6 @@ export type {
 } from "./enrollment-rows";
 export {
   touchEnrollmentLastSeen,
-  setEnrollmentWentOffline,
   recordEnrollmentExpiredCredentials,
   clearEnrollmentWentOffline,
   setEnrollmentDisplayState,
