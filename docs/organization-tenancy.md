@@ -700,7 +700,10 @@ capability with a fixed schema-plus-`pg_catalog` search path, PUBLIC execution
 revoked, and explicit `opengeni_app` EXECUTE. Its transaction-local RLS marker,
 exact account/subject binding to the existing managed-human owner membership,
 deterministic workspace identity, control-row validation, and row lock make
-first, repeated, and concurrent provisioning converge. Suspended or revoked
+first, repeated, and concurrent provisioning converge. For a person who is
+already set up it makes the same checks without a row lock and writes nothing
+(migration 2182), so requests of the same person never wait for each other;
+with local access every unsigned request makes this call. Suspended or revoked
 memberships, foreign accounts, wrong subjects/workspaces, an unexpected
 persisted workspace membership on the personal workspace, and malformed
 subjects fail closed. The app
