@@ -93,11 +93,17 @@ const NOTHING_YET: InboxState = { data: null, error: null, loading: true };
  * The person's inbox, refreshed on an interval, on foreground and after every
  * action, and, while the app is in front, whenever the live stream of
  * `liveWorkspaceId` says it changed (as on the web and desktop). `enabled:
- * false` (signed out, still loading) reads nothing.
+ * false` (signed out, still loading) reads nothing. `onRead` hears every read as
+ * it starts, so what else depends on the inbox is read at the same moments.
  */
 export function useNativeInbox(
   client: NativeInboxClient,
-  options: { pollMs?: number; enabled?: boolean; liveWorkspaceId?: string | null } = {},
+  options: {
+    pollMs?: number;
+    enabled?: boolean;
+    liveWorkspaceId?: string | null;
+    onRead?: (() => void) | undefined;
+  } = {},
 ) {
   // What was read belongs to the client that read it: another account's
   // client starts empty, and a late answer for the last client never shows.
@@ -110,9 +116,12 @@ export function useNativeInbox(
   const pollMs = options.pollMs ?? 30_000;
   const liveWorkspaceId = options.liveWorkspaceId ?? null;
   const generation = useRef(0);
+  const onRead = useRef(options.onRead);
+  onRead.current = options.onRead;
   const refresh = useCallback(async () => {
     if (!enabled) return;
     const request = ++generation.current;
+    onRead.current?.();
     try {
       const readStartedAt = Date.now();
       const listed = await client.listInbox();

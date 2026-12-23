@@ -32,6 +32,10 @@
       "types": "./src/adapters.ts",
       "default": "./src/adapters.ts"
     },
+    "./decision-cards": {
+      "types": "./src/decision-cards/index.ts",
+      "default": "./src/decision-cards/index.ts"
+    },
     "./expo": {
       "types": "./src/expo.ts",
       "default": "./src/expo.ts"

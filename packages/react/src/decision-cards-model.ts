@@ -1,0 +1,780 @@
+// The person's stack of decision cards (docs/decision-cards.md) as every app
+// shows it: which card is on screen, which come next, the five seconds in
+// which an answer can be undone, and the answers that still have to reach the
+// server. No DOM and no React Native, so web, desktop and phone behave alike.
+import {
+  OpenGeniApiError,
+  type AnswerDecisionCardRequest,
+  type DecisionCard,
+  type DecisionCardConflict,
+  type OpenGeniClient,
+} from "@opengeni/sdk";
+import type { OpenGeniText } from "./messages/runtime";
+
+/** How long an answer waits on the device before it is sent, so it can be undone. */
+export const DECISION_CARD_UNDO_MS = 5_000;
+
+/** Waits between tries of an answer the network lost; the last one repeats. */
+const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
+
+/** Where an app keeps answers that have not reached the server, one entry per person. */
+export const DECISION_CARDS_UNSENT_PREFIX = "opengeni:decision-cards:unsent:";
+/** Whether the person had decision cards last time, so an app opens on the right screen. */
+const ENABLED_PREFIX = "opengeni:decision-cards:enabled:";
+
+export type DecisionCardsClient = Pick<
+  OpenGeniClient,
+  "listDecisionCards" | "answerDecisionCard" | "updateDecisionCard"
+>;
+
+/** Where unsent answers are kept, so they survive a restart of the app. */
+export type DecisionCardStorage = {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+};
+
+/** What the person did with a card. */
+export type DecisionCardMove =
+  | {
+      kind: "answer";
+      answer: AnswerDecisionCardRequest["answer"];
+      choiceId?: string | undefined;
+      text?: string | undefined;
+      dictationRecordingIds?: string[] | undefined;
+    }
+  | { kind: "away"; until: string };
+
+/** A move that has not reached the server yet. */
+export type UnsentDecisionCardMove = {
+  /** Made once on this device; the server takes a repeat of it as the same answer. */
+  id: string;
+  workspaceId: string;
+  cardId: string;
+  revision: number;
+  move: DecisionCardMove;
+  /** Not sent before this moment (epoch ms); until then it can be undone. */
+  sendAt: number;
+  timeZone?: string | undefined;
+  /** The last try didn't get through; it is tried again. */
+  delayed?: boolean | undefined;
+};
+
+/** Something the person should hear about once. */
+export type DecisionCardNotice = { key: number; card: DecisionCard } & (
+  | {
+      /** Someone else, or the person on another device, answered first. */
+      kind: "answered";
+      by: string;
+      said: string;
+    }
+  /** The agent changed the card before the answer arrived; it waits again. */
+  | { kind: "changed" }
+  | { kind: "withdrawn" }
+  /** The server refused the answer; the card waits again. */
+  | { kind: "refused"; message: string }
+);
+
+export type DecisionStackSnapshot = {
+  /**
+   * Whether any of the person's workspaces has decision cards on. Before the
+   * first read, what this device knew last time; null when it knew nothing.
+   */
+  enabled: boolean | null;
+  /** Whether the stack was read since the app started. */
+  loaded: boolean;
+  loading: boolean;
+  error: unknown;
+  /** The card on screen. */
+  current: DecisionCard | null;
+  /** The card shown underneath, which comes up after this one. */
+  next: DecisionCard | null;
+  /** Every card waiting for the person, in order. */
+  waiting: readonly DecisionCard[];
+  /** Answered; the agent has it, or gets it as soon as it is sent. */
+  withAgents: readonly DecisionCard[];
+  /** Put away until a time, soonest first. */
+  away: readonly DecisionCard[];
+  /** Finished or taken back lately, newest first. */
+  settled: readonly DecisionCard[];
+  /** The move that can still be undone. */
+  undoable: UnsentDecisionCardMove | null;
+  unsent: ReadonlyMap<string, UnsentDecisionCardMove>;
+  notice: DecisionCardNotice | null;
+};
+
+/** The server's list, before what happened on this device. */
+type Loaded = { enabled: boolean; cards: readonly DecisionCard[] };
+
+type StoredMoves = { version: 1; moves: UnsentDecisionCardMove[] };
+
+/**
+ * The card that comes up when `current` leaves: the first one from the top
+ * that the person hasn't looked past, or the top one when they have looked
+ * past them all. A card that arrived while they read is therefore next when it
+ * matters more, and never replaces the one on screen.
+ */
+export function nextDecisionCard(
+  waiting: readonly DecisionCard[],
+  currentId: string | null,
+  passed: ReadonlySet<string>,
+): DecisionCard | null {
+  const others = waiting.filter((card) => card.id !== currentId);
+  return others.find((card) => !passed.has(card.id)) ?? others[0] ?? null;
+}
+
+/** How many cards wait on the person: what an app's badge counts. Things to know don't. */
+export function decisionCardsNeedingYou(
+  stack: Pick<DecisionStackSnapshot, "enabled" | "waiting"> | null,
+): number {
+  return stack?.enabled ? stack.waiting.filter((card) => card.kind === "decision").length : 0;
+}
+
+/** The answer the person gave last, when the agent has come back with the card since. */
+export function decisionCardEarlierAnswer(card: DecisionCard) {
+  if (card.state !== "waiting" && card.state !== "away") return null;
+  return card.answers.at(-1) ?? null;
+}
+
+/** A time a card can be put away until. */
+export type DecisionCardAwayOption = {
+  key: "hours" | "tonight" | "tomorrow" | "week" | "month";
+  until: Date;
+  /** It comes back after the moment an answer is too late. */
+  tooLate: boolean;
+};
+
+const at = (from: Date, days: number, hour: number): Date => {
+  const date = new Date(from);
+  date.setDate(date.getDate() + days);
+  date.setHours(hour, 0, 0, 0);
+  return date;
+};
+
+/** The same day of next month, or its last day when that month is shorter. */
+const nextMonth = (from: Date): Date => {
+  const date = at(from, 0, 8);
+  const day = date.getDate();
+  date.setDate(1);
+  date.setMonth(date.getMonth() + 2, 0);
+  date.setDate(Math.min(day, date.getDate()));
+  return date;
+};
+
+/** When a card can come back, in the person's own time zone. */
+export function decisionCardAwayOptions(
+  now: Date,
+  decideBy: string | null,
+): DecisionCardAwayOption[] {
+  const late = decideBy === null ? Number.POSITIVE_INFINITY : Date.parse(decideBy);
+  const option = (key: DecisionCardAwayOption["key"], until: Date): DecisionCardAwayOption => ({
+    key,
+    until,
+    tooLate: until.getTime() > late,
+  });
+  return [
+    // From seven in the evening, eight o'clock is no longer worth waiting for.
+    now.getHours() < 19
+      ? option("tonight", at(now, 0, 20))
+      : option("hours", new Date(now.getTime() + 2 * 3_600_000)),
+    option("tomorrow", at(now, 1, 8)),
+    option("week", at(now, 7, 8)),
+    option("month", nextMonth(now)),
+  ];
+}
+
+/** Eight in the morning of a day picked in a calendar. */
+export function decisionCardAwayDay(day: Date): Date {
+  return at(day, 0, 8);
+}
+
+/** A refusal that says so itself; everything else may pass and is tried again. */
+function refusal(error: unknown): OpenGeniApiError | null {
+  if (!(error instanceof OpenGeniApiError)) return null;
+  const { status } = error;
+  // A sign-in that ran out comes back; the answer waits for it.
+  if (status === 401 || status === 408 || status === 425 || status === 429 || status >= 500) {
+    return null;
+  }
+  return status >= 400 ? error : null;
+}
+
+function conflictOf(error: OpenGeniApiError): DecisionCardConflict | null {
+  if (error.status !== 409) return null;
+  try {
+    const body = JSON.parse(error.body) as Partial<DecisionCardConflict>;
+    return body.card && body.reason ? (body as DecisionCardConflict) : null;
+  } catch {
+    return null;
+  }
+}
+
+export type DecisionStackOptions = {
+  client: DecisionCardsClient;
+  /** The signed-in person: their unsent answers are kept apart from anyone else's. */
+  subjectId: string;
+  storage?: DecisionCardStorage | null | undefined;
+};
+
+/** One person's stack in one app. Every screen that shows it shares one store. */
+export class DecisionStackStore {
+  private loaded: Loaded | null = null;
+  private error: unknown = null;
+  private moves: UnsentDecisionCardMove[];
+  private currentId: string | null = null;
+  /** Cards the person looked past to reach a later one. */
+  private passed = new Set<string>();
+  private notice: DecisionCardNotice | null = null;
+  private noticeKey = 0;
+  private listeners = new Set<() => void>();
+  private cached: DecisionStackSnapshot | null = null;
+  private reads = 0;
+  private reading: Promise<void> | null = null;
+  private readAgain = false;
+  /** The move made here that can still be undone; another window's is its own. */
+  private latestId: string | null = null;
+  private sending = new Map<string, Promise<void>>();
+  private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private tries = new Map<string, number>();
+  /** What the person wrote on a card and has not sent. */
+  private drafts = new Map<string, string>();
+  private stopped = false;
+  /** Whether the last write to storage worked, so it can be believed. */
+  private storing: boolean;
+  private readonly storageKey: string;
+  private readonly enabledKey: string;
+  private remembered: boolean | null;
+
+  constructor(private readonly options: DecisionStackOptions) {
+    this.storageKey = `${DECISION_CARDS_UNSENT_PREFIX}${options.subjectId}`;
+    this.storing = Boolean(options.storage);
+    this.moves = this.readStored();
+    this.enabledKey = `${ENABLED_PREFIX}${options.subjectId}`;
+    this.remembered = this.recall();
+  }
+
+  private recall(): boolean | null {
+    try {
+      const known = this.options.storage?.getItem(this.enabledKey) ?? null;
+      return known === null ? null : known === "1";
+    } catch {
+      return null;
+    }
+  }
+
+  private remember(enabled: boolean): void {
+    if (this.remembered === enabled) return;
+    this.remembered = enabled;
+    try {
+      this.options.storage?.setItem(this.enabledKey, enabled ? "1" : "0");
+    } catch {
+      // Only the first moment of the next start depends on it.
+    }
+  }
+
+  /** Read the stack, and send what an earlier run of the app left unsent. */
+  start = (): Promise<void> => {
+    this.stopped = false;
+    for (const move of this.moves) this.schedule(move);
+    return this.refresh();
+  };
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): DecisionStackSnapshot => (this.cached ??= this.build());
+
+  private build(): DecisionStackSnapshot {
+    const unsent = new Map(this.moves.map((move) => [move.cardId, move]));
+    const waiting: DecisionCard[] = [];
+    const withAgents: DecisionCard[] = [];
+    const away: DecisionCard[] = [];
+    const settled: DecisionCard[] = [];
+    for (const card of this.loaded?.cards ?? []) {
+      const move = card.state === "waiting" || card.state === "away" ? unsent.get(card.id) : null;
+      if (move?.move.kind === "away") {
+        away.push({ ...card, state: "away", awayUntil: move.move.until });
+      } else if (move) withAgents.unshift(card);
+      else if (card.state === "waiting") waiting.push(card);
+      else if (card.state === "away") away.push(card);
+      else if (card.state === "with_agent") withAgents.push(card);
+      else settled.push(card);
+    }
+    away.sort((a, b) => (a.awayUntil ?? "").localeCompare(b.awayUntil ?? ""));
+    const current =
+      waiting.find((card) => card.id === this.currentId) ??
+      nextDecisionCard(waiting, null, this.passed);
+    // Remembered, so a card that lands on top later doesn't push it away.
+    this.currentId = current?.id ?? null;
+    return {
+      enabled: this.loaded?.enabled ?? this.remembered,
+      loaded: this.loaded !== null,
+      loading: this.loaded === null && this.error === null,
+      error: this.error,
+      current,
+      next: current ? nextDecisionCard(waiting, current.id, this.passed) : null,
+      waiting,
+      withAgents,
+      away,
+      settled,
+      undoable: this.undoable(),
+      unsent,
+      notice: this.notice,
+    };
+  }
+
+  private undoable(): UnsentDecisionCardMove | null {
+    const latest = this.moves.find((move) => move.id === this.latestId);
+    return latest && latest.sendAt > Date.now() && !this.sending.has(latest.id) ? latest : null;
+  }
+
+  private changed(): void {
+    this.cached = null;
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  private readStored(): UnsentDecisionCardMove[] {
+    try {
+      const raw = this.options.storage?.getItem(this.storageKey);
+      const stored = raw ? (JSON.parse(raw) as Partial<StoredMoves>) : null;
+      return stored?.version === 1 && Array.isArray(stored.moves) ? stored.moves : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Change the unsent moves here and in storage. Another window of the app
+   * may have stored some too, so each list gets the change, not a copy.
+   */
+  private keep(change: (moves: UnsentDecisionCardMove[]) => UnsentDecisionCardMove[]): void {
+    const { storage } = this.options;
+    this.moves = change(this.moves);
+    if (!storage) return;
+    try {
+      const moves = change(this.readStored());
+      const stored: StoredMoves = { version: 1, moves };
+      if (moves.length === 0) storage.removeItem(this.storageKey);
+      else storage.setItem(this.storageKey, JSON.stringify(stored));
+      this.storing = true;
+    } catch {
+      // Full or closed storage: the answer still goes out while the app is open.
+      this.storing = false;
+    }
+  }
+
+  /** Whether another window of the app has sent this move, or taken it back. */
+  private goneElsewhere(id: string): boolean {
+    return this.storing && !this.readStored().some((move) => move.id === id);
+  }
+
+  /** Read the stack again. A read already on its way is followed by another. */
+  refresh = async (): Promise<void> => {
+    if (this.stopped) return;
+    if (this.reading) {
+      this.readAgain = true;
+      return await this.reading;
+    }
+    const run = async () => {
+      do {
+        this.readAgain = false;
+        const read = ++this.reads;
+        try {
+          const { enabled, cards } = await this.options.client.listDecisionCards();
+          // An answer that arrived while this read was on its way is newer.
+          if (read !== this.reads || this.stopped) continue;
+          const shown = this.getSnapshot().current;
+          this.loaded = { enabled: enabled === true, cards: Array.isArray(cards) ? cards : [] };
+          this.remember(this.loaded.enabled);
+          this.error = null;
+          if (shown) this.tellWhatBecameOf(shown);
+        } catch (error) {
+          if (read !== this.reads || this.stopped) continue;
+          // A server from before decision cards has none.
+          if (error instanceof OpenGeniApiError && error.status === 404) {
+            this.loaded = { enabled: false, cards: [] };
+            this.remember(false);
+            this.error = null;
+          } else this.error = error;
+        }
+        this.changed();
+      } while (this.readAgain);
+    };
+    this.reading = run().finally(() => {
+      this.reading = null;
+    });
+    return await this.reading;
+  };
+
+  /** Look at another waiting card. Those above it count as looked past. */
+  show = (cardId: string): void => {
+    const { waiting } = this.getSnapshot();
+    const index = waiting.findIndex((card) => card.id === cardId);
+    if (index < 0 || cardId === this.currentId) return;
+    this.passed = new Set(waiting.slice(0, index).map((card) => card.id));
+    this.currentId = cardId;
+    this.changed();
+  };
+
+  /** Look `by` cards down (or up) the stack. */
+  browse = (by: number): void => {
+    const { waiting, current } = this.getSnapshot();
+    const target = waiting[waiting.findIndex((card) => card.id === current?.id) + by];
+    if (current && target) this.show(target.id);
+  };
+
+  /**
+   * Answer a card or put it away. It leaves the stack at once and is sent when
+   * the time to undo it has passed; the one before it is sent now.
+   */
+  move = (card: DecisionCard, move: DecisionCardMove): void => {
+    this.flush();
+    const next = nextDecisionCard(this.getSnapshot().waiting, card.id, this.passed);
+    const unsent: UnsentDecisionCardMove = {
+      id: crypto.randomUUID(),
+      workspaceId: card.workspaceId,
+      cardId: card.id,
+      revision: card.revision,
+      move,
+      sendAt: Date.now() + DECISION_CARD_UNDO_MS,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    };
+    this.keep((moves) => [...moves.filter((each) => each.cardId !== card.id), unsent]);
+    this.latestId = unsent.id;
+    this.drafts.delete(card.id);
+    if (this.currentId === card.id) this.currentId = next?.id ?? null;
+    this.notice = null;
+    this.schedule(unsent);
+    this.changed();
+  };
+
+  /** Take the last move back; its card is on screen again. */
+  undo = (): DecisionCard | null => {
+    const { undoable } = this.getSnapshot();
+    if (!undoable) return null;
+    this.forget(undoable);
+    if (undoable.move.kind === "answer" && undoable.move.text) {
+      this.drafts.set(undoable.cardId, undoable.move.text);
+    }
+    this.currentId = undoable.cardId;
+    this.changed();
+    return this.getSnapshot().current;
+  };
+
+  /** Bring a card that was put away back now, on screen. */
+  bringBack = async (card: DecisionCard): Promise<void> => {
+    const unsent = this.moves.find((move) => move.cardId === card.id);
+    if (unsent && !this.sending.has(unsent.id)) this.forget(unsent);
+    else {
+      this.replace(await this.options.client.updateDecisionCard(card, { awayUntil: null }));
+    }
+    this.currentId = card.id;
+    this.changed();
+  };
+
+  /** Send what can still be undone now: the person is leaving, or has moved on. */
+  flush = (): void => {
+    const latest = this.undoable();
+    if (!latest) return;
+    const now = { ...latest, sendAt: 0 };
+    this.keep((moves) => moves.map((each) => (each.id === latest.id ? now : each)));
+    void this.send(now);
+  };
+
+  /** Try delayed answers again now, for example when the connection is back. */
+  retry = (): void => {
+    for (const move of this.moves) if (move.sendAt <= Date.now()) void this.send(move);
+  };
+
+  /** What the person wrote on this card before and has not sent. */
+  draft = (cardId: string): string => this.drafts.get(cardId) ?? "";
+
+  setDraft = (cardId: string, text: string): void => {
+    if (text) this.drafts.set(cardId, text);
+    else this.drafts.delete(cardId);
+  };
+
+  dismissNotice = (): void => {
+    if (!this.notice) return;
+    this.notice = null;
+    this.changed();
+  };
+
+  stop = (): void => {
+    this.stopped = true;
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+  };
+
+  private schedule(move: UnsentDecisionCardMove, delayMs = move.sendAt - Date.now()): void {
+    clearTimeout(this.timers.get(move.id));
+    this.timers.set(
+      move.id,
+      setTimeout(() => void this.send(move), Math.max(0, delayMs)),
+    );
+  }
+
+  private forget(move: UnsentDecisionCardMove): void {
+    clearTimeout(this.timers.get(move.id));
+    this.timers.delete(move.id);
+    this.tries.delete(move.id);
+    this.keep((moves) => moves.filter((each) => each.id !== move.id));
+  }
+
+  private replace(card: DecisionCard): void {
+    // A read that started before this may not have it yet.
+    this.reads += 1;
+    const cards = this.loaded?.cards ?? [];
+    this.loaded = {
+      enabled: this.loaded?.enabled ?? true,
+      cards: cards.some((each) => each.id === card.id)
+        ? cards.map((each) => (each.id === card.id ? card : each))
+        : [...cards, card],
+    };
+  }
+
+  private send(move: UnsentDecisionCardMove): Promise<void> {
+    const sending = this.sending.get(move.id);
+    if (sending) return sending;
+    clearTimeout(this.timers.get(move.id));
+    this.timers.delete(move.id);
+    if (this.stopped) return Promise.resolve();
+    if (this.goneElsewhere(move.id)) {
+      this.forget(move);
+      this.changed();
+      return this.refresh();
+    }
+    const run = this.deliver(move).finally(() => {
+      this.sending.delete(move.id);
+    });
+    this.sending.set(move.id, run);
+    // The time to undo it is over.
+    this.changed();
+    return run;
+  }
+
+  private async deliver({ id, move, ...unsent }: UnsentDecisionCardMove): Promise<void> {
+    const { client } = this.options;
+    const target = { workspaceId: unsent.workspaceId, id: unsent.cardId };
+    const entry = this.moves.find((each) => each.id === id);
+    try {
+      const card =
+        move.kind === "away"
+          ? await client.updateDecisionCard(target, { awayUntil: move.until })
+          : await client.answerDecisionCard(target, {
+              answerId: id,
+              revision: unsent.revision,
+              answer: move.answer,
+              ...(move.choiceId === undefined ? {} : { choiceId: move.choiceId }),
+              ...(move.text ? { text: move.text } : {}),
+              ...(move.dictationRecordingIds?.length
+                ? { dictationRecordingIds: move.dictationRecordingIds }
+                : {}),
+              ...(unsent.timeZone ? { timeZone: unsent.timeZone } : {}),
+            });
+      if (entry) this.forget(entry);
+      this.replace(card);
+      this.changed();
+    } catch (error) {
+      if (this.stopped) return;
+      const refused = refusal(error);
+      if (!refused) return this.delay(id);
+      const known = this.loaded?.cards.find((card) => card.id === unsent.cardId);
+      if (entry) this.forget(entry);
+      // What they wrote is still there when they look at the card again.
+      if (move.kind === "answer" && move.text) this.drafts.set(unsent.cardId, move.text);
+      const conflict = conflictOf(refused);
+      const card = conflict?.card ?? known;
+      if (conflict) this.replace(conflict.card);
+      if (card) this.tell(card, conflict, refused);
+      this.changed();
+      void this.refresh();
+    }
+  }
+
+  /** The card on screen changed or left without the person: say so. */
+  private tellWhatBecameOf(shown: DecisionCard): void {
+    const now = this.loaded?.cards.find((card) => card.id === shown.id);
+    const last = now?.answers.at(-1);
+    const base = { key: this.noticeKey + 1, card: now ?? shown };
+    if (now?.state === "waiting") {
+      if (now.revision === shown.revision) return;
+      this.notice = { ...base, kind: "changed" };
+    } else if (!now || now.state === "withdrawn") this.notice = { ...base, kind: "withdrawn" };
+    else if (now.state !== "away" && last && last.by.subjectId !== this.options.subjectId) {
+      this.notice = { ...base, kind: "answered", by: last.by.label, said: last.said };
+    } else return;
+    this.noticeKey += 1;
+  }
+
+  /** Say once why an answer didn't count. */
+  private tell(
+    card: DecisionCard,
+    conflict: DecisionCardConflict | null,
+    error: OpenGeniApiError,
+  ): void {
+    const base = { key: ++this.noticeKey, card };
+    const last = card.answers.at(-1);
+    if (conflict?.reason === "answered" && last) {
+      this.notice = { ...base, kind: "answered", by: last.by.label, said: last.said };
+    } else if (conflict?.reason === "changed") this.notice = { ...base, kind: "changed" };
+    // Gone, or its chat is: nothing waits for an answer any more.
+    else if (conflict?.reason === "withdrawn" || error.status === 404) {
+      this.notice = { ...base, kind: "withdrawn" };
+    } else this.notice = { ...base, kind: "refused", message: error.message };
+  }
+
+  private delay(id: string): void {
+    const tries = this.tries.get(id) ?? 0;
+    this.tries.set(id, tries + 1);
+    this.keep((moves) => moves.map((each) => (each.id === id ? { ...each, delayed: true } : each)));
+    const move = this.moves.find((each) => each.id === id);
+    if (move) this.schedule(move, RETRY_MS[Math.min(tries, RETRY_MS.length - 1)]!);
+    this.changed();
+  }
+}
+
+/** The calendar days between two moments, in the person's own time zone. */
+function daysBetween(from: Date, to: Date): number {
+  return Math.round((at(to, 0, 12).getTime() - at(from, 0, 12).getTime()) / 86_400_000);
+}
+
+export function decisionCardTime(when: Date, t: OpenGeniText): string {
+  return new Intl.DateTimeFormat(t.locale, { timeStyle: "short" }).format(when);
+}
+
+/** "tomorrow at 08:00", "Friday at 08:00", "Mon 2 February at 08:00": for the middle of a sentence. */
+export function decisionCardWhen(when: Date, t: OpenGeniText, now = new Date()): string {
+  const time = decisionCardTime(when, t);
+  const days = daysBetween(now, when);
+  if (days === 0) return t("decisionCards.todayAtTime", { time });
+  if (days === 1) return t("decisionCards.tomorrowAtTime", { time });
+  const day = new Intl.DateTimeFormat(
+    t.locale,
+    days > 1 && days < 7
+      ? { weekday: "long" }
+      : {
+          weekday: "short",
+          day: "numeric",
+          month: "long",
+          ...(when.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+        },
+  ).format(when);
+  return t("decisionCards.dayAtTime", { day, time });
+}
+
+/** The way to say yes to a card: its button and what it sends. Null while a choice is missing. */
+export function decisionCardYes(
+  card: DecisionCard,
+  choiceId: string | null,
+  t: OpenGeniText,
+): { label: string; move: DecisionCardMove | null } {
+  if (card.kind === "fyi") {
+    return {
+      label: card.yesLabel === "Yes" ? t("decisionCards.gotIt") : card.yesLabel,
+      move: { kind: "answer", answer: "seen" },
+    };
+  }
+  if (card.choices.length === 0) {
+    return { label: card.yesLabel, move: { kind: "answer", answer: "yes" } };
+  }
+  const choice = card.choices.find((each) => each.id === (choiceId ?? card.suggestedChoiceId));
+  return choice
+    ? {
+        label: t("decisionCards.pickLabel", { label: choice.label }),
+        move: { kind: "answer", answer: "choice", choiceId: choice.id },
+      }
+    : { label: t("decisionCards.noAnswerYet"), move: null };
+}
+
+/** The way to say no, when the card has one. */
+export function decisionCardNo(
+  card: DecisionCard,
+): { label: string; move: DecisionCardMove } | null {
+  return card.kind === "decision" && card.noLabel
+    ? { label: card.noLabel, move: { kind: "answer", answer: "no" } }
+    : null;
+}
+
+/** What the person did, in the words they pressed, wrote or said. */
+export function decisionCardMoveWords(
+  card: DecisionCard,
+  move: DecisionCardMove,
+  t: OpenGeniText,
+): string {
+  if (move.kind === "away") {
+    return t("decisionCards.bringItBackWhen", { when: decisionCardWhen(new Date(move.until), t) });
+  }
+  if (move.text) return move.text;
+  if (move.answer === "no") return card.noLabel ?? t("decisionCards.no");
+  return decisionCardYes(card, move.choiceId ?? null, t).label;
+}
+
+/** What to tell the person about a card that changed, left or refused their answer. */
+export function decisionCardNoticeWords(notice: DecisionCardNotice, t: OpenGeniText): string {
+  switch (notice.kind) {
+    case "answered":
+      return t("decisionCards.noticeAnswered", { name: notice.by, said: notice.said });
+    case "changed":
+      return t("decisionCards.noticeChanged");
+    case "withdrawn":
+      return t("decisionCards.noticeWithdrawn", { title: notice.card.title });
+    case "refused":
+      return t("decisionCards.noticeRefused", { message: notice.message });
+  }
+}
+
+/** One month as a calendar shows it: whole weeks from the locale's first day. */
+export type DecisionCardMonth = {
+  title: string;
+  /** The seven day names, from the locale's first day of the week. */
+  weekdays: { short: string; long: string }[];
+  /** Each week's seven days; null outside the month. */
+  weeks: (Date | null)[][];
+};
+
+// Where Intl can't tell, the regions whose week starts on another day than Monday.
+const SUNDAY_FIRST = /[-_](?:US|CA|MX|BR|AU|JP|KR|TW|HK|IL|IN|PH|TH|ZA|SG|CO|PE|VE)\b/iu;
+
+/** 0 for Sunday to 6 for Saturday. */
+function firstWeekday(locale: string): number {
+  try {
+    const info = new Intl.Locale(locale) as Intl.Locale & {
+      getWeekInfo?: () => { firstDay: number };
+      weekInfo?: { firstDay: number };
+    };
+    const first = (info.getWeekInfo?.() ?? info.weekInfo)?.firstDay;
+    if (first) return first % 7;
+  } catch {
+    // The table below answers.
+  }
+  return SUNDAY_FIRST.test(locale) ? 0 : 1;
+}
+
+/** The month that holds `day`, laid out for the person's locale. */
+export function decisionCardMonth(day: Date, t: OpenGeniText): DecisionCardMonth {
+  const locale = t.locale ?? Intl.DateTimeFormat().resolvedOptions().locale;
+  const first = firstWeekday(locale);
+  const month = new Date(day.getFullYear(), day.getMonth(), 1);
+  const length = new Date(day.getFullYear(), day.getMonth() + 1, 0).getDate();
+  const blank = (month.getDay() - first + 7) % 7;
+  const cells = Array.from({ length: Math.ceil((blank + length) / 7) * 7 }, (_, index) => {
+    const date = index - blank + 1;
+    return date < 1 || date > length ? null : new Date(day.getFullYear(), day.getMonth(), date);
+  });
+  const name = (style: "short" | "long", weekday: number) =>
+    // 4 January 2026 was a Sunday.
+    new Intl.DateTimeFormat(locale, { weekday: style }).format(new Date(2026, 0, 4 + weekday, 12));
+  return {
+    title: new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }).format(month),
+    weekdays: Array.from({ length: 7 }, (_, index) => {
+      const weekday = (first + index) % 7;
+      return { short: name("short", weekday), long: name("long", weekday) };
+    }),
+    weeks: Array.from({ length: cells.length / 7 }, (_, week) =>
+      cells.slice(week * 7, week * 7 + 7),
+    ),
+  };
+}

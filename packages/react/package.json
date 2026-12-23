@@ -258,6 +258,10 @@
       "types": "./src/scrollbars.ts",
       "default": "./src/scrollbars.ts"
     },
+    "./decision-cards-model": {
+      "types": "./src/decision-cards-model.ts",
+      "default": "./src/decision-cards-model.ts"
+    },
     "./session-list-model": {
       "types": "./src/session-list-model.ts",
       "default": "./src/session-list-model.ts"

@@ -55,6 +55,7 @@ export default defineConfig({
     "src/session-realtime.ts",
     "src/new-session-draft.ts",
     "src/scrollbars.ts",
+    "src/decision-cards-model.ts",
     "src/session-list-model.ts",
     "src/chat-search.ts",
     "src/automation-model.ts",

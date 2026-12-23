@@ -1,0 +1,673 @@
+// What the person does with a card, under its text: the buttons, when it
+// should come back, and a written or spoken answer. The later and speak panels
+// replace the buttons in place, so the card stays in view.
+import {
+  decisionCardAwayDay,
+  decisionCardAwayOptions,
+  decisionCardMonth,
+  decisionCardNo,
+  decisionCardTime,
+  decisionCardYes,
+  type DecisionCardAwayOption,
+  type DecisionCardMove,
+} from "@opengeni/react/decision-cards-model";
+import { useOpenGeniText } from "@opengeni/react/messages";
+import type { DecisionCard } from "@opengeni/sdk";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ActivityIndicator, Pressable, Text, TextInput, View, type ViewStyle } from "react-native";
+import { Icon, type NativeIconName } from "../timeline/icon";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "../timeline/theme";
+import type { NativeVoiceInput } from "../voice-input";
+
+export type DecisionCardPanel = "none" | "write" | "speak" | "later";
+
+/** A 48 pt button of the card. Two share a line; long labels wrap inside. */
+export function CardButton(props: {
+  label: string;
+  onPress: () => void;
+  icon?: NativeIconName | undefined;
+  primary?: boolean | undefined;
+  disabled?: boolean | undefined;
+  style?: ViewStyle | undefined;
+}) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      accessibilityState={{ disabled: Boolean(props.disabled) }}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      style={({ pressed }) => [
+        {
+          minHeight: 48,
+          paddingHorizontal: 16,
+          paddingVertical: 8,
+          borderRadius: 12,
+          borderWidth: 1,
+          borderColor: props.primary && !props.disabled ? c["primary-border"] : c.border,
+          backgroundColor: props.primary && !props.disabled ? c.primary : c["surface-1"],
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 8,
+          opacity: pressed ? 0.8 : 1,
+          transform: [{ scale: pressed ? 0.985 : 1 }],
+        },
+        props.style,
+      ]}
+    >
+      {props.icon ? (
+        <Icon name={props.icon} size={16} color={c["fg-muted"]} scaleWithText={1.5} />
+      ) : null}
+      <Text
+        style={{
+          ...fontStyle(theme, 500),
+          flexShrink: 1,
+          fontSize: 15,
+          lineHeight: 20,
+          textAlign: "center",
+          color: props.disabled ? c["fg-subtle"] : props.primary ? c["primary-fg"] : c.fg,
+        }}
+      >
+        {props.label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function RoundButton(props: {
+  icon: NativeIconName;
+  label: string;
+  onPress: () => void;
+  disabled?: boolean | undefined;
+}) {
+  const c = useNativeTimelineTheme().colors;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      accessibilityState={{ disabled: Boolean(props.disabled) }}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      hitSlop={6}
+      style={({ pressed }) => ({
+        width: 36,
+        height: 36,
+        borderRadius: 18,
+        alignItems: "center",
+        justifyContent: "center",
+        borderWidth: 1,
+        borderColor: c["primary-border"],
+        backgroundColor: c.primary,
+        opacity: props.disabled ? 0.4 : pressed ? 0.8 : 1,
+      })}
+    >
+      <Icon name={props.icon} size={18} color={c["primary-fg"]} />
+    </Pressable>
+  );
+}
+
+function PanelHead({ title, onClose }: { title: string; onClose: () => void }) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+      <Text
+        accessibilityRole="header"
+        style={{
+          ...fontStyle(theme, 600),
+          flex: 1,
+          fontSize: 16,
+          lineHeight: 24,
+          color: theme.colors.fg,
+        }}
+      >
+        {title}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("decisionCards.close")}
+        onPress={onClose}
+        style={{
+          width: 44,
+          height: 44,
+          marginVertical: -8,
+          marginRight: -12,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Icon name="x" size={18} color={theme.colors["fg-muted"]} />
+      </Pressable>
+    </View>
+  );
+}
+
+export type DecisionCardFooterProps = {
+  card: DecisionCard;
+  /** The choice picked on the card, when it has choices. */
+  choiceId: string | null;
+  panel: DecisionCardPanel;
+  onPanel: (panel: DecisionCardPanel) => void;
+  onMove: (move: DecisionCardMove) => void;
+  /** What is written on this card and not sent. */
+  text: string;
+  onText: (text: string) => void;
+  /** Speaking an answer; absent where the deployment can't transcribe. */
+  voice?: NativeVoiceInput | undefined;
+  /** Send the words as soon as they are written down. */
+  onSpoken: () => void;
+};
+
+export function DecisionCardFooter(props: DecisionCardFooterProps) {
+  switch (props.panel) {
+    case "later":
+      return <LaterPanel {...props} />;
+    case "write":
+      return <WritePanel {...props} />;
+    case "speak":
+      return props.voice ? (
+        <SpeakPanel {...props} voice={props.voice} />
+      ) : (
+        <WritePanel {...props} />
+      );
+    case "none":
+      return <Buttons {...props} />;
+  }
+}
+
+function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterProps) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const yes = decisionCardYes(card, choiceId, t);
+  const no = decisionCardNo(card);
+  const half: ViewStyle = { flexGrow: 1, flexBasis: "45%" };
+  return (
+    <View style={{ gap: 10 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+        {no ? <CardButton label={no.label} onPress={() => onMove(no.move)} style={half} /> : null}
+        <CardButton
+          primary
+          label={yes.label}
+          disabled={yes.move === null}
+          onPress={() => {
+            if (yes.move) onMove(yes.move);
+          }}
+          style={half}
+        />
+      </View>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+        <CardButton
+          icon="clock-3"
+          label={t("decisionCards.later")}
+          onPress={() => onPanel("later")}
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("decisionCards.sayWhatYouWant")}
+          onPress={() => onPanel("write")}
+          style={({ pressed }) => ({
+            flexGrow: 1,
+            flexBasis: 172,
+            minHeight: 48,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingLeft: 18,
+            paddingRight: 6,
+            borderRadius: 24,
+            backgroundColor: pressed ? c["surface-3"] : c["surface-2"],
+          })}
+        >
+          <Text
+            style={{
+              ...fontStyle(theme),
+              flex: 1,
+              paddingVertical: 6,
+              fontSize: 15,
+              lineHeight: 20,
+              color: c["fg-muted"],
+            }}
+          >
+            {t("decisionCards.sayWhatYouWant")}
+          </Text>
+          {voice?.available ? (
+            <RoundButton
+              icon="mic"
+              label={t("decisionCards.speak")}
+              onPress={() => {
+                onPanel("speak");
+                voice.start();
+              }}
+            />
+          ) : null}
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const OPTION_LABEL = {
+  hours: "decisionCards.inTwoHours",
+  tonight: "decisionCards.tonight",
+  tomorrow: "decisionCards.tomorrow",
+  week: "decisionCards.inAWeek",
+  month: "decisionCards.inAMonth",
+} as const satisfies Record<DecisionCardAwayOption["key"], string>;
+
+function LaterPanel({ card, onMove, onPanel }: DecisionCardFooterProps) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const [calendar, setCalendar] = useState(false);
+  const [now] = useState(() => new Date());
+  const putAway = (until: Date) => onMove({ kind: "away", until: until.toISOString() });
+  const small = { ...fontStyle(theme), fontSize: 13, lineHeight: 18 };
+  const day = new Intl.DateTimeFormat(t.locale, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  });
+  if (calendar) {
+    return (
+      <View style={{ gap: 10 }}>
+        <PanelHead title={t("decisionCards.anotherDay")} onClose={() => setCalendar(false)} />
+        <Calendar from={now} onPick={(picked) => putAway(decisionCardAwayDay(picked))} />
+      </View>
+    );
+  }
+  return (
+    <View style={{ gap: 10 }}>
+      <PanelHead title={t("decisionCards.bringItBack")} onClose={() => onPanel("none")} />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        {decisionCardAwayOptions(now, card.decideBy).map((option) => (
+          <Pressable
+            key={option.key}
+            accessibilityRole="button"
+            onPress={() => putAway(option.until)}
+            style={({ pressed }) => ({
+              flexGrow: 1,
+              flexBasis: "45%",
+              minHeight: 56,
+              justifyContent: "center",
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              borderRadius: 12,
+              backgroundColor: pressed ? c["surface-3"] : c["surface-2"],
+            })}
+          >
+            <Text style={{ ...fontStyle(theme, 500), fontSize: 15, lineHeight: 20, color: c.fg }}>
+              {t(OPTION_LABEL[option.key])}
+            </Text>
+            <Text style={{ ...small, color: option.tooLate ? c.danger : c["fg-muted"] }}>
+              {option.tooLate
+                ? t("decisionCards.tooLateBy")
+                : option.key === "week" || option.key === "month"
+                  ? day.format(option.until)
+                  : decisionCardTime(option.until, t)}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => setCalendar(true)}
+        style={({ pressed }) => ({
+          minHeight: 48,
+          flexDirection: "row",
+          alignItems: "center",
+          paddingHorizontal: 14,
+          borderRadius: 12,
+          backgroundColor: pressed ? c["surface-3"] : c["surface-2"],
+        })}
+      >
+        <Text
+          style={{ ...fontStyle(theme, 500), flex: 1, fontSize: 15, lineHeight: 20, color: c.fg }}
+        >
+          {t("decisionCards.anotherDay")}
+        </Text>
+        <Icon name="chevron-right" size={18} color={c["fg-muted"]} />
+      </Pressable>
+    </View>
+  );
+}
+
+/** One month at a time, laid out as the person's own calendar is. */
+function Calendar({ from, onPick }: { from: Date; onPick: (day: Date) => void }) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const [month, setMonth] = useState(() => new Date(from.getFullYear(), from.getMonth(), 1));
+  const shown = decisionCardMonth(month, t);
+  const today = new Date(from.getFullYear(), from.getMonth(), from.getDate());
+  const atFirst = month <= today;
+  const long = new Intl.DateTimeFormat(t.locale, { dateStyle: "full" });
+  const turn = (by: number) => setMonth(new Date(month.getFullYear(), month.getMonth() + by, 1));
+  const arrow = (icon: NativeIconName, label: string, by: number, disabled: boolean) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={() => turn(by)}
+      style={{
+        width: 44,
+        height: 44,
+        alignItems: "center",
+        justifyContent: "center",
+        opacity: disabled ? 0.3 : 1,
+      }}
+    >
+      <Icon name={icon} size={18} color={c.fg} />
+    </Pressable>
+  );
+  const cell: ViewStyle = { flex: 1, height: 40, alignItems: "center", justifyContent: "center" };
+  return (
+    <View>
+      <View style={{ flexDirection: "row", alignItems: "center", marginHorizontal: -8 }}>
+        {arrow("chevron-left", t("decisionCards.previousMonth"), -1, atFirst)}
+        <Text
+          accessibilityLiveRegion="polite"
+          style={{
+            ...fontStyle(theme, 500),
+            flex: 1,
+            textAlign: "center",
+            fontSize: 15,
+            lineHeight: 20,
+            color: c.fg,
+          }}
+        >
+          {shown.title}
+        </Text>
+        {arrow("chevron-right", t("decisionCards.nextMonth"), 1, false)}
+      </View>
+      <View
+        style={{ flexDirection: "row" }}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      >
+        {shown.weekdays.map((weekday) => (
+          <View key={weekday.long} style={{ ...cell, height: 24 }}>
+            <Text
+              maxFontSizeMultiplier={1.3}
+              style={{ ...fontStyle(theme), fontSize: 12, color: c["fg-muted"] }}
+            >
+              {weekday.short}
+            </Text>
+          </View>
+        ))}
+      </View>
+      {shown.weeks.map((week, row) => (
+        // A month's weeks never change places.
+        // oxlint-disable-next-line react/no-array-index-key
+        <View key={row} style={{ flexDirection: "row" }}>
+          {week.map((day, column) => {
+            if (!day) {
+              // oxlint-disable-next-line react/no-array-index-key
+              return <View key={column} style={cell} />;
+            }
+            const past = day <= today;
+            return (
+              <Pressable
+                key={day.getDate()}
+                accessibilityRole="button"
+                accessibilityLabel={long.format(day)}
+                accessibilityState={{ disabled: past }}
+                disabled={past}
+                onPress={() => onPick(day)}
+                style={cell}
+              >
+                {({ pressed }) => (
+                  <View
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 19,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      backgroundColor: pressed ? c["surface-3"] : "transparent",
+                    }}
+                  >
+                    <Text
+                      maxFontSizeMultiplier={1.3}
+                      style={{
+                        ...fontStyle(theme, 500),
+                        fontSize: 15,
+                        fontVariant: ["tabular-nums"],
+                        color: c.fg,
+                        opacity: past ? 0.35 : 1,
+                      }}
+                    >
+                      {day.getDate()}
+                    </Text>
+                  </View>
+                )}
+              </Pressable>
+            );
+          })}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function WritePanel({ onMove, onPanel, onText, text, voice }: DecisionCardFooterProps) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const selection = useTextFieldSelectionColors();
+  const c = theme.colors;
+  const [focused, setFocused] = useState(false);
+  const words = text.trim();
+  return (
+    <View style={{ gap: 10 }}>
+      <PanelHead title={t("decisionCards.sayWhatYouWant")} onClose={() => onPanel("none")} />
+      <View
+        style={{
+          minHeight: 48,
+          flexDirection: "row",
+          alignItems: "flex-end",
+          gap: 8,
+          paddingLeft: 18,
+          paddingRight: 6,
+          borderRadius: 24,
+          borderWidth: 1,
+          borderColor: focused ? c.accent : c["border-strong"],
+        }}
+      >
+        <TextInput
+          {...selection}
+          autoFocus
+          multiline
+          value={text}
+          onChangeText={onText}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          accessibilityLabel={t("decisionCards.yourAnswer")}
+          placeholder={t("decisionCards.writeAnything")}
+          placeholderTextColor={c["fg-muted"]}
+          maxFontSizeMultiplier={1.6}
+          style={{
+            ...fontStyle(theme),
+            flex: 1,
+            maxHeight: 112,
+            paddingTop: 12,
+            paddingBottom: 12,
+            fontSize: 16,
+            lineHeight: 22,
+            color: c.fg,
+          }}
+        />
+        <View style={{ height: 46, justifyContent: "center" }}>
+          {words || !voice?.available ? (
+            <RoundButton
+              icon="arrow-up"
+              label={t("decisionCards.send")}
+              disabled={!words}
+              onPress={() => onMove({ kind: "answer", answer: "words", text: words })}
+            />
+          ) : (
+            <RoundButton
+              icon="mic"
+              label={t("decisionCards.speak")}
+              onPress={() => {
+                onPanel("speak");
+                voice.start();
+              }}
+            />
+          )}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+const LEVEL_BARS = 36;
+
+function clock(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+function Levels({ level, tick }: { level: number | null; tick: number }) {
+  const c = useNativeTimelineTheme().colors;
+  const [levels, setLevels] = useState<number[]>(() => Array<number>(LEVEL_BARS).fill(0));
+  useEffect(() => {
+    setLevels((current) => [...current.slice(1), level ?? 0.15]);
+  }, [level, tick]);
+  return (
+    <View
+      style={{
+        flex: 1,
+        height: 40,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+      }}
+    >
+      {levels.map((value, index) => (
+        <View
+          // Fixed slots: the meter scrolls by shifting values, not keys.
+          // oxlint-disable-next-line react/no-array-index-key
+          key={index}
+          style={{
+            width: 3,
+            height: 4 + Math.round(value * 36),
+            borderRadius: 1.5,
+            backgroundColor: c.fg,
+            opacity: 0.35 + (index / LEVEL_BARS) * 0.65,
+          }}
+        />
+      ))}
+    </View>
+  );
+}
+
+function SpeakPanel({
+  onPanel,
+  onSpoken,
+  voice,
+}: DecisionCardFooterProps & { voice: NativeVoiceInput }) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const failed = voice.status === "error";
+  const recording = voice.status === "recording";
+  const heard = useRef(false);
+  if (voice.status !== "idle") heard.current = true;
+  const stopped = voice.status === "idle" && heard.current;
+  // It ended without words to send (microphone access refused, nothing said).
+  useEffect(() => {
+    if (stopped) onPanel("write");
+  }, [onPanel, stopped]);
+  const half: ViewStyle = { flex: 1 };
+  const line = (children: ReactNode) => (
+    <View style={{ minHeight: 56, flexDirection: "row", alignItems: "center", gap: 14 }}>
+      {children}
+    </View>
+  );
+  const words = { ...fontStyle(theme), flex: 1, fontSize: 15, lineHeight: 21, color: c.fg };
+  const discard = () => {
+    voice.cancel();
+    onPanel("none");
+  };
+  if (failed) {
+    return (
+      <View style={{ gap: 10 }}>
+        {line(
+          <Text accessibilityLiveRegion="polite" style={words}>
+            {voice.error ?? t("decisionCards.couldnTWriteItDown")}
+          </Text>,
+        )}
+        <View style={{ flexDirection: "row", gap: 10 }}>
+          <CardButton label={t("decisionCards.discardRecording")} onPress={discard} style={half} />
+          <CardButton
+            primary
+            label={t("decisionCards.tryAgain")}
+            onPress={() => {
+              if (voice.hasSavedRecording) voice.retry();
+              else {
+                voice.clearError();
+                voice.start();
+              }
+            }}
+            style={half}
+          />
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={{ gap: 10 }}>
+      <View
+        accessible
+        accessibilityLiveRegion="polite"
+        accessibilityLabel={
+          voice.status === "transcribing"
+            ? t("decisionCards.writingItDown")
+            : t("decisionCards.recording", { time: clock(voice.durationSeconds) })
+        }
+      >
+        {voice.status === "transcribing"
+          ? line(
+              <>
+                <ActivityIndicator size="small" color={c["fg-muted"]} />
+                <Text style={{ ...words, color: c["fg-muted"] }}>
+                  {t("decisionCards.writingItDown")}
+                </Text>
+              </>,
+            )
+          : line(
+              <>
+                <Levels level={recording ? voice.level : 0} tick={voice.durationSeconds} />
+                <Text
+                  style={{
+                    ...fontStyle(theme, 500),
+                    fontSize: 14,
+                    fontVariant: ["tabular-nums"],
+                    color: c["fg-muted"],
+                  }}
+                >
+                  {clock(voice.durationSeconds)}
+                </Text>
+              </>,
+            )}
+      </View>
+      <View style={{ flexDirection: "row", gap: 10 }}>
+        <CardButton label={t("decisionCards.cancel")} onPress={discard} style={half} />
+        <CardButton
+          primary
+          label={t("decisionCards.send")}
+          disabled={!recording}
+          onPress={() => {
+            onSpoken();
+            voice.stop();
+          }}
+          style={half}
+        />
+      </View>
+    </View>
+  );
+}

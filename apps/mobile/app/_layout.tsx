@@ -150,6 +150,7 @@ function AppStack() {
             page is for links straight to it, and leaves with the back swipe. */}
         <Stack.Screen name="sessions" options={{ title: "Sessions" }} />
         <Stack.Screen name="inbox" options={{ title: "Inbox", animation: "none" }} />
+        <Stack.Screen name="inbox-more" options={{ title: "Also in your inbox" }} />
         {/* The bottom bar's places sit above Home and swap in place, like
             tabs, so they appear without a slide. */}
         <Stack.Screen name="artifacts" options={{ title: "Artifacts", animation: "none" }} />
