@@ -102,10 +102,14 @@ impl PostgresStore {
             .await
             .map_err(database)?
             .get(0);
-        // Taken out of the pool either way: a pooled connection must never
-        // carry the lock to a request.
-        let client = deadpool_postgres::Object::take(client);
-        Ok(taken.then_some(PostgresLead(client)))
+        if !taken {
+            // This connection holds no lock, so it goes back to the pool. A
+            // standby asks every second and would otherwise open one each time.
+            return Ok(None);
+        }
+        // Out of the pool: a pooled connection must never carry the lock to a
+        // request.
+        Ok(Some(PostgresLead(deadpool_postgres::Object::take(client))))
     }
 }
 
