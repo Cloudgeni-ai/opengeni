@@ -80,7 +80,6 @@ export const API_SOURCE_FILES = [
   "apps/api/src/mcp/knowledge-entries.ts",
   "apps/api/src/mcp/machine-tools.ts",
   "apps/api/src/mcp/meeting-tools.ts",
-  "apps/api/src/mcp/memory-slack-publication-actor.ts",
   "apps/api/src/mcp/notification-tools.ts",
   "apps/api/src/mcp/orchestration-failure-diagnostic.ts",
   "apps/api/src/mcp/personal-instructions-tool.ts",

@@ -41,15 +41,6 @@ export const AGENT_AUTHORED_INSTRUCTION_POLICY_CONTENT_MAX_CHARS =
 /** Retrieved on demand rather than always composed. */
 export const AGENT_AUTHORED_PREFERENCE_CONTENT_MAX_CHARS = 1_200;
 
-/** `identity` and `mission`: a couple of sentences, not a positioning document. */
-export const AGENT_AUTHORED_COMPANY_PROFILE_SCALAR_MAX_CHARS = 400;
-
-/** Legacy company-profile list entry bound; retained for stored-revision compatibility. */
-export const AGENT_AUTHORED_COMPANY_PROFILE_ENTRY_MAX_CHARS = 200;
-
-/** Whole canonical compatibility profile; current agent tools submit only identity and mission. */
-export const AGENT_AUTHORED_COMPANY_PROFILE_CONTENT_MAX_UTF8_BYTES = 4_096;
-
 export const AGENT_AUTHORED_INSTRUCTION_POLICY_CONTENT_TOO_LONG_MESSAGE =
   "A workspace rule is composed verbatim into the prompt of every session it applies to (every session " +
   "for a global charter or policy, every session bound to the role for a role policy), for as long as it " +
@@ -62,12 +53,6 @@ export const AGENT_AUTHORED_PREFERENCE_CONTENT_TOO_LONG_MESSAGE =
   `every session prompt. Keep it under ${AGENT_AUTHORED_PREFERENCE_CONTENT_MAX_CHARS} characters: state the ` +
   "trigger and outcome plainly, include only the necessary procedure, checks, and exceptions, and remove " +
   "background, repeated guidance, and decorative examples.";
-
-export const AGENT_AUTHORED_COMPANY_PROFILE_TOO_LONG_MESSAGE =
-  "Organization identity and mission are mandatory prompt context in every root session across the " +
-  `organization. Keep each under ${AGENT_AUTHORED_COMPANY_PROFILE_SCALAR_MAX_CHARS} characters: one concise ` +
-  "descriptive statement, no products, customers, goals, constraints, procedure, or marketing copy. Those " +
-  "details belong in organization Documents and are retrieved as evidence when relevant.";
 
 /**
  * Actionable over-budget message including the text the caller actually sent,
