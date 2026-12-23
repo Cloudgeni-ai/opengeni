@@ -53,7 +53,7 @@ test("the owner is told what happened and adds the card that lifts the hold", as
   const { host, close } = await show();
   expect(host.textContent).toContain("Verify a card to use Free credit");
   expect(host.textContent).toContain("Free credit is on hold");
-  expect(host.textContent).toContain("You won't be charged");
+  expect(host.textContent).toContain("Nothing is charged");
   expect(host.querySelector("button")?.textContent).toContain("Add a card");
   expect(host.textContent).toContain("Request review");
   // Nothing about which check matched.
@@ -64,7 +64,9 @@ test("the owner is told what happened and adds the card that lifts the hold", as
 test("another member is told to ask the owner", async () => {
   status = { required: true, verified: false, canVerify: false };
   const { host, close } = await show();
-  expect(host.textContent).toContain("Ask the organization owner to add a card.");
+  expect(host.textContent).toContain(
+    "Ask the organization owner to add their credit or debit card",
+  );
   expect(host.querySelector("button")).toBeNull();
   await close();
 });

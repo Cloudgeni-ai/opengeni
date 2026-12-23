@@ -49,6 +49,7 @@ export function PromotionReviewNotice({
   // An automatic hold the owner's own card lifts (docs/signup-abuse-protection.md,
   // "Clearing a hold with a card"). It never says which check matched.
   const needsCard = !review && card?.required === true && !cardVerified;
+  const addsCard = needsCard && card.canVerify;
   const href = supportEmail
     ? `mailto:${supportEmail}?subject=${encodeURIComponent(`Request review of ${restriction}`)}&body=${encodeURIComponent(`Please review the ${restriction} for my organization.\n\nOrganization reference: ${accountId}\n\nWhy I believe this may be a mistake:\n`)}`
     : null;
@@ -69,9 +70,9 @@ export function PromotionReviewNotice({
       live="polite"
       className={banner ? "shrink-0" : undefined}
       action={
-        needsCard || href ? (
+        addsCard || href ? (
           <span className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            {needsCard ? (
+            {addsCard ? (
               <Suspense fallback={null}>
                 <AddCardButton client={client} accountId={accountId} variant="outline" />
               </Suspense>
@@ -90,15 +91,19 @@ export function PromotionReviewNotice({
     >
       {denied
         ? "This organization can't run agents after a review. This may be a mistake; you can request a review. You can still sign in and view your account."
-        : `${
-            review
-              ? "Free credit is restricted because repeated claims are suspected. This may be a mistake; you can request a review."
-              : needsCard
-                ? "This signup needs one more check, so Free credit is on hold. The owner's own credit or debit card lifts it right away. You won't be charged. Each card and person can use Free credit in one organization."
-                : cardVerified
-                  ? "Your card is verified, but it didn't lift the hold. You or this card may already have used Free credit in another organization. You can buy credit, or request a review."
+        : needsCard
+          ? `Free credit is on hold because this signup needs one more check. ${
+              card.canVerify
+                ? "Add your own credit or debit card to lift it."
+                : "Ask the organization owner to add their credit or debit card to lift it."
+            } Nothing is charged, and purchased credit isn't affected. A person or card can use Free credit in one organization.`
+          : !review && cardVerified
+            ? "The card is verified, but it didn't lift the hold on Free credit. The card or its owner may already have used Free credit in another organization. You can buy credit, or request a review."
+            : `${
+                review
+                  ? "Free credit is restricted because repeated claims are suspected. This may be a mistake; you can request a review."
                   : "Free credit is on hold until verification is complete. Contact support to request a review."
-          } This review applies to Free credit; purchased credit is not part of the hold. You can still sign in and view your account.`}
+              } This review applies to Free credit; purchased credit is not part of the hold. You can still sign in and view your account.`}
       {!href ? " Ask your deployment administrator how to contact support." : null}
     </Notice>
   );
