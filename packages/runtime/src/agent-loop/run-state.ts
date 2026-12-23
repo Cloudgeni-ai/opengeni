@@ -16,7 +16,7 @@ import type {
 import { getToolSearchOutputReplacementKey } from "@openai/agents-core/utils";
 import { getTurnInput } from "./items";
 import type { NextStep } from "./steps";
-import { toolKey } from "./toolIdentity";
+import { toolKey } from "./tool-identity";
 
 type LoadedTools = { order: number; tools: Tool<any>[] };
 

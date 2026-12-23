@@ -24,17 +24,17 @@ import {
   SandboxRuntimeManager,
   type SandboxRunConfig,
 } from "@openai/agents-core/sandbox";
-import { finishWithErrorHandler, type RunErrorHandlers } from "./errorHandlers";
+import { finishWithErrorHandler, type RunErrorHandlers } from "./error-handlers";
 import { getTurnInput } from "./items";
-import { prepareModelCall, streamModelCall } from "./modelCall";
+import { prepareModelCall, streamModelCall } from "./model-call";
 import {
   processModelResponse,
   type ResolveMissingFunctionTool,
   type ToolNotFoundBehavior,
-} from "./modelOutputs";
-import { resolveModel } from "./modelSettings";
+} from "./model-outputs";
+import { resolveModel } from "./model-settings";
 import { StreamedRunResult } from "./result";
-import { RunState, asSdkRunState } from "./runState";
+import { RunState, asSdkRunState } from "./run-state";
 import { streamRunItems } from "./streaming";
 import {
   finishRunnerSpan,
@@ -45,7 +45,7 @@ import {
   startTurnSpan,
   type RunnerSpan,
 } from "./tracing";
-import { resolveTurnAfterModelResponse, type ToolErrorFormatter } from "./turnResolution";
+import { resolveTurnAfterModelResponse, type ToolErrorFormatter } from "./turn-resolution";
 
 const WORKFLOW_NAME = "Agent workflow";
 /** The trace id while tracing is off. */

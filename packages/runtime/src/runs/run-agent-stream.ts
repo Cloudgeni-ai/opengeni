@@ -18,7 +18,7 @@ import {
   agentInstructionInspection,
   sandboxFileDownloadsForAgent,
 } from "../agent/agent-state";
-import type { ResolveMissingFunctionTool } from "../agent-loop/modelOutputs";
+import type { ResolveMissingFunctionTool } from "../agent-loop/model-outputs";
 import { Runner, type RunOptions } from "../agent-loop/run";
 import { commandCompletionModelCallFilter } from "../command-completion-delivery";
 import { contentlessModelResponseGuard } from "../contentless-model-response";

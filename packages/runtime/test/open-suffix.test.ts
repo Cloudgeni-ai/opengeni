@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { Agent, RunContext } from "@openai/agents";
-import { RunState } from "../src/agent-loop/runState";
+import { RunState } from "../src/agent-loop/run-state";
 import {
   OpenSuffixUnresumableError,
   assertOpenSuffixResumable,

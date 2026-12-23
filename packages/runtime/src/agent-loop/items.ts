@@ -6,7 +6,7 @@ import {
   getToolResultCorrelationKey,
   getSimpleToolResultTypeForCall,
   isSimpleToolResultType,
-} from "./toolResultCorrelation";
+} from "./tool-result-correlation";
 
 export class CompactionItemValidationError extends UserError {}
 

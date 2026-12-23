@@ -17,9 +17,9 @@ import {
   type protocol,
 } from "@openai/agents-core";
 import { assertValidCompactionItems } from "./items";
-import type { RunState } from "./runState";
-import { findCalledTool, functionToolKey, functionToolsByKey, toolKey } from "./toolIdentity";
-import { executeClientToolSearches, registerSearchedTools } from "./toolSearch";
+import type { RunState } from "./run-state";
+import { findCalledTool, functionToolKey, functionToolsByKey, toolKey } from "./tool-identity";
+import { executeClientToolSearches, registerSearchedTools } from "./tool-search";
 import type { ApplyPatchCall, FunctionCall, ProcessedResponse, UnknownFunctionCall } from "./types";
 
 export type ToolNotFoundBehavior = "raise_error" | "return_error_to_model";

@@ -1,6 +1,6 @@
 import { MaxTurnsExceededError, type Agent, type CallModelInputFilter } from "@openai/agents";
-import type { RunErrorHandlers } from "./agent-loop/errorHandlers";
-import { asSdkRunState } from "./agent-loop/runState";
+import type { RunErrorHandlers } from "./agent-loop/error-handlers";
+import { asSdkRunState } from "./agent-loop/run-state";
 import type { ToolFailureStop } from "./tool-failure-loop-guard";
 
 type StreamScope = {

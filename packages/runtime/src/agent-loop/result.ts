@@ -2,7 +2,7 @@ import { ReadableStream, type ReadableStreamDefaultController } from "node:strea
 import type { AgentInputItem, RunStreamEvent, RunToolApprovalItem } from "@openai/agents-core";
 import { logModelAndToolActionDebug } from "@openai/agents-core/utils/internal";
 import { logger } from "./logger";
-import type { RunState } from "./runState";
+import type { RunState } from "./run-state";
 
 /** A run in progress: its events as a stream, and its state when the stream has ended. */
 export class StreamedRunResult {

@@ -14,11 +14,11 @@ import {
 import { isAbortError } from "./cancellation";
 import { applyCallModelInputFilter } from "./conversation";
 import { assertValidCompactionItems } from "./items";
-import { prepareAgentTools } from "./modelPreparation";
-import { resolveModel, resolveModelSettings } from "./modelSettings";
+import { prepareAgentTools } from "./model-preparation";
+import { resolveModel, resolveModelSettings } from "./model-settings";
 import type { StreamedRunResult } from "./result";
 import type { Runner } from "./run";
-import type { RunState } from "./runState";
+import type { RunState } from "./run-state";
 
 export type ModelCall = {
   model: Model;

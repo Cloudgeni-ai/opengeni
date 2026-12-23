@@ -8,14 +8,14 @@ import {
 import { logToolActionWarning } from "@openai/agents-core/utils/internal";
 import { logger } from "./logger";
 import type { Runner } from "./run";
-import { asSdkRunState, type RunState } from "./runState";
+import { asSdkRunState, type RunState } from "./run-state";
 import type { NextStep, SingleStepResult } from "./steps";
 import {
   checkForFinalOutputFromTools,
   executeApplyPatchCalls,
   executeFunctionToolCalls,
   getToolCallOutputItem,
-} from "./toolExecution";
+} from "./tool-execution";
 import type { ProcessedResponse, UnknownFunctionCall } from "./types";
 
 /** Words the result the model gets for a call to a tool that doesn't exist. */

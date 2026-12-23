@@ -1,6 +1,6 @@
 import { MaxTurnsExceededError, RunMessageOutputItem, assistant } from "@openai/agents-core";
 import type { StreamedRunResult } from "./result";
-import type { RunState } from "./runState";
+import type { RunState } from "./run-state";
 import { streamRunItems } from "./streaming";
 
 export type RunErrorHandler = (input: {

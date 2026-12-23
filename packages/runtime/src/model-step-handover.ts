@@ -1,5 +1,5 @@
 import { MaxTurnsExceededError } from "@openai/agents";
-import type { RunErrorHandlers } from "./agent-loop/errorHandlers";
+import type { RunErrorHandlers } from "./agent-loop/error-handlers";
 
 /**
  * A host's model-call admission throws this to end the run at a model-step

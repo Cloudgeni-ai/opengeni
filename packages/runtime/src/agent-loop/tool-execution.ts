@@ -24,13 +24,13 @@ import {
 import { isAbortError, isStoppedBySibling, runWithSiblingCancellation } from "./cancellation";
 import { logger } from "./logger";
 import type { Runner } from "./run";
-import { asSdkRunState, type RunState } from "./runState";
+import { asSdkRunState, type RunState } from "./run-state";
 import type { NextStep } from "./steps";
-import { functionToolKey } from "./toolIdentity";
+import { functionToolKey } from "./tool-identity";
 import {
   convertStructuredToolOutputToInputItem,
   normalizeStructuredToolOutputs,
-} from "./toolOutputNormalization";
+} from "./tool-output-normalization";
 import type { ApplyPatchCall, FunctionCall } from "./types";
 
 const ABORTED = "aborted";

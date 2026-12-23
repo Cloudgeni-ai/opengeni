@@ -13,9 +13,9 @@ import {
   getToolSearchProviderCallId,
   resolveToolSearchCallId,
 } from "@openai/agents-core/utils";
-import { enabledTools } from "./modelPreparation";
-import type { RunState } from "./runState";
-import { functionToolKey, serializeTool, toolKey } from "./toolIdentity";
+import { enabledTools } from "./model-preparation";
+import type { RunState } from "./run-state";
+import { functionToolKey, serializeTool, toolKey } from "./tool-identity";
 
 export type ToolSearchResult = {
   output: protocol.ToolSearchOutputItem;
