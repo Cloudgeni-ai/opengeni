@@ -210,6 +210,9 @@ Temporal workflow file is unchanged in behaviour.
   HOT updates). A process that runs the Postgres engine only for listed
   workspaces (§3.1) fences only their sessions, or every session once the
   cutover marker exists; other Temporal peeks do not touch the database.
+  A denied Temporal run closes only when no signal arrived since that peek:
+  the session may have moved back meanwhile, and the start it is owed is
+  recorded as sent once an open run has accepted the signal.
 - **Wake outbox.** The coordinator pumps `session_workflow_wake_outbox`
   itself (hint plus 5 s poll). Maintenance cadences that start Temporal
   workflows run only where Temporal is the primary.
