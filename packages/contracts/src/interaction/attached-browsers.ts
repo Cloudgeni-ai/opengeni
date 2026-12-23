@@ -1,12 +1,7 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
 import { defineSchema } from "../define-schema";
-import {
-  attachedBridgeGeneration,
-  boundedOpaqueId,
-  boundedUrl,
-  opaqueGeneration,
-} from "./primitives";
+import { attachedBridgeGeneration, opaqueGeneration } from "./primitives";
 
 /** One live Chrome-profile bridge installed on an enrolled machine. This is a
  *  transport endpoint, not saved browser/login state: BrowserIdentity remains
@@ -176,46 +171,3 @@ export const AttachedBrowserDeviceListResponse = /* @__PURE__ */ defineSchema(()
 );
 
 export type AttachedBrowserDeviceListResponse = z.infer<typeof AttachedBrowserDeviceListResponse>;
-
-export const AttachedBrowserTab = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      id: boundedOpaqueId,
-      windowId: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER),
-      index: z.number().int().nonnegative().max(100_000),
-      title: z.string().max(8_192),
-      url: boundedUrl.nullable(),
-      active: primitives.boolean,
-      pinned: primitives.boolean,
-      incognito: primitives.boolean,
-      audible: primitives.boolean,
-      discarded: primitives.boolean,
-      controllable: primitives.boolean,
-      unavailableReason: primitives.string.trim().min(1).max(2_048).nullable(),
-    })
-    .strict()
-    .superRefine((tab, context) => {
-      if (tab.controllable === (tab.unavailableReason !== null)) {
-        context.addIssue({
-          code: "custom",
-          path: ["unavailableReason"],
-          message: "unavailableReason is required exactly when a tab is not controllable",
-        });
-      }
-    }),
-);
-
-export type AttachedBrowserTab = z.infer<typeof AttachedBrowserTab>;
-
-export const AttachedBrowserTabListResponse = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      deviceId: primitives.uuid,
-      connectionGeneration: opaqueGeneration,
-      inventoryRevision: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER),
-      tabs: z.array(AttachedBrowserTab).max(100_000),
-    })
-    .strict(),
-);
-
-export type AttachedBrowserTabListResponse = z.infer<typeof AttachedBrowserTabListResponse>;

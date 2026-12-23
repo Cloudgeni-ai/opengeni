@@ -119,7 +119,6 @@ export {
   ClientAgentConfig,
   AgentConfigErrorCode,
   AgentConfigError,
-  isAgentConfigError,
 } from "./agent-config/config";
 export {
   type AgentConfigDeploymentLimits,
@@ -150,7 +149,6 @@ export {
   AGENT_SKILL_READ_TOOL_NAMES,
   AGENT_SKILL_MANAGE_TOOL_NAMES,
   AGENT_BUILTIN_MCP_SERVER_CAPABILITIES,
-  firstPartyMcpToolCapability,
   type AgentToolEnvironment,
   AGENT_RUNTIME_MECHANIC_TOOL_NAMES,
   HARNESS_CONTROL_FIRST_PARTY_TOOLS,
@@ -479,8 +477,6 @@ export {
   AttachedBrowserDevice,
   AttachedBrowserBridge,
   AttachedBrowserDeviceListResponse,
-  AttachedBrowserTab,
-  AttachedBrowserTabListResponse,
 } from "./interaction/attached-browsers";
 export * from "./interaction-action-deadline";
 export * from "./interaction-driver-diagnostic";
