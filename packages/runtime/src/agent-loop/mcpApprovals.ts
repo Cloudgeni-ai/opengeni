@@ -1,14 +1,16 @@
-import { Agent } from '../agent';
-import { RunItem, RunToolApprovalItem, RunToolCallItem } from '../items';
-import { RunState } from '../runState';
-import { FunctionToolResult } from '../tool';
-import * as ProviderData from '../types/providerData';
-import * as protocol from '../types/protocol';
-import type { ToolRunMCPApprovalRequest } from './types';
+import {
+  Agent,
+  RunToolApprovalItem,
+  RunToolCallItem,
+  protocol,
+  type FunctionToolResult,
+  type RunItem,
+} from "@openai/agents-core";
+import { ProviderData } from "@openai/agents-core/internal";
+import { RunState } from "./runState";
+import type { ToolRunMCPApprovalRequest } from "./types";
 
-type ResolveApproval = (
-  rawItem: protocol.HostedToolCallItem,
-) => boolean | undefined;
+type ResolveApproval = (rawItem: protocol.HostedToolCallItem) => boolean | undefined;
 
 type HandleHostedMcpApprovalsParams<TContext> = {
   requests: ToolRunMCPApprovalRequest[];
@@ -41,18 +43,18 @@ export async function handleHostedMcpApprovals<TContext>({
 
   for (const approvalRequest of requests) {
     const rawItem = approvalRequest.requestItem.rawItem;
-    if (rawItem.type !== 'hosted_tool_call') {
+    if (rawItem.type !== "hosted_tool_call") {
       continue;
     }
 
-    const providerData = rawItem.providerData as
-      ProviderData.HostedMCPApprovalRequest | undefined;
+    const providerData = rawItem.providerData as ProviderData.HostedMCPApprovalRequest | undefined;
     if (!providerData) {
       continue;
     }
 
     const toolData = approvalRequest.mcpTool.providerData as
-      ProviderData.HostedMCPTool<TContext> | undefined;
+      | ProviderData.HostedMCPTool<TContext>
+      | undefined;
     const approvalRequestId = rawItem.id ?? providerData.id;
 
     if (toolData?.on_approval) {
@@ -68,29 +70,25 @@ export async function handleHostedMcpApprovals<TContext>({
       appendIfNew(
         new RunToolCallItem(
           {
-            type: 'hosted_tool_call',
-            name: 'mcp_approval_response',
+            type: "hosted_tool_call",
+            name: "mcp_approval_response",
             providerData: approvalResponseData,
             ...(rawItem.caller ? { caller: rawItem.caller } : {}),
           },
-          agent as Agent<unknown, 'text'>,
+          agent as Agent<unknown, "text">,
         ),
       );
       continue;
     }
 
     const approvalDecision =
-      typeof resolveApproval === 'function'
-        ? resolveApproval(rawItem)
-        : undefined;
-    if (typeof approvalDecision !== 'undefined' && approvalRequestId) {
+      typeof resolveApproval === "function" ? resolveApproval(rawItem) : undefined;
+    if (typeof approvalDecision !== "undefined" && approvalRequestId) {
       const rejectionReason =
         approvalDecision === false
-          ? state._context.getRejectionMessage(
-              rawItem.name,
-              approvalRequestId,
-              { functionTool: false },
-            )
+          ? state._context.getRejectionMessage(rawItem.name, approvalRequestId, {
+              functionTool: false,
+            })
           : undefined;
       const approvalResponseData: ProviderData.HostedMCPApprovalResponse = {
         approve: approvalDecision,
@@ -100,19 +98,19 @@ export async function handleHostedMcpApprovals<TContext>({
       appendIfNew(
         new RunToolCallItem(
           {
-            type: 'hosted_tool_call',
-            name: 'mcp_approval_response',
+            type: "hosted_tool_call",
+            name: "mcp_approval_response",
             providerData: approvalResponseData,
             ...(rawItem.caller ? { caller: rawItem.caller } : {}),
           },
-          agent as Agent<unknown, 'text'>,
+          agent as Agent<unknown, "text">,
         ),
       );
       continue;
     }
 
     functionResults.push({
-      type: 'hosted_mcp_tool_approval',
+      type: "hosted_mcp_tool_approval",
       tool: approvalRequest.mcpTool,
       runItem: approvalRequest.requestItem,
     });

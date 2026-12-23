@@ -1,31 +1,40 @@
-import { z } from 'zod';
-import { Agent } from '../agent';
-import { ModelBehaviorError, ModelRefusalError } from '../errors';
 import {
-  RunItem,
+  Agent,
+  ModelBehaviorError,
+  ModelRefusalError,
   RunMessageOutputItem,
   RunToolApprovalItem,
   RunToolCallOutputItem,
-} from '../items';
-import logger, { logToolActionWarning } from '../logger';
-import { ModelResponse } from '../model';
-import type { RunConfig, Runner, ToolErrorFormatter } from '../run';
-import { RunState } from '../runState';
+  protocol,
+  type AgentInputItem,
+  type FunctionToolResult,
+  type ModelResponse,
+  type RunItem,
+} from "@openai/agents-core";
 import {
+  ProviderData,
+  addErrorToCurrentSpan,
+  getFunctionToolStateKey,
+  getFunctionToolStateKeyForCall,
+  getFunctionToolStateKeys,
   getRefusalFromOutputMessage,
+  getSchemaAndParserFromInputType,
   getTextFromOutputMessage,
-} from '../utils/messages';
-import { getSchemaAndParserFromInputType } from '../utils/tools';
-import { safeExecute } from '../utils/safeExecute';
-import { addErrorToCurrentSpan } from '../tracing/context';
-import { NextStep, SingleStepResult, nextStepSchema } from './steps';
+  logToolActionWarning,
+  logger,
+  safeExecute,
+} from "@openai/agents-core/internal";
+import { z } from "zod";
+import type { RunConfig, Runner, ToolErrorFormatter } from "./run";
+import { RunState } from "./runState";
+import { NextStep, SingleStepResult, nextStepSchema } from "./steps";
 import type {
   ProcessedResponse,
   ToolRunApplyPatch,
   ToolRunHandoff,
   ToolRunFunctionNotFound,
   ToolRunShell,
-} from './types';
+} from "./types";
 import {
   checkForFinalOutputFromTools,
   executeApplyPatchOperations,
@@ -35,35 +44,25 @@ import {
   executeShellActions,
   collectInterruptions,
   getToolCallOutputItem,
-} from './toolExecution';
-import { getRunStateTurnSpanParent } from './invocationContext';
-import { handleHostedMcpApprovals } from './mcpApprovals';
-import * as ProviderData from '../types/providerData';
-import * as protocol from '../types/protocol';
-import { AgentInputItem } from '../types';
-import type { FunctionToolResult } from '../tool';
-import {
-  getFunctionToolStateKey,
-  getFunctionToolStateKeyForCall,
-  getFunctionToolStateKeys,
-} from '../toolIdentity';
-import type { RunErrorData, RunErrorHandlers } from './errorHandlers';
+} from "./toolExecution";
+import { getRunStateTurnSpanParent } from "./invocationContext";
+import { handleHostedMcpApprovals } from "./mcpApprovals";
+import type { RunErrorData, RunErrorHandlers } from "./errorHandlers";
 import {
   createRunErrorFinalOutputItem,
   formatRunErrorFinalOutput,
   resolveRunErrorHandler,
   validateRunErrorHandlerFinalOutput,
-} from './errorHandlers';
-import { getTurnInput } from './items';
+} from "./errorHandlers";
+import { getTurnInput } from "./items";
 import {
   buildApplyPatchAbortResult,
   buildFunctionAbortResult,
   buildShellAbortResult,
-} from './streamReconciliation';
-import { runWithSiblingCancellation } from './siblingCancellation';
+} from "./streamReconciliation";
+import { runWithSiblingCancellation } from "./siblingCancellation";
 
-const DEFAULT_TOOL_NOT_FOUND_MESSAGE = (toolName: string) =>
-  `Tool '${toolName}' not found.`;
+const DEFAULT_TOOL_NOT_FOUND_MESSAGE = (toolName: string) => `Tool '${toolName}' not found.`;
 
 async function resolveToolNotFoundMessage<TContext>(
   state: RunState<TContext, Agent<TContext, any>>,
@@ -77,26 +76,26 @@ async function resolveToolNotFoundMessage<TContext>(
 
   try {
     const formattedMessage = await toolErrorFormatter({
-      kind: 'tool_not_found',
-      toolType: 'function',
+      kind: "tool_not_found",
+      toolType: "function",
       toolName: toolRun.toolName,
       callId: toolRun.toolCall.callId,
       defaultMessage,
       runContext: state._context,
     });
 
-    if (typeof formattedMessage === 'string') {
+    if (typeof formattedMessage === "string") {
       return formattedMessage;
     }
-    if (typeof formattedMessage !== 'undefined') {
+    if (typeof formattedMessage !== "undefined") {
       logger.warn(
-        'toolErrorFormatter returned a non-string value. Falling back to the default tool not found message.',
+        "toolErrorFormatter returned a non-string value. Falling back to the default tool not found message.",
       );
     }
   } catch (error) {
     logToolActionWarning(
       logger,
-      'toolErrorFormatter threw while formatting tool not found:',
+      "toolErrorFormatter threw while formatting tool not found:",
       error,
     );
   }
@@ -112,17 +111,9 @@ async function buildToolNotFoundOutputItems<TContext>(
 ): Promise<RunToolCallOutputItem[]> {
   const items: RunToolCallOutputItem[] = [];
   for (const toolRun of toolRuns) {
-    const message = await resolveToolNotFoundMessage(
-      state,
-      toolRun,
-      toolErrorFormatter,
-    );
+    const message = await resolveToolNotFoundMessage(state, toolRun, toolErrorFormatter);
     items.push(
-      new RunToolCallOutputItem(
-        getToolCallOutputItem(toolRun.toolCall, message),
-        agent,
-        message,
-      ),
+      new RunToolCallOutputItem(getToolCallOutputItem(toolRun.toolCall, message), agent, message),
     );
   }
   return items;
@@ -136,21 +127,21 @@ type ApprovalItemLike =
     };
 
 const APPROVAL_ITEM_TYPES = [
-  'function_call',
-  'computer_call',
-  'hosted_tool_call',
-  'shell_call',
-  'apply_patch_call',
+  "function_call",
+  "computer_call",
+  "hosted_tool_call",
+  "shell_call",
+  "apply_patch_call",
 ] as const;
 
 function isHostedMcpApprovalItem(item: RunToolApprovalItem): boolean {
   return (
-    item.rawItem.type === 'hosted_tool_call' &&
-    item.rawItem.providerData?.type === 'mcp_approval_request'
+    item.rawItem.type === "hosted_tool_call" &&
+    item.rawItem.providerData?.type === "mcp_approval_request"
   );
 }
 
-type ApprovalResolution = 'approved' | 'rejected' | 'pending';
+type ApprovalResolution = "approved" | "rejected" | "pending";
 
 function resolveApprovalState(
   item: RunToolApprovalItem,
@@ -158,41 +149,36 @@ function resolveApprovalState(
   processedResponse: ProcessedResponse<any>,
 ): ApprovalResolution {
   if (isHostedMcpApprovalItem(item)) {
-    return 'pending';
+    return "pending";
   }
 
   const rawItem = item.rawItem;
   const toolName =
     item.toolName ??
-    ('name' in rawItem && typeof rawItem.name === 'string'
-      ? rawItem.name
-      : undefined);
+    ("name" in rawItem && typeof rawItem.name === "string" ? rawItem.name : undefined);
   const callId =
-    'callId' in rawItem && typeof rawItem.callId === 'string'
+    "callId" in rawItem && typeof rawItem.callId === "string"
       ? rawItem.callId
-      : 'id' in rawItem && typeof rawItem.id === 'string'
+      : "id" in rawItem && typeof rawItem.id === "string"
         ? rawItem.id
         : undefined;
 
   if (!toolName || !callId) {
-    return 'pending';
+    return "pending";
   }
 
   let toolNames = [toolName];
-  if (rawItem.type === 'function_call') {
+  if (rawItem.type === "function_call") {
     const functionRun =
       item.agent === state._currentAgent
-        ? processedResponse.functions.find(
-            (run) => run.toolCall.callId === callId,
-          )
+        ? processedResponse.functions.find((run) => run.toolCall.callId === callId)
         : undefined;
     if (functionRun) {
       const stateKey = getFunctionToolStateKey(functionRun.tool);
       toolNames = stateKey ? [stateKey] : toolNames;
     } else {
       const stateKey =
-        item.functionToolStateKey ??
-        getFunctionToolStateKeyForCall(rawItem, toolName);
+        item.functionToolStateKey ?? getFunctionToolStateKeyForCall(rawItem, toolName);
       toolNames = stateKey ? [stateKey] : toolNames;
     }
   }
@@ -203,37 +189,35 @@ function resolveApprovalState(
         toolName: candidate,
         callId,
         functionTool: false,
-        ...(rawItem.type === 'function_call' ? { agent: item.agent } : {}),
+        ...(rawItem.type === "function_call" ? { agent: item.agent } : {}),
       }),
     )
-    .find((decision) => typeof decision !== 'undefined');
+    .find((decision) => typeof decision !== "undefined");
   if (approval === true) {
-    return 'approved';
+    return "approved";
   }
   if (approval === false) {
-    return 'rejected';
+    return "rejected";
   }
-  return 'pending';
+  return "pending";
 }
 
 function isApprovalItemLike(value: unknown): value is ApprovalItemLike {
-  if (!value || typeof value !== 'object') {
+  if (!value || typeof value !== "object") {
     return false;
   }
 
-  if (!('rawItem' in value)) {
+  if (!("rawItem" in value)) {
     return false;
   }
 
   const rawItem = (value as { rawItem?: unknown }).rawItem;
-  if (!rawItem || typeof rawItem !== 'object') {
+  if (!rawItem || typeof rawItem !== "object") {
     return false;
   }
 
   const itemType = (rawItem as { type?: unknown }).type;
-  return APPROVAL_ITEM_TYPES.includes(
-    itemType as (typeof APPROVAL_ITEM_TYPES)[number],
-  );
+  return APPROVAL_ITEM_TYPES.includes(itemType as (typeof APPROVAL_ITEM_TYPES)[number]);
 }
 
 type ApprovalIdentity = {
@@ -241,39 +225,36 @@ type ApprovalIdentity = {
   value: string;
 };
 
-function getApprovalIdentity(
-  approval: ApprovalItemLike,
-): ApprovalIdentity | undefined {
+function getApprovalIdentity(approval: ApprovalItemLike): ApprovalIdentity | undefined {
   const rawItem = approval.rawItem;
   if (!rawItem) {
     return undefined;
   }
 
-  const agent = 'agent' in approval ? approval.agent : undefined;
+  const agent = "agent" in approval ? approval.agent : undefined;
 
-  if (rawItem.type === 'function_call' && rawItem.callId) {
+  if (rawItem.type === "function_call" && rawItem.callId) {
     return { agent, value: `function_call:${rawItem.callId}` };
   }
 
-  if ('callId' in rawItem && rawItem.callId) {
+  if ("callId" in rawItem && rawItem.callId) {
     return { agent, value: `${rawItem.type}:${rawItem.callId}` };
   }
 
-  const id = 'id' in rawItem ? rawItem.id : undefined;
+  const id = "id" in rawItem ? rawItem.id : undefined;
   if (id) {
     return { agent, value: `${rawItem.type}:${id}` };
   }
 
   const providerData =
-    typeof rawItem.providerData === 'object' && rawItem.providerData
+    typeof rawItem.providerData === "object" && rawItem.providerData
       ? (rawItem.providerData as { id?: string })
       : undefined;
   if (providerData?.id) {
     return { agent, value: `${rawItem.type}:provider:${providerData.id}` };
   }
 
-  const agentName =
-    'agent' in approval && approval.agent ? approval.agent.name : '';
+  const agentName = "agent" in approval && approval.agent ? approval.agent.name : "";
 
   try {
     return {
@@ -287,17 +268,11 @@ function getApprovalIdentity(
 
 type ApprovalIdentityMap = Map<Agent<any, any> | undefined, Set<string>>;
 
-function hasApprovalIdentity(
-  identities: ApprovalIdentityMap,
-  identity: ApprovalIdentity,
-): boolean {
+function hasApprovalIdentity(identities: ApprovalIdentityMap, identity: ApprovalIdentity): boolean {
   return identities.get(identity.agent)?.has(identity.value) ?? false;
 }
 
-function addApprovalIdentity(
-  identities: ApprovalIdentityMap,
-  identity: ApprovalIdentity,
-): void {
+function addApprovalIdentity(identities: ApprovalIdentityMap, identity: ApprovalIdentity): void {
   const values = identities.get(identity.agent) ?? new Set<string>();
   values.add(identity.value);
   identities.set(identity.agent, values);
@@ -322,11 +297,7 @@ function buildAppendContext(existingItems: RunItem[]): AppendContext {
   return { seenItems, seenApprovalIdentities };
 }
 
-function appendRunItemIfNew(
-  item: RunItem,
-  target: RunItem[],
-  context: AppendContext,
-) {
+function appendRunItemIfNew(item: RunItem, target: RunItem[], context: AppendContext) {
   if (context.seenItems.has(item)) {
     return;
   }
@@ -372,17 +343,17 @@ function collectCompletedCallIds(
   const completed = new Set<string>();
   for (const item of items) {
     const rawItem = item.rawItem;
-    if (!rawItem || typeof rawItem !== 'object') {
+    if (!rawItem || typeof rawItem !== "object") {
       continue;
     }
     if ((rawItem as { type?: string }).type !== type) {
       continue;
     }
-    if (agent && (!('agent' in item) || item.agent !== agent)) {
+    if (agent && (!("agent" in item) || item.agent !== agent)) {
       continue;
     }
     const callId = (rawItem as { callId?: unknown }).callId;
-    if (typeof callId === 'string') {
+    if (typeof callId === "string") {
       completed.add(callId);
     }
   }
@@ -400,7 +371,7 @@ function filterActionsByApproval<T extends { toolCall: { callId?: string } }>(
   }
   return actions.filter((action) => {
     const callKey = getToolActionKey(action.toolCall);
-    return typeof callKey === 'string' && allowedCallIds.has(callKey);
+    return typeof callKey === "string" && allowedCallIds.has(callKey);
   });
 }
 
@@ -409,8 +380,8 @@ type ToolActionWithCallId = {
 };
 
 type OrderedShellOrApplyPatchAction =
-  | { type: 'shell'; action: ToolRunShell }
-  | { type: 'apply_patch'; action: ToolRunApplyPatch };
+  | { type: "shell"; action: ToolRunShell }
+  | { type: "apply_patch"; action: ToolRunApplyPatch };
 
 type QueuedActionsByCallId<T> = {
   byCallId: Map<string, T[]>;
@@ -426,7 +397,7 @@ function filterPendingActions<T extends ToolActionWithCallId>(
 ): T[] {
   return actions.filter((action) => {
     const callId = action.toolCall.callId;
-    const hasCallId = typeof callId === 'string';
+    const hasCallId = typeof callId === "string";
     if (options.allowedCallIds && options.allowedCallIds.size > 0) {
       if (!hasCallId || !options.allowedCallIds.has(callId)) {
         return false;
@@ -461,10 +432,7 @@ function queueActionsByCallId<T extends ToolActionWithCallId>(
   return queued;
 }
 
-function takeQueuedAction<T>(
-  actionsByCallId: Map<string, T[]>,
-  callId: string,
-): T | undefined {
+function takeQueuedAction<T>(actionsByCallId: Map<string, T[]>, callId: string): T | undefined {
   const queued = actionsByCallId.get(callId);
   const action = queued?.shift();
   if (!queued || queued.length === 0) {
@@ -473,10 +441,7 @@ function takeQueuedAction<T>(
   return action;
 }
 
-function appendRemainingQueuedActions<T>(
-  target: T[],
-  actionsByCallId: Map<string, T[]>,
-): void {
+function appendRemainingQueuedActions<T>(target: T[], actionsByCallId: Map<string, T[]>): void {
   for (const queued of actionsByCallId.values()) {
     target.push(...queued);
   }
@@ -493,60 +458,45 @@ function orderShellAndApplyPatchActions(
 
   for (const item of sourceItems) {
     const rawItem = item.rawItem;
-    if (rawItem?.type === 'shell_call') {
+    if (rawItem?.type === "shell_call") {
       const callKey = getToolActionKey(rawItem);
-      const action = takeQueuedAction(
-        shellActionsByCallId.byCallId,
-        callKey ?? '',
-      );
+      const action = takeQueuedAction(shellActionsByCallId.byCallId, callKey ?? "");
       if (action) {
-        orderedActions.push({ type: 'shell', action });
+        orderedActions.push({ type: "shell", action });
       }
       continue;
     }
-    if (rawItem?.type === 'apply_patch_call') {
+    if (rawItem?.type === "apply_patch_call") {
       const callKey = getToolActionKey(rawItem);
-      const action = takeQueuedAction(
-        applyPatchActionsByCallId.byCallId,
-        callKey ?? '',
-      );
+      const action = takeQueuedAction(applyPatchActionsByCallId.byCallId, callKey ?? "");
       if (action) {
-        orderedActions.push({ type: 'apply_patch', action });
+        orderedActions.push({ type: "apply_patch", action });
       }
     }
   }
 
   const remainingShellActions: ToolRunShell[] = [];
-  appendRemainingQueuedActions(
-    remainingShellActions,
-    shellActionsByCallId.byCallId,
-  );
+  appendRemainingQueuedActions(remainingShellActions, shellActionsByCallId.byCallId);
   remainingShellActions.push(...shellActionsByCallId.withoutCallId);
   for (const action of remainingShellActions) {
-    orderedActions.push({ type: 'shell', action });
+    orderedActions.push({ type: "shell", action });
   }
 
   const remainingApplyPatchActions: ToolRunApplyPatch[] = [];
-  appendRemainingQueuedActions(
-    remainingApplyPatchActions,
-    applyPatchActionsByCallId.byCallId,
-  );
+  appendRemainingQueuedActions(remainingApplyPatchActions, applyPatchActionsByCallId.byCallId);
   remainingApplyPatchActions.push(...applyPatchActionsByCallId.withoutCallId);
   for (const action of remainingApplyPatchActions) {
-    orderedActions.push({ type: 'apply_patch', action });
+    orderedActions.push({ type: "apply_patch", action });
   }
 
   return orderedActions;
 }
 
-function getToolActionKey(value: {
-  callId?: unknown;
-  id?: unknown;
-}): string | undefined {
-  if (typeof value.callId === 'string' && value.callId.length > 0) {
+function getToolActionKey(value: { callId?: unknown; id?: unknown }): string | undefined {
+  if (typeof value.callId === "string" && value.callId.length > 0) {
     return value.callId;
   }
-  if (typeof value.id === 'string' && value.id.length > 0) {
+  if (typeof value.id === "string" && value.id.length > 0) {
     return value.id;
   }
   return undefined;
@@ -570,14 +520,14 @@ async function executeShellAndApplyPatchActionsInOrder<TContext>(args: {
   )) {
     if (args.signal?.aborted) {
       const rawItem =
-        action.type === 'shell'
+        action.type === "shell"
           ? buildShellAbortResult(action.action.toolCall)
           : buildApplyPatchAbortResult(action.action.toolCall);
-      results.push(new RunToolCallOutputItem(rawItem, args.agent, 'aborted'));
+      results.push(new RunToolCallOutputItem(rawItem, args.agent, "aborted"));
       continue;
     }
     const items =
-      action.type === 'shell'
+      action.type === "shell"
         ? await executeShellActions(
             args.agent,
             [action.action],
@@ -602,7 +552,7 @@ async function executeShellAndApplyPatchActionsInOrder<TContext>(args: {
 function truncateForDeveloper(message: string, maxLength = 160): string {
   const trimmed = message.trim();
   if (!trimmed) {
-    return 'Schema validation failed.';
+    return "Schema validation failed.";
   }
   if (trimmed.length <= maxLength) {
     return trimmed;
@@ -619,12 +569,12 @@ function formatFinalOutputTypeError(error: unknown): string {
         const issuePathParts = Array.isArray(issue.path) ? issue.path : [];
         const issuePath =
           issuePathParts.length > 0
-            ? issuePathParts.map((part) => String(part)).join('.')
-            : '(root)';
-        const message = truncateForDeveloper(issue.message ?? '');
+            ? issuePathParts.map((part) => String(part)).join(".")
+            : "(root)";
+        const message = truncateForDeveloper(issue.message ?? "");
         return `Invalid output type: final assistant output failed schema validation at "${issuePath}" (${message}).`;
       }
-      return 'Invalid output type: final assistant output failed schema validation.';
+      return "Invalid output type: final assistant output failed schema validation.";
     }
 
     if (error instanceof Error && error.message) {
@@ -634,7 +584,7 @@ function formatFinalOutputTypeError(error: unknown): string {
     // Swallow formatting errors so we can return a generic message below.
   }
 
-  return 'Invalid output type: final assistant output did not match the expected schema.';
+  return "Invalid output type: final assistant output did not match the expected schema.";
 }
 
 function buildTurnRunErrorData<TContext, TAgent extends Agent<TContext, any>>(
@@ -652,18 +602,16 @@ function buildTurnRunErrorData<TContext, TAgent extends Agent<TContext, any>>(
       originalInput,
       generatedItems,
       state._reasoningItemIdPolicy,
+      state._historyOwnership,
     ),
-    output: getTurnInput([], generatedItems, state._reasoningItemIdPolicy),
+    output: getTurnInput([], generatedItems, state._reasoningItemIdPolicy, state._historyOwnership),
     rawResponses: state._modelResponses,
     lastAgent: agent,
     state,
   };
 }
 
-async function resolveInvalidFinalOutput<
-  TContext,
-  TAgent extends Agent<TContext, any>,
->(args: {
+async function resolveInvalidFinalOutput<TContext, TAgent extends Agent<TContext, any>>(args: {
   error: ModelBehaviorError;
   errorHandlers?: RunErrorHandlers<TContext, TAgent>;
   agent: TAgent;
@@ -674,7 +622,7 @@ async function resolveInvalidFinalOutput<
 }): Promise<string | undefined> {
   const handlerResult = await resolveRunErrorHandler({
     error: args.error,
-    errorKind: 'invalidFinalOutput',
+    errorKind: "invalidFinalOutput",
     errorHandlers: args.errorHandlers,
     context: args.state._context,
     runData: buildTurnRunErrorData(
@@ -689,10 +637,7 @@ async function resolveInvalidFinalOutput<
     return undefined;
   }
 
-  const outputText = formatRunErrorFinalOutput(
-    args.agent,
-    handlerResult.finalOutput,
-  );
+  const outputText = formatRunErrorFinalOutput(args.agent, handlerResult.finalOutput);
   validateRunErrorHandlerFinalOutput(args.agent, outputText);
   if (handlerResult.includeInHistory !== false) {
     args.newItems.push(createRunErrorFinalOutputItem(args.agent, outputText));
@@ -723,35 +668,30 @@ export async function resolveInterruptedTurn<TContext>(
       (item) =>
         item instanceof RunToolApprovalItem &&
         item.agent === agent &&
-        'callId' in item.rawItem &&
-        item.rawItem.type === 'function_call',
+        "callId" in item.rawItem &&
+        item.rawItem.type === "function_call",
     )
     .map((item) => (item.rawItem as protocol.FunctionCallItem).callId);
 
   const completedFunctionCallIds = collectCompletedCallIds(
     originalPreStepItems,
-    'function_call_result',
+    "function_call_result",
     agent,
   );
   const completedComputerCallIds = collectCompletedCallIds(
     originalPreStepItems,
-    'computer_call_result',
+    "computer_call_result",
   );
-  const completedShellCallIds = collectCompletedCallIds(
-    originalPreStepItems,
-    'shell_call_output',
-  );
+  const completedShellCallIds = collectCompletedCallIds(originalPreStepItems, "shell_call_output");
   const completedApplyPatchCallIds = collectCompletedCallIds(
     originalPreStepItems,
-    'apply_patch_call_output',
+    "apply_patch_call_output",
   );
 
   // We already persisted the turn once when the approval interrupt was raised, so the
   // counter reflects the approval items as "flushed". When we resume the same turn we need
   // to rewind it so the eventual tool output for this call is still written to the session.
-  const pendingApprovalItems = state
-    .getInterruptions()
-    .filter(isApprovalItemLike);
+  const pendingApprovalItems = state.getInterruptions().filter(isApprovalItemLike);
 
   const pendingApprovalIdentities: ApprovalIdentityMap = new Map();
   for (const approval of pendingApprovalItems) {
@@ -763,7 +703,7 @@ export async function resolveInterruptedTurn<TContext>(
     }
     const rawItem = approval.rawItem;
     if (
-      rawItem.type === 'function_call' &&
+      rawItem.type === "function_call" &&
       approval.agent === agent &&
       rawItem.callId &&
       completedFunctionCallIds.has(rawItem.callId)
@@ -771,21 +711,21 @@ export async function resolveInterruptedTurn<TContext>(
       continue;
     }
     if (
-      rawItem.type === 'computer_call' &&
+      rawItem.type === "computer_call" &&
       rawItem.callId &&
       completedComputerCallIds.has(rawItem.callId)
     ) {
       continue;
     }
     if (
-      rawItem.type === 'shell_call' &&
+      rawItem.type === "shell_call" &&
       rawItem.callId &&
       completedShellCallIds.has(rawItem.callId)
     ) {
       continue;
     }
     if (
-      rawItem.type === 'apply_patch_call' &&
+      rawItem.type === "apply_patch_call" &&
       rawItem.callId &&
       completedApplyPatchCallIds.has(rawItem.callId)
     ) {
@@ -793,9 +733,7 @@ export async function resolveInterruptedTurn<TContext>(
     }
     const identity = getApprovalIdentity(approval);
     if (identity) {
-      if (
-        resolveApprovalState(approval, state, processedResponse) === 'pending'
-      ) {
+      if (resolveApprovalState(approval, state, processedResponse) === "pending") {
         addApprovalIdentity(pendingApprovalIdentities, identity);
       }
     }
@@ -818,11 +756,7 @@ export async function resolveInterruptedTurn<TContext>(
   });
 
   const shellRuns = filterPendingActions(
-    filterActionsByApproval(
-      originalPreStepItems,
-      processedResponse.shellActions,
-      'shell_call',
-    ),
+    filterActionsByApproval(originalPreStepItems, processedResponse.shellActions, "shell_call"),
     {
       completedCallIds: completedShellCallIds,
     },
@@ -832,7 +766,7 @@ export async function resolveInterruptedTurn<TContext>(
     filterActionsByApproval(
       originalPreStepItems,
       processedResponse.computerActions,
-      'computer_call',
+      "computer_call",
     ),
     {
       completedCallIds: completedComputerCallIds,
@@ -843,7 +777,7 @@ export async function resolveInterruptedTurn<TContext>(
     filterActionsByApproval(
       originalPreStepItems,
       processedResponse.applyPatchActions,
-      'apply_patch_call',
+      "apply_patch_call",
     ),
     {
       completedCallIds: completedApplyPatchCallIds,
@@ -902,12 +836,11 @@ export async function resolveInterruptedTurn<TContext>(
 
   const newItems: RunItem[] = [];
   const appendContext = buildAppendContext(originalPreStepItems);
-  const appendIfNew = (item: RunItem) =>
-    appendRunItemIfNew(item, newItems, appendContext);
+  const appendIfNew = (item: RunItem) => appendRunItemIfNew(item, newItems, appendContext);
 
   for (const result of functionResults) {
     if (
-      result.type === 'function_output' &&
+      result.type === "function_output" &&
       Array.isArray(result.interruptions) &&
       result.interruptions.length > 0
     ) {
@@ -940,8 +873,7 @@ export async function resolveInterruptedTurn<TContext>(
     functionResults,
     appendIfNew,
     resolveApproval: (rawItem) => {
-      const providerData =
-        rawItem.providerData as ProviderData.HostedMCPApprovalRequest;
+      const providerData = rawItem.providerData as ProviderData.HostedMCPApprovalRequest;
       const approvalRequestId = rawItem.id ?? providerData?.id;
       if (!approvalRequestId) {
         return undefined;
@@ -969,10 +901,7 @@ export async function resolveInterruptedTurn<TContext>(
       }
       const approvalRequestId =
         item.rawItem.id ??
-        (
-          item.rawItem.providerData as
-            ProviderData.HostedMCPApprovalRequest | undefined
-        )?.id;
+        (item.rawItem.providerData as ProviderData.HostedMCPApprovalRequest | undefined)?.id;
       if (approvalRequestId) {
         return hostedMcpApprovals.pendingApprovalIds.has(approvalRequestId);
       }
@@ -1023,13 +952,9 @@ export async function resolveInterruptedTurn<TContext>(
   }
 
   // we only ran new tools and side effects. We need to run the rest of the agent
-  return new SingleStepResult(
-    originalInput,
-    newResponse,
-    preStepItems,
-    newItems,
-    { type: 'next_step_run_again' },
-  );
+  return new SingleStepResult(originalInput, newResponse, preStepItems, newItems, {
+    type: "next_step_run_again",
+  });
 }
 
 /**
@@ -1037,10 +962,7 @@ export async function resolveInterruptedTurn<TContext>(
  * Executes every follow-up action the model requested (function tools, computer actions, MCP flows),
  * appends their outputs to the run history, and determines the next step for the agent loop.
  */
-export async function resolveTurnAfterModelResponse<
-  TContext,
-  TAgent extends Agent<TContext, any>,
->(
+export async function resolveTurnAfterModelResponse<TContext, TAgent extends Agent<TContext, any>>(
   agent: TAgent,
   originalInput: string | AgentInputItem[],
   originalPreStepItems: RunItem[],
@@ -1058,8 +980,7 @@ export async function resolveTurnAfterModelResponse<
   const preStepItems = originalPreStepItems;
   const newItems: RunItem[] = [];
   const appendContext = buildAppendContext(originalPreStepItems);
-  const appendIfNew = (item: RunItem) =>
-    appendRunItemIfNew(item, newItems, appendContext);
+  const appendIfNew = (item: RunItem) => appendRunItemIfNew(item, newItems, appendContext);
 
   for (const item of processedResponse.newItems) {
     appendIfNew(item);
@@ -1067,10 +988,7 @@ export async function resolveTurnAfterModelResponse<
 
   // Run function tools and computer actions in parallel; neither depends on the other's side effects.
   // Shell and apply_patch actions both mutate the sandbox filesystem, so preserve model order.
-  const runFunctionTools = (
-    executionSignal = signal,
-    cancelSiblingCategories?: () => void,
-  ) =>
+  const runFunctionTools = (executionSignal = signal, cancelSiblingCategories?: () => void) =>
     executeFunctionToolCalls(
       agent,
       processedResponse.functions,
@@ -1096,16 +1014,11 @@ export async function resolveTurnAfterModelResponse<
       cancelSiblingCategories,
     );
   const [functionResults, computerResults] =
-    processedResponse.functions.length > 0 &&
-    processedResponse.computerActions.length > 0
-      ? await runWithSiblingCancellation(
-          [runFunctionTools, runComputerActions],
-          signal,
-        )
+    processedResponse.functions.length > 0 && processedResponse.computerActions.length > 0
+      ? await runWithSiblingCancellation([runFunctionTools, runComputerActions], signal)
       : await Promise.all([runFunctionTools(), runComputerActions()]);
   const shellAndApplyPatchResults =
-    processedResponse.shellActions.length > 0 ||
-    processedResponse.applyPatchActions.length > 0
+    processedResponse.shellActions.length > 0 || processedResponse.applyPatchActions.length > 0
       ? await executeShellAndApplyPatchActionsInOrder({
           agent,
           sourceItems: processedResponse.newItems,
@@ -1126,7 +1039,7 @@ export async function resolveTurnAfterModelResponse<
 
   for (const result of functionResults) {
     if (
-      result.type === 'function_output' &&
+      result.type === "function_output" &&
       Array.isArray(result.interruptions) &&
       result.interruptions.length > 0
     ) {
@@ -1157,8 +1070,7 @@ export async function resolveTurnAfterModelResponse<
       functionResults,
       appendIfNew,
       resolveApproval: (rawItem) => {
-        const providerData =
-          rawItem.providerData as ProviderData.HostedMCPApprovalRequest;
+        const providerData = rawItem.providerData as ProviderData.HostedMCPApprovalRequest;
         const approvalRequestId = rawItem.id ?? providerData?.id;
         if (!approvalRequestId) {
           return undefined;
@@ -1214,18 +1126,12 @@ export async function resolveTurnAfterModelResponse<
   // we must NOT treat any assistant message in the same turn as the final output.
   // We should run the loop again so the model can see the tool results and respond.
   if (processedResponse.hasToolsOrApprovalsToRun()) {
-    return new SingleStepResult(
-      originalInput,
-      newResponse,
-      preStepItems,
-      newItems,
-      { type: 'next_step_run_again' },
-    );
+    return new SingleStepResult(originalInput, newResponse, preStepItems, newItems, {
+      type: "next_step_run_again",
+    });
   }
   // No tool calls/actions in this turn; safe to consider a plain assistant message as final.
-  const messageItems = newItems.filter(
-    (item) => item instanceof RunMessageOutputItem,
-  );
+  const messageItems = newItems.filter((item) => item instanceof RunMessageOutputItem);
 
   // we will use the last content output as the final output
   const potentialFinalOutput =
@@ -1235,36 +1141,24 @@ export async function resolveTurnAfterModelResponse<
 
   // Keep looping if any tool output placeholders still require an approval follow-up.
   const hasPendingToolsOrApprovals =
-    functionResults.some(
-      (result) => result.runItem instanceof RunToolApprovalItem,
-    ) || additionalInterruptions.length > 0;
+    functionResults.some((result) => result.runItem instanceof RunToolApprovalItem) ||
+    additionalInterruptions.length > 0;
 
   if (!hasPendingToolsOrApprovals && messageItems.length > 0) {
-    const refusal = getRefusalFromOutputMessage(
-      messageItems[messageItems.length - 1].rawItem,
-    );
-    if (refusal && typeof potentialFinalOutput === 'undefined') {
+    const refusal = getRefusalFromOutputMessage(messageItems[messageItems.length - 1].rawItem);
+    if (refusal && typeof potentialFinalOutput === "undefined") {
       const refusalError = new ModelRefusalError(refusal, state);
       const handlerResult = await resolveRunErrorHandler({
         error: refusalError,
         errorHandlers,
         context: state._context,
-        runData: buildTurnRunErrorData(
-          state,
-          agent,
-          originalInput,
-          preStepItems,
-          newItems,
-        ),
+        runData: buildTurnRunErrorData(state, agent, originalInput, preStepItems, newItems),
       });
       if (!handlerResult) {
         throw refusalError;
       }
 
-      const outputText = formatRunErrorFinalOutput(
-        agent,
-        handlerResult.finalOutput,
-      );
+      const outputText = formatRunErrorFinalOutput(agent, handlerResult.finalOutput);
       validateRunErrorHandlerFinalOutput(agent, outputText);
       if (handlerResult.includeInHistory !== false) {
         newItems.push(createRunErrorFinalOutputItem(agent, outputText));
@@ -1274,23 +1168,19 @@ export async function resolveTurnAfterModelResponse<
         newResponse,
         preStepItems,
         newItems,
-        { type: 'next_step_final_output', output: outputText },
-        'error_handler',
+        { type: "next_step_final_output", output: outputText },
+        "error_handler",
       );
     }
   }
 
-  const isMissingStructuredFinalOutput =
-    agent.outputType !== 'text' && !potentialFinalOutput;
+  const isMissingStructuredFinalOutput = agent.outputType !== "text" && !potentialFinalOutput;
 
   // Recover missing structured output when configured; otherwise run again.
-  if (
-    typeof potentialFinalOutput === 'undefined' ||
-    isMissingStructuredFinalOutput
-  ) {
+  if (typeof potentialFinalOutput === "undefined" || isMissingStructuredFinalOutput) {
     if (!hasPendingToolsOrApprovals && isMissingStructuredFinalOutput) {
       const outputError = new ModelBehaviorError(
-        'Model returned no final output for the structured output type.',
+        "Model returned no final output for the structured output type.",
       );
       const handledOutput = await resolveInvalidFinalOutput({
         error: outputError,
@@ -1301,46 +1191,33 @@ export async function resolveTurnAfterModelResponse<
         newItems,
         state,
       });
-      if (typeof handledOutput !== 'undefined') {
+      if (typeof handledOutput !== "undefined") {
         return new SingleStepResult(
           originalInput,
           newResponse,
           preStepItems,
           newItems,
-          { type: 'next_step_final_output', output: handledOutput },
-          'error_handler',
+          { type: "next_step_final_output", output: handledOutput },
+          "error_handler",
         );
       }
     }
-    return new SingleStepResult(
-      originalInput,
-      newResponse,
-      preStepItems,
-      newItems,
-      { type: 'next_step_run_again' },
-    );
+    return new SingleStepResult(originalInput, newResponse, preStepItems, newItems, {
+      type: "next_step_run_again",
+    });
   }
 
   if (!hasPendingToolsOrApprovals) {
-    if (agent.outputType === 'text') {
-      return new SingleStepResult(
-        originalInput,
-        newResponse,
-        preStepItems,
-        newItems,
-        {
-          type: 'next_step_final_output',
-          output: potentialFinalOutput,
-        },
-      );
+    if (agent.outputType === "text") {
+      return new SingleStepResult(originalInput, newResponse, preStepItems, newItems, {
+        type: "next_step_final_output",
+        output: potentialFinalOutput,
+      });
     }
 
-    if (agent.outputType !== 'text' && potentialFinalOutput) {
+    if (agent.outputType !== "text" && potentialFinalOutput) {
       // Structured output schema => always leads to a final output if we have text.
-      const { parser } = getSchemaAndParserFromInputType(
-        agent.outputType,
-        'final_output',
-      );
+      const { parser } = getSchemaAndParserFromInputType(agent.outputType, "final_output");
       const [error] = await safeExecute(() => parser(potentialFinalOutput));
       if (error) {
         const outputErrorMessage = formatFinalOutputTypeError(error);
@@ -1360,7 +1237,7 @@ export async function resolveTurnAfterModelResponse<
           newItems,
           state,
         });
-        if (typeof handledOutput === 'undefined') {
+        if (typeof handledOutput === "undefined") {
           throw outputError;
         }
         return new SingleStepResult(
@@ -1368,28 +1245,21 @@ export async function resolveTurnAfterModelResponse<
           newResponse,
           preStepItems,
           newItems,
-          { type: 'next_step_final_output', output: handledOutput },
-          'error_handler',
+          { type: "next_step_final_output", output: handledOutput },
+          "error_handler",
         );
       }
 
-      return new SingleStepResult(
-        originalInput,
-        newResponse,
-        preStepItems,
-        newItems,
-        { type: 'next_step_final_output', output: potentialFinalOutput },
-      );
+      return new SingleStepResult(originalInput, newResponse, preStepItems, newItems, {
+        type: "next_step_final_output",
+        output: potentialFinalOutput,
+      });
     }
   }
 
-  return new SingleStepResult(
-    originalInput,
-    newResponse,
-    preStepItems,
-    newItems,
-    { type: 'next_step_run_again' },
-  );
+  return new SingleStepResult(originalInput, newResponse, preStepItems, newItems, {
+    type: "next_step_run_again",
+  });
 }
 
 type TurnFinalizationParams<TContext> = {
@@ -1426,31 +1296,19 @@ async function maybeCompleteTurnFromToolResults<TContext>({
 
   if (toolOutcome.isFinalOutput) {
     // Intentional: explicit toolUseBehavior finalization (for example stop_on_first_tool) takes precedence even when other provider-managed work is still pending.
-    return new SingleStepResult(
-      originalInput,
-      newResponse,
-      preStepItems,
-      newItems,
-      {
-        type: 'next_step_final_output',
-        output: toolOutcome.finalOutput,
-      },
-    );
+    return new SingleStepResult(originalInput, newResponse, preStepItems, newItems, {
+      type: "next_step_final_output",
+      output: toolOutcome.finalOutput,
+    });
   }
 
   if (toolOutcome.isInterrupted) {
-    return new SingleStepResult(
-      originalInput,
-      newResponse,
-      preStepItems,
-      newItems,
-      {
-        type: 'next_step_interruption',
-        data: {
-          interruptions: toolOutcome.interruptions,
-        },
+    return new SingleStepResult(originalInput, newResponse, preStepItems, newItems, {
+      type: "next_step_interruption",
+      data: {
+        interruptions: toolOutcome.interruptions,
       },
-    );
+    });
   }
 
   return null;

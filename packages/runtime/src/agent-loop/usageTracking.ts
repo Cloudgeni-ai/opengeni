@@ -1,10 +1,8 @@
-import type { Usage } from '../usage';
+import { type Usage } from "@openai/agents-core";
 
 export type UsageRecorder = (usage: Usage) => void;
 
-const TOOL_USAGE_RECORDER_SYMBOL = Symbol.for(
-  'openai.agents.core.toolUsageRecorder',
-);
+const TOOL_USAGE_RECORDER_SYMBOL = Symbol.for("openai.agents.core.toolUsageRecorder");
 const runnerParentUsageRecorders = new WeakMap<object, UsageRecorder>();
 const runStateUsageRecorders = new WeakMap<object, UsageRecorder>();
 
@@ -19,29 +17,19 @@ export function setRunnerParentUsageRecorder(
   }
 }
 
-export function getRunnerParentUsageRecorder(
-  runner: object,
-): UsageRecorder | undefined {
+export function getRunnerParentUsageRecorder(runner: object): UsageRecorder | undefined {
   return runnerParentUsageRecorders.get(runner);
 }
 
-export function setRunStateUsageRecorder(
-  state: object,
-  recorder: UsageRecorder,
-): void {
+export function setRunStateUsageRecorder(state: object, recorder: UsageRecorder): void {
   runStateUsageRecorders.set(state, recorder);
 }
 
-export function getRunStateUsageRecorder(
-  state: object,
-): UsageRecorder | undefined {
+export function getRunStateUsageRecorder(state: object): UsageRecorder | undefined {
   return runStateUsageRecorders.get(state);
 }
 
-export function setToolUsageRecorder(
-  details: object,
-  recorder: UsageRecorder | undefined,
-): void {
+export function setToolUsageRecorder(details: object, recorder: UsageRecorder | undefined): void {
   if (!recorder) {
     return;
   }
@@ -53,15 +41,13 @@ export function setToolUsageRecorder(
   });
 }
 
-export function getToolUsageRecorder(
-  details: unknown,
-): UsageRecorder | undefined {
-  if (!details || typeof details !== 'object') {
+export function getToolUsageRecorder(details: unknown): UsageRecorder | undefined {
+  if (!details || typeof details !== "object") {
     return undefined;
   }
-  return (details as Record<PropertyKey, unknown>)[
-    TOOL_USAGE_RECORDER_SYMBOL
-  ] as UsageRecorder | undefined;
+  return (details as Record<PropertyKey, unknown>)[TOOL_USAGE_RECORDER_SYMBOL] as
+    | UsageRecorder
+    | undefined;
 }
 
 export function recordToolUsage(details: unknown, usage: Usage): void {

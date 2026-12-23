@@ -1,36 +1,34 @@
-import { UserError } from '../errors';
 import {
   RunHandoffOutputItem,
-  RunItem,
   RunToolCallOutputItem,
   RunToolSearchCallItem,
   RunToolSearchOutputItem,
-} from '../items';
+  UserError,
+  type AgentInputItem,
+  type RunItem,
+  type ToolSearchOutputItem,
+} from "@openai/agents-core";
 import {
   getToolCallName,
   getToolCallNamespace,
   getToolCallQualifiedName,
-} from '../toolIdentity';
-import {
   getToolSearchExecution,
   getToolSearchMatchKey,
   getToolSearchOutputReplacementKey,
   getToolSearchProviderCallId,
-} from '../tooling';
-import { AgentInputItem } from '../types';
-import type { ToolSearchOutputItem } from '../types/protocol';
+} from "@openai/agents-core/internal";
 import {
   getToolResultCorrelationForCall,
   getToolResultCorrelationForResult,
   getToolResultCorrelationKey,
-} from './toolResultCorrelation';
-import { addLoadedToolNamesFromToolSearchOutput } from './toolSearch';
+} from "./toolResultCorrelation";
+import { addLoadedToolNamesFromToolSearchOutput } from "./toolSearch";
 
-type BlockedPairKind = 'tool' | 'handoff';
+type BlockedPairKind = "tool" | "handoff";
 
 type BlockedToolRecord = Readonly<{
   key: string;
-  role: 'call' | 'result';
+  role: "call" | "result";
   terminal: boolean;
   kind?: BlockedPairKind;
   committed: boolean;
@@ -41,14 +39,14 @@ type BlockedToolRecord = Readonly<{
 type BlockedPairMember = Readonly<{
   index: number;
   programCallerId?: string;
-  agent: RunToolCallOutputItem['agent'];
+  agent: RunToolCallOutputItem["agent"];
 }>;
 
 type BlockedToolSearchPair = Readonly<{
   callIndex?: number;
   outputIndex: number;
   output: ToolSearchOutputItem;
-  agent: RunToolSearchCallItem['agent'];
+  agent: RunToolSearchCallItem["agent"];
   replacementKey?: string;
   valid: boolean;
 }>;
@@ -60,39 +58,39 @@ export type RunItemPersistencePlan = Readonly<{
   processedRunItemCount: number;
   deferredRunItemIndexes: number[];
   useHistoryTransaction: boolean;
-  transactionKind?: 'blocked_append' | 'accepted_replace';
+  transactionKind?: "blocked_append" | "accepted_replace";
 }>;
 
 const REPLAY_SAFE_HOSTED_TOOL_TYPES = new Set([
-  'web_search_call',
-  'web_search',
-  'file_search_call',
-  'file_search',
-  'image_generation_call',
-  'image_generation',
-  'code_interpreter_call',
-  'code_interpreter',
-  'mcp_call',
-  'mcp_list_tools',
+  "web_search_call",
+  "web_search",
+  "file_search_call",
+  "file_search",
+  "image_generation_call",
+  "image_generation",
+  "code_interpreter_call",
+  "code_interpreter",
+  "mcp_call",
+  "mcp_list_tools",
 ]);
 
 function getProgramCallerId(item: AgentInputItem): string | undefined {
-  if (!item || typeof item !== 'object' || !('caller' in item)) {
+  if (!item || typeof item !== "object" || !("caller" in item)) {
     return undefined;
   }
   const caller = (item as { caller?: unknown }).caller;
-  if (!caller || typeof caller !== 'object') {
+  if (!caller || typeof caller !== "object") {
     return undefined;
   }
   const candidate = caller as { type?: unknown; callerId?: unknown };
-  return candidate.type === 'program' && typeof candidate.callerId === 'string'
+  return candidate.type === "program" && typeof candidate.callerId === "string"
     ? candidate.callerId
     : undefined;
 }
 
 function getProviderStatus(item: AgentInputItem): unknown {
   const providerData = (item as { providerData?: unknown }).providerData;
-  return providerData && typeof providerData === 'object'
+  return providerData && typeof providerData === "object"
     ? (providerData as { status?: unknown }).status
     : undefined;
 }
@@ -106,101 +104,93 @@ function hasOnlyCompletedStatusEvidence(
     return allowMissing;
   }
   return (
-    (itemStatus === undefined || itemStatus === 'completed') &&
-    (providerStatus === undefined || providerStatus === 'completed')
+    (itemStatus === undefined || itemStatus === "completed") &&
+    (providerStatus === undefined || providerStatus === "completed")
   );
 }
 
-function supportsLocalExecutionProvenance(
-  type: AgentInputItem['type'],
-): boolean {
+function supportsLocalExecutionProvenance(type: AgentInputItem["type"]): boolean {
   return (
-    type === 'function_call_result' ||
-    type === 'shell_call_output' ||
-    type === 'computer_call_result' ||
-    type === 'apply_patch_call_output'
+    type === "function_call_result" ||
+    type === "shell_call_output" ||
+    type === "computer_call_result" ||
+    type === "apply_patch_call_output"
   );
 }
 
 function getBlockedPairKind(
   item: RunItem,
-  role: BlockedToolRecord['role'],
+  role: BlockedToolRecord["role"],
 ): BlockedPairKind | undefined {
-  if (role === 'call') {
-    if (item.type === 'tool_call_item') {
-      return 'tool';
+  if (role === "call") {
+    if (item.type === "tool_call_item") {
+      return "tool";
     }
-    if (item.type === 'handoff_call_item') {
-      return 'handoff';
+    if (item.type === "handoff_call_item") {
+      return "handoff";
     }
     return undefined;
   }
   if (item instanceof RunToolCallOutputItem) {
-    return 'tool';
+    return "tool";
   }
   if (item instanceof RunHandoffOutputItem) {
-    return 'handoff';
+    return "handoff";
   }
   return undefined;
 }
 
-function classifyBlockedToolRecord(
-  item: RunItem,
-): BlockedToolRecord | undefined {
+function classifyBlockedToolRecord(item: RunItem): BlockedToolRecord | undefined {
   const rawItem = (item as { rawItem?: AgentInputItem }).rawItem;
   if (!rawItem) {
     return undefined;
   }
   const type = (rawItem as { type?: unknown }).type;
   const status = (rawItem as { status?: unknown }).status;
-  let role: BlockedToolRecord['role'];
+  let role: BlockedToolRecord["role"];
   let terminal: boolean;
 
   switch (type) {
-    case 'program':
-    case 'function_call':
-    case 'shell_call':
-    case 'computer_call':
-    case 'apply_patch_call':
-      role = 'call';
+    case "program":
+    case "function_call":
+    case "shell_call":
+    case "computer_call":
+    case "apply_patch_call":
+      role = "call";
       // A locally executed call can retain an in-progress provider status. The matching result's
       // durable execution provenance is the authoritative side-effect boundary.
       terminal = true;
       break;
-    case 'function_call_result':
-    case 'program_output':
-      role = 'result';
-      terminal = status === 'completed';
+    case "function_call_result":
+    case "program_output":
+      role = "result";
+      terminal = status === "completed";
       break;
-    case 'computer_call_result': {
-      role = 'result';
+    case "computer_call_result": {
+      role = "result";
       const providerData = (rawItem as { providerData?: unknown }).providerData;
       const providerStatus =
-        providerData && typeof providerData === 'object'
+        providerData && typeof providerData === "object"
           ? (providerData as { status?: unknown }).status
           : undefined;
-      terminal = providerStatus === undefined || providerStatus === 'completed';
+      terminal = providerStatus === undefined || providerStatus === "completed";
       break;
     }
-    case 'shell_call_output': {
-      role = 'result';
-      terminal = hasOnlyCompletedStatusEvidence(
-        status,
-        getProviderStatus(rawItem),
-        true,
-      );
+    case "shell_call_output": {
+      role = "result";
+      terminal = hasOnlyCompletedStatusEvidence(status, getProviderStatus(rawItem), true);
       break;
     }
-    case 'apply_patch_call_output':
-      role = 'result';
-      terminal = status === 'completed' || status === 'failed';
+    case "apply_patch_call_output":
+      role = "result";
+      terminal = status === "completed" || status === "failed";
       break;
     default:
       return undefined;
   }
 
   const correlation =
-    role === 'call'
+    role === "call"
       ? getToolResultCorrelationForCall(rawItem)
       : getToolResultCorrelationForResult(rawItem);
   const kind = getBlockedPairKind(item, role);
@@ -211,72 +201,59 @@ function classifyBlockedToolRecord(
         terminal,
         kind,
         committed:
-          kind === 'handoff' ||
-          (kind === 'tool' &&
-            role === 'result' &&
+          kind === "handoff" ||
+          (kind === "tool" &&
+            role === "result" &&
             supportsLocalExecutionProvenance(type) &&
-            (item as RunToolCallOutputItem).executionStatus === 'executed'),
+            (item as RunToolCallOutputItem).executionStatus === "executed"),
         programCallerId: getProgramCallerId(rawItem),
         programOwnerId:
-          type === 'program' &&
-          typeof (rawItem as { callId?: unknown }).callId === 'string'
+          type === "program" && typeof (rawItem as { callId?: unknown }).callId === "string"
             ? (rawItem as { callId: string }).callId
             : undefined,
       }
     : undefined;
 }
 
-function getBlockedRunItemAgent(item: RunItem): RunToolCallOutputItem['agent'] {
+function getBlockedRunItemAgent(item: RunItem): RunToolCallOutputItem["agent"] {
   return item instanceof RunHandoffOutputItem ? item.sourceAgent : item.agent;
 }
 
 function isReplaySafeTerminalHostedToolCall(item: RunItem): boolean {
   const rawItem = (item as { rawItem?: AgentInputItem }).rawItem;
   const providerData =
-    rawItem?.type === 'hosted_tool_call' &&
+    rawItem?.type === "hosted_tool_call" &&
     rawItem.providerData &&
-    typeof rawItem.providerData === 'object'
+    typeof rawItem.providerData === "object"
       ? (rawItem.providerData as { status?: unknown; type?: unknown })
       : undefined;
-  const itemStatus =
-    rawItem?.type === 'hosted_tool_call' ? rawItem.status : undefined;
+  const itemStatus = rawItem?.type === "hosted_tool_call" ? rawItem.status : undefined;
   const providerStatus = providerData?.status;
   if (
-    item.type !== 'tool_call_item' ||
-    rawItem?.type !== 'hosted_tool_call' ||
+    item.type !== "tool_call_item" ||
+    rawItem?.type !== "hosted_tool_call" ||
     !hasOnlyCompletedStatusEvidence(itemStatus, providerStatus, false)
   ) {
     return false;
   }
   const providerType = providerData?.type;
   if (providerType !== undefined) {
-    return (
-      typeof providerType === 'string' &&
-      REPLAY_SAFE_HOSTED_TOOL_TYPES.has(providerType)
-    );
+    return typeof providerType === "string" && REPLAY_SAFE_HOSTED_TOOL_TYPES.has(providerType);
   }
   return REPLAY_SAFE_HOSTED_TOOL_TYPES.has(rawItem.name);
 }
 
-function collectBlockedToolSearchPairs(
-  items: RunItem[],
-): BlockedToolSearchPair[] {
+function collectBlockedToolSearchPairs(items: RunItem[]): BlockedToolSearchPair[] {
   type ToolSearchCallOccurrence = {
     callIndex: number;
     call: RunToolSearchCallItem;
   };
   const latestCallByAgentAndKey = new Map<
-    RunToolSearchCallItem['agent'],
+    RunToolSearchCallItem["agent"],
     Map<string, ToolSearchCallOccurrence>
   >();
-  const pendingClientCalls = new Map<
-    RunToolSearchCallItem['agent'],
-    ToolSearchCallOccurrence[]
-  >();
-  const pendingServerCalls = new Map<
-    RunToolSearchCallItem['agent'],
-    ToolSearchCallOccurrence[]
-  >();
+  const pendingClientCalls = new Map<RunToolSearchCallItem["agent"], ToolSearchCallOccurrence[]>();
+  const pendingServerCalls = new Map<RunToolSearchCallItem["agent"], ToolSearchCallOccurrence[]>();
   const pairs: BlockedToolSearchPair[] = [];
 
   for (const [index, item] of items.entries()) {
@@ -285,8 +262,8 @@ function collectBlockedToolSearchPairs(
       if (!key) {
         continue;
       }
-      const server = getToolSearchExecution(item.rawItem) === 'server';
-      const pairKey = `${server ? 'server' : 'client'}:${key}`;
+      const server = getToolSearchExecution(item.rawItem) === "server";
+      const pairKey = `${server ? "server" : "client"}:${key}`;
       const occurrence = { callIndex: index, call: item };
       const byKey = latestCallByAgentAndKey.get(item.agent) ?? new Map();
       byKey.set(pairKey, occurrence);
@@ -301,14 +278,14 @@ function collectBlockedToolSearchPairs(
     if (!(item instanceof RunToolSearchOutputItem)) {
       continue;
     }
-    const server = getToolSearchExecution(item.rawItem) === 'server';
+    const server = getToolSearchExecution(item.rawItem) === "server";
     const pending = server ? pendingServerCalls : pendingClientCalls;
     const pendingOccurrences = pending.get(item.agent) ?? [];
     const explicitKey = getToolSearchProviderCallId(item.rawItem);
     const occurrence = explicitKey
       ? latestCallByAgentAndKey
           .get(item.agent)
-          ?.get(`${server ? 'server' : 'client'}:${explicitKey}`)
+          ?.get(`${server ? "server" : "client"}:${explicitKey}`)
       : pendingOccurrences.shift();
     if (explicitKey && occurrence) {
       const pendingIndex = pendingOccurrences.indexOf(occurrence);
@@ -324,8 +301,8 @@ function collectBlockedToolSearchPairs(
       replacementKey: getToolSearchOutputReplacementKey(item.rawItem),
       valid:
         occurrence !== undefined &&
-        item.rawItem.status === 'completed' &&
-        (!server || occurrence.call.rawItem.status === 'completed'),
+        item.rawItem.status === "completed" &&
+        (!server || occurrence.call.rawItem.status === "completed"),
     });
   }
   return pairs;
@@ -337,48 +314,38 @@ function toolSearchOutputLoadsRetainedCall(
 ): boolean {
   const loadedToolNames = new Set<string>();
   addLoadedToolNamesFromToolSearchOutput(output, loadedToolNames);
-  if (call.type === 'function_call') {
+  if (call.type === "function_call") {
     const qualifiedName = getToolCallQualifiedName(call);
     if (qualifiedName && loadedToolNames.has(qualifiedName)) {
       return true;
     }
     const name = getToolCallName(call);
     const namespace = getToolCallNamespace(call);
-    return (
-      name !== undefined &&
-      (!namespace || namespace === name) &&
-      loadedToolNames.has(name)
-    );
+    return name !== undefined && (!namespace || namespace === name) && loadedToolNames.has(name);
   }
 
   const providerData =
-    call.type === 'hosted_tool_call' &&
-    call.providerData &&
-    typeof call.providerData === 'object'
+    call.type === "hosted_tool_call" && call.providerData && typeof call.providerData === "object"
       ? (call.providerData as { type?: unknown; server_label?: unknown })
       : undefined;
   return (
-    (providerData?.type === 'mcp_call' ||
-      providerData?.type === 'mcp_list_tools') &&
-    typeof providerData.server_label === 'string' &&
+    (providerData?.type === "mcp_call" || providerData?.type === "mcp_list_tools") &&
+    typeof providerData.server_label === "string" &&
     loadedToolNames.has(providerData.server_label)
   );
 }
 
 function isToolSearchDependentRetainedCall(call: AgentInputItem): boolean {
-  if (call.type === 'function_call') {
+  if (call.type === "function_call") {
     return true;
   }
   const providerData =
-    call.type === 'hosted_tool_call' &&
-    call.providerData &&
-    typeof call.providerData === 'object'
+    call.type === "hosted_tool_call" && call.providerData && typeof call.providerData === "object"
       ? (call.providerData as { type?: unknown; server_label?: unknown })
       : undefined;
   return (
-    (providerData?.type === 'mcp_call' ||
-      providerData?.type === 'mcp_list_tools') &&
-    typeof providerData.server_label === 'string'
+    (providerData?.type === "mcp_call" || providerData?.type === "mcp_list_tools") &&
+    typeof providerData.server_label === "string"
   );
 }
 
@@ -398,12 +365,9 @@ export function selectRunItemIndexesForBlockedOutput(
     calls: BlockedPairMember[];
     results: Array<BlockedPairMember & { committed: boolean }>;
   };
-  const pairsByAgent = new Map<
-    RunToolCallOutputItem['agent'],
-    Map<string, BlockedPair>
-  >();
+  const pairsByAgent = new Map<RunToolCallOutputItem["agent"], Map<string, BlockedPair>>();
   const programOwnerIndexesByAgent = new Map<
-    RunToolCallOutputItem['agent'],
+    RunToolCallOutputItem["agent"],
     Map<string, number[]>
   >();
   const standaloneCalls: BlockedPairMember[] = [];
@@ -439,7 +403,7 @@ export function selectRunItemIndexesForBlockedOutput(
       continue;
     }
     pair.kind = record.kind;
-    if (record.programOwnerId !== undefined && record.kind === 'tool') {
+    if (record.programOwnerId !== undefined && record.kind === "tool") {
       const ownersById = programOwnerIndexesByAgent.get(itemAgent) ?? new Map();
       const ownerIndexes = ownersById.get(record.programOwnerId) ?? [];
       ownerIndexes.push(index);
@@ -451,7 +415,7 @@ export function selectRunItemIndexesForBlockedOutput(
       programCallerId: record.programCallerId,
       agent: itemAgent,
     };
-    if (record.role === 'call') {
+    if (record.role === "call") {
       pair.calls.push(member);
     } else {
       pair.results.push({ ...member, committed: record.committed });
@@ -466,8 +430,7 @@ export function selectRunItemIndexesForBlockedOutput(
   const retainCallWithProgramOwner = (call: BlockedPairMember): boolean => {
     if (call.programCallerId !== undefined) {
       const ownerIndexes =
-        programOwnerIndexesByAgent.get(call.agent)?.get(call.programCallerId) ??
-        [];
+        programOwnerIndexesByAgent.get(call.agent)?.get(call.programCallerId) ?? [];
       if (ownerIndexes.length !== 1 || ownerIndexes[0]! >= call.index) {
         return false;
       }
@@ -518,9 +481,7 @@ export function selectRunItemIndexesForBlockedOutput(
       continue;
     }
     const precedingOccurrences = toolSearchPairs.filter(
-      (pair) =>
-        pair.agent === retainedCall.agent &&
-        pair.outputIndex < retainedCallIndex,
+      (pair) => pair.agent === retainedCall.agent && pair.outputIndex < retainedCallIndex,
     );
     const hasMatchingOutput = precedingOccurrences.some((pair) =>
       toolSearchOutputLoadsRetainedCall(pair.output, rawItem),
@@ -537,10 +498,7 @@ export function selectRunItemIndexesForBlockedOutput(
         latestByReplacementKey.set(occurrence.replacementKey, occurrence);
       }
     }
-    const supplier = [
-      ...latestByReplacementKey.values(),
-      ...additiveOccurrences,
-    ]
+    const supplier = [...latestByReplacementKey.values(), ...additiveOccurrences]
       .filter(
         (occurrence) =>
           occurrence.valid &&
@@ -583,11 +541,11 @@ export function selectRunItemIndexesForBlockedOutput(
     return [];
   }
   for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (items[index]?.type !== 'reasoning_item') {
+    if (items[index]?.type !== "reasoning_item") {
       continue;
     }
     for (let nextIndex = index + 1; nextIndex < items.length; nextIndex += 1) {
-      if (items[nextIndex]?.type === 'reasoning_item') {
+      if (items[nextIndex]?.type === "reasoning_item") {
         continue;
       }
       if (retainedCallIndexes.has(nextIndex)) {
@@ -607,15 +565,10 @@ export function hasBlockedOutputExecutionEffect(
   unpersistedStartIndex = 0,
 ): boolean {
   return (
-    selectRunItemIndexesForBlockedOutput(items, unpersistedStartIndex).length >
-      0 ||
+    selectRunItemIndexesForBlockedOutput(items, unpersistedStartIndex).length > 0 ||
     items
       .slice(unpersistedStartIndex)
-      .some(
-        (item) =>
-          item instanceof RunToolCallOutputItem &&
-          item.executionStatus === 'executed',
-      )
+      .some((item) => item instanceof RunToolCallOutputItem && item.executionStatus === "executed")
   );
 }
 
@@ -649,10 +602,7 @@ export function buildRunItemPersistencePlan(options: {
         useHistoryTransaction: false,
       };
     }
-    const retainedIndexes = selectRunItemIndexesForBlockedOutput(
-      items,
-      alreadyPersistedCount,
-    );
+    const retainedIndexes = selectRunItemIndexesForBlockedOutput(items, alreadyPersistedCount);
     if (retainedIndexes.length === 0) {
       return {
         alreadyPersistedCount,
@@ -679,7 +629,7 @@ export function buildRunItemPersistencePlan(options: {
       processedRunItemCount: newRunItemIndexes.length,
       deferredRunItemIndexes,
       useHistoryTransaction: true,
-      transactionKind: 'blocked_append',
+      transactionKind: "blocked_append",
     };
   }
 
@@ -698,7 +648,7 @@ export function buildRunItemPersistencePlan(options: {
   }
   if (!canUseHistoryTransactions) {
     throw new UserError(
-      'Cannot persist accepted output from this RunState because its blocked output was saved by a transaction-aware session. Resume with the same transaction-aware session.',
+      "Cannot persist accepted output from this RunState because its blocked output was saved by a transaction-aware session. Resume with the same transaction-aware session.",
     );
   }
 
@@ -716,7 +666,7 @@ export function buildRunItemPersistencePlan(options: {
     const anchorIndex = firstDeferredIndex - 1;
     if (anchorIndex < 0) {
       throw new UserError(
-        'Cannot persist accepted output because the blocked session suffix has no retained anchor.',
+        "Cannot persist accepted output because the blocked session suffix has no retained anchor.",
       );
     }
     runItemsToReplace.push(items[anchorIndex]!);
@@ -729,6 +679,6 @@ export function buildRunItemPersistencePlan(options: {
     processedRunItemCount: newRunItemIndexes.length,
     deferredRunItemIndexes: [],
     useHistoryTransaction: true,
-    transactionKind: 'accepted_replace',
+    transactionKind: "accepted_replace",
   };
 }

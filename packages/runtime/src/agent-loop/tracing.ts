@@ -1,19 +1,24 @@
-import { Agent } from '../agent';
-import { Handoff } from '../handoff';
-import { ModelTracing } from '../model';
-import { Tool } from '../tool';
-import { resetCurrentSpan, setCurrentSpan } from '../tracing/context';
-import { createAgentSpan, createTaskSpan, createTurnSpan } from '../tracing';
-import { getGlobalTraceProvider } from '../tracing/provider';
 import {
+  Agent,
+  Handoff,
   Span,
+  Trace,
+  createAgentSpan,
+  createTaskSpan,
+  createTurnSpan,
+  getGlobalTraceProvider,
+  resetCurrentSpan,
+  setCurrentSpan,
+  type Tool,
+  type Usage,
+} from "@openai/agents-core";
+import {
+  type ModelTracing,
   type TaskSpanData,
   type TaskUsageData,
   type TurnSpanData,
   type TurnUsageData,
-} from '../tracing/spans';
-import { Trace } from '../tracing/traces';
-import type { Usage } from '../usage';
+} from "@openai/agents-core/internal";
 
 export type TraceOverrideConfig = {
   traceId?: string;
@@ -40,17 +45,13 @@ type UsageSnapshot = {
   cacheWriteInputTokens: number;
 };
 
-export type RunnerSpanLifecycle<TSpanData extends TaskSpanData | TurnSpanData> =
-  {
-    span: Span<TSpanData>;
-    ownedUsage: UsageSnapshot;
-  };
+export type RunnerSpanLifecycle<TSpanData extends TaskSpanData | TurnSpanData> = {
+  span: Span<TSpanData>;
+  ownedUsage: UsageSnapshot;
+};
 
 function sumUsageDetail(usage: Usage, key: string): number {
-  return usage.inputTokensDetails.reduce(
-    (total, details) => total + (details[key] ?? 0),
-    0,
-  );
+  return usage.inputTokensDetails.reduce((total, details) => total + (details[key] ?? 0), 0);
 }
 
 function snapshotUsage(usage: Usage): UsageSnapshot {
@@ -60,9 +61,8 @@ function snapshotUsage(usage: Usage): UsageSnapshot {
     outputTokens: usage.outputTokens,
     totalTokens: usage.totalTokens,
     cachedInputTokens:
-      sumUsageDetail(usage, 'cached_tokens') +
-      sumUsageDetail(usage, 'cached_input_tokens'),
-    cacheWriteInputTokens: sumUsageDetail(usage, 'cache_write_tokens'),
+      sumUsageDetail(usage, "cached_tokens") + sumUsageDetail(usage, "cached_input_tokens"),
+    cacheWriteInputTokens: sumUsageDetail(usage, "cache_write_tokens"),
   };
 }
 
@@ -136,8 +136,7 @@ function startAgentSpanForInterruptedResume<TContext>(
         name: agent.name,
         handoffs: [...(restoredSpan?.spanData.handoffs ?? [])],
         tools: [...(restoredSpan?.spanData.tools ?? [])],
-        output_type:
-          restoredSpan?.spanData.output_type ?? agent.outputSchemaName,
+        output_type: restoredSpan?.spanData.output_type ?? agent.outputSchemaName,
       },
     },
     parent,
@@ -176,11 +175,7 @@ export function startRunnerInvocationSpans<TContext>(options: {
   options.restoredAgentSpan?.end();
   const taskSpan = startTaskSpan(options.name, options.parent);
   const agentSpan = options.resumeInterruptedTurn
-    ? startAgentSpanForInterruptedResume(
-        options.agent,
-        options.restoredAgentSpan,
-        taskSpan.span,
-      )
+    ? startAgentSpanForInterruptedResume(options.agent, options.restoredAgentSpan, taskSpan.span)
     : undefined;
   return { taskSpan, agentSpan };
 }
@@ -190,10 +185,7 @@ export function startTurnSpan(
   agentName: string,
   parent?: Span<any> | Trace,
 ): RunnerSpanLifecycle<TurnSpanData> {
-  const span = createTurnSpan(
-    { data: { turn, agent_name: agentName } },
-    parent,
-  );
+  const span = createTurnSpan({ data: { turn, agent_name: agentName } }, parent);
   span.start();
   setCurrentSpan(span);
   return trackRunnerSpanUsage(span);
@@ -215,7 +207,7 @@ export function finishRunnerSpan(
     return;
   }
   if (hasUsage(lifecycle.ownedUsage)) {
-    if (lifecycle.span.spanData.type === 'task') {
+    if (lifecycle.span.spanData.type === "task") {
       const taskUsage: TaskUsageData = {
         ...toTurnUsageData(lifecycle.ownedUsage),
         requests: lifecycle.ownedUsage.requests,
@@ -236,7 +228,7 @@ export function setRunnerSpanError(
   traceIncludeSensitiveData: boolean,
 ): void {
   lifecycle?.span.setError({
-    message: 'Error in agent run',
+    message: "Error in agent run",
     data: {
       error: getRunnerSpanErrorDetails(error, traceIncludeSensitiveData),
     },
@@ -250,7 +242,7 @@ export function getRunnerSpanErrorDetails(
   if (traceIncludeSensitiveData) {
     return String(error);
   }
-  return error instanceof Error ? error.name : 'Error';
+  return error instanceof Error ? error.name : "Error";
 }
 
 /**
@@ -270,13 +262,11 @@ export function getTracing(
     return true;
   }
 
-  return 'enabled_without_data';
+  return "enabled_without_data";
 }
 
 function rebaseSpanChain(span: Span<any>, trace: Trace): Span<any> {
-  const previousSpan = span.previousSpan
-    ? rebaseSpanChain(span.previousSpan, trace)
-    : undefined;
+  const previousSpan = span.previousSpan ? rebaseSpanChain(span.previousSpan, trace) : undefined;
   const parent = previousSpan ?? trace;
 
   const rebasedSpan = getGlobalTraceProvider().createSpan(
@@ -300,14 +290,11 @@ export function applyTraceOverrides(
   currentSpan: Span<any> | undefined,
   overrides: TraceOverrideConfig,
 ): { trace: Trace; currentSpan: Span<any> | undefined } {
-  const traceIdOverride =
-    overrides.traceId !== undefined && overrides.traceId !== trace.traceId;
+  const traceIdOverride = overrides.traceId !== undefined && overrides.traceId !== trace.traceId;
   const tracingApiKeyOverride =
-    overrides.tracingApiKey !== undefined &&
-    overrides.tracingApiKey !== trace.tracingApiKey;
+    overrides.tracingApiKey !== undefined && overrides.tracingApiKey !== trace.tracingApiKey;
   const traceMetadataOverride =
-    overrides.traceMetadata !== undefined &&
-    overrides.traceMetadata !== trace.metadata;
+    overrides.traceMetadata !== undefined && overrides.traceMetadata !== trace.metadata;
 
   if (overrides.traceId !== undefined) {
     trace.traceId = overrides.traceId;
@@ -325,10 +312,7 @@ export function applyTraceOverrides(
     trace.tracingApiKey = overrides.tracingApiKey;
   }
 
-  if (
-    currentSpan &&
-    (traceIdOverride || tracingApiKeyOverride || traceMetadataOverride)
-  ) {
+  if (currentSpan && (traceIdOverride || tracingApiKeyOverride || traceMetadataOverride)) {
     return { trace, currentSpan: rebaseSpanChain(currentSpan, trace) };
   }
 
@@ -339,9 +323,7 @@ export function applyTraceOverrides(
  * Ensures an agent span exists and updates tool metadata if already present.
  * Returns the span so callers can pass it through run state.
  */
-export function ensureAgentSpan<TContext>(
-  params: EnsureAgentSpanParams<TContext>,
-) {
+export function ensureAgentSpan<TContext>(params: EnsureAgentSpanParams<TContext>) {
   const { agent, handoffs, tools, currentSpan, parent } = params;
   const existingSpan = currentSpan;
   if (existingSpan) {

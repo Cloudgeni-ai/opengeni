@@ -1,9 +1,5 @@
-import { RunItem } from '../items';
-import { UserError } from '../errors';
-import { getToolSearchProviderCallId } from '../tooling';
-import { AgentInputItem } from '../types';
-import * as protocol from '../types/protocol';
-import { serializeBinary } from '../utils/binary';
+import { UserError, protocol, type AgentInputItem, type RunItem } from "@openai/agents-core";
+import { getToolSearchProviderCallId, serializeBinary } from "@openai/agents-core/internal";
 import {
   getToolResultCorrelationForCall,
   getToolResultCorrelationForResult,
@@ -11,7 +7,7 @@ import {
   getSimpleToolResultTypeForCall,
   isSimpleToolResultType,
   type ToolResultCorrelation,
-} from './toolResultCorrelation';
+} from "./toolResultCorrelation";
 
 export type AgentInputItemPool = Map<string, AgentInputItem[]>;
 
@@ -19,27 +15,18 @@ export class CompactionItemValidationError extends UserError {}
 
 // Normalizes user-provided input into the structure the model expects. Strings become user messages,
 // arrays are kept as-is so downstream loops can treat both scenarios uniformly.
-export function toAgentInputList(
-  originalInput: string | AgentInputItem[],
-): AgentInputItem[] {
-  if (typeof originalInput === 'string') {
-    return [{ type: 'message', role: 'user', content: originalInput }];
+export function toAgentInputList(originalInput: string | AgentInputItem[]): AgentInputItem[] {
+  if (typeof originalInput === "string") {
+    return [{ type: "message", role: "user", content: originalInput }];
   }
 
   return [...originalInput];
 }
 
-export function assertValidCompactionItems(
-  items: readonly AgentInputItem[],
-): void {
+export function assertValidCompactionItems(items: readonly AgentInputItem[]): void {
   for (const item of items) {
-    if (
-      item.type === 'compaction' &&
-      !protocol.CompactionItem.safeParse(item).success
-    ) {
-      throw new CompactionItemValidationError(
-        'Compaction item missing encrypted_content',
-      );
+    if (item.type === "compaction" && !protocol.CompactionItem.safeParse(item).success) {
+      throw new CompactionItemValidationError("Compaction item missing encrypted_content");
     }
   }
 }
@@ -48,9 +35,7 @@ export function getAgentInputItemKey(item: AgentInputItem): string {
   return JSON.stringify(item, agentInputSerializationReplacer);
 }
 
-export function buildAgentInputPool(
-  items: AgentInputItem[],
-): AgentInputItemPool {
+export function buildAgentInputPool(items: AgentInputItem[]): AgentInputItemPool {
   const pool: AgentInputItemPool = new Map();
   for (const item of items) {
     const key = getAgentInputItemKey(item);
@@ -80,10 +65,7 @@ export function takeAgentInputFromPool(
   return first;
 }
 
-export function removeAgentInputFromPool(
-  pool: AgentInputItemPool,
-  item: AgentInputItem,
-): boolean {
+export function removeAgentInputFromPool(pool: AgentInputItemPool, item: AgentInputItem): boolean {
   const key = getAgentInputItemKey(item);
   const candidates = pool.get(key);
   if (!candidates || candidates.length === 0) {
@@ -100,10 +82,8 @@ export function removeAgentInputFromPool(
   return true;
 }
 
-function getAgentInputItemDeduplicationKey(
-  item: AgentInputItem,
-): string | undefined {
-  if (!item || typeof item !== 'object') {
+function getAgentInputItemDeduplicationKey(item: AgentInputItem): string | undefined {
+  if (!item || typeof item !== "object") {
     return undefined;
   }
 
@@ -113,54 +93,45 @@ function getAgentInputItemDeduplicationKey(
     type?: unknown;
   };
   const itemType = candidate.type;
-  if (typeof candidate.role === 'string' || itemType === 'message') {
+  if (typeof candidate.role === "string" || itemType === "message") {
     return undefined;
   }
-  if (typeof itemType !== 'string') {
+  if (typeof itemType !== "string") {
     return undefined;
   }
-  if (itemType === 'tool_search_call' || itemType === 'tool_search_output') {
+  if (itemType === "tool_search_call" || itemType === "tool_search_output") {
     const callId = getToolSearchProviderCallId(item);
     if (callId) {
-      return JSON.stringify(['call', itemType, callId]);
+      return JSON.stringify(["call", itemType, callId]);
     }
   }
 
   const callCorrelation = getToolResultCorrelationForCall(item);
   if (callCorrelation && callCorrelation.id.length > 0) {
-    return JSON.stringify([
-      'call',
-      itemType,
-      getToolResultCorrelationKey(callCorrelation),
-    ]);
+    return JSON.stringify(["call", itemType, getToolResultCorrelationKey(callCorrelation)]);
   }
 
   const resultCorrelation = getToolResultCorrelationForResult(item);
   if (resultCorrelation && resultCorrelation.id.length > 0) {
-    return JSON.stringify([
-      'result',
-      itemType,
-      getToolResultCorrelationKey(resultCorrelation),
-    ]);
+    return JSON.stringify(["result", itemType, getToolResultCorrelationKey(resultCorrelation)]);
   }
 
-  if (typeof candidate.id === 'string' && candidate.id.length > 0) {
-    return JSON.stringify(['item', itemType, candidate.id]);
+  if (typeof candidate.id === "string" && candidate.id.length > 0) {
+    return JSON.stringify(["item", itemType, candidate.id]);
   }
 
   return undefined;
 }
 
 function isCausalPrecursorItem(item: AgentInputItem): boolean {
-  if (!item || typeof item !== 'object') {
+  if (!item || typeof item !== "object") {
     return false;
   }
   return (
-    item.type === 'tool_search_call' ||
-    (item.type === 'hosted_tool_call' &&
-      getToolResultCorrelationForResult(item) === undefined) ||
-    item.type === 'compaction' ||
-    item.type === 'reasoning' ||
+    item.type === "tool_search_call" ||
+    (item.type === "hosted_tool_call" && getToolResultCorrelationForResult(item) === undefined) ||
+    item.type === "compaction" ||
+    item.type === "reasoning" ||
     getToolResultCorrelationForCall(item) !== undefined
   );
 }
@@ -202,10 +173,7 @@ export function deduplicateAgentInputItemsPreferringLatest(
   return deduplicated;
 }
 
-export function agentInputSerializationReplacer(
-  _key: string,
-  value: unknown,
-): unknown {
+export function agentInputSerializationReplacer(_key: string, value: unknown): unknown {
   const serialized = serializeBinary(value);
   if (serialized) {
     return serialized;
@@ -214,12 +182,10 @@ export function agentInputSerializationReplacer(
   return value;
 }
 
-export type ReasoningItemIdPolicy = 'preserve' | 'omit';
+export type ReasoningItemIdPolicy = "preserve" | "omit";
 
-function shouldOmitReasoningItemIds(
-  reasoningItemIdPolicy?: ReasoningItemIdPolicy,
-): boolean {
-  return reasoningItemIdPolicy === 'omit';
+function shouldOmitReasoningItemIds(reasoningItemIdPolicy?: ReasoningItemIdPolicy): boolean {
+  return reasoningItemIdPolicy === "omit";
 }
 
 export function stripReasoningItemIdForPolicy(
@@ -229,9 +195,9 @@ export function stripReasoningItemIdForPolicy(
   if (
     !shouldOmitReasoningItemIds(reasoningItemIdPolicy) ||
     !item ||
-    typeof item !== 'object' ||
-    item.type !== 'reasoning' ||
-    !('id' in item)
+    typeof item !== "object" ||
+    item.type !== "reasoning" ||
+    !("id" in item)
   ) {
     return item;
   }
@@ -246,10 +212,10 @@ export function extractOutputItemsFromRunItems(
   reasoningItemIdPolicy?: ReasoningItemIdPolicy,
 ): AgentInputItem[] {
   return items
-    .filter((item) => item.type !== 'tool_approval_item')
+    .filter((item) => item.type !== "tool_approval_item")
     .map((item) => {
       const rawItem = withoutNullStatus(item.rawItem as AgentInputItem);
-      if (item.type !== 'reasoning_item') {
+      if (item.type !== "reasoning_item") {
         return rawItem;
       }
       return stripReasoningItemIdForPolicy(rawItem, reasoningItemIdPolicy);
@@ -259,8 +225,8 @@ export function extractOutputItemsFromRunItems(
 function withoutNullStatus(item: AgentInputItem): AgentInputItem {
   if (
     !item ||
-    typeof item !== 'object' ||
-    !('status' in item) ||
+    typeof item !== "object" ||
+    !("status" in item) ||
     (item as { status?: unknown }).status !== null
   ) {
     return item;
@@ -270,18 +236,16 @@ function withoutNullStatus(item: AgentInputItem): AgentInputItem {
   return withoutStatus as AgentInputItem;
 }
 
-function collectCompletedCallIdsByResultType(
-  items: AgentInputItem[],
-): Map<string, Set<string>> {
+function collectCompletedCallIdsByResultType(items: AgentInputItem[]): Map<string, Set<string>> {
   const completed = new Map<string, Set<string>>();
 
   for (const item of items) {
-    if (!item || typeof item !== 'object') {
+    if (!item || typeof item !== "object") {
       continue;
     }
     const type = (item as { type?: unknown }).type;
     const callId = (item as { callId?: unknown }).callId;
-    if (typeof type !== 'string' || typeof callId !== 'string') {
+    if (typeof type !== "string" || typeof callId !== "string") {
       continue;
     }
     if (!isSimpleToolResultType(type)) {
@@ -302,10 +266,10 @@ function collectProgramCallIds(items: AgentInputItem[]): Set<string> {
   const callIds = new Set<string>();
 
   for (const item of items) {
-    if (!item || typeof item !== 'object' || item.type !== 'program') {
+    if (!item || typeof item !== "object" || item.type !== "program") {
       continue;
     }
-    if (typeof item.callId === 'string') {
+    if (typeof item.callId === "string") {
       callIds.add(item.callId);
     }
   }
@@ -314,24 +278,24 @@ function collectProgramCallIds(items: AgentInputItem[]): Set<string> {
 }
 
 function isPendingHostedShellCall(item: AgentInputItem): boolean {
-  if (!item || typeof item !== 'object' || item.type !== 'shell_call') {
+  if (!item || typeof item !== "object" || item.type !== "shell_call") {
     return false;
   }
 
   const status = (item as { status?: unknown }).status;
-  return status === undefined || status === 'in_progress';
+  return status === undefined || status === "in_progress";
 }
 
 function getProgramCallerId(item: AgentInputItem): string | undefined {
-  if (!item || typeof item !== 'object' || !('caller' in item)) {
+  if (!item || typeof item !== "object" || !("caller" in item)) {
     return undefined;
   }
   const caller = (item as { caller?: unknown }).caller;
-  if (!caller || typeof caller !== 'object') {
+  if (!caller || typeof caller !== "object") {
     return undefined;
   }
   const candidate = caller as { type?: unknown; callerId?: unknown };
-  return candidate.type === 'program' && typeof candidate.callerId === 'string'
+  return candidate.type === "program" && typeof candidate.callerId === "string"
     ? candidate.callerId
     : undefined;
 }
@@ -353,10 +317,7 @@ function collectProgramOwnedCallKeys(items: AgentInputItem[]): Set<string> {
     if (!programCallId) {
       continue;
     }
-    const key = getProgramOwnedCorrelationKey(
-      programCallId,
-      getToolResultCorrelationForCall(item),
-    );
+    const key = getProgramOwnedCorrelationKey(programCallId, getToolResultCorrelationForCall(item));
     if (key) {
       callKeys.add(key);
     }
@@ -382,10 +343,7 @@ function hasRetainedProgramOwnedItem(
     if (
       !(pruningIndexes?.has(index) ?? false) &&
       (isPendingHostedShellCall(item) ||
-        (item &&
-          typeof item === 'object' &&
-          item.type === 'hosted_tool_call' &&
-          !result))
+        (item && typeof item === "object" && item.type === "hosted_tool_call" && !result))
     ) {
       return true;
     }
@@ -418,21 +376,14 @@ export function dropOrphanToolCalls(
     if (pruningIndexes && !pruningIndexes.has(index)) {
       continue;
     }
-    if (!item || typeof item !== 'object' || item.type !== 'program') {
+    if (!item || typeof item !== "object" || item.type !== "program") {
       continue;
     }
-    if (
-      completedByResultType.get('program_output')?.has(item.callId) ??
-      false
-    ) {
+    if (completedByResultType.get("program_output")?.has(item.callId) ?? false) {
       continue;
     }
 
-    const hasRetainedOwnedItem = hasRetainedProgramOwnedItem(
-      items,
-      item.callId,
-      pruningIndexes,
-    );
+    const hasRetainedOwnedItem = hasRetainedProgramOwnedItem(items, item.callId, pruningIndexes);
     if (hasRetainedOwnedItem) {
       activeProgramCallIds.add(item.callId);
     } else {
@@ -441,15 +392,12 @@ export function dropOrphanToolCalls(
   }
 
   const filtered = items.filter((item, index) => {
-    if (!item || typeof item !== 'object') {
+    if (!item || typeof item !== "object") {
       return true;
     }
     const programCallerId = getProgramCallerId(item);
     if (programCallerId) {
-      if (
-        !programCallIds.has(programCallerId) ||
-        orphanProgramCallIds.has(programCallerId)
-      ) {
+      if (!programCallIds.has(programCallerId) || orphanProgramCallIds.has(programCallerId)) {
         droppedIndexes.add(index);
         return false;
       }
@@ -467,10 +415,10 @@ export function dropOrphanToolCalls(
     }
     const type = (item as { type?: unknown }).type;
     const callId = (item as { callId?: unknown }).callId;
-    if (typeof type !== 'string' || typeof callId !== 'string') {
+    if (typeof type !== "string" || typeof callId !== "string") {
       return true;
     }
-    if (type === 'program_output' && !programCallIds.has(callId)) {
+    if (type === "program_output" && !programCallIds.has(callId)) {
       droppedIndexes.add(index);
       return false;
     }
@@ -481,7 +429,7 @@ export function dropOrphanToolCalls(
     if (isPendingHostedShellCall(item)) {
       return true;
     }
-    if (type === 'program' && activeProgramCallIds.has(callId)) {
+    if (type === "program" && activeProgramCallIds.has(callId)) {
       return true;
     }
     if (completedByResultType.get(resultType)?.has(callId) ?? false) {
@@ -495,11 +443,7 @@ export function dropOrphanToolCalls(
     return filtered;
   }
 
-  return dropReasoningItemsPrecedingDroppedCalls(
-    items,
-    droppedIndexes,
-    pruningIndexes,
-  );
+  return dropReasoningItemsPrecedingDroppedCalls(items, droppedIndexes, pruningIndexes);
 }
 
 function dropReasoningItemsPrecedingDroppedCalls(
@@ -516,8 +460,8 @@ function dropReasoningItemsPrecedingDroppedCalls(
     const item = items[index];
     if (
       !item ||
-      typeof item !== 'object' ||
-      (item as { type?: unknown }).type !== 'reasoning' ||
+      typeof item !== "object" ||
+      (item as { type?: unknown }).type !== "reasoning" ||
       droppedIndexes.has(index)
     ) {
       continue;
@@ -530,8 +474,8 @@ function dropReasoningItemsPrecedingDroppedCalls(
       const nextItem = items[nextIndex];
       if (
         nextItem &&
-        typeof nextItem === 'object' &&
-        (nextItem as { type?: unknown }).type === 'reasoning'
+        typeof nextItem === "object" &&
+        (nextItem as { type?: unknown }).type === "reasoning"
       ) {
         continue;
       }
@@ -550,22 +494,26 @@ export function prepareModelInputItems(
   originalInput: string | AgentInputItem[],
   generatedItems: RunItem[],
   reasoningItemIdPolicy?: ReasoningItemIdPolicy,
+  historyOwnership?: "sdk" | "external",
 ): AgentInputItem[] {
   const callerItems = toAgentInputList(originalInput);
   const preparedGeneratedItems = getContinuationOutputItems(
     generatedItems,
     reasoningItemIdPolicy,
+    historyOwnership,
   );
-  return trimToLatestCompaction([...callerItems, ...preparedGeneratedItems]);
+  const items = [...callerItems, ...preparedGeneratedItems];
+  return historyOwnership === "external" ? items : trimToLatestCompaction(items);
 }
 
 function getContinuationOutputItems(
   generatedItems: RunItem[],
   reasoningItemIdPolicy?: ReasoningItemIdPolicy,
+  historyOwnership?: "sdk" | "external",
 ): AgentInputItem[] {
-  const generatedOutputItems = trimToLatestCompaction(
-    extractOutputItemsFromRunItems(generatedItems, reasoningItemIdPolicy),
-  );
+  const extracted = extractOutputItemsFromRunItems(generatedItems, reasoningItemIdPolicy);
+  const generatedOutputItems =
+    historyOwnership === "external" ? extracted : trimToLatestCompaction(extracted);
   return dropOrphanToolCalls(generatedOutputItems);
 }
 
@@ -580,22 +528,20 @@ export function getTurnInput(
   originalInput: string | AgentInputItem[],
   generatedItems: RunItem[],
   reasoningItemIdPolicy?: ReasoningItemIdPolicy,
+  historyOwnership?: "sdk" | "external",
 ): AgentInputItem[] {
   const outputItems = getContinuationOutputItems(
     generatedItems,
     reasoningItemIdPolicy,
+    historyOwnership,
   );
-  return trimToLatestCompaction([
-    ...toAgentInputList(originalInput),
-    ...outputItems,
-  ]);
+  const items = [...toAgentInputList(originalInput), ...outputItems];
+  return historyOwnership === "external" ? items : trimToLatestCompaction(items);
 }
 
-export function trimToLatestCompaction(
-  items: AgentInputItem[],
-): AgentInputItem[] {
+export function trimToLatestCompaction(items: AgentInputItem[]): AgentInputItem[] {
   for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (items[index]?.type === 'compaction') {
+    if (items[index]?.type === "compaction") {
       return items.slice(index);
     }
   }

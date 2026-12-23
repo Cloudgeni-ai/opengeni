@@ -1,31 +1,31 @@
-import { Agent, AgentOutputType } from '../agent';
 import {
+  Agent,
   MaxTurnsExceededError,
   ModelBehaviorError,
   ModelRefusalError,
+  RunContext,
+  RunMessageOutputItem,
   ToolCallError,
   ToolInputGuardrailTripwireTriggered,
   ToolOutputGuardrailTripwireTriggered,
   UserError,
-} from '../errors';
-import { assistant } from '../helpers/message';
-import { RunItem, RunMessageOutputItem } from '../items';
-import { ModelResponse } from '../model';
-import { StreamedRunResult } from '../result';
-import { RunContext } from '../runContext';
-import { RunState } from '../runState';
-import type {
-  AgentInputItem,
-  AgentOutputItem,
-  ResolvedAgentOutput,
-} from '../types';
-import { getTurnInput } from './items';
-import { streamStepItemsToRunResult } from './streaming';
+  assistant,
+  type AgentInputItem,
+  type AgentOutputItem,
+  type AgentOutputType,
+  type ModelResponse,
+  type RunItem,
+} from "@openai/agents-core";
+import { type ResolvedAgentOutput } from "@openai/agents-core/internal";
+import { StreamedRunResult } from "./result";
+import { RunState } from "./runState";
+import { getTurnInput } from "./items";
+import { streamStepItemsToRunResult } from "./streaming";
 
 /**
  * Error kinds supported by run error handlers.
  */
-export type RunErrorKind = 'maxTurns' | 'modelRefusal' | 'invalidFinalOutput';
+export type RunErrorKind = "maxTurns" | "modelRefusal" | "invalidFinalOutput";
 
 /**
  * Snapshot of run data passed to error handlers.
@@ -50,7 +50,7 @@ export type RunErrorHandlerResult<TAgent extends Agent<any, any>> = {
   /**
    * The final output to return for the run.
    */
-  finalOutput: ResolvedAgentOutput<TAgent['outputType']>;
+  finalOutput: ResolvedAgentOutput<TAgent["outputType"]>;
   /**
    * Whether to append the synthesized output to history for subsequent runs.
    */
@@ -59,15 +59,11 @@ export type RunErrorHandlerResult<TAgent extends Agent<any, any>> = {
 
 export type RunErrorHandler<TContext, TAgent extends Agent<any, any>> = (
   input: RunErrorHandlerInput<TContext, TAgent>,
-) =>
-  | RunErrorHandlerResult<TAgent>
-  | void
-  | Promise<RunErrorHandlerResult<TAgent> | void>;
+) => RunErrorHandlerResult<TAgent> | void | Promise<RunErrorHandlerResult<TAgent> | void>;
 
-export type RunErrorHandlers<
-  TContext,
-  TAgent extends Agent<any, any>,
-> = Partial<Record<RunErrorKind, RunErrorHandler<TContext, TAgent>>> & {
+export type RunErrorHandlers<TContext, TAgent extends Agent<any, any>> = Partial<
+  Record<RunErrorKind, RunErrorHandler<TContext, TAgent>>
+> & {
   /**
    * Fallback handler for supported error kinds.
    */
@@ -117,8 +113,14 @@ const buildRunData = <TContext, TAgent extends Agent<any, any>>(
     state._originalInput,
     state._generatedItems,
     state._reasoningItemIdPolicy,
+    state._historyOwnership,
   ),
-  output: getTurnInput([], state._generatedItems, state._reasoningItemIdPolicy),
+  output: getTurnInput(
+    [],
+    state._generatedItems,
+    state._reasoningItemIdPolicy,
+    state._historyOwnership,
+  ),
   rawResponses: state._modelResponses,
   lastAgent: state._currentAgent,
   state,
@@ -126,9 +128,9 @@ const buildRunData = <TContext, TAgent extends Agent<any, any>>(
 
 const formatFinalOutput = <TAgent extends Agent<any, any>>(
   agent: TAgent,
-  finalOutput: ResolvedAgentOutput<TAgent['outputType']>,
+  finalOutput: ResolvedAgentOutput<TAgent["outputType"]>,
 ): string => {
-  if (agent.outputType === 'text') {
+  if (agent.outputType === "text") {
     return String(finalOutput);
   }
   return JSON.stringify(finalOutput);
@@ -137,8 +139,7 @@ const formatFinalOutput = <TAgent extends Agent<any, any>>(
 const createFinalOutputItem = <TAgent extends Agent<any, any>>(
   agent: TAgent,
   outputText: string,
-): RunMessageOutputItem =>
-  new RunMessageOutputItem(assistant(outputText), agent);
+): RunMessageOutputItem => new RunMessageOutputItem(assistant(outputText), agent);
 
 function validateRunErrorFinalOutput<TAgent extends Agent<any, any>>(
   agent: TAgent,
@@ -156,10 +157,7 @@ export const formatRunErrorFinalOutput = formatFinalOutput;
 export const createRunErrorFinalOutputItem = createFinalOutputItem;
 export const validateRunErrorHandlerFinalOutput = validateRunErrorFinalOutput;
 
-export const resolveRunErrorHandler = async <
-  TContext,
-  TAgent extends Agent<any, any>,
->({
+export const resolveRunErrorHandler = async <TContext, TAgent extends Agent<any, any>>({
   error,
   errorKind,
   errorHandlers,
@@ -171,9 +169,9 @@ export const resolveRunErrorHandler = async <
   const kind =
     errorKind ??
     (error instanceof MaxTurnsExceededError
-      ? 'maxTurns'
+      ? "maxTurns"
       : error instanceof ModelRefusalError
-        ? 'modelRefusal'
+        ? "modelRefusal"
         : undefined);
 
   if (!kind) {
@@ -181,11 +179,11 @@ export const resolveRunErrorHandler = async <
   }
 
   const typedError =
-    kind === 'maxTurns' && error instanceof MaxTurnsExceededError
+    kind === "maxTurns" && error instanceof MaxTurnsExceededError
       ? error
-      : kind === 'modelRefusal' && error instanceof ModelRefusalError
+      : kind === "modelRefusal" && error instanceof ModelRefusalError
         ? error
-        : kind === 'invalidFinalOutput' && error instanceof ModelBehaviorError
+        : kind === "invalidFinalOutput" && error instanceof ModelBehaviorError
           ? error
           : undefined;
 
@@ -225,10 +223,7 @@ export const prepareRunErrorFinalOutput = async <
     return false;
   }
   const includeInHistory = handlerResult.includeInHistory !== false;
-  const outputText = formatFinalOutput(
-    state._currentAgent,
-    handlerResult.finalOutput,
-  );
+  const outputText = formatFinalOutput(state._currentAgent, handlerResult.finalOutput);
   validateRunErrorFinalOutput(state._currentAgent, outputText);
   streamResult?._hideFinalOutput();
   state._lastTurnResponse = undefined;
@@ -241,9 +236,9 @@ export const prepareRunErrorFinalOutput = async <
     streamStepItemsToRunResult(streamResult, [item]);
   }
   state._currentStep = {
-    type: 'next_step_final_output',
+    type: "next_step_final_output",
     output: outputText,
   };
-  state._finalOutputSource = 'error_handler';
+  state._finalOutputSource = "error_handler";
   return true;
 };

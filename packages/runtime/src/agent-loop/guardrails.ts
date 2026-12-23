@@ -1,22 +1,20 @@
-import { Agent, AgentOutputType } from '../agent';
 import {
+  Agent,
   GuardrailExecutionError,
   InputGuardrailTripwireTriggered,
   OutputGuardrailTripwireTriggered,
-} from '../errors';
-import {
-  defineInputGuardrail,
   defineOutputGuardrail,
-  InputGuardrailDefinition,
-  InputGuardrailResult,
-  OutputGuardrailDefinition,
-  OutputGuardrailFunctionArgs,
-  OutputGuardrailMetadata,
-} from '../guardrail';
-import { RunState } from '../runState';
-import { getTurnInput } from './items';
-import { withGuardrailSpan } from '../tracing';
-import type { GuardrailFunctionOutput } from '../guardrail';
+  withGuardrailSpan,
+  type AgentOutputType,
+  type GuardrailFunctionOutput,
+  type InputGuardrailResult,
+  type OutputGuardrailDefinition,
+  type OutputGuardrailFunctionArgs,
+  type OutputGuardrailMetadata,
+} from "@openai/agents-core";
+import { defineInputGuardrail, type InputGuardrailDefinition } from "@openai/agents-core/internal";
+import { RunState } from "./runState";
+import { getTurnInput } from "./items";
 
 export type GuardrailTracker = {
   readonly pending: boolean;
@@ -145,7 +143,7 @@ async function runGuardrailsWithTripwire<
       if (result.output.tripwireTriggered) {
         if (state._currentAgentSpan) {
           state._currentAgentSpan.setError({
-            message: 'Guardrail tripwire triggered',
+            message: "Guardrail tripwire triggered",
             data: { guardrail: result.guardrail.name },
           });
         }
@@ -170,9 +168,7 @@ export function buildInputGuardrailDefinitions<
   state: RunState<TContext, TAgent>,
   runnerGuardrails: InputGuardrailDefinition[],
 ): InputGuardrailDefinition[] {
-  return runnerGuardrails.concat(
-    state._currentAgent.inputGuardrails.map(defineInputGuardrail),
-  );
+  return runnerGuardrails.concat(state._currentAgent.inputGuardrails.map(defineInputGuardrail));
 }
 
 export function splitInputGuardrails(guardrails: InputGuardrailDefinition[]): {
@@ -193,10 +189,7 @@ export function splitInputGuardrails(guardrails: InputGuardrailDefinition[]): {
   return { blocking, parallel };
 }
 
-export async function runInputGuardrails<
-  TContext,
-  TAgent extends Agent<TContext, AgentOutputType>,
->(
+export async function runInputGuardrails<TContext, TAgent extends Agent<TContext, AgentOutputType>>(
   state: RunState<TContext, TAgent>,
   guardrails: InputGuardrailDefinition[],
   options: { onErrorObserved?: (error: unknown) => void } = {},
@@ -221,8 +214,7 @@ export async function runInputGuardrails<
         state,
       );
     },
-    isTripwireError: (error) =>
-      error instanceof InputGuardrailTripwireTriggered,
+    isTripwireError: (error) => error instanceof InputGuardrailTripwireTriggered,
     onError: (error) => {
       // roll back the current turn to enable reruns
       state._currentTurn--;
@@ -265,6 +257,7 @@ export async function runOutputGuardrails<
     [],
     state._generatedItems,
     state._reasoningItemIdPolicy,
+    state._historyOwnership,
   );
   const guardrailArgs: OutputGuardrailFunctionArgs<TContext, TOutput> = {
     agent: state._currentAgent,
@@ -287,8 +280,7 @@ export async function runOutputGuardrails<
         state,
       );
     },
-    isTripwireError: (error) =>
-      error instanceof OutputGuardrailTripwireTriggered,
+    isTripwireError: (error) => error instanceof OutputGuardrailTripwireTriggered,
     onError: (error) => {
       return new GuardrailExecutionError(
         `Output guardrail failed to complete: ${error}`,

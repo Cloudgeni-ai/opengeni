@@ -1,33 +1,32 @@
-import { Agent, AgentOutputType } from './agent';
-import { Handoff } from './handoff';
+import { Readable } from "node:stream";
+import { ReadableStream, type ReadableStreamController, TransformStream } from "node:stream/web";
 import {
-  ResolvedAgentOutput,
-  HandoffsOutput,
-  AgentInputItem,
-  AgentOutputItem,
-} from './types';
-import { RunItem, RunToolApprovalItem } from './items';
-import { ModelResponse } from './model';
+  Agent,
+  Handoff,
+  RunContext,
+  RunToolApprovalItem,
+  type AgentInputItem,
+  type AgentOutputItem,
+  type AgentOutputType,
+  type AgentToolInvocation,
+  type InputGuardrailResult,
+  type ModelResponse,
+  type OutputGuardrailResult,
+  type RunItem,
+  type RunStreamEvent,
+  type ToolInputGuardrailResult,
+  type ToolOutputGuardrailResult,
+} from "@openai/agents-core";
 import {
-  ReadableStreamController,
-  ReadableStream as _ReadableStream,
-  TransformStream,
-  Readable,
-} from '@openai/agents-core/_shims';
-import { ReadableStream } from './shims/interface';
-import { RunStreamEvent } from './events';
-import { getTurnInput } from './runner/items';
-import { RunState } from './runState';
-import { RunContext } from './runContext';
-import type { AgentToolInvocation } from './agentToolInvocation';
-import type { InputGuardrailResult, OutputGuardrailResult } from './guardrail';
-import logger, { logModelAndToolActionDebug } from './logger';
-import { StreamEventTextStream } from './types/protocol';
-import type {
-  ToolInputGuardrailResult,
-  ToolOutputGuardrailResult,
-} from './toolGuardrail';
-import { combineAbortSignalsWithOptions } from './utils/abortSignals';
+  StreamEventTextStream,
+  combineAbortSignalsWithOptions,
+  logModelAndToolActionDebug,
+  logger,
+  type HandoffsOutput,
+  type ResolvedAgentOutput,
+} from "@openai/agents-core/internal";
+import { getTurnInput } from "./items";
+import { RunState } from "./runState";
 
 type AbortHandlerRef<T extends object> = {
   current?: T;
@@ -101,8 +100,7 @@ export interface RunResultData<
   /**
    * The output of the last agent, or any handoff agent.
    */
-  finalOutput?:
-    ResolvedAgentOutput<TAgent['outputType']> | HandoffsOutput<THandoffs>;
+  finalOutput?: ResolvedAgentOutput<TAgent["outputType"]> | HandoffsOutput<THandoffs>;
 
   /**
    * The interruptions that occurred during the agent run.
@@ -146,6 +144,7 @@ class RunResultBase<
       this.input,
       this.newItems,
       this.state._reasoningItemIdPolicy,
+      this.state._historyOwnership,
     );
   }
 
@@ -158,7 +157,12 @@ class RunResultBase<
    * For the output including the agents, use the `newItems` property.
    */
   get output(): AgentOutputItem[] {
-    return getTurnInput([], this.newItems, this.state._reasoningItemIdPolicy);
+    return getTurnInput(
+      [],
+      this.newItems,
+      this.state._reasoningItemIdPolicy,
+      this.state._historyOwnership,
+    );
   }
 
   /**
@@ -255,7 +259,7 @@ class RunResultBase<
    * Any interruptions that occurred during the agent run for example for tool approvals.
    */
   get interruptions(): RunToolApprovalItem[] {
-    if (this.state._currentStep?.type === 'next_step_interruption') {
+    if (this.state._currentStep?.type === "next_step_interruption") {
       return this.state._currentStep.data.interruptions;
     }
 
@@ -266,14 +270,14 @@ class RunResultBase<
    * The final output of the agent. If the output type was set to anything other than `text`,
    * this will be parsed either as JSON or using the Zod schema you provided.
    */
-  get finalOutput(): ResolvedAgentOutput<TAgent['outputType']> | undefined {
-    if (this.state._currentStep?.type === 'next_step_final_output') {
+  get finalOutput(): ResolvedAgentOutput<TAgent["outputType"]> | undefined {
+    if (this.state._currentStep?.type === "next_step_final_output") {
       return this.state._currentAgent.processFinalOutput(
         this.state._currentStep.output,
-      ) as ResolvedAgentOutput<TAgent['outputType']>;
+      ) as ResolvedAgentOutput<TAgent["outputType"]>;
     }
 
-    logger.warn('Accessed finalOutput before agent run is completed.');
+    logger.warn("Accessed finalOutput before agent run is completed.");
     return undefined;
   }
 }
@@ -293,19 +297,15 @@ export class RunResult<
 /**
  * The result of an agent run in streaming mode.
  */
-export class StreamedRunResult<
-  TContext,
-  TAgent extends Agent<TContext, AgentOutputType>,
->
+export class StreamedRunResult<TContext, TAgent extends Agent<TContext, AgentOutputType>>
   extends RunResultBase<TContext, TAgent>
   implements AsyncIterable<RunStreamEvent>
 {
   #finalOutputHidden = false;
 
-  override get finalOutput():
-    ResolvedAgentOutput<TAgent['outputType']> | undefined {
+  override get finalOutput(): ResolvedAgentOutput<TAgent["outputType"]> | undefined {
     if (this.#finalOutputHidden) {
-      logger.warn('Accessed finalOutput before agent run is completed.');
+      logger.warn("Accessed finalOutput before agent run is completed.");
       return undefined;
     }
     return super.finalOutput;
@@ -343,7 +343,7 @@ export class StreamedRunResult<
   #abortSignalSnapshot?: AbortSignal;
   #abortController: AbortController;
   #readableController: ReadableStreamController<RunStreamEvent> | undefined;
-  #readableStream: _ReadableStream<RunStreamEvent>;
+  #readableStream: ReadableStream<RunStreamEvent>;
   #completedPromise: Promise<void>;
   #completedPromiseResolve: (() => void) | undefined;
   #completedPromiseReject: ((err: unknown) => void) | undefined;
@@ -360,28 +360,20 @@ export class StreamedRunResult<
     } = {} as any,
   ) {
     super(result.state);
-    this.#finalOutputHidden =
-      result.state?._currentStep?.type === 'next_step_final_output';
+    this.#finalOutputHidden = result.state?._currentStep?.type === "next_step_final_output";
 
     this.#abortController = new AbortController();
     const { signal: combinedSignal, cleanup: cleanupCombinedSignal } =
-      combineAbortSignalsWithOptions(
-        [result.signal, this.#abortController.signal],
-        {
-          onAbortSignalAnyError: (error) => {
-            logModelAndToolActionDebug(
-              logger,
-              'AbortSignal.any failed, falling back:',
-              error,
-            );
-          },
+      combineAbortSignalsWithOptions([result.signal, this.#abortController.signal], {
+        onAbortSignalAnyError: (error) => {
+          logModelAndToolActionDebug(logger, "AbortSignal.any failed, falling back:", error);
         },
-      );
+      });
     this.#combinedSignal = combinedSignal;
     this.#combinedSignalCleanup = cleanupCombinedSignal;
     this.#abortSignalSnapshot = combinedSignal;
 
-    this.#readableStream = new _ReadableStream<RunStreamEvent>({
+    this.#readableStream = new ReadableStream<RunStreamEvent>({
       start: (controller) => {
         this.#readableController = controller;
       },
@@ -409,7 +401,7 @@ export class StreamedRunResult<
       if (this.#combinedSignal.aborted) {
         handleAbort();
       } else {
-        this.#combinedSignal.addEventListener('abort', handleAbort, {
+        this.#combinedSignal.addEventListener("abort", handleAbort, {
           once: true,
         });
       }
@@ -451,7 +443,7 @@ export class StreamedRunResult<
     this.#error = err;
     this.#completedPromiseReject?.(err);
     this.#completedPromise.catch((e) => {
-      logModelAndToolActionDebug(logger, 'Resulted in an error:', e);
+      logModelAndToolActionDebug(logger, "Resulted in an error:", e);
     });
     this.#detachAbortHandler();
   }
@@ -468,7 +460,7 @@ export class StreamedRunResult<
    * @returns A readable stream of the agent run.
    */
   toStream(): ReadableStream<RunStreamEvent> {
-    return this.#readableStream as ReadableStream<RunStreamEvent>;
+    return this.#readableStream;
   }
 
   /**
@@ -495,19 +487,14 @@ export class StreamedRunResult<
    */
   toTextStream(): ReadableStream<string>;
   toTextStream(options?: { compatibleWithNodeStreams: true }): Readable;
-  toTextStream(options?: {
-    compatibleWithNodeStreams?: false;
-  }): ReadableStream<string>;
+  toTextStream(options?: { compatibleWithNodeStreams?: false }): ReadableStream<string>;
   toTextStream(
     options: { compatibleWithNodeStreams?: boolean } = {},
   ): Readable | ReadableStream<string> {
     const stream = this.#readableStream.pipeThrough(
       new TransformStream<RunStreamEvent, string>({
         transform(event, controller) {
-          if (
-            event.type === 'raw_model_stream_event' &&
-            event.data.type === 'output_text_delta'
-          ) {
+          if (event.type === "raw_model_stream_event" && event.data.type === "output_text_delta") {
             const item = StreamEventTextStream.parse(event.data);
             controller.enqueue(item.delta);
           }
@@ -519,7 +506,7 @@ export class StreamedRunResult<
       return Readable.fromWeb(stream);
     }
 
-    return stream as ReadableStream<string>;
+    return stream;
   }
 
   [Symbol.asyncIterator](): AsyncIterator<RunStreamEvent> {
@@ -567,11 +554,7 @@ export class StreamedRunResult<
       try {
         controller.close();
       } catch (err) {
-        logModelAndToolActionDebug(
-          logger,
-          'Failed to close readable stream on abort:',
-          err,
-        );
+        logModelAndToolActionDebug(logger, "Failed to close readable stream on abort:", err);
       }
     }
 
@@ -585,23 +568,15 @@ export class StreamedRunResult<
     }
     if (this.#combinedSignal && this.#abortHandler) {
       try {
-        this.#combinedSignal.removeEventListener('abort', this.#abortHandler);
+        this.#combinedSignal.removeEventListener("abort", this.#abortHandler);
       } catch (err) {
-        logModelAndToolActionDebug(
-          logger,
-          'Failed to remove abort listener:',
-          err,
-        );
+        logModelAndToolActionDebug(logger, "Failed to remove abort listener:", err);
       }
     }
     try {
       this.#combinedSignalCleanup();
     } catch (err) {
-      logModelAndToolActionDebug(
-        logger,
-        'Failed to clean up combined abort listeners:',
-        err,
-      );
+      logModelAndToolActionDebug(logger, "Failed to clean up combined abort listeners:", err);
     }
     this.#combinedSignalCleanup = () => {};
     this.#abortHandler = undefined;

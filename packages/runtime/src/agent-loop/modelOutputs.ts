@@ -1,10 +1,9 @@
-import { Agent } from '../agent';
-import { ModelBehaviorError } from '../errors';
-import { Handoff } from '../handoff';
 import {
+  Agent,
+  Handoff,
+  ModelBehaviorError,
   RunCompactionItem,
   RunHandoffCallItem,
-  RunItem,
   RunMessageOutputItem,
   RunReasoningItem,
   RunToolApprovalItem,
@@ -12,38 +11,36 @@ import {
   RunToolCallOutputItem,
   RunToolSearchCallItem,
   RunToolSearchOutputItem,
-} from '../items';
-import { ModelResponse } from '../model';
-import { RunState } from '../runState';
-import type { AgentInputItem } from '../types';
-import {
-  ApplyPatchTool,
-  ComputerTool,
-  FunctionTool,
-  HostedMCPTool,
-  HostedTool,
-  ShellTool,
-  Tool,
-  type ToolAllowedCaller,
   getClientToolSearchExecutor,
-  getToolSearchRuntimeRoutingKey,
-} from '../tool';
-import * as ProviderData from '../types/providerData';
-import { addErrorToCurrentSpan } from '../tracing/context';
+  protocol,
+  type AgentInputItem,
+  type ApplyPatchTool,
+  type ComputerTool,
+  type FunctionTool,
+  type HostedMCPTool,
+  type HostedTool,
+  type ModelResponse,
+  type RunItem,
+  type ShellTool,
+  type Tool,
+  type ToolAllowedCaller,
+} from "@openai/agents-core";
 import {
+  ProviderData,
+  addErrorToCurrentSpan,
   buildFunctionToolLookupMap,
-  type FunctionToolLookupKey,
   getFunctionToolNamespace,
   getFunctionToolQualifiedName,
   getToolCallNamespace,
-  resolveFunctionToolCall,
-} from '../toolIdentity';
-import {
-  getToolSearchMatchKey,
   getToolSearchExecution,
+  getToolSearchMatchKey,
   getToolSearchOutputReplacementKey,
   getToolSearchProviderCallId,
-} from '../utils';
+  getToolSearchRuntimeRoutingKey,
+  resolveFunctionToolCall,
+  type FunctionToolLookupKey,
+} from "@openai/agents-core/internal";
+import { RunState } from "./runState";
 import type {
   ProcessedResponse,
   ToolRunApplyPatch,
@@ -53,10 +50,9 @@ import type {
   ToolRunHandoff,
   ToolRunMCPApprovalRequest,
   ToolRunShell,
-} from './types';
-import { createToolRunFunction } from './types';
-import type { ToolNotFoundBehavior } from '../run';
-import * as protocol from '../types/protocol';
+} from "./types";
+import { createToolRunFunction } from "./types";
+import type { ResolveMissingFunctionTool, ToolNotFoundBehavior } from "./run";
 import {
   addHostedMcpToolsFromToolSearchOutput,
   addLoadedToolNamesFromToolSearchOutput,
@@ -64,9 +60,9 @@ import {
   executeCustomClientToolSearch,
   getClientToolSearchHelper,
   registerRuntimeToolSearchTools,
-} from './toolSearch';
-import { ensureToolCallerAllowed } from './toolCaller';
-import { assertValidCompactionItems } from './items';
+} from "./toolSearch";
+import { ensureToolCallerAllowed } from "./toolCaller";
+import { assertValidCompactionItems } from "./items";
 
 function ensureToolAvailable<T>(
   tool: T | undefined,
@@ -91,8 +87,7 @@ function ensureProgrammaticToolCallingAvailable<TContext>(
 ): void {
   const programmaticTool = tools.find(
     (tool) =>
-      tool.type === 'hosted_tool' &&
-      tool.providerData?.type === 'programmatic_tool_calling',
+      tool.type === "hosted_tool" && tool.providerData?.type === "programmatic_tool_calling",
   );
   if (programmaticTool || options.allowPromptSuppliedTools === true) {
     return;
@@ -109,13 +104,14 @@ function ensureProgrammaticToolCallingAvailable<TContext>(
 
 type ModelResponseProcessingOptions = {
   allowPromptSuppliedTools?: boolean;
+  resolveMissingFunctionTool?: ResolveMissingFunctionTool;
 };
 
 const MCP_HOSTED_CALL_TYPES = new Set([
-  'mcp_call',
-  'mcp_list_tools',
-  'mcp_approval_request',
-  'mcp_approval_response',
+  "mcp_call",
+  "mcp_list_tools",
+  "mcp_approval_request",
+  "mcp_approval_response",
 ]);
 
 function ensureHostedToolCallAllowed<TContext>(
@@ -127,15 +123,14 @@ function ensureHostedToolCallAllowed<TContext>(
 ): void {
   const providerType = output.providerData?.type;
   const isCodeInterpreterCall =
-    providerType === 'code_interpreter_call' ||
-    providerType === 'code_interpreter' ||
-    output.name === 'code_interpreter_call' ||
-    output.name === 'code_interpreter';
+    providerType === "code_interpreter_call" ||
+    providerType === "code_interpreter" ||
+    output.name === "code_interpreter_call" ||
+    output.name === "code_interpreter";
   if (isCodeInterpreterCall) {
     const codeInterpreterTool = tools.find(
       (tool): tool is HostedTool =>
-        tool.type === 'hosted_tool' &&
-        tool.providerData?.type === 'code_interpreter',
+        tool.type === "hosted_tool" && tool.providerData?.type === "code_interpreter",
     );
     if (!codeInterpreterTool) {
       return;
@@ -150,31 +145,20 @@ function ensureHostedToolCallAllowed<TContext>(
     return;
   }
 
-  if (
-    !MCP_HOSTED_CALL_TYPES.has(providerType) &&
-    !MCP_HOSTED_CALL_TYPES.has(output.name)
-  ) {
+  if (!MCP_HOSTED_CALL_TYPES.has(providerType) && !MCP_HOSTED_CALL_TYPES.has(output.name)) {
     return;
   }
 
   const serverLabel = output.providerData?.server_label;
-  if (typeof serverLabel !== 'string') {
+  if (typeof serverLabel !== "string") {
     return;
   }
   const mcpTool = mcpToolMap.get(serverLabel);
   if (!mcpTool) {
     return;
   }
-  ensureToolCallerAllowed(
-    output,
-    mcpTool.providerData.allowed_callers,
-    serverLabel,
-    agent,
-  );
-  if (
-    mcpTool.providerData.defer_loading !== true ||
-    loadedToolNames.has(serverLabel)
-  ) {
+  ensureToolCallerAllowed(output, mcpTool.providerData.allowed_callers, serverLabel, agent);
+  if (mcpTool.providerData.defer_loading !== true || loadedToolNames.has(serverLabel)) {
     return;
   }
 
@@ -218,12 +202,7 @@ function handleToolCallAction<
   buildAction: (resolvedTool: TTool) => TAction;
 }) {
   const resolvedTool = ensureToolAvailable(tool, errorMessage, errorData);
-  ensureToolCallerAllowed(
-    output,
-    resolvedTool.allowedCallers,
-    resolvedTool.name,
-    agent,
-  );
+  ensureToolCallerAllowed(output, resolvedTool.allowedCallers, resolvedTool.name, agent);
   items.push(new RunToolCallItem(output, agent));
   toolsUsed.push(resolvedTool.name);
   actions.push(buildAction(resolvedTool));
@@ -256,35 +235,112 @@ function resolveFunctionOrHandoff(
   handoffMap: Map<string, Handoff<any, any>>,
   functionMap: Map<FunctionToolLookupKey, FunctionTool<any>>,
 ):
-  | { type: 'handoff'; handoff: Handoff<any, any> }
-  | { type: 'function'; tool: FunctionTool<any> }
-  | { type: 'not_found'; toolName: string } {
+  | { type: "handoff"; handoff: Handoff<any, any> }
+  | { type: "function"; tool: FunctionTool<any> }
+  | { type: "not_found"; toolName: string } {
   const namespace = getToolCallNamespace(toolCall);
   if (!namespace) {
     const handoff = handoffMap.get(toolCall.name);
     if (handoff) {
-      return { type: 'handoff', handoff };
+      return { type: "handoff", handoff };
     }
   }
 
   const functionTool = resolveFunctionToolCall(toolCall, functionMap);
   if (!functionTool) {
     return {
-      type: 'not_found',
+      type: "not_found",
       toolName:
-        getToolCallNamespace(toolCall) &&
-        getToolCallNamespace(toolCall) !== toolCall.name
+        getToolCallNamespace(toolCall) && getToolCallNamespace(toolCall) !== toolCall.name
           ? `${getToolCallNamespace(toolCall)}.${toolCall.name}`
           : toolCall.name,
     };
   }
-  return { type: 'function', tool: functionTool };
+  return { type: "function", tool: functionTool };
 }
 
-function throwFunctionToolNotFound(
-  toolName: string,
+function mergeClientToolSearchExecutionTools(
+  availableTools: Tool<any>[],
+  runtimeTools: Tool<any>[],
+): void {
+  const availableIndexByKey = new Map<string, number>();
+  for (let index = 0; index < availableTools.length; index++) {
+    const key = getToolSearchRuntimeRoutingKey(availableTools[index]);
+    if (key && !availableIndexByKey.has(key)) {
+      availableIndexByKey.set(key, index);
+    }
+  }
+  for (const runtimeTool of runtimeTools) {
+    const key = getToolSearchRuntimeRoutingKey(runtimeTool);
+    if (!key) {
+      if (!availableTools.includes(runtimeTool)) {
+        availableTools.push(runtimeTool);
+      }
+      continue;
+    }
+    const existingIndex = availableIndexByKey.get(key);
+    if (existingIndex === undefined) {
+      availableIndexByKey.set(key, availableTools.length);
+      availableTools.push(runtimeTool);
+      continue;
+    }
+    if (availableTools[existingIndex] !== runtimeTool) {
+      availableTools[existingIndex] = runtimeTool;
+    }
+  }
+}
+
+function rememberResolvedMissingFunctionTool(
+  tool: FunctionTool<any> | null | undefined,
+  functionMap: Map<FunctionToolLookupKey, FunctionTool<any>>,
+  availableTools: Tool<any>[],
+  loadedDeferredToolState: LoadedDeferredToolState,
+): boolean {
+  if (!tool || tool.type !== "function") {
+    return false;
+  }
+  const runtimeFunctionMap = buildFunctionToolLookupMap([tool]);
+  for (const [key, mapped] of runtimeFunctionMap) {
+    functionMap.set(key, mapped);
+  }
+  if (Array.isArray(availableTools) && !availableTools.includes(tool)) {
+    availableTools.push(tool);
+  }
+  const qualifiedName = getFunctionToolQualifiedName(tool);
+  loadedDeferredToolState?.loadedToolNames?.add(tool.name);
+  if (qualifiedName) {
+    loadedDeferredToolState?.loadedToolNames?.add(qualifiedName);
+  }
+  return true;
+}
+
+async function resolveFunctionOrHandoffMaybeMissing(
+  output: protocol.FunctionCallItem,
+  handoffMap: Map<string, Handoff<any, any>>,
+  functionMap: Map<FunctionToolLookupKey, FunctionTool<any>>,
   agent: Agent<any, any>,
-): never {
+  processingOptions: ModelResponseProcessingOptions,
+  availableTools: Tool<any>[],
+  loadedDeferredToolState: LoadedDeferredToolState,
+): Promise<ReturnType<typeof resolveFunctionOrHandoff>> {
+  const resolved = resolveFunctionOrHandoff(output, handoffMap, functionMap);
+  if (resolved.type !== "not_found" || !processingOptions?.resolveMissingFunctionTool) {
+    return resolved;
+  }
+  const tool = await processingOptions.resolveMissingFunctionTool({
+    name: resolved.toolName,
+    agent,
+    toolCall: output,
+  });
+  if (
+    !rememberResolvedMissingFunctionTool(tool, functionMap, availableTools, loadedDeferredToolState)
+  ) {
+    return resolved;
+  }
+  return resolveFunctionOrHandoff(output, handoffMap, functionMap);
+}
+
+function throwFunctionToolNotFound(toolName: string, agent: Agent<any, any>): never {
   const message = `Tool ${toolName} not found in agent ${agent.name}.`;
   addErrorToCurrentSpan({
     message,
@@ -343,15 +399,13 @@ type LoadedDeferredToolState = {
   loadedToolNames: Set<string>;
 };
 
-function getRawAgentInputItem(
-  item: RunItem | AgentInputItem,
-): AgentInputItem | undefined {
+function getRawAgentInputItem(item: RunItem | AgentInputItem): AgentInputItem | undefined {
   if (
     item &&
-    typeof item === 'object' &&
-    'rawItem' in item &&
+    typeof item === "object" &&
+    "rawItem" in item &&
     item.rawItem &&
-    typeof item.rawItem === 'object'
+    typeof item.rawItem === "object"
   ) {
     return item.rawItem as AgentInputItem;
   }
@@ -363,17 +417,11 @@ function refreshLoadedDeferredToolNames(state: LoadedDeferredToolState): void {
   state.loadedToolNames.clear();
 
   for (const toolSearchOutput of state.keyedToolSearchOutputsByKey.values()) {
-    addLoadedToolNamesFromToolSearchOutput(
-      toolSearchOutput,
-      state.loadedToolNames,
-    );
+    addLoadedToolNamesFromToolSearchOutput(toolSearchOutput, state.loadedToolNames);
   }
 
   for (const toolSearchOutput of state.anonymousToolSearchOutputs) {
-    addLoadedToolNamesFromToolSearchOutput(
-      toolSearchOutput,
-      state.loadedToolNames,
-    );
+    addLoadedToolNamesFromToolSearchOutput(toolSearchOutput, state.loadedToolNames);
   }
 }
 
@@ -402,15 +450,12 @@ function collectLoadedDeferredToolStateFromHistory(
   };
 
   for (const item of items) {
-    if (
-      item instanceof RunToolSearchOutputItem &&
-      item.agent.name !== agent.name
-    ) {
+    if (item instanceof RunToolSearchOutputItem && item.agent.name !== agent.name) {
       continue;
     }
 
     const rawItem = getRawAgentInputItem(item);
-    if (rawItem?.type !== 'tool_search_output') {
+    if (rawItem?.type !== "tool_search_output") {
       continue;
     }
 
@@ -448,7 +493,7 @@ function buildFunctionToolMap<TContext>(
   tools: Tool<TContext>[],
 ): Map<FunctionToolLookupKey, FunctionTool<TContext>> {
   return buildFunctionToolLookupMap(
-    tools.filter((t): t is FunctionTool<TContext> => t.type === 'function'),
+    tools.filter((t): t is FunctionTool<TContext> => t.type === "function"),
   );
 }
 
@@ -468,12 +513,9 @@ function getUnresolvedClientToolSearchCalls(
   const resolvedCalls = new Set<protocol.ToolSearchCallItem>();
 
   for (const output of modelResponse.output) {
-    if (output.type === 'tool_search_call') {
+    if (output.type === "tool_search_call") {
       const execution = getToolSearchExecution(output);
-      if (
-        execution === 'client' ||
-        (typeof execution === 'undefined' && hasClientToolSearchTool)
-      ) {
+      if (execution === "client" || (typeof execution === "undefined" && hasClientToolSearchTool)) {
         clientToolSearchCalls.push(output);
         pendingCalls.push(output);
         const matchKey = getToolSearchMatchKey(output);
@@ -483,10 +525,7 @@ function getUnresolvedClientToolSearchCalls(
       }
       continue;
     }
-    if (
-      output.type !== 'tool_search_output' ||
-      getToolSearchExecution(output) === 'server'
-    ) {
+    if (output.type !== "tool_search_output" || getToolSearchExecution(output) === "server") {
       continue;
     }
 
@@ -517,10 +556,7 @@ function buildGeneratedClientToolSearchOutputMap<TContext>(
     hasClientToolSearchTool,
   );
 
-  const generatedOutputs = new Map<
-    protocol.ToolSearchCallItem,
-    protocol.ToolSearchOutputItem
-  >();
+  const generatedOutputs = new Map<protocol.ToolSearchCallItem, protocol.ToolSearchOutputItem>();
   for (const toolSearchCall of clientToolSearchCalls) {
     generatedOutputs.set(
       toolSearchCall,
@@ -536,38 +572,25 @@ async function buildGeneratedClientToolSearchOutputMapAsync<TContext>(args: {
   handoffs: Handoff<any, any>[];
   modelResponse: ModelResponse;
   replaceableRuntimeToolKeys: Set<string>;
-  runContext: RunState<TContext, Agent<any, any>>['_context'];
+  runContext: RunState<TContext, Agent<any, any>>["_context"];
   tools: Tool<TContext>[];
-}): Promise<
-  Map<protocol.ToolSearchCallItem, GeneratedClientToolSearchOutput<TContext>>
-> {
-  const {
-    agent,
-    handoffs,
-    modelResponse,
-    replaceableRuntimeToolKeys,
-    runContext,
-    tools,
-  } = args;
+}): Promise<Map<protocol.ToolSearchCallItem, GeneratedClientToolSearchOutput<TContext>>> {
+  const { agent, handoffs, modelResponse, replaceableRuntimeToolKeys, runContext, tools } = args;
   const clientToolSearchTool = getClientToolSearchHelper(tools);
-  const hasClientToolSearchTool = typeof clientToolSearchTool !== 'undefined';
+  const hasClientToolSearchTool = typeof clientToolSearchTool !== "undefined";
   const executionTools = [...tools];
   const validationAvailableTools = [...tools];
   const validationFunctionMap = buildFunctionToolMap(tools);
-  const validationHandoffMap = new Map(
-    handoffs.map((handoff) => [handoff.toolName, handoff]),
-  );
+  const validationHandoffMap = new Map(handoffs.map((handoff) => [handoff.toolName, handoff]));
   const validationMcpToolMap = new Map(
     tools
       .filter(
         (tool): tool is HostedMCPTool<any> =>
-          tool.type === 'hosted_tool' && tool.providerData?.type === 'mcp',
+          tool.type === "hosted_tool" && tool.providerData?.type === "mcp",
       )
       .map((tool) => [tool.providerData!.server_label, tool as HostedMCPTool]),
   );
-  const validationReplaceableRuntimeToolKeys = new Set(
-    replaceableRuntimeToolKeys,
-  );
+  const validationReplaceableRuntimeToolKeys = new Set(replaceableRuntimeToolKeys);
   const clientToolSearchCalls = getUnresolvedClientToolSearchCalls(
     modelResponse,
     hasClientToolSearchTool,
@@ -578,10 +601,7 @@ async function buildGeneratedClientToolSearchOutputMapAsync<TContext>(args: {
     GeneratedClientToolSearchOutput<TContext>
   >();
   for (const toolSearchCall of clientToolSearchCalls) {
-    if (
-      clientToolSearchTool &&
-      getClientToolSearchExecutor(clientToolSearchTool)
-    ) {
+    if (clientToolSearchTool && getClientToolSearchExecutor(clientToolSearchTool)) {
       const generatedOutput = await executeCustomClientToolSearch({
         agent,
         runContext,
@@ -598,15 +618,12 @@ async function buildGeneratedClientToolSearchOutputMapAsync<TContext>(args: {
         runtimeTools: generatedOutput.runtimeTools,
       });
       generatedOutputs.set(toolSearchCall, generatedOutput);
-      executionTools.push(...generatedOutput.callbackRuntimeTools);
+      mergeClientToolSearchExecutionTools(executionTools, generatedOutput.callbackRuntimeTools);
       continue;
     }
 
     generatedOutputs.set(toolSearchCall, {
-      output: createBuiltInClientToolSearchOutput(
-        toolSearchCall,
-        executionTools,
-      ),
+      output: createBuiltInClientToolSearchOutput(toolSearchCall, executionTools),
       runtimeTools: [],
       callbackRuntimeTools: [],
     });
@@ -629,8 +646,7 @@ function ensureDeferredFunctionToolLoaded(
   const qualifiedName = getFunctionToolQualifiedName(tool);
   const isLoaded =
     (qualifiedName ? loadedToolNames.has(qualifiedName) : false) ||
-    ((!explicitNamespace || explicitNamespace === tool.name) &&
-      loadedToolNames.has(tool.name));
+    ((!explicitNamespace || explicitNamespace === tool.name) && loadedToolNames.has(tool.name));
 
   if (isLoaded) {
     return;
@@ -649,32 +665,25 @@ function ensureDeferredFunctionToolLoaded(
   throw new ModelBehaviorError(message);
 }
 
-type ShellCallStatus = 'in_progress' | 'completed' | 'incomplete';
+type ShellCallStatus = "in_progress" | "completed" | "incomplete";
 
 function parseShellCallStatus(status: unknown): ShellCallStatus | undefined {
-  if (
-    status === 'in_progress' ||
-    status === 'completed' ||
-    status === 'incomplete'
-  ) {
+  if (status === "in_progress" || status === "completed" || status === "incomplete") {
     return status;
   }
   return undefined;
 }
 
 function isShellCallPendingStatus(status: unknown): boolean {
-  if (typeof status === 'undefined') {
+  if (typeof status === "undefined") {
     return true;
   }
-  return parseShellCallStatus(status) === 'in_progress';
+  return parseShellCallStatus(status) === "in_progress";
 }
 
-function hasPendingShellOutputStatus(
-  output: protocol.ShellCallResultItem,
-): boolean {
-  const outputStatus =
-    (output as { status?: unknown }).status ?? output.providerData?.status;
-  if (typeof outputStatus !== 'string') {
+function hasPendingShellOutputStatus(output: protocol.ShellCallResultItem): boolean {
+  const outputStatus = (output as { status?: unknown }).status ?? output.providerData?.status;
+  if (typeof outputStatus !== "string") {
     return false;
   }
   return isShellCallPendingStatus(outputStatus);
@@ -690,7 +699,7 @@ export function processModelResponse<TContext>(
   tools: Tool<TContext>[],
   handoffs: Handoff<any, any>[],
   priorItems: Array<RunItem | AgentInputItem> = [],
-  toolNotFoundBehavior: ToolNotFoundBehavior = 'raise_error',
+  toolNotFoundBehavior: ToolNotFoundBehavior = "raise_error",
   processingOptions: ModelResponseProcessingOptions = {},
 ): ProcessedResponse<TContext> {
   assertValidCompactionItems(modelResponse.output);
@@ -707,53 +716,44 @@ export function processModelResponse<TContext>(
   const handoffMap = new Map(handoffs.map((h) => [h.toolName, h]));
   // Resolve tools upfront so we can look up the concrete handler in O(1) while iterating outputs.
   const functionMap = buildFunctionToolMap(tools);
-  const computerTool = tools.find(
-    (t): t is ComputerTool<TContext, any> => t.type === 'computer',
-  );
-  const shellTool = tools.find((t): t is ShellTool => t.type === 'shell');
-  const applyPatchTool = tools.find(
-    (t): t is ApplyPatchTool => t.type === 'apply_patch',
-  );
+  const computerTool = tools.find((t): t is ComputerTool<TContext, any> => t.type === "computer");
+  const shellTool = tools.find((t): t is ShellTool => t.type === "shell");
+  const applyPatchTool = tools.find((t): t is ApplyPatchTool => t.type === "apply_patch");
   const mcpToolMap = new Map(
     tools
-      .filter((t) => t.type === 'hosted_tool' && t.providerData?.type === 'mcp')
+      .filter((t) => t.type === "hosted_tool" && t.providerData?.type === "mcp")
       .map((t) => t as HostedMCPTool)
       .map((t) => [t.providerData.server_label, t]),
   );
   const originalMcpServerLabels = new Set(mcpToolMap.keys());
   const hasClientToolSearchTool = tools.some(
     (tool) =>
-      tool.type === 'hosted_tool' &&
-      tool.providerData?.type === 'tool_search' &&
-      tool.providerData.execution === 'client',
+      tool.type === "hosted_tool" &&
+      tool.providerData?.type === "tool_search" &&
+      tool.providerData.execution === "client",
   );
-  const loadedDeferredToolState = collectLoadedDeferredToolStateFromHistory(
-    priorItems,
-    agent,
-  );
+  const loadedDeferredToolState = collectLoadedDeferredToolStateFromHistory(priorItems, agent);
   seedHostedMcpToolsFromLoadedDeferredToolState(
     loadedDeferredToolState,
     mcpToolMap,
     originalMcpServerLabels,
   );
-  const generatedClientToolSearchOutputsByCall =
-    buildGeneratedClientToolSearchOutputMap(
-      modelResponse,
-      tools,
-      hasClientToolSearchTool,
-    );
+  const generatedClientToolSearchOutputsByCall = buildGeneratedClientToolSearchOutputMap(
+    modelResponse,
+    tools,
+    hasClientToolSearchTool,
+  );
   let hasGeneratedClientToolSearchOutputs = false;
 
   for (const output of modelResponse.output) {
-    if (output.type === 'message') {
-      if (output.role === 'assistant') {
+    if (output.type === "message") {
+      if (output.role === "assistant") {
         items.push(new RunMessageOutputItem(output, agent));
       }
-    } else if (output.type === 'tool_search_call') {
+    } else if (output.type === "tool_search_call") {
       items.push(new RunToolSearchCallItem(output, agent));
-      toolsUsed.push('tool_search');
-      const generatedOutput =
-        generatedClientToolSearchOutputsByCall.get(output);
+      toolsUsed.push("tool_search");
+      const generatedOutput = generatedClientToolSearchOutputsByCall.get(output);
       if (generatedOutput) {
         items.push(new RunToolSearchOutputItem(generatedOutput, agent));
         recordLoadedToolSearchOutput(loadedDeferredToolState, generatedOutput);
@@ -762,24 +762,19 @@ export function processModelResponse<TContext>(
         });
         hasGeneratedClientToolSearchOutputs = true;
       }
-    } else if (output.type === 'tool_search_output') {
+    } else if (output.type === "tool_search_output") {
       items.push(new RunToolSearchOutputItem(output, agent));
       recordLoadedToolSearchOutput(loadedDeferredToolState, output);
       addHostedMcpToolsFromToolSearchOutput(output, mcpToolMap, {
         preserveExistingServerLabels: originalMcpServerLabels,
       });
-    } else if (output.type === 'program') {
-      ensureProgrammaticToolCallingAvailable(
-        output,
-        tools,
-        agent,
-        processingOptions,
-      );
+    } else if (output.type === "program") {
+      ensureProgrammaticToolCallingAvailable(output, tools, agent, processingOptions);
       items.push(new RunToolCallItem(output, agent));
-      toolsUsed.push('programmatic_tool_calling');
-    } else if (output.type === 'program_output') {
+      toolsUsed.push("programmatic_tool_calling");
+    } else if (output.type === "program_output") {
       items.push(new RunToolCallOutputItem(output, agent, output.output));
-    } else if (output.type === 'hosted_tool_call') {
+    } else if (output.type === "hosted_tool_call") {
       ensureHostedToolCallAllowed(
         output,
         tools,
@@ -792,16 +787,15 @@ export function processModelResponse<TContext>(
       toolsUsed.push(toolName);
 
       if (
-        output.providerData?.type === 'mcp_approval_request' ||
-        output.name === 'mcp_approval_request'
+        output.providerData?.type === "mcp_approval_request" ||
+        output.name === "mcp_approval_request"
       ) {
         // Hosted remote MCP server's approval process
-        const providerData =
-          output.providerData as ProviderData.HostedMCPApprovalRequest;
+        const providerData = output.providerData as ProviderData.HostedMCPApprovalRequest;
 
         const mcpServerLabel = providerData.server_label;
         const mcpServerTool = mcpToolMap.get(mcpServerLabel);
-        if (typeof mcpServerTool === 'undefined') {
+        if (typeof mcpServerTool === "undefined") {
           const message = `MCP server (${mcpServerLabel}) not found in Agent (${agent.name})`;
           addErrorToCurrentSpan({
             message,
@@ -813,11 +807,11 @@ export function processModelResponse<TContext>(
         // We support both onApproval callback (like the Python SDK does) and HITL patterns.
         const approvalItem = new RunToolApprovalItem(
           {
-            type: 'hosted_tool_call',
+            type: "hosted_tool_call",
             // We must use this name to align with the name sent from the servers
             name: providerData.name,
             id: providerData.id,
-            status: 'in_progress',
+            status: "in_progress",
             providerData,
             ...(output.caller ? { caller: output.caller } : {}),
           },
@@ -833,16 +827,16 @@ export function processModelResponse<TContext>(
           items.push(approvalItem);
         }
       }
-    } else if (output.type === 'reasoning') {
+    } else if (output.type === "reasoning") {
       items.push(new RunReasoningItem(output, agent));
-    } else if (output.type === 'compaction') {
+    } else if (output.type === "compaction") {
       items.push(new RunCompactionItem(output, agent));
-    } else if (output.type === 'computer_call') {
+    } else if (output.type === "computer_call") {
       handleToolCallAction({
         output,
         tool: computerTool,
         agent,
-        errorMessage: 'Model produced computer action without a computer tool.',
+        errorMessage: "Model produced computer action without a computer tool.",
         errorData: { agent_name: agent.name },
         items,
         toolsUsed,
@@ -852,10 +846,10 @@ export function processModelResponse<TContext>(
           computer: resolvedTool,
         }),
       });
-    } else if (output.type === 'shell_call') {
+    } else if (output.type === "shell_call") {
       const resolvedShellTool = ensureToolAvailable(
         shellTool,
-        'Model produced shell action without a shell tool.',
+        "Model produced shell action without a shell tool.",
         { agent_name: agent.name },
       );
       ensureToolCallerAllowed(
@@ -866,11 +860,10 @@ export function processModelResponse<TContext>(
       );
       items.push(new RunToolCallItem(output, agent));
       toolsUsed.push(resolvedShellTool.name);
-      const shellEnvironmentType =
-        resolvedShellTool.environment?.type ?? 'local';
+      const shellEnvironmentType = resolvedShellTool.environment?.type ?? "local";
 
       // Hosted container shell is executed by the API provider, so no local action is queued.
-      if (shellEnvironmentType !== 'local') {
+      if (shellEnvironmentType !== "local") {
         if (isShellCallPendingStatus(output.status)) {
           hasHostedShellCall = true;
         }
@@ -878,8 +871,7 @@ export function processModelResponse<TContext>(
       }
 
       if (!resolvedShellTool.shell) {
-        const message =
-          'Model produced local shell action without a local shell implementation.';
+        const message = "Model produced local shell action without a local shell implementation.";
         addErrorToCurrentSpan({
           message,
           data: { agent_name: agent.name },
@@ -891,18 +883,17 @@ export function processModelResponse<TContext>(
         toolCall: output,
         shell: resolvedShellTool,
       });
-    } else if (output.type === 'shell_call_output') {
+    } else if (output.type === "shell_call_output") {
       items.push(new RunToolCallOutputItem(output, agent, output.output));
       if (hasPendingShellOutputStatus(output)) {
         hasHostedShellCall = true;
       }
-    } else if (output.type === 'apply_patch_call') {
+    } else if (output.type === "apply_patch_call") {
       handleToolCallAction({
         output,
         tool: applyPatchTool,
         agent,
-        errorMessage:
-          'Model produced apply_patch action without an apply_patch tool.',
+        errorMessage: "Model produced apply_patch action without an apply_patch tool.",
         errorData: { agent_name: agent.name },
         items,
         toolsUsed,
@@ -917,13 +908,13 @@ export function processModelResponse<TContext>(
      * Intentionally skip returning here so function_call processing can still
      * run when output.type matches other tool call types.
      */
-    if (output.type !== 'function_call') {
+    if (output.type !== "function_call") {
       continue;
     }
 
     const resolved = resolveFunctionOrHandoff(output, handoffMap, functionMap);
-    if (resolved.type === 'not_found') {
-      if (toolNotFoundBehavior !== 'return_error_to_model') {
+    if (resolved.type === "not_found") {
+      if (toolNotFoundBehavior !== "return_error_to_model") {
         throwFunctionToolNotFound(resolved.toolName, agent);
       }
       recordMissingFunctionTool(
@@ -934,21 +925,9 @@ export function processModelResponse<TContext>(
         toolsUsed,
         functionToolsNotFound,
       );
-    } else if (resolved.type === 'handoff') {
-      ensureToolCallerAllowed(
-        output,
-        undefined,
-        resolved.handoff.toolName,
-        agent,
-      );
-      recordHandoffRequest(
-        output,
-        resolved.handoff,
-        agent,
-        items,
-        toolsUsed,
-        runHandoffs,
-      );
+    } else if (resolved.type === "handoff") {
+      ensureToolCallerAllowed(output, undefined, resolved.handoff.toolName, agent);
+      recordHandoffRequest(output, resolved.handoff, agent, items, toolsUsed, runHandoffs);
     } else {
       ensureToolCallerAllowed(
         output,
@@ -962,13 +941,8 @@ export function processModelResponse<TContext>(
         loadedDeferredToolState.loadedToolNames,
         agent,
       );
-      const normalizedToolCall = normalizeFunctionToolCallForStorage(
-        output,
-        resolved.tool,
-      );
-      toolsUsed.push(
-        getFunctionToolQualifiedName(resolved.tool) ?? resolved.tool.name,
-      );
+      const normalizedToolCall = normalizeFunctionToolCallForStorage(output, resolved.tool);
+      toolsUsed.push(getFunctionToolQualifiedName(resolved.tool) ?? resolved.tool.name);
       items.push(new RunToolCallItem(normalizedToolCall, agent));
       runFunctions.push(
         createToolRunFunction({
@@ -1013,7 +987,7 @@ export async function processModelResponseAsync<TContext>(
   handoffs: Handoff<any, any>[],
   state: RunState<TContext, Agent<any, any>>,
   priorItems: Array<RunItem | AgentInputItem> = [],
-  toolNotFoundBehavior: ToolNotFoundBehavior = 'raise_error',
+  toolNotFoundBehavior: ToolNotFoundBehavior = "raise_error",
   processingOptions: ModelResponseProcessingOptions = {},
 ): Promise<ProcessedResponse<TContext>> {
   assertValidCompactionItems(modelResponse.output);
@@ -1023,12 +997,15 @@ export async function processModelResponseAsync<TContext>(
   );
   const hasRelevantClientToolSearchCall = modelResponse.output.some(
     (output) =>
-      output.type === 'tool_search_call' &&
-      (getToolSearchExecution(output) === 'client' ||
-        (typeof getToolSearchExecution(output) === 'undefined' &&
-          typeof clientToolSearchTool !== 'undefined')),
+      output.type === "tool_search_call" &&
+      (getToolSearchExecution(output) === "client" ||
+        (typeof getToolSearchExecution(output) === "undefined" &&
+          typeof clientToolSearchTool !== "undefined")),
   );
-  if (!hasCustomClientToolSearchExecutor || !hasRelevantClientToolSearchCall) {
+  if (
+    (!hasCustomClientToolSearchExecutor || !hasRelevantClientToolSearchCall) &&
+    !processingOptions.resolveMissingFunctionTool
+  ) {
     return processModelResponse(
       modelResponse,
       agent,
@@ -1052,16 +1029,12 @@ export async function processModelResponseAsync<TContext>(
   const toolsUsed: string[] = [];
   const handoffMap = new Map(handoffs.map((h) => [h.toolName, h]));
   const functionMap = buildFunctionToolMap(tools);
-  const computerTool = tools.find(
-    (t): t is ComputerTool<TContext, any> => t.type === 'computer',
-  );
-  const shellTool = tools.find((t): t is ShellTool => t.type === 'shell');
-  const applyPatchTool = tools.find(
-    (t): t is ApplyPatchTool => t.type === 'apply_patch',
-  );
+  const computerTool = tools.find((t): t is ComputerTool<TContext, any> => t.type === "computer");
+  const shellTool = tools.find((t): t is ShellTool => t.type === "shell");
+  const applyPatchTool = tools.find((t): t is ApplyPatchTool => t.type === "apply_patch");
   const mcpToolMap = new Map(
     tools
-      .filter((t) => t.type === 'hosted_tool' && t.providerData?.type === 'mcp')
+      .filter((t) => t.type === "hosted_tool" && t.providerData?.type === "mcp")
       .map((t) => t as HostedMCPTool)
       .map((t) => [t.providerData.server_label, t]),
   );
@@ -1070,52 +1043,42 @@ export async function processModelResponseAsync<TContext>(
     state
       .getToolSearchRuntimeTools(agent)
       .map((tool) => getToolSearchRuntimeRoutingKey(tool))
-      .filter((key): key is string => typeof key === 'string'),
+      .filter((key): key is string => typeof key === "string"),
   );
-  const loadedDeferredToolState = collectLoadedDeferredToolStateFromHistory(
-    priorItems,
-    agent,
-  );
+  const loadedDeferredToolState = collectLoadedDeferredToolStateFromHistory(priorItems, agent);
   seedHostedMcpToolsFromLoadedDeferredToolState(
     loadedDeferredToolState,
     mcpToolMap,
     originalMcpServerLabels,
   );
-  const generatedClientToolSearchOutputsByCall =
-    await buildGeneratedClientToolSearchOutputMapAsync({
+  const generatedClientToolSearchOutputsByCall = await buildGeneratedClientToolSearchOutputMapAsync(
+    {
       agent,
       handoffs,
       modelResponse,
       replaceableRuntimeToolKeys,
       runContext: state._context,
       tools,
-    });
+    },
+  );
   let hasGeneratedClientToolSearchOutputs = false;
   const availableTools = [...tools];
 
   for (const output of modelResponse.output) {
-    if (output.type === 'message') {
-      if (output.role === 'assistant') {
+    if (output.type === "message") {
+      if (output.role === "assistant") {
         items.push(new RunMessageOutputItem(output, agent));
       }
-    } else if (output.type === 'tool_search_call') {
+    } else if (output.type === "tool_search_call") {
       items.push(new RunToolSearchCallItem(output, agent));
-      toolsUsed.push('tool_search');
-      const generatedOutput =
-        generatedClientToolSearchOutputsByCall.get(output);
+      toolsUsed.push("tool_search");
+      const generatedOutput = generatedClientToolSearchOutputsByCall.get(output);
       if (generatedOutput) {
         items.push(new RunToolSearchOutputItem(generatedOutput.output, agent));
-        recordLoadedToolSearchOutput(
-          loadedDeferredToolState,
-          generatedOutput.output,
-        );
-        addHostedMcpToolsFromToolSearchOutput(
-          generatedOutput.output,
-          mcpToolMap,
-          {
-            preserveExistingServerLabels: originalMcpServerLabels,
-          },
-        );
+        recordLoadedToolSearchOutput(loadedDeferredToolState, generatedOutput.output);
+        addHostedMcpToolsFromToolSearchOutput(generatedOutput.output, mcpToolMap, {
+          preserveExistingServerLabels: originalMcpServerLabels,
+        });
         const replacedRuntimeTools = state.getToolSearchRuntimeToolsForOutput(
           agent,
           generatedOutput.output,
@@ -1129,31 +1092,22 @@ export async function processModelResponseAsync<TContext>(
           replacedRuntimeTools,
           runtimeTools: generatedOutput.runtimeTools,
         });
-        state.recordToolSearchRuntimeTools(
-          agent,
-          generatedOutput.output,
-          registeredRuntimeTools,
-        );
+        state.recordToolSearchRuntimeTools(agent, generatedOutput.output, registeredRuntimeTools);
         hasGeneratedClientToolSearchOutputs = true;
       }
-    } else if (output.type === 'tool_search_output') {
+    } else if (output.type === "tool_search_output") {
       items.push(new RunToolSearchOutputItem(output, agent));
       recordLoadedToolSearchOutput(loadedDeferredToolState, output);
       addHostedMcpToolsFromToolSearchOutput(output, mcpToolMap, {
         preserveExistingServerLabels: originalMcpServerLabels,
       });
-    } else if (output.type === 'program') {
-      ensureProgrammaticToolCallingAvailable(
-        output,
-        availableTools,
-        agent,
-        processingOptions,
-      );
+    } else if (output.type === "program") {
+      ensureProgrammaticToolCallingAvailable(output, availableTools, agent, processingOptions);
       items.push(new RunToolCallItem(output, agent));
-      toolsUsed.push('programmatic_tool_calling');
-    } else if (output.type === 'program_output') {
+      toolsUsed.push("programmatic_tool_calling");
+    } else if (output.type === "program_output") {
       items.push(new RunToolCallOutputItem(output, agent, output.output));
-    } else if (output.type === 'hosted_tool_call') {
+    } else if (output.type === "hosted_tool_call") {
       ensureHostedToolCallAllowed(
         output,
         availableTools,
@@ -1166,15 +1120,14 @@ export async function processModelResponseAsync<TContext>(
       toolsUsed.push(toolName);
 
       if (
-        output.providerData?.type === 'mcp_approval_request' ||
-        output.name === 'mcp_approval_request'
+        output.providerData?.type === "mcp_approval_request" ||
+        output.name === "mcp_approval_request"
       ) {
-        const providerData =
-          output.providerData as ProviderData.HostedMCPApprovalRequest;
+        const providerData = output.providerData as ProviderData.HostedMCPApprovalRequest;
 
         const mcpServerLabel = providerData.server_label;
         const mcpServerTool = mcpToolMap.get(mcpServerLabel);
-        if (typeof mcpServerTool === 'undefined') {
+        if (typeof mcpServerTool === "undefined") {
           const message = `MCP server (${mcpServerLabel}) not found in Agent (${agent.name})`;
           addErrorToCurrentSpan({
             message,
@@ -1184,10 +1137,10 @@ export async function processModelResponseAsync<TContext>(
         }
         const approvalItem = new RunToolApprovalItem(
           {
-            type: 'hosted_tool_call',
+            type: "hosted_tool_call",
             name: providerData.name,
             id: providerData.id,
-            status: 'in_progress',
+            status: "in_progress",
             providerData,
             ...(output.caller ? { caller: output.caller } : {}),
           },
@@ -1201,16 +1154,16 @@ export async function processModelResponseAsync<TContext>(
           items.push(approvalItem);
         }
       }
-    } else if (output.type === 'reasoning') {
+    } else if (output.type === "reasoning") {
       items.push(new RunReasoningItem(output, agent));
-    } else if (output.type === 'compaction') {
+    } else if (output.type === "compaction") {
       items.push(new RunCompactionItem(output, agent));
-    } else if (output.type === 'computer_call') {
+    } else if (output.type === "computer_call") {
       handleToolCallAction({
         output,
         tool: computerTool,
         agent,
-        errorMessage: 'Model produced computer action without a computer tool.',
+        errorMessage: "Model produced computer action without a computer tool.",
         errorData: { agent_name: agent.name },
         items,
         toolsUsed,
@@ -1220,10 +1173,10 @@ export async function processModelResponseAsync<TContext>(
           computer: resolvedTool,
         }),
       });
-    } else if (output.type === 'shell_call') {
+    } else if (output.type === "shell_call") {
       const resolvedShellTool = ensureToolAvailable(
         shellTool,
-        'Model produced shell action without a shell tool.',
+        "Model produced shell action without a shell tool.",
         { agent_name: agent.name },
       );
       ensureToolCallerAllowed(
@@ -1234,10 +1187,9 @@ export async function processModelResponseAsync<TContext>(
       );
       items.push(new RunToolCallItem(output, agent));
       toolsUsed.push(resolvedShellTool.name);
-      const shellEnvironmentType =
-        resolvedShellTool.environment?.type ?? 'local';
+      const shellEnvironmentType = resolvedShellTool.environment?.type ?? "local";
 
-      if (shellEnvironmentType !== 'local') {
+      if (shellEnvironmentType !== "local") {
         if (isShellCallPendingStatus(output.status)) {
           hasHostedShellCall = true;
         }
@@ -1245,8 +1197,7 @@ export async function processModelResponseAsync<TContext>(
       }
 
       if (!resolvedShellTool.shell) {
-        const message =
-          'Model produced local shell action without a local shell implementation.';
+        const message = "Model produced local shell action without a local shell implementation.";
         addErrorToCurrentSpan({
           message,
           data: { agent_name: agent.name },
@@ -1258,18 +1209,17 @@ export async function processModelResponseAsync<TContext>(
         toolCall: output,
         shell: resolvedShellTool,
       });
-    } else if (output.type === 'shell_call_output') {
+    } else if (output.type === "shell_call_output") {
       items.push(new RunToolCallOutputItem(output, agent, output.output));
       if (hasPendingShellOutputStatus(output)) {
         hasHostedShellCall = true;
       }
-    } else if (output.type === 'apply_patch_call') {
+    } else if (output.type === "apply_patch_call") {
       handleToolCallAction({
         output,
         tool: applyPatchTool,
         agent,
-        errorMessage:
-          'Model produced apply_patch action without an apply_patch tool.',
+        errorMessage: "Model produced apply_patch action without an apply_patch tool.",
         errorData: { agent_name: agent.name },
         items,
         toolsUsed,
@@ -1281,13 +1231,21 @@ export async function processModelResponseAsync<TContext>(
       });
     }
 
-    if (output.type !== 'function_call') {
+    if (output.type !== "function_call") {
       continue;
     }
 
-    const resolved = resolveFunctionOrHandoff(output, handoffMap, functionMap);
-    if (resolved.type === 'not_found') {
-      if (toolNotFoundBehavior !== 'return_error_to_model') {
+    const resolved = await resolveFunctionOrHandoffMaybeMissing(
+      output,
+      handoffMap,
+      functionMap,
+      agent,
+      processingOptions,
+      availableTools,
+      loadedDeferredToolState,
+    );
+    if (resolved.type === "not_found") {
+      if (toolNotFoundBehavior !== "return_error_to_model") {
         throwFunctionToolNotFound(resolved.toolName, agent);
       }
       recordMissingFunctionTool(
@@ -1298,21 +1256,9 @@ export async function processModelResponseAsync<TContext>(
         toolsUsed,
         functionToolsNotFound,
       );
-    } else if (resolved.type === 'handoff') {
-      ensureToolCallerAllowed(
-        output,
-        undefined,
-        resolved.handoff.toolName,
-        agent,
-      );
-      recordHandoffRequest(
-        output,
-        resolved.handoff,
-        agent,
-        items,
-        toolsUsed,
-        runHandoffs,
-      );
+    } else if (resolved.type === "handoff") {
+      ensureToolCallerAllowed(output, undefined, resolved.handoff.toolName, agent);
+      recordHandoffRequest(output, resolved.handoff, agent, items, toolsUsed, runHandoffs);
     } else {
       ensureToolCallerAllowed(
         output,
@@ -1326,13 +1272,8 @@ export async function processModelResponseAsync<TContext>(
         loadedDeferredToolState.loadedToolNames,
         agent,
       );
-      const normalizedToolCall = normalizeFunctionToolCallForStorage(
-        output,
-        resolved.tool,
-      );
-      toolsUsed.push(
-        getFunctionToolQualifiedName(resolved.tool) ?? resolved.tool.name,
-      );
+      const normalizedToolCall = normalizeFunctionToolCallForStorage(output, resolved.tool);
+      toolsUsed.push(getFunctionToolQualifiedName(resolved.tool) ?? resolved.tool.name);
       items.push(new RunToolCallItem(normalizedToolCall, agent));
       runFunctions.push(
         createToolRunFunction({

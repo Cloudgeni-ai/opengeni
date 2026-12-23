@@ -1,6 +1,4 @@
-import { getDefaultModelSettings } from '../defaultModel';
-import { UserError } from '../errors';
-import type { ModelSettings } from '../model';
+import { UserError, getDefaultModelSettings, type ModelSettings } from "@openai/agents-core";
 
 export type ToolExecutionConfig = {
   /**
@@ -16,16 +14,14 @@ export type ToolExecutionConfig = {
   preApprovalInputGuardrails?: boolean;
 };
 
-export type ToolNameCollisionPolicy = 'warn' | 'error';
+export type ToolNameCollisionPolicy = "warn" | "error";
 
 export function validateToolNameCollisionPolicy(
   policy: ToolNameCollisionPolicy | undefined,
 ): ToolNameCollisionPolicy {
-  const resolvedPolicy = policy === undefined ? 'warn' : policy;
-  if (resolvedPolicy !== 'warn' && resolvedPolicy !== 'error') {
-    throw new UserError(
-      'toolNameCollisionPolicy must be either "warn" or "error".',
-    );
+  const resolvedPolicy = policy === undefined ? "warn" : policy;
+  if (resolvedPolicy !== "warn" && resolvedPolicy !== "error") {
+    throw new UserError('toolNameCollisionPolicy must be either "warn" or "error".');
   }
   return resolvedPolicy;
 }
@@ -49,11 +45,11 @@ export function validateToolExecutionConfig(
   const maxConcurrency = config?.maxFunctionToolConcurrency;
   const preApprovalInputGuardrails = config?.preApprovalInputGuardrails;
   if (
-    typeof preApprovalInputGuardrails !== 'undefined' &&
-    typeof preApprovalInputGuardrails !== 'boolean'
+    typeof preApprovalInputGuardrails !== "undefined" &&
+    typeof preApprovalInputGuardrails !== "boolean"
   ) {
     throw new UserError(
-      'toolExecution.preApprovalInputGuardrails must be a boolean when provided.',
+      "toolExecution.preApprovalInputGuardrails must be a boolean when provided.",
     );
   }
   if (maxConcurrency == null) {
@@ -61,7 +57,7 @@ export function validateToolExecutionConfig(
   }
   if (!Number.isInteger(maxConcurrency) || maxConcurrency < 1) {
     throw new UserError(
-      'toolExecution.maxFunctionToolConcurrency must be an integer greater than or equal to 1.',
+      "toolExecution.maxFunctionToolConcurrency must be an integer greater than or equal to 1.",
     );
   }
   return config;

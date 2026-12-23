@@ -1,98 +1,89 @@
-import { z } from 'zod';
-import { randomUUID } from '@openai/agents-core/_shims';
-import { Agent } from './agent';
-import type { Handoff } from './handoff';
-import { getAgentToolSourceAgent } from './agentToolSourceRegistry';
-import { buildAgentIdentityMap } from './runStateIdentity';
-export { buildAgentIdentityMap } from './runStateIdentity';
+import { randomUUID } from "node:crypto";
 import {
+  Agent,
+  RunCompactionItem,
+  RunContext,
+  RunHandoffCallItem,
+  RunHandoffOutputItem,
   RunMessageOutputItem,
-  RunItem,
+  RunReasoningItem,
   RunToolApprovalItem,
   RunToolCallItem,
   RunToolCallOutputItem,
   RunToolSearchCallItem,
   RunToolSearchOutputItem,
-  RunReasoningItem,
-  RunCompactionItem,
-  RunHandoffCallItem,
-  RunHandoffOutputItem,
-} from './items';
-import type { ModelResponse, ModelSettings } from './model';
-import { RunContext } from './runContext';
-import {
-  extractOutputItemsFromRunItems,
-  getTurnInput,
-  type ReasoningItemIdPolicy,
-} from './runner/items';
-import { AgentToolUseTracker } from './runner/toolUseTracker';
-import { nextStepSchema, NextStep } from './runner/steps';
-import { createToolRunFunction, type ProcessedResponse } from './runner/types';
-import { hasBlockedOutputExecutionEffect } from './runner/blockedOutputPersistence';
-import type { AgentSpanData, Span } from './tracing/spans';
-import { SystemError, UserError } from './errors';
-import { getGlobalTraceProvider } from './tracing/provider';
-import { Usage } from './usage';
-import { Trace } from './tracing/traces';
-import { getCurrentTrace } from './tracing';
-import logger from './logger';
-import * as protocol from './types/protocol';
-import { AgentInputItem, UnknownContext } from './types';
+  SystemError,
+  Trace,
+  Usage,
+  UserError,
+  getClientToolSearchExecutor,
+  getCurrentTrace,
+  getGlobalTraceProvider,
+  protocol,
+  type AgentInputItem,
+  type AgentToolInvocation,
+  type ApplyPatchTool,
+  type FunctionTool,
+  type Handoff,
+  type HostedMCPTool,
+  type InputGuardrailResult,
+  type ModelResponse,
+  type ModelSettings,
+  type OutputGuardrailResult,
+  type RunItem,
+  type ShellTool,
+  type Tool,
+  type ToolInputGuardrailResult,
+  type ToolOutputGuardrailResult,
+  type UnknownContext,
+} from "@openai/agents-core";
 import {
   SANDBOX_SESSION_STATE_VERSION,
   SUPPORTED_SANDBOX_SESSION_STATE_VERSIONS,
-} from './sandbox/session';
-import type { InputGuardrailResult, OutputGuardrailResult } from './guardrail';
-import type {
-  ToolInputGuardrailResult,
-  ToolOutputGuardrailResult,
-} from './toolGuardrail';
-import { safeExecute } from './utils/safeExecute';
-import {
-  getClientToolSearchExecutor,
-  getToolSearchRuntimeRoutingKey,
-  HostedMCPTool,
-  FunctionTool,
-  ShellTool,
-  ApplyPatchTool,
-  Tool,
-} from './tool';
-import type { AgentToolInvocation } from './agentToolInvocation';
-import {
+  buildAgentIdentityMap,
   buildFunctionToolLookupMap,
-  type FunctionToolLookupKey,
-  getFunctionToolLookupKey,
+  getAgentToolSourceAgent,
   getFunctionToolLegacyStateKeyFromStateKey,
+  getFunctionToolLookupKey,
   getFunctionToolQualifiedName,
   getFunctionToolStateKey,
   getFunctionToolStateKeyForCall,
   getFunctionToolStateKeyForResolvedCall,
   getFunctionToolStateKeys,
-  getToolCallNamespace,
+  getSerializedApplyPatchToolPlaceholder,
+  getSerializedComputerToolPlaceholder,
+  getSerializedFunctionToolPlaceholder,
+  getSerializedShellToolPlaceholder,
   getToolCallDisplayName,
-  resolveFunctionToolCall,
-} from './toolIdentity';
-import {
+  getToolCallNamespace,
   getToolSearchExecution,
   getToolSearchOutputReplacementKey,
   getToolSearchProviderCallId,
+  getToolSearchRuntimeRoutingKey,
+  logger,
+  resolveFunctionToolCall,
   resolveToolSearchCallId,
-} from './utils/toolSearch';
+  safeExecute,
+  type AgentSpanData,
+  type FunctionToolLookupKey,
+  type Span,
+} from "@openai/agents-core/internal";
+import { z } from "zod";
+export { buildAgentIdentityMap };
+import { extractOutputItemsFromRunItems, getTurnInput, type ReasoningItemIdPolicy } from "./items";
+import { AgentToolUseTracker } from "./toolUseTracker";
+import { nextStepSchema, NextStep } from "./steps";
+import { createToolRunFunction, type ProcessedResponse } from "./types";
+import { hasBlockedOutputExecutionEffect } from "./blockedOutputPersistence";
 import {
   executeCustomClientToolSearch,
   filterEnabledToolSearchRuntimeTools,
   getClientToolSearchHelper,
   registerRuntimeToolSearchTools,
   validateClientToolSearchSupport,
-} from './runner/toolSearch';
-import { resolveModelVisibleToolNameCollisions } from './runner/modelPreparation';
-import { ensureToolCallerAllowed } from './runner/toolCaller';
-import {
-  getSerializedApplyPatchToolPlaceholder,
-  getSerializedComputerToolPlaceholder,
-  getSerializedFunctionToolPlaceholder,
-  getSerializedShellToolPlaceholder,
-} from './sandbox/runtime/toolRehydration';
+} from "./toolSearch";
+import { resolveModelVisibleToolNameCollisions } from "./modelPreparation";
+import { ensureToolCallerAllowed } from "./toolCaller";
 
 /**
  * The schema version of the serialized run state. This is used to ensure that the serialized
@@ -128,42 +119,56 @@ import {
  * - 1.17: Adds durable local tool execution provenance and blocked-output session
  *   persistence bookkeeping.
  */
-export const CURRENT_SCHEMA_VERSION = '1.17' as const;
+export const CURRENT_SCHEMA_VERSION = "1.17" as const;
 const SUPPORTED_SCHEMA_VERSIONS = [
-  '1.0',
-  '1.1',
-  '1.2',
-  '1.3',
-  '1.4',
-  '1.5',
-  '1.6',
-  '1.7',
-  '1.8',
-  '1.9',
-  '1.10',
-  '1.11',
-  '1.12',
-  '1.13',
-  '1.14',
-  '1.15',
-  '1.16',
+  "1.0",
+  "1.1",
+  "1.2",
+  "1.3",
+  "1.4",
+  "1.5",
+  "1.6",
+  "1.7",
+  "1.8",
+  "1.9",
+  "1.10",
+  "1.11",
+  "1.12",
+  "1.13",
+  "1.14",
+  "1.15",
+  "1.16",
   CURRENT_SCHEMA_VERSION,
 ] as const;
 type SupportedSchemaVersion = (typeof SUPPORTED_SCHEMA_VERSIONS)[number];
 const $schemaVersion = z.enum(SUPPORTED_SCHEMA_VERSIONS);
 
-function schemaVersionSupportsV116State(
-  schemaVersion: SupportedSchemaVersion,
-): boolean {
-  return schemaVersion === '1.16' || schemaVersion === CURRENT_SCHEMA_VERSION;
+function schemaVersionSupportsV116State(schemaVersion: SupportedSchemaVersion): boolean {
+  return schemaVersion === "1.16" || schemaVersion === CURRENT_SCHEMA_VERSION;
 }
 
-type ContextOverrideStrategy = 'merge' | 'replace';
+type ContextOverrideStrategy = "merge" | "replace";
+export type ClientToolSearchRehydration = "execute" | "preserve_history";
+export type RunStateDeserializationOptions = {
+  /**
+   * Controls how serialized client tool_search outputs recover executable tools.
+   * `execute` preserves the default SDK behavior and reruns each custom search
+   * callback. `preserve_history` never reruns historical callbacks and instead
+   * rebinds matching tools from the current configured agent catalog. Historical
+   * tools that are no longer configured remain history only.
+   */
+  clientToolSearchRehydration?: ClientToolSearchRehydration;
+  /**
+   * Same resolver as live processModelResponse. Used when a pending function
+   * call is not on the configured Agent list after catalog preparation.
+   */
+  resolveMissingFunctionTool?: ResolveMissingFunctionTool;
+};
 
 const pendingSessionHistoryTransactionSchema = z
   .object({
     operationId: z.string().min(1),
-    transactionKind: z.enum(['blocked_append', 'accepted_replace']),
+    transactionKind: z.enum(["blocked_append", "accepted_replace"]),
     runItemIndexes: z.array(z.number().int().min(0)),
     replaceRunItemIndexes: z.array(z.number().int().min(0)),
     alreadyPersistedCount: z.number().int().min(0),
@@ -172,11 +177,9 @@ const pendingSessionHistoryTransactionSchema = z
   })
   .strict();
 
-type PendingSessionHistoryTransaction = z.infer<
-  typeof pendingSessionHistoryTransactionSchema
->;
+type PendingSessionHistoryTransaction = z.infer<typeof pendingSessionHistoryTransactionSchema>;
 
-type RunStateContextOverrideOptions<TContext> = {
+type RunStateContextOverrideOptions<TContext> = RunStateDeserializationOptions & {
   contextOverride?: RunContext<TContext>;
   contextStrategy?: ContextOverrideStrategy;
 };
@@ -188,7 +191,7 @@ const serializedAgentSchema = z.object({
 type SerializedAgentReference = z.infer<typeof serializedAgentSchema>;
 
 const serializedSpanBase = z.object({
-  object: z.literal('trace.span'),
+  object: z.literal("trace.span"),
   id: z.string(),
   trace_id: z.string(),
   parent_id: z.string().nullable(),
@@ -207,11 +210,9 @@ type SerializedSpanType = z.infer<typeof serializedSpanBase> & {
   previous_span?: SerializedSpanType;
 };
 
-const SerializedSpan: z.ZodType<SerializedSpanType> = serializedSpanBase.extend(
-  {
-    previous_span: z.lazy(() => SerializedSpan).optional(),
-  },
-);
+const SerializedSpan: z.ZodType<SerializedSpanType> = serializedSpanBase.extend({
+  previous_span: z.lazy(() => SerializedSpan).optional(),
+});
 
 const requestUsageSchema = z.object({
   inputTokens: z.number(),
@@ -240,29 +241,29 @@ const modelResponseSchema = z.object({
   providerData: z.record(z.string(), z.any()).optional(),
 });
 
-const itemSchema = z.discriminatedUnion('type', [
+const itemSchema = z.discriminatedUnion("type", [
   z.object({
-    type: z.literal('message_output_item'),
+    type: z.literal("message_output_item"),
     rawItem: protocol.AssistantMessageItem,
     agent: serializedAgentSchema,
   }),
   z.object({
-    type: z.literal('tool_search_call_item'),
+    type: z.literal("tool_search_call_item"),
     rawItem: protocol.ToolSearchCallItem,
     agent: serializedAgentSchema,
   }),
   z.object({
-    type: z.literal('tool_search_output_item'),
+    type: z.literal("tool_search_output_item"),
     rawItem: protocol.ToolSearchOutputItem,
     agent: serializedAgentSchema,
   }),
   z.object({
-    type: z.literal('tool_call_item'),
+    type: z.literal("tool_call_item"),
     rawItem: protocol.ToolCallItem.or(protocol.HostedToolCallItem),
     agent: serializedAgentSchema,
   }),
   z.object({
-    type: z.literal('tool_call_output_item'),
+    type: z.literal("tool_call_output_item"),
     rawItem: protocol.FunctionCallResultItem.or(protocol.ComputerCallResultItem)
       .or(protocol.ShellCallResultItem)
       .or(protocol.ApplyPatchCallResultItem)
@@ -270,31 +271,31 @@ const itemSchema = z.discriminatedUnion('type', [
     agent: serializedAgentSchema,
     output: z.string(),
     customData: z.record(z.string(), z.any()).optional(),
-    executionStatus: z.literal('executed').optional(),
+    executionStatus: z.literal("executed").optional(),
   }),
   z.object({
-    type: z.literal('reasoning_item'),
+    type: z.literal("reasoning_item"),
     rawItem: protocol.ReasoningItem,
     agent: serializedAgentSchema,
   }),
   z.object({
-    type: z.literal('compaction_item'),
+    type: z.literal("compaction_item"),
     rawItem: protocol.CompactionItem,
     agent: serializedAgentSchema,
   }),
   z.object({
-    type: z.literal('handoff_call_item'),
+    type: z.literal("handoff_call_item"),
     rawItem: protocol.FunctionCallItem,
     agent: serializedAgentSchema,
   }),
   z.object({
-    type: z.literal('handoff_output_item'),
+    type: z.literal("handoff_output_item"),
     rawItem: protocol.FunctionCallResultItem,
     sourceAgent: serializedAgentSchema,
     targetAgent: serializedAgentSchema,
   }),
   z.object({
-    type: z.literal('tool_approval_item'),
+    type: z.literal("tool_approval_item"),
     rawItem: protocol.FunctionCallItem.or(protocol.HostedToolCallItem)
       .or(protocol.ComputerUseCallItem)
       .or(protocol.ShellCallItem)
@@ -306,7 +307,7 @@ const itemSchema = z.discriminatedUnion('type', [
 ]);
 
 const serializedTraceSchema = z.object({
-  object: z.literal('trace'),
+  object: z.literal("trace"),
   id: z.string(),
   workflow_name: z.string(),
   group_id: z.string().nullable(),
@@ -318,9 +319,10 @@ const serializedTraceSchema = z.object({
 
 const sandboxSessionStateEnvelopeSchema = z.object({
   version: z.union(
-    SUPPORTED_SANDBOX_SESSION_STATE_VERSIONS.map((version) =>
-      z.literal(version),
-    ) as [z.ZodLiteral<1>, z.ZodLiteral<typeof SANDBOX_SESSION_STATE_VERSION>],
+    SUPPORTED_SANDBOX_SESSION_STATE_VERSIONS.map((version) => z.literal(version)) as [
+      z.ZodLiteral<1>,
+      z.ZodLiteral<typeof SANDBOX_SESSION_STATE_VERSION>,
+    ],
   ),
   backendId: z.string(),
   manifest: z.record(z.string(), z.any()),
@@ -401,7 +403,7 @@ const serializedProcessedResponseSchema = z.object({
         requestItem: z.object({
           // protocol.HostedToolCallItem
           rawItem: z.object({
-            type: z.literal('hosted_tool_call'),
+            type: z.literal("hosted_tool_call"),
             name: z.string(),
             arguments: z.string().optional(),
             status: z.string().optional(),
@@ -413,8 +415,8 @@ const serializedProcessedResponseSchema = z.object({
         }),
         // HostedMCPTool
         mcpTool: z.object({
-          type: z.literal('hosted_tool'),
-          name: z.literal('hosted_mcp'),
+          type: z.literal("hosted_tool"),
+          name: z.literal("hosted_mcp"),
           providerData: z.record(z.string(), z.any()),
         }),
       }),
@@ -427,13 +429,13 @@ const guardrailFunctionOutputSchema = z.object({
   outputInfo: z.any(),
 });
 
-const toolGuardrailBehaviorSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('allow') }),
+const toolGuardrailBehaviorSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("allow") }),
   z.object({
-    type: z.literal('rejectContent'),
+    type: z.literal("rejectContent"),
     message: z.string(),
   }),
-  z.object({ type: z.literal('throwException') }),
+  z.object({ type: z.literal("throwException") }),
 ]);
 
 const toolGuardrailFunctionOutputSchema = z.object({
@@ -442,13 +444,13 @@ const toolGuardrailFunctionOutputSchema = z.object({
 });
 
 const toolGuardrailMetadataSchema = z.object({
-  type: z.union([z.literal('tool_input'), z.literal('tool_output')]),
+  type: z.union([z.literal("tool_input"), z.literal("tool_output")]),
   name: z.string(),
 });
 
 const inputGuardrailResultSchema = z.object({
   guardrail: z.object({
-    type: z.literal('input'),
+    type: z.literal("input"),
     name: z.string(),
   }),
   output: guardrailFunctionOutputSchema,
@@ -456,7 +458,7 @@ const inputGuardrailResultSchema = z.object({
 
 const outputGuardrailResultSchema = z.object({
   guardrail: z.object({
-    type: z.literal('output'),
+    type: z.literal("output"),
     name: z.string(),
   }),
   agentOutput: z.any(),
@@ -466,14 +468,14 @@ const outputGuardrailResultSchema = z.object({
 
 const toolInputGuardrailResultSchema = z.object({
   guardrail: toolGuardrailMetadataSchema.extend({
-    type: z.literal('tool_input'),
+    type: z.literal("tool_input"),
   }),
   output: toolGuardrailFunctionOutputSchema,
 });
 
 const toolOutputGuardrailResultSchema = z.object({
   guardrail: toolGuardrailMetadataSchema.extend({
-    type: z.literal('tool_output'),
+    type: z.literal("tool_output"),
   }),
   output: toolGuardrailFunctionOutputSchema,
 });
@@ -489,24 +491,19 @@ const canonicalFunctionToolStateKeySchema = z
   .string()
   .refine(
     (value) => getFunctionToolLegacyStateKeyFromStateKey(value) !== undefined,
-    'Function approval keys must use a canonical category-aware identity.',
+    "Function approval keys must use a canonical category-aware identity.",
   );
 
 const functionApprovalsSchema = z.array(
   z.object({
     agentIdentity: z.string(),
-    approvals: z.record(
-      canonicalFunctionToolStateKeySchema,
-      approvalRecordSchema,
-    ),
+    approvals: z.record(canonicalFunctionToolStateKeySchema, approvalRecordSchema),
   }),
 );
 
 const functionApprovalContextSchema = z.object({
   functionApprovals: functionApprovalsSchema.optional(),
-  legacyFunctionApprovals: z
-    .record(z.string(), approvalRecordSchema)
-    .optional(),
+  legacyFunctionApprovals: z.record(z.string(), approvalRecordSchema).optional(),
 });
 
 export const SerializedRunState = z.object({
@@ -519,54 +516,41 @@ export const SerializedRunState = z.object({
     usage: usageSchema,
     approvals: z.record(z.string(), approvalRecordSchema),
     functionApprovals: functionApprovalsSchema.optional(),
-    legacyFunctionApprovals: z
-      .record(z.string(), approvalRecordSchema)
-      .optional(),
+    legacyFunctionApprovals: z.record(z.string(), approvalRecordSchema).optional(),
     context: z.record(z.string(), z.any()),
     toolInput: z.any().optional(),
   }),
   toolUseTracker: z.record(z.string(), z.array(z.string())),
   maxTurns: z.number().nullable(),
+  historyOwnership: z.enum(["sdk", "external"]).optional(),
   currentAgentSpan: SerializedSpan.nullable().optional(),
   noActiveAgentRun: z.boolean(),
   inputGuardrailResults: z.array(inputGuardrailResultSchema),
   outputGuardrailResults: z.array(outputGuardrailResultSchema),
-  toolInputGuardrailResults: z
-    .array(toolInputGuardrailResultSchema)
-    .optional()
-    .default([]),
-  toolOutputGuardrailResults: z
-    .array(toolOutputGuardrailResultSchema)
-    .optional()
-    .default([]),
+  toolInputGuardrailResults: z.array(toolInputGuardrailResultSchema).optional().default([]),
+  toolOutputGuardrailResults: z.array(toolOutputGuardrailResultSchema).optional().default([]),
   currentTurnInProgress: z.boolean().optional(),
   currentStep: nextStepSchema.optional(),
   lastModelResponse: modelResponseSchema.optional(),
   generatedItems: z.array(itemSchema),
   pendingAgentToolRuns: z.record(z.string(), z.string()).optional().default({}),
-  pendingAgentToolRunAliases: z
-    .record(z.string(), z.string())
-    .optional()
-    .default({}),
+  pendingAgentToolRunAliases: z.record(z.string(), z.string()).optional().default({}),
   lastProcessedResponse: serializedProcessedResponseSchema.optional(),
   currentTurnPersistedItemCount: z.number().int().min(0).optional(),
-  currentTurnDeferredSessionItemIndexes: z
-    .array(z.number().int().min(0))
-    .optional(),
+  currentTurnDeferredSessionItemIndexes: z.array(z.number().int().min(0)).optional(),
   currentTurnBlockedSessionStartIndex: z.number().int().min(0).optional(),
   currentTurnExecutedWithSessionBinding: z.literal(true).optional(),
   currentTurnSessionInputItems: z.array(protocol.ModelItem).optional(),
-  pendingSessionHistoryTransaction:
-    pendingSessionHistoryTransactionSchema.optional(),
+  pendingSessionHistoryTransaction: pendingSessionHistoryTransactionSchema.optional(),
   pendingLegacyCompactionSessionItems: z.array(protocol.ModelItem).optional(),
   conversationId: z.string().optional(),
   previousResponseId: z.string().optional(),
-  reasoningItemIdPolicy: z.enum(['preserve', 'omit']).optional(),
+  reasoningItemIdPolicy: z.enum(["preserve", "omit"]).optional(),
   trace: serializedTraceSchema.nullable(),
   sandbox: sandboxStateSchema.optional(),
 });
 
-export type FinalOutputSource = 'error_handler' | 'turn_resolution';
+export type FinalOutputSource = "error_handler" | "turn_resolution";
 
 type ToolSearchRuntimeToolEntry<TContext = UnknownContext> = {
   order: number;
@@ -619,6 +603,16 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
    * Responses from the model so far.
    */
   public _modelResponses: ModelResponse[];
+  /**
+   * Monotonic number of model responses observed, independent of retention.
+   */
+  public _modelResponseCount: number;
+  /**
+   * Controls whether raw response history retains every response or only the
+   * latest response. Generated items and aggregate usage are unaffected.
+   */
+  public _modelResponseRetention: "all" | "last";
+  public _historyOwnership: "sdk" | "external";
   /**
    * Conversation identifier when the server manages conversation history.
    */
@@ -698,18 +692,15 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
   /**
    * Effective reasoning-item ID policy frozen for the current transaction-aware session turn.
    */
-  public _currentTurnSessionReasoningItemIdPolicy:
-    ReasoningItemIdPolicy | undefined;
+  public _currentTurnSessionReasoningItemIdPolicy: ReasoningItemIdPolicy | undefined;
   /**
    * Normalized session input frozen before the current transaction-aware model request.
    */
-  public _currentTurnSessionHistoryTransactionInputItems:
-    AgentInputItem[] | undefined;
+  public _currentTurnSessionHistoryTransactionInputItems: AgentInputItem[] | undefined;
   /**
    * Whether the current live batch may later replace its sparse suffix with accepted output.
    */
-  public _currentTurnSessionHistoryTransactionCanReplaceAcceptedOutput:
-    boolean | undefined;
+  public _currentTurnSessionHistoryTransactionCanReplaceAcceptedOutput: boolean | undefined;
   /**
    * Current step reconstructed from serialized state. This reference is not serialized and is
    * cleared implicitly when the live runner installs another step.
@@ -724,8 +715,7 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
    * generated-item indexes, operation identity, and post-commit bookkeeping remain stable across
    * retries on the same live RunState; input stays in the separately frozen current-turn snapshot.
    */
-  public _pendingSessionHistoryTransaction:
-    PendingSessionHistoryTransaction | undefined;
+  public _pendingSessionHistoryTransaction: PendingSessionHistoryTransaction | undefined;
   /**
    * Compaction marker and persisted suffix that an ordinary session must reconcile once after a
    * pre-1.16 snapshot is restored. The field remains serialized until reconciliation succeeds.
@@ -771,8 +761,7 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
   /**
    * Parsed model response after applying guardrails and tools.
    */
-  public _lastProcessedResponse: ProcessedResponse<TContext> | undefined =
-    undefined;
+  public _lastProcessedResponse: ProcessedResponse<TContext> | undefined = undefined;
   /**
    * Trace associated with this run if tracing is enabled.
    */
@@ -795,11 +784,23 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
     originalInput: string | AgentInputItem[],
     startingAgent: TAgent,
     maxTurns: number | null,
+    options: {
+      historyOwnership?: "sdk" | "external";
+      modelResponseRetention?: "all" | "last";
+    } = {},
   ) {
     this._context = context;
+    this._historyOwnership = options.historyOwnership ?? "sdk";
     this._agentToolInvocation = undefined;
-    this._originalInput = structuredClone(originalInput);
+    this._originalInput =
+      options.historyOwnership === "external" && Array.isArray(originalInput)
+        ? [...originalInput]
+        : options.historyOwnership === "external"
+          ? originalInput
+          : structuredClone(originalInput);
     this._modelResponses = [];
+    this._modelResponseCount = 0;
+    this._modelResponseRetention = options.modelResponseRetention ?? "all";
     this._currentAgentSpan = undefined;
     this._currentAgent = startingAgent;
     this.#startingAgent = startingAgent;
@@ -814,8 +815,7 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
     this._currentTurnSessionHistoryTransactionSessionId = undefined;
     this._currentTurnSessionReasoningItemIdPolicy = undefined;
     this._currentTurnSessionHistoryTransactionInputItems = undefined;
-    this._currentTurnSessionHistoryTransactionCanReplaceAcceptedOutput =
-      undefined;
+    this._currentTurnSessionHistoryTransactionCanReplaceAcceptedOutput = undefined;
     this._serializedCurrentStep = undefined;
     this._sessionHistoryTransactionId = randomUUID();
     this._pendingSessionHistoryTransaction = undefined;
@@ -831,10 +831,7 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
   /**
    * Updates server-managed conversation identifiers as a single operation.
    */
-  public setConversationContext(
-    conversationId?: string,
-    previousResponseId?: string,
-  ): void {
+  public setConversationContext(conversationId?: string, previousResponseId?: string): void {
     this._conversationId = conversationId;
     this._previousResponseId = previousResponseId;
   }
@@ -844,6 +841,27 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
    */
   public setReasoningItemIdPolicy(policy?: ReasoningItemIdPolicy): void {
     this._reasoningItemIdPolicy = policy;
+  }
+
+  public setModelResponseRetention(retention: "all" | "last"): void {
+    this._modelResponseRetention = retention;
+    if (retention === "last" && this._modelResponses.length > 1) {
+      this._modelResponses.splice(0, this._modelResponses.length - 1);
+    }
+  }
+
+  public recordModelResponse(response: ModelResponse): void {
+    this._modelResponseCount += 1;
+    if (this._modelResponseRetention === "last") {
+      if (this._modelResponses.length === 0) {
+        this._modelResponses.push(response);
+      } else {
+        this._modelResponses[0] = response;
+        this._modelResponses.length = 1;
+      }
+      return;
+    }
+    this._modelResponses.push(response);
   }
 
   /**
@@ -931,8 +949,7 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
     return entry.tools.filter((tool) => {
       const routingKey = getToolSearchRuntimeRoutingKey(tool);
       return (
-        typeof routingKey === 'string' &&
-        runtimeState.routedOwners.get(routingKey)?.entry === entry
+        typeof routingKey === "string" && runtimeState.routedOwners.get(routingKey)?.entry === entry
       );
     });
   }
@@ -945,9 +962,7 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
 
     return [...runtimeState.routedOwners.values()]
       .sort(
-        (left, right) =>
-          left.entry.order - right.entry.order ||
-          left.toolIndex - right.toolIndex,
+        (left, right) => left.entry.order - right.entry.order || left.toolIndex - right.toolIndex,
       )
       .map((owner) => owner.tool);
   }
@@ -981,10 +996,7 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
     if (count <= 0) {
       return;
     }
-    this._currentTurnPersistedItemCount = Math.max(
-      0,
-      this._currentTurnPersistedItemCount - count,
-    );
+    this._currentTurnPersistedItemCount = Math.max(0, this._currentTurnPersistedItemCount - count);
   }
 
   /**
@@ -997,6 +1009,7 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
       this._originalInput,
       this._generatedItems,
       this._reasoningItemIdPolicy,
+      this._historyOwnership,
     );
   }
 
@@ -1004,37 +1017,28 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
    * Returns all interruptions if the current step is an interruption otherwise returns an empty array.
    */
   getInterruptions(): RunToolApprovalItem[] {
-    if (this._currentStep?.type !== 'next_step_interruption') {
+    if (this._currentStep?.type !== "next_step_interruption") {
       return [];
     }
     const interruptions = this._currentStep.data.interruptions;
-    return Array.isArray(interruptions)
-      ? (interruptions as RunToolApprovalItem[])
-      : [];
+    return Array.isArray(interruptions) ? (interruptions as RunToolApprovalItem[]) : [];
   }
 
   private getPendingAgentToolRunKey(toolName: string, callId: string): string {
     return `${toolName}:${callId}`;
   }
 
-  private resolvePendingAgentToolRunKey(
-    toolName: string,
-    callId: string,
-  ): string {
+  private resolvePendingAgentToolRunKey(toolName: string, callId: string): string {
     const key = this.getPendingAgentToolRunKey(toolName, callId);
     return this._pendingAgentToolRunAliases.get(key) ?? key;
   }
 
   getPendingAgentToolRun(toolName: string, callId: string): string | undefined {
-    return this._pendingAgentToolRuns.get(
-      this.resolvePendingAgentToolRunKey(toolName, callId),
-    );
+    return this._pendingAgentToolRuns.get(this.resolvePendingAgentToolRunKey(toolName, callId));
   }
 
   hasPendingAgentToolRun(toolName: string, callId: string): boolean {
-    return this._pendingAgentToolRuns.has(
-      this.resolvePendingAgentToolRunKey(toolName, callId),
-    );
+    return this._pendingAgentToolRuns.has(this.resolvePendingAgentToolRunKey(toolName, callId));
   }
 
   setPendingAgentToolRun(
@@ -1131,9 +1135,7 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
    * intentionally need to migrate a run along with its tracing credentials (e.g., to
    * rehydrate in a separate process that lacks the original environment variables).
    */
-  toJSON(
-    options: { includeTracingApiKey?: boolean } = {},
-  ): z.infer<typeof SerializedRunState> {
+  toJSON(options: { includeTracingApiKey?: boolean } = {}): z.infer<typeof SerializedRunState> {
     const agentIdentity = buildAgentIdentityMap(this.#startingAgent);
 
     const includeTracingApiKey = options.includeTracingApiKey === true;
@@ -1141,10 +1143,7 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
     const output = {
       $schemaVersion: CURRENT_SCHEMA_VERSION,
       currentTurn: this._currentTurn,
-      currentAgent: serializeAgentReference(
-        this._currentAgent,
-        agentIdentity.byAgent,
-      ),
+      currentAgent: serializeAgentReference(this._currentAgent, agentIdentity.byAgent),
       originalInput: this._originalInput as any,
       modelResponses: this._modelResponses.map((response) => {
         return {
@@ -1155,19 +1154,16 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
             totalTokens: response.usage.totalTokens,
             inputTokensDetails: response.usage.inputTokensDetails,
             outputTokensDetails: response.usage.outputTokensDetails,
-            ...(response.usage.requestUsageEntries &&
-            response.usage.requestUsageEntries.length > 0
+            ...(response.usage.requestUsageEntries && response.usage.requestUsageEntries.length > 0
               ? {
-                  requestUsageEntries: response.usage.requestUsageEntries.map(
-                    (entry) => ({
-                      inputTokens: entry.inputTokens,
-                      outputTokens: entry.outputTokens,
-                      totalTokens: entry.totalTokens,
-                      inputTokensDetails: entry.inputTokensDetails,
-                      outputTokensDetails: entry.outputTokensDetails,
-                      ...(entry.endpoint ? { endpoint: entry.endpoint } : {}),
-                    }),
-                  ),
+                  requestUsageEntries: response.usage.requestUsageEntries.map((entry) => ({
+                    inputTokens: entry.inputTokens,
+                    outputTokens: entry.outputTokens,
+                    totalTokens: entry.totalTokens,
+                    inputTokensDetails: entry.inputTokensDetails,
+                    outputTokensDetails: entry.outputTokensDetails,
+                    ...(entry.endpoint ? { endpoint: entry.endpoint } : {}),
+                  })),
                 }
               : {}),
           },
@@ -1182,6 +1178,7 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
         agentIdentityKeys: agentIdentity.byAgent,
       }),
       maxTurns: this._maxTurns,
+      historyOwnership: this._historyOwnership,
       currentAgentSpan: this._currentAgentSpan?.toJSON() as any,
       noActiveAgentRun: this._noActiveAgentRun,
       currentTurnInProgress: this._currentTurnInProgress,
@@ -1192,71 +1189,47 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
       })),
       toolInputGuardrailResults: this._toolInputGuardrailResults,
       toolOutputGuardrailResults: this._toolOutputGuardrailResults,
-      currentStep: serializeCurrentStep(
-        this._currentStep,
-        agentIdentity.byAgent,
-      ) as any,
+      currentStep: serializeCurrentStep(this._currentStep, agentIdentity.byAgent) as any,
       lastModelResponse: this._lastTurnResponse as any,
       generatedItems: this._generatedItems.map(
         (item) => serializeRunItem(item, agentIdentity.byAgent) as any,
       ),
-      pendingAgentToolRuns: Object.fromEntries(
-        this._pendingAgentToolRuns.entries(),
-      ),
-      pendingAgentToolRunAliases: Object.fromEntries(
-        this._pendingAgentToolRunAliases.entries(),
-      ),
+      pendingAgentToolRuns: Object.fromEntries(this._pendingAgentToolRuns.entries()),
+      pendingAgentToolRunAliases: Object.fromEntries(this._pendingAgentToolRunAliases.entries()),
       currentTurnPersistedItemCount: this._currentTurnPersistedItemCount,
       currentTurnDeferredSessionItemIndexes:
         this._currentTurnDeferredSessionItemIndexes.size > 0
-          ? [...this._currentTurnDeferredSessionItemIndexes].sort(
-              (left, right) => left - right,
-            )
+          ? [...this._currentTurnDeferredSessionItemIndexes].sort((left, right) => left - right)
           : undefined,
-      currentTurnBlockedSessionStartIndex:
-        this._currentTurnBlockedSessionStartIndex,
+      currentTurnBlockedSessionStartIndex: this._currentTurnBlockedSessionStartIndex,
       currentTurnExecutedWithSessionBinding:
         this._currentTurnSessionHistoryTransactionSessionId !== undefined &&
-        hasBlockedOutputExecutionEffect(
-          this._generatedItems,
-          this._currentTurnPersistedItemCount,
-        )
+        hasBlockedOutputExecutionEffect(this._generatedItems, this._currentTurnPersistedItemCount)
           ? true
           : undefined,
       currentTurnSessionInputItems:
         this._currentTurnSessionHistoryTransactionSessionId === undefined &&
         this._currentTurnSessionHistoryTransactionInputItems !== undefined &&
         this._currentTurnSessionHistoryTransactionInputItems.length > 0 &&
-        hasBlockedOutputExecutionEffect(
-          this._generatedItems,
-          this._currentTurnPersistedItemCount,
-        )
+        hasBlockedOutputExecutionEffect(this._generatedItems, this._currentTurnPersistedItemCount)
           ? this._currentTurnSessionHistoryTransactionInputItems
           : undefined,
       pendingSessionHistoryTransaction: this._pendingSessionHistoryTransaction,
-      pendingLegacyCompactionSessionItems:
-        this._pendingLegacyCompactionSessionItems,
+      pendingLegacyCompactionSessionItems: this._pendingLegacyCompactionSessionItems,
       lastProcessedResponse: this._lastProcessedResponse
-        ? (serializeProcessedResponse(
-            this._lastProcessedResponse,
-            agentIdentity.byAgent,
-          ) as any)
+        ? (serializeProcessedResponse(this._lastProcessedResponse, agentIdentity.byAgent) as any)
         : undefined,
       conversationId: this._conversationId,
       previousResponseId: this._previousResponseId,
       reasoningItemIdPolicy: this._reasoningItemIdPolicy,
-      trace: this._trace
-        ? (this._trace.toJSON({ includeTracingApiKey }) as any)
-        : null,
+      trace: this._trace ? (this._trace.toJSON({ includeTracingApiKey }) as any) : null,
       sandbox: this._sandbox,
     };
 
     // parsing the schema to ensure the output is valid for reparsing
     const parsed = SerializedRunState.safeParse(output);
     if (!parsed.success) {
-      throw new SystemError(
-        `Failed to serialize run state. ${parsed.error.message}`,
-      );
+      throw new SystemError(`Failed to serialize run state. ${parsed.error.message}`);
     }
 
     return parsed.data;
@@ -1283,27 +1256,30 @@ export class RunState<TContext, TAgent extends Agent<any, any>> {
   static async fromString<TContext, TAgent extends Agent<any, any>>(
     initialAgent: TAgent,
     str: string,
+    options: RunStateDeserializationOptions = {},
   ): Promise<RunState<TContext, TAgent>> {
-    return buildRunStateFromString(initialAgent, str);
+    return buildRunStateFromString(initialAgent, str, {
+      clientToolSearchRehydration: options.clientToolSearchRehydration,
+      resolveMissingFunctionTool: options.resolveMissingFunctionTool,
+    });
   }
 
   static async fromStringWithContext<TContext, TAgent extends Agent<any, any>>(
     initialAgent: TAgent,
     str: string,
     context: RunContext<TContext>,
-    options: { contextStrategy?: ContextOverrideStrategy } = {},
+    options: RunStateDeserializationOptions & { contextStrategy?: ContextOverrideStrategy } = {},
   ): Promise<RunState<TContext, TAgent>> {
     return buildRunStateFromString(initialAgent, str, {
       contextOverride: context,
       contextStrategy: options.contextStrategy,
+      clientToolSearchRehydration: options.clientToolSearchRehydration,
+      resolveMissingFunctionTool: options.resolveMissingFunctionTool,
     });
   }
 }
 
-async function buildRunStateFromString<
-  TContext,
-  TAgent extends Agent<any, any>,
->(
+async function buildRunStateFromString<TContext, TAgent extends Agent<any, any>>(
   initialAgent: TAgent,
   str: string,
   options: RunStateContextOverrideOptions<TContext> = {},
@@ -1317,30 +1293,17 @@ async function buildRunStateFromString<
 
   const currentSchemaVersion = jsonResult.$schemaVersion;
   if (!currentSchemaVersion) {
-    throw new UserError('Run state is missing schema version');
+    throw new UserError("Run state is missing schema version");
   }
-  if (
-    !SUPPORTED_SCHEMA_VERSIONS.includes(
-      currentSchemaVersion as SupportedSchemaVersion,
-    )
-  ) {
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(currentSchemaVersion as SupportedSchemaVersion)) {
     throw new UserError(
       `Run state schema version ${currentSchemaVersion} is not supported. Please use version ${CURRENT_SCHEMA_VERSION}.`,
     );
   }
-  validateFunctionApprovalEnvelope(
-    currentSchemaVersion as SupportedSchemaVersion,
-    jsonResult,
-  );
+  validateFunctionApprovalEnvelope(currentSchemaVersion as SupportedSchemaVersion, jsonResult);
   const stateJson = SerializedRunState.parse(jsonResult);
-  assertSchemaVersionSupportsToolSearch(
-    currentSchemaVersion as SupportedSchemaVersion,
-    stateJson,
-  );
-  assertSchemaVersionSupportsCustomData(
-    currentSchemaVersion as SupportedSchemaVersion,
-    stateJson,
-  );
+  assertSchemaVersionSupportsToolSearch(currentSchemaVersion as SupportedSchemaVersion, stateJson);
+  assertSchemaVersionSupportsCustomData(currentSchemaVersion as SupportedSchemaVersion, stateJson);
   assertSchemaVersionSupportsProgrammaticToolCalling(
     currentSchemaVersion as SupportedSchemaVersion,
     stateJson,
@@ -1361,19 +1324,12 @@ async function buildRunStateFromString<
     currentSchemaVersion as SupportedSchemaVersion,
     stateJson,
   );
-  const state = await buildRunStateFromJson(
-    initialAgent,
-    normalizedState.stateJson,
-    options,
-  );
+  const state = await buildRunStateFromJson(initialAgent, normalizedState.stateJson, options);
   if (normalizedState.sessionReconciliation) {
     const { generatedInsertionIndex, previousPersistedItemCount } =
       normalizedState.sessionReconciliation;
     state._pendingLegacyCompactionSessionItems = extractOutputItemsFromRunItems(
-      state._generatedItems.slice(
-        generatedInsertionIndex,
-        previousPersistedItemCount + 1,
-      ),
+      state._generatedItems.slice(generatedInsertionIndex, previousPersistedItemCount + 1),
     );
     state._currentTurnPersistedItemCount = previousPersistedItemCount + 1;
   }
@@ -1384,20 +1340,17 @@ function validateFunctionApprovalEnvelope(
   schemaVersion: SupportedSchemaVersion,
   stateJson: unknown,
 ): void {
-  if (!stateJson || typeof stateJson !== 'object') {
+  if (!stateJson || typeof stateJson !== "object") {
     return;
   }
   const context = (stateJson as { context?: unknown }).context;
-  if (!context || typeof context !== 'object') {
+  if (!context || typeof context !== "object") {
     return;
   }
-  const hasFunctionApprovals = Object.prototype.hasOwnProperty.call(
-    context,
-    'functionApprovals',
-  );
+  const hasFunctionApprovals = Object.prototype.hasOwnProperty.call(context, "functionApprovals");
   const hasLegacyFunctionApprovals = Object.prototype.hasOwnProperty.call(
     context,
-    'legacyFunctionApprovals',
+    "legacyFunctionApprovals",
   );
   if (!hasFunctionApprovals && !hasLegacyFunctionApprovals) {
     return;
@@ -1409,7 +1362,7 @@ function validateFunctionApprovalEnvelope(
   }
   if (!functionApprovalContextSchema.safeParse(context).success) {
     throw new UserError(
-      'Failed to parse owner-scoped function approvals because their structure does not match the supported schema.',
+      "Failed to parse owner-scoped function approvals because their structure does not match the supported schema.",
     );
   }
 }
@@ -1419,15 +1372,15 @@ function assertSchemaVersionSupportsToolSearch(
   stateJson: z.infer<typeof SerializedRunState>,
 ): void {
   if (
-    schemaVersion === '1.8' ||
-    schemaVersion === '1.9' ||
-    schemaVersion === '1.10' ||
-    schemaVersion === '1.11' ||
-    schemaVersion === '1.12' ||
-    schemaVersion === '1.13' ||
-    schemaVersion === '1.14' ||
-    schemaVersion === '1.15' ||
-    schemaVersion === '1.16' ||
+    schemaVersion === "1.8" ||
+    schemaVersion === "1.9" ||
+    schemaVersion === "1.10" ||
+    schemaVersion === "1.11" ||
+    schemaVersion === "1.12" ||
+    schemaVersion === "1.13" ||
+    schemaVersion === "1.14" ||
+    schemaVersion === "1.15" ||
+    schemaVersion === "1.16" ||
     schemaVersion === CURRENT_SCHEMA_VERSION
   ) {
     return;
@@ -1447,10 +1400,10 @@ function assertSchemaVersionSupportsCustomData(
   stateJson: z.infer<typeof SerializedRunState>,
 ): void {
   if (
-    schemaVersion === '1.13' ||
-    schemaVersion === '1.14' ||
-    schemaVersion === '1.15' ||
-    schemaVersion === '1.16' ||
+    schemaVersion === "1.13" ||
+    schemaVersion === "1.14" ||
+    schemaVersion === "1.15" ||
+    schemaVersion === "1.16" ||
     schemaVersion === CURRENT_SCHEMA_VERSION
   ) {
     return;
@@ -1465,17 +1418,15 @@ function assertSchemaVersionSupportsCustomData(
   );
 }
 
-function schemaVersionSupportsAgentIdentity(
-  schemaVersion: SupportedSchemaVersion,
-): boolean {
+function schemaVersionSupportsAgentIdentity(schemaVersion: SupportedSchemaVersion): boolean {
   return (
-    schemaVersion === '1.10' ||
-    schemaVersion === '1.11' ||
-    schemaVersion === '1.12' ||
-    schemaVersion === '1.13' ||
-    schemaVersion === '1.14' ||
-    schemaVersion === '1.15' ||
-    schemaVersion === '1.16' ||
+    schemaVersion === "1.10" ||
+    schemaVersion === "1.11" ||
+    schemaVersion === "1.12" ||
+    schemaVersion === "1.13" ||
+    schemaVersion === "1.14" ||
+    schemaVersion === "1.15" ||
+    schemaVersion === "1.16" ||
     schemaVersion === CURRENT_SCHEMA_VERSION
   );
 }
@@ -1485,9 +1436,9 @@ function assertSchemaVersionSupportsProgrammaticToolCalling(
   stateJson: z.infer<typeof SerializedRunState>,
 ): void {
   if (
-    schemaVersion === '1.14' ||
-    schemaVersion === '1.15' ||
-    schemaVersion === '1.16' ||
+    schemaVersion === "1.14" ||
+    schemaVersion === "1.15" ||
+    schemaVersion === "1.16" ||
     schemaVersion === CURRENT_SCHEMA_VERSION
   ) {
     return;
@@ -1507,7 +1458,7 @@ function assertSchemaVersionSupportsSandboxSessionEnvelope(
   stateJson: z.infer<typeof SerializedRunState>,
 ): void {
   if (
-    schemaVersion === '1.15' ||
+    schemaVersion === "1.15" ||
     schemaVersionSupportsV116State(schemaVersion) ||
     !stateJson.sandbox
   ) {
@@ -1516,15 +1467,9 @@ function assertSchemaVersionSupportsSandboxSessionEnvelope(
 
   const envelopes = [
     stateJson.sandbox.sessionState,
-    ...Object.values(stateJson.sandbox.sessionsByAgent).map(
-      (entry) => entry.sessionState,
-    ),
+    ...Object.values(stateJson.sandbox.sessionsByAgent).map((entry) => entry.sessionState),
   ];
-  if (
-    envelopes.every(
-      (envelope) => envelope.version !== SANDBOX_SESSION_STATE_VERSION,
-    )
-  ) {
+  if (envelopes.every((envelope) => envelope.version !== SANDBOX_SESSION_STATE_VERSION)) {
     return;
   }
 
@@ -1570,11 +1515,7 @@ function assertSchemaVersionSupportsOutputGuardrailSessionPersistence(
   const hasExecutionProvenance = [
     ...stateJson.generatedItems,
     ...(stateJson.lastProcessedResponse?.newItems ?? []),
-  ].some(
-    (item) =>
-      item.type === 'tool_call_output_item' &&
-      item.executionStatus !== undefined,
-  );
+  ].some((item) => item.type === "tool_call_output_item" && item.executionStatus !== undefined);
   const hasV117PersistenceEnvelope =
     stateJson.currentTurnDeferredSessionItemIndexes !== undefined ||
     stateJson.currentTurnBlockedSessionStartIndex !== undefined ||
@@ -1602,12 +1543,12 @@ function validateOutputGuardrailSessionPersistenceState(
     stateJson.pendingSessionHistoryTransaction !== undefined
   ) {
     throw new UserError(
-      'Serialized output guardrail session transaction authority cannot be resumed safely. Start a new run from the persisted session history.',
+      "Serialized output guardrail session transaction authority cannot be resumed safely. Start a new run from the persisted session history.",
     );
   }
   if (persistedItemCount > stateJson.generatedItems.length) {
     throw new UserError(
-      'Run state contains unsupported serialized output guardrail session transaction state.',
+      "Run state contains unsupported serialized output guardrail session transaction state.",
     );
   }
 
@@ -1616,16 +1557,16 @@ function validateOutputGuardrailSessionPersistenceState(
     ...(stateJson.lastProcessedResponse?.newItems ?? []),
   ].some(
     (item) =>
-      item.type === 'tool_call_output_item' &&
-      item.executionStatus === 'executed' &&
-      item.rawItem.type !== 'function_call_result' &&
-      item.rawItem.type !== 'shell_call_output' &&
-      item.rawItem.type !== 'computer_call_result' &&
-      item.rawItem.type !== 'apply_patch_call_output',
+      item.type === "tool_call_output_item" &&
+      item.executionStatus === "executed" &&
+      item.rawItem.type !== "function_call_result" &&
+      item.rawItem.type !== "shell_call_output" &&
+      item.rawItem.type !== "computer_call_result" &&
+      item.rawItem.type !== "apply_patch_call_output",
   );
   if (hasUnsupportedExecutionProvenance) {
     throw new UserError(
-      'Run state contains execution provenance for an unsupported tool output type.',
+      "Run state contains execution provenance for an unsupported tool output type.",
     );
   }
 }
@@ -1639,10 +1580,8 @@ function containsSerializedCompactionRunItems(
   );
 }
 
-function containsCompactionRunItems(
-  items: z.infer<typeof itemSchema>[] | undefined,
-): boolean {
-  return Boolean(items?.some((item) => item.type === 'compaction_item'));
+function containsCompactionRunItems(items: z.infer<typeof itemSchema>[] | undefined): boolean {
+  return Boolean(items?.some((item) => item.type === "compaction_item"));
 }
 
 function getCompactionSourceResponses(
@@ -1655,9 +1594,7 @@ function getCompactionSourceResponses(
       : [];
 }
 
-function findLatestCompactionSource(
-  stateJson: z.infer<typeof SerializedRunState>,
-):
+function findLatestCompactionSource(stateJson: z.infer<typeof SerializedRunState>):
   | {
       sourceResponses: z.infer<typeof modelResponseSchema>[];
       responseIndex: number;
@@ -1666,15 +1603,11 @@ function findLatestCompactionSource(
     }
   | undefined {
   const sourceResponses = getCompactionSourceResponses(stateJson);
-  for (
-    let responseIndex = sourceResponses.length - 1;
-    responseIndex >= 0;
-    responseIndex -= 1
-  ) {
+  for (let responseIndex = sourceResponses.length - 1; responseIndex >= 0; responseIndex -= 1) {
     const output = sourceResponses[responseIndex].output;
     for (let itemIndex = output.length - 1; itemIndex >= 0; itemIndex -= 1) {
       const item = output[itemIndex];
-      if (item.type === 'compaction') {
+      if (item.type === "compaction") {
         return { sourceResponses, responseIndex, itemIndex, item };
       }
     }
@@ -1714,16 +1647,14 @@ function rehydrateLegacyCompactionRunItems(
     item: compactionItem,
   } = latestCompaction;
   const sourceResponse = sourceResponses[sourceResponseIndex];
-  const isLatestSourceResponse =
-    sourceResponseIndex === sourceResponses.length - 1;
+  const isLatestSourceResponse = sourceResponseIndex === sourceResponses.length - 1;
   const processedItems = isLatestSourceResponse
     ? stateJson.lastProcessedResponse?.newItems
     : undefined;
-  const optionalLatestFunctionCallIndices =
-    getOmittedLegacyHandoffFunctionCallIndices(
-      sourceResponses.at(-1)?.output ?? [],
-      stateJson.lastProcessedResponse,
-    );
+  const optionalLatestFunctionCallIndices = getOmittedLegacyHandoffFunctionCallIndices(
+    sourceResponses.at(-1)?.output ?? [],
+    stateJson.lastProcessedResponse,
+  );
   const processedInsertion = processedItems
     ? findLegacyCompactionInsertionIndex(
         processedItems,
@@ -1739,9 +1670,7 @@ function rehydrateLegacyCompactionRunItems(
       ? findFollowingLegacyResponsesBoundary(
           stateJson.generatedItems,
           stateJson.lastProcessedResponse.newItems,
-          sourceResponses
-            .slice(sourceResponseIndex + 1)
-            .map((response) => response.output),
+          sourceResponses.slice(sourceResponseIndex + 1).map((response) => response.output),
           optionalLatestFunctionCallIndices,
         )
       : undefined;
@@ -1784,9 +1713,7 @@ function rehydrateLegacyCompactionRunItems(
   }
 
   const serializedCompactionAgent =
-    processedInsertion?.agent ??
-    generatedInsertionAgent ??
-    stateJson.currentAgent;
+    processedInsertion?.agent ?? generatedInsertionAgent ?? stateJson.currentAgent;
   if (
     processedInsertion?.agent &&
     generatedInsertionAgent &&
@@ -1797,13 +1724,12 @@ function rehydrateLegacyCompactionRunItems(
   }
 
   const serializedCompactionItem = {
-    type: 'compaction_item' as const,
+    type: "compaction_item" as const,
     rawItem: compactionItem,
     agent: serializedCompactionAgent,
   };
 
-  const previousPersistedItemCount =
-    stateJson.currentTurnPersistedItemCount ?? 0;
+  const previousPersistedItemCount = stateJson.currentTurnPersistedItemCount ?? 0;
   return {
     stateJson: {
       ...stateJson,
@@ -1852,14 +1778,8 @@ function findHistoricalLegacyCompactionInsertion(
     compactionIndex,
     providerAnchors,
   );
-  const requiredSourceItems = getRequiredLegacySourceItems(
-    sourceOutput,
-    compactionIndex,
-  );
-  assertRequiredLegacySourceItemsRepresented(
-    requiredSourceItems,
-    representedSourceItems,
-  );
+  const requiredSourceItems = getRequiredLegacySourceItems(sourceOutput, compactionIndex);
+  assertRequiredLegacySourceItemsRepresented(requiredSourceItems, representedSourceItems);
   if (representedSourceItems.length === 0) {
     if (!allowEarlierResponseAnchors && providerAnchors.length > 0) {
       throwLegacyCompactionOrderingError();
@@ -1868,15 +1788,10 @@ function findHistoricalLegacyCompactionInsertion(
   }
 
   const matchingStarts: number[] = [];
-  for (
-    let start = 0;
-    start <= providerAnchors.length - representedSourceItems.length;
-    start += 1
-  ) {
+  for (let start = 0; start <= providerAnchors.length - representedSourceItems.length; start += 1) {
     if (
       representedSourceItems.every(
-        (sourceItem, offset) =>
-          providerAnchors[start + offset]?.key === sourceItem.key,
+        (sourceItem, offset) => providerAnchors[start + offset]?.key === sourceItem.key,
       )
     ) {
       matchingStarts.push(start);
@@ -1892,11 +1807,7 @@ function findHistoricalLegacyCompactionInsertion(
   );
   const agent = matchedAnchors[0].agent;
   const agentKey = getCanonicalLegacyCompactionKey(agent);
-  if (
-    matchedAnchors.some(
-      (anchor) => getCanonicalLegacyCompactionKey(anchor.agent) !== agentKey,
-    )
-  ) {
+  if (matchedAnchors.some((anchor) => getCanonicalLegacyCompactionKey(anchor.agent) !== agentKey)) {
     throwLegacyCompactionOrderingError();
   }
 
@@ -1913,9 +1824,8 @@ function findHistoricalLegacyCompactionInsertion(
   const previousAnchor = matchedAnchors[matchedAnchors.length - 1];
   let itemIndex = previousAnchor.itemIndex + 1;
   while (
-    items[itemIndex]?.type === 'tool_approval_item' &&
-    getCanonicalLegacyCompactionKey(items[itemIndex].rawItem) ===
-      previousAnchor.key
+    items[itemIndex]?.type === "tool_approval_item" &&
+    getCanonicalLegacyCompactionKey(items[itemIndex].rawItem) === previousAnchor.key
   ) {
     itemIndex += 1;
   }
@@ -1928,10 +1838,7 @@ function findFollowingLegacyResponseBoundary(
   sourceOutput: protocol.OutputModelItem[],
   optionalFunctionCallIndices: ReadonlySet<number> = new Set(),
 ): { itemIndex: number; agent: SerializedAgentReference } | undefined {
-  const itemIndex = findTrailingProcessedSegmentStart(
-    generatedItems,
-    processedItems,
-  );
+  const itemIndex = findTrailingProcessedSegmentStart(generatedItems, processedItems);
   if (itemIndex === undefined) {
     throwLegacyCompactionOrderingError();
   }
@@ -1944,10 +1851,7 @@ function findFollowingLegacyResponseBoundary(
     throwLegacyCompactionOrderingError();
   }
 
-  const providerAnchors = getLegacyProviderOutputAnchors(
-    processedItems,
-    sourceOutput,
-  );
+  const providerAnchors = getLegacyProviderOutputAnchors(processedItems, sourceOutput);
   const representedSourceItems = getRepresentedLegacySourceItems(
     sourceOutput,
     -1,
@@ -1961,9 +1865,7 @@ function findFollowingLegacyResponseBoundary(
   if (
     providerAnchors.length === 0 ||
     providerAnchors.length !== representedSourceItems.length ||
-    providerAnchors.some(
-      (anchor, index) => anchor.key !== representedSourceItems[index]?.key,
-    )
+    providerAnchors.some((anchor, index) => anchor.key !== representedSourceItems[index]?.key)
   ) {
     return undefined;
   }
@@ -1971,9 +1873,7 @@ function findFollowingLegacyResponseBoundary(
   const agent = providerAnchors[0].agent;
   const agentKey = getCanonicalLegacyCompactionKey(agent);
   if (
-    providerAnchors.some(
-      (anchor) => getCanonicalLegacyCompactionKey(anchor.agent) !== agentKey,
-    )
+    providerAnchors.some((anchor) => getCanonicalLegacyCompactionKey(anchor.agent) !== agentKey)
   ) {
     throwLegacyCompactionOrderingError();
   }
@@ -2017,15 +1917,8 @@ function findPrecedingLegacyResponseBoundary(
   sourceOutput: protocol.OutputModelItem[],
 ): { itemIndex: number; agent: SerializedAgentReference } {
   const precedingItems = generatedItems.slice(0, followingBoundaryIndex);
-  const providerAnchors = getLegacyProviderOutputAnchors(
-    precedingItems,
-    sourceOutput,
-  );
-  const representedSourceItems = getRepresentedLegacySourceItems(
-    sourceOutput,
-    -1,
-    providerAnchors,
-  );
+  const providerAnchors = getLegacyProviderOutputAnchors(precedingItems, sourceOutput);
+  const representedSourceItems = getRepresentedLegacySourceItems(sourceOutput, -1, providerAnchors);
   assertRequiredLegacySourceItemsRepresented(
     getRequiredLegacySourceItems(sourceOutput, -1),
     representedSourceItems,
@@ -2035,15 +1928,10 @@ function findPrecedingLegacyResponseBoundary(
   }
 
   const matchingStarts: number[] = [];
-  for (
-    let start = 0;
-    start <= providerAnchors.length - representedSourceItems.length;
-    start += 1
-  ) {
+  for (let start = 0; start <= providerAnchors.length - representedSourceItems.length; start += 1) {
     if (
       representedSourceItems.every(
-        (sourceItem, offset) =>
-          providerAnchors[start + offset]?.key === sourceItem.key,
+        (sourceItem, offset) => providerAnchors[start + offset]?.key === sourceItem.key,
       )
     ) {
       matchingStarts.push(start);
@@ -2058,13 +1946,10 @@ function findPrecedingLegacyResponseBoundary(
     matchingStart,
     matchingStart + representedSourceItems.length,
   );
-  const trailingAnchors = providerAnchors.slice(
-    matchingStart + representedSourceItems.length,
-  );
+  const trailingAnchors = providerAnchors.slice(matchingStart + representedSourceItems.length);
   if (
     trailingAnchors.some(
-      (anchor) =>
-        precedingItems[anchor.itemIndex]?.type !== 'tool_call_output_item',
+      (anchor) => precedingItems[anchor.itemIndex]?.type !== "tool_call_output_item",
     )
   ) {
     throwLegacyCompactionOrderingError();
@@ -2072,11 +1957,7 @@ function findPrecedingLegacyResponseBoundary(
 
   const agent = matchedAnchors[0].agent;
   const agentKey = getCanonicalLegacyCompactionKey(agent);
-  if (
-    matchedAnchors.some(
-      (anchor) => getCanonicalLegacyCompactionKey(anchor.agent) !== agentKey,
-    )
-  ) {
+  if (matchedAnchors.some((anchor) => getCanonicalLegacyCompactionKey(anchor.agent) !== agentKey)) {
     throwLegacyCompactionOrderingError();
   }
   return { itemIndex: matchedAnchors[0].itemIndex, agent };
@@ -2086,15 +1967,14 @@ function isLegacyProviderOutputRunItem(
   item: z.infer<typeof itemSchema>,
 ): item is z.infer<typeof itemSchema> & { agent: SerializedAgentReference } {
   return (
-    item.type === 'message_output_item' ||
-    item.type === 'tool_search_call_item' ||
-    item.type === 'tool_search_output_item' ||
-    item.type === 'tool_call_item' ||
-    (item.type === 'tool_call_output_item' &&
-      (item.rawItem.type === 'program_output' ||
-        item.rawItem.type === 'shell_call_output')) ||
-    item.type === 'reasoning_item' ||
-    item.type === 'handoff_call_item'
+    item.type === "message_output_item" ||
+    item.type === "tool_search_call_item" ||
+    item.type === "tool_search_output_item" ||
+    item.type === "tool_call_item" ||
+    (item.type === "tool_call_output_item" &&
+      (item.rawItem.type === "program_output" || item.rawItem.type === "shell_call_output")) ||
+    item.type === "reasoning_item" ||
+    item.type === "handoff_call_item"
   );
 }
 
@@ -2106,19 +1986,16 @@ function getLegacyProviderOutputAnchors(
   itemIndex: number;
   agent: SerializedAgentReference;
 }> {
-  const sourceOutputKeys = new Set(
-    sourceOutput.map((item) => getLegacyProviderOutputKey(item)),
-  );
+  const sourceOutputKeys = new Set(sourceOutput.map((item) => getLegacyProviderOutputKey(item)));
   return items.flatMap((item, itemIndex) => {
     if (!isLegacyProviderOutputRunItem(item)) {
       return [];
     }
     const key = getLegacyProviderOutputKey(item.rawItem);
     if (
-      (item.type === 'tool_search_output_item' ||
-        (item.type === 'tool_call_output_item' &&
-          (item.rawItem.type === 'program_output' ||
-            item.rawItem.type === 'shell_call_output'))) &&
+      (item.type === "tool_search_output_item" ||
+        (item.type === "tool_call_output_item" &&
+          (item.rawItem.type === "program_output" || item.rawItem.type === "shell_call_output"))) &&
       !sourceOutputKeys.has(key)
     ) {
       return [];
@@ -2136,10 +2013,7 @@ function getRepresentedLegacySourceItems(
   if (optionalFunctionCallIndices.size > 0) {
     let providerAnchorIndex = 0;
     return sourceOutput.flatMap((item, sourceIndex) => {
-      if (
-        sourceIndex === compactionIndex ||
-        optionalFunctionCallIndices.has(sourceIndex)
-      ) {
+      if (sourceIndex === compactionIndex || optionalFunctionCallIndices.has(sourceIndex)) {
         return [];
       }
       const key = getLegacyProviderOutputKey(item);
@@ -2168,15 +2042,14 @@ function getRequiredLegacySourceItems(
 ): Array<{ key: string; sourceIndex: number }> {
   return sourceOutput.flatMap((item, sourceIndex) => {
     const isOmittedHandoff =
-      item.type === 'function_call' &&
-      optionalFunctionCallIndices.has(sourceIndex);
+      item.type === "function_call" && optionalFunctionCallIndices.has(sourceIndex);
     if (
       sourceIndex === compactionIndex ||
-      item.type === 'compaction' ||
+      item.type === "compaction" ||
       isOmittedHandoff ||
-      item.type === 'function_call_result' ||
-      item.type === 'apply_patch_call_output' ||
-      item.type === 'unknown'
+      item.type === "function_call_result" ||
+      item.type === "apply_patch_call_output" ||
+      item.type === "unknown"
     ) {
       return [];
     }
@@ -2186,15 +2059,12 @@ function getRequiredLegacySourceItems(
 
 function getOmittedLegacyHandoffFunctionCallIndices(
   sourceOutput: protocol.OutputModelItem[],
-  processedResponse:
-    z.infer<typeof serializedProcessedResponseSchema> | undefined,
+  processedResponse: z.infer<typeof serializedProcessedResponseSchema> | undefined,
 ): ReadonlySet<number> {
   const matchedIndices: number[] = [];
   let sourceStartIndex = 0;
   for (const serializedHandoff of processedResponse?.handoffs ?? []) {
-    const parsedToolCall = protocol.FunctionCallItem.safeParse(
-      serializedHandoff.toolCall,
-    );
+    const parsedToolCall = protocol.FunctionCallItem.safeParse(serializedHandoff.toolCall);
     if (!parsedToolCall.success) {
       return new Set();
     }
@@ -2202,7 +2072,7 @@ function getOmittedLegacyHandoffFunctionCallIndices(
     const sourceIndex = sourceOutput.findIndex(
       (item, index) =>
         index >= sourceStartIndex &&
-        item.type === 'function_call' &&
+        item.type === "function_call" &&
         getLegacyProviderOutputKey(item) === key,
     );
     if (sourceIndex < 0) {
@@ -2236,8 +2106,7 @@ function isLegacySourceSubsequenceRepresented(
       representedIndex += 1;
     }
     if (
-      representedItems[representedIndex]?.sourceIndex !==
-        requiredItem.sourceIndex ||
+      representedItems[representedIndex]?.sourceIndex !== requiredItem.sourceIndex ||
       representedItems[representedIndex]?.key !== requiredItem.key
     ) {
       return false;
@@ -2248,7 +2117,7 @@ function isLegacySourceSubsequenceRepresented(
 }
 
 function getLegacyProviderOutputKey(item: protocol.ModelItem): string {
-  if (item.type !== 'function_call') {
+  if (item.type !== "function_call") {
     return getCanonicalLegacyCompactionKey(item);
   }
 
@@ -2276,19 +2145,13 @@ function findLegacyCompactionInsertionIndex(
     optionalFunctionCallIndices,
   );
   assertRequiredLegacySourceItemsRepresented(
-    getRequiredLegacySourceItems(
-      sourceOutput,
-      compactionIndex,
-      optionalFunctionCallIndices,
-    ),
+    getRequiredLegacySourceItems(sourceOutput, compactionIndex, optionalFunctionCallIndices),
     representedSourceItems,
   );
 
   if (
     providerAnchors.length !== representedSourceItems.length ||
-    providerAnchors.some(
-      (anchor, index) => anchor.key !== representedSourceItems[index]?.key,
-    )
+    providerAnchors.some((anchor, index) => anchor.key !== representedSourceItems[index]?.key)
   ) {
     throwLegacyCompactionOrderingError();
   }
@@ -2303,9 +2166,7 @@ function findLegacyCompactionInsertionIndex(
   const agent = providerAnchors[0].agent;
   const agentKey = getCanonicalLegacyCompactionKey(agent);
   if (
-    providerAnchors.some(
-      (anchor) => getCanonicalLegacyCompactionKey(anchor.agent) !== agentKey,
-    )
+    providerAnchors.some((anchor) => getCanonicalLegacyCompactionKey(anchor.agent) !== agentKey)
   ) {
     throwLegacyCompactionOrderingError();
   }
@@ -2327,11 +2188,7 @@ function findTrailingProcessedSegmentStart(
   generatedItems: z.infer<typeof itemSchema>[],
   processedItems: z.infer<typeof itemSchema>[],
 ): number | undefined {
-  for (
-    let start = generatedItems.length - processedItems.length;
-    start >= 0;
-    start -= 1
-  ) {
+  for (let start = generatedItems.length - processedItems.length; start >= 0; start -= 1) {
     const matches = processedItems.every((processedItem, offset) => {
       const generatedItem = generatedItems[start + offset];
       return (
@@ -2348,7 +2205,7 @@ function findTrailingProcessedSegmentStart(
 
 function throwLegacyCompactionOrderingError(): never {
   throw new UserError(
-    'Run state cannot safely restore a legacy compaction item because its provider order is ambiguous.',
+    "Run state cannot safely restore a legacy compaction item because its provider order is ambiguous.",
   );
 }
 
@@ -2360,7 +2217,7 @@ function sortLegacyCompactionValue(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(sortLegacyCompactionValue);
   }
-  if (typeof value !== 'object' || value === null) {
+  if (typeof value !== "object" || value === null) {
     return value;
   }
   const record = value as Record<string, unknown>;
@@ -2376,46 +2233,33 @@ function containsProgrammaticToolCallingState(
 ): boolean {
   return (
     containsProgrammaticToolCallingProtocolItems(stateJson.originalInput) ||
-    stateJson.modelResponses.some(
-      containsProgrammaticToolCallingInModelResponse,
-    ) ||
-    containsProgrammaticToolCallingInModelResponse(
-      stateJson.lastModelResponse,
-    ) ||
+    stateJson.modelResponses.some(containsProgrammaticToolCallingInModelResponse) ||
+    containsProgrammaticToolCallingInModelResponse(stateJson.lastModelResponse) ||
     containsProgrammaticToolCallingRunItems(stateJson.generatedItems) ||
-    containsProgrammaticToolCallingInProcessedResponse(
-      stateJson.lastProcessedResponse,
-    )
+    containsProgrammaticToolCallingInProcessedResponse(stateJson.lastProcessedResponse)
   );
 }
 
 function containsProgrammaticToolCallingInModelResponse(
   modelResponse: z.infer<typeof modelResponseSchema> | undefined,
 ): boolean {
-  return Boolean(
-    modelResponse?.output.some(isProgrammaticToolCallingProtocolItem),
-  );
+  return Boolean(modelResponse?.output.some(isProgrammaticToolCallingProtocolItem));
 }
 
 function containsProgrammaticToolCallingRunItems(
   items: z.infer<typeof itemSchema>[] | undefined,
 ): boolean {
-  return Boolean(
-    items?.some((item) => isProgrammaticToolCallingProtocolItem(item.rawItem)),
-  );
+  return Boolean(items?.some((item) => isProgrammaticToolCallingProtocolItem(item.rawItem)));
 }
 
 function containsProgrammaticToolCallingProtocolItems(
   items: string | protocol.ModelItem[],
 ): boolean {
-  return Array.isArray(items)
-    ? items.some(isProgrammaticToolCallingProtocolItem)
-    : false;
+  return Array.isArray(items) ? items.some(isProgrammaticToolCallingProtocolItem) : false;
 }
 
 function containsProgrammaticToolCallingInProcessedResponse(
-  processedResponse:
-    z.infer<typeof serializedProcessedResponseSchema> | undefined,
+  processedResponse: z.infer<typeof serializedProcessedResponseSchema> | undefined,
 ): boolean {
   if (!processedResponse) {
     return false;
@@ -2439,7 +2283,7 @@ function containsProgrammaticToolCallingInProcessedResponse(
 }
 
 function isProgrammaticToolCallingProtocolItem(value: unknown): boolean {
-  if (!value || typeof value !== 'object') {
+  if (!value || typeof value !== "object") {
     return false;
   }
 
@@ -2447,30 +2291,26 @@ function isProgrammaticToolCallingProtocolItem(value: unknown): boolean {
     type?: unknown;
     caller?: { type?: unknown; callerId?: unknown };
   };
-  if (item.type === 'program' || item.type === 'program_output') {
+  if (item.type === "program" || item.type === "program_output") {
     return true;
   }
 
   if (
-    item.type !== 'function_call' &&
-    item.type !== 'function_call_result' &&
-    item.type !== 'shell_call' &&
-    item.type !== 'shell_call_output' &&
-    item.type !== 'apply_patch_call' &&
-    item.type !== 'apply_patch_call_output' &&
-    item.type !== 'hosted_tool_call'
+    item.type !== "function_call" &&
+    item.type !== "function_call_result" &&
+    item.type !== "shell_call" &&
+    item.type !== "shell_call_output" &&
+    item.type !== "apply_patch_call" &&
+    item.type !== "apply_patch_call_output" &&
+    item.type !== "hosted_tool_call"
   ) {
     return false;
   }
 
-  return (
-    item.caller?.type === 'program' && typeof item.caller.callerId === 'string'
-  );
+  return item.caller?.type === "program" && typeof item.caller.callerId === "string";
 }
 
-function containsSerializedToolSearchState(
-  stateJson: z.infer<typeof SerializedRunState>,
-): boolean {
+function containsSerializedToolSearchState(stateJson: z.infer<typeof SerializedRunState>): boolean {
   return (
     containsToolSearchProtocolItems(stateJson.originalInput) ||
     containsToolSearchInModelResponses(stateJson.modelResponses) ||
@@ -2489,35 +2329,26 @@ function containsToolSearchInModelResponses(
 function containsToolSearchInModelResponse(
   modelResponse: z.infer<typeof modelResponseSchema> | undefined,
 ): boolean {
-  return Boolean(
-    modelResponse?.output.some((item) => isToolSearchProtocolType(item.type)),
-  );
+  return Boolean(modelResponse?.output.some((item) => isToolSearchProtocolType(item.type)));
 }
 
-function containsToolSearchRunItems(
-  items: z.infer<typeof itemSchema>[] | undefined,
-): boolean {
+function containsToolSearchRunItems(items: z.infer<typeof itemSchema>[] | undefined): boolean {
   return Boolean(
     items?.some(
       (item) =>
-        item.type === 'tool_search_call_item' ||
-        item.type === 'tool_search_output_item' ||
+        item.type === "tool_search_call_item" ||
+        item.type === "tool_search_output_item" ||
         isToolSearchProtocolType(item.rawItem?.type),
     ),
   );
 }
 
-function containsToolSearchProtocolItems(
-  items: string | protocol.ModelItem[],
-): boolean {
-  return Array.isArray(items)
-    ? items.some((item) => isToolSearchProtocolType(item.type))
-    : false;
+function containsToolSearchProtocolItems(items: string | protocol.ModelItem[]): boolean {
+  return Array.isArray(items) ? items.some((item) => isToolSearchProtocolType(item.type)) : false;
 }
 
 function containsToolSearchInProcessedResponse(
-  processedResponse:
-    z.infer<typeof serializedProcessedResponseSchema> | undefined,
+  processedResponse: z.infer<typeof serializedProcessedResponseSchema> | undefined,
 ): boolean {
   return containsToolSearchRunItems(processedResponse?.newItems);
 }
@@ -2527,9 +2358,7 @@ function containsSerializedToolOutputCustomData(
 ): boolean {
   return (
     containsToolOutputCustomDataRunItems(stateJson.generatedItems) ||
-    containsToolOutputCustomDataRunItems(
-      stateJson.lastProcessedResponse?.newItems,
-    )
+    containsToolOutputCustomDataRunItems(stateJson.lastProcessedResponse?.newItems)
   );
 }
 
@@ -2539,23 +2368,20 @@ function containsToolOutputCustomDataRunItems(
   return Boolean(
     items?.some(
       (item) =>
-        item.type === 'tool_call_output_item' &&
-        Object.prototype.hasOwnProperty.call(item, 'customData'),
+        item.type === "tool_call_output_item" &&
+        Object.prototype.hasOwnProperty.call(item, "customData"),
     ),
   );
 }
 
 function isToolSearchProtocolType(type: unknown): boolean {
-  return type === 'tool_search_call' || type === 'tool_search_output';
+  return type === "tool_search_call" || type === "tool_search_output";
 }
 
-function addSerializedRuntimeToolKey(
-  runtimeToolKeys: Set<string>,
-  runtimeToolKey: string,
-): void {
+function addSerializedRuntimeToolKey(runtimeToolKeys: Set<string>, runtimeToolKey: string): void {
   if (runtimeToolKeys.has(runtimeToolKey)) {
     throw new UserError(
-      'Serialized client tool_search output contains multiple tools with the same routed identity. Assign unique tool names or namespaces before resuming RunState.',
+      "Serialized client tool_search output contains multiple tools with the same routed identity. Assign unique tool names or namespaces before resuming RunState.",
     );
   }
   runtimeToolKeys.add(runtimeToolKey);
@@ -2567,7 +2393,7 @@ function collectSerializedRuntimeToolKeys(
   namespace?: string,
   validateRecognizedShape = false,
 ): void {
-  if (!value || typeof value !== 'object') {
+  if (!value || typeof value !== "object") {
     return;
   }
 
@@ -2582,52 +2408,46 @@ function collectSerializedRuntimeToolKeys(
     providerData?: unknown;
   };
 
-  if (candidate.type === 'namespace') {
+  if (candidate.type === "namespace") {
     if (
-      typeof candidate.name !== 'string' ||
+      typeof candidate.name !== "string" ||
       candidate.name.length === 0 ||
       !Array.isArray(candidate.tools)
     ) {
       if (validateRecognizedShape) {
         throw new UserError(
-          'Serialized client tool_search output contains a namespace without a valid routed identity.',
+          "Serialized client tool_search output contains a namespace without a valid routed identity.",
         );
       }
       return;
     }
-    const nestedNamespace =
-      typeof candidate.name === 'string' ? candidate.name : namespace;
+    const nestedNamespace = typeof candidate.name === "string" ? candidate.name : namespace;
     for (const nestedTool of candidate.tools) {
-      collectSerializedRuntimeToolKeys(
-        nestedTool,
-        runtimeToolKeys,
-        nestedNamespace,
-        true,
-      );
+      collectSerializedRuntimeToolKeys(nestedTool, runtimeToolKeys, nestedNamespace, true);
     }
     return;
   }
 
   const explicitNamespace =
-    typeof candidate.namespace === 'string' && candidate.namespace.length > 0
+    typeof candidate.namespace === "string" && candidate.namespace.length > 0
       ? candidate.namespace
       : namespace;
-  if (candidate.type === 'function') {
-    if (typeof candidate.name !== 'string' || candidate.name.length === 0) {
+  if (candidate.type === "function") {
+    if (typeof candidate.name !== "string" || candidate.name.length === 0) {
       if (validateRecognizedShape) {
         throw new UserError(
-          'Serialized client tool_search output contains a function without a valid routed identity.',
+          "Serialized client tool_search output contains a function without a valid routed identity.",
         );
       }
       return;
     }
     const directNamespace =
-      typeof candidate.namespace === 'string' && candidate.namespace.length > 0
+      typeof candidate.namespace === "string" && candidate.namespace.length > 0
         ? candidate.namespace
         : undefined;
     if (candidate.name === namespace || candidate.name === directNamespace) {
       throw new UserError(
-        'Responses tool search reserves same-name namespaces for deferred top-level function tools. Rename the namespace or tool name to avoid ambiguous dispatch.',
+        "Responses tool search reserves same-name namespaces for deferred top-level function tools. Rename the namespace or tool name to avoid ambiguous dispatch.",
       );
     }
 
@@ -2644,26 +2464,20 @@ function collectSerializedRuntimeToolKeys(
     return;
   }
 
-  if (candidate.type === 'mcp') {
-    if (
-      typeof candidate.server_label !== 'string' ||
-      candidate.server_label.length === 0
-    ) {
+  if (candidate.type === "mcp") {
+    if (typeof candidate.server_label !== "string" || candidate.server_label.length === 0) {
       if (validateRecognizedShape) {
         throw new UserError(
-          'Serialized client tool_search output contains an MCP tool without a valid routed identity.',
+          "Serialized client tool_search output contains an MCP tool without a valid routed identity.",
         );
       }
       return;
     }
-    addSerializedRuntimeToolKey(
-      runtimeToolKeys,
-      `mcp:${candidate.server_label}`,
-    );
+    addSerializedRuntimeToolKey(runtimeToolKeys, `mcp:${candidate.server_label}`);
     return;
   }
 
-  if (!candidate.providerData || typeof candidate.providerData !== 'object') {
+  if (!candidate.providerData || typeof candidate.providerData !== "object") {
     return;
   }
 
@@ -2701,12 +2515,12 @@ function getRuntimeToolKeys<TContext>(
         continue;
       }
       throw new UserError(
-        'Client tool_search execute() returned an unsupported runtime tool during RunState rehydration.',
+        "Client tool_search execute() returned an unsupported runtime tool during RunState rehydration.",
       );
     }
     if (options.rejectDuplicateKeys && runtimeToolsByKey.has(runtimeToolKey)) {
       throw new UserError(
-        'Client tool_search execute() returned multiple tools with the same routed identity during RunState rehydration.',
+        "Client tool_search execute() returned multiple tools with the same routed identity during RunState rehydration.",
       );
     }
     runtimeToolsByKey.set(runtimeToolKey, tool);
@@ -2716,7 +2530,7 @@ function getRuntimeToolKeys<TContext>(
 }
 
 function formatRuntimeToolKeys(runtimeToolKeys: Set<string>): string {
-  return [...runtimeToolKeys].sort().join(', ');
+  return [...runtimeToolKeys].sort().join(", ");
 }
 
 function selectSerializedRuntimeTools<TContext>(args: {
@@ -2725,12 +2539,7 @@ function selectSerializedRuntimeTools<TContext>(args: {
   expectedRuntimeToolKeys: Set<string>;
   enabledRuntimeTools: Tool<TContext>[];
 }): Tool<TContext>[] {
-  const {
-    agent,
-    toolSearchCall,
-    expectedRuntimeToolKeys,
-    enabledRuntimeTools,
-  } = args;
+  const { agent, toolSearchCall, expectedRuntimeToolKeys, enabledRuntimeTools } = args;
   const actualRuntimeToolKeys = getRuntimeToolKeys(enabledRuntimeTools, {
     rejectDuplicateKeys: true,
   });
@@ -2743,15 +2552,13 @@ function selectSerializedRuntimeTools<TContext>(args: {
   if (hasExpectedKeys && hasActualKeys) {
     return enabledRuntimeTools.filter((runtimeTool) => {
       const runtimeToolKey = getToolSearchRuntimeRoutingKey(runtimeTool);
-      return (
-        runtimeToolKey != null && expectedRuntimeToolKeys.has(runtimeToolKey)
-      );
+      return runtimeToolKey != null && expectedRuntimeToolKeys.has(runtimeToolKey);
     });
   }
 
   if (logger.dontLogToolData) {
     throw new UserError(
-      'RunState cannot resume custom client tool_search because the registered execute callback returned different runtime tools than the serialized state.',
+      "RunState cannot resume custom client tool_search because the registered execute callback returned different runtime tools than the serialized state.",
     );
   }
 
@@ -2759,6 +2566,23 @@ function selectSerializedRuntimeTools<TContext>(args: {
   throw new UserError(
     `RunState cannot resume custom client tool_search call ${callId} for agent ${agent.name} because the registered execute callback returned runtime tools [${formatRuntimeToolKeys(actualRuntimeToolKeys)}] but the serialized state expects [${formatRuntimeToolKeys(expectedRuntimeToolKeys)}].`,
   );
+}
+
+function selectConfiguredRuntimeTools<TContext>(
+  expectedRuntimeToolKeys: Set<string>,
+  availableTools: Tool<TContext>[],
+): Tool<TContext>[] {
+  const availableToolsByKey = new Map<string, Tool<TContext>>();
+  for (const tool of availableTools) {
+    const runtimeToolKey = getToolSearchRuntimeRoutingKey(tool);
+    if (runtimeToolKey) {
+      availableToolsByKey.set(runtimeToolKey, tool);
+    }
+  }
+  return [...expectedRuntimeToolKeys].flatMap((runtimeToolKey) => {
+    const tool = availableToolsByKey.get(runtimeToolKey);
+    return tool ? [tool] : [];
+  });
 }
 
 async function getConfiguredAgentTools<TContext>(args: {
@@ -2772,9 +2596,7 @@ async function getConfiguredAgentTools<TContext>(args: {
     return existing;
   }
 
-  const configuredTools = (await agent.getAllTools(
-    context,
-  )) as Tool<TContext>[];
+  const configuredTools = (await agent.getAllTools(context)) as Tool<TContext>[];
   configuredToolsByAgent.set(agent, configuredTools);
   return configuredTools;
 }
@@ -2798,14 +2620,14 @@ function throwAmbiguousFunctionCallId(
 ): never {
   if (logger.dontLogToolData) {
     throw new UserError(
-      'RunState cannot resume because a function call ID is associated with multiple routed tool identities.',
+      "RunState cannot resume because a function call ID is associated with multiple routed tool identities.",
     );
   }
 
   throw new UserError(
     `RunState cannot resume function call ${callId} for agent ${agent.name} because the call ID is reused across routed tool identities [${[
       ...routedToolKeys,
-    ].join(', ')}]. Use a unique call ID for each function call.`,
+    ].join(", ")}]. Use a unique call ID for each function call.`,
   );
 }
 
@@ -2815,24 +2637,15 @@ type DeferredFunctionCallExpectation = {
   resolvedRoutedToolKey: string;
 };
 
-function assertUnambiguousFunctionCallIds<
-  TContext,
-  TAgent extends Agent<any, any>,
->(
+function assertUnambiguousFunctionCallIds<TContext, TAgent extends Agent<any, any>>(
   state: RunState<TContext, TAgent>,
   agentMap: Map<string, Agent<any, any>>,
-  serializedProcessedResponse?: z.infer<
-    typeof serializedProcessedResponseSchema
-  >,
+  serializedProcessedResponse?: z.infer<typeof serializedProcessedResponseSchema>,
 ): DeferredFunctionCallExpectation[] {
-  const deferredFunctionCallExpectations: DeferredFunctionCallExpectation[] =
-    [];
+  const deferredFunctionCallExpectations: DeferredFunctionCallExpectation[] = [];
   const generatedCallsByAgent = new Map<Agent<any, any>, Map<string, string>>();
   for (const item of state._generatedItems) {
-    if (
-      !(item instanceof RunToolCallItem) ||
-      item.rawItem.type !== 'function_call'
-    ) {
+    if (!(item instanceof RunToolCallItem) || item.rawItem.type !== "function_call") {
       continue;
     }
     const agent = item.agent as Agent<any, any>;
@@ -2896,25 +2709,16 @@ function assertUnambiguousFunctionCallIds<
       const previousProcessedIdentity = processedCallsById.get(callId);
       if (
         previousProcessedIdentity &&
-        previousProcessedIdentity.resolvedRoutedToolKey !==
-          resolvedRoutedToolKey
+        previousProcessedIdentity.resolvedRoutedToolKey !== resolvedRoutedToolKey
       ) {
         throwAmbiguousFunctionCallId(agent, callId, [
           previousProcessedIdentity.resolvedRoutedToolKey,
           resolvedRoutedToolKey,
         ]);
       }
-      const generatedRoutedToolKey = generatedCallsByAgent
-        .get(agent)
-        ?.get(callId);
-      if (
-        generatedRoutedToolKey &&
-        generatedRoutedToolKey !== rawRoutedToolKey
-      ) {
-        throwAmbiguousFunctionCallId(agent, callId, [
-          generatedRoutedToolKey,
-          rawRoutedToolKey,
-        ]);
+      const generatedRoutedToolKey = generatedCallsByAgent.get(agent)?.get(callId);
+      if (generatedRoutedToolKey && generatedRoutedToolKey !== rawRoutedToolKey) {
+        throwAmbiguousFunctionCallId(agent, callId, [generatedRoutedToolKey, rawRoutedToolKey]);
       }
       processedCallsById.set(callId, {
         rawRoutedToolKey,
@@ -2924,12 +2728,12 @@ function assertUnambiguousFunctionCallIds<
     processedCallsByAgent.set(agent, processedCallsById);
   }
 
-  if (state._currentStep?.type !== 'next_step_interruption') {
+  if (state._currentStep?.type !== "next_step_interruption") {
     return deferredFunctionCallExpectations;
   }
 
   for (const value of state._currentStep.data?.interruptions ?? []) {
-    if (!value || typeof value !== 'object') {
+    if (!value || typeof value !== "object") {
       continue;
     }
     const interruption = value as {
@@ -2939,8 +2743,8 @@ function assertUnambiguousFunctionCallIds<
     };
     if (
       !interruption.rawItem ||
-      typeof interruption.rawItem !== 'object' ||
-      (interruption.rawItem as { type?: unknown }).type !== 'function_call'
+      typeof interruption.rawItem !== "object" ||
+      (interruption.rawItem as { type?: unknown }).type !== "function_call"
     ) {
       continue;
     }
@@ -2950,40 +2754,27 @@ function assertUnambiguousFunctionCallIds<
       continue;
     }
     const interruptionAgent =
-      interruption.agent && typeof interruption.agent === 'object'
-        ? resolveSerializedAgent(
-            interruption.agent as any,
-            agentMap,
-            state._currentAgent,
-          )
+      interruption.agent && typeof interruption.agent === "object"
+        ? resolveSerializedAgent(interruption.agent as any, agentMap, state._currentAgent)
         : (state._currentAgent as Agent<any, any>);
     const generatedRoutedToolKey = generatedCallsByAgent
       .get(interruptionAgent)
       ?.get(rawItem.callId);
-    if (
-      generatedRoutedToolKey &&
-      generatedRoutedToolKey !== rawItemRoutedToolKey
-    ) {
+    if (generatedRoutedToolKey && generatedRoutedToolKey !== rawItemRoutedToolKey) {
       throwAmbiguousFunctionCallId(interruptionAgent, rawItem.callId, [
         generatedRoutedToolKey,
         rawItemRoutedToolKey,
       ]);
     }
-    const processedIdentity = processedCallsByAgent
-      .get(interruptionAgent)
-      ?.get(rawItem.callId);
-    if (
-      processedIdentity &&
-      processedIdentity.rawRoutedToolKey !== rawItemRoutedToolKey
-    ) {
+    const processedIdentity = processedCallsByAgent.get(interruptionAgent)?.get(rawItem.callId);
+    if (processedIdentity && processedIdentity.rawRoutedToolKey !== rawItemRoutedToolKey) {
       throwAmbiguousFunctionCallId(interruptionAgent, rawItem.callId, [
         processedIdentity.rawRoutedToolKey,
         rawItemRoutedToolKey,
       ]);
     }
-    const expectedRoutedToolKey =
-      processedIdentity?.resolvedRoutedToolKey ?? rawItemRoutedToolKey;
-    if (typeof interruption.functionToolStateKey === 'string') {
+    const expectedRoutedToolKey = processedIdentity?.resolvedRoutedToolKey ?? rawItemRoutedToolKey;
+    if (typeof interruption.functionToolStateKey === "string") {
       const validationRequiresPendingNestedState =
         interruptionAgent !== state._currentAgent && !processedIdentity;
       if (
@@ -3005,31 +2796,20 @@ function collectDeferredToolSearchProvenanceByCallId<TContext>(args: {
   effectiveToolSearchOutputs: RunToolSearchOutputItem[];
   serializedRuntimeToolKeysByOutput: Map<RunToolSearchOutputItem, Set<string>>;
 }): Map<Agent<any, any>, Map<string, string>> {
-  const {
-    state,
-    effectiveToolSearchOutputs,
-    serializedRuntimeToolKeysByOutput,
-  } = args;
+  const { state, effectiveToolSearchOutputs, serializedRuntimeToolKeysByOutput } = args;
   const effectiveOutputs = new Set(effectiveToolSearchOutputs);
-  const routedOwnersByAgent = new Map<
-    Agent<any, any>,
-    Map<string, RunToolSearchOutputItem>
-  >();
+  const routedOwnersByAgent = new Map<Agent<any, any>, Map<string, RunToolSearchOutputItem>>();
   const entriesByReplacementKeyByAgent = new Map<
     Agent<any, any>,
     Map<string, RunToolSearchOutputItem>
   >();
-  const deferredKeysByCallIdByAgent = new Map<
-    Agent<any, any>,
-    Map<string, string>
-  >();
+  const deferredKeysByCallIdByAgent = new Map<Agent<any, any>, Map<string, string>>();
 
   for (const item of state._generatedItems) {
     if (item instanceof RunToolSearchOutputItem && effectiveOutputs.has(item)) {
       const agent = item.agent as Agent<any, any>;
       const routedOwners = routedOwnersByAgent.get(agent) ?? new Map();
-      const entriesByReplacementKey =
-        entriesByReplacementKeyByAgent.get(agent) ?? new Map();
+      const entriesByReplacementKey = entriesByReplacementKeyByAgent.get(agent) ?? new Map();
       const replacementKey = getToolSearchOutputReplacementKey(item.rawItem);
       if (replacementKey) {
         const previousEntry = entriesByReplacementKey.get(replacementKey);
@@ -3042,8 +2822,7 @@ function collectDeferredToolSearchProvenanceByCallId<TContext>(args: {
         }
         entriesByReplacementKey.set(replacementKey, item);
       }
-      for (const routedKey of serializedRuntimeToolKeysByOutput.get(item) ??
-        []) {
+      for (const routedKey of serializedRuntimeToolKeysByOutput.get(item) ?? []) {
         routedOwners.set(routedKey, item);
       }
       routedOwnersByAgent.set(agent, routedOwners);
@@ -3053,7 +2832,7 @@ function collectDeferredToolSearchProvenanceByCallId<TContext>(args: {
 
     if (
       !(item instanceof RunToolCallItem) ||
-      item.rawItem.type !== 'function_call' ||
+      item.rawItem.type !== "function_call" ||
       getToolCallNamespace(item.rawItem)
     ) {
       continue;
@@ -3062,16 +2841,10 @@ function collectDeferredToolSearchProvenanceByCallId<TContext>(args: {
     const bareKey = getFunctionToolLookupKey(name);
     const deferredKey = getFunctionToolLookupKey(name, name);
     const routedOwners = routedOwnersByAgent.get(item.agent);
-    if (
-      !bareKey ||
-      !deferredKey ||
-      routedOwners?.has(bareKey) ||
-      !routedOwners?.has(deferredKey)
-    ) {
+    if (!bareKey || !deferredKey || routedOwners?.has(bareKey) || !routedOwners?.has(deferredKey)) {
       continue;
     }
-    const keysByCallId =
-      deferredKeysByCallIdByAgent.get(item.agent) ?? new Map();
+    const keysByCallId = deferredKeysByCallIdByAgent.get(item.agent) ?? new Map();
     keysByCallId.set(item.rawItem.callId, deferredKey);
     deferredKeysByCallIdByAgent.set(item.agent, keysByCallId);
   }
@@ -3081,89 +2854,68 @@ function collectDeferredToolSearchProvenanceByCallId<TContext>(args: {
 
 function assertDeferredFunctionCallProvenance<TContext>(args: {
   expectations: DeferredFunctionCallExpectation[];
-  capabilitySnapshotsByAgent: Map<
-    Agent<TContext, any>,
-    RunStateCapabilitySnapshot<TContext>
-  >;
-  deferredToolSearchKeysByCallIdByAgent: Map<
-    Agent<any, any>,
-    Map<string, string>
-  >;
+  capabilitySnapshotsByAgent: Map<Agent<TContext, any>, RunStateCapabilitySnapshot<TContext>>;
+  deferredToolSearchKeysByCallIdByAgent: Map<Agent<any, any>, Map<string, string>>;
 }): void {
-  const {
-    expectations,
-    capabilitySnapshotsByAgent,
-    deferredToolSearchKeysByCallIdByAgent,
-  } = args;
+  const { expectations, capabilitySnapshotsByAgent, deferredToolSearchKeysByCallIdByAgent } = args;
   for (const expectation of expectations) {
     const snapshot = capabilitySnapshotsByAgent.get(expectation.agent);
     if (snapshot?.handoffMap.has(expectation.toolCall.name)) {
-      throwAmbiguousFunctionCallId(
-        expectation.agent,
-        expectation.toolCall.callId,
-        [expectation.toolCall.name, expectation.resolvedRoutedToolKey],
-      );
+      throwAmbiguousFunctionCallId(expectation.agent, expectation.toolCall.callId, [
+        expectation.toolCall.name,
+        expectation.resolvedRoutedToolKey,
+      ]);
     }
     const configuredOwner = snapshot
       ? resolveFunctionToolCall(expectation.toolCall, snapshot.functionMap)
       : undefined;
     if (configuredOwner) {
-      if (
-        getFunctionToolStateKey(configuredOwner) ===
-        expectation.resolvedRoutedToolKey
-      ) {
+      if (getFunctionToolStateKey(configuredOwner) === expectation.resolvedRoutedToolKey) {
         continue;
       }
-      throwAmbiguousFunctionCallId(
-        expectation.agent,
-        expectation.toolCall.callId,
-        [
-          getFunctionToolStateKey(configuredOwner) ?? configuredOwner.name,
-          expectation.resolvedRoutedToolKey,
-        ],
-      );
+      throwAmbiguousFunctionCallId(expectation.agent, expectation.toolCall.callId, [
+        getFunctionToolStateKey(configuredOwner) ?? configuredOwner.name,
+        expectation.resolvedRoutedToolKey,
+      ]);
     }
     if (
       deferredToolSearchKeysByCallIdByAgent
         .get(expectation.agent)
         ?.get(expectation.toolCall.callId) !== expectation.resolvedRoutedToolKey
     ) {
-      throwAmbiguousFunctionCallId(
-        expectation.agent,
-        expectation.toolCall.callId,
-        [
-          getFunctionToolStateKeyForCall(expectation.toolCall) ??
-            expectation.toolCall.name,
-          expectation.resolvedRoutedToolKey,
-        ],
-      );
+      throwAmbiguousFunctionCallId(expectation.agent, expectation.toolCall.callId, [
+        getFunctionToolStateKeyForCall(expectation.toolCall) ?? expectation.toolCall.name,
+        expectation.resolvedRoutedToolKey,
+      ]);
     }
   }
 }
 
-async function rehydrateToolSearchRuntimeTools<
-  TContext,
-  TAgent extends Agent<any, any>,
->(
+async function rehydrateToolSearchRuntimeTools<TContext, TAgent extends Agent<any, any>>(
   state: RunState<TContext, TAgent>,
   options: {
     agentMap: Map<string, Agent<any, any>>;
     schemaVersion: SupportedSchemaVersion;
-    serializedProcessedResponse?: z.infer<
-      typeof serializedProcessedResponseSchema
-    >;
+    serializedProcessedResponse?: z.infer<typeof serializedProcessedResponseSchema>;
     prepareCurrentAgentForLegacyApprovals?: boolean;
+    clientToolSearchRehydration?: ClientToolSearchRehydration;
   },
 ): Promise<Map<Agent<TContext, any>, RunStateCapabilitySnapshot<TContext>>> {
+  const clientToolSearchRehydration = options.clientToolSearchRehydration ?? "execute";
+  if (
+    clientToolSearchRehydration !== "execute" &&
+    clientToolSearchRehydration !== "preserve_history"
+  ) {
+    throw new UserError(
+      "clientToolSearchRehydration must be either 'execute' or 'preserve_history'.",
+    );
+  }
   const deferredFunctionCallExpectations = assertUnambiguousFunctionCallIds(
     state,
     options.agentMap,
     options.serializedProcessedResponse,
   );
-  const configuredToolsByAgent = new Map<
-    Agent<TContext, any>,
-    Tool<TContext>[]
-  >();
+  const configuredToolsByAgent = new Map<Agent<TContext, any>, Tool<TContext>[]>();
   const capabilitySnapshotsByAgent = new Map<
     Agent<TContext, any>,
     RunStateCapabilitySnapshot<TContext>
@@ -3180,14 +2932,11 @@ async function rehydrateToolSearchRuntimeTools<
     Agent<TContext, any>,
     Map<string, ToolSearchCallOccurrence>
   >();
-  const pendingOccurrencesByAgent = new Map<
-    Agent<TContext, any>,
-    ToolSearchCallOccurrence[]
-  >();
+  const pendingOccurrencesByAgent = new Map<Agent<TContext, any>, ToolSearchCallOccurrence[]>();
 
   for (const item of state._generatedItems) {
     if (item instanceof RunToolSearchCallItem) {
-      if (getToolSearchExecution(item.rawItem) === 'server') {
+      if (getToolSearchExecution(item.rawItem) === "server") {
         continue;
       }
 
@@ -3203,8 +2952,7 @@ async function rehydrateToolSearchRuntimeTools<
       const pendingOccurrences = pendingOccurrencesByAgent.get(agent) ?? [];
       pendingOccurrences.push(occurrence);
       pendingOccurrencesByAgent.set(agent, pendingOccurrences);
-      const occurrencesByCallId =
-        latestOccurrenceByAgentAndCallId.get(agent) ?? new Map();
+      const occurrencesByCallId = latestOccurrenceByAgentAndCallId.get(agent) ?? new Map();
       occurrencesByCallId.set(callId, occurrence);
       latestOccurrenceByAgentAndCallId.set(agent, occurrencesByCallId);
       continue;
@@ -3212,7 +2960,7 @@ async function rehydrateToolSearchRuntimeTools<
 
     if (
       !(item instanceof RunToolSearchOutputItem) ||
-      getToolSearchExecution(item.rawItem) === 'server'
+      getToolSearchExecution(item.rawItem) === "server"
     ) {
       continue;
     }
@@ -3227,7 +2975,7 @@ async function rehydrateToolSearchRuntimeTools<
       const callId = resolveToolSearchCallId(item.rawItem);
       throw new UserError(
         logger.dontLogToolData
-          ? 'RunState cannot resume custom client tool_search because the serialized state is missing the matching tool_search call item.'
+          ? "RunState cannot resume custom client tool_search because the serialized state is missing the matching tool_search call item."
           : `RunState cannot resume custom client tool_search output ${callId} for agent ${item.agent.name} because the serialized state is missing the matching tool_search call item.`,
       );
     }
@@ -3248,21 +2996,13 @@ async function rehydrateToolSearchRuntimeTools<
       occurrence.output ? [[occurrence.output, occurrence] as const] : [],
     ),
   );
-  const serializedRuntimeToolKeysByOutput = new Map<
-    RunToolSearchOutputItem,
-    Set<string>
-  >();
+  const serializedRuntimeToolKeysByOutput = new Map<RunToolSearchOutputItem, Set<string>>();
   for (const item of effectiveToolSearchOutputs) {
-    serializedRuntimeToolKeysByOutput.set(
-      item,
-      getSerializedRuntimeToolKeys(item.rawItem),
-    );
+    serializedRuntimeToolKeysByOutput.set(item, getSerializedRuntimeToolKeys(item.rawItem));
   }
 
   const agentsToPrepare = new Set(
-    effectiveToolSearchOutputs.map(
-      (item) => item.agent as Agent<TContext, any>,
-    ),
+    effectiveToolSearchOutputs.map((item) => item.agent as Agent<TContext, any>),
   );
   if (options.serializedProcessedResponse) {
     agentsToPrepare.add(state._currentAgent as Agent<TContext, any>);
@@ -3278,14 +3018,11 @@ async function rehydrateToolSearchRuntimeTools<
       configuredToolsByAgent,
     });
     const existingRuntimeTools = state.getToolSearchRuntimeTools(agent);
-    const enabledRuntimeTools = await getEnabledToolSearchRuntimeTools(
-      state,
-      agent,
-    );
+    const enabledRuntimeTools = await getEnabledToolSearchRuntimeTools(state, agent);
     const capabilities = resolveModelVisibleToolNameCollisions(
       [...configuredTools, ...enabledRuntimeTools],
       await agent.getEnabledHandoffs(state._context),
-      'warn',
+      "warn",
     );
     const availableTools = [...capabilities.tools];
     capabilitySnapshotsByAgent.set(agent, {
@@ -3293,29 +3030,27 @@ async function rehydrateToolSearchRuntimeTools<
       callbackTools: [...availableTools],
       handoffs: capabilities.handoffs,
       functionMap: buildFunctionToolLookupMap(
-        availableTools.filter((tool) => tool.type === 'function'),
+        availableTools.filter((tool) => tool.type === "function"),
       ),
       functionToolsByCallId: new Map(),
       runtimeFunctionTools: new Set(
         existingRuntimeTools.filter(
-          (tool): tool is FunctionTool<TContext> => tool.type === 'function',
+          (tool): tool is FunctionTool<TContext> => tool.type === "function",
         ),
       ),
-      handoffMap: new Map(
-        capabilities.handoffs.map((handoff) => [handoff.toolName, handoff]),
-      ),
+      handoffMap: new Map(capabilities.handoffs.map((handoff) => [handoff.toolName, handoff])),
       mcpToolMap: new Map(
         availableTools
           .filter(
             (tool): tool is HostedMCPTool =>
-              tool.type === 'hosted_tool' && tool.providerData?.type === 'mcp',
+              tool.type === "hosted_tool" && tool.providerData?.type === "mcp",
           )
           .map((tool) => [tool.providerData.server_label, tool]),
       ),
       replaceableRuntimeToolKeys: new Set(
         existingRuntimeTools
           .map((tool) => getToolSearchRuntimeRoutingKey(tool))
-          .filter((key): key is string => typeof key === 'string'),
+          .filter((key): key is string => typeof key === "string"),
       ),
     });
   }
@@ -3323,12 +3058,11 @@ async function rehydrateToolSearchRuntimeTools<
   assertDeferredFunctionCallProvenance({
     expectations: deferredFunctionCallExpectations,
     capabilitySnapshotsByAgent,
-    deferredToolSearchKeysByCallIdByAgent:
-      collectDeferredToolSearchProvenanceByCallId({
-        state: state as RunState<TContext, Agent<any, any>>,
-        effectiveToolSearchOutputs,
-        serializedRuntimeToolKeysByOutput,
-      }),
+    deferredToolSearchKeysByCallIdByAgent: collectDeferredToolSearchProvenanceByCallId({
+      state: state as RunState<TContext, Agent<any, any>>,
+      effectiveToolSearchOutputs,
+      serializedRuntimeToolKeysByOutput,
+    }),
   });
 
   if (
@@ -3337,36 +3071,22 @@ async function rehydrateToolSearchRuntimeTools<
   ) {
     const currentAgent = state._currentAgent as Agent<TContext, any>;
     const currentSnapshot = capabilitySnapshotsByAgent.get(currentAgent)!;
-    for (const serializedHandoff of options.serializedProcessedResponse
-      .handoffs) {
+    for (const serializedHandoff of options.serializedProcessedResponse.handoffs) {
       if (!serializedHandoff.targetAgent) {
-        throw new UserError(
-          'Run state handoff is missing its required target agent identity.',
-        );
+        throw new UserError("Run state handoff is missing its required target agent identity.");
       }
-      const targetAgent = resolveSerializedAgent(
-        serializedHandoff.targetAgent,
-        options.agentMap,
-      );
-      const handoff = currentSnapshot.handoffMap.get(
-        serializedHandoff.handoff.toolName,
-      );
+      const targetAgent = resolveSerializedAgent(serializedHandoff.targetAgent, options.agentMap);
+      const handoff = currentSnapshot.handoffMap.get(serializedHandoff.handoff.toolName);
       if (!handoff || handoff.agent !== targetAgent) {
-        throw new UserError(
-          `Handoff ${serializedHandoff.handoff.toolName} not found`,
-        );
+        throw new UserError(`Handoff ${serializedHandoff.handoff.toolName} not found`);
       }
     }
   }
 
   for (const agent of new Set(
-    effectiveToolSearchOutputs.map(
-      (item) => item.agent as Agent<TContext, any>,
-    ),
+    effectiveToolSearchOutputs.map((item) => item.agent as Agent<TContext, any>),
   )) {
-    validateClientToolSearchSupport(
-      capabilitySnapshotsByAgent.get(agent)!.availableTools,
-    );
+    validateClientToolSearchSupport(capabilitySnapshotsByAgent.get(agent)!.availableTools);
   }
 
   type ToolSearchRehydrationRecord = {
@@ -3378,23 +3098,30 @@ async function rehydrateToolSearchRuntimeTools<
     toolSearchTool?: Tool<TContext>;
     runtimeTools?: Tool<TContext>[];
   };
-  const rehydrationRecords = new Map<
-    RunToolSearchOutputItem,
-    ToolSearchRehydrationRecord
-  >();
+  const rehydrationRecords = new Map<RunToolSearchOutputItem, ToolSearchRehydrationRecord>();
 
   for (const item of effectiveToolSearchOutputs) {
     const callId = resolveToolSearchCallId(item.rawItem);
     const agent = item.agent as Agent<TContext, any>;
     const snapshot = capabilitySnapshotsByAgent.get(agent)!;
-    const expectedRuntimeToolKeys =
-      serializedRuntimeToolKeysByOutput.get(item)!;
+    const expectedRuntimeToolKeys = serializedRuntimeToolKeysByOutput.get(item)!;
     const pendingCall = occurrencesByOutput.get(item)!.pendingCall;
 
     const toolSearchTool = getClientToolSearchHelper(snapshot.availableTools);
     const hasCustomExecutor = Boolean(
       toolSearchTool && getClientToolSearchExecutor(toolSearchTool),
     );
+    if (clientToolSearchRehydration === "preserve_history") {
+      rehydrationRecords.set(item, {
+        pendingCall,
+        expectedRuntimeToolKeys,
+        runtimeTools: selectConfiguredRuntimeTools(
+          expectedRuntimeToolKeys,
+          snapshot.availableTools,
+        ),
+      });
+      continue;
+    }
     if (expectedRuntimeToolKeys.size === 0) {
       rehydrationRecords.set(item, {
         pendingCall,
@@ -3404,10 +3131,9 @@ async function rehydrateToolSearchRuntimeTools<
       continue;
     }
     if (!hasCustomExecutor) {
-      const availableRuntimeToolKeys = getRuntimeToolKeys(
-        snapshot.availableTools,
-        { allowUnsupported: true },
-      );
+      const availableRuntimeToolKeys = getRuntimeToolKeys(snapshot.availableTools, {
+        allowUnsupported: true,
+      });
       if (
         [...expectedRuntimeToolKeys].every((runtimeToolKey) =>
           availableRuntimeToolKeys.has(runtimeToolKey),
@@ -3445,14 +3171,13 @@ async function rehydrateToolSearchRuntimeTools<
     }
     const agent = record.pendingCall.agent;
     const snapshot = capabilitySnapshotsByAgent.get(agent)!;
-    const { runtimeTools, callbackRuntimeTools } =
-      await executeCustomClientToolSearch({
-        agent,
-        runContext: state._context,
-        toolSearchCall: record.pendingCall.toolSearchCall,
-        toolSearchTool: record.toolSearchTool,
-        tools: snapshot.callbackTools,
-      });
+    const { runtimeTools, callbackRuntimeTools } = await executeCustomClientToolSearch({
+      agent,
+      runContext: state._context,
+      toolSearchCall: record.pendingCall.toolSearchCall,
+      toolSearchTool: record.toolSearchTool,
+      tools: snapshot.callbackTools,
+    });
     const serializedRuntimeTools = selectSerializedRuntimeTools({
       agent,
       toolSearchCall: record.pendingCall.toolSearchCall,
@@ -3485,38 +3210,28 @@ async function rehydrateToolSearchRuntimeTools<
         runtimeTools: record.runtimeTools,
       });
       for (const runtimeTool of registeredRuntimeTools) {
-        if (runtimeTool.type === 'function') {
+        if (runtimeTool.type === "function") {
           snapshot.runtimeFunctionTools.add(runtimeTool);
         }
       }
 
-      state.recordToolSearchRuntimeTools(
-        agent,
-        generatedItem.rawItem,
-        registeredRuntimeTools,
-      );
+      state.recordToolSearchRuntimeTools(agent, generatedItem.rawItem, registeredRuntimeTools);
       continue;
     }
 
     if (
       generatedItem instanceof RunToolCallItem &&
-      generatedItem.rawItem.type === 'function_call'
+      generatedItem.rawItem.type === "function_call"
     ) {
       const agent = generatedItem.agent as Agent<TContext, any>;
       const snapshot = capabilitySnapshotsByAgent.get(agent);
       if (!snapshot) {
         continue;
       }
-      const functionTool = resolveFunctionToolCall(
-        generatedItem.rawItem,
-        snapshot.functionMap,
-      );
+      const functionTool = resolveFunctionToolCall(generatedItem.rawItem, snapshot.functionMap);
       if (functionTool) {
         if (snapshot.runtimeFunctionTools.has(functionTool)) {
-          snapshot.functionToolsByCallId.set(
-            generatedItem.rawItem.callId,
-            functionTool,
-          );
+          snapshot.functionToolsByCallId.set(generatedItem.rawItem.callId, functionTool);
         }
       }
     }
@@ -3534,64 +3249,45 @@ async function buildRunStateFromJson<TContext, TAgent extends Agent<any, any>>(
   const agentMap = schemaVersionSupportsAgentIdentity(schemaVersion)
     ? buildAgentIdentityMap(initialAgent).byIdentity
     : buildAgentMap(initialAgent);
-  const generatedItems = stateJson.generatedItems.map((item) =>
-    deserializeItem(item, agentMap),
-  );
+  const generatedItems = stateJson.generatedItems.map((item) => deserializeItem(item, agentMap));
   const contextOverride = options.contextOverride;
-  const contextStrategy = options.contextStrategy ?? 'merge';
+  const contextStrategy = options.contextStrategy ?? "merge";
   let deferredLegacyApprovalContext: RunContext<TContext> | undefined;
 
   //
   // Rebuild the context
   //
   const context =
-    contextOverride ??
-    new RunContext<TContext>(stateJson.context.context as TContext);
-  context._validateFunctionApprovalOwners(
-    stateJson.context.functionApprovals ?? [],
-    agentMap,
-  );
+    contextOverride ?? new RunContext<TContext>(stateJson.context.context as TContext);
+  context._validateFunctionApprovalOwners(stateJson.context.functionApprovals ?? [], agentMap);
   if (contextOverride) {
-    if (contextStrategy === 'merge') {
+    if (contextStrategy === "merge") {
       if (schemaVersionSupportsV116State(schemaVersion)) {
         context._mergeApprovals(stateJson.context.approvals);
-        context._mergeFunctionApprovals(
-          stateJson.context.functionApprovals ?? [],
-          agentMap,
-        );
-        context._mergeLegacyFunctionApprovals(
-          stateJson.context.legacyFunctionApprovals ?? {},
-        );
+        context._mergeFunctionApprovals(stateJson.context.functionApprovals ?? [], agentMap);
+        context._mergeLegacyFunctionApprovals(stateJson.context.legacyFunctionApprovals ?? {});
       } else {
         deferredLegacyApprovalContext = new RunContext<TContext>(
           stateJson.context.context as TContext,
         );
-        deferredLegacyApprovalContext._rebuildApprovals(
-          stateJson.context.approvals,
-        );
-        deferredLegacyApprovalContext._rebuildLegacyFunctionApprovals(
-          stateJson.context.approvals,
-        );
+        deferredLegacyApprovalContext._rebuildApprovals(stateJson.context.approvals);
+        deferredLegacyApprovalContext._rebuildLegacyFunctionApprovals(stateJson.context.approvals);
       }
     }
   } else {
     context._rebuildApprovals(stateJson.context.approvals);
-    context._rebuildFunctionApprovals(
-      stateJson.context.functionApprovals ?? [],
-      agentMap,
-    );
+    context._rebuildFunctionApprovals(stateJson.context.functionApprovals ?? [], agentMap);
     context._rebuildLegacyFunctionApprovals(
       schemaVersionSupportsV116State(schemaVersion)
         ? (stateJson.context.legacyFunctionApprovals ?? {})
         : stateJson.context.approvals,
     );
   }
-  const shouldRestoreSerializedContext =
-    !contextOverride || contextStrategy === 'merge';
+  const shouldRestoreSerializedContext = !contextOverride || contextStrategy === "merge";
   if (
     shouldRestoreSerializedContext &&
-    typeof stateJson.context.toolInput !== 'undefined' &&
-    typeof context.toolInput === 'undefined'
+    typeof stateJson.context.toolInput !== "undefined" &&
+    typeof context.toolInput === "undefined"
   ) {
     context.toolInput = stateJson.context.toolInput;
   }
@@ -3614,12 +3310,9 @@ async function buildRunStateFromJson<TContext, TAgent extends Agent<any, any>>(
   //
   const currentAgent = resolveSerializedAgent(stateJson.currentAgent, agentMap);
 
-  const state = new RunState<TContext, TAgent>(
-    context,
-    '',
-    initialAgent,
-    stateJson.maxTurns,
-  );
+  const state = new RunState<TContext, TAgent>(context, "", initialAgent, stateJson.maxTurns, {
+    historyOwnership: stateJson.historyOwnership,
+  });
   state._currentAgent = currentAgent as TAgent;
   state._currentTurn = stateJson.currentTurn;
   state._currentTurnInProgress = stateJson.currentTurnInProgress ?? false;
@@ -3629,9 +3322,7 @@ async function buildRunStateFromJson<TContext, TAgent extends Agent<any, any>>(
 
   // rebuild tool use tracker
   state._toolUseTracker = new AgentToolUseTracker();
-  for (const [agentName, toolNames] of Object.entries(
-    stateJson.toolUseTracker,
-  )) {
+  for (const [agentName, toolNames] of Object.entries(stateJson.toolUseTracker)) {
     const agent = agentMap.get(agentName);
     if (!agent) {
       throw new UserError(`Agent ${agentName} not found`);
@@ -3641,15 +3332,13 @@ async function buildRunStateFromJson<TContext, TAgent extends Agent<any, any>>(
     });
   }
 
-  state._pendingAgentToolRuns = new Map(
-    Object.entries(stateJson.pendingAgentToolRuns ?? {}),
-  );
+  state._pendingAgentToolRuns = new Map(Object.entries(stateJson.pendingAgentToolRuns ?? {}));
   state._pendingAgentToolRunAliases = new Map();
 
   // rebuild current agent span
   if (stateJson.currentAgentSpan) {
     if (!stateJson.trace) {
-      logger.warn('Trace is not set, skipping tracing setup');
+      logger.warn("Trace is not set, skipping tracing setup");
     }
 
     const trace = getGlobalTraceProvider().createTrace({
@@ -3660,16 +3349,12 @@ async function buildRunStateFromJson<TContext, TAgent extends Agent<any, any>>(
       tracingApiKey: stateJson.trace?.tracing_api_key ?? undefined,
     });
 
-    state._currentAgentSpan = deserializeSpan(
-      trace,
-      stateJson.currentAgentSpan,
-    );
+    state._currentAgentSpan = deserializeSpan(trace, stateJson.currentAgentSpan);
     state._trace = trace;
   }
   state._noActiveAgentRun = stateJson.noActiveAgentRun;
 
-  state._inputGuardrailResults =
-    stateJson.inputGuardrailResults as InputGuardrailResult[];
+  state._inputGuardrailResults = stateJson.inputGuardrailResults as InputGuardrailResult[];
   state._outputGuardrailResults = stateJson.outputGuardrailResults.map((r) => ({
     ...r,
     agent: resolveSerializedAgent(r.agent, agentMap),
@@ -3682,79 +3367,58 @@ async function buildRunStateFromJson<TContext, TAgent extends Agent<any, any>>(
   state._currentStep = stateJson.currentStep;
 
   state._originalInput = stateJson.originalInput;
-  state._modelResponses = stateJson.modelResponses.map(
-    deserializeModelResponse,
-  );
+  state._modelResponses = stateJson.modelResponses.map(deserializeModelResponse);
+  state._modelResponseCount = state._modelResponses.length;
+  state._modelResponseRetention = "all";
   state._lastTurnResponse = stateJson.lastModelResponse
     ? deserializeModelResponse(stateJson.lastModelResponse)
     : undefined;
 
   state._generatedItems = generatedItems;
-  state._currentTurnPersistedItemCount =
-    stateJson.currentTurnPersistedItemCount ?? 0;
-  const supportsOutputGuardrailSessionPersistence =
-    schemaVersion === CURRENT_SCHEMA_VERSION;
+  state._currentTurnPersistedItemCount = stateJson.currentTurnPersistedItemCount ?? 0;
+  const supportsOutputGuardrailSessionPersistence = schemaVersion === CURRENT_SCHEMA_VERSION;
   const deferredSessionItemIndexes = supportsOutputGuardrailSessionPersistence
     ? (stateJson.currentTurnDeferredSessionItemIndexes ?? [])
     : [];
-  state._currentTurnDeferredSessionItemIndexes = new Set(
-    deferredSessionItemIndexes,
-  );
+  state._currentTurnDeferredSessionItemIndexes = new Set(deferredSessionItemIndexes);
   state._currentTurnBlockedSessionStartIndex = undefined;
   state._currentTurnSessionHistoryTransactionSessionId = undefined;
   state._currentTurnSessionReasoningItemIdPolicy = undefined;
   state._currentTurnSessionHistoryTransactionInputItems =
-    schemaVersion === CURRENT_SCHEMA_VERSION
-      ? stateJson.currentTurnSessionInputItems
-      : undefined;
-  state._currentTurnSessionHistoryTransactionCanReplaceAcceptedOutput =
-    undefined;
+    schemaVersion === CURRENT_SCHEMA_VERSION ? stateJson.currentTurnSessionInputItems : undefined;
+  state._currentTurnSessionHistoryTransactionCanReplaceAcceptedOutput = undefined;
   state._sessionHistoryTransactionId = randomUUID();
   state._pendingSessionHistoryTransaction = undefined;
-  state._pendingLegacyCompactionSessionItems =
-    stateJson.pendingLegacyCompactionSessionItems;
+  state._pendingLegacyCompactionSessionItems = stateJson.pendingLegacyCompactionSessionItems;
   state._sandbox = stateJson.sandbox ?? undefined;
-  const capabilitySnapshotsByAgent = await rehydrateToolSearchRuntimeTools(
-    state,
-    {
-      agentMap,
-      schemaVersion,
-      serializedProcessedResponse: stateJson.lastProcessedResponse,
-      prepareCurrentAgentForLegacyApprovals:
-        !schemaVersionSupportsV116State(schemaVersion) &&
-        shouldRestoreSerializedContext &&
-        Object.keys(stateJson.context.approvals).length > 0,
-    },
-  );
+  const capabilitySnapshotsByAgent = await rehydrateToolSearchRuntimeTools(state, {
+    agentMap,
+    schemaVersion,
+    clientToolSearchRehydration: options.clientToolSearchRehydration,
+    serializedProcessedResponse: stateJson.lastProcessedResponse,
+    prepareCurrentAgentForLegacyApprovals:
+      !schemaVersionSupportsV116State(schemaVersion) &&
+      shouldRestoreSerializedContext &&
+      Object.keys(stateJson.context.approvals).length > 0,
+  });
   const currentCapabilitySnapshot = capabilitySnapshotsByAgent.get(
     state._currentAgent as Agent<TContext, any>,
   );
   state._lastProcessedResponse = stateJson.lastProcessedResponse
-    ? await deserializeProcessedResponse(
-        agentMap,
-        state,
-        stateJson.lastProcessedResponse,
-        {
-          executionTools: currentCapabilitySnapshot!.availableTools,
-          executionHandoffs: currentCapabilitySnapshot!.handoffs,
-          executionFunctionToolsByCallId:
-            currentCapabilitySnapshot!.functionToolsByCallId,
-        },
-      )
+    ? await deserializeProcessedResponse(agentMap, state, stateJson.lastProcessedResponse, {
+        executionTools: currentCapabilitySnapshot!.availableTools,
+        executionHandoffs: currentCapabilitySnapshot!.handoffs,
+        executionFunctionToolsByCallId: currentCapabilitySnapshot!.functionToolsByCallId,
+        resolveMissingFunctionTool: options.resolveMissingFunctionTool,
+      })
     : undefined;
-  restorePendingAgentToolRunAliases(
-    state,
-    stateJson.pendingAgentToolRunAliases ?? {},
-  );
-  if (stateJson.currentStep?.type === 'next_step_handoff') {
+  restorePendingAgentToolRunAliases(state, stateJson.pendingAgentToolRunAliases ?? {});
+  if (stateJson.currentStep?.type === "next_step_handoff") {
     state._currentStep = {
-      type: 'next_step_handoff',
-      newAgent: resolveSerializedAgent(
-        stateJson.currentStep.newAgent,
-        agentMap,
-      ) as TAgent,
+      type: "next_step_handoff",
+      newAgent: resolveSerializedAgent(stateJson.currentStep.newAgent, agentMap) as TAgent,
     };
-  } else if (stateJson.currentStep?.type === 'next_step_interruption') {
+  } else if (stateJson.currentStep?.type === "next_step_interruption") {
     const interruptions = deserializeInterruptions(
       stateJson.currentStep.data?.interruptions,
       agentMap,
@@ -3768,21 +3432,16 @@ async function buildRunStateFromJson<TContext, TAgent extends Agent<any, any>>(
       schemaVersion,
     );
     state._currentStep = {
-      type: 'next_step_interruption',
+      type: "next_step_interruption",
       data: {
         ...stateJson.currentStep.data,
         interruptions,
       },
     };
   }
-  const legacyAvailableToolsByAgent = new Map<
-    Agent<any, any>,
-    Tool<TContext>[]
-  >();
+  const legacyAvailableToolsByAgent = new Map<Agent<any, any>, Tool<TContext>[]>();
   for (const agent of new Set(agentMap.values())) {
-    legacyAvailableToolsByAgent.set(agent, [
-      ...(agent.tools as Tool<TContext>[]),
-    ]);
+    legacyAvailableToolsByAgent.set(agent, [...(agent.tools as Tool<TContext>[])]);
   }
   for (const [agent, snapshot] of capabilitySnapshotsByAgent) {
     const configuredTools = legacyAvailableToolsByAgent.get(agent) ?? [];
@@ -3799,17 +3458,13 @@ async function buildRunStateFromJson<TContext, TAgent extends Agent<any, any>>(
   );
   const legacyApprovalContext = deferredLegacyApprovalContext ?? context;
   if (!schemaVersionSupportsV116State(schemaVersion)) {
-    legacyApprovalContext._retainLegacyFunctionApprovals(
-      legacyFunctionApprovalKeys,
-    );
+    legacyApprovalContext._retainLegacyFunctionApprovals(legacyFunctionApprovalKeys);
     legacyApprovalContext._removeMigratedFunctionApprovalsFromAggregate(
       legacyFunctionApprovalKeys,
       new Set(
         [...legacyAvailableToolsByAgent.values()].flatMap((tools) =>
           tools.flatMap((tool) =>
-            tool.type !== 'function' && typeof tool.name === 'string'
-              ? [tool.name]
-              : [],
+            tool.type !== "function" && typeof tool.name === "string" ? [tool.name] : [],
           ),
         ),
       ),
@@ -3828,10 +3483,7 @@ async function buildRunStateFromJson<TContext, TAgent extends Agent<any, any>>(
 /**
  * @internal
  */
-export async function rehydrateProcessedResponseTools<
-  TContext,
-  TAgent extends Agent<any, any>,
->(
+export async function rehydrateProcessedResponseTools<TContext, TAgent extends Agent<any, any>>(
   initialAgent: TAgent,
   state: RunState<TContext, TAgent>,
   executionTools: Tool<TContext>[],
@@ -3868,9 +3520,7 @@ export async function rehydrateProcessedResponseTools<
 /**
  * @internal
  */
-export function buildAgentMap(
-  initialAgent: Agent<any, any>,
-): Map<string, Agent<any, any>> {
+export function buildAgentMap(initialAgent: Agent<any, any>): Map<string, Agent<any, any>> {
   const map = new Map<string, Agent<any, any>>();
   const visitedAgents = new Set<Agent<any, any>>();
   const queue: Agent<any, any>[] = [initialAgent];
@@ -3947,15 +3597,9 @@ function serializeRunItem(
 ): z.infer<typeof itemSchema> {
   const serialized = item.toJSON() as any;
   switch (item.type) {
-    case 'handoff_output_item':
-      serialized.sourceAgent = serializeAgentReference(
-        item.sourceAgent,
-        agentIdentityKeys,
-      );
-      serialized.targetAgent = serializeAgentReference(
-        item.targetAgent,
-        agentIdentityKeys,
-      );
+    case "handoff_output_item":
+      serialized.sourceAgent = serializeAgentReference(item.sourceAgent, agentIdentityKeys);
+      serialized.targetAgent = serializeAgentReference(item.targetAgent, agentIdentityKeys);
       return serialized;
     default:
       serialized.agent = serializeAgentReference(
@@ -3973,21 +3617,16 @@ function serializeCurrentStep(
   if (!currentStep) {
     return undefined;
   }
-  if (currentStep.type === 'next_step_handoff') {
+  if (currentStep.type === "next_step_handoff") {
     return {
       ...currentStep,
-      newAgent: serializeAgentReference(
-        currentStep.newAgent as Agent<any, any>,
-        agentIdentityKeys,
-      ),
+      newAgent: serializeAgentReference(currentStep.newAgent as Agent<any, any>, agentIdentityKeys),
     };
   }
-  if (currentStep.type === 'next_step_interruption') {
+  if (currentStep.type === "next_step_interruption") {
     const interruptions = Array.isArray(currentStep.data?.interruptions)
       ? currentStep.data.interruptions.map((item: unknown) =>
-          item instanceof RunToolApprovalItem
-            ? serializeRunItem(item, agentIdentityKeys)
-            : item,
+          item instanceof RunToolApprovalItem ? serializeRunItem(item, agentIdentityKeys) : item,
         )
       : currentStep.data?.interruptions;
     return {
@@ -4008,33 +3647,23 @@ function serializeProcessedResponse<TContext>(
 ): z.infer<typeof serializedProcessedResponseSchema> {
   return {
     ...processedResponse,
-    newItems: processedResponse.newItems.map((item) =>
-      serializeRunItem(item, agentIdentityKeys),
-    ),
+    newItems: processedResponse.newItems.map((item) => serializeRunItem(item, agentIdentityKeys)),
     functions: processedResponse.functions.map(({ toolCall, tool }) => ({
       toolCall,
       tool,
     })),
-    handoffs: processedResponse.handoffs.map(
-      ({ toolCall, handoff: processedHandoff }) => ({
-        toolCall,
-        handoff: processedHandoff,
-        targetAgent: serializeAgentReference(
-          processedHandoff.agent,
-          agentIdentityKeys,
-        ),
-      }),
-    ),
+    handoffs: processedResponse.handoffs.map(({ toolCall, handoff: processedHandoff }) => ({
+      toolCall,
+      handoff: processedHandoff,
+      targetAgent: serializeAgentReference(processedHandoff.agent, agentIdentityKeys),
+    })),
   } as z.infer<typeof serializedProcessedResponseSchema>;
 }
 
 /**
  * @internal
  */
-export function deserializeSpan(
-  trace: Trace,
-  serializedSpan: SerializedSpanType,
-): Span<any> {
+export function deserializeSpan(trace: Trace, serializedSpan: SerializedSpanType): Span<any> {
   const spanData = serializedSpan.span_data;
   const previousSpan = serializedSpan.previous_span
     ? deserializeSpan(trace, serializedSpan.previous_span)
@@ -4066,9 +3695,7 @@ export function deserializeModelResponse(
 
   return {
     usage,
-    output: serializedModelResponse.output.map((item) =>
-      protocol.OutputModelItem.parse(item),
-    ),
+    output: serializedModelResponse.output.map((item) => protocol.OutputModelItem.parse(item)),
     responseId: serializedModelResponse.responseId,
     requestId: serializedModelResponse.requestId,
     providerData: serializedModelResponse.providerData,
@@ -4083,27 +3710,27 @@ export function deserializeItem(
   agentMap: Map<string, Agent<any, any>>,
 ): RunItem {
   switch (serializedItem.type) {
-    case 'message_output_item':
+    case "message_output_item":
       return new RunMessageOutputItem(
         serializedItem.rawItem,
         resolveSerializedAgent(serializedItem.agent, agentMap),
       );
-    case 'tool_search_call_item':
+    case "tool_search_call_item":
       return new RunToolSearchCallItem(
         serializedItem.rawItem,
         resolveSerializedAgent(serializedItem.agent, agentMap),
       );
-    case 'tool_search_output_item':
+    case "tool_search_output_item":
       return new RunToolSearchOutputItem(
         serializedItem.rawItem,
         resolveSerializedAgent(serializedItem.agent, agentMap),
       );
-    case 'tool_call_item':
+    case "tool_call_item":
       return new RunToolCallItem(
         serializedItem.rawItem,
         resolveSerializedAgent(serializedItem.agent, agentMap),
       );
-    case 'tool_call_output_item':
+    case "tool_call_output_item":
       return new RunToolCallOutputItem(
         serializedItem.rawItem,
         resolveSerializedAgent(serializedItem.agent, agentMap),
@@ -4111,28 +3738,28 @@ export function deserializeItem(
         serializedItem.customData,
         serializedItem.executionStatus,
       );
-    case 'reasoning_item':
+    case "reasoning_item":
       return new RunReasoningItem(
         serializedItem.rawItem,
         resolveSerializedAgent(serializedItem.agent, agentMap),
       );
-    case 'compaction_item':
+    case "compaction_item":
       return new RunCompactionItem(
         serializedItem.rawItem,
         resolveSerializedAgent(serializedItem.agent, agentMap),
       );
-    case 'handoff_call_item':
+    case "handoff_call_item":
       return new RunHandoffCallItem(
         serializedItem.rawItem,
         resolveSerializedAgent(serializedItem.agent, agentMap),
       );
-    case 'handoff_output_item':
+    case "handoff_output_item":
       return new RunHandoffOutputItem(
         serializedItem.rawItem,
         resolveSerializedAgent(serializedItem.sourceAgent, agentMap),
         resolveSerializedAgent(serializedItem.targetAgent, agentMap),
       );
-    case 'tool_approval_item':
+    case "tool_approval_item":
       return new RunToolApprovalItem(
         serializedItem.rawItem,
         resolveSerializedAgent(serializedItem.agent, agentMap),
@@ -4153,12 +3780,8 @@ function deserializeInterruptionItem(
 
   const parsed = itemSchema.safeParse(serializedItem);
   if (parsed.success) {
-    if (parsed.data.type === 'tool_approval_item') {
-      const mappedAgent = resolveSerializedAgent(
-        parsed.data.agent,
-        agentMap,
-        currentAgent,
-      );
+    if (parsed.data.type === "tool_approval_item") {
+      const mappedAgent = resolveSerializedAgent(parsed.data.agent, agentMap, currentAgent);
       return new RunToolApprovalItem(
         parsed.data.rawItem,
         mappedAgent,
@@ -4171,7 +3794,7 @@ function deserializeInterruptionItem(
     return item instanceof RunToolApprovalItem ? item : undefined;
   }
 
-  if (!serializedItem || typeof serializedItem !== 'object') {
+  if (!serializedItem || typeof serializedItem !== "object") {
     return undefined;
   }
 
@@ -4182,29 +3805,25 @@ function deserializeInterruptionItem(
     agent?: { name?: unknown; identity?: unknown };
   };
 
-  if (!value.rawItem || typeof value.rawItem !== 'object') {
+  if (!value.rawItem || typeof value.rawItem !== "object") {
     return undefined;
   }
 
   const rawItem = value.rawItem as { type?: unknown; name?: unknown };
   if (
-    rawItem.type !== 'function_call' &&
-    rawItem.type !== 'hosted_tool_call' &&
-    rawItem.type !== 'computer_call' &&
-    rawItem.type !== 'shell_call' &&
-    rawItem.type !== 'apply_patch_call'
+    rawItem.type !== "function_call" &&
+    rawItem.type !== "hosted_tool_call" &&
+    rawItem.type !== "computer_call" &&
+    rawItem.type !== "shell_call" &&
+    rawItem.type !== "apply_patch_call"
   ) {
     return undefined;
   }
 
   const agentName =
-    value.agent && typeof value.agent.name === 'string'
-      ? value.agent.name
-      : undefined;
+    value.agent && typeof value.agent.name === "string" ? value.agent.name : undefined;
   const agentIdentity =
-    value.agent && typeof value.agent.identity === 'string'
-      ? value.agent.identity
-      : undefined;
+    value.agent && typeof value.agent.identity === "string" ? value.agent.identity : undefined;
   const mappedAgent =
     agentName || agentIdentity
       ? resolveSerializedAgent(
@@ -4217,18 +3836,16 @@ function deserializeInterruptionItem(
         )
       : currentAgent;
   const toolName =
-    typeof value.toolName === 'string'
+    typeof value.toolName === "string"
       ? value.toolName
-      : typeof rawItem.name === 'string'
+      : typeof rawItem.name === "string"
         ? rawItem.name
         : undefined;
   const functionToolStateKey =
-    typeof value.functionToolStateKey === 'string'
-      ? value.functionToolStateKey
-      : undefined;
+    typeof value.functionToolStateKey === "string" ? value.functionToolStateKey : undefined;
 
   return new RunToolApprovalItem(
-    value.rawItem as RunToolApprovalItem['rawItem'],
+    value.rawItem as RunToolApprovalItem["rawItem"],
     mappedAgent,
     toolName,
     functionToolStateKey,
@@ -4246,10 +3863,7 @@ function deserializeInterruptions(
 
   return serializedInterruptions
     .map((item) => deserializeInterruptionItem(item, agentMap, currentAgent))
-    .filter(
-      (item): item is RunToolApprovalItem =>
-        item instanceof RunToolApprovalItem,
-    );
+    .filter((item): item is RunToolApprovalItem => item instanceof RunToolApprovalItem);
 }
 
 function rebindInterruptionFunctionToolStateKeys<TContext>(
@@ -4261,60 +3875,41 @@ function rebindInterruptionFunctionToolStateKeys<TContext>(
 ): void {
   if (!processedResponse) {
     for (const interruption of interruptions) {
-      if (
-        interruption.rawItem.type !== 'function_call' ||
-        !interruption.functionToolStateKey
-      ) {
+      if (interruption.rawItem.type !== "function_call" || !interruption.functionToolStateKey) {
         continue;
       }
       const rawStateKey = getFunctionToolStateKeyForCall(interruption.rawItem);
       if (rawStateKey && interruption.functionToolStateKey !== rawStateKey) {
-        throwAmbiguousFunctionCallId(
-          interruption.agent,
-          interruption.rawItem.callId,
-          [rawStateKey, interruption.functionToolStateKey],
-        );
+        throwAmbiguousFunctionCallId(interruption.agent, interruption.rawItem.callId, [
+          rawStateKey,
+          interruption.functionToolStateKey,
+        ]);
       }
     }
     return;
   }
 
   const functionsByCallId = new Map(
-    processedResponse.functions.map((functionCall) => [
-      functionCall.toolCall.callId,
-      functionCall,
-    ]),
+    processedResponse.functions.map((functionCall) => [functionCall.toolCall.callId, functionCall]),
   );
   for (const interruption of interruptions) {
-    if (interruption.rawItem.type !== 'function_call') {
+    if (interruption.rawItem.type !== "function_call") {
       continue;
     }
     let stateKey: string | undefined;
     if (interruption.agent === processedAgent) {
-      stateKey = getFunctionToolStateKey(
-        functionsByCallId.get(interruption.rawItem.callId)?.tool,
-      );
+      stateKey = getFunctionToolStateKey(functionsByCallId.get(interruption.rawItem.callId)?.tool);
     } else {
-      stateKey = findNestedInterruptionFunctionToolStateKey(
-        state,
-        interruption,
-      );
+      stateKey = findNestedInterruptionFunctionToolStateKey(state, interruption);
       if (schemaVersionSupportsV116State(schemaVersion)) {
-        const rawStateKey = getFunctionToolStateKeyForCall(
-          interruption.rawItem,
-        );
+        const rawStateKey = getFunctionToolStateKeyForCall(interruption.rawItem);
         const serializedStateKey = interruption.functionToolStateKey;
         const expectedStateKey = stateKey ?? rawStateKey;
-        if (
-          serializedStateKey &&
-          expectedStateKey &&
-          serializedStateKey !== expectedStateKey
-        ) {
-          throwAmbiguousFunctionCallId(
-            interruption.agent,
-            interruption.rawItem.callId,
-            [expectedStateKey, serializedStateKey],
-          );
+        if (serializedStateKey && expectedStateKey && serializedStateKey !== expectedStateKey) {
+          throwAmbiguousFunctionCallId(interruption.agent, interruption.rawItem.callId, [
+            expectedStateKey,
+            serializedStateKey,
+          ]);
         }
       }
     }
@@ -4328,7 +3923,7 @@ function findNestedInterruptionFunctionToolStateKey<TContext>(
   state: RunState<TContext, Agent<any, any>>,
   interruption: RunToolApprovalItem,
 ): string | undefined {
-  if (interruption.rawItem.type !== 'function_call') {
+  if (interruption.rawItem.type !== "function_call") {
     return undefined;
   }
 
@@ -4342,10 +3937,7 @@ function findNestedInterruptionFunctionToolStateKey<TContext>(
       functionCall.availableFunctionTools ?? [functionCall.tool],
     );
     for (const stateKey of stateKeys) {
-      const serializedState = state.getPendingAgentToolRun(
-        stateKey,
-        functionCall.toolCall.callId,
-      );
+      const serializedState = state.getPendingAgentToolRun(stateKey, functionCall.toolCall.callId);
       if (serializedState) {
         serializedPendingStates.add(serializedState);
       }
@@ -4354,21 +3946,18 @@ function findNestedInterruptionFunctionToolStateKey<TContext>(
 
   const resolvedStateKeys = new Set<string>();
   for (const serializedState of serializedPendingStates) {
-    const resolvedStateKey =
-      getSerializedNestedInterruptionFunctionToolStateKey(
-        serializedState,
-        interruption.rawItem,
-      );
+    const resolvedStateKey = getSerializedNestedInterruptionFunctionToolStateKey(
+      serializedState,
+      interruption.rawItem,
+    );
     if (resolvedStateKey) {
       resolvedStateKeys.add(resolvedStateKey);
     }
   }
   if (resolvedStateKeys.size > 1) {
-    throwAmbiguousFunctionCallId(
-      interruption.agent,
-      interruption.rawItem.callId,
-      [...resolvedStateKeys],
-    );
+    throwAmbiguousFunctionCallId(interruption.agent, interruption.rawItem.callId, [
+      ...resolvedStateKeys,
+    ]);
   }
   return resolvedStateKeys.values().next().value;
 }
@@ -4383,7 +3972,7 @@ function getSerializedNestedInterruptionFunctionToolStateKey(
   } catch {
     return undefined;
   }
-  if (!nestedState || typeof nestedState !== 'object') {
+  if (!nestedState || typeof nestedState !== "object") {
     return undefined;
   }
 
@@ -4397,19 +3986,18 @@ function getSerializedNestedInterruptionFunctionToolStateKey(
     };
   };
   if (
-    candidate.currentStep?.type !== 'next_step_interruption' ||
+    candidate.currentStep?.type !== "next_step_interruption" ||
     !Array.isArray(candidate.currentStep.data?.interruptions) ||
     !candidate.currentStep.data.interruptions.some((value) => {
-      if (!value || typeof value !== 'object') {
+      if (!value || typeof value !== "object") {
         return false;
       }
       const rawItem = (value as { rawItem?: unknown }).rawItem;
       return (
         rawItem != null &&
-        typeof rawItem === 'object' &&
-        (rawItem as { type?: unknown }).type === 'function_call' &&
-        (rawItem as { callId?: unknown }).callId ===
-          interruptionRawItem.callId &&
+        typeof rawItem === "object" &&
+        (rawItem as { type?: unknown }).type === "function_call" &&
+        (rawItem as { callId?: unknown }).callId === interruptionRawItem.callId &&
         getFunctionToolStateKeyForCall(rawItem as protocol.FunctionCallItem) ===
           getFunctionToolStateKeyForCall(interruptionRawItem)
       );
@@ -4421,26 +4009,22 @@ function getSerializedNestedInterruptionFunctionToolStateKey(
 
   const stateKeys = new Set<string>();
   for (const value of candidate.lastProcessedResponse.functions) {
-    if (!value || typeof value !== 'object') {
+    if (!value || typeof value !== "object") {
       continue;
     }
     const functionCall = value as { toolCall?: unknown; tool?: unknown };
     if (
       !functionCall.toolCall ||
-      typeof functionCall.toolCall !== 'object' ||
-      (functionCall.toolCall as { callId?: unknown }).callId !==
-        interruptionRawItem.callId
+      typeof functionCall.toolCall !== "object" ||
+      (functionCall.toolCall as { callId?: unknown }).callId !== interruptionRawItem.callId
     ) {
       continue;
     }
     const stateKey = getFunctionToolStateKey(functionCall.tool);
     if (
       stateKey &&
-      getFunctionToolStateKeyForResolvedCall(
-        interruptionRawItem,
-        functionCall.tool,
-        stateKey,
-      ) === stateKey
+      getFunctionToolStateKeyForResolvedCall(interruptionRawItem, functionCall.tool, stateKey) ===
+        stateKey
     ) {
       stateKeys.add(stateKey);
     }
@@ -4482,7 +4066,7 @@ function restorePendingAgentToolRunAliases<TContext>(
       !state._pendingAgentToolRuns.has(canonicalKey)
     ) {
       throw new UserError(
-        'Run state pending agent tool aliases do not match the reconstructed pending function calls.',
+        "Run state pending agent tool aliases do not match the reconstructed pending function calls.",
       );
     }
   }
@@ -4495,10 +4079,7 @@ function migrateLegacyFunctionToolState<TContext>(
   schemaVersion: SupportedSchemaVersion,
   migrateApprovals: boolean,
   approvalContext: RunContext<TContext> = state._context,
-  availableToolsByAgent: ReadonlyMap<
-    Agent<any, any>,
-    readonly Tool<TContext>[]
-  > = new Map(),
+  availableToolsByAgent: ReadonlyMap<Agent<any, any>, readonly Tool<TContext>[]> = new Map(),
 ): Set<string> {
   if (schemaVersionSupportsV116State(schemaVersion)) {
     return new Set();
@@ -4508,18 +4089,10 @@ function migrateLegacyFunctionToolState<TContext>(
     string,
     Map<Agent<any, any>, Map<string, Set<string>>>
   >();
-  const approvalOwnersByLegacyKey = new Map<
-    string,
-    Map<Agent<any, any>, Set<string>>
-  >();
-  const addApprovalOwner = (
-    legacyKey: string,
-    agent: Agent<any, any>,
-    canonicalKey: string,
-  ) => {
+  const approvalOwnersByLegacyKey = new Map<string, Map<Agent<any, any>, Set<string>>>();
+  const addApprovalOwner = (legacyKey: string, agent: Agent<any, any>, canonicalKey: string) => {
     const ownersByAgent =
-      approvalOwnersByLegacyKey.get(legacyKey) ??
-      new Map<Agent<any, any>, Set<string>>();
+      approvalOwnersByLegacyKey.get(legacyKey) ?? new Map<Agent<any, any>, Set<string>>();
     const ownerKeys = ownersByAgent.get(agent) ?? new Set<string>();
     ownerKeys.add(canonicalKey);
     ownersByAgent.set(agent, ownerKeys);
@@ -4535,8 +4108,7 @@ function migrateLegacyFunctionToolState<TContext>(
     const callsByAgent =
       approvalCallsByLegacyKey.get(legacyKey) ??
       new Map<Agent<any, any>, Map<string, Set<string>>>();
-    const callsByCanonicalKey =
-      callsByAgent.get(agent) ?? new Map<string, Set<string>>();
+    const callsByCanonicalKey = callsByAgent.get(agent) ?? new Map<string, Set<string>>();
     const callIds = callsByCanonicalKey.get(canonicalKey) ?? new Set<string>();
     callIds.add(callId);
     callsByCanonicalKey.set(canonicalKey, callIds);
@@ -4545,7 +4117,7 @@ function migrateLegacyFunctionToolState<TContext>(
   };
   for (const [agent, availableTools] of availableToolsByAgent) {
     for (const tool of availableTools) {
-      if (tool.type !== 'function') {
+      if (tool.type !== "function") {
         continue;
       }
       const canonicalKey = getFunctionToolStateKey(tool);
@@ -4559,17 +4131,14 @@ function migrateLegacyFunctionToolState<TContext>(
 
   for (const functionCall of state._lastProcessedResponse?.functions ?? []) {
     const canonicalKey = getFunctionToolStateKey(functionCall.tool);
-    const legacyKey =
-      getFunctionToolQualifiedName(functionCall.tool) ?? functionCall.tool.name;
+    const legacyKey = getFunctionToolQualifiedName(functionCall.tool) ?? functionCall.tool.name;
     if (!canonicalKey || canonicalKey === legacyKey) {
       continue;
     }
     const callId = functionCall.toolCall.callId;
     const pendingState = state.getPendingAgentToolRun(legacyKey, callId);
     if (pendingState !== undefined) {
-      state.setPendingAgentToolRun(canonicalKey, callId, pendingState, [
-        legacyKey,
-      ]);
+      state.setPendingAgentToolRun(canonicalKey, callId, pendingState, [legacyKey]);
     }
     if (!migrateApprovals) {
       continue;
@@ -4577,12 +4146,9 @@ function migrateLegacyFunctionToolState<TContext>(
     addApprovalCall(legacyKey, state._currentAgent, canonicalKey, callId);
   }
 
-  if (state._currentStep?.type === 'next_step_interruption') {
+  if (state._currentStep?.type === "next_step_interruption") {
     for (const interruption of state._currentStep.data.interruptions) {
-      if (
-        interruption.rawItem.type !== 'function_call' ||
-        !interruption.functionToolStateKey
-      ) {
+      if (interruption.rawItem.type !== "function_call" || !interruption.functionToolStateKey) {
         continue;
       }
       const legacyKey = getFunctionToolLegacyStateKeyFromStateKey(
@@ -4602,21 +4168,14 @@ function migrateLegacyFunctionToolState<TContext>(
 
   if (migrateApprovals) {
     for (const [legacyKey, ownersByAgent] of approvalOwnersByLegacyKey) {
-      const ownerEntries = [...ownersByAgent].flatMap(
-        ([agent, canonicalKeys]) =>
-          [...canonicalKeys].map((canonicalKey) => ({ agent, canonicalKey })),
+      const ownerEntries = [...ownersByAgent].flatMap(([agent, canonicalKeys]) =>
+        [...canonicalKeys].map((canonicalKey) => ({ agent, canonicalKey })),
       );
       if (ownerEntries.length !== 1) {
         continue;
       }
       const [{ agent, canonicalKey }] = ownerEntries;
-      approvalContext._migrateToolApproval(
-        agent,
-        legacyKey,
-        canonicalKey,
-        [],
-        true,
-      );
+      approvalContext._migrateToolApproval(agent, legacyKey, canonicalKey, [], true);
     }
   }
 
@@ -4654,6 +4213,7 @@ type DeserializeProcessedResponseOptions<TContext> = {
   executionHandoffs?: Handoff<any, any>[];
   executionFunctionToolsByCallId?: Map<string, FunctionTool<TContext>>;
   allowSerializedExecutionToolPlaceholder?: boolean;
+  resolveMissingFunctionTool?: ResolveMissingFunctionTool;
 };
 
 /**
@@ -4662,30 +4222,22 @@ type DeserializeProcessedResponseOptions<TContext> = {
 async function deserializeProcessedResponse<TContext = UnknownContext>(
   agentMap: Map<string, Agent<any, any>>,
   state: RunState<TContext, Agent<any, any>>,
-  serializedProcessedResponse: z.infer<
-    typeof serializedProcessedResponseSchema
-  >,
+  serializedProcessedResponse: z.infer<typeof serializedProcessedResponseSchema>,
   options: DeserializeProcessedResponseOptions<TContext> = {},
 ): Promise<ProcessedResponse<TContext>> {
   const currentAgent = state._currentAgent;
   const allTools = options.executionTools
     ? options.executionTools
     : [
-        ...((await currentAgent.getAllTools(
-          state._context,
-        )) as Tool<TContext>[]),
+        ...((await currentAgent.getAllTools(state._context)) as Tool<TContext>[]),
         ...(await getEnabledToolSearchRuntimeTools(state, currentAgent)),
       ];
   const baseAgentTools = currentAgent.tools as Tool<TContext>[];
   const allowSerializedExecutionToolPlaceholder =
     options.allowSerializedExecutionToolPlaceholder ?? true;
-  const tools = buildFunctionToolLookupMap(
-    allTools.filter((tool) => tool.type === 'function'),
-  );
+  const tools = buildFunctionToolLookupMap(allTools.filter((tool) => tool.type === "function"));
   const computerTools = new Map(
-    allTools
-      .filter((tool) => tool.type === 'computer')
-      .map((tool) => [tool.name, tool] as const),
+    allTools.filter((tool) => tool.type === "computer").map((tool) => [tool.name, tool] as const),
   );
   const resolveComputerTool = (toolName: string) => {
     const exactMatch = computerTools.get(toolName);
@@ -4693,47 +4245,43 @@ async function deserializeProcessedResponse<TContext = UnknownContext>(
       return exactMatch;
     }
 
-    if (toolName === 'computer') {
-      return computerTools.get('computer_use_preview');
+    if (toolName === "computer") {
+      return computerTools.get("computer_use_preview");
     }
 
-    if (toolName === 'computer_use_preview') {
-      return computerTools.get('computer');
+    if (toolName === "computer_use_preview") {
+      return computerTools.get("computer");
     }
 
     return undefined;
   };
   const shellTools = new Map(
     allTools
-      .filter((tool): tool is ShellTool => tool.type === 'shell')
+      .filter((tool): tool is ShellTool => tool.type === "shell")
       .map((tool) => [tool.name, tool]),
   );
   const applyPatchTools = new Map(
     allTools
-      .filter((tool): tool is ApplyPatchTool => tool.type === 'apply_patch')
+      .filter((tool): tool is ApplyPatchTool => tool.type === "apply_patch")
       .map((tool) => [tool.name, tool]),
   );
   const mcpTools = new Map(
     allTools
       .filter(
         (tool): tool is HostedMCPTool =>
-          tool.type === 'hosted_tool' &&
-          tool.name === 'hosted_mcp' &&
-          tool.providerData?.type === 'mcp',
+          tool.type === "hosted_tool" &&
+          tool.name === "hosted_mcp" &&
+          tool.providerData?.type === "mcp",
       )
       .map((tool) => [tool.providerData.server_label, tool]),
   );
   const enabledHandoffs = options.executionHandoffs
     ? options.executionHandoffs
     : await currentAgent.getEnabledHandoffs(state._context);
-  const handoffs = new Map(
-    enabledHandoffs.map((entry) => [entry.toolName, entry]),
-  );
+  const handoffs = new Map(enabledHandoffs.map((entry) => [entry.toolName, entry]));
 
   const result = {
-    newItems: serializedProcessedResponse.newItems.map((item) =>
-      deserializeItem(item, agentMap),
-    ),
+    newItems: serializedProcessedResponse.newItems.map((item) => deserializeItem(item, agentMap)),
     toolsUsed: serializedProcessedResponse.toolsUsed,
     handoffs: serializedProcessedResponse.handoffs.map((serializedHandoff) => {
       const toolName = serializedHandoff.handoff.toolName;
@@ -4762,8 +4310,7 @@ async function deserializeProcessedResponse<TContext = UnknownContext>(
     functions: await Promise.all(
       serializedProcessedResponse.functions.map(async (functionCall) => {
         const toolIdentity =
-          getToolCallDisplayName(functionCall.toolCall) ??
-          functionCall.tool.name;
+          getToolCallDisplayName(functionCall.toolCall) ?? functionCall.tool.name;
         const exactRuntimeTool = options.executionFunctionToolsByCallId?.get(
           functionCall.toolCall.callId,
         );
@@ -4774,22 +4321,32 @@ async function deserializeProcessedResponse<TContext = UnknownContext>(
             exactRuntimeTool,
           )
         ) {
-          throwAmbiguousFunctionCallId(
-            currentAgent,
-            functionCall.toolCall.callId,
-            [
-              getFunctionToolStateKey(exactRuntimeTool) ??
-                exactRuntimeTool.name,
-              getFunctionToolStateKeyForCall(
-                functionCall.toolCall as protocol.FunctionCallItem,
-              ) ?? functionCall.tool.name,
-            ],
-          );
+          throwAmbiguousFunctionCallId(currentAgent, functionCall.toolCall.callId, [
+            getFunctionToolStateKey(exactRuntimeTool) ?? exactRuntimeTool.name,
+            getFunctionToolStateKeyForCall(functionCall.toolCall as protocol.FunctionCallItem) ??
+              functionCall.tool.name,
+          ]);
         }
-        const resolvedTool =
-          exactRuntimeTool ??
-          resolveFunctionToolCall(functionCall.toolCall, tools) ??
-          getSerializedFunctionToolPlaceholder({
+        let resolvedTool =
+          exactRuntimeTool ?? resolveFunctionToolCall(functionCall.toolCall, tools) ?? null;
+        let boundViaMissingResolver = false;
+        if (!resolvedTool && options.resolveMissingFunctionTool) {
+          const missing = await options.resolveMissingFunctionTool({
+            name: toolIdentity,
+            agent: currentAgent,
+            toolCall: functionCall.toolCall,
+          });
+          if (missing && missing.type === "function") {
+            const runtimeFunctionMap = buildFunctionToolLookupMap([missing]);
+            for (const [key, mapped] of runtimeFunctionMap) {
+              tools.set(key, mapped);
+            }
+            resolvedTool = missing;
+            boundViaMissingResolver = true;
+          }
+        }
+        if (!resolvedTool) {
+          resolvedTool = getSerializedFunctionToolPlaceholder({
             agent: currentAgent,
             baseAgentTools,
             serializedTool: functionCall.tool,
@@ -4797,6 +4354,7 @@ async function deserializeProcessedResponse<TContext = UnknownContext>(
             toolIdentity,
             allowSerializedExecutionToolPlaceholder,
           });
+        }
         if (!resolvedTool) {
           throw new UserError(`Tool ${toolIdentity} not found`);
         }
@@ -4811,130 +4369,122 @@ async function deserializeProcessedResponse<TContext = UnknownContext>(
         return createToolRunFunction({
           toolCall: functionCall.toolCall,
           tool: resolvedTool,
-          availableFunctionTools: [
-            ...new Set([...tools.values(), resolvedTool]),
-          ],
-          preserveToolOnExecutionRehydration: Boolean(exactRuntimeTool),
+          availableFunctionTools: [...new Set([...tools.values(), resolvedTool])],
+          preserveToolOnExecutionRehydration: Boolean(exactRuntimeTool) || boundViaMissingResolver,
         });
       }),
     ),
-    functionToolsNotFound:
-      serializedProcessedResponse.functionToolsNotFound ?? [],
-    computerActions: serializedProcessedResponse.computerActions.map(
-      (computerAction) => {
-        const toolName = computerAction.computer.name;
-        const computerTool =
-          resolveComputerTool(toolName) ??
-          getSerializedComputerToolPlaceholder({
-            agent: currentAgent,
-            baseAgentTools,
-            serializedTool: computerAction.computer,
-            toolName,
-            allowSerializedExecutionToolPlaceholder,
-          });
-        if (!computerTool) {
-          throw new UserError(`Computer tool ${toolName} not found`);
-        }
+    functionToolsNotFound: serializedProcessedResponse.functionToolsNotFound ?? [],
+    computerActions: serializedProcessedResponse.computerActions.map((computerAction) => {
+      const toolName = computerAction.computer.name;
+      const computerTool =
+        resolveComputerTool(toolName) ??
+        getSerializedComputerToolPlaceholder({
+          agent: currentAgent,
+          baseAgentTools,
+          serializedTool: computerAction.computer,
+          toolName,
+          allowSerializedExecutionToolPlaceholder,
+        });
+      if (!computerTool) {
+        throw new UserError(`Computer tool ${toolName} not found`);
+      }
 
-        return {
-          toolCall: computerAction.toolCall,
-          computer: computerTool,
-        };
-      },
-    ),
-    shellActions: (serializedProcessedResponse.shellActions ?? []).map(
-      (shellAction) => {
-        const toolName = shellAction.shell.name;
-        const shellTool =
-          shellTools.get(toolName) ??
-          getSerializedShellToolPlaceholder({
+      return {
+        toolCall: computerAction.toolCall,
+        computer: computerTool,
+      };
+    }),
+    shellActions: (serializedProcessedResponse.shellActions ?? []).map((shellAction) => {
+      const toolName = shellAction.shell.name;
+      const shellTool =
+        shellTools.get(toolName) ??
+        getSerializedShellToolPlaceholder({
+          agent: currentAgent,
+          baseAgentTools,
+          serializedTool: shellAction.shell,
+          toolName,
+          allowSerializedExecutionToolPlaceholder,
+        });
+      if (!shellTool) {
+        throw new UserError(`Shell tool ${toolName} not found`);
+      }
+
+      ensureToolCallerAllowed(
+        shellAction.toolCall as protocol.ShellCallItem,
+        shellTool.allowedCallers,
+        shellTool.name,
+        currentAgent,
+      );
+
+      return {
+        toolCall: shellAction.toolCall,
+        shell: shellTool,
+      };
+    }),
+    applyPatchActions: (serializedProcessedResponse.applyPatchActions ?? []).map(
+      (applyPatchAction) => {
+        const toolName = applyPatchAction.applyPatch.name;
+        const applyPatchTool =
+          applyPatchTools.get(toolName) ??
+          getSerializedApplyPatchToolPlaceholder({
             agent: currentAgent,
             baseAgentTools,
-            serializedTool: shellAction.shell,
+            serializedTool: applyPatchAction.applyPatch,
             toolName,
             allowSerializedExecutionToolPlaceholder,
           });
-        if (!shellTool) {
-          throw new UserError(`Shell tool ${toolName} not found`);
+        if (!applyPatchTool) {
+          throw new UserError(`Apply patch tool ${toolName} not found`);
         }
 
         ensureToolCallerAllowed(
-          shellAction.toolCall as protocol.ShellCallItem,
-          shellTool.allowedCallers,
-          shellTool.name,
+          applyPatchAction.toolCall as protocol.ApplyPatchCallItem,
+          applyPatchTool.allowedCallers,
+          applyPatchTool.name,
           currentAgent,
         );
 
         return {
-          toolCall: shellAction.toolCall,
-          shell: shellTool,
+          toolCall: applyPatchAction.toolCall,
+          applyPatch: applyPatchTool,
         };
       },
     ),
-    applyPatchActions: (
-      serializedProcessedResponse.applyPatchActions ?? []
-    ).map((applyPatchAction) => {
-      const toolName = applyPatchAction.applyPatch.name;
-      const applyPatchTool =
-        applyPatchTools.get(toolName) ??
-        getSerializedApplyPatchToolPlaceholder({
-          agent: currentAgent,
-          baseAgentTools,
-          serializedTool: applyPatchAction.applyPatch,
-          toolName,
-          allowSerializedExecutionToolPlaceholder,
-        });
-      if (!applyPatchTool) {
-        throw new UserError(`Apply patch tool ${toolName} not found`);
-      }
+    mcpApprovalRequests: (serializedProcessedResponse.mcpApprovalRequests ?? []).map(
+      (approvalRequest) => {
+        const rawItem = approvalRequest.requestItem
+          .rawItem as unknown as protocol.HostedToolCallItem;
+        const rawServerLabel = rawItem.providerData?.server_label;
+        const serializedServerLabel = approvalRequest.mcpTool.providerData.server_label;
+        const serverLabel =
+          typeof rawServerLabel === "string"
+            ? rawServerLabel
+            : typeof serializedServerLabel === "string"
+              ? serializedServerLabel
+              : undefined;
+        if (!serverLabel) {
+          throw new UserError("MCP approval request is missing a server label");
+        }
 
-      ensureToolCallerAllowed(
-        applyPatchAction.toolCall as protocol.ApplyPatchCallItem,
-        applyPatchTool.allowedCallers,
-        applyPatchTool.name,
-        currentAgent,
-      );
+        const mcpTool = mcpTools.get(serverLabel);
+        if (!mcpTool) {
+          throw new UserError(`MCP tool ${serverLabel} not found`);
+        }
 
-      return {
-        toolCall: applyPatchAction.toolCall,
-        applyPatch: applyPatchTool,
-      };
-    }),
-    mcpApprovalRequests: (
-      serializedProcessedResponse.mcpApprovalRequests ?? []
-    ).map((approvalRequest) => {
-      const rawItem = approvalRequest.requestItem
-        .rawItem as unknown as protocol.HostedToolCallItem;
-      const rawServerLabel = rawItem.providerData?.server_label;
-      const serializedServerLabel =
-        approvalRequest.mcpTool.providerData.server_label;
-      const serverLabel =
-        typeof rawServerLabel === 'string'
-          ? rawServerLabel
-          : typeof serializedServerLabel === 'string'
-            ? serializedServerLabel
-            : undefined;
-      if (!serverLabel) {
-        throw new UserError('MCP approval request is missing a server label');
-      }
+        ensureToolCallerAllowed(
+          rawItem,
+          mcpTool.providerData.allowed_callers,
+          serverLabel,
+          currentAgent,
+        );
 
-      const mcpTool = mcpTools.get(serverLabel);
-      if (!mcpTool) {
-        throw new UserError(`MCP tool ${serverLabel} not found`);
-      }
-
-      ensureToolCallerAllowed(
-        rawItem,
-        mcpTool.providerData.allowed_callers,
-        serverLabel,
-        currentAgent,
-      );
-
-      return {
-        requestItem: new RunToolApprovalItem(rawItem, currentAgent),
-        mcpTool,
-      };
-    }),
+        return {
+          requestItem: new RunToolApprovalItem(rawItem, currentAgent),
+          mcpTool,
+        };
+      },
+    ),
   };
 
   return {

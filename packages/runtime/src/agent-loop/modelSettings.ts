@@ -1,8 +1,12 @@
-import { Agent } from '../agent';
-import { gpt5ReasoningSettingsRequired, isGpt5Default } from '../defaultModel';
-import { Model, ModelSettings } from '../model';
-import { AgentToolUseTracker } from './toolUseTracker';
-export { mergeModelSettings } from './modelSettingsMerge';
+import {
+  Agent,
+  gpt5ReasoningSettingsRequired,
+  isGpt5Default,
+  type Model,
+  type ModelSettings,
+} from "@openai/agents-core";
+import { AgentToolUseTracker } from "./toolUseTracker";
+export { mergeModelSettings } from "./modelSettingsMerge";
 
 const hasGpt5OnlySettings = (settings?: ModelSettings): boolean => {
   const providerData = settings?.providerData as
@@ -15,8 +19,7 @@ const hasGpt5OnlySettings = (settings?: ModelSettings): boolean => {
   return Boolean(
     providerData?.reasoning ||
     providerData?.text?.verbosity ||
-    (providerData as { reasoning_effort?: unknown } | undefined)
-      ?.reasoning_effort,
+    (providerData as { reasoning_effort?: unknown } | undefined)?.reasoning_effort,
   );
 };
 
@@ -29,8 +32,7 @@ export function selectModel(
   runConfigModel: string | Model | undefined,
 ): string | Model {
   if (
-    (typeof agentModel === 'string' &&
-      agentModel !== Agent.DEFAULT_MODEL_PLACEHOLDER) ||
+    (typeof agentModel === "string" && agentModel !== Agent.DEFAULT_MODEL_PLACEHOLDER) ||
     agentModel
   ) {
     return agentModel;
@@ -50,7 +52,7 @@ export function maybeResetToolChoice(
   if (
     agent.resetToolChoice &&
     toolUseTracker.hasUsedTools(agent) &&
-    modelSettings.toolChoice !== 'none'
+    modelSettings.toolChoice !== "none"
   ) {
     return { ...modelSettings, toolChoice: undefined };
   }
@@ -72,24 +74,16 @@ export function adjustModelSettingsForNonGPT5RunnerModel(
 ): ModelSettings {
   const modelName =
     resolvedModelName ??
-    (typeof runnerModel === 'string'
+    (typeof runnerModel === "string"
       ? runnerModel
-      : ((runnerModel as { model?: string; name?: string } | undefined)
-          ?.model ?? (runnerModel as { name?: string } | undefined)?.name));
+      : ((runnerModel as { model?: string; name?: string } | undefined)?.model ??
+        (runnerModel as { name?: string } | undefined)?.name));
   const isNonGpt5RunnerModel =
-    typeof modelName === 'string'
-      ? !gpt5ReasoningSettingsRequired(modelName)
-      : true;
+    typeof modelName === "string" ? !gpt5ReasoningSettingsRequired(modelName) : true;
   const hasGpt5Defaults =
-    hasGpt5OnlySettings(agentModelSettings) ||
-    hasGpt5OnlySettings(modelSettings);
+    hasGpt5OnlySettings(agentModelSettings) || hasGpt5OnlySettings(modelSettings);
 
-  if (
-    isGpt5Default() &&
-    explicitlyModelSet &&
-    isNonGpt5RunnerModel &&
-    hasGpt5Defaults
-  ) {
+  if (isGpt5Default() && explicitlyModelSet && isNonGpt5RunnerModel && hasGpt5Defaults) {
     return stripGpt5OnlySettings(modelSettings);
   }
   return modelSettings;
@@ -101,10 +95,7 @@ function stripGpt5OnlySettings(modelSettings: ModelSettings): ModelSettings {
     : undefined;
 
   if (copiedProviderData) {
-    if (
-      copiedProviderData.text &&
-      typeof copiedProviderData.text === 'object'
-    ) {
+    if (copiedProviderData.text && typeof copiedProviderData.text === "object") {
       copiedProviderData.text = { ...copiedProviderData.text };
       delete (copiedProviderData.text as any).verbosity;
     }

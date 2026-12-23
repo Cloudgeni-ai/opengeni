@@ -1,10 +1,13 @@
-import { Agent, AgentOutputType } from '../agent';
-import { UserError } from '../errors';
-import { RunItem } from '../items';
-import { ModelResponse } from '../model';
-import { RunContext } from '../runContext';
-import { AgentInputItem } from '../types';
-import { addErrorToCurrentSpan } from '../tracing/context';
+import {
+  Agent,
+  RunContext,
+  UserError,
+  type AgentInputItem,
+  type AgentOutputType,
+  type ModelResponse,
+  type RunItem,
+} from "@openai/agents-core";
+import { addErrorToCurrentSpan } from "@openai/agents-core/internal";
 import {
   buildAgentInputPool,
   deduplicateAgentInputItemsPreferringLatest,
@@ -14,15 +17,15 @@ import {
   takeAgentInputFromPool,
   toAgentInputList,
   type ReasoningItemIdPolicy,
-} from './items';
+} from "./items";
 import {
   getToolResultCorrelationForResult,
   getToolResultCorrelationKey,
   getUnresolvedToolResultCorrelationsForResponse,
   type ToolResultCorrelation,
-} from './toolResultCorrelation';
+} from "./toolResultCorrelation";
 
-export { getTurnInput } from './items';
+export { getTurnInput } from "./items";
 
 export type ModelInputData = {
   input: AgentInputItem[];
@@ -56,6 +59,10 @@ export type FilterApplicationResult = {
   filterApplied: boolean;
 };
 
+export type CallModelInputApplicationOptions = {
+  historyOwnership?: "sdk" | "external";
+};
+
 /**
  * Applies the optional callModelInputFilter and returns the filtered input alongside the original
  * items so downstream tracking and session persistence stay in sync with what the model saw.
@@ -66,14 +73,12 @@ export async function applyCallModelInputFilter<TContext>(
   context: RunContext<TContext>,
   inputItems: AgentInputItem[],
   systemInstructions: string | undefined,
+  options: CallModelInputApplicationOptions = {},
 ): Promise<FilterApplicationResult> {
-  const cloneInputItems = (
-    items: AgentInputItem[],
-    map?: WeakMap<object, AgentInputItem>,
-  ) =>
+  const cloneInputItems = (items: AgentInputItem[], map?: WeakMap<object, AgentInputItem>) =>
     items.map((item) => {
       const cloned = structuredClone(item) as AgentInputItem;
-      if (map && cloned && typeof cloned === 'object') {
+      if (map && cloned && typeof cloned === "object") {
         map.set(cloned as object, item);
       }
       return cloned;
@@ -82,21 +87,29 @@ export async function applyCallModelInputFilter<TContext>(
   // Record the relationship between the cloned array passed to filters and the original inputs.
   const cloneMap = new WeakMap<object, AgentInputItem>();
 
-  // Always create a deep copy so downstream mutations inside filters cannot affect
-  // the cached turn state.
-  const clonedBaseInput = cloneInputItems(inputItems, cloneMap);
+  // Application-owned history is a borrowed immutable view: copy only its array
+  // boundary. SDK ownership preserves the defensive deep-clone behavior.
+  const clonedBaseInput =
+    options.historyOwnership === "external"
+      ? [...inputItems]
+      : cloneInputItems(inputItems, cloneMap);
   const base = {
     input: clonedBaseInput,
     instructions: systemInstructions,
   };
   if (!callModelInputFilter) {
-    const normalizedInput =
-      deduplicateAgentInputItemsPreferringLatest(clonedBaseInput);
+    const normalizedInput = deduplicateAgentInputItemsPreferringLatest(clonedBaseInput);
+    if (options.historyOwnership === "external") {
+      return {
+        modelInput: { ...base, input: normalizedInput },
+        sourceItems: [],
+        persistedItems: [],
+        filterApplied: false,
+      };
+    }
     return {
       modelInput: { ...base, input: normalizedInput },
-      sourceItems: normalizedInput.map(
-        (item) => cloneMap.get(item as object) ?? item,
-      ),
+      sourceItems: normalizedInput.map((item) => cloneMap.get(item as object) ?? item),
       persistedItems: cloneInputItems(normalizedInput),
       filterApplied: false,
     };
@@ -111,24 +124,36 @@ export async function applyCallModelInputFilter<TContext>(
 
     if (!result || !Array.isArray(result.input)) {
       throw new UserError(
-        'callModelInputFilter must return a ModelInputData object with an input array.',
+        "callModelInputFilter must return a ModelInputData object with an input array.",
       );
     }
 
-    const normalizedBaseSources = deduplicateAgentInputItemsPreferringLatest(
-      clonedBaseInput,
-    ).map((item) => cloneMap.get(item as object) ?? item);
+    const normalizedInput = deduplicateAgentInputItemsPreferringLatest(result.input);
+    if (options.historyOwnership === "external") {
+      return {
+        modelInput: {
+          input: normalizedInput,
+          instructions:
+            typeof result.instructions === "undefined" ? systemInstructions : result.instructions,
+        },
+        sourceItems: [],
+        persistedItems: [],
+        filterApplied: true,
+      };
+    }
+
+    const normalizedBaseSources = deduplicateAgentInputItemsPreferringLatest(clonedBaseInput).map(
+      (item) => cloneMap.get(item as object) ?? item,
+    );
     const originalPool = buildAgentInputPool(normalizedBaseSources);
     const fallbackOriginals = normalizedBaseSources.filter(
-      (item) => item && typeof item === 'object',
+      (item) => item && typeof item === "object",
     );
     const removeFromFallback = (candidate: AgentInputItem | undefined) => {
-      if (!candidate || typeof candidate !== 'object') {
+      if (!candidate || typeof candidate !== "object") {
         return;
       }
-      const index = fallbackOriginals.findIndex(
-        (original) => original === candidate,
-      );
+      const index = fallbackOriginals.findIndex((original) => original === candidate);
       if (index !== -1) {
         fallbackOriginals.splice(index, 1);
       }
@@ -140,34 +165,28 @@ export async function applyCallModelInputFilter<TContext>(
       }
       return next;
     };
-
-    const normalizedInput = deduplicateAgentInputItemsPreferringLatest(
-      result.input,
-    );
     const consumedExactClones = new WeakSet<object>();
     const injectedExactCloneIndexes = new Set<number>();
 
     // Preserve a pointer to the original object backing each filtered clone so downstream
     // trackers can keep their bookkeeping consistent even after redaction.
-    const sourceItems: (AgentInputItem | undefined)[] = normalizedInput.map(
-      (item, index) => {
-        if (!item || typeof item !== 'object') {
-          return undefined;
-        }
-        const original = cloneMap.get(item as object);
-        if (!original) {
-          return undefined;
-        }
-        if (consumedExactClones.has(item as object)) {
-          injectedExactCloneIndexes.add(index);
-          return undefined;
-        }
-        consumedExactClones.add(item as object);
-        removeFromFallback(original);
-        removeAgentInputFromPool(originalPool, original);
-        return original;
-      },
-    );
+    const sourceItems: (AgentInputItem | undefined)[] = normalizedInput.map((item, index) => {
+      if (!item || typeof item !== "object") {
+        return undefined;
+      }
+      const original = cloneMap.get(item as object);
+      if (!original) {
+        return undefined;
+      }
+      if (consumedExactClones.has(item as object)) {
+        injectedExactCloneIndexes.add(index);
+        return undefined;
+      }
+      consumedExactClones.add(item as object);
+      removeFromFallback(original);
+      removeAgentInputFromPool(originalPool, original);
+      return original;
+    });
 
     // Reserve all exact clone matches before considering equal-content items. A prepended clone
     // that happens to equal a later unchanged item must remain an injected item.
@@ -179,7 +198,7 @@ export async function applyCallModelInputFilter<TContext>(
         continue;
       }
       const item = normalizedInput[index];
-      if (!item || typeof item !== 'object') {
+      if (!item || typeof item !== "object") {
         continue;
       }
       const key = getAgentInputItemKey(item as AgentInputItem);
@@ -199,7 +218,7 @@ export async function applyCallModelInputFilter<TContext>(
         continue;
       }
       const item = normalizedInput[index];
-      if (!item || typeof item !== 'object') {
+      if (!item || typeof item !== "object") {
         continue;
       }
       const fallback = takeFallbackOriginal();
@@ -213,9 +232,7 @@ export async function applyCallModelInputFilter<TContext>(
       modelInput: {
         input: clonedFilteredInput,
         instructions:
-          typeof result.instructions === 'undefined'
-            ? systemInstructions
-            : result.instructions,
+          typeof result.instructions === "undefined" ? systemInstructions : result.instructions,
       },
       sourceItems,
       persistedItems: clonedFilteredInput.map((item) => structuredClone(item)),
@@ -223,7 +240,7 @@ export async function applyCallModelInputFilter<TContext>(
     };
   } catch (error) {
     addErrorToCurrentSpan({
-      message: 'Error in callModelInputFilter',
+      message: "Error in callModelInputFilter",
       data: { error: String(error) },
     });
     throw error;
@@ -252,9 +269,7 @@ function getResumeResponseBoundary(
   // response has an ID that the next request can reference.
   return {
     latestResponseId,
-    acknowledgingResponseIndex: conversationId
-      ? modelResponses.length - 1
-      : latestResponseIdIndex,
+    acknowledgingResponseIndex: conversationId ? modelResponses.length - 1 : latestResponseIdIndex,
   };
 }
 
@@ -334,22 +349,23 @@ export class ServerConversationTracker {
 
     const serverItemKeys = new Set<string>();
     const acknowledgedToolCallCounts = new Map<string, number>();
-    const { latestResponseId, acknowledgingResponseIndex } =
-      getResumeResponseBoundary(modelResponses, this.conversationId);
+    const { latestResponseId, acknowledgingResponseIndex } = getResumeResponseBoundary(
+      modelResponses,
+      this.conversationId,
+    );
 
     for (const [responseIndex, response] of modelResponses.entries()) {
       if (responseIndex < acknowledgingResponseIndex) {
-        const unresolvedCorrelations =
-          getUnresolvedToolResultCorrelationsForResponse(
-            response.output as AgentInputItem[],
-          );
+        const unresolvedCorrelations = getUnresolvedToolResultCorrelationsForResponse(
+          response.output as AgentInputItem[],
+        );
         for (const correlation of unresolvedCorrelations) {
           incrementCorrelationCount(acknowledgedToolCallCounts, correlation);
         }
       }
 
       for (const item of response.output) {
-        if (item && typeof item === 'object') {
+        if (item && typeof item === "object") {
           this.serverItems.add(item);
           serverItemKeys.add(getAgentInputItemKey(item as AgentInputItem));
         }
@@ -358,7 +374,7 @@ export class ServerConversationTracker {
 
     if (hasResponses) {
       for (const item of originalItems) {
-        if (item && typeof item === 'object') {
+        if (item && typeof item === "object") {
           this.sentItems.add(item);
         }
       }
@@ -375,7 +391,7 @@ export class ServerConversationTracker {
     if (hasResponses) {
       for (const item of generatedItems) {
         const rawItem = item.rawItem;
-        if (!rawItem || typeof rawItem !== 'object') {
+        if (!rawItem || typeof rawItem !== "object") {
           continue;
         }
         const rawItemKey = getAgentInputItemKey(rawItem as AgentInputItem);
@@ -384,13 +400,8 @@ export class ServerConversationTracker {
           continue;
         }
 
-        const correlation = getToolResultCorrelationForResult(
-          rawItem as AgentInputItem,
-        );
-        if (
-          correlation &&
-          consumeCorrelationCount(acknowledgedToolCallCounts, correlation)
-        ) {
+        const correlation = getToolResultCorrelationForResult(rawItem as AgentInputItem);
+        if (correlation && consumeCorrelationCount(acknowledgedToolCallCounts, correlation)) {
           this.sentItems.add(rawItem);
         }
       }
@@ -406,7 +417,7 @@ export class ServerConversationTracker {
       return;
     }
     for (const item of modelResponse.output) {
-      if (item && typeof item === 'object') {
+      if (item && typeof item === "object") {
         this.serverItems.add(item);
       }
     }
@@ -436,14 +447,10 @@ export class ServerConversationTracker {
         this.registerPreparedItemSource(item);
       }
       this.remainingInitialInput = initialItems.filter(
-        (item): item is AgentInputItem =>
-          Boolean(item) && typeof item === 'object',
+        (item): item is AgentInputItem => Boolean(item) && typeof item === "object",
       );
       this.sentInitialInput = true;
-    } else if (
-      this.remainingInitialInput &&
-      this.remainingInitialInput.length > 0
-    ) {
+    } else if (this.remainingInitialInput && this.remainingInitialInput.length > 0) {
       // Re-queue prior initial items until the tracker confirms they were delivered to the API.
       inputItems.push(...this.remainingInitialInput);
       for (const item of this.remainingInitialInput) {
@@ -452,11 +459,11 @@ export class ServerConversationTracker {
     }
 
     for (const item of generatedItems) {
-      if (item.type === 'tool_approval_item') {
+      if (item.type === "tool_approval_item") {
         continue;
       }
       const rawItem = item.rawItem;
-      if (!rawItem || typeof rawItem !== 'object') {
+      if (!rawItem || typeof rawItem !== "object") {
         continue;
       }
       if (this.sentItems.has(rawItem) || this.serverItems.has(rawItem)) {
@@ -470,8 +477,7 @@ export class ServerConversationTracker {
       this.reasoningItemIdPolicy,
     );
     for (const [index, preparedItem] of preparedGeneratedItems.entries()) {
-      const sourceItem = generatedItemsForInput[index]?.rawItem as
-        AgentInputItem | undefined;
+      const sourceItem = generatedItemsForInput[index]?.rawItem as AgentInputItem | undefined;
       this.registerPreparedItemSource(preparedItem, sourceItem);
     }
     inputItems.push(...preparedGeneratedItems);
@@ -499,8 +505,7 @@ export class ServerConversationTracker {
   ) {
     const delivered = new Set<AgentInputItem>();
     const dropRemainingInitialInput = options?.filterApplied ?? false;
-    const markFilteredItemsAsSent =
-      options?.filterApplied && Boolean(options.allTurnItems);
+    const markFilteredItemsAsSent = options?.filterApplied && Boolean(options.allTurnItems);
 
     this.addDeliveredItems(delivered, items);
 
@@ -509,22 +514,16 @@ export class ServerConversationTracker {
       this.addDeliveredItems(delivered, allTurnItems);
     }
 
-    this.updateRemainingInitialInput(
-      delivered,
-      Boolean(dropRemainingInitialInput),
-    );
+    this.updateRemainingInitialInput(delivered, Boolean(dropRemainingInitialInput));
   }
 
-  private addDeliveredItems(
-    delivered: Set<AgentInputItem>,
-    items: (AgentInputItem | undefined)[],
-  ) {
+  private addDeliveredItems(delivered: Set<AgentInputItem>, items: (AgentInputItem | undefined)[]) {
     for (const item of items) {
-      if (!item || typeof item !== 'object') {
+      if (!item || typeof item !== "object") {
         continue;
       }
       const sourceItem = this.resolvePreparedItemSource(item);
-      if (!sourceItem || typeof sourceItem !== 'object') {
+      if (!sourceItem || typeof sourceItem !== "object") {
         continue;
       }
       if (delivered.has(sourceItem)) {
@@ -536,14 +535,11 @@ export class ServerConversationTracker {
     }
   }
 
-  private registerPreparedItemSource(
-    preparedItem: AgentInputItem,
-    sourceItem?: AgentInputItem,
-  ) {
-    if (!preparedItem || typeof preparedItem !== 'object') {
+  private registerPreparedItemSource(preparedItem: AgentInputItem, sourceItem?: AgentInputItem) {
+    if (!preparedItem || typeof preparedItem !== "object") {
       return;
     }
-    if (!sourceItem || typeof sourceItem !== 'object') {
+    if (!sourceItem || typeof sourceItem !== "object") {
       this.preparedItemSources.set(preparedItem, preparedItem);
       return;
     }
@@ -551,7 +547,7 @@ export class ServerConversationTracker {
   }
 
   private resolvePreparedItemSource(item: AgentInputItem): AgentInputItem {
-    if (!item || typeof item !== 'object') {
+    if (!item || typeof item !== "object") {
       return item;
     }
     return this.preparedItemSources.get(item) ?? item;
@@ -572,9 +568,7 @@ export class ServerConversationTracker {
       return;
     }
 
-    this.remainingInitialInput = this.remainingInitialInput.filter(
-      (item) => !delivered.has(item),
-    );
+    this.remainingInitialInput = this.remainingInitialInput.filter((item) => !delivered.has(item));
     if (this.remainingInitialInput.length === 0) {
       this.remainingInitialInput = null;
     } else if (dropRemainingInitialInput) {
@@ -593,9 +587,9 @@ function filterSupplementalGeneratedItems(
     preparedGeneratedItems.flatMap((item) => {
       if (
         !item ||
-        typeof item !== 'object' ||
-        item.type !== 'function_call_result' ||
-        typeof item.callId !== 'string'
+        typeof item !== "object" ||
+        item.type !== "function_call_result" ||
+        typeof item.callId !== "string"
       ) {
         return [];
       }
@@ -604,16 +598,13 @@ function filterSupplementalGeneratedItems(
   );
 
   return supplementalGeneratedItems.filter((item) => {
-    if (!item || typeof item !== 'object') {
+    if (!item || typeof item !== "object") {
       return true;
     }
     if (sentItems.has(item) || serverItems.has(item)) {
       return false;
     }
-    if (
-      item.type !== 'function_call_result' ||
-      typeof item.callId !== 'string'
-    ) {
+    if (item.type !== "function_call_result" || typeof item.callId !== "string") {
       return true;
     }
     return !preparedFunctionResultCallIds.has(item.callId);

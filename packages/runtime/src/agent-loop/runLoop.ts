@@ -1,14 +1,14 @@
-import type { Agent, AgentOutputType } from '../agent';
-import type { RunState } from '../runState';
-import type { RunConfig, Runner, ToolErrorFormatter } from '../run';
-import { getFunctionToolStateKeyForCall } from '../toolIdentity';
-import type { SingleStepResult } from './steps';
-import type { ProcessedResponse } from './types';
-import { resolveInterruptedTurn } from './turnResolution';
+import { type Agent, type AgentOutputType } from "@openai/agents-core";
+import { getFunctionToolStateKeyForCall } from "@openai/agents-core/internal";
+import type { RunState } from "./runState";
+import type { RunConfig, Runner, ToolErrorFormatter } from "./run";
+import type { SingleStepResult } from "./steps";
+import type { ProcessedResponse } from "./types";
+import { resolveInterruptedTurn } from "./turnResolution";
 
 export type InterruptedTurnOutcome = {
-  nextStep: SingleStepResult['nextStep'];
-  action: 'return_interruption' | 'rerun_turn' | 'advance_step';
+  nextStep: SingleStepResult["nextStep"];
+  action: "return_interruption" | "rerun_turn" | "advance_step";
   approvedToolResumed: boolean;
 };
 
@@ -17,10 +17,7 @@ export type InterruptedTurnControl = {
   shouldContinue: boolean;
 };
 
-type ApplyTurnResultOptions<
-  TContext,
-  TAgent extends Agent<TContext, AgentOutputType>,
-> = {
+type ApplyTurnResultOptions<TContext, TAgent extends Agent<TContext, AgentOutputType>> = {
   state: RunState<TContext, TAgent>;
   turnResult: SingleStepResult;
   agent: Agent<TContext, AgentOutputType>;
@@ -29,32 +26,21 @@ type ApplyTurnResultOptions<
   onStepItems?: (turnResult: SingleStepResult) => void;
 };
 
-export function applyTurnResult<
-  TContext,
-  TAgent extends Agent<TContext, AgentOutputType>,
->(options: ApplyTurnResultOptions<TContext, TAgent>): void {
-  const {
-    state,
-    turnResult,
-    agent,
-    toolsUsed,
-    resetTurnPersistence,
-    onStepItems,
-  } = options;
+export function applyTurnResult<TContext, TAgent extends Agent<TContext, AgentOutputType>>(
+  options: ApplyTurnResultOptions<TContext, TAgent>,
+): void {
+  const { state, turnResult, agent, toolsUsed, resetTurnPersistence, onStepItems } = options;
   onStepItems?.(turnResult);
   state._toolUseTracker.addToolUse(agent, toolsUsed);
   state._originalInput = turnResult.originalInput;
   state._generatedItems = turnResult.generatedItems;
-  if (
-    resetTurnPersistence &&
-    turnResult.nextStep.type === 'next_step_run_again'
-  ) {
+  if (resetTurnPersistence && turnResult.nextStep.type === "next_step_run_again") {
     state.resetTurnPersistence();
   }
   state._currentStep = turnResult.nextStep;
   state._finalOutputSource =
-    turnResult.nextStep.type === 'next_step_final_output'
-      ? (turnResult.finalOutputSource ?? 'turn_resolution')
+    turnResult.nextStep.type === "next_step_final_output"
+      ? (turnResult.finalOutputSource ?? "turn_resolution")
       : undefined;
 }
 
@@ -69,28 +55,21 @@ export async function resumeInterruptedTurn<
   signal?: AbortSignal;
   onStepItems?: (turnResult: SingleStepResult) => void;
 }): Promise<InterruptedTurnOutcome> {
-  const {
-    state,
-    runner,
-    toolErrorFormatter,
-    agentToolParentRunConfig,
-    signal,
-    onStepItems,
-  } = options;
+  const { state, runner, toolErrorFormatter, agentToolParentRunConfig, signal, onStepItems } =
+    options;
   const approvedToolWillResume = state.getInterruptions().some((item) => {
     const rawItem = item.rawItem;
-    if (rawItem.type === 'hosted_tool_call') {
+    if (rawItem.type === "hosted_tool_call") {
       return false;
     }
     const toolName =
-      rawItem.type === 'function_call'
-        ? (item.functionToolStateKey ??
-          getFunctionToolStateKeyForCall(rawItem, item.name))
+      rawItem.type === "function_call"
+        ? (item.functionToolStateKey ?? getFunctionToolStateKeyForCall(rawItem, item.name))
         : item.name;
     const callId =
-      'callId' in rawItem && typeof rawItem.callId === 'string'
+      "callId" in rawItem && typeof rawItem.callId === "string"
         ? rawItem.callId
-        : 'id' in rawItem && typeof rawItem.id === 'string'
+        : "id" in rawItem && typeof rawItem.id === "string"
           ? rawItem.id
           : undefined;
     return (
@@ -100,7 +79,7 @@ export async function resumeInterruptedTurn<
         toolName,
         callId,
         functionTool: false,
-        ...(rawItem.type === 'function_call' ? { agent: item.agent } : {}),
+        ...(rawItem.type === "function_call" ? { agent: item.agent } : {}),
       }) === true
     );
   });
@@ -132,23 +111,23 @@ export async function resumeInterruptedTurn<
   // Map next-step outcomes to interruption flow control for the outer run loop.
   // return_interruption: still waiting on approvals. rerun_turn: same turn rerun without increment.
   // advance_step: proceed without rerunning the same turn.
-  if (turnResult.nextStep.type === 'next_step_interruption') {
+  if (turnResult.nextStep.type === "next_step_interruption") {
     return {
       nextStep: turnResult.nextStep,
-      action: 'return_interruption',
+      action: "return_interruption",
       approvedToolResumed,
     };
   }
-  if (turnResult.nextStep.type === 'next_step_run_again') {
+  if (turnResult.nextStep.type === "next_step_run_again") {
     return {
       nextStep: turnResult.nextStep,
-      action: 'rerun_turn',
+      action: "rerun_turn",
       approvedToolResumed,
     };
   }
   return {
     nextStep: turnResult.nextStep,
-    action: 'advance_step',
+    action: "advance_step",
     approvedToolResumed,
   };
 }
@@ -164,15 +143,15 @@ export function handleInterruptedOutcome<
   const { state, outcome, setContinuingInterruptedTurn } = options;
 
   switch (outcome.action) {
-    case 'return_interruption':
+    case "return_interruption":
       state._currentStep = outcome.nextStep;
       return { shouldReturn: true, shouldContinue: false };
-    case 'rerun_turn':
+    case "rerun_turn":
       // Clear the step so the outer loop treats this as a new run-again without incrementing the turn.
       setContinuingInterruptedTurn(true);
       state._currentStep = undefined;
       return { shouldReturn: false, shouldContinue: true };
-    case 'advance_step':
+    case "advance_step":
       setContinuingInterruptedTurn(false);
       state._currentStep = outcome.nextStep;
       return { shouldReturn: false, shouldContinue: false };

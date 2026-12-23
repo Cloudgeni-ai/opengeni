@@ -1,30 +1,31 @@
-import type { Agent } from '../agent';
-import { ModelBehaviorError, UserError } from '../errors';
-import type { Handoff } from '../handoff';
-import logger from '../logger';
-import type { RunContext } from '../runContext';
 import {
+  ModelBehaviorError,
+  UserError,
   getClientToolSearchExecutor,
   getToolSearchRuntimeToolKey,
-  getToolSearchRuntimeRoutingKey,
+  protocol,
+  type Agent,
   type FunctionTool,
+  type Handoff,
   type HostedMCPTool,
+  type RunContext,
   type Tool,
-} from '../tool';
-import type * as protocol from '../types/protocol';
-import * as ProviderData from '../types/providerData';
+} from "@openai/agents-core";
 import {
+  ProviderData,
   buildFunctionToolLookupMap,
   getBareTopLevelFunctionToolName,
   getExplicitFunctionToolNamespace,
   getFunctionToolNamespaceDescription,
   getFunctionToolQualifiedName,
+  getToolSearchRuntimeRoutingKey,
+  logger,
+  normalizeHostedMcpRequireApproval,
+  resolveToolSearchCallId,
+  serializeTool,
   toolQualifiedName,
   type FunctionToolLookupKey,
-} from '../toolIdentity';
-import { serializeTool } from '../utils/serialize';
-import { normalizeHostedMcpRequireApproval } from '../utils/mcpApproval';
-import { resolveToolSearchCallId } from '../utils/toolSearch';
+} from "@openai/agents-core/internal";
 
 type BuiltInClientToolSearchArguments = {
   paths: string[];
@@ -36,21 +37,17 @@ type DeferredNamespaceTools = {
 };
 
 function isDeferredFunctionTool(tool: Tool<any>): tool is FunctionTool<any> {
-  return tool.type === 'function' && tool.deferLoading === true;
+  return tool.type === "function" && tool.deferLoading === true;
 }
 
-function isTopLevelDeferredFunctionTool(
-  tool: Tool<any>,
-): tool is FunctionTool<any> {
-  return (
-    isDeferredFunctionTool(tool) && !getExplicitFunctionToolNamespace(tool)
-  );
+function isTopLevelDeferredFunctionTool(tool: Tool<any>): tool is FunctionTool<any> {
+  return isDeferredFunctionTool(tool) && !getExplicitFunctionToolNamespace(tool);
 }
 
 function isDeferredHostedMcpTool(tool: Tool<any>): tool is HostedMCPTool<any> {
   return (
-    tool.type === 'hosted_tool' &&
-    tool.providerData?.type === 'mcp' &&
+    tool.type === "hosted_tool" &&
+    tool.providerData?.type === "mcp" &&
     tool.providerData.defer_loading === true
   );
 }
@@ -58,7 +55,7 @@ function isDeferredHostedMcpTool(tool: Tool<any>): tool is HostedMCPTool<any> {
 function getBuiltInClientToolSearchArguments(
   value: unknown,
 ): BuiltInClientToolSearchArguments | undefined {
-  if (!value || typeof value !== 'object') {
+  if (!value || typeof value !== "object") {
     return undefined;
   }
 
@@ -68,25 +65,17 @@ function getBuiltInClientToolSearchArguments(
   }
 
   return {
-    paths: paths.filter(
-      (path): path is string => typeof path === 'string' && path.length > 0,
-    ),
+    paths: paths.filter((path): path is string => typeof path === "string" && path.length > 0),
   };
 }
 
-function getDeferredFunctionToolsByName(
-  tools: Tool<any>[],
-): Map<string, FunctionTool<any>> {
+function getDeferredFunctionToolsByName(tools: Tool<any>[]): Map<string, FunctionTool<any>> {
   return new Map(
-    tools
-      .filter(isTopLevelDeferredFunctionTool)
-      .map((tool) => [tool.name, tool] as const),
+    tools.filter(isTopLevelDeferredFunctionTool).map((tool) => [tool.name, tool] as const),
   );
 }
 
-function getDeferredNamespaceToolsByName(
-  tools: Tool<any>[],
-): Map<string, DeferredNamespaceTools> {
+function getDeferredNamespaceToolsByName(tools: Tool<any>[]): Map<string, DeferredNamespaceTools> {
   const namespaces = new Map<string, DeferredNamespaceTools>();
 
   for (const tool of tools) {
@@ -130,10 +119,7 @@ function getDeferredHostedMcpToolsByServerLabel(
 
 function getDeferredNamespacedFunctionToolsByQualifiedName(
   tools: Tool<any>[],
-): Map<
-  string,
-  { namespace: string; description: string; tool: FunctionTool<any> }
-> {
+): Map<string, { namespace: string; description: string; tool: FunctionTool<any> }> {
   const qualifiedTools = new Map<
     string,
     { namespace: string; description: string; tool: FunctionTool<any> }
@@ -173,11 +159,7 @@ function serializeFunctionToolForToolSearchOutput(
     return toolSearchPayload as protocol.ToolSearchOutputTool;
   }
 
-  const {
-    namespace: _namespace,
-    namespaceDescription,
-    ...toolPayload
-  } = toolSearchPayload;
+  const { namespace: _namespace, namespaceDescription, ...toolPayload } = toolSearchPayload;
   void namespaceDescription;
   return toolPayload as protocol.ToolSearchOutputTool;
 }
@@ -197,17 +179,11 @@ function appendNamespaceMemberToolSearchOutput(args: {
   namespaceOutputIndexByName: Map<string, number>;
   resolvedTools: protocol.ToolSearchOutputTool[];
 }): void {
-  const {
-    namespace,
-    description,
-    tool,
-    namespaceOutputIndexByName,
-    resolvedTools,
-  } = args;
+  const { namespace, description, tool, namespaceOutputIndexByName, resolvedTools } = args;
   const existingIndex = namespaceOutputIndexByName.get(namespace);
   const serializedTool = serializeFunctionToolForToolSearchOutput(tool);
 
-  if (typeof existingIndex === 'number') {
+  if (typeof existingIndex === "number") {
     const existingNamespace = resolvedTools[existingIndex] as
       | (protocol.ToolSearchOutputTool & {
           type?: unknown;
@@ -215,10 +191,7 @@ function appendNamespaceMemberToolSearchOutput(args: {
           tools?: unknown;
         })
       | undefined;
-    if (
-      existingNamespace?.type === 'namespace' &&
-      Array.isArray(existingNamespace.tools)
-    ) {
+    if (existingNamespace?.type === "namespace" && Array.isArray(existingNamespace.tools)) {
       existingNamespace.tools.push(serializedTool);
       return;
     }
@@ -226,7 +199,7 @@ function appendNamespaceMemberToolSearchOutput(args: {
 
   namespaceOutputIndexByName.set(namespace, resolvedTools.length);
   resolvedTools.push({
-    type: 'namespace',
+    type: "namespace",
     name: namespace,
     description,
     tools: [serializedTool],
@@ -235,44 +208,38 @@ function appendNamespaceMemberToolSearchOutput(args: {
 
 function isClientToolSearchToolWithCustomParameters(tool: Tool<any>): boolean {
   return (
-    tool.type === 'hosted_tool' &&
-    tool.providerData?.type === 'tool_search' &&
-    tool.providerData.execution === 'client' &&
+    tool.type === "hosted_tool" &&
+    tool.providerData?.type === "tool_search" &&
+    tool.providerData.execution === "client" &&
     tool.providerData.parameters != null
   );
 }
 
 function isClientToolSearchTool(tool: Tool<any>): boolean {
   return (
-    tool.type === 'hosted_tool' &&
-    tool.providerData?.type === 'tool_search' &&
-    tool.providerData.execution === 'client'
+    tool.type === "hosted_tool" &&
+    tool.providerData?.type === "tool_search" &&
+    tool.providerData.execution === "client"
   );
 }
 
 function normalizeClientToolSearchExecutorResult<TContext>(
   result: Tool<TContext> | Tool<TContext>[] | null | undefined,
 ): Tool<TContext>[] {
-  if (typeof result === 'undefined' || result === null) {
+  if (typeof result === "undefined" || result === null) {
     return [];
   }
 
   return Array.isArray(result) ? result : [result];
 }
 
-function addLoadedToolName(
-  loadedToolNames: Set<string>,
-  name: unknown,
-  namespace?: unknown,
-): void {
-  if (typeof name !== 'string' || name.length === 0) {
+function addLoadedToolName(loadedToolNames: Set<string>, name: unknown, namespace?: unknown): void {
+  if (typeof name !== "string" || name.length === 0) {
     return;
   }
 
   const explicitNamespace =
-    typeof namespace === 'string' && namespace.length > 0
-      ? namespace
-      : undefined;
+    typeof namespace === "string" && namespace.length > 0 ? namespace : undefined;
   const qualifiedName = toolQualifiedName(name, explicitNamespace);
   if (qualifiedName) {
     loadedToolNames.add(qualifiedName);
@@ -288,7 +255,7 @@ function collectLoadedToolNamesFromSearchResult(
   loadedToolNames: Set<string>,
   namespace?: string,
 ): void {
-  if (!searchResult || typeof searchResult !== 'object') {
+  if (!searchResult || typeof searchResult !== "object") {
     return;
   }
 
@@ -300,21 +267,13 @@ function collectLoadedToolNamesFromSearchResult(
     tools?: unknown;
   };
 
-  if (candidate.type === 'tool_reference') {
-    addLoadedToolName(
-      loadedToolNames,
-      candidate.functionName,
-      candidate.namespace ?? namespace,
-    );
+  if (candidate.type === "tool_reference") {
+    addLoadedToolName(loadedToolNames, candidate.functionName, candidate.namespace ?? namespace);
     return;
   }
 
-  if (candidate.type === 'function') {
-    addLoadedToolName(
-      loadedToolNames,
-      candidate.name,
-      candidate.namespace ?? namespace,
-    );
+  if (candidate.type === "function") {
+    addLoadedToolName(loadedToolNames, candidate.name, candidate.namespace ?? namespace);
     return;
   }
 
@@ -324,31 +283,22 @@ function collectLoadedToolNamesFromSearchResult(
     return;
   }
 
-  if (candidate.type === 'namespace' && Array.isArray(candidate.tools)) {
+  if (candidate.type === "namespace" && Array.isArray(candidate.tools)) {
     const nestedNamespace =
-      typeof candidate.name === 'string' && candidate.name.length > 0
-        ? candidate.name
-        : namespace;
+      typeof candidate.name === "string" && candidate.name.length > 0 ? candidate.name : namespace;
     for (const nestedTool of candidate.tools) {
-      collectLoadedToolNamesFromSearchResult(
-        nestedTool,
-        loadedToolNames,
-        nestedNamespace,
-      );
+      collectLoadedToolNamesFromSearchResult(nestedTool, loadedToolNames, nestedNamespace);
     }
   }
 }
 
-function normalizeStringRecord(
-  value: unknown,
-): Record<string, string> | undefined {
-  if (!value || typeof value !== 'object') {
+function normalizeStringRecord(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object") {
     return undefined;
   }
 
   const entries = Object.entries(value).filter(
-    ([key, entryValue]) =>
-      typeof key === 'string' && typeof entryValue === 'string',
+    ([key, entryValue]) => typeof key === "string" && typeof entryValue === "string",
   );
   if (entries.length === 0) {
     return undefined;
@@ -360,7 +310,7 @@ function normalizeStringRecord(
 function normalizeHostedMcpProviderData(
   value: unknown,
 ): ProviderData.HostedMCPTool<any> | undefined {
-  if (!value || typeof value !== 'object') {
+  if (!value || typeof value !== "object") {
     return undefined;
   }
 
@@ -379,39 +329,35 @@ function normalizeHostedMcpProviderData(
   };
 
   if (
-    candidate.type !== 'mcp' ||
-    typeof candidate.server_label !== 'string' ||
+    candidate.type !== "mcp" ||
+    typeof candidate.server_label !== "string" ||
     candidate.server_label.length === 0
   ) {
     return undefined;
   }
 
   const normalized: Record<string, unknown> = {
-    type: 'mcp',
+    type: "mcp",
     server_label: candidate.server_label,
-    require_approval: normalizeHostedMcpRequireApproval(
-      candidate.require_approval,
-    ),
+    require_approval: normalizeHostedMcpRequireApproval(candidate.require_approval),
   };
 
-  if (typeof candidate.server_url === 'string') {
+  if (typeof candidate.server_url === "string") {
     normalized.server_url = candidate.server_url;
   }
-  if (typeof candidate.connector_id === 'string') {
+  if (typeof candidate.connector_id === "string") {
     normalized.connector_id = candidate.connector_id;
   }
-  if (typeof candidate.authorization === 'string') {
+  if (typeof candidate.authorization === "string") {
     normalized.authorization = candidate.authorization;
   }
   if (candidate.allowed_tools !== undefined) {
     normalized.allowed_tools =
-      candidate.allowed_tools as ProviderData.HostedMCPTool<any>['allowed_tools'];
+      candidate.allowed_tools as ProviderData.HostedMCPTool<any>["allowed_tools"];
   }
   if (
     Array.isArray(candidate.allowed_callers) &&
-    candidate.allowed_callers.every(
-      (caller) => caller === 'direct' || caller === 'programmatic',
-    )
+    candidate.allowed_callers.every((caller) => caller === "direct" || caller === "programmatic")
   ) {
     normalized.allowed_callers = candidate.allowed_callers;
   }
@@ -422,7 +368,7 @@ function normalizeHostedMcpProviderData(
   if (headers) {
     normalized.headers = headers;
   }
-  if (typeof candidate.server_description === 'string') {
+  if (typeof candidate.server_description === "string") {
     normalized.server_description = candidate.server_description;
   }
 
@@ -437,7 +383,7 @@ function getHostedMcpProviderDataFromSearchResult(
     return directProviderData;
   }
 
-  if (!searchResult || typeof searchResult !== 'object') {
+  if (!searchResult || typeof searchResult !== "object") {
     return undefined;
   }
 
@@ -445,7 +391,7 @@ function getHostedMcpProviderDataFromSearchResult(
     type?: unknown;
     providerData?: unknown;
   };
-  if (hostedCandidate.type !== 'hosted_tool') {
+  if (hostedCandidate.type !== "hosted_tool") {
     return undefined;
   }
 
@@ -483,8 +429,8 @@ export function addHostedMcpToolsFromToolSearchOutput(
     }
 
     hostedMcpToolsByServerLabel.set(providerData.server_label, {
-      type: 'hosted_tool',
-      name: 'hosted_mcp',
+      type: "hosted_tool",
+      name: "hosted_mcp",
       providerData,
     });
   }
@@ -494,8 +440,7 @@ export function validateClientToolSearchSupport(tools: Tool<any>[]): void {
   if (
     !tools.some(
       (tool) =>
-        isClientToolSearchToolWithCustomParameters(tool) &&
-        !getClientToolSearchExecutor(tool),
+        isClientToolSearchToolWithCustomParameters(tool) && !getClientToolSearchExecutor(tool),
     )
   ) {
     return;
@@ -514,8 +459,7 @@ export function resolveBuiltInClientToolSearchTools(
   const deferredNamespaceToolsByName = getDeferredNamespaceToolsByName(tools);
   const deferredNamespacedToolsByQualifiedName =
     getDeferredNamespacedFunctionToolsByQualifiedName(tools);
-  const deferredHostedMcpToolsByServerLabel =
-    getDeferredHostedMcpToolsByServerLabel(tools);
+  const deferredHostedMcpToolsByServerLabel = getDeferredHostedMcpToolsByServerLabel(tools);
   const ambiguousPath = paths.find(
     (path) =>
       Number(deferredToolsByName.has(path)) +
@@ -613,7 +557,7 @@ export function createClientToolSearchOutputFromTools(
       seenToolKeys.add(runtimeToolKey);
     }
 
-    if (tool.type === 'function') {
+    if (tool.type === "function") {
       const namespace = getExplicitFunctionToolNamespace(tool);
       if (namespace) {
         const description = getFunctionToolNamespaceDescription(tool);
@@ -636,27 +580,25 @@ export function createClientToolSearchOutputFromTools(
       continue;
     }
 
-    if (isDeferredHostedMcpTool(tool) || tool.type === 'hosted_tool') {
-      if (tool.type === 'hosted_tool' && tool.providerData?.type === 'mcp') {
-        resolvedTools.push(
-          serializeHostedMcpToolForToolSearchOutput(tool as HostedMCPTool<any>),
-        );
+    if (isDeferredHostedMcpTool(tool) || tool.type === "hosted_tool") {
+      if (tool.type === "hosted_tool" && tool.providerData?.type === "mcp") {
+        resolvedTools.push(serializeHostedMcpToolForToolSearchOutput(tool as HostedMCPTool<any>));
         continue;
       }
     }
 
     throw new UserError(
-      'Client tool_search execute() may only return function tools or hosted MCP tools.',
+      "Client tool_search execute() may only return function tools or hosted MCP tools.",
     );
   }
 
   return {
-    type: 'tool_search_output',
-    status: 'completed',
+    type: "tool_search_output",
+    status: "completed",
     tools: resolvedTools,
     providerData: {
       call_id: callId,
-      execution: 'client',
+      execution: "client",
     },
   };
 }
@@ -666,9 +608,7 @@ export function createBuiltInClientToolSearchOutput(
   tools: Tool<any>[],
 ): protocol.ToolSearchOutputItem {
   const callId = resolveToolSearchCallId(toolSearchCall);
-  const builtInArgs = getBuiltInClientToolSearchArguments(
-    toolSearchCall.arguments,
-  );
+  const builtInArgs = getBuiltInClientToolSearchArguments(toolSearchCall.arguments);
 
   if (!builtInArgs) {
     throw new UserError(
@@ -688,22 +628,22 @@ function indexCustomClientToolSearchRuntimeTools<TContext>(
   const runtimeToolsByKey = new Map<string, Tool<TContext>>();
   for (const runtimeTool of runtimeTools) {
     if (
-      runtimeTool.type === 'function' &&
+      runtimeTool.type === "function" &&
       getExplicitFunctionToolNamespace(runtimeTool) === runtimeTool.name
     ) {
       throw new ModelBehaviorError(
-        'Responses tool search reserves same-name namespaces for deferred top-level function tools. Rename the namespace or tool name to avoid ambiguous dispatch.',
+        "Responses tool search reserves same-name namespaces for deferred top-level function tools. Rename the namespace or tool name to avoid ambiguous dispatch.",
       );
     }
     const runtimeToolKey = getToolSearchRuntimeRoutingKey(runtimeTool);
     if (!runtimeToolKey) {
       throw new ModelBehaviorError(
-        'Client tool_search execute() returned an unsupported tool type.',
+        "Client tool_search execute() returned an unsupported tool type.",
       );
     }
     if (runtimeToolsByKey.has(runtimeToolKey)) {
       throw new ModelBehaviorError(
-        'Client tool_search execute() returned multiple tools with the same routed identity. Return only one tool for each routed identity.',
+        "Client tool_search execute() returned multiple tools with the same routed identity. Return only one tool for each routed identity.",
       );
     }
     runtimeToolsByKey.set(runtimeToolKey, runtimeTool);
@@ -725,9 +665,7 @@ export async function executeCustomClientToolSearch<TContext>(args: {
   const { agent, runContext, toolSearchCall, toolSearchTool, tools } = args;
   const executor = getClientToolSearchExecutor(toolSearchTool);
   if (!executor) {
-    throw new UserError(
-      'Client tool_search execution requires a registered execute callback.',
-    );
+    throw new UserError("Client tool_search execution requires a registered execute callback.");
   }
 
   const callbackRuntimeTools = normalizeClientToolSearchExecutorResult(
@@ -761,10 +699,7 @@ export async function filterEnabledToolSearchRuntimeTools<TContext>(args: {
   const { agent, runContext, runtimeTools } = args;
   const enabledTools: Tool<TContext>[] = [];
   for (const runtimeTool of runtimeTools) {
-    if (
-      runtimeTool.type === 'function' &&
-      !(await runtimeTool.isEnabled(runContext, agent))
-    ) {
+    if (runtimeTool.type === "function" && !(await runtimeTool.isEnabled(runContext, agent))) {
       continue;
     }
     enabledTools.push(runtimeTool);
@@ -798,8 +733,7 @@ export function registerRuntimeToolSearchTools<TContext>(args: {
     }
   }
 
-  const runtimeToolsByKey =
-    indexCustomClientToolSearchRuntimeTools(runtimeTools);
+  const runtimeToolsByKey = indexCustomClientToolSearchRuntimeTools(runtimeTools);
 
   for (const [runtimeToolKey, runtimeTool] of runtimeToolsByKey) {
     const existingTool = availableToolsByKey.get(runtimeToolKey);
@@ -810,28 +744,23 @@ export function registerRuntimeToolSearchTools<TContext>(args: {
     ) {
       throw new ModelBehaviorError(
         logger.dontLogToolData
-          ? 'Client tool_search execute() returned a tool that conflicts with an existing available tool.'
+          ? "Client tool_search execute() returned a tool that conflicts with an existing available tool."
           : `Client tool_search execute() returned tool "${getToolSearchRuntimeToolKey(runtimeTool) ?? runtimeToolKey}" that conflicts with an existing available tool.`,
       );
     }
-    if (runtimeTool.type === 'function') {
+    if (runtimeTool.type === "function") {
       const bareToolName = getBareTopLevelFunctionToolName(runtimeTool);
       if (bareToolName && handoffMap.has(bareToolName)) {
         throw new ModelBehaviorError(
-          'Client tool_search execute() returned a bare function tool that conflicts with an available handoff. Assign a unique tool name or use a namespace.',
+          "Client tool_search execute() returned a bare function tool that conflicts with an available handoff. Assign a unique tool name or use a namespace.",
         );
       }
       continue;
     }
-    if (
-      runtimeTool.type === 'hosted_tool' &&
-      runtimeTool.providerData?.type === 'mcp'
-    ) {
+    if (runtimeTool.type === "hosted_tool" && runtimeTool.providerData?.type === "mcp") {
       continue;
     }
-    throw new ModelBehaviorError(
-      'Client tool_search execute() returned an unsupported tool type.',
-    );
+    throw new ModelBehaviorError("Client tool_search execute() returned an unsupported tool type.");
   }
 
   const replacedRuntimeToolSet = new Set(replacedRuntimeTools);
@@ -854,11 +783,9 @@ export function registerRuntimeToolSearchTools<TContext>(args: {
   const registeredTools: Tool<TContext>[] = [];
   for (const [runtimeToolKey, runtimeTool] of runtimeToolsByKey) {
     const existingIndex = availableTools.findIndex(
-      (availableTool) =>
-        getToolSearchRuntimeRoutingKey(availableTool) === runtimeToolKey,
+      (availableTool) => getToolSearchRuntimeRoutingKey(availableTool) === runtimeToolKey,
     );
-    const existingTool =
-      existingIndex >= 0 ? availableTools[existingIndex] : undefined;
+    const existingTool = existingIndex >= 0 ? availableTools[existingIndex] : undefined;
     if (existingTool === runtimeTool) {
       if (replaceableRuntimeToolKeys?.has(runtimeToolKey)) {
         registeredTools.push(runtimeTool);
@@ -873,7 +800,7 @@ export function registerRuntimeToolSearchTools<TContext>(args: {
     }
     registeredTools.push(runtimeTool);
     replaceableRuntimeToolKeys?.add(runtimeToolKey);
-    if (runtimeTool.type === 'function') {
+    if (runtimeTool.type === "function") {
       const runtimeFunctionMap = buildFunctionToolLookupMap([runtimeTool]);
       for (const [key, tool] of runtimeFunctionMap) {
         functionMap.set(key, tool);
@@ -881,14 +808,8 @@ export function registerRuntimeToolSearchTools<TContext>(args: {
       continue;
     }
 
-    if (
-      runtimeTool.type === 'hosted_tool' &&
-      runtimeTool.providerData?.type === 'mcp'
-    ) {
-      mcpToolMap.set(
-        runtimeTool.providerData.server_label,
-        runtimeTool as HostedMCPTool,
-      );
+    if (runtimeTool.type === "hosted_tool" && runtimeTool.providerData?.type === "mcp") {
+      mcpToolMap.set(runtimeTool.providerData.server_label, runtimeTool as HostedMCPTool);
       continue;
     }
   }

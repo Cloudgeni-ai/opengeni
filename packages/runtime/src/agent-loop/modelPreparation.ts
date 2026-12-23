@@ -1,28 +1,32 @@
-import { Agent, AgentOutputType } from '../agent';
-import type { Computer } from '../computer';
-import { UserError } from '../errors';
-import { Handoff } from '../handoff';
-import logger from '../logger';
-import type { RunState } from '../runState';
-import { ComputerTool, Tool, resolveComputer } from '../tool';
+import {
+  Agent,
+  Handoff,
+  UserError,
+  type AgentOutputType,
+  type Computer,
+  type ComputerTool,
+  type Tool,
+} from "@openai/agents-core";
 import {
   getFunctionToolNamespace,
   getFunctionToolQualifiedName,
-} from '../toolIdentity';
-import { serializeHandoff, serializeTool } from '../utils/serialize';
-import { ensureAgentSpan } from './tracing';
-import { validateClientToolSearchSupport } from './toolSearch';
-import { AgentArtifacts } from './types';
-import type { ToolNameCollisionPolicy } from './runConfig';
+  logger,
+  resolveComputer,
+  serializeHandoff,
+  serializeTool,
+} from "@openai/agents-core/internal";
+import type { RunState } from "./runState";
+import { ensureAgentSpan } from "./tracing";
+import { validateClientToolSearchSupport } from "./toolSearch";
+import { AgentArtifacts } from "./types";
+import type { ToolNameCollisionPolicy } from "./runConfig";
 
 const computerInitPromisesByRunState = new WeakMap<
   RunState<any, any>,
   WeakMap<Computer, Promise<void>>
 >();
 
-function getComputerInitMap(
-  state: RunState<any, any>,
-): WeakMap<Computer, Promise<void>> {
+function getComputerInitMap(state: RunState<any, any>): WeakMap<Computer, Promise<void>> {
   let initMap = computerInitPromisesByRunState.get(state);
   if (!initMap) {
     initMap = new WeakMap();
@@ -31,11 +35,8 @@ function getComputerInitMap(
   return initMap;
 }
 
-async function initComputerOnce(
-  computer: Computer,
-  state: RunState<any, any>,
-): Promise<void> {
-  if (typeof computer.initRun !== 'function') {
+async function initComputerOnce(computer: Computer, state: RunState<any, any>): Promise<void> {
+  if (typeof computer.initRun !== "function") {
     return;
   }
   const initMap = getComputerInitMap(state);
@@ -66,12 +67,9 @@ export async function prepareAgentArtifacts<
 >(
   state: RunState<TContext, TAgent>,
   executionAgent: Agent<TContext, AgentOutputType> = state._currentAgent,
-  toolNameCollisionPolicy: ToolNameCollisionPolicy = 'warn',
+  toolNameCollisionPolicy: ToolNameCollisionPolicy = "warn",
 ): Promise<AgentArtifacts<TContext>> {
-  const collectedCapabilities = await collectAgentCapabilities(
-    state,
-    executionAgent,
-  );
+  const collectedCapabilities = await collectAgentCapabilities(state, executionAgent);
   const capabilities = resolveModelVisibleToolNameCollisions(
     collectedCapabilities.tools,
     collectedCapabilities.handoffs,
@@ -91,9 +89,7 @@ export async function prepareAgentArtifacts<
 
   return {
     ...capabilities,
-    serializedHandoffs: capabilities.handoffs.map((handoff) =>
-      serializeHandoff(handoff),
-    ),
+    serializedHandoffs: capabilities.handoffs.map((handoff) => serializeHandoff(handoff)),
     serializedTools: capabilities.tools.map((tool) => serializeTool(tool)),
     toolsExplicitlyProvided: executionAgent.hasExplicitToolConfig(),
   };
@@ -119,8 +115,7 @@ async function collectAgentCapabilities<TContext>(
       runtimeLoadedTools.map(async (tool) => ({
         tool,
         enabled:
-          tool.type !== 'function' ||
-          (await tool.isEnabled(state._context, state._currentAgent)),
+          tool.type !== "function" || (await tool.isEnabled(state._context, state._currentAgent)),
       })),
     )
   )
@@ -129,8 +124,8 @@ async function collectAgentCapabilities<TContext>(
   return { handoffs, tools: [...configuredTools, ...enabledRuntimeTools] };
 }
 
-type ModelVisibleToolKind = 'function tool' | 'handoff';
-type ModelVisibleFunctionCategory = 'top-level' | 'namespaced' | 'deferred';
+type ModelVisibleToolKind = "function tool" | "handoff";
+type ModelVisibleFunctionCategory = "top-level" | "namespaced" | "deferred";
 
 type ModelVisibleToolEntry = {
   kind: ModelVisibleToolKind;
@@ -145,14 +140,8 @@ export function resolveModelVisibleToolNameCollisions<TContext>(
   collisionPolicy: ToolNameCollisionPolicy,
 ): { tools: Tool<TContext>[]; handoffs: Handoff<any, any>[] } {
   const topLevelEntriesByName = new Map<string, ModelVisibleToolEntry[]>();
-  const namespacedFunctionEntriesByName = new Map<
-    string,
-    ModelVisibleToolEntry[]
-  >();
-  const deferredFunctionEntriesByName = new Map<
-    string,
-    ModelVisibleToolEntry[]
-  >();
+  const namespacedFunctionEntriesByName = new Map<string, ModelVisibleToolEntry[]>();
+  const deferredFunctionEntriesByName = new Map<string, ModelVisibleToolEntry[]>();
   const addName = (
     entriesByName: Map<string, ModelVisibleToolEntry[]>,
     name: string,
@@ -164,28 +153,28 @@ export function resolveModelVisibleToolNameCollisions<TContext>(
   };
 
   for (const [index, tool] of tools.entries()) {
-    if (tool.type === 'function') {
+    if (tool.type === "function") {
       const namespace = getFunctionToolNamespace(tool);
       if (namespace === tool.name) {
         throw new UserError(
-          'Responses tool search reserves same-name namespaces for deferred top-level function tools. Rename the namespace or tool name to avoid ambiguous dispatch.',
+          "Responses tool search reserves same-name namespaces for deferred top-level function tools. Rename the namespace or tool name to avoid ambiguous dispatch.",
         );
       }
       const functionCategory: ModelVisibleFunctionCategory = namespace
-        ? 'namespaced'
+        ? "namespaced"
         : tool.deferLoading === true
-          ? 'deferred'
-          : 'top-level';
+          ? "deferred"
+          : "top-level";
       const entry: ModelVisibleToolEntry = {
-        kind: 'function tool',
+        kind: "function tool",
         index,
         functionCategory,
       };
       const dispatchName = getFunctionToolQualifiedName(tool) ?? tool.name;
       addName(
-        functionCategory === 'namespaced'
+        functionCategory === "namespaced"
           ? namespacedFunctionEntriesByName
-          : functionCategory === 'deferred'
+          : functionCategory === "deferred"
             ? deferredFunctionEntriesByName
             : topLevelEntriesByName,
         dispatchName,
@@ -195,7 +184,7 @@ export function resolveModelVisibleToolNameCollisions<TContext>(
   }
   for (const [index, handoff] of handoffs.entries()) {
     addName(topLevelEntriesByName, handoff.toolName, {
-      kind: 'handoff',
+      kind: "handoff",
       index,
     });
   }
@@ -210,8 +199,8 @@ export function resolveModelVisibleToolNameCollisions<TContext>(
     ...namespacedDuplicates,
     ...deferredDuplicates,
   ]);
-  const strictDuplicates = [...strictDuplicatesByName.entries()].sort(
-    ([left], [right]) => left.localeCompare(right),
+  const strictDuplicates = [...strictDuplicatesByName.entries()].sort(([left], [right]) =>
+    left.localeCompare(right),
   );
   if (strictDuplicates.length > 0) {
     throwToolNameCollisionError(strictDuplicates);
@@ -224,7 +213,7 @@ export function resolveModelVisibleToolNameCollisions<TContext>(
     return { tools, handoffs };
   }
 
-  if (collisionPolicy === 'error') {
+  if (collisionPolicy === "error") {
     throwToolNameCollisionError(topLevelDuplicates);
   }
 
@@ -232,13 +221,13 @@ export function resolveModelVisibleToolNameCollisions<TContext>(
   const retainedHandoffIndices = new Set(handoffs.map((_, index) => index));
   for (const [name, entries] of topLevelDuplicates) {
     warnToolNameCollision(name, entries);
-    const handoffEntries = entries.filter((entry) => entry.kind === 'handoff');
+    const handoffEntries = entries.filter((entry) => entry.kind === "handoff");
     const winner = handoffEntries.at(-1) ?? entries.at(-1)!;
     for (const entry of entries) {
       if (entry === winner) {
         continue;
       }
-      if (entry.kind === 'function tool') {
+      if (entry.kind === "function tool") {
         retainedToolIndices.delete(entry.index);
       } else {
         retainedHandoffIndices.delete(entry.index);
@@ -253,35 +242,27 @@ export function resolveModelVisibleToolNameCollisions<TContext>(
 }
 
 const toolNameCollisionRemediation =
-  'Function tools and handoffs must have unique routed names. Assign unique tool names or toolNameOverride values, or use a namespace.';
+  "Function tools and handoffs must have unique routed names. Assign unique tool names or toolNameOverride values, or use a namespace.";
 
-function throwToolNameCollisionError(
-  duplicates: Array<[string, ModelVisibleToolEntry[]]>,
-): never {
+function throwToolNameCollisionError(duplicates: Array<[string, ModelVisibleToolEntry[]]>): never {
   if (logger.dontLogToolData) {
     throw new UserError(
       `Duplicate enabled function tool or handoff names found. ${toolNameCollisionRemediation}`,
     );
   }
-  const label = duplicates.length === 1 ? 'name' : 'names';
+  const label = duplicates.length === 1 ? "name" : "names";
   const details = duplicates
-    .map(
-      ([name, entries]) =>
-        `'${name}' (${formatToolKinds(entries.map((entry) => entry.kind))})`,
-    )
-    .join(', ');
+    .map(([name, entries]) => `'${name}' (${formatToolKinds(entries.map((entry) => entry.kind))})`)
+    .join(", ");
   throw new UserError(
     `Duplicate enabled tool ${label} found: ${details}. ${toolNameCollisionRemediation}`,
   );
 }
 
-function warnToolNameCollision(
-  name: string,
-  entries: readonly ModelVisibleToolEntry[],
-): void {
+function warnToolNameCollision(name: string, entries: readonly ModelVisibleToolEntry[]): void {
   if (logger.dontLogToolData) {
     logger.warn(
-      'Tool name collision detected. Assign unique routed tool names or enable tool data logging for details. Only the current dispatch winner will be exposed.',
+      "Tool name collision detected. Assign unique routed tool names or enable tool data logging for details. Only the current dispatch winner will be exposed.",
     );
     return;
   }
@@ -291,33 +272,28 @@ function warnToolNameCollision(
 }
 
 function formatToolKinds(kinds: readonly ModelVisibleToolKind[]): string {
-  const functionToolCount = kinds.filter(
-    (kind) => kind === 'function tool',
-  ).length;
+  const functionToolCount = kinds.filter((kind) => kind === "function tool").length;
   const handoffCount = kinds.length - functionToolCount;
   const descriptions: string[] = [];
   if (functionToolCount > 0) {
     descriptions.push(
-      functionToolCount === 1
-        ? 'function tool'
-        : `${functionToolCount} function tools`,
+      functionToolCount === 1 ? "function tool" : `${functionToolCount} function tools`,
     );
   }
   if (handoffCount > 0) {
-    descriptions.push(
-      handoffCount === 1 ? 'handoff' : `${handoffCount} handoffs`,
-    );
+    descriptions.push(handoffCount === 1 ? "handoff" : `${handoffCount} handoffs`);
   }
-  return descriptions.join(' and ');
+  return descriptions.join(" and ");
 }
 
 async function warmUpComputerTools<TContext>(
   tools: Tool<TContext>[],
-  runContext: RunState<TContext, Agent<TContext, AgentOutputType>>['_context'],
+  runContext: RunState<TContext, Agent<TContext, AgentOutputType>>["_context"],
 ): Promise<void> {
-  const computerTools = tools.filter(
-    (tool) => tool.type === 'computer',
-  ) as ComputerTool<TContext, any>[];
+  const computerTools = tools.filter((tool) => tool.type === "computer") as ComputerTool<
+    TContext,
+    any
+  >[];
 
   if (computerTools.length === 0) {
     return;
@@ -334,9 +310,10 @@ async function initializeComputerTools<TContext>(
   tools: Tool<TContext>[],
   state: RunState<TContext, Agent<TContext, AgentOutputType>>,
 ): Promise<void> {
-  const computerTools = tools.filter(
-    (tool) => tool.type === 'computer',
-  ) as ComputerTool<TContext, any>[];
+  const computerTools = tools.filter((tool) => tool.type === "computer") as ComputerTool<
+    TContext,
+    any
+  >[];
 
   if (computerTools.length === 0) {
     return;

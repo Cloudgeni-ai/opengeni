@@ -1,5 +1,5 @@
 import { markEventLoopStep } from "@opengeni/observability";
-import type { Runner } from "@openai/agents";
+import type { Runner } from "../agent-loop/run";
 import {
   type ToolCallSandboxTiming,
   resetApplyPatchSandboxTiming,

@@ -1,12 +1,9 @@
-import type { Span } from '../tracing/spans';
+import { type Span } from "@openai/agents-core/internal";
 
 const runnerInvocationSpanParents = new WeakMap<object, Span<any>>();
 const runStateTurnSpanParents = new WeakMap<object, Span<any>>();
 
-export function setRunnerInvocationSpanParent(
-  runner: object,
-  parent: Span<any> | undefined,
-): void {
+export function setRunnerInvocationSpanParent(runner: object, parent: Span<any> | undefined): void {
   if (parent) {
     runnerInvocationSpanParents.set(runner, parent);
   } else {
@@ -14,16 +11,11 @@ export function setRunnerInvocationSpanParent(
   }
 }
 
-export function getRunnerInvocationSpanParent(
-  runner: object,
-): Span<any> | undefined {
+export function getRunnerInvocationSpanParent(runner: object): Span<any> | undefined {
   return runnerInvocationSpanParents.get(runner);
 }
 
-export function setRunStateTurnSpanParent(
-  state: object,
-  parent: Span<any> | undefined,
-): void {
+export function setRunStateTurnSpanParent(state: object, parent: Span<any> | undefined): void {
   if (parent) {
     runStateTurnSpanParents.set(state, parent);
   } else {
@@ -31,8 +23,6 @@ export function setRunStateTurnSpanParent(
   }
 }
 
-export function getRunStateTurnSpanParent(
-  state: object,
-): Span<any> | undefined {
+export function getRunStateTurnSpanParent(state: object): Span<any> | undefined {
   return runStateTurnSpanParents.get(state);
 }

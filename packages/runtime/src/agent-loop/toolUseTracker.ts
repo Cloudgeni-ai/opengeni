@@ -1,4 +1,4 @@
-import { Agent } from '../agent';
+import { Agent } from "@openai/agents-core";
 
 export class AgentToolUseTracker {
   #agentToTools = new Map<Agent<any, any>, string[]>();

@@ -1,19 +1,25 @@
-import type { Agent, AgentOutputType } from '../agent';
-import { UserError } from '../errors';
-import logger, { logToolActionWarning } from '../logger';
-import { rehydrateProcessedResponseTools, type RunState } from '../runState';
-import type { SandboxRuntimeManager } from '../sandbox/runtime';
-import type { SandboxMemoryAgentRunner } from '../sandbox/memory/generation';
-import type { SandboxRuntimeModel } from '../sandbox/runtime/agentPreparation';
-import { isSandboxAgent } from '../sandbox/runtime/agentKeys';
-import { processedResponseRequiresExecutionToolRehydration } from '../sandbox/runtime/toolRehydration';
-import { disposeResolvedComputers } from '../tool';
-import { resetCurrentSpan } from '../tracing/context';
-import type { Span } from '../tracing/spans';
-import type { Trace } from '../tracing/traces';
-import type { AgentInputItem } from '../types';
-import { prepareAgentArtifacts } from './modelPreparation';
-import type { ToolNameCollisionPolicy } from './runConfig';
+import {
+  UserError,
+  resetCurrentSpan,
+  type Agent,
+  type AgentInputItem,
+  type AgentOutputType,
+} from "@openai/agents-core";
+import {
+  disposeResolvedComputers,
+  isSandboxAgent,
+  logToolActionWarning,
+  logger,
+  processedResponseRequiresExecutionToolRehydration,
+  type SandboxMemoryAgentRunner,
+  type SandboxRuntimeManager,
+  type SandboxRuntimeModel,
+  type Span,
+  type Trace,
+} from "@openai/agents-core/internal";
+import { rehydrateProcessedResponseTools, type RunState } from "./runState";
+import { prepareAgentArtifacts } from "./modelPreparation";
+import type { ToolNameCollisionPolicy } from "./runConfig";
 
 export type SandboxMemoryPersistenceContext = {
   sdkSessionId?: () => Promise<string | undefined>;
@@ -39,24 +45,19 @@ export async function prepareSandboxInterruptedTurnResume<
     toolNameCollisionPolicy,
     tracingParent,
   } = args;
-  logger.debug('Continuing from interruption');
+  logger.debug("Continuing from interruption");
   if (!state._lastTurnResponse || !state._lastProcessedResponse) {
-    throw new UserError('No model response found in previous state', state);
+    throw new UserError("No model response found in previous state", state);
   }
 
-  const requiresExecutionToolRehydration =
-    processedResponseRequiresExecutionToolRehydration(
-      state._lastProcessedResponse,
-    );
-  if (
-    !isSandboxAgent(state._currentAgent) &&
-    !requiresExecutionToolRehydration
-  ) {
+  const requiresExecutionToolRehydration = processedResponseRequiresExecutionToolRehydration(
+    state._lastProcessedResponse,
+  );
+  if (!isSandboxAgent(state._currentAgent) && !requiresExecutionToolRehydration) {
     return;
   }
 
-  const resumedPreservedSessions =
-    await sandboxRuntime.adoptPreservedOwnedSessions(tracingParent);
+  const resumedPreservedSessions = await sandboxRuntime.adoptPreservedOwnedSessions(tracingParent);
   if (resumedPreservedSessions || requiresExecutionToolRehydration) {
     await rehydrateInterruptedTurnExecutionTools({
       startingAgent,
@@ -97,11 +98,7 @@ export async function finalizeSandboxRuntime<TContext>(args: {
     try {
       await disposeResolvedComputers({ runContext: state._context });
     } catch (error) {
-      logToolActionWarning(
-        logger,
-        'Failed to dispose computers after run:',
-        error,
-      );
+      logToolActionWarning(logger, "Failed to dispose computers after run:", error);
     }
   }
 
@@ -110,8 +107,7 @@ export async function finalizeSandboxRuntime<TContext>(args: {
     groupId,
     inputOverride: memoryContext?.inputOverride?.(),
     sdkSessionId: memoryContext?.sdkSessionId,
-    runAgent: async (agent, input, runOptions) =>
-      await runAgent(agent, input, runOptions),
+    runAgent: async (agent, input, runOptions) => await runAgent(agent, input, runOptions),
     tracingParent,
   });
   try {
@@ -122,10 +118,7 @@ export async function finalizeSandboxRuntime<TContext>(args: {
   } finally {
     if (state._currentAgentSpan) {
       try {
-        if (
-          !preserveSessionsForInterruption ||
-          finishAgentSpanForInterruption
-        ) {
+        if (!preserveSessionsForInterruption || finishAgentSpanForInterruption) {
           state._currentAgentSpan.end();
         }
       } finally {
@@ -156,12 +149,7 @@ export async function rehydrateInterruptedTurnExecutionTools<
     force,
     tracingParent,
   } = args;
-  if (
-    !force &&
-    !processedResponseRequiresExecutionToolRehydration(
-      state._lastProcessedResponse,
-    )
-  ) {
+  if (!force && !processedResponseRequiresExecutionToolRehydration(state._lastProcessedResponse)) {
     return;
   }
 
@@ -179,8 +167,6 @@ export async function rehydrateInterruptedTurnExecutionTools<
   await rehydrateProcessedResponseTools(startingAgent, state, artifacts.tools);
 }
 
-export function isSandboxRuntimeAgent<TContext>(
-  agent: Agent<TContext, AgentOutputType>,
-): boolean {
+export function isSandboxRuntimeAgent<TContext>(agent: Agent<TContext, AgentOutputType>): boolean {
   return isSandboxAgent(agent);
 }

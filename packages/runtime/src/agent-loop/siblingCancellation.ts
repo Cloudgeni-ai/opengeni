@@ -2,7 +2,7 @@ import {
   combineAbortSignals,
   createSiblingCancellationError,
   isAbortError,
-} from '../utils/abortSignals';
+} from "@openai/agents-core/internal";
 
 type ConcurrentTask<T> = (
   signal?: AbortSignal,
@@ -29,10 +29,7 @@ export async function runWithSiblingCancellation(
   }
 
   const siblingController = new AbortController();
-  const { signal, cleanup } = combineAbortSignals(
-    parentSignal,
-    siblingController.signal,
-  );
+  const { signal, cleanup } = combineAbortSignals(parentSignal, siblingController.signal);
   let firstFailureOwner: number | undefined;
   let firstFailureParentWasAborted = false;
   let firstFailure: { value: unknown } | undefined;
@@ -42,25 +39,16 @@ export async function runWithSiblingCancellation(
       siblingController.abort(siblingFailureReason);
     }
   };
-  const reserveFailure = (
-    owner: number,
-    hasFailure: boolean,
-    error?: unknown,
-  ) => {
+  const reserveFailure = (owner: number, hasFailure: boolean, error?: unknown) => {
     const newlyReserved = firstFailureOwner === undefined;
     if (firstFailureOwner === undefined) {
       firstFailureOwner = owner;
       firstFailureParentWasAborted = parentSignal?.aborted ?? false;
     }
-    if (
-      firstFailureOwner === owner &&
-      hasFailure &&
-      firstFailure === undefined
-    ) {
+    if (firstFailureOwner === owner && hasFailure && firstFailure === undefined) {
       const parentReason = parentSignal?.reason;
       const failure =
-        firstFailureParentWasAborted &&
-        (error === parentReason || isAbortError(error))
+        firstFailureParentWasAborted && (error === parentReason || isAbortError(error))
           ? parentReason
           : error;
       firstFailure = { value: failure };
@@ -90,16 +78,14 @@ export async function runWithSiblingCancellation(
     if (firstFailureOwner !== undefined) {
       if (firstFailure === undefined) {
         const ownerResult = settledTasks[firstFailureOwner];
-        if (ownerResult?.status === 'rejected') {
+        if (ownerResult?.status === "rejected") {
           throw ownerResult.reason;
         }
-        throw new Error('The task that reserved failure ownership completed.');
+        throw new Error("The task that reserved failure ownership completed.");
       }
       throw firstFailure.value;
     }
-    return settledTasks.map(
-      (result) => (result as PromiseFulfilledResult<unknown>).value,
-    );
+    return settledTasks.map((result) => (result as PromiseFulfilledResult<unknown>).value);
   } finally {
     cleanup();
   }

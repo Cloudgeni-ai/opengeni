@@ -1,10 +1,4 @@
-import {
-  type Agent,
-  type CallModelInputFilter,
-  type ResolveMissingFunctionTool,
-  Runner,
-  type run,
-} from "@openai/agents";
+import type { Agent } from "@openai/agents";
 import type {
   Manifest,
   SandboxClient,
@@ -24,6 +18,9 @@ import {
   agentInstructionInspection,
   sandboxFileDownloadsForAgent,
 } from "../agent/agent-state";
+import type { CallModelInputFilter } from "../agent-loop/conversation";
+import { type ResolveMissingFunctionTool, Runner, type run } from "../agent-loop/run";
+import { RunState } from "../agent-loop/runState";
 import { commandCompletionModelCallFilter } from "../command-completion-delivery";
 import { contentlessModelResponseGuard } from "../contentless-model-response";
 import type { InputWaitYieldStream } from "../input-wait-yield";

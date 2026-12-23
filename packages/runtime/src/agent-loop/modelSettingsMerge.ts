@@ -1,13 +1,9 @@
-import { ModelSettings } from '../model';
+import { type ModelSettings } from "@openai/agents-core";
 
-const NESTED_MODEL_SETTINGS_MERGE_KEYS = [
-  'reasoning',
-  'text',
-  'promptCacheOptions',
-] as const;
+const NESTED_MODEL_SETTINGS_MERGE_KEYS = ["reasoning", "text", "promptCacheOptions"] as const;
 
 function isPlainObjectLike(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function mergeNestedObjectMap(
@@ -16,10 +12,7 @@ function mergeNestedObjectMap(
   overrideRecord: Record<string, unknown>,
   key: string,
 ): void {
-  if (
-    isPlainObjectLike(inheritedRecord[key]) &&
-    isPlainObjectLike(overrideRecord[key])
-  ) {
+  if (isPlainObjectLike(inheritedRecord[key]) && isPlainObjectLike(overrideRecord[key])) {
     targetRecord[key] = {
       ...inheritedRecord[key],
       ...overrideRecord[key],
@@ -32,10 +25,7 @@ function mergeRetrySettings(
   inheritedRecord: Record<string, unknown>,
   overrideRecord: Record<string, unknown>,
 ): void {
-  if (
-    !isPlainObjectLike(inheritedRecord.retry) ||
-    !isPlainObjectLike(overrideRecord.retry)
-  ) {
+  if (!isPlainObjectLike(inheritedRecord.retry) || !isPlainObjectLike(overrideRecord.retry)) {
     return;
   }
 
@@ -46,10 +36,7 @@ function mergeRetrySettings(
     ...overrideRetry,
   };
 
-  if (
-    isPlainObjectLike(inheritedRetry.backoff) &&
-    isPlainObjectLike(overrideRetry.backoff)
-  ) {
+  if (isPlainObjectLike(inheritedRetry.backoff) && isPlainObjectLike(overrideRetry.backoff)) {
     mergedRetry.backoff = {
       ...inheritedRetry.backoff,
       ...overrideRetry.backoff,
@@ -72,18 +59,9 @@ export function mergeModelSettings(
     return mergedModelSettings;
   }
 
-  const inheritedModelSettingsRecord = inheritedModelSettings as Record<
-    string,
-    unknown
-  >;
-  const overrideModelSettingsRecord = overrideModelSettings as Record<
-    string,
-    unknown
-  >;
-  const mergedModelSettingsRecord = mergedModelSettings as Record<
-    string,
-    unknown
-  >;
+  const inheritedModelSettingsRecord = inheritedModelSettings as Record<string, unknown>;
+  const overrideModelSettingsRecord = overrideModelSettings as Record<string, unknown>;
+  const mergedModelSettingsRecord = mergedModelSettings as Record<string, unknown>;
 
   for (const key of NESTED_MODEL_SETTINGS_MERGE_KEYS) {
     mergeNestedObjectMap(

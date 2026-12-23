@@ -1,24 +1,25 @@
-import type {
-  Model,
-  ModelRequest,
-  ModelResponse,
-  ModelRetryAdvice,
-  ModelRetryAdviceRequest,
-  ModelRetryBackoffSettings,
-  ModelRetryNormalizedError,
-  RetryDecision,
-  RetryPolicy,
-  RetryPolicyContext,
-} from '../model';
-import type { StreamEvent } from '../types/protocol';
-import { RequestUsage, Usage } from '../usage';
+import {
+  RequestUsage,
+  Usage,
+  type Model,
+  type ModelRequest,
+  type ModelResponse,
+  type ModelRetryAdvice,
+  type ModelRetryAdviceRequest,
+  type ModelRetryBackoffSettings,
+  type ModelRetryNormalizedError,
+  type RetryDecision,
+  type RetryPolicy,
+  type RetryPolicyContext,
+  type StreamEvent,
+} from "@openai/agents-core";
 
 const DEFAULT_INITIAL_DELAY_MS = 250;
 const DEFAULT_MAX_DELAY_MS = 2_000;
 const DEFAULT_BACKOFF_MULTIPLIER = 2;
 const DEFAULT_BACKOFF_JITTER = true;
-const RETRY_AFTER_MS_HEADER = 'retry-after-ms';
-const RETRY_AFTER_HEADER = 'retry-after';
+const RETRY_AFTER_MS_HEADER = "retry-after-ms";
+const RETRY_AFTER_HEADER = "retry-after";
 
 type ResolvedRetryDecision = {
   retry: boolean;
@@ -27,8 +28,8 @@ type ResolvedRetryDecision = {
 };
 
 // Marks internal veto decisions that should stop retryPolicies.any() immediately.
-const hardVetoSymbol = Symbol('hardRetryVeto');
-const replaySafeApprovalSymbol = Symbol('replaySafeApproval');
+const hardVetoSymbol = Symbol("hardRetryVeto");
+const replaySafeApprovalSymbol = Symbol("replaySafeApproval");
 
 type InternalRetryDecision = ResolvedRetryDecision & {
   [hardVetoSymbol]?: true;
@@ -49,10 +50,7 @@ type EvaluateRetryParams = {
   providerAdvice?: ModelRetryAdvice;
 };
 
-function addFailedRetryAttemptsToUsage(
-  usage: Usage,
-  failedRetryAttempts: number,
-): Usage {
+function addFailedRetryAttemptsToUsage(usage: Usage, failedRetryAttempts: number): Usage {
   if (failedRetryAttempts <= 0) {
     return usage;
   }
@@ -98,11 +96,8 @@ function withRunnerManagedRetry(request: ModelRequest): ModelRequest {
   });
 }
 
-function shouldDisableProviderManagedRetry(
-  request: ModelRequest,
-  attempt: number,
-): boolean {
-  if (typeof request.modelSettings.retry === 'undefined') {
+function shouldDisableProviderManagedRetry(request: ModelRequest, attempt: number): boolean {
+  if (typeof request.modelSettings.retry === "undefined") {
     return false;
   }
 
@@ -110,7 +105,7 @@ function shouldDisableProviderManagedRetry(
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  return typeof value === "object" && value !== null;
 }
 
 function asError(value: unknown): Error | undefined {
@@ -126,7 +121,7 @@ function getNestedError(value: unknown): Error | undefined {
 }
 
 function getErrorMessage(error: unknown): string {
-  return asError(error)?.message ?? '';
+  return asError(error)?.message ?? "";
 }
 
 function getErrorName(error: unknown): string | undefined {
@@ -135,10 +130,10 @@ function getErrorName(error: unknown): string | undefined {
 
 function getErrorCode(error: unknown): string | undefined {
   if (isRecord(error)) {
-    if (typeof error.code === 'string') {
+    if (typeof error.code === "string") {
       return error.code;
     }
-    if (typeof error.errorCode === 'string') {
+    if (typeof error.errorCode === "string") {
       return error.errorCode;
     }
   }
@@ -148,10 +143,10 @@ function getErrorCode(error: unknown): string | undefined {
 
 function getStatusCode(error: unknown): number | undefined {
   if (isRecord(error)) {
-    if (typeof error.statusCode === 'number') {
+    if (typeof error.statusCode === "number") {
       return error.statusCode;
     }
-    if (typeof error.status === 'number') {
+    if (typeof error.status === "number") {
       return error.status;
     }
   }
@@ -160,16 +155,11 @@ function getStatusCode(error: unknown): number | undefined {
 }
 
 function isAbortLikeError(error: unknown): boolean {
-  if (error instanceof Error && error.name === 'AbortError') {
+  if (error instanceof Error && error.name === "AbortError") {
     return true;
   }
-  const DomExceptionCtor =
-    typeof DOMException !== 'undefined' ? DOMException : undefined;
-  if (
-    DomExceptionCtor &&
-    error instanceof DomExceptionCtor &&
-    error.name === 'AbortError'
-  ) {
+  const DomExceptionCtor = typeof DOMException !== "undefined" ? DOMException : undefined;
+  if (DomExceptionCtor && error instanceof DomExceptionCtor && error.name === "AbortError") {
     return true;
   }
   const cause = getNestedError(error);
@@ -179,39 +169,39 @@ function isAbortLikeError(error: unknown): boolean {
 function isNetworkLikeError(error: unknown): boolean {
   const name = getErrorName(error);
   if (
-    name === 'APIConnectionError' ||
-    name === 'APIConnectionTimeoutError' ||
-    name === 'FetchError'
+    name === "APIConnectionError" ||
+    name === "APIConnectionTimeoutError" ||
+    name === "FetchError"
   ) {
     return true;
   }
 
   const code = getErrorCode(error);
   if (
-    code === 'ECONNABORTED' ||
-    code === 'ECONNREFUSED' ||
-    code === 'ECONNRESET' ||
-    code === 'connection_closed_before_opening' ||
-    code === 'connection_closed_before_terminal_response_event' ||
-    code === 'EHOSTUNREACH' ||
-    code === 'ENETUNREACH' ||
-    code === 'ENOTFOUND' ||
-    code === 'EAI_AGAIN' ||
-    code === 'EPIPE' ||
-    code === 'socket_not_open' ||
-    code === 'ETIMEDOUT' ||
-    code === 'UND_ERR_CONNECT_TIMEOUT'
+    code === "ECONNABORTED" ||
+    code === "ECONNREFUSED" ||
+    code === "ECONNRESET" ||
+    code === "connection_closed_before_opening" ||
+    code === "connection_closed_before_terminal_response_event" ||
+    code === "EHOSTUNREACH" ||
+    code === "ENETUNREACH" ||
+    code === "ENOTFOUND" ||
+    code === "EAI_AGAIN" ||
+    code === "EPIPE" ||
+    code === "socket_not_open" ||
+    code === "ETIMEDOUT" ||
+    code === "UND_ERR_CONNECT_TIMEOUT"
   ) {
     return true;
   }
 
   const message = getErrorMessage(error).toLowerCase();
   if (
-    message.includes('fetch failed') ||
-    message.includes('network error') ||
-    message.includes('connection error') ||
-    message === 'terminated' ||
-    message.includes('socket hang up')
+    message.includes("fetch failed") ||
+    message.includes("network error") ||
+    message.includes("connection error") ||
+    message === "terminated" ||
+    message.includes("socket hang up")
   ) {
     return true;
   }
@@ -220,39 +210,30 @@ function isNetworkLikeError(error: unknown): boolean {
   return cause ? isNetworkLikeError(cause) : false;
 }
 
-function extractHeaders(
-  value: unknown,
-): Headers | Record<string, string> | undefined {
+function extractHeaders(value: unknown): Headers | Record<string, string> | undefined {
   if (!value) {
     return undefined;
   }
 
-  if (typeof Headers !== 'undefined' && value instanceof Headers) {
+  if (typeof Headers !== "undefined" && value instanceof Headers) {
     return value;
   }
 
   if (isRecord(value)) {
-    if (typeof Headers !== 'undefined' && value.headers instanceof Headers) {
+    if (typeof Headers !== "undefined" && value.headers instanceof Headers) {
       return value.headers;
     }
-    if (
-      typeof Headers !== 'undefined' &&
-      value.responseHeaders instanceof Headers
-    ) {
+    if (typeof Headers !== "undefined" && value.responseHeaders instanceof Headers) {
       return value.responseHeaders;
     }
     if (value.responseHeaders && isRecord(value.responseHeaders)) {
       return Object.fromEntries(
         Object.entries(value.responseHeaders).flatMap(([key, headerValue]) =>
-          typeof headerValue === 'string' ? [[key, headerValue]] : [],
+          typeof headerValue === "string" ? [[key, headerValue]] : [],
         ),
       );
     }
-    if (
-      value.response &&
-      isRecord(value.response) &&
-      value.response.headers instanceof Headers
-    ) {
+    if (value.response && isRecord(value.response) && value.response.headers instanceof Headers) {
       return value.response.headers;
     }
   }
@@ -269,7 +250,7 @@ function getHeaderValue(
     return undefined;
   }
 
-  if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+  if (typeof Headers !== "undefined" && headers instanceof Headers) {
     return headers.get(key) ?? undefined;
   }
 
@@ -342,7 +323,7 @@ function normalizeRetryError(
 }
 
 function resolveRetryDecision(decision: RetryDecision): ResolvedRetryDecision {
-  if (typeof decision === 'boolean') {
+  if (typeof decision === "boolean") {
     return { retry: decision };
   }
   return decision;
@@ -365,28 +346,22 @@ function withHardVeto(decision: ResolvedRetryDecision): InternalRetryDecision {
   return markInternalDecision(decision, hardVetoSymbol);
 }
 
-function withReplaySafeApproval(
-  decision: ResolvedRetryDecision,
-): InternalRetryDecision {
+function withReplaySafeApproval(decision: ResolvedRetryDecision): InternalRetryDecision {
   return markInternalDecision(decision, replaySafeApprovalSymbol);
 }
 
-function isHardVeto(
-  decision: ResolvedRetryDecision,
-): decision is InternalRetryDecision {
+function isHardVeto(decision: ResolvedRetryDecision): decision is InternalRetryDecision {
   return (
-    typeof decision === 'object' &&
+    typeof decision === "object" &&
     decision !== null &&
     hardVetoSymbol in decision &&
     decision[hardVetoSymbol] === true
   );
 }
 
-function isReplaySafeApproval(
-  decision: ResolvedRetryDecision,
-): decision is InternalRetryDecision {
+function isReplaySafeApproval(decision: ResolvedRetryDecision): decision is InternalRetryDecision {
   return (
-    typeof decision === 'object' &&
+    typeof decision === "object" &&
     decision !== null &&
     replaySafeApprovalSymbol in decision &&
     decision[replaySafeApprovalSymbol] === true
@@ -402,10 +377,7 @@ function getDefaultDelayMs(
   const multiplier = backoff?.multiplier ?? DEFAULT_BACKOFF_MULTIPLIER;
   const jitter = backoff?.jitter ?? DEFAULT_BACKOFF_JITTER;
   const exponent = Math.max(0, attempt - 1);
-  const cappedDelayMs = Math.min(
-    initialDelayMs * multiplier ** exponent,
-    maxDelayMs,
-  );
+  const cappedDelayMs = Math.min(initialDelayMs * multiplier ** exponent, maxDelayMs);
 
   if (!jitter) {
     return cappedDelayMs;
@@ -420,15 +392,12 @@ function throwAbortError(signal: AbortSignal | undefined): never {
     throw reason;
   }
 
-  const error = new Error('The operation was aborted.');
-  error.name = 'AbortError';
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
   throw error;
 }
 
-async function waitForRetryDelay(
-  signal: AbortSignal | undefined,
-  delayMs: number,
-): Promise<void> {
+async function waitForRetryDelay(signal: AbortSignal | undefined, delayMs: number): Promise<void> {
   if (delayMs <= 0) {
     if (signal?.aborted) {
       throwAbortError(signal);
@@ -453,7 +422,7 @@ async function waitForRetryDelay(
 
     const cleanup = () => {
       clearTimeout(timeout);
-      signal?.removeEventListener('abort', onAbort);
+      signal?.removeEventListener("abort", onAbort);
     };
 
     if (signal?.aborted) {
@@ -461,7 +430,7 @@ async function waitForRetryDelay(
       return;
     }
 
-    signal?.addEventListener('abort', onAbort, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -470,7 +439,7 @@ async function getRetryAdvice(
   args: ModelRetryAdviceRequest,
 ): Promise<ModelRetryAdvice | undefined> {
   const getModelRetryAdvice = model.getRetryAdvice;
-  if (typeof getModelRetryAdvice !== 'function') {
+  if (typeof getModelRetryAdvice !== "function") {
     return undefined;
   }
   return await getModelRetryAdvice.call(model, args);
@@ -502,7 +471,7 @@ async function evaluateRetry({
     normalized.isAbort ||
     emittedVisibleEvent ||
     emittedRawModelEvent ||
-    providerAdvice?.replaySafety === 'unsafe'
+    providerAdvice?.replaySafety === "unsafe"
   ) {
     return {
       retry: false,
@@ -536,9 +505,7 @@ async function evaluateRetry({
   return {
     retry: true,
     delayMs:
-      decision.delayMs ??
-      normalized.retryAfterMs ??
-      getDefaultDelayMs(attempt, retryBackoff),
+      decision.delayMs ?? normalized.retryAfterMs ?? getDefaultDelayMs(attempt, retryBackoff),
     reason: decision.reason ?? providerAdvice?.reason,
   };
 }
@@ -564,9 +531,7 @@ export const retryPolicies = {
         delayMs: providerAdvice.retryAfterMs ?? normalized.retryAfterMs,
         reason: providerAdvice.reason,
       };
-      return providerAdvice.replaySafety === 'safe'
-        ? withReplaySafeApproval(decision)
-        : decision;
+      return providerAdvice.replaySafety === "safe" ? withReplaySafeApproval(decision) : decision;
     };
   },
 
@@ -606,14 +571,13 @@ export const retryPolicies = {
         if (decision.retry) {
           if (
             firstRetryDecision === undefined ||
-            (isReplaySafeApproval(decision) &&
-              !isReplaySafeApproval(firstRetryDecision))
+            (isReplaySafeApproval(decision) && !isReplaySafeApproval(firstRetryDecision))
           ) {
             firstRetryDecision = decision;
           }
           continue;
         }
-        if (typeof rawDecision !== 'boolean') {
+        if (typeof rawDecision !== "boolean") {
           lastObjectDecision = decision;
         }
       }
@@ -665,10 +629,7 @@ export async function getResponseWithRetry(
   let attempt = 1;
   const replayUnsafeRequest = isStatefulConversationRequest(request);
   while (true) {
-    const requestForAttempt = shouldDisableProviderManagedRetry(
-      request,
-      attempt,
-    )
+    const requestForAttempt = shouldDisableProviderManagedRetry(request, attempt)
       ? withRunnerManagedRetry(request)
       : request;
     try {
@@ -724,27 +685,21 @@ export async function* getStreamedResponseWithRetry(
   while (true) {
     let emittedVisibleEvent = false;
     let emittedRawModelEvent = false;
-    const requestForAttempt = shouldDisableProviderManagedRetry(
-      request,
-      attempt,
-    )
+    const requestForAttempt = shouldDisableProviderManagedRetry(request, attempt)
       ? withRunnerManagedRetry(request)
       : request;
     try {
       for await (const event of model.getStreamedResponse(requestForAttempt)) {
-        if (event.type === 'model') {
+        if (event.type === "model") {
           emittedRawModelEvent = true;
         }
         emittedVisibleEvent = true;
-        if (event.type === 'response_done' && attempt > 1) {
+        if (event.type === "response_done" && attempt > 1) {
           yield {
             ...event,
             response: {
               ...event.response,
-              usage: addFailedRetryAttemptsToUsage(
-                new Usage(event.response.usage),
-                attempt - 1,
-              ),
+              usage: addFailedRetryAttemptsToUsage(new Usage(event.response.usage), attempt - 1),
             },
           };
           continue;

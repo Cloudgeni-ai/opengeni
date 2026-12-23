@@ -1,26 +1,24 @@
-import type { Handoff } from '../handoff';
-import type { RunItem, RunToolApprovalItem } from '../items';
-import type {
-  Model,
-  ModelSettings,
-  Prompt,
-  SerializedHandoff,
-  SerializedTool,
-} from '../model';
-import type {
-  ApplyPatchTool,
-  ComputerTool,
-  FunctionTool,
-  HostedMCPTool,
-  ShellTool,
-} from '../tool';
-import type { Tool } from '../tool';
-import type { AgentInputItem, UnknownContext } from '../types';
-import type * as protocol from '../types/protocol';
-import type { ModelInputData } from './conversation';
-import type { Span } from '../tracing/spans';
-import type { Trace } from '../tracing/traces';
-import type { ToolNameCollisionPolicy } from './runConfig';
+import {
+  protocol,
+  type AgentInputItem,
+  type ApplyPatchTool,
+  type ComputerTool,
+  type FunctionTool,
+  type Handoff,
+  type HostedMCPTool,
+  type Model,
+  type ModelSettings,
+  type RunItem,
+  type RunToolApprovalItem,
+  type SerializedHandoff,
+  type SerializedTool,
+  type ShellTool,
+  type Tool,
+  type UnknownContext,
+} from "@openai/agents-core";
+import { type Prompt, type Span, type Trace } from "@openai/agents-core/internal";
+import type { ModelInputData } from "./conversation";
+import type { ToolNameCollisionPolicy } from "./runConfig";
 
 export type ToolRunHandoff = {
   toolCall: protocol.FunctionCallItem;
@@ -47,12 +45,12 @@ export function createToolRunFunction<TContext>(args: {
     toolCall: args.toolCall,
     tool: args.tool,
   };
-  Object.defineProperty(toolRun, 'availableFunctionTools', {
+  Object.defineProperty(toolRun, "availableFunctionTools", {
     value: args.availableFunctionTools,
     enumerable: false,
   });
   if (args.preserveToolOnExecutionRehydration) {
-    Object.defineProperty(toolRun, 'preserveToolOnExecutionRehydration', {
+    Object.defineProperty(toolRun, "preserveToolOnExecutionRehydration", {
       value: true,
       enumerable: false,
     });
@@ -106,34 +104,33 @@ export type AgentArtifacts<TContext = UnknownContext> = {
   toolsExplicitlyProvided: boolean;
 };
 
-export type PreparedModelCall<TContext = UnknownContext> =
-  AgentArtifacts<TContext> & {
-    model: Model;
-    explicitlyModelSet: boolean;
-    modelRequestInternal: {
-      reasoningEffortImplicit: boolean;
-      tracingParent?: Span<any> | Trace;
-      toolNameCollisionPolicy: ToolNameCollisionPolicy;
-    };
-    modelSettings: ModelSettings;
-    modelInput: ModelInputData;
-    prompt?: Prompt;
-    allowPromptSuppliedTools: boolean;
-    previousResponseId?: string;
-    conversationId?: string;
-    sourceItems: (AgentInputItem | undefined)[];
-    filterApplied: boolean;
-    turnInput: AgentInputItem[];
+export type PreparedModelCall<TContext = UnknownContext> = AgentArtifacts<TContext> & {
+  model: Model;
+  explicitlyModelSet: boolean;
+  modelRequestInternal: {
+    reasoningEffortImplicit: boolean;
+    tracingParent?: Span<any> | Trace;
+    toolNameCollisionPolicy: ToolNameCollisionPolicy;
   };
+  modelSettings: ModelSettings;
+  modelInput: ModelInputData;
+  prompt?: Prompt;
+  allowPromptSuppliedTools: boolean;
+  previousResponseId?: string;
+  conversationId?: string;
+  sourceItems: (AgentInputItem | undefined)[];
+  filterApplied: boolean;
+  turnInput: AgentInputItem[];
+};
 
 export type {
   CallModelInputFilter,
   CallModelInputFilterArgs,
   FilterApplicationResult,
-} from './conversation';
+} from "./conversation";
 export type { ModelInputData };
-export type { AgentInputItemPool } from './items';
+export type { AgentInputItemPool } from "./items";
 export type {
   PreparedInputWithSessionResult,
   SessionPersistenceTracker,
-} from './sessionPersistence';
+} from "./sessionPersistence";

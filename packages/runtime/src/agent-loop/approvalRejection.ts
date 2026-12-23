@@ -1,12 +1,10 @@
-import logger, { getSafeErrorType } from '../logger';
-import type { Agent } from '../agent';
-import { RunContext } from '../runContext';
-import type { ToolErrorFormatter, ToolErrorFormatterArgs } from '../run';
+import { RunContext, type Agent } from "@openai/agents-core";
+import { getSafeErrorType, logger } from "@openai/agents-core/internal";
+import type { ToolErrorFormatter, ToolErrorFormatterArgs } from "./run";
 
-export const TOOL_APPROVAL_REJECTION_MESSAGE =
-  'Tool execution was not approved.';
+export const TOOL_APPROVAL_REJECTION_MESSAGE = "Tool execution was not approved.";
 
-type ApprovalRejectedToolType = ToolErrorFormatterArgs['toolType'];
+type ApprovalRejectedToolType = ToolErrorFormatterArgs["toolType"];
 
 type ApprovalRejectionMessageOptions<TContext = unknown> = {
   runContext: RunContext<TContext>;
@@ -36,17 +34,13 @@ export async function resolveApprovalRejectionMessage<TContext>({
   const perCallMessage = approvalToolNames
     .map((approvalToolName) =>
       approvalAgent
-        ? runContext._getFunctionRejectionMessage(
-            approvalToolName,
-            callId,
-            approvalAgent,
-          )
+        ? runContext._getFunctionRejectionMessage(approvalToolName, callId, approvalAgent)
         : runContext.getRejectionMessage(approvalToolName, callId, {
             functionTool: false,
           }),
     )
-    .find((message): message is string => typeof message === 'string');
-  if (typeof perCallMessage === 'string') {
+    .find((message): message is string => typeof message === "string");
+  if (typeof perCallMessage === "string") {
     return perCallMessage;
   }
 
@@ -56,7 +50,7 @@ export async function resolveApprovalRejectionMessage<TContext>({
 
   try {
     const formattedMessage = await toolErrorFormatter({
-      kind: 'approval_rejected',
+      kind: "approval_rejected",
       toolType,
       toolName,
       callId,
@@ -64,21 +58,17 @@ export async function resolveApprovalRejectionMessage<TContext>({
       runContext,
     });
 
-    if (typeof formattedMessage === 'string') {
+    if (typeof formattedMessage === "string") {
       return formattedMessage;
     }
-    if (typeof formattedMessage !== 'undefined') {
+    if (typeof formattedMessage !== "undefined") {
       logger.warn(
-        'toolErrorFormatter returned a non-string value. Falling back to the default tool approval rejection message.',
+        "toolErrorFormatter returned a non-string value. Falling back to the default tool approval rejection message.",
       );
     }
   } catch (error) {
-    const errorDetails = logger.dontLogToolData
-      ? getSafeErrorType(error)
-      : toErrorMessage(error);
-    logger.warn(
-      `toolErrorFormatter threw while formatting approval rejection: ${errorDetails}`,
-    );
+    const errorDetails = logger.dontLogToolData ? getSafeErrorType(error) : toErrorMessage(error);
+    logger.warn(`toolErrorFormatter threw while formatting approval rejection: ${errorDetails}`);
   }
 
   return TOOL_APPROVAL_REJECTION_MESSAGE;
