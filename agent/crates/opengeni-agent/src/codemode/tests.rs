@@ -1054,7 +1054,7 @@ async fn native_client_calls_the_public_attempt_journal_once() {
 
     let requests = server.await.expect("server");
     assert_eq!(requests.len(), 2);
-    assert!(requests[0].starts_with("GET /v1/workspaces/ws/codemode/catalog "));
+    assert!(requests[0].starts_with("GET /v1/workspaces/ws/codemode/catalog?tool=demo.lookup "));
     assert!(requests[1].starts_with("POST /v1/workspaces/ws/codemode/calls "));
     for request in &requests {
         assert!(request.contains("authorization: Bearer attempt-bearer"));
@@ -1066,6 +1066,71 @@ async fn native_client_calls_the_public_attempt_journal_once() {
     assert_eq!(body["identity"]["serverId"], "demo");
     assert_eq!(body["arguments"]["query"], "hello");
     assert!(Uuid::parse_str(body["operationId"].as_str().expect("operation id")).is_ok());
+}
+
+/// An API that keeps to the asked names and one that ignores them give the
+/// same answers; only the first request line differs from asking for it all.
+#[tokio::test]
+async fn catalog_requests_name_the_tools_they_are_for() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let address = listener.local_addr().expect("address");
+    let entries = ["lookup", "store"].map(|tool| {
+        json!({
+            "identity": { "serverId": "demo", "toolName": tool },
+            "modelName": format!("demo__{tool}"),
+            "codemodePath": ["demo", tool],
+            "inputSchema": { "type": "object" },
+            "source": "mcp",
+            "approval": "none"
+        })
+    });
+    let whole = json!({
+        "attemptId": "11111111-1111-4111-8111-111111111111",
+        "digest": "a".repeat(64),
+        "entries": entries
+    });
+    let server = tokio::spawn(async move {
+        let mut lines = Vec::new();
+        for _ in 0..5 {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let request = read_request(&mut stream).await;
+            lines.push(request.lines().next().unwrap_or_default().to_string());
+            write_response(&mut stream, &whole).await;
+        }
+        lines
+    });
+    let client = CodemodeClient::new(
+        &format!("http://{address}/codemode"),
+        "attempt-bearer".to_string(),
+    )
+    .expect("client");
+    let names = |names: &[&str]| -> Vec<String> { names.iter().map(ToString::to_string).collect() };
+
+    let both = names(&["demo.lookup", "demo.store"]);
+    let shown = client.catalog_for(&both).await.expect("both");
+    assert!(shown
+        .show_output(&both)
+        .expect("shown")
+        .contains("demo.store"));
+    let odd = names(&["a&tool=b c/é#"]);
+    let missed = client.catalog_for(&odd).await.expect("odd");
+    assert!(missed.resolve_for_call(&odd[0]).is_err());
+    let longest = names(&[&"x".repeat(MAX_CATALOG_REFERENCE_BYTES)]);
+    client.catalog_for(&longest).await.expect("longest");
+    let too_long = names(&[&"x".repeat(MAX_CATALOG_REFERENCE_BYTES), "y"]);
+    client.catalog_for(&too_long).await.expect("too long");
+    client.catalog().await.expect("all");
+
+    assert_eq!(
+        server.await.expect("server"),
+        [
+            "GET /codemode/catalog?tool=demo.lookup&tool=demo.store HTTP/1.1".to_string(),
+            "GET /codemode/catalog?tool=a%26tool%3Db+c%2F%C3%A9%23 HTTP/1.1".to_string(),
+            format!("GET /codemode/catalog?tool={} HTTP/1.1", longest[0]),
+            "GET /codemode/catalog HTTP/1.1".to_string(),
+            "GET /codemode/catalog HTTP/1.1".to_string(),
+        ]
+    );
 }
 
 #[tokio::test]

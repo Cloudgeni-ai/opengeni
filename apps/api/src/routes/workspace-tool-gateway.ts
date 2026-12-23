@@ -2,6 +2,7 @@ import {
   type FirstPartyMcpToolPolicySettings,
   selectableFirstPartyMcpToolPolicy,
 } from "@opengeni/config";
+import { catalogForReferences } from "@opengeni/codemode";
 import {
   CodemodeCallRequest,
   type FirstPartyMcpToolName,
@@ -427,7 +428,10 @@ export function registerCodemodeRoutes(app: Hono, routeDeps: ApiRouteDeps): void
       throw new HTTPException(403, { message: "Codemode access denied" });
     }
     try {
-      return c.json((await requireActiveCodemodeCatalog(routeDeps, grant)).catalog);
+      // Whole catalogs are megabytes of schemas. A client that already knows
+      // which tools it wants names them and gets those entries only.
+      const { catalog } = await requireActiveCodemodeCatalog(routeDeps, grant);
+      return c.json(catalogForReferences(catalog, c.req.queries("tool") ?? []));
     } catch (error) {
       throw codemodeHttpError(error);
     }
