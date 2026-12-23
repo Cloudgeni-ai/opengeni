@@ -7,6 +7,7 @@ import {
   PR_E2E_SHARD_CAP,
   PR_E2E_SHARD_TARGET_SECONDS,
   PR_INVENTORY_TESTS,
+  PR_SOURCE_TREE_TESTS,
   PR_LANE_DEFINITIONS,
   PR_AUTHORED_UNIT_CAP,
   PR_AUTHORED_UNIT_SECONDS,
@@ -39,7 +40,7 @@ import {
   reactTestReachesChange,
   repositoryHelperImports,
   selectPrBrowserE2e,
-  selectPrFastPlan,
+  selectPrFastPlan as selectPlan,
   selectPrSharedTests,
   shardMatrix,
   unitSecondsWithProfile,
@@ -65,6 +66,16 @@ const plan = {
   head: "exact-head",
 };
 const dirs = ["packages/a", "packages/ab", "packages/b"];
+const sourceTreeTests = new Set(PR_SOURCE_TREE_TESTS.map(({ test: path }) => path));
+/** The selection without the tests that every source change runs; they have their own test. */
+const selectPrFastPlan = <Plan extends Parameters<typeof selectPlan>[0]>(
+  input: Plan,
+  directories: readonly string[],
+  exists: (path: string) => boolean = existsSync,
+  ...rest: Parameters<typeof selectPlan> extends [unknown, unknown, unknown?, ...infer Rest]
+    ? Rest
+    : never
+) => selectPlan(input, directories, (path) => exists(path) && !sourceTreeTests.has(path), ...rest);
 test("only directly touched package units are selected; affected types and identity remain", () => {
   const selected = selectPrFastPlan(plan, dirs);
   expect(selected.unitTests).toEqual(["packages/a/test/one.test.ts"]);
@@ -743,6 +754,29 @@ test("inventory tests run whenever their area changes, beyond the cap and broad 
     selectPrFastPlan({ ...plan, mode: "docs", changedFiles: [".github/README.md"] }, dirs)
       .unitTests,
   ).toEqual([]);
+});
+
+test("tests that read the source tree run when a file they read changes", () => {
+  for (const path of sourceTreeTests) expect(existsSync(path)).toBe(true);
+  const pinned = (path: string) =>
+    selectPlan({ ...plan, mode: "full", changedFiles: [path], unitTests: [] }, dirs).unitTests;
+  // Each of these files once failed a batch on a test its PR hadn't run.
+  expect(pinned("apps/worker/src/workflows/session.ts")).toContain(
+    "apps/worker/test/orchestrator-session-workflow-pin.test.ts",
+  );
+  expect(pinned("apps/worker/src/workflows/activities.ts")).toContain(
+    "apps/worker/test/orchestrator-session-workflow-pin.test.ts",
+  );
+  expect(pinned("packages/db/src/sessions/a-new-file.ts")).toContain(
+    "packages/observability/test/failure-diagnostic.test.ts",
+  );
+  expect(pinned("apps/api/src/sandbox/channel-a/a-new-file.ts")).toContain(
+    "apps/api/test/channel-a-routes.test.ts",
+  );
+  expect(pinned("apps/web/src/a-new-file.tsx")).toContain(
+    "apps/web/test/theme-class-guard.test.ts",
+  );
+  expect(pinned("docs/a-new-file.md")).toEqual([]);
 });
 
 test("the production web bundle runs when the web app or its build inputs are affected", () => {

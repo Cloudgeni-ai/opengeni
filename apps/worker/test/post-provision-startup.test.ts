@@ -4,7 +4,7 @@ import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import { sandboxStartupPhaseObserver } from "../src/activities/agent-turn/sandbox-startup-phase";
 import { withSandboxStartupPhases } from "../src/activities/agent-turn/sandbox-startup-phase";
-import type { TurnEventPublisher } from "../src/activities/agent-turn/model-usage";
+import type { TurnEventPublisher } from "../src/activities/agent-turn/model-usage/events";
 
 // Exercise the production stage, including its all-settled/error ordering.
 const source = readFileSync(

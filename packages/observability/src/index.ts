@@ -103,6 +103,14 @@ export {
 } from "./cpu-sampling";
 export * from "./default-metrics";
 export {
+  installEventLoopBlockLog,
+  markEventLoopStep,
+  runInEventLoopSlices,
+  trackEventLoopStep,
+  watchEventLoopBlocks,
+  type EventLoopBlock,
+} from "./event-loop-steps";
+export {
   type InteractionOperationMetricObservation,
   interactionOperationMetricObserver,
   type InteractionAuthMetricObservation,

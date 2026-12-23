@@ -40,7 +40,7 @@ import {
 import { DropdownMenu } from "radix-ui";
 import { containedPortal } from "../ui/portal-container";
 import { MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS } from "../lib/menu-styles";
-import type { ComposerState } from "../hooks/use-composer";
+import type { ComposerState } from "../hooks/use-composer/types";
 import type { QueueMutationKind, UseTurnQueueResult } from "../hooks/use-turn-queue";
 import {
   type PortalTokenStyle,

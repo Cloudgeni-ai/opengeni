@@ -173,7 +173,7 @@ Authority never widens down a tree or through a side door:
   the ability to widen a top-level session.
 - A scheduled task created by an agent freezes the creating session's effective
   tools, permissions, and `{ agentAccess, endUser, memoryScope }` as its creator
-  policy (`packages/core/src/domain/scheduled-tasks.ts`, migration 0428), and
+  policy (`packages/core/src/domain/scheduled-tasks/`, migration 0428), and
   every session it generates uses that policy instead of deployment defaults.
   Only the task owner's signed-in access refresh re-freezes its tools and
   permissions, within that person's own grants; no agent can call it

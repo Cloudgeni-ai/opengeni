@@ -1,4 +1,4 @@
-import { isWorkerShutdownCancellation } from "./errors";
+import { isWorkerShutdownCancellation } from "./errors/diagnostics";
 
 /**
  * How long a turn may keep unwinding on its own after WORKER_SHUTDOWN before

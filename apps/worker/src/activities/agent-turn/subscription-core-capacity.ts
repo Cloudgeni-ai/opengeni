@@ -26,7 +26,7 @@ import {
   recordTurnStartupPhase,
   measureTurnStartupPhase,
   type TurnStartupPhase,
-} from "../../observability-metrics";
+} from "../../observability-metrics/turn-startup";
 import type { CapacityPhaseDeps, CapacityPhaseOutcome } from "./codex-capacity";
 import {
   subscriptionCoreCapacityFailure,

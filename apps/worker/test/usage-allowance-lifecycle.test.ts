@@ -7,6 +7,7 @@ import {
   type FunctionDeclaration,
   type Node,
 } from "oxc-parser";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 
 function walk(root: Node, visitor: (node: Node, parent?: Node) => void): void {
   const visit = (node: Node, parent?: Node): void => {
@@ -207,25 +208,30 @@ function creditAdmissionBoundary(
 
 describe("allowance admission lifecycle boundaries", () => {
   test("scheduled refusal retains the task's causal human and is visible before acceptance", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/scheduled-tasks.ts", import.meta.url),
-    ).text();
+    // The occurrence resolves its admission before its model is accepted.
+    const dispatch = moduleSource("apps/worker/src/activities/scheduled-tasks/activities");
+    const source = sourceUnit(
+      moduleSource("apps/worker/src/activities/scheduled-tasks/occurrence-steps/admission"),
+      "export async function admitOccurrenceAuthority(",
+    );
     const human = source.indexOf("const causalHumanSubjectId =");
     const admission = source.indexOf(
       "const admissionDenial = await agentRunAdmissionDenial(",
       human,
     );
-    const refused = source.indexOf("return await refuseAdmission(", admission);
-    const accepted = source.indexOf("const acceptedModel =", refused);
+    const refused = source.indexOf("exit: await refuseAdmission(", admission);
+    const admitted = dispatch.indexOf("await admitOccurrenceAuthority({");
+    const accepted = dispatch.indexOf("const acceptedModel =", admitted);
     expect(human).toBeGreaterThan(0);
     expect(admission).toBeGreaterThan(human);
     expect(refused).toBeGreaterThan(admission);
-    expect(accepted).toBeGreaterThan(refused);
+    expect(admitted).toBeGreaterThan(0);
+    expect(accepted).toBeGreaterThan(admitted);
     expect(source.slice(admission, refused)).toContain(
       "initiatingHumanSubjectId: causalHumanSubjectId",
     );
     // Run receipts record API work and own-key use without paid credit as out of credits.
-    const receipt = source.slice(refused, accepted).replace(/\s+/g, " ");
+    const receipt = source.slice(refused).replace(/\s+/g, " ");
     for (const code of [
       "api_credits_required",
       "byok_paid_credit_required",
@@ -234,9 +240,9 @@ describe("allowance admission lifecycle boundaries", () => {
       expect(receipt).toContain(`admissionDenial === "${code}"`);
     }
     expect(receipt).toContain('? "insufficient_credits" : admissionDenial,');
-    const recorder = source.indexOf("const refuseAdmission = async");
-    expect(source.slice(recorder, human)).toContain("recordScheduledTaskAdmissionRefusal(db,");
-    expect(source.slice(recorder, human)).toContain("producerKey: stableProducerKey");
+    const recorder = dispatch.indexOf("const refuseAdmission: RefuseAdmission = async");
+    expect(dispatch.slice(recorder, admitted)).toContain("recordScheduledTaskAdmissionRefusal(db,");
+    expect(dispatch.slice(recorder, admitted)).toContain("producerKey: stableProducerKey");
   });
 
   test("goal refusal is applied through materialization without creating a continuation", async () => {
@@ -261,10 +267,8 @@ describe("allowance admission lifecycle boundaries", () => {
     );
   });
 
-  test("non-Codex credit refusal is checked before core create and prompt persistence", async () => {
-    const source = await Bun.file(
-      new URL("../../../packages/core/src/domain/sessions.ts", import.meta.url),
-    ).text();
+  test("non-Codex credit refusal is checked before core create and prompt persistence", () => {
+    const source = moduleSource("packages/core/src/domain/sessions");
     creditAdmissionBoundary(
       source,
       "createSessionForRequestInFileScope",

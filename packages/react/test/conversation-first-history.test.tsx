@@ -13,13 +13,15 @@ import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import {
   SESSION_TURN_LIVE_STEP_TAIL,
   SESSION_TURN_STEP_PAGE_SIZE,
-  activeConversationTurn,
-  conversationFilterMode,
-  conversationTurnBounds,
   isConversationHistoryEvent,
-  REJOIN_STALL_TIMEOUT_MS,
-  useSessionEvents,
-} from "../src/hooks/use-session-events";
+} from "../src/hooks/use-session-events/step-stores";
+import {
+  activeConversationTurn,
+  conversationTurnBounds,
+} from "../src/hooks/use-session-events/turn-bounds";
+import { conversationFilterMode } from "../src/hooks/use-session-events/conversation-read";
+import { REJOIN_STALL_TIMEOUT_MS } from "../src/hooks/use-session-events/limits";
+import { useSessionEvents } from "../src/hooks/use-session-events";
 import { useSession } from "../src/hooks/use-session";
 import { PAGE_WAKE_GAP_MS } from "../src/hooks/page-wake";
 import { useTurnlessOutputGap } from "../src/hooks/turnless-output-gaps";

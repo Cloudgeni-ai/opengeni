@@ -9,13 +9,13 @@ import {
 
 import { cn } from "../../lib/cn";
 import { useOpenGeniText } from "../../messages/runtime";
+import { PresentationSlideCanvas } from "./presentation-editor/slide-canvas";
+import { presentationViewFromProjection } from "./presentation-editor/projection-view";
 import {
-  PresentationSlideCanvas,
-  presentationViewFromProjection,
   type PresentationProjectionElement,
   type PresentationEditorProjection,
   type PresentationSlideProjection,
-} from "./presentation-editor";
+} from "./presentation-editor/types";
 
 /** Space around a slide, in CSS pixels; two of them part slides during a swipe. */
 export const SLIDE_VIEWER_MARGIN = 12;

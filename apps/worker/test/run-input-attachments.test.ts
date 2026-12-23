@@ -21,9 +21,9 @@ import { join } from "node:path";
 import sharp from "sharp";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
-  agentRunFailurePayload,
   providerRecoveryResult,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-recovery";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { modelAttachmentInputPolicyForTurn } from "../src/activities/agent-turn/tool-policy";
 import {
   ATTACHED_FILES_GUIDANCE,

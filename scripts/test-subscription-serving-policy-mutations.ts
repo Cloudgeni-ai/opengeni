@@ -21,7 +21,8 @@ if (
 const outputDirectory = resolve(output);
 mkdirSync(outputDirectory, { recursive: true });
 const contract = "packages/contracts/src/turn-serving-policy.ts";
-const configuration = "packages/config/src/index.ts";
+const configuration = "packages/config/src/models/turn-execution-policy.ts";
+const modelServingFields = "packages/config/src/settings/model-serving-fields.ts";
 const writer = "packages/db/src/subscription-core/serving-policy.ts";
 const projection = "apps/worker/src/activities/run-input.ts";
 const contractTests = "packages/contracts/test/turn-serving-policy.test.ts";
@@ -88,7 +89,7 @@ const mutations: Mutation[] = [
   },
   {
     id: "default-on",
-    file: configuration,
+    file: modelServingFields,
     before: "subscriptionCrossProviderFailoverEnabled: EnvBoolean.default(false)",
     after: "subscriptionCrossProviderFailoverEnabled: EnvBoolean.default(true)",
     testFile: configTests,

@@ -4,11 +4,8 @@ import type { AccessGrant } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createDb, getCapabilityInstallation, listEnabledMcpCapabilityServers } from "@opengeni/db";
-import {
-  buildCapabilityCatalog,
-  disableCapability,
-  enableCapability,
-} from "../src/domain/capabilities";
+import { buildCapabilityCatalog } from "../src/domain/capabilities/catalog";
+import { disableCapability, enableCapability } from "../src/domain/capabilities/enable";
 
 // Organization connectors (OR-11) in a workspace's connector page and its
 // enable/disable actions: listed once as the organization's, turned off here

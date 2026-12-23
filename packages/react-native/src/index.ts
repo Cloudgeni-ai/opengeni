@@ -68,9 +68,9 @@ export {
   type OpenGeniNativeLabels,
   type OpenGeniNativeTheme,
 } from "./presentation";
+export { OpenGeniNativeAttachmentStrip } from "./session-view/attachments";
+export { OpenGeniNativeSessionView } from "./session-view";
 export {
-  OpenGeniNativeAttachmentStrip,
-  OpenGeniNativeSessionView,
   type NativeComposerActionContext,
   type NativeComposerActionRenderer,
   type NativeComposerRenderContext,
@@ -83,7 +83,7 @@ export {
   type NativeTurnSummaryRenderer,
   type NativeTurnSummaryResult,
   type OpenGeniNativeSessionViewProps,
-} from "./session-view";
+} from "./session-view/types";
 export {
   createMemoryRealtimeOwnerStorage,
   createNativeRealtimeControllerFactory,

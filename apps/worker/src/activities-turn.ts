@@ -4,7 +4,7 @@ import { createRunAgentTurnActivity } from "./activities/agent-turn";
 import { createVideoGenerationActivities } from "./activities/video-generation-reconciliation";
 import { createSessionTitleActivities } from "./activities/independent-session-title";
 import type { ActivityDependencies, TurnActivityServices } from "./activities/types";
-import { runtimeMetricsHooksForObservability } from "./observability-metrics";
+import { runtimeMetricsHooksForObservability } from "./observability-metrics/runtime-hooks";
 
 function createTurnActivityServices(
   dependencies: ActivityDependencies,

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseSync, type Node } from "oxc-parser";
 import { InitialModelWireDispatchClock } from "../src/activities/agent-turn/model-wire-dispatch";
-import { assertProviderOverloadRecoveryActive } from "../src/activities/agent-turn/errors";
+import { assertProviderOverloadRecoveryActive } from "../src/activities/agent-turn/errors/provider-recovery";
 import { instrumentedModelFetch } from "../../../packages/runtime/src/model-provider-client";
 import { withModelTransportStartedObserver } from "../../../packages/runtime/src/model-preparation-diagnostics";
 import { createTurnEventLane } from "../src/activities/agent-turn/turn-event-lane";

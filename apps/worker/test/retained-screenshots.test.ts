@@ -6,21 +6,29 @@ import {
   compactRetainedScreenshotHistory,
   compactRetainedScreenshotRunState,
   collectRetainedScreenshotReceipts,
+} from "../src/activities/retained-screenshots/run-state";
+import {
   historyImagesToOmit,
   historyImagesToOmitForTurn,
-  inlineImagesFromToolResultItem,
-  materializeRetainedScreenshotHistory,
   omitOlderHistoryImages,
-  retainedScreenshotIdentity,
+} from "../src/activities/retained-screenshots/history-omission";
+import {
+  inlineImagesFromToolResultItem,
   retainedToolImagesEventOutput,
   sdkEventContainsInlineImage,
-  ScreenshotValidationError,
   typedScreenshotFromSdkEvent,
   typedScreenshotFromToolOutput,
+} from "../src/activities/retained-screenshots/inline-images";
+import {
+  materializeRetainedScreenshotHistory,
+  retainedScreenshotIdentity,
   unavailableRetainedSessionImage,
+} from "../src/activities/retained-screenshots/history";
+import { ScreenshotValidationError } from "../src/activities/retained-screenshots/image-formats";
+import {
   validateComputerScreenshot,
   validateRetainableSessionImage,
-} from "../src/activities/retained-screenshots";
+} from "../src/activities/retained-screenshots/validation";
 
 const PNG = Uint8Array.from(
   Buffer.from(

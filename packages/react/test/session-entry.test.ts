@@ -8,7 +8,7 @@ const sessionEntry = join(packageRoot, "src/session.ts");
 function importSpecifiersOf(source: string): string[] {
   const specifiers: string[] = [];
   const pattern =
-    /(?:import|export)\b[^;]*?from\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g;
+    /(?:import|export)\b[^;]*?[\s}*]from\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(source)) !== null) {
     const specifier = match[1] ?? match[2];
@@ -280,7 +280,7 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/timeline/own-send.ts"))).toBe(true);
     // Clock times in notices and failure texts (a formatter, a type-only import).
     expect(reactSources.some((id) => id.endsWith("/src/lib/clock-time.ts"))).toBe(true);
-    expect(reactSources.length).toBe(84);
+    expect(reactSources.length).toBe(147);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

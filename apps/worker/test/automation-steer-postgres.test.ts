@@ -29,7 +29,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { ScriptedModel, functionCall, assistantMessage } from "@opengeni/testing/scripted-model";
 import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
 import { createActivityTestHarness } from "../src/activities";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
 // An automation that continues a chat with overlap `steer` hands its own

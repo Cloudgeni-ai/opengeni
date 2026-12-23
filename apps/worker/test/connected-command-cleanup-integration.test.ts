@@ -48,12 +48,14 @@ import {
 } from "@opengeni/runtime/sandbox";
 import {
   CONNECTED_OUTPUT_CAPTURE_EXPIRY,
-  CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS,
   connectedOutputRetryMs,
-  reconcileConnectedMachineBackgroundCommands as reconcile,
   reconcileConnectedCommandOutputReleases as releaseOutput,
   releaseClaimedConnectedCommandOutput,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/connected-outputs";
+import {
+  CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS,
+  reconcileConnectedMachineBackgroundCommands as reconcile,
+} from "../src/activities/sandbox-lease/connected-commands";
 let shared: RestrictedRuntimeTestDatabase;
 let client: ReturnType<typeof createDb>;
 beforeAll(async () => {

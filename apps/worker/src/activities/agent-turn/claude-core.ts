@@ -24,7 +24,7 @@ import {
 import type { PreparedUsageRequest } from "@opengeni/runtime";
 import type { CapacityPhaseDeps, CapacityPhaseOutcome } from "./codex-capacity";
 import type { ClaudeTurnLease } from "./credential-leases";
-import { classifyClaudeProviderError } from "./errors";
+import { classifyClaudeProviderError } from "./errors/codex-credentials";
 import {
   admitCoreRequest,
   coreLeaseRef,

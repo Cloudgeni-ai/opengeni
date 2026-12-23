@@ -24,13 +24,13 @@ import {
 import { createObservability } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
+import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
 import {
-  createSandboxLeaseActivities,
   type DrainCaptureDisposition,
   type TerminateBoxFn,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/types";
 import type { ActivityServices } from "../src/activities/types";
-import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 
 const EPOCH = 7;
 const SETTINGS = testSettings({

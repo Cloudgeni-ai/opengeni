@@ -5,7 +5,7 @@ import {
   COMPOSER_PHONE_MAX_LINES,
   applyComposerTextareaHeight,
   composerTextareaMaxHeight,
-} from "../src/components/composer";
+} from "../src/components/composer/textarea-height";
 import { registerDom } from "./render-hook";
 
 registerDom();

@@ -672,7 +672,7 @@ path, not both. Theme, density, and brand overrides remain runtime `--og-*`
 tokens; portalled surfaces copy the effective tokens from their trigger onto
 their own standalone `.og-root`.
 
-**V1: mount the router.** Import `createApp(deps)` from `@opengeni/api-router/app` (`apps/api/src/app.ts`) and mount the returned Hono app under the host's route prefix. The dependency bag is `AppDependencies` from `@opengeni/core` (`packages/core/src/dependencies.ts`): `settings`, `db`, `bus`, and `workflowClient` are required; `documentIndexer`, `documentServices`, `observability`, `managedAuth`, `sessionAuthorization`, `sandboxClient`, and `resumeBoxById` are optional host bindings. The routes remain `/v1/...` inside the mounted app. If the mount prefix makes worker loopback wrong, set `OPENGENI_MCP_INTERNAL_URL` / `settings.opengeniMcpInternalUrl`. `OPENGENI_MCP_URL` remains the sandbox/external route used by Codemode and remote placements; `firstPartyMcpInternalBaseUrl` and `firstPartyMcpBaseUrl` in `packages/config/src/index.ts` own the split.
+**V1: mount the router.** Import `createApp(deps)` from `@opengeni/api-router/app` (`apps/api/src/app.ts`) and mount the returned Hono app under the host's route prefix. The dependency bag is `AppDependencies` from `@opengeni/core` (`packages/core/src/dependencies.ts`): `settings`, `db`, `bus`, and `workflowClient` are required; `documentIndexer`, `documentServices`, `observability`, `managedAuth`, `sessionAuthorization`, `sandboxClient`, and `resumeBoxById` are optional host bindings. The routes remain `/v1/...` inside the mounted app. If the mount prefix makes worker loopback wrong, set `OPENGENI_MCP_INTERNAL_URL` / `settings.opengeniMcpInternalUrl`. `OPENGENI_MCP_URL` remains the sandbox/external route used by Codemode and remote placements; `firstPartyMcpInternalBaseUrl` and `firstPartyMcpBaseUrl` in `packages/config/src/mcp/first-party-server.ts` own the split.
 
 **V2: call core directly.** Import from `@opengeni/core` and call domain helpers without HTTP. The main session surface is:
 
@@ -697,7 +697,7 @@ controlHumanSessionWorkstream(deps, context, {
 });
 ```
 
-The create/message helpers live in `packages/core/src/domain/sessions.ts` and
+The create/message helpers live in `packages/core/src/domain/sessions/` and
 expect the documented dependency slice plus an `AccessGrant`.
 `submitComposerDraftForRequest` lives in
 `packages/core/src/application/composer-submit.ts`; it is the composer-shaped
@@ -716,7 +716,7 @@ and durable session resource set atomically. This avoids a trusted draft PUT sol
 repositories or files. Terminal control lives in
 `packages/core/src/application/session-commands.ts` and uses an explicit
 authenticated command context. Scheduled-task validation/sync helpers live in
-`packages/core/src/domain/scheduled-tasks.ts`. V2 skips Hono parsing/routing,
+`packages/core/src/domain/scheduled-tasks/`. V2 skips Hono parsing/routing,
 but it does not skip Postgres, EventBus, Temporal wakeups, or worker execution.
 
 ### Host prepare → native accept → host project
@@ -921,7 +921,7 @@ There is no separate exported `IdentityResolver` type in this pass. A V1 host bi
 
 ### Immutable turn identity
 
-Canonical sources: `TurnInitiator` in `packages/contracts/src/index.ts`,
+Canonical sources: `TurnInitiator` in `packages/contracts/src/access/principals.ts`,
 `packages/db/src/turn-initiator.ts`, and the producer transitions in
 `packages/db/src/sessions/` / `packages/db/src/session-queue-commands.ts`.
 
@@ -1083,7 +1083,7 @@ publications with the `OpenGeniClient` methods in
 ### Session Authorization
 
 Canonical sources: `SessionAuthorizationPort` in
-`packages/contracts/src/index.ts`, the enforcement helpers in
+`packages/contracts/src/sessions/authorization.ts`, the enforcement helpers in
 `packages/core/src/session-authorization.ts`, and the mounted HTTP/MCP/SSE
 surfaces in `apps/api/src/`.
 
@@ -1197,7 +1197,7 @@ The workspace remains the operational boundary. Route and core code must use the
 
 ### Entitlements / Admit Run
 
-Canonical sources: `EntitlementsPort` in `packages/contracts/src/index.ts`, core `checkLimit`/`requireLimit` in `packages/core/src/billing/limits.ts`, worker-side `ensureRunAllowed` in `apps/worker/src/activities/agent-turn/admission.ts`.
+Canonical sources: `EntitlementsPort` in `packages/contracts/src/billing/limits.ts`, core `checkLimit`/`requireLimit` in `packages/core/src/billing/limits.ts`, worker-side `ensureRunAllowed` in `apps/worker/src/activities/agent-turn/admission.ts`.
 
 `EntitlementsPort` is:
 
@@ -1216,7 +1216,7 @@ When bound on the worker through `ActivityDependencies.entitlements`, `admitRun`
 
 ### Connection Credentials
 
-Canonical sources: `ConnectionCredentialsPort` in `packages/contracts/src/index.ts`,
+Canonical sources: `ConnectionCredentialsPort` in `packages/contracts/src/connections/credentials-port.ts`,
 the worker consumers in `apps/worker/src/activities/`, and the exact attempt
 catalog/dispatcher in `packages/runtime` and
 `apps/worker/src/activities/codemode-dispatcher.ts`.
@@ -1585,7 +1585,7 @@ that the broker audience-checks.
 
 ### Persistence
 
-Canonical sources: `packages/db/src/database.ts`, `packages/db/src/migrate.ts`, `packages/db/src/provision-roles.ts`, and `dbSearchPath` in `packages/config/src/index.ts`.
+Canonical sources: `packages/db/src/database.ts`, `packages/db/src/migrate.ts`, `packages/db/src/provision-roles.ts`, and `dbSearchPath` in `packages/config/src/settings/environment-access.ts`.
 
 Standalone uses `createDb(settings.databaseUrl)` and no search-path override. Embedded hosts can use:
 
@@ -1674,7 +1674,7 @@ unambiguous; the lower-level factory retains standalone defaults.
 ### Temporal transport
 
 Canonical source: `temporalConnectionOptions(settings)` in
-`packages/config/src/index.ts`. The API workflow client, worker native
+`packages/config/src/settings/temporal.ts`. The API workflow client, worker native
 connection, workflow signaler, and engine schedule clients all use this one
 policy.
 
@@ -1696,7 +1696,7 @@ write them into a sandbox.
 ### Durable host event and usage export
 
 Canonical sources: the `HostEventSink` / `HostUsageSink` contracts in
-`packages/contracts/src/index.ts`, the host-export repository API in
+`packages/contracts/src/host-export/host-export.ts`, the host-export repository API in
 `packages/db/src/host-exports.ts`, migrations `0097_host_export_outbox.sql` and
 `0103_host_export_root_session.sql`, the immutable maintenance backfill in
 `0104_host_export_root_session_backfill.sql`, the forward-only validation and
@@ -1846,7 +1846,7 @@ events in that interval are deliberately not recoverable. Normal deploys must us
 
 Canonical sources: `PRODUCT_LIFECYCLE_FACT_ATTRIBUTES` in
 `packages/contracts/src/product-lifecycle-facts.ts`, the `HostLifecycleFactExport` contract in
-`packages/contracts/src/index.ts`, and migrations `0532_product_lifecycle_fact_export.sql` and
+`packages/contracts/src/host-export/host-export.ts`, and migrations `0532_product_lifecycle_fact_export.sql` and
 `0565_usage_analytics_presence_and_facts.sql`.
 
 A third export kind, `lifecycle_fact`, carries one content-free fact per person-level product

@@ -6,12 +6,14 @@ import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   createCompactionModelUsageEventState,
-  createModelResponseEventState,
   processCompactionModelUsageEvent,
-  processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
-  recordAuthoritativeModelCallFact,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/auxiliary-calls";
+import {
+  createModelResponseEventState,
+  processModelResponseTerminalEvent,
+} from "../src/activities/agent-turn/model-usage/response-terminal";
+import { recordAuthoritativeModelCallFact } from "../src/activities/agent-turn/model-usage/metrics";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();

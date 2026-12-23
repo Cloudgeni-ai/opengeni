@@ -28,7 +28,7 @@ import {
 } from "../../../packages/runtime/src/model-preparation-diagnostics";
 import { createActivityTestHarness } from "../src/activities";
 import * as historySinkModule from "../src/activities/agent-turn/history-sink";
-import { settleRecordedModelUsage } from "../src/activities/agent-turn/model-usage";
+import { settleRecordedModelUsage } from "../src/activities/agent-turn/model-usage/settlement";
 import {
   HistoryScriptedModel,
   adminSql,

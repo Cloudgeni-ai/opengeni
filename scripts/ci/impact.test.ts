@@ -296,6 +296,7 @@ describe("fail-closed change impact", () => {
     expect(plan.guards).toContain("migration-previous-release");
     expect(plan.guards).toContain("migration-test-budgets");
     expect(plan.guards).toContain("subscription-contract");
+    expect(plan.guards).toContain("path-rules");
     expect(plan.guards).toContain("public-api");
     expect(plan.guards).toContain("development-bootstrap");
     expect(plan.reasons.some((reason) => reason.path === path)).toBe(true);
@@ -397,6 +398,7 @@ describe("fail-closed change impact", () => {
       const plan = createImpactPlan([path]);
       expect(plan.mode, path).toBe("focused");
       expect(plan.guards, path).toContain("subscription-contract");
+      expect(plan.guards, path).toContain("path-rules");
     }
   });
 

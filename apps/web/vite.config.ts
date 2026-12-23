@@ -126,6 +126,23 @@ const config = defineConfig({
               priority: 22,
             },
             {
+              // Console pages read which pane has focus, but not the chat
+              // actions entry-aware grouping can fold the same helper into.
+              name: "pane-targets",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]pane-(?:targets|scoped-store)\.tsx?$/,
+              includeDependenciesRecursively: false,
+              priority: 22,
+            },
+            {
+              // The meeting recorder mounts at startup and entry-aware
+              // grouping can fold the icon button in with it, so sign-in loads
+              // a button it never draws. Keep the button and its tooltip apart.
+              name: "icon-button",
+              test: /packages[\\/]react[\\/]src[\\/]ui[\\/](?:icon-button|tooltip)\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 22,
+            },
+            {
               // The chat route lists the workspace's machines. Settings,
               // schedules and the chat beside a Site read the same hooks, so
               // entry-aware grouping can fold them in with the meeting
@@ -445,7 +462,7 @@ const config = defineConfig({
               // The before-paint scrollbar entry is eager too; its shared probe
               // remains in the higher-priority ui-runtime group.
               name: "startup-sdk-runtime",
-              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:errors|types|retained-artifacts|interaction|model-display)\.tsx?|packages[\\/]contracts[\\/]src[\\/](?:browser-storage|model-display)\.tsx?|packages[\\/]react[\\/]src[\\/](?:scrollbars|lib[\\/]scrollbars)\.tsx?|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]lib[\\/](?:signup-attribution|analytics-observer|integration-connect-return|secrets-route|composer-launch)\.tsx?|vite[\\/]preload-helper\.js)$/,
+              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:errors|types|retained-artifacts|interaction(?:[\\/][a-z-]+)?|model-display)\.tsx?|packages[\\/]contracts[\\/]src[\\/](?:browser-storage|model-display)\.tsx?|packages[\\/]react[\\/]src[\\/](?:scrollbars|lib[\\/]scrollbars)\.tsx?|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]lib[\\/](?:signup-attribution|analytics-observer|integration-connect-return|secrets-route|composer-launch)\.tsx?|vite[\\/]preload-helper\.js)$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -457,7 +474,7 @@ const config = defineConfig({
               // Its shared helpers remain available for normal consumer-aware
               // splitting without pulling the full rail implementation in.
               name: "session-rail",
-              test: /(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components[\\/]rail[\\/](?:session-list|switcher-block|workspace-switcher|workspace-name-dialog)\.tsx$/,
+              test: /(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components[\\/]rail[\\/](?:session-list(?:[\\/][\w-]+)?|switcher-block|workspace-switcher|workspace-name-dialog)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 3,
             },
@@ -528,25 +545,10 @@ const config = defineConfig({
             {
               // A few tiny primitives are shared by the initial composer and
               // the active-session route. Pin that boundary so entry-aware
-              // merging cannot use an icon or label helper to pull the full
-              // session workbench into startup. The personal-workspace badge and
-              // session title contract must not carry settings-only dependencies.
-              // CalendarClock is also a session header/rail glyph. Keep it
-              // here so management revision UI cannot share its route chunk
-              // and make management controls static session dependencies.
-              // The mobile menu also belongs to sessions. Keep its glyph here
-              // so it cannot pull lazy settings glyphs into the shared graph.
-              // Plus is already rendered by the composer. Coalesce its tiny
-              // shared chunk here to avoid another direct-session request.
-              // The usage-limit gauge and allowance wording are drawn by the
-              // conversation's refusal row and by the lazy usage pages.
-              // The composer's voice-input switch shares the SDK transcription
-              // helper with the lazy settings page; keep it here so the
-              // settings merge cannot fold it in beside payment and identity
-              // glyphs and make that chunk a direct-session dependency.
-              // List sort arrows are shared by the direct session graph and
-              // the lazy conversation cards' repository list; keep them here
-              // instead of in their own tiny direct-session chunk.
+              // merging cannot use a small helper to pull the full session
+              // workbench into startup. Glyphs and label helpers that the
+              // Console and the settings pages use too belong in
+              // barrel-shared-helpers below.
               // The dollar-input parser is shared by the chat's usage-limit
               // editor and the lazy budget pages; keep it here so the session
               // graph never loads the usage-allowances chunk.
@@ -554,10 +556,10 @@ const config = defineConfig({
               // new-chat composer; both leaves are shared with the lazy command
               // menu, so keep them here instead of beside the action registry.
               // The keyboard action provider also requests composer focus and
-              // reads the rail context, so those leaves (and the icons both
-              // sides draw) stay here rather than in the lazy action chunk.
+              // reads the rail context, so those leaves stay here rather than
+              // in the lazy action chunk.
               name: "session-shared-primitives",
-              test: /(?:packages[\\/]contracts[\\/]src[\\/](?:session-titles|session-final-reply)\.tsx?|packages[\\/]sdk[\\/]src[\\/]transcription\.tsx?|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]lib[\\/](?:use-workspace-rigs|dollars|format|machine-selectability|create-composer-focus|session-focus|conversation-find-event|session-ui-features|actions[\\/]events)\.tsx?|packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]rail[\\/]rail-context\.tsx|packages[\\/]react[\\/]src[\\/]model-policy\.ts|packages[\\/]contracts[\\/]src[\\/]model-picker-order\.ts|packages[\\/]react[\\/]src[\\/](?:hooks[\\/]use-(?:machines|rigs)|workstream-control-event)\.tsx?|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:archive|archive-restore|arrow-down|arrow-up|building-2|calendar-clock|chevron-up|circle-user-round|command|gauge|git-branch|git-fork|inbox|keyboard|link|mail-open|menu|message-circle-question-mark|message-square-text|mic|panel-left|panel-right|pin|pin-off|plus|rotate-ccw|rotate-ccw-clock|rotate-cw|save|server|square|text-search|zap|zap-off)\.mjs)$/,
+              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]lib[\\/](?:use-workspace-rigs|dollars|machine-selectability|create-composer-focus|session-focus|pane-targets|conversation-find-event|session-ui-features|actions[\\/]events)\.tsx?|packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]rail[\\/]rail-context\.tsx|packages[\\/]react[\\/]src[\\/]model-policy\.ts|packages[\\/]contracts[\\/]src[\\/]model-picker-order\.ts|packages[\\/]react[\\/]src[\\/](?:hooks[\\/]use-(?:machines|rigs)|workstream-control-event|session-admission-model|machine-swap-copy)\.tsx?)$/,
               includeDependenciesRecursively: false,
               priority: 16,
             },
@@ -665,8 +667,22 @@ const config = defineConfig({
               // the session group's entry-aware merging these leaves join the
               // chat's chunks, and a Console page then downloads the whole chat
               // (3.6 MB of code it never imports).
+              // The glyphs and label helpers that chats, the Console and the
+              // settings pages all use belong here too: beside the chat's model
+              // policy, rail context and machine hooks they made every Console
+              // page download those for an icon, and chunks of their own would
+              // each cost a direct chat another request.
+              // CalendarClock and the mobile menu are chat glyphs that
+              // management UI also draws; here, neither side's chunk can carry
+              // them to the other. The usage-limit gauge is drawn by the
+              // conversation's refusal row and by the lazy usage pages, the list
+              // sort arrows by chats and the lazy conversation cards.
+              // The composer's voice-input switch shares the SDK transcription
+              // helper with the lazy settings page; here the settings merge
+              // cannot fold it in beside payment and identity glyphs and make
+              // that chunk a direct-session dependency.
               name: "barrel-shared-helpers",
-              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:terminal|desktop|message-links|connected-machine-output|prepared-mcp-setup|tool-display-metadata|mcp-output)|packages[\\/]contracts[\\/]src[\\/](?:tool-review-presentation|mcp-elicitation-model)|packages[\\/]react[\\/]src[\\/](?:session-agents-model|session-admission-model|machine-swap-copy))\.tsx?$|(?:node_modules|\.bun)[\\/]entities(?:@|[\\/])/,
+              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:terminal|desktop|message-links|connected-machine-output|prepared-mcp-setup|tool-display-metadata|mcp-output|transcription)|packages[\\/]contracts[\\/]src[\\/](?:tool-review-presentation|mcp-elicitation-model|session-titles|session-final-reply)|packages[\\/]react[\\/]src[\\/](?:session-agents-model|app[\\/]lib[\\/]format))\.tsx?$|(?:node_modules|\.bun)[\\/]entities(?:@|[\\/])|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:archive|archive-restore|arrow-down|arrow-up|building-2|calendar-clock|chevron-up|circle-user-round|command|gauge|git-branch|git-fork|inbox|keyboard|link|mail-open|menu|message-circle-question-mark|message-square-text|mic|panel-left|panel-right|pin|pin-off|plus|rotate-ccw|rotate-ccw-clock|rotate-cw|save|server|square|text-search|zap|zap-off)\.mjs$/,
               includeDependenciesRecursively: false,
               priority: 16,
             },
@@ -677,7 +693,7 @@ const config = defineConfig({
               // merging it shares a chunk with the lazy action registry, which
               // a direct chat load then downloads for nothing.
               name: "recording-client",
-              test: /packages[\\/]sdk[\\/]src[\\/](?:recording-live|recording-owner|recordings)\.tsx?$/,
+              test: /packages[\\/]sdk[\\/]src[\\/](?:recording-live|recording-owner|recordings(?:[\\/][a-z-]+)?)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 20,
             },
@@ -708,7 +724,7 @@ const config = defineConfig({
               // shared with the session route, so every direct chat load
               // fetched the management UI primitives chunk through it.
               name: "workspace-management-surfaces",
-              test: /(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:components[\\/](?:ai-gateway-connection|codex-connection|default-session-model|model-access-policy|supergrok-connection|supergrok-device-poll|transcription-settings|video-generation-settings|workspace-capability-defaults|workspace-developer-settings|workspace-sandbox-image-row)\.(?:ts|tsx)|components[\\/]settings[\\/](?:(?:workspace-settings-shell|settings-sidebar|settings-rail|default-sandbox-environment-row|default-machine-row)\.tsx|organization-settings-pages\.tsx?)|routes[\\/](?:workspace-members-section\.tsx|workspace-settings\.tsx))$/,
+              test: /(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:components[\\/](?:ai-gateway-connection(?:[\\/][\w-]+)?|codex-connection|default-session-model|model-access-policy|supergrok-connection|supergrok-device-poll|transcription-settings|video-generation-settings|workspace-capability-defaults|workspace-developer-settings|workspace-sandbox-image-row)\.(?:ts|tsx)|components[\\/]settings[\\/](?:(?:workspace-settings-shell|settings-sidebar|settings-rail|default-sandbox-environment-row|default-machine-row)\.tsx|organization-settings-pages\.tsx?)|routes[\\/](?:workspace-members-section\.tsx|workspace-settings\.tsx))$/,
               includeDependenciesRecursively: false,
               priority: 20,
             },
@@ -738,6 +754,16 @@ const config = defineConfig({
               // page would load it and, through it, the menu primitives.
               name: "dropdown-menu",
               test: /packages[\\/]react[\\/]src[\\/]ui[\\/]dropdown-menu\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // The shortcut key caps read the chord table, which shares a
+              // chunk with the command actions. Left to entry-aware merging
+              // they can join a chunk every settings page loads, and Members
+              // or Usage then downloads those actions for nothing.
+              name: "keycaps",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]command-menu[\\/]keycaps\.tsx$/,
               includeDependenciesRecursively: false,
               priority: 21,
             },
@@ -812,7 +838,7 @@ const config = defineConfig({
               // so the lazy agent consent route cannot read uninitialized data
               // across a settings-pages/organization-access-fields chunk cycle.
               name: "settings-pages",
-              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:components[\\/](?:connection-access-settings|meetings[\\/]meeting-defaults-section|organization-api-keys-section|organization-codex-subscriptions|organization-model-provider-connection|organization-access[\\/]organization-access-fields|models[\\/][\w-]+|settings[\\/](?:agent-activity|default-sandbox-environment-row|row-select|settings-frame))\.tsx|routes[\\/](?:workspace-api-keys|workspace-managed-access)\.tsx|lib[\\/](?:api-key-presets|organization-access)\.tsx?)|packages[\\/]react[\\/]src[\\/]meetings[\\/]meeting-settings\.tsx)$/,
+              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:components[\\/](?:connection-access-settings|meetings[\\/]meeting-defaults-section|organization-api-keys-section|organization-codex-subscriptions|organization-model-provider-connection|organization-access[\\/]organization-access-fields|models[\\/][\w-]+(?:[\\/][\w-]+)?|settings[\\/](?:agent-activity|default-sandbox-environment-row|row-select|settings-frame))\.tsx|routes[\\/](?:workspace-api-keys|workspace-managed-access)\.tsx|lib[\\/](?:api-key-presets|organization-access)\.tsx?)|packages[\\/]react[\\/]src[\\/]meetings[\\/]meeting-settings\.tsx)$/,
               includeDependenciesRecursively: false,
               priority: 20,
             },
@@ -950,7 +976,7 @@ const config = defineConfig({
               // session graph. Keep these editor-only contracts behind the
               // editable-artifact routes that consume them.
               name: "editable-artifact-contracts",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:document-artifact-(?:commands|query)|presentation-artifact-(?:commands|query)|spreadsheet-artifact-(?:commands|date|query)|editable-artifact-(?:binary|causal-frontier|codec-registry|committed-transaction|live|serialized-commit|versions)|editable-artifacts)\.tsx?$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:document-artifact-(?:commands|query)|presentation-artifact-(?:commands(?:[\\/][a-z-]+)?|query)|spreadsheet-artifact-(?:commands|date|query)|editable-artifact-(?:binary|causal-frontier|codec-registry|committed-transaction|live|serialized-commit|versions)|editable-artifacts)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -980,12 +1006,32 @@ const config = defineConfig({
               priority: 5,
             },
             {
+              // The contracts index re-exports its domain modules, whose
+              // schemas read each other while loading. Keep them in one chunk:
+              // split by route, they land in chunks that import each other and
+              // some schemas run before the ones they read. The small
+              // vocabularies beside them would otherwise be a request each.
+              name: "contracts-index",
+              test: /packages[\\/]contracts[\\/]src[\\/](?:index|machine-access|session-activity|session-topology-primitives|workspace-busy-send|(?!(?:agent-config|presentation-artifact-commands)[\\/])[a-z-]+[\\/][a-z-]+)\.ts$/,
+              includeDependenciesRecursively: false,
+              priority: 5,
+            },
+            {
+              // Site manifests, tool catalogs and key presets are small leaves
+              // that several lazy routes read at module load. Merged into one
+              // route's chunk, they make the other routes import that route.
+              name: "site-manifest-contracts",
+              test: /packages[\\/]contracts[\\/]src[\\/](?:site-data|site-sql|artifacts|tool-catalog|api-key-presets)\.ts$/,
+              includeDependenciesRecursively: false,
+              priority: 5,
+            },
+            {
               // The contracts index builds its session and scheduled-task
               // schemas from these at load time. Entry-aware merging can fold
               // them into a chunk with SDK read helpers that import the index,
               // a cycle in which the index may read them before they exist.
               name: "agent-config-contracts",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:agent-config|reasoning-effort|vaults)\.tsx?$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:agent-config[\\/][a-z-]+|reasoning-effort|vaults)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -1091,6 +1137,9 @@ const config = defineConfig({
     // recording-audio-duration (about 5.9 KB) joined the pane-targets chunk
     // the Console overview and API keys pages load, 4.6 KB and 0.1 KB over,
     // so both allowances grew by 8 KB.
+    // On 22 Dec 2026 the glyphs every page draws left the chat's primitives
+    // chunk, which the Console pages then no longer load: 74 KB less unused
+    // code on each, so their allowances fell to what they load now plus 8 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1115,29 +1164,27 @@ const config = defineConfig({
         {
           name: "Console opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-          allowanceBytes: 304 * 1024,
+          allowanceBytes: 232 * 1024,
         },
         {
           name: "Console API keys opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-          allowanceBytes: 256 * 1024,
+          allowanceBytes: 180 * 1024,
         },
         {
           name: "Console session opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-          allowanceBytes: 240 * 1024,
+          allowanceBytes: 170 * 1024,
         },
         {
           name: "Console agent opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-          // Raised from 164 KiB: the model picker's shared modules, which this page loads
-          // without using, name the Google Antigravity subscription (about 600 bytes).
-          allowanceBytes: 173 * 1024,
+          allowanceBytes: 104 * 1024,
         },
         {
           name: "Console members or usage opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-          allowanceBytes: 200 * 1024,
+          allowanceBytes: 118 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,

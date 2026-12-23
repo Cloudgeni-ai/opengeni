@@ -1,4 +1,5 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { moduleSource } from "../../testing/src/module-source";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ReactNode } from "react";
 import {
@@ -2248,11 +2249,7 @@ test("a chat started with an agent is created with its agentId and icon", () => 
 });
 
 test("the new-chat page starts chats through the agent hooks, never an ordinary chat in an agent's place", async () => {
-  const { readFile } = await import("node:fs/promises");
-  const source = await readFile(
-    new URL("../src/app/routes/sessions-index.tsx", import.meta.url),
-    "utf8",
-  );
+  const source = moduleSource("packages/react/src/app/routes/sessions-index.tsx");
   for (const wiring of [
     "useComposerAgent({",
     "text: message,",

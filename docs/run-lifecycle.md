@@ -6258,7 +6258,9 @@ recovery replays the stored bytes. The instructions never contain a clock.
    `apps/worker/src/activities/agent-turn/tool-result-read-tool.ts`.
    The same per-caller seam applies model-only projections:
    a model call to `knowledge_search` or `knowledge_prepare_save` receives a
-   compact copy without bookkeeping or repeated preview text, and its history
+   compact copy without bookkeeping or repeated preview text (search cards show
+   the first results' best passages whole within a bounded response budget and
+   mark a shortened snippet `truncated`), and its history
    item and event record that copy, while Codemode receives the exact executor
    result. See
    [model-visible discovery results](knowledge.md#model-visible-discovery-results).
@@ -6395,7 +6397,7 @@ history keeps their markers, and user attachments and native
 `computer_call_result` screenshots are not affected; Opengeni's own
 `interaction__browser_*` and `interaction__computer_*` screenshots are function
 results and are omitted like any other
-(`omitOlderHistoryImages` in `apps/worker/src/activities/retained-screenshots.ts`).
+(`omitOlderHistoryImages` in `apps/worker/src/activities/retained-screenshots/history-omission.ts`).
 
 Recording excerpts (`recording_audio` and `recording_frames`, see
 [recordings](recordings.md#recordings-for-the-chats-agent)) use the same

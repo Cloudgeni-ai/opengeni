@@ -12,7 +12,7 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { waitFor } from "@opengeni/testing/process";
 import { createSessionStateActivities } from "../../../apps/worker/src/activities/session-state";
-import { postClaimDatabaseRecoveryFailure } from "../../../apps/worker/src/activities/agent-turn/errors";
+import { postClaimDatabaseRecoveryFailure } from "../../../apps/worker/src/activities/agent-turn/errors/database";
 import type { PostClaimDatabaseRecoveryDetail } from "../../../apps/worker/src/activities/types";
 import postgres from "postgres";
 import {

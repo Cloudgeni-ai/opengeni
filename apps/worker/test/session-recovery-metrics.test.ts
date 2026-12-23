@@ -3,11 +3,13 @@ import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   recordContextCompactionPendingGauges,
-  recordSessionRecoveryBacklogGauges,
   startContextCompactionPendingMonitor,
+} from "../src/observability-metrics/compaction";
+import {
+  recordSessionRecoveryBacklogGauges,
   startSessionRecoveryMonitor,
   type SessionRecoveryBacklog,
-} from "../src/observability-metrics";
+} from "../src/observability-metrics/session-recovery";
 
 describe("durable context compaction metrics", () => {
   test("records bounded pending count and oldest age without identities", async () => {

@@ -3,7 +3,7 @@ import { modelCallProcessingResidency } from "@opengeni/contracts";
 import { createDb } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { recordUnsuccessfulModelResponseUsage } from "../src/activities/agent-turn/model-usage";
+import { recordUnsuccessfulModelResponseUsage } from "../src/activities/agent-turn/model-usage/metrics";
 
 // The provider bills the tokens a failed or incomplete response reports, but
 // the request fails before the response's usage reaches the turn. Each such

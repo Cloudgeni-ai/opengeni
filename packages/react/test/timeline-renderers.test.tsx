@@ -49,7 +49,7 @@ beforeAll(async () => {
 const { defaultToolRegistry, ActivityRail, TimelineComputeLabelProvider } =
   await import("../src/timeline");
 const { MessageTimeline } = await import("../src");
-const { TimelineRow } = await import("../src/components/message-timeline");
+const { TimelineRow } = await import("../src/components/message-timeline/row");
 
 test("chat rows use the authored Skill title and only preview provider reasoning in English", async () => {
   const reasoning = "Checking the document";

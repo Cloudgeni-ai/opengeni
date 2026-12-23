@@ -28,7 +28,7 @@ import {
 } from "@opengeni/core";
 import { createObjectStorage } from "@opengeni/storage";
 import type { ActivityDependencies, SharedActivityServices } from "./activities/types";
-import { observabilityEventBusOptions } from "./observability-metrics";
+import { observabilityEventBusOptions } from "./observability-metrics/runtime-hooks";
 import { controlSignedEventBusOptions } from "./control-signing";
 import { buildPersonalGitHubGitCredentials } from "./personal-github-git-credentials";
 import { createStandaloneConnectionCredentialsPort } from "./standalone-git-credentials";

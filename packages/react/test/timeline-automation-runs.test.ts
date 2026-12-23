@@ -1,10 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
-import {
-  automationRunOutcomesOnly,
-  buildTimeline,
-  groupTimeline,
-} from "../src/timeline/projection";
+import { automationRunOutcomesOnly } from "../src/timeline/projection/quiet-runs";
+import { buildTimeline } from "../src/timeline/projection";
+import { groupTimeline } from "../src/timeline/projection/grouping";
 import { readableWorkIsEmpty } from "../src/timeline/work-presentation";
 import type { TimelineGroup, TimelineItem } from "../src/timeline/types";
 import { createOpenGeniText } from "../src/messages/runtime";

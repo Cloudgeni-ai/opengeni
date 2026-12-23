@@ -9,10 +9,8 @@ import {
   type RunCredentialCommandSession,
 } from "@opengeni/runtime";
 import { normalizeResourceMountPath } from "@opengeni/contracts";
-import {
-  recordSandboxSharedPreparation,
-  recordTurnStartupPhase,
-} from "../../observability-metrics";
+import { recordSandboxSharedPreparation } from "../../observability-metrics/sandbox-provision";
+import { recordTurnStartupPhase } from "../../observability-metrics/turn-startup";
 import { createSharedRigSetupCoordinator } from "./sandbox-shared-preparation";
 import {
   countSessionTurnSandboxProcessStartRestarts,

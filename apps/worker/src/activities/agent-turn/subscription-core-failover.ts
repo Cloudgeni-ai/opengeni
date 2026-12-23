@@ -29,7 +29,7 @@ import {
   subscriptionCoreServingFailoverExhaustedFailure,
 } from "./codex-core-errors";
 import type { CoreSubscriptionTurnLease } from "./credential-leases";
-import type { TurnFailureDeps } from "./failure-settlement";
+import type { TurnFailureDeps } from "./failure-settlement/deps";
 import type { SubscriptionCoreTurn } from "./turn-context";
 
 /** One provider's failover inputs. */

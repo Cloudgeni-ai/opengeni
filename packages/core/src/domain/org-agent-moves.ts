@@ -20,7 +20,7 @@ import {
 } from "@opengeni/db";
 import { publishDurableSessionEvents, type EventBus } from "@opengeni/events";
 import { planOrgAgentSessionMove } from "./org-agent-config";
-import { toolPolicyAuditSnapshot } from "./sessions";
+import { toolPolicyAuditSnapshot } from "./sessions/tool-policy";
 
 export type OrgAgentSessionMoveOutcome =
   /** Moved to the new version. */

@@ -371,9 +371,7 @@ describe("incident telemetry dispatch preflight", () => {
   });
 
   test("is ordered before authority, admission, run/session creation and exposes no retrieval primitive", async () => {
-    const dispatchSource = await Bun.file(
-      new URL("../src/activities/scheduled-tasks.ts", import.meta.url),
-    ).text();
+    const dispatchSource = moduleSource("apps/worker/src/activities/scheduled-tasks");
     const evaluatorSource = await Bun.file(
       new URL("../src/activities/incident-telemetry-preflight.ts", import.meta.url),
     ).text();

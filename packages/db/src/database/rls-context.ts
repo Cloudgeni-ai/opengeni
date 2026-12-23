@@ -1,5 +1,4 @@
 import { type SQL, eq, sql } from "drizzle-orm";
-import type { PgTransactionConfig } from "drizzle-orm/pg-core";
 import * as schema from "../schema";
 import { startDatabaseTiming } from "../database-timing";
 import {
@@ -9,6 +8,11 @@ import {
   isRetryableDatabaseTransportFailure,
   nestedPostgresSqlState,
 } from "../persistence-errors";
+import {
+  type RlsTransactionConfig,
+  beginningInPlanFamily,
+  outsidePlanFamily,
+} from "../plan-affinity";
 import {
   WorkspaceNotFoundError,
   sessionRlsActorContext,
@@ -71,6 +75,9 @@ export type RlsScopeInput = {
   locks: readonly RlsScopeLock[];
   /** Return the enclosing scope's settings so a nested scope can restore them. */
   readParent: boolean;
+  /** Keep one plan per statement for all values (see plan-affinity.ts). A nested
+   * scope never asks: it would change the planning of its parent's statements. */
+  genericPlans?: boolean;
 };
 
 type AppliedRlsScope = {
@@ -139,6 +146,9 @@ export function buildRlsScopeStatement(input: RlsScopeInput, values: RlsScopeSlo
     sql`set_config('opengeni.site_id', ${values.siteId}::text, true)`,
     sql`set_config('opengeni.site_viewer_principal', ${values.siteViewerPrincipal}::text, true)`,
   ];
+  if (input.genericPlans) {
+    settings.push(sql`set_config('plan_cache_mode', 'force_generic_plan', true)`);
+  }
   if (values.subjectId !== undefined) {
     settings.push(sql`set_config('opengeni.subject_id', ${values.subjectId}::text, true)`);
   }
@@ -212,6 +222,7 @@ function rlsScopeShape(input: RlsScopeInput, values: RlsScopeValues): string {
     input.accountId === null ? "resolve" : "account",
     values.subjectId === undefined ? "-" : "subject",
     values.privateFileOwner === undefined ? "-" : "actor",
+    input.genericPlans ? "generic" : "-",
     ...input.locks.map(
       (lock) => `${typeof lock.key === "string" ? "key" : "prefix"}:${lock.hash}:${lock.mode}`,
     ),
@@ -515,8 +526,10 @@ async function restoreRlsContextSettings(
 async function withDatabaseTransactionProvenance<T>(
   db: Database,
   fn: (db: Database) => Promise<T>,
-  transactionConfig?: PgTransactionConfig,
+  { planFamily, ...transactionConfig }: RlsTransactionConfig = {},
 ): Promise<T> {
+  // An empty configuration would still cost a SET TRANSACTION round trip.
+  const config = Object.keys(transactionConfig).length > 0 ? transactionConfig : undefined;
   // Only admission on a pool can be retried here. Once the driver entered the
   // callback, COMMIT may have succeeded and external effects may have run.
   // A savepoint cannot repair its parent's lost connection either.
@@ -525,15 +538,17 @@ async function withDatabaseTransactionProvenance<T>(
     let entered = false;
     let callbackFailure: { error: unknown } | undefined;
     try {
-      return await db.transaction(async (tx) => {
-        entered = true;
-        try {
-          return await fn(tx as unknown as Database);
-        } catch (error) {
-          callbackFailure = { error };
-          throw error;
-        }
-      }, transactionConfig);
+      return await beginningInPlanFamily(planFamily, () =>
+        db.transaction(async (tx) => {
+          entered = true;
+          try {
+            return await outsidePlanFamily(() => fn(tx as unknown as Database));
+          } catch (error) {
+            callbackFailure = { error };
+            throw error;
+          }
+        }, config),
+      );
     } catch (error) {
       // A provider/tool rejection propagated by a successful rollback is still
       // the provider/tool's error, even if it has a connection-looking code.
@@ -565,7 +580,7 @@ export async function withRlsContext<T>(
   db: Database,
   context: RlsContext,
   fn: (db: Database) => Promise<T>,
-  transactionConfig?: PgTransactionConfig,
+  transactionConfig?: RlsTransactionConfig,
   sessionTenancyFence: "shared" | "none" = "shared",
 ): Promise<T> {
   if (typeof context.accountId !== "string" || context.accountId.trim() === "") {
@@ -585,6 +600,13 @@ export async function withRlsContext<T>(
   );
 }
 
+/** A pool that prepares nothing, as behind some poolers, has no plan to keep:
+ * one plan for all values would only be a less precise one each time. */
+function keepsPreparedPlans(db: Database): boolean {
+  const { $client } = db as { $client?: { options?: { prepare?: boolean } } };
+  return $client?.options?.prepare !== false;
+}
+
 /**
  * Run `fn` in one transaction (or savepoint, when nested) whose RLS scope is
  * established by a single statement (see applyRlsScope). The callback gets the
@@ -595,7 +617,7 @@ export async function withRlsScope<T>(
   db: Database,
   scope: Omit<RlsScopeInput, "readParent">,
   fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
-  transactionConfig?: PgTransactionConfig,
+  transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
   const restoreParentScope = isTransactionHandle(db);
   // Callback entry includes connection admission AND BEGIN/SAVEPOINT round-trip.
@@ -614,7 +636,14 @@ export async function withRlsScope<T>(
         try {
           // One statement sets the scope, takes its locks and reads the applied
           // tenant back on this transaction's backend (see applyRlsScope).
-          applied = await applyRlsScope(scoped, { ...scope, readParent: restoreParentScope });
+          applied = await applyRlsScope(scoped, {
+            ...scope,
+            readParent: restoreParentScope,
+            genericPlans:
+              !restoreParentScope &&
+              transactionConfig?.planFamily !== undefined &&
+              keepsPreparedPlans(db),
+          });
           setup("completed");
         } catch (error) {
           setup("failed");
@@ -688,7 +717,7 @@ export async function withWorkspaceRls<T>(
   db: Database,
   workspaceId: string,
   fn: (db: Database) => Promise<T>,
-  transactionConfig?: PgTransactionConfig,
+  transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
   // The tenant account is resolved inside the scope's setup statement.
   return await withRlsScope(

@@ -62,11 +62,11 @@ import type { ObjectStorage } from "@opengeni/storage";
 import { resolveSandboxRoute } from "../src/activities/agent-turn/sandbox-establish";
 import {
   createFreshSandboxReadinessReplacementBudget,
-  resumeBoxForTurn,
-  sandboxLeaseHolderIdForAttempt,
   SandboxExecReadinessTimeoutError,
   SandboxLeaseInstanceLostError,
-} from "../src/sandbox-resume";
+} from "../src/sandbox-resume/readiness";
+import { resumeBoxForTurn } from "../src/sandbox-resume/resume";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import { admitSandboxCreate } from "@opengeni/config";
 
 const TEST_SANDBOX_CREATE_ADMISSION = {
