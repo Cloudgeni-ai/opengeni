@@ -140,8 +140,9 @@ reports `not_authorized`.
 proves which flow a callback belongs to, not who opened the consent link, so a
 person could otherwise start a Gmail connection and send the provider's consent
 link to someone else, whose mailbox would then land in the starter's
-workspace. MCP OAuth (including the Gmail, Drive and Calendar connectors) and
-Integration Definition OAuth therefore sign a `browserProof` into their state
+workspace. MCP OAuth (including the Gmail, Drive and Calendar connectors),
+Integration Definition OAuth, the Slack bot install, Fiken, social accounts and
+the GitHub App's owner sign-in therefore sign a `browserProof` into their state
 (`apps/api/src/integrations/oauth-browser-binding.ts`):
 
 - `cookie`: a start from a signed-in browser sets a random HttpOnly,
@@ -152,7 +153,7 @@ Integration Definition OAuth therefore sign a `browserProof` into their state
 - `session`: the desktop app's consent finishes in the person's own browser,
   and a native app credential arrives as a bearer, so neither can carry the
   cookie. That callback browser must be signed in to Opengeni as the starter.
-  When it is not signed in at all, the callback (MCP OAuth, provider OAuth or
+  When it is not signed in at all, the callback (any of the flows above, or
   Nango connect) consumes nothing and sends the browser to
   `/connect-continue?next=<the same callback>`: the auth gate asks for one
   sign-in, then the page replays the callback, which now finishes. A browser
@@ -190,7 +191,9 @@ attempt is claimed, nonce consumed or code exchanged, so the starter can still
 finish. A refused MCP callback returns to Opengeni's own integrations page
 rather than an external `returnUrl`; a refused provider connect attempt returns
 to the attempt's `returnUrl`, which for a signed-in starter is on this
-deployment. A state minted before the proof existed is
+deployment. A refused GitHub App sign-in shows its own page. GitHub's install
+stage links nothing and only leads to the owner sign-in, so it carries no check
+of its own. A state minted before the proof existed is
 honoured for its ten-minute life during a rolling deploy.
 
 Connect attempts started by a signed-in person (browser session or native app

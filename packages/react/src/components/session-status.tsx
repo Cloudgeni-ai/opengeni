@@ -69,13 +69,13 @@ export const SESSION_STATUS_META = (
   cancelled: {
     label: SESSION_STATUS_PRESENTATION(t).cancelled.label,
     dotClassName: "bg-og-status-cancelled",
-    badgeClassName: "text-og-fg-subtle border-og-border bg-og-status-cancelled/10",
+    badgeClassName: "text-og-fg-muted border-og-border bg-og-status-cancelled/10",
     pulse: SESSION_STATUS_PRESENTATION(t).cancelled.pulse,
   },
   archived: {
     label: SESSION_STATUS_PRESENTATION(t).archived.label,
     dotClassName: "bg-og-status-cancelled",
-    badgeClassName: "text-og-fg-subtle border-og-border bg-og-status-cancelled/10",
+    badgeClassName: "text-og-fg-muted border-og-border bg-og-status-cancelled/10",
     pulse: SESSION_STATUS_PRESENTATION(t).archived.pulse,
   },
 });

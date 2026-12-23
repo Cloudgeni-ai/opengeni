@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { expect, test } from "bun:test";
 import { projectHistoryForProvider } from "@opengeni/runtime";
 import { HistoryPrefixGuard } from "../src/activities/agent-turn/history-prefix";
@@ -57,8 +58,10 @@ test("a Claude search marked with the runtime record form seeds the next turn's 
   expect(() => guard.seed(input, history.length)).not.toThrow();
   // The mark is not part of the item's identity: the unmarked history (as
   // the run's state holds it after a copy) verifies against the same prefix.
-  expect(() => guard.verify(history)).not.toThrow();
-  expect(guard.verify(input)).toEqual(guard.verify(history));
+  expect(() => guard.verify(history, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).not.toThrow();
+  expect(guard.verify(input, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toEqual(
+    guard.verify(history, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+  );
 });
 
 // The stored shape of the Claude searches in the staging session whose next
@@ -147,7 +150,9 @@ test("the next turn after Claude searches in a runtime-form session seeds its hi
 
   const guard = new HistoryPrefixGuard();
   expect(() => guard.seed(input, searchedHistory.length - 1)).not.toThrow();
-  expect(guard.verify(input)).toEqual(guard.verify(searchedHistory));
+  expect(guard.verify(input, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toEqual(
+    guard.verify(searchedHistory, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+  );
   // A retry of the same turn prepares the same input and seeds again.
   expect(() => new HistoryPrefixGuard().seed(input, searchedHistory.length - 1)).not.toThrow();
 });
@@ -164,7 +169,9 @@ test("a request-local mark below the top level is not part of an item's identity
   };
   const guard = new HistoryPrefixGuard();
   expect(() => guard.seed([marked], 1)).not.toThrow();
-  expect(guard.verify([item])).toEqual(guard.verify([marked]));
+  expect(guard.verify([item], DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toEqual(
+    guard.verify([marked], DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+  );
 });
 
 test("the history guard identifies a value no JSON can hold by its stored form", () => {
@@ -176,6 +183,10 @@ test("the history guard identifies a value no JSON can hold by its stored form",
   const guard = new HistoryPrefixGuard();
   // Storage drops the function, so the item is identified as stored.
   expect(() => guard.seed([item(() => "")], 1)).not.toThrow();
-  expect(() => guard.verify([item(undefined)])).not.toThrow();
-  expect(() => guard.verify([item("changed")])).toThrow("durable prefix changed at item 0");
+  expect(() =>
+    guard.verify([item(undefined)], DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+  ).not.toThrow();
+  expect(() =>
+    guard.verify([item("changed")], DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+  ).toThrow("durable prefix changed at item 0");
 });

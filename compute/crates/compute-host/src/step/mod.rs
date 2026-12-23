@@ -47,6 +47,7 @@ use crate::lazy::Fetcher;
 use crate::observe::Alarm;
 use crate::observe::notes::{self, Notes};
 use crate::protocol::Id;
+use crate::rootfs::Cache;
 use crate::state::{Change, Identity, Record, Records, StateError, apply};
 use crate::store::{Receipt, Store};
 
@@ -183,9 +184,12 @@ pub(crate) struct Job<E: Engine, S> {
     pub live: Option<Live<E::Vm>>,
     /// Guest port to tell about a restore, if any.
     pub restore_notice_port: Option<u32>,
-    /// The image the sandbox's disk started as, which a fetched disk
-    /// probably still mostly matches.
-    pub disk_image: PathBuf,
+    /// The images the host keeps, one of which the sandbox's disk may have
+    /// started as.
+    pub rootfs: Arc<Cache>,
+    /// The host's base image, which the disk of a sandbox that names no
+    /// image started as.
+    pub base_image: PathBuf,
     /// The host's guest kernel, linked into the jail at each boot.
     pub kernel: PathBuf,
     /// Fetches remote memory for every VM on the host, when the store keeps

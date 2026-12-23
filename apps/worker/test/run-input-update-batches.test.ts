@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, spyOn, test } from "bun:test";
 import * as db from "@opengeni/db";
 import { prepareRunInput, type OpenGeniRuntime } from "@opengeni/runtime";
@@ -73,6 +74,7 @@ describe("turn input update batches", () => {
           occurredAt: "2026-08-01T00:00:00.000Z",
         };
         const options = {
+          toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
           turnId,
           providerApi: "responses" as const,
           fileAuthority: { accountId: crypto.randomUUID(), subjectId: "user:test" },
@@ -82,7 +84,10 @@ describe("turn input update batches", () => {
           trigger.payload = {} as typeof trigger.payload;
         }
         await turnInput({} as db.Database, runtime, {}, trigger, options);
-        await turnInput({} as db.Database, runtime, {}, trigger, { ...options, recovering: true });
+        await turnInput({} as db.Database, runtime, {}, trigger, {
+          ...options,
+          recovering: true,
+        });
         expect(preparedInputs[0]).toEqual(history);
         expect((preparedInputs[1] as unknown[]).slice(0, history.length)).toEqual(history);
         expect(preparedInputs[1]).toHaveLength(history.length + 1);

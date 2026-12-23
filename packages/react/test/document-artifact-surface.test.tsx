@@ -14,6 +14,11 @@ import {
   type DocumentEditorProjection,
   type DocumentSelection,
 } from "../src/artifacts-document";
+import {
+  breakableCellRuns,
+  displayFontFamily,
+  fittedTableLayout,
+} from "../src/components/artifacts/document-editor/display-style";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";
 
 registerDom();
@@ -141,14 +146,14 @@ describe("artifact document surface", () => {
     await rendered.unmount();
   });
 
-  test("keeps table headers readable and wide columns scrollable in both layouts", async () => {
+  test("keeps table headers readable and fits wide tables in both layouts", async () => {
     const document = Document.create();
     document.blocks.addTable(
       [
         ["Owner", "Status", "Next step"],
         ["Taylor", "Ready", "Review"],
       ],
-      { headerRows: 1, columnWidthsPt: [150, 150, 150], widthPt: 450 },
+      { headerRows: 1, columnWidthsPt: [225, 180, 45], widthPt: 450 },
     );
     const rendered = await renderComponent(
       <DocumentArtifactSurface
@@ -165,7 +170,22 @@ describe("artifact document surface", () => {
     const table = surface.querySelector("table")!;
     expect(table.parentElement?.className).toContain("overflow-x-auto");
     expect(table.parentElement?.className).toContain("max-w-full");
-    expect(table.style.width).toBe("450pt");
+    // Never wider than its space, never wider than authored, proportions kept.
+    expect(table.className).toContain("w-full");
+    expect(table.style.width).toBe("");
+    expect(table.style.maxWidth).toBe("450pt");
+    expect(rendered.container.querySelector('[role="document"]')!.className).toContain(
+      "[scrollbar-gutter:stable]",
+    );
+    expect([...table.querySelectorAll("col")].map((col) => col.style.width)).toEqual([
+      "50%",
+      "40%",
+      "10%",
+    ]);
+    // Fitting is display only: the document keeps its authored widths.
+    const block = document.blocks.items[0]!;
+    expect(block.kind === "table" && block.style.widthPt).toBe(450);
+    expect(block.kind === "table" && [...block.style.columnWidthsPt!]).toEqual([225, 180, 45]);
     const header = table.querySelector("th")!;
     expect(header.style.background).toBe("#f3f4f6");
     expect(header.style.color).toBe("#171717");
@@ -194,6 +214,205 @@ describe("artifact document surface", () => {
     await flush();
     expect(custom.container.querySelector("th")?.getAttribute("style")).toContain("#fff");
     await custom.unmount();
+  });
+
+  test("lets a long token in a table cell break without changing its text", async () => {
+    const url = "https://example.com/reports/2026/0123456789abcdef";
+    const text = `See ${url} and ${url}, a counterrevolutionary word`;
+    const pieces = breakableCellRuns([text])[0]!;
+    expect(pieces.join("")).toBe(text);
+    // No unbreakable stretch is longer than an ordinary word.
+    expect(Math.max(...pieces.flatMap((piece) => piece.split(" ")).map((s) => s.length))).toBe(20);
+    // Joined letters and scripts the browser breaks itself are left alone.
+    for (const plain of [
+      "",
+      "Taylor",
+      "a counterrevolutionary word",
+      "漢字".repeat(20),
+      "ا".repeat(30),
+      "ก".repeat(30),
+    ]) {
+      expect(breakableCellRuns([plain])).toEqual([[plain]]);
+    }
+    expect(breakableCellRuns(["идентификаторзаписижурнала"])).toEqual([
+      ["идентификато", "рзаписижурна", "ла"],
+    ]);
+    // A combining mark stays with its letter.
+    expect(breakableCellRuns(["e\u0301".repeat(24)])).toEqual([
+      ["e\u0301".repeat(12), "e\u0301".repeat(12)],
+    ]);
+    // A token styled in parts breaks as one; the second run starts at a break.
+    expect(breakableCellRuns(["0123456789ab", "cdef0123456789", " end"])).toEqual([
+      ["0123456789ab"],
+      ["", "cdef01234567", "89"],
+      [" end"],
+    ]);
+
+    const document = Document.create();
+    document.blocks.addTable([[text, "Short"]], { columnWidthsPt: [400, 50], widthPt: 450 });
+    const rendered = await renderComponent(<DocumentEditor document={document} />);
+    await flush();
+    const cells = rendered.container.querySelectorAll("td");
+    expect(cells[0]!.textContent).toBe(text);
+    expect(cells[0]!.querySelectorAll("wbr").length).toBe(pieces.length - 1);
+    expect(cells[1]!.querySelector("wbr")).toBeNull();
+    await rendered.unmount();
+  });
+
+  test("scrolls a table at its authored width when its columns can't stay readable", () => {
+    // The test DOM drops min(), so check the value: below this width the table scrolls.
+    const scrollsBelow = (
+      cells: string[],
+      style: { columnWidthsPt?: number[]; widthPt: number },
+      contentWidthsPt?: number[],
+    ) =>
+      fittedTableLayout(
+        { rows: [cells.map((text) => [{ text, style: {} }])], style },
+        contentWidthsPt,
+      ).minWidth;
+    // 30% of 225, the 54pt minimum, and the authored 45.
+    expect(scrollsBelow(["a", "b", "c"], { columnWidthsPt: [225, 180, 45], widthPt: 450 })).toBe(
+      "min(450pt, calc((167pt - 100%) * 9999))",
+    );
+    // A column whose text was measured wider than that needs the measured width.
+    expect(
+      scrollsBelow(
+        ["Responsibilities", "b"],
+        { columnWidthsPt: [225, 225], widthPt: 450 },
+        [109, 20],
+      ),
+    ).toBe("min(450pt, calc((177pt - 100%) * 9999))");
+    // Without column widths the authored total is shared equally.
+    expect(scrollsBelow(["a", "b", "c", "d"], { widthPt: 240 })).toBe(
+      "min(240pt, calc((216pt - 100%) * 9999))",
+    );
+  });
+
+  test("measures a table again only when the table itself changed", async () => {
+    const projection = (
+      revision: number,
+      text: string,
+      cell: string,
+    ): DocumentEditorProjection => ({
+      revision,
+      page: {
+        widthPt: 612,
+        heightPt: 792,
+        marginTopPt: 72,
+        marginRightPt: 72,
+        marginBottomPt: 72,
+        marginLeftPt: 72,
+      },
+      blocks: [
+        { kind: "paragraph", id: "p", runs: [{ text }] },
+        { kind: "table", id: "t", rows: [[[{ text: cell }]]], style: { columnWidthsPt: [450] } },
+      ],
+    });
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth")!;
+    let measured = 0;
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.tagName === "TD") measured += 1;
+        return 100;
+      },
+    });
+    try {
+      const rendered = await renderComponent(
+        <DocumentProjectionEditor projection={projection(1, "Before", "Cell")} />,
+      );
+      await flush();
+      expect(measured).toBeGreaterThan(0);
+      const first = measured;
+      await rendered.rerender(
+        <DocumentProjectionEditor projection={projection(2, "After", "Cell")} />,
+      );
+      await flush();
+      expect(rendered.container.textContent).toContain("After");
+      expect(measured).toBe(first);
+      await rendered.rerender(
+        <DocumentProjectionEditor projection={projection(3, "After", "Changed")} />,
+      );
+      await flush();
+      expect(rendered.container.querySelector("td")!.textContent).toBe("Changed");
+      expect(measured).toBeGreaterThan(first);
+      await rendered.unmount();
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, "offsetWidth", original);
+    }
+  });
+
+  test("shows a table's changes when a host rerenders a live or reloaded document", async () => {
+    const document = Document.create();
+    const table = document.blocks.addTable([["Name", "Value"]], { widthPt: 300 });
+    const rendered = await renderComponent(<DocumentEditor document={document} />);
+    await flush();
+    expect(rendered.container.querySelector("th")).toBeNull();
+    // A live table changes in place, so the host passes the same object again.
+    table.setStyle({ widthPt: 300, headerRows: 1 });
+    await rendered.rerender(<DocumentEditor document={document} />);
+    await flush();
+    expect(rendered.container.querySelectorAll("th").length).toBe(2);
+    // A live table also refers back to its document, which must not be walked.
+    const reloaded = Document.fromJSON(document.toJSON());
+    await rendered.rerender(<DocumentEditor document={reloaded} />);
+    await flush();
+    expect(rendered.container.querySelectorAll("th").length).toBe(2);
+    await rendered.unmount();
+  });
+
+  test("shows a font the device lacks in a generic of its own kind", async () => {
+    const families: Array<[string, string]> = [
+      ["Aptos", '"Aptos", sans-serif'],
+      ["Source Sans 3", '"Source Sans 3", sans-serif'],
+      ["Microsoft Sans Serif", '"Microsoft Sans Serif", sans-serif'],
+      ["Times New Roman", '"Times New Roman", serif'],
+      ["Source Serif 4", '"Source Serif 4", serif'],
+      ["Courier New", '"Courier New", monospace'],
+      ["Inter, Arial, sans-serif", '"Inter", "Arial", sans-serif'],
+      ["'Segoe UI', Georgia", '"Segoe UI", "Georgia", sans-serif'],
+      ['"Courier New", serif', '"Courier New", serif'],
+      ['"Times New Roman"', '"Times New Roman", serif'],
+      ["Arial, 'Foo, Bar' , serif", '"Arial", "Foo, Bar", serif'],
+      ["serif", "serif"],
+      ["Century", '"Century", serif'],
+      ["Century Gothic", '"Century Gothic", sans-serif'],
+      ["TimesNewRomanPSMT", '"TimesNewRomanPSMT", serif'],
+      ["CourierNewPSMT", '"CourierNewPSMT", monospace'],
+      ["Inconsolata", '"Inconsolata", monospace'],
+    ];
+    for (const [authored, shown] of families) expect(displayFontFamily(authored)).toBe(shown);
+    expect(displayFontFamily(undefined)).toBeUndefined();
+    expect(displayFontFamily(" , ")).toBeUndefined();
+
+    const projection: DocumentEditorProjection = {
+      revision: 1,
+      page: {
+        widthPt: 612,
+        heightPt: 792,
+        marginTopPt: 72,
+        marginRightPt: 72,
+        marginBottomPt: 72,
+        marginLeftPt: 72,
+      },
+      blocks: [
+        { kind: "paragraph", id: "p", runs: [{ text: "Body", style: { fontFamily: "Aptos" } }] },
+        {
+          kind: "table",
+          id: "t",
+          rows: [[[{ text: "Cell", style: { fontFamily: "Aptos" } }]]],
+        },
+      ],
+    };
+    const rendered = await renderComponent(<DocumentProjectionEditor projection={projection} />);
+    await flush();
+    const paragraph = rendered.container.querySelector<HTMLElement>("[data-og-paragraph]")!;
+    expect(paragraph.style.fontFamily).toContain("sans-serif");
+    expect(paragraph.querySelector("span")!.style.fontFamily).toContain("sans-serif");
+    expect(rendered.container.querySelector<HTMLElement>("td span")!.style.fontFamily).toContain(
+      "sans-serif",
+    );
+    await rendered.unmount();
   });
 
   test("inherits paper text for translucent fills while retaining explicitly authored run colors", async () => {

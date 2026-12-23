@@ -30,6 +30,18 @@ describe("turn recovery causes", () => {
     expect(turnRecoveryCauseForCode(undefined)).toBe("other");
   });
 
+  test("an attempt that parks for capacity is a wait, not a retry", async () => {
+    const observability = worker();
+    initializeWorkerOutcomeMetrics(observability);
+    const lifecycle = new TurnLifecycleMetrics(observability, { refreshIntervalMs: 60_000 });
+    lifecycle.start({ attemptId: "a" });
+    lifecycle.finish({ attemptId: "a", outcome: "waiting_capacity" });
+    const metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(/opengeni_turns_total\{[^}]*outcome="waiting_capacity"[^}]*\} 1\b/);
+    expect(metrics).toMatch(/opengeni_turns_total\{[^}]*outcome="recovering"[^}]*\} 0\b/);
+    expect(metrics).not.toMatch(/opengeni_turn_recoveries_total\{[^}]*\} 1\b/);
+  });
+
   test("counts each recovering attempt once by cause, alongside the turn outcome", async () => {
     const observability = worker();
     initializeWorkerOutcomeMetrics(observability);

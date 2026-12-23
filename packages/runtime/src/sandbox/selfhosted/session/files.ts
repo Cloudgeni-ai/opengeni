@@ -270,7 +270,10 @@ export class SelfhostedFiles extends SelfhostedCalls {
     return {
       async createFile(operation) {
         if (await pathExists(operation.path)) {
-          throw new Error(`selfhosted createFile: file already exists: ${operation.path}`);
+          throw Object.assign(
+            new Error(`selfhosted createFile: file already exists: ${operation.path}`),
+            { code: "file_already_exists" },
+          );
         }
         await writeText(operation.path, applyDiff("", operation.diff, "create"));
         return {};
