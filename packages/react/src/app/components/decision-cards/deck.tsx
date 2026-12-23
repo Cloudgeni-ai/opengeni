@@ -17,6 +17,7 @@ import {
 import {
   decisionCardNo,
   decisionCardSwipeHint,
+  decisionCardsUnsentWords,
   decisionCardWay,
   decisionCardYes,
   type DecisionCardMove,
@@ -289,6 +290,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
       .map((each) => ({ card: each.card, mode: "leaving" as const, way: each.way, from: each })),
   ];
   const under = waiting.length - 1;
+  // What hasn't gone out matters more than how to answer.
+  const unsent = decisionCardsUnsentWords(stack, t);
   const swipeHint =
     current && !swiped
       ? decisionCardSwipeHint(current, picks[current.id] ?? current.suggestedChoiceId, t)
@@ -479,26 +482,27 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 );
               })}
             </div>
+            {/* Always as high, so the buttons never move under a finger. */}
             <div
-              aria-hidden="true"
+              aria-hidden={unsent ? undefined : true}
               className={cn(
                 "text-center text-xs leading-4 text-og-fg-muted",
-                wide ? "min-h-[42px] pt-5" : "min-h-[18px]",
+                wide ? "h-[42px] pt-5" : "h-10 pt-4",
               )}
             >
+              {unsent ? <p className="truncate">{unsent}</p> : null}
               {/* A card doesn't swipe while you write, speak or pick a date. */}
-              {swipeHint ? (
+              {swipeHint && !unsent ? (
                 <p
                   className={cn(
                     "hidden truncate pointer-coarse:block",
-                    !wide && "pt-4 pb-2",
                     panel !== "none" && "invisible",
                   )}
                 >
                   {swipeHint}
                 </p>
               ) : null}
-              {wide && current ? (
+              {wide && current && !unsent ? (
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
                   {panel === "none" ? (
                     <>

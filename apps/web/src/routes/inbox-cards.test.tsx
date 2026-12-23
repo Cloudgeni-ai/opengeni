@@ -64,8 +64,9 @@ const question: InboxItem = {
   resolvedAt: null,
 };
 
-function fixture(options: { items?: InboxItem[]; enabled?: boolean } = {}) {
+function fixture(options: { items?: InboxItem[]; enabled?: boolean; offline?: boolean } = {}) {
   const cards = createDecisionCardsFixture({
+    ...(options.offline ? { scenario: "offline" as const } : {}),
     pictures: { "usage-a": "a.webp", "usage-b": "b.webp" },
   });
   const items = options.items ?? [];
@@ -227,6 +228,23 @@ test("an answer goes out when the time to undo is over, or when the page closes"
     await leavePage();
     await until(() => view.answers.length === 1);
     expect(view.answers[0]).toMatchObject({ answer: "yes" });
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("an answer that can't go out says so under the card until it does", async () => {
+  const view = await open({ offline: true });
+  const unsent = "1\u00a0not sent yet. It goes out when you're online.";
+  try {
+    await key("ArrowRight");
+    expect(view.container.textContent).not.toContain(unsent);
+    await leavePage();
+    await until(() => view.container.textContent!.includes(unsent));
+    view.setOnline(true);
+    await actRun(() => window.dispatchEvent(new Event("online")));
+    await until(() => view.answers.length === 1);
+    await until(() => !view.container.textContent!.includes(unsent));
   } finally {
     await view.unmount();
   }
