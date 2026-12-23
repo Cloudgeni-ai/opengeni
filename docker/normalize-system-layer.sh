@@ -4,9 +4,7 @@
 # that RUN changed anything.
 #
 # Package files keep the modification times their .deb carries, so the same
-# package versions give the same bytes. git's package carries three programs
-# twice, in /usr/bin and in its exec path; identical copies become one file
-# under both names, so the layer holds each once. What differs between two builds is
+# package versions give the same bytes. What differs between two builds is
 # only build-time state: the time stamps of files and directories the RUN
 # created or changed, the install logs, ldconfig's auxiliary cache, and
 # fontconfig's caches, which record each font directory's time stamp. This
@@ -15,6 +13,10 @@
 # fontconfig still finds them current at run time. The same package versions
 # then give the same layer digest in every build, cached or not, and nodes pull
 # the layer again only when a package changes.
+#
+# git's package carries three programs twice, in /usr/bin and in its exec
+# path. Identical copies become one file under both names, so the layer holds
+# each once.
 set -eu
 
 started="$1"

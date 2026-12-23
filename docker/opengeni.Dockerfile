@@ -448,14 +448,17 @@ ENV NODE_ENV=production
 # reuses both layers. A build that re-runs apt (an uncached release build, or
 # a cache miss) still gives the same layer bytes for the same package
 # versions: docker/normalize-system-layer.sh fixes the build-time state
-# (time stamps, logs, caches) the install leaves behind. The GPU driver
-# exclude is written in the same RUN, so it leaves no layer of its own.
+# (time stamps, logs, caches) the install leaves behind. The excludes (GPU
+# drivers, and LibreOffice's clip-art gallery and new-presentation templates,
+# which only its editor offers and no conversion opens) are written in the same
+# RUN, so they leave no layer of their own.
 USER root
 RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   --mount=type=bind,from=server-package-plans,source=/out/worker,target=/run/opengeni-package-plan \
   started="$(date +%s)" \
   && printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
-    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
+    'path-exclude=/usr/lib/libreoffice/share/gallery/*' 'path-exclude=/usr/lib/libreoffice/share/template/common/presnt/*' \
+    > /etc/dpkg/dpkg.cfg.d/opengeni-unused-files \
   && apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini \
   && install -d -o root -g root -m 0555 /opt/opengeni/tessdata \
@@ -476,7 +479,7 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   && ffmpeg -hide_banner -version >/dev/null \
   && ffprobe -hide_banner -version >/dev/null \
   && /usr/bin/tini --version >/dev/null \
-  && rm /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
+  && rm /etc/dpkg/dpkg.cfg.d/opengeni-unused-files \
   && rm -rf /var/lib/apt/lists/* \
   && install -d -o bun -g bun -m 0755 /workspace \
   && sh /mnt/normalize-system-layer.sh "$started"
