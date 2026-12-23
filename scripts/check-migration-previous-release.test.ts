@@ -90,6 +90,37 @@ describe("migration previous-release guard", () => {
     );
   });
 
+  test("a declaration of runtime access keeps only the rights it names", () => {
+    const declare = (args: string) =>
+      rolling(`SELECT opengeni_private.declare_runtime_access(${args});`);
+    const fn = `opengeni_private.${COMPACT_INVENTORY}`;
+    expect(kinds(declare(`'routine', '${fn}', '{EXECUTE}'`))).toEqual([]);
+    expect(kinds(declare(`'routine', '${fn}', '{}'`))).toEqual(["previous-release-dependency"]);
+    expect(
+      kinds(
+        rolling(
+          `DO $$ BEGIN PERFORM opengeni_private.declare_runtime_access('routine', '${fn}', '{}'); END $$;`,
+        ),
+      ),
+    ).toEqual(["previous-release-dependency"]);
+    expect(kinds(declare("'table', 'workspaces', '{SELECT,INSERT,UPDATE,DELETE}'"))).toEqual([]);
+    expect(kinds(declare("'table', 'workspaces', '{SELECT}'"))).toEqual([
+      "previous-release-dependency",
+    ]);
+    expect(
+      kinds(declare("'table', 'workspaces', '{SELECT,INSERT,UPDATE,DELETE}', '{name}'")),
+    ).toEqual(["previous-release-dependency"]);
+    // An object the guard cannot read needs a reviewed reason.
+    expect(kinds(declare("'routine', kept_routine, '{}'"))).toEqual(["unannotated-removal"]);
+    expect(
+      kinds(
+        rolling(
+          "CREATE FUNCTION opengeni_private.brand_new_v1(integer) RETURNS void LANGUAGE sql AS $$ SELECT $$;\nSELECT opengeni_private.declare_runtime_access('routine', 'opengeni_private.brand_new_v1(integer)', '{EXECUTE}');",
+        ),
+      ),
+    ).toEqual([]);
+  });
+
   test("removals the migration undoes before it commits are not removals", () => {
     const fn = `opengeni_private.${COMPACT_INVENTORY}`;
     expect(

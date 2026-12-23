@@ -186,6 +186,10 @@ export function privateRoutineGrants({ role, schema }: AppRoleTarget): string {
     -- The drained cutover uses private routines: no previous binary remains.
     -- Migration 0751 gives the plan-change and auto-assignment trigger
     -- functions provider-free names.
+    -- Migration 2151: only migrations declare runtime access.
+    IF to_regprocedure('opengeni_private.declare_runtime_access(text,text,text[],text[])') IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON FUNCTION opengeni_private.declare_runtime_access(text,text,text[],text[]) FROM PUBLIC, %I', ${literal(role)});
+    END IF;
     FOREACH routine_signature IN ARRAY ARRAY[
       'subscription_codex_cutover_v1_active()',
       'seed_subscription_codex_cutover()',
@@ -325,6 +329,11 @@ export function privateTableGrants({ role, schema }: AppRoleTarget): string {
       REVOKE ALL ON TABLE opengeni_private.sandbox_recovery_rollout FROM PUBLIC;
       REVOKE ALL (singleton, consent_enabled, release_evidence) ON TABLE opengeni_private.sandbox_recovery_rollout FROM PUBLIC;
       EXECUTE format('GRANT SELECT ON TABLE opengeni_private.sandbox_recovery_rollout TO %I', ${literal(role)});
+    END IF;
+    IF to_regclass('opengeni_private.runtime_access_contract') IS NOT NULL THEN
+      -- Readiness reads it; only migrations write it.
+      EXECUTE format('REVOKE ALL ON TABLE opengeni_private.runtime_access_contract FROM PUBLIC, %I', ${literal(role)});
+      EXECUTE format('GRANT SELECT ON TABLE opengeni_private.runtime_access_contract TO %I', ${literal(role)});
     END IF;
     IF to_regclass('opengeni_private.credit_promotion_policy_revisions') IS NOT NULL THEN
       EXECUTE format('REVOKE ALL ON TABLE opengeni_private.credit_promotion_policy_revisions FROM %I', ${literal(role)});

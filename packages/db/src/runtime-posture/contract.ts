@@ -24,6 +24,7 @@ import {
   checkBillingSwitches,
   checkFullProtectedSet,
   checkPrivateTableDeclarations,
+  checkRuntimeAccessContract,
   checkSingletonPrivateTables,
   checkTableClassification,
   checkTablePrivileges,
@@ -132,6 +133,7 @@ export function evaluateRuntimeDatabaseContract(
 
   const context = contractContext(basis, options);
   checkRuntimeIdentity(context);
+  checkRuntimeAccessContract(context);
   checkPrivateTableDeclarations(context);
   checkPrecursorRoutines(context);
   checkPrivateRoutineOwners(context);

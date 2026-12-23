@@ -30,7 +30,9 @@
  * REVOKE followed by a GRANT of the same privileges to the same grantee, or a
  * DROP followed by a CREATE and the grants the release requires. SQL in DO
  * blocks, in EXECUTE strings, and in helper routines the migration creates
- * and calls is read too.
+ * and calls is read too. So is a call of
+ * `opengeni_private.declare_runtime_access`: it takes every right on its object
+ * from the runtime and PUBLIC, then grants the ones it names.
  */
 import { splitStatements, stripComments } from "../packages/db/src/migration-sql";
 import { stripRoutineBodies } from "./migration-rls-backfills";
@@ -847,6 +849,41 @@ function calledHelperBodies(statements: readonly string[]): Map<number, true> {
   return called;
 }
 
+const DECLARE_ACCESS_CALL =
+  /\b(?:SELECT|PERFORM)\s+opengeni_private\s*\.\s*declare_runtime_access\s*\(/gi;
+/** The arguments as documented: kind, object, `'{...}'` rights and update columns, all literals. */
+const DECLARE_ACCESS_ARGUMENTS =
+  /^\s*'(routine|table)'\s*,\s*'([^']+)'\s*,\s*'\{([^'{}]*)\}'\s*(?:,\s*'\{[^'{}]*(\})'\s*)?\)/i;
+
+/** What each `declare_runtime_access` call of a statement takes away and grants. */
+function declaredAccessOperations(statement: string): Operation[] {
+  const text = stripComments(stripRoutineBodies(statement));
+  return [...text.matchAll(DECLARE_ACCESS_CALL)].flatMap((call): Operation[] => {
+    const argumentsAt = call.index + call[0].length;
+    const [, kind, object, rights, updateColumns] =
+      DECLARE_ACCESS_ARGUMENTS.exec(text.slice(argumentsAt)) ?? [];
+    const sql = text.slice(call.index, argumentsAt + 120).trim();
+    const revoke = (target: ObjectRef): Operation => ({
+      op: "revoke",
+      target,
+      privileges: new Set(["ALL"]),
+      grantees: ["public", DEFAULT_RUNTIME_ROLE],
+      sql,
+    });
+    if (!object) return [revoke(DYNAMIC)];
+    const granted = new Set(
+      rights!.split(",").flatMap((right) => right.trim().replaceAll('"', "").toUpperCase() || []),
+    );
+    // UPDATE on some columns is not the table-level right a release requires.
+    if (updateColumns) granted.delete("UPDATE");
+    const targets = refsFor(kind!.toLowerCase() === "table" ? "table" : "routine", object);
+    return targets.flatMap((target): Operation[] => [
+      revoke(target),
+      { op: "grant", target, privileges: granted, grantees: [DEFAULT_RUNTIME_ROLE] },
+    ]);
+  });
+}
+
 /** Operations in file order, read from top-level SQL and dynamic SQL alike. */
 export function migrationOperations(sql: string): Operation[] {
   const statements = splitStatements(sql.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n"));
@@ -858,6 +895,7 @@ export function migrationOperations(sql: string): Operation[] {
       operations.push(
         ...fragmentOperations({ ...fragment, args: fragments[position + 1]?.text ?? "" }),
       );
+    operations.push(...declaredAccessOperations(statement));
   }
   return operations;
 }

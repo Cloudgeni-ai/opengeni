@@ -171,6 +171,7 @@ export function checkPrivateRoutines({
   definerTableByName,
   notYetCreatedTables,
   notYetCreatedRoutines,
+  isDeclaredDefiner,
 }: ContractContext): void {
   const integrationRoutine = [
     [
@@ -298,7 +299,10 @@ export function checkPrivateRoutines({
       violations.push(`runtime role owns private routine ${routine.name}`);
     }
     if (!DECLARED_PRIVATE_ROUTINES.has(routine.name)) {
-      violations.push(...unknownRoutineViolations(routine, "opengeni_private", expectedRole));
+      const declared = isDeclaredDefiner(routine, "opengeni_private");
+      violations.push(
+        ...unknownRoutineViolations(routine, "opengeni_private", expectedRole, declared),
+      );
     }
     if (RUNTIME_DEFINER_ROUTINE_NAMES.has(routine.name)) {
       violations.push(

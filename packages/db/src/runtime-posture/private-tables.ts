@@ -20,6 +20,9 @@ import {
 } from "./authority-routines";
 import { MAINTENANCE_PRIVATE_TABLES } from "./maintenance-probes";
 
+/** The runtime rights migrations declare (2151); the runtime only reads it. */
+export const RUNTIME_ACCESS_CONTRACT_TABLE = "runtime_access_contract";
+
 /** Private per-task usage accounting; FORCE-RLS, owner-only. */
 export const RUNTIME_SESSION_USAGE_LIMIT_PRIVATE_TABLES = [
   "session_usage_limit_roots",
@@ -47,6 +50,7 @@ export const DECLARED_PRIVATE_TABLES = new Set<string>([
   // Provisioning explicitly grants this historical non-RLS rollout receipt
   // SELECT; it is a known contract even though readiness did not inventory it.
   "sandbox_recovery_rollout",
+  RUNTIME_ACCESS_CONTRACT_TABLE,
   PERSONAL_RESOURCE_CAPABILITY_TABLE,
   SCHEDULED_PERSONAL_RESOURCE_CAPABILITY_TABLE,
   VARIABLE_SET_CAPABILITY_TABLE,

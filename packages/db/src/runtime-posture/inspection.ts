@@ -5,6 +5,11 @@ import {
   classifyRoleRelationships,
   roleRelationshipsCatalogQuery,
 } from "../role-relationships";
+import {
+  readRuntimeAccessContract,
+  runtimeAccessNewerThanThisBinary,
+  untrustedRuntimeAccessContract,
+} from "./access-contract";
 import { RETIRING_FEATURE_TABLES } from "./retiring-features";
 import {
   RETIRED_POLICY_ENTRIES,
@@ -186,7 +191,8 @@ async function inspectRuntimeCatalogPostureUnlessUnchanged(
  * Inspect PostgreSQL catalogs plus one value-free global activation predicate; no tenant content.
  * With `catalogCache`, the standalone catalog queries run again only when the
  * catalog fingerprint changed since the cached inspection; identity,
- * activation predicates, retired objects and cutover receipts are always read live.
+ * activation predicates, retired objects, cutover receipts and declared access
+ * are always read live.
  */
 export async function inspectRuntimeDatabasePosture(
   db: Database,
@@ -306,6 +312,16 @@ export async function inspectRuntimeDatabasePosture(
               privateRoutines: [],
             }
           : await inspectRuntimeCatalogPostureUnlessUnchanged(tx, targetSchema, catalogCache);
+      // Rows are not catalog rows, so the fingerprint does not cover them. An
+      // object this binary knows needs no row, so only a few are read. With
+      // row_security off the read would fail; the setting itself is refused.
+      const newer = runtimeAccessNewerThanThisBinary(catalog, targetSchema);
+      const runtimeAccessDeclarations =
+        newer.length > 0 &&
+        mappedIdentity.rowSecurity.toLowerCase() === "on" &&
+        untrustedRuntimeAccessContract(catalog, mappedIdentity.currentUser) === null
+          ? await readRuntimeAccessContract(tx, newer)
+          : [];
       return {
         identity: mappedIdentity,
         memberships: catalog.memberships,
@@ -316,6 +332,7 @@ export async function inspectRuntimeDatabasePosture(
         privateTables: catalog.privateTables,
         targetRoutines: catalog.targetRoutines,
         privateRoutines: catalog.privateRoutines,
+        runtimeAccessDeclarations,
         ...("subscriptionOwnerRoutines" in catalog
           ? { subscriptionOwnerRoutines: catalog.subscriptionOwnerRoutines }
           : {}),
@@ -504,11 +521,11 @@ async function inspectRuntimeCatalogPosture(
           WHERE has_table_privilege(current_user, c.oid, privilege)
             OR EXISTS (SELECT 1 FROM unnest(column_acls.attnums) attnum
               WHERE has_column_privilege(current_user, c.oid, attnum, privilege))) as column_privileges,
-        -- Only for the few tables with a column-limited UPDATE contract.
+        -- Only for the few tables with a column-limited UPDATE, by contract or in fact.
         CASE WHEN c.relname IN (${sql.join(
           Object.keys(RUNTIME_UPDATE_COLUMNS).map((name) => sql`${name}`),
           sql`, `,
-        )}) THEN ARRAY(SELECT a.attname::text FROM pg_attribute a
+        )}) OR column_acls.attnums IS NOT NULL THEN ARRAY(SELECT a.attname::text FROM pg_attribute a
           WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
             AND has_column_privilege(current_user, c.oid, a.attnum, 'UPDATE')
           ORDER BY a.attname) END as update_columns

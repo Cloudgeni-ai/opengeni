@@ -3585,8 +3585,11 @@ Its cancellation signal also fences admission of queued per-file Git reads; alre
 `@opengeni/db` owns cross-service Postgres contracts, forward migrations, and
 runtime-role/RLS posture.
 Readiness is forward-compatible only for entirely unknown, securely shaped
-objects; named-object ACL, RLS and capability contracts remain exact. Unknown
-callable SECURITY DEFINER routines require a prior explicit binary contract.
+objects; named-object ACL, RLS and capability contracts remain exact. Migrations
+declare each runtime right in `opengeni_private.runtime_access_contract`; an
+unknown table with rights or a callable SECURITY DEFINER routine passes only when
+its row says exactly the same
+([declaring runtime access](migrations-expand-contract.md#declaring-runtime-access)).
 The explicit removed-feature retirement inventory additionally permits absent
 legacy tables while preserving their exact contracts when present; it does not
 authorize dropping live SQL dependencies. See

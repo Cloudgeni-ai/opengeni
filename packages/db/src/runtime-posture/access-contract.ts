@@ -1,0 +1,195 @@
+import { sql } from "drizzle-orm";
+import type { Database } from "../database";
+import { DECLARED_PRIVATE_ROUTINES, DECLARED_TARGET_TABLES } from "./declarations";
+import { DECLARED_PRIVATE_TABLES, RUNTIME_ACCESS_CONTRACT_TABLE } from "./private-tables";
+import { DECLARED_TARGET_ROUTINES, securelyShapedUnknownTable } from "./routine-privileges";
+import type {
+  RuntimeAccessDeclaration,
+  RuntimeDatabasePosture,
+  RuntimePrivateTablePosture,
+  RuntimeRoutinePosture,
+  RuntimeTablePosture,
+} from "./types";
+
+/**
+ * The rights the runtime role is meant to hold, as the migrations declare them
+ * (`opengeni_private.runtime_access_contract`, written by
+ * `opengeni_private.declare_runtime_access`). A row exists exactly when the
+ * runtime holds a right on that table or routine.
+ *
+ * Readiness uses it for one thing: an object newer than this binary may hold
+ * runtime rights only when its row says the same. Objects the binary knows keep
+ * their exact checks. {@link runtimeAccessContractDifferences} compares all of
+ * it with the catalog, for CI.
+ */
+
+type RuntimeAccessKey = Pick<RuntimeAccessDeclaration, "kind" | "schema" | "name">;
+type AnyTable = RuntimeTablePosture | RuntimePrivateTablePosture;
+type CatalogObjects = Pick<
+  RuntimeDatabasePosture,
+  "tables" | "privateTables" | "targetRoutines" | "privateRoutines"
+>;
+
+const TABLE_RIGHTS = [
+  "SELECT",
+  "INSERT",
+  "UPDATE",
+  "DELETE",
+  "TRUNCATE",
+  "REFERENCES",
+  "TRIGGER",
+] as const;
+
+export function runtimeAccessKey({ kind, schema, name }: RuntimeAccessKey): string {
+  return `${kind} ${schema}.${name}`;
+}
+
+/** Every right the runtime holds on a table; one on some columns only names them. */
+export function heldTableRights(table: AnyTable): string[] {
+  const updateColumns = "updateColumns" in table ? table.updateColumns : undefined;
+  return [
+    ...TABLE_RIGHTS.flatMap((right) => {
+      if (table[right.toLowerCase() as Lowercase<typeof right>]) return [right];
+      if (!table.columnPrivileges?.includes(right)) return [];
+      return [columnRight(right, right === "UPDATE" ? updateColumns : undefined)];
+    }),
+    ...(table.extraPrivileges ?? []),
+  ].sort();
+}
+
+function columnRight(right: string, columns: readonly string[] | undefined): string {
+  return `${right} (${columns ? [...columns].sort().join(", ") : "some columns"})`;
+}
+
+function declaredRights({ rights, updateColumns }: RuntimeAccessDeclaration): string[] {
+  return rights
+    .map((right) =>
+      right === "UPDATE" && updateColumns ? columnRight(right, updateColumns) : right,
+    )
+    .sort();
+}
+
+export function declaresExactly(
+  declaration: RuntimeAccessDeclaration | undefined,
+  held: readonly string[],
+): boolean {
+  return (declaration ? declaredRights(declaration) : []).join() === [...held].sort().join();
+}
+
+/** Each inspected object with its key in the contract and the rights the runtime holds. */
+function* catalogAccess(posture: CatalogObjects, targetSchema: string) {
+  const target = targetSchema === "opengeni_private" ? "opengeni_private" : "target";
+  const tables = [
+    [target, posture.tables, DECLARED_TARGET_TABLES],
+    ["opengeni_private", posture.privateTables, DECLARED_PRIVATE_TABLES],
+  ] as const;
+  for (const [schema, entries, known] of tables) {
+    for (const table of entries) {
+      const key = { kind: "table", schema, name: table.name } as const;
+      yield { key, known: known.has(table.name), held: heldTableRights(table), definer: false };
+    }
+  }
+  const routines = [
+    [target, posture.targetRoutines, DECLARED_TARGET_ROUTINES],
+    ["opengeni_private", posture.privateRoutines, DECLARED_PRIVATE_ROUTINES],
+  ] as const;
+  for (const [schema, entries, known] of routines) {
+    for (const routine of entries as readonly RuntimeRoutinePosture[]) {
+      // Migrations leave an extension's own functions alone.
+      if (routine.extensionMember) continue;
+      const key = { kind: "routine", schema, name: routine.name } as const;
+      yield {
+        key,
+        known: known.has(routine.name),
+        held: routine.execute ? ["EXECUTE"] : [],
+        definer: routine.securityDefiner,
+      };
+    }
+  }
+}
+
+/**
+ * The objects whose row readiness needs: tables this binary does not know with
+ * any runtime right, and SECURITY DEFINER routines it does not know that the
+ * runtime can execute. A SECURITY INVOKER routine gives the runtime nothing it
+ * does not hold already, so readiness asks for no row. Four private tables that
+ * no list here names are always among them: only their rows bound their rights.
+ */
+export function runtimeAccessNewerThanThisBinary(
+  posture: CatalogObjects,
+  targetSchema: string,
+): RuntimeAccessKey[] {
+  return [...catalogAccess(posture, targetSchema)]
+    .filter(({ key, known, held, definer }) => {
+      return !known && held.length > 0 && (key.kind === "table" || definer);
+    })
+    .map(({ key }) => key);
+}
+
+/** The contract's rows, or only those of `objects`. */
+export async function readRuntimeAccessContract(
+  db: Pick<Database, "execute">,
+  objects?: readonly RuntimeAccessKey[],
+): Promise<RuntimeAccessDeclaration[]> {
+  const wanted = objects
+    ? sql`join jsonb_to_recordset(${JSON.stringify(objects)}::jsonb)
+        as wanted(kind text, schema text, name text)
+        on wanted.kind = c.object_kind and wanted.schema = c.object_schema
+          and wanted.name = c.object_name`
+    : sql``;
+  const result = await db.execute(sql`
+    select c.object_kind as kind, c.object_schema as schema, c.object_name as name,
+      c.rights, c.update_columns as "updateColumns"
+    from opengeni_private.runtime_access_contract c
+    ${wanted}
+    order by c.object_kind, c.object_schema, c.object_name`);
+  return Array.from(result as unknown as RuntimeAccessDeclaration[]);
+}
+
+/**
+ * Why the contract table itself cannot be trusted: the runtime must be able to
+ * read it and nothing else, under forced row security, and its owner must be
+ * the owner of `sessions`. Rows count only when this is empty.
+ */
+export function untrustedRuntimeAccessContract(
+  posture: Pick<RuntimeDatabasePosture, "tables" | "privateTables">,
+  runtimeRole: string,
+): string | null {
+  const table = posture.privateTables.find(({ name }) => name === RUNTIME_ACCESS_CONTRACT_TABLE);
+  if (!table) return "runtime access contract is missing";
+  const owner = posture.tables.find(({ name }) => name === "sessions")?.owner;
+  if (
+    !securelyShapedUnknownTable(table, runtimeRole) ||
+    table.owner !== owner ||
+    heldTableRights(table).some((right) => right !== "SELECT")
+  ) {
+    return "runtime access contract has unsafe ownership, row security or runtime privileges";
+  }
+  return table.select ? null : "runtime role cannot read the runtime access contract";
+}
+
+/**
+ * Every difference between the contract and the catalog, both ways: a row for
+ * an object that does not exist, a right without its row, a row without its
+ * right. Empty on a migrated and provisioned database.
+ */
+export function runtimeAccessContractDifferences(
+  posture: CatalogObjects,
+  declarations: readonly RuntimeAccessDeclaration[],
+  targetSchema: string,
+): string[] {
+  const rows = new Map(declarations.map((row) => [runtimeAccessKey(row), row]));
+  const differences: string[] = [];
+  for (const { key, held } of catalogAccess(posture, targetSchema)) {
+    const label = runtimeAccessKey(key);
+    const row = rows.get(label);
+    rows.delete(label);
+    if (declaresExactly(row, held)) continue;
+    const listed = (rights: readonly string[]) => rights.join(", ") || "nothing";
+    differences.push(
+      `${label}: the runtime holds ${listed(held)}, its row says ${listed(row ? declaredRights(row) : [])}`,
+    );
+  }
+  for (const label of rows.keys()) differences.push(`${label}: has a row but does not exist`);
+  return differences.sort();
+}

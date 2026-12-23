@@ -117,6 +117,18 @@ export type RuntimePrivateTablePosture = {
   hasInheritance?: boolean | undefined;
 };
 
+/** One row of `opengeni_private.runtime_access_contract`. */
+export type RuntimeAccessDeclaration = {
+  kind: "table" | "routine";
+  /** `target` stands for the data schema, whatever it is called. */
+  schema: "target" | "opengeni_private";
+  /** A routine's name includes its argument types, as in the other inventories. */
+  name: string;
+  rights: string[];
+  /** With an UPDATE right: the only columns it covers, or null for all of them. */
+  updateColumns: string[] | null;
+};
+
 export type RuntimeDatabasePosture = {
   identity: RuntimeDatabaseIdentity;
   /** Privilege-bearing role relationships; exact PG16+ management-only grants are excluded. */
@@ -128,6 +140,8 @@ export type RuntimeDatabasePosture = {
   privateTables: RuntimePrivateTablePosture[];
   targetRoutines: RuntimeTargetRoutinePosture[];
   privateRoutines: RuntimeRoutinePosture[];
+  /** The declared rights of objects newer than this binary that hold any. */
+  runtimeAccessDeclarations?: RuntimeAccessDeclaration[];
   /** Separate owner-only schema: not part of the previous binary's runtime API inventory. */
   subscriptionOwnerRoutines?: RuntimeRoutinePosture[];
   sessionVariableSetAttachmentsCutoverPresent: boolean;

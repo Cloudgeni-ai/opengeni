@@ -111,16 +111,15 @@ const columnCheck =
 function referenceSql(text: string): string {
   expect(columnAclJoin.test(text)).toBe(true);
   expect(columnCheck.test(text)).toBe(true);
-  return text
-    .replace(columnAclJoin, "")
-    .replace(columnCheck, "WHERE has_any_column_privilege(current_user, c.oid, privilege))");
+  return text.replace(
+    columnCheck,
+    "WHERE has_any_column_privilege(current_user, c.oid, privilege))",
+  );
 }
 
 /** A weakened inventory that ignores column-level grants. */
 function tableOnlySql(text: string): string {
-  return text
-    .replace(columnAclJoin, "")
-    .replace(columnCheck, "WHERE has_table_privilege(current_user, c.oid, privilege))");
+  return text.replace(columnCheck, "WHERE has_table_privilege(current_user, c.oid, privilege))");
 }
 
 const canonical = (rows: postgres.Row[]) =>

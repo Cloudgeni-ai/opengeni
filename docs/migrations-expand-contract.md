@@ -260,8 +260,9 @@ use `packages/db/src/runtime-posture.ts`. Once this forward-compatible binary
 is the **previous production release**, an entirely unknown table in the data
 schema or `opengeni_private` may have SELECT, INSERT, UPDATE and DELETE grants when RLS is enabled,
 forced, active for the runtime role, has at least one policy, and the runtime
-does not own it, and it has no inheritance or partition relationship. Parent
-queries use the parent's ACL/RLS rather than a known child's contract, so these
+does not own it, and it has no inheritance or partition relationship. From
+2151 those grants must also be [declared](#declaring-runtime-access): the table
+needs a row with exactly the rights the runtime holds. Parent queries use the parent's ACL/RLS rather than a known child's contract, so these
 relationships require explicit compatibility review, even when the unknown
 child has no direct grants (a known parent still exposes it). TRUNCATE, REFERENCES,
 TRIGGER, MAINTAIN and other non-row privileges are never tolerated on unknown
@@ -280,9 +281,9 @@ contract. Definers must also have no catalog dependents in `pg_depend`: aggregat
 and other support-function callers can invoke them without checking the support
 function's EXECUTE grant. Missing dependency metadata fails closed. Runtime ownership always fails. A fixed
 search path and a non-runtime owner cannot prove an unknown definer's body
-safe: it could expose an owner capability or disable owner RLS. Introduce an
-explicit, reviewed compatibility-binary contract before granting EXECUTE on
-such a definer. The old private-routine catalog's implicit EXECUTE contract is
+safe: it could expose an owner capability or disable owner RLS. Its migration
+must [declare the access](#declaring-runtime-access), where a reviewer sees it,
+before the runtime may execute it. The old private-routine catalog's implicit EXECUTE contract is
 now frozen in `packages/db/src/runtime-posture-legacy-routines.json`; it is an
 inventory, not a provisioning grant list. Never regenerate it from a live
 database to silence findings. New named private capabilities need explicit
@@ -309,8 +310,52 @@ grant the previous binary still requires no longer takes the fleet out, but
 the release gates still catch it. Withhold and defer grants as described
 below.
 
-**A new definer the runtime must call takes two releases.** Create it without
-runtime EXECUTE, and register it in `RUNTIME_DEFINER_ROUTINES` and
+### Declaring runtime access
+
+`opengeni_private.runtime_access_contract` (2151) lists what the runtime role is
+meant to hold: one row per table or routine with a runtime right, in the data
+schema and in `opengeni_private`. A migration that gives, changes or takes a
+right says so in one call, which grants and records it together:
+
+```sql
+-- opengeni.migration_application_roles names the roles; the runner sets it.
+SELECT opengeni_private.declare_runtime_access(
+  'routine', 'opengeni_private.list_due_things_v1(integer)', '{EXECUTE}');
+SELECT opengeni_private.declare_runtime_access('table', 'things', '{SELECT,INSERT}');
+SELECT opengeni_private.declare_runtime_access(
+  'table', 'things', '{SELECT,UPDATE}', '{title,state}');            -- UPDATE of two columns only
+SELECT opengeni_private.declare_runtime_access('table', 'things', '{}'); -- before dropping it
+```
+
+The call replaces every right the application roles had on the object, and takes
+PUBLIC's. Run it as the last statement about the object: a right granted
+afterwards has no row. Never write to the table directly.
+
+Readiness reads the rows for one purpose: **objects newer than the running
+binary**. Such a table or `SECURITY DEFINER` routine may hold runtime rights only
+when its row names exactly those rights, and it still has to pass every
+structural check: for a table the secure shape above; for a definer the owner of
+`sessions` as its owner, no PUBLIC EXECUTE, a pinned `search_path` of trusted
+schemas, no trigger function and no catalog dependents. A row therefore never
+makes an unsafe object acceptable. Rows count only while the runtime can read the
+table and not write it. Objects the binary knows keep their exact checks in
+`packages/db/src/runtime-posture`, whatever their row says, so register a new
+object there too: that is what makes the next binary require it. An invoker
+routine lends the runtime nothing it does not hold, so readiness asks for no row,
+but it has one.
+
+`runtime-posture-compatibility-postgres.test.ts` compares the whole contract
+with the migrated catalog in both directions: a right without a row, a row
+without its right, other columns, and a row for an object that no longer exists
+all fail. It does not cover sequences, other schemas or an extension's own
+functions. The previous-release guard reads a call as a revoke followed by the
+grants it names.
+
+**A new definer the runtime must call takes one release** once the pinned
+production baseline contains 2151: create it, declare it and call it. While the
+pin is older, the previous binary does not read the contract and refuses the
+grant, so it still takes two. Create it without runtime EXECUTE, and register
+it in `RUNTIME_DEFINER_ROUTINES` and
 `DEFERRED_RUNTIME_PRIVATE_ROUTINES` so readiness accepts it with or without
 the grant. Code that calls it treats `insufficient_privilege` as "not yet".
 Once a binary that knows it is the previous release (the pinned baseline
