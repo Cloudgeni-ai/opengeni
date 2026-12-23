@@ -490,7 +490,9 @@ function registerComputerCollectionRoutes(
       throw sandboxComputeRefusal(error) ?? error;
     });
     if (acquired.role === "blocked" || acquired.role === "fenced") {
-      throw new ComputerSessionStateError("ComputerSession placement is transitioning; retry");
+      throw new ComputerSessionStateError("ComputerSession placement is transitioning; retry", {
+        rejectionReason: "controller_stale",
+      });
     }
     if (
       acquired.role === "spawner" ||
@@ -503,7 +505,9 @@ function registerComputerCollectionRoutes(
         computerSessionId,
         placement.placement,
       ).catch(() => undefined);
-      throw new ComputerSessionStateError("ComputerSession placement fence changed; retry");
+      throw new ComputerSessionStateError("ComputerSession placement fence changed; retry", {
+        rejectionReason: "controller_stale",
+      });
     }
     await renewSandboxProviderExpiration({
       backend: acquired.lease.backend as ApiRouteDeps["settings"]["sandboxBackend"],

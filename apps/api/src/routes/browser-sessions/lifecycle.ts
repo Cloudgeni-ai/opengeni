@@ -726,7 +726,9 @@ export function registerBrowserLifecycleRoutes(
     // A restarted controller's binding was cleared when its suspension failed;
     // the generation of that suspension still owns the working copy.
     if (retained ? retained.controllerGeneration !== controllerGeneration : expired.settleable) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+      throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+        rejectionReason: "controller_stale",
+      });
     }
     // Only a private profile has a working copy the controller can adopt.
     if (browserSessionStorageMode(record.session) !== "private_profile") {
@@ -922,7 +924,9 @@ export function registerBrowserLifecycleRoutes(
     });
     const binding = record.session.controller;
     if ((binding?.controllerGeneration ?? null) !== expired.controllerGeneration) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+      throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+        rejectionReason: "controller_stale",
+      });
     }
     if (binding) {
       browserAuthorityRoot(deps);

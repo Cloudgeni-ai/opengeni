@@ -541,6 +541,67 @@ backdated event timestamp. A call settling after a boundary is charged to the
 new window. Activation does not replay old ledger rows into these counters;
 do not promise complete allowance history from before the feature was enabled.
 
+## Checking balances against the ledger
+
+Usage is queued when it settles and folded into the balances about a second
+later (reads add what still waits, so limits hold meanwhile). Once an hour a
+control worker recomputes every workspace's balance from the credit ledger
+(`check_usage_allowance_balances_v1`, migration 2148) and compares:
+
+- what the counters hold from credit debits plus the queued debits, with the
+  workspace's ledger debits minus its refunded video debits;
+- the credit taken from the workspace's grants, with the credit its counters
+  say came from grants.
+
+The ledger is never summed from the start. Each workspace keeps where it stood
+an hour before its last check, and a check adds only the ledger rows since
+then, so its cost follows new usage and not the size of the ledger. The check
+is read-only for balances: it never repairs one.
+
+Limits of the check:
+
+- Balances are older than the check, so a workspace that existed when it first
+  ran starts from its balance at that moment. An error from before is not
+  found. Workspaces created later are compared from their first debit.
+- It checks workspace totals across all periods. It does not check which
+  period or member usage was counted for, because the ledger does not say.
+- Usage counted at list price has no ledger entry. The counters keep it apart
+  (`unbilled_used`), and the check leaves it out.
+- A ledger row whose transaction stays open for more than an hour before it
+  commits shows as drift.
+
+The control workers export:
+
+| Metric | Meaning |
+| --- | --- |
+| `opengeni_usage_allowance_drifted_workspaces` | Workspaces whose balance was wrong when last checked |
+| `opengeni_usage_allowance_drift_micros` | How far they are off in all, in USD micros |
+| `opengeni_usage_allowance_balance_round_age_seconds` | Time since every balance was last checked |
+| `opengeni_usage_allowance_oldest_pending_seconds` | Age of the oldest usage not folded yet |
+| `opengeni_usage_allowance_fold_duration_seconds` | Duration of one fold pass (histogram) |
+
+The first four are the same on every control worker, so aggregate them with
+`max`. They appear once a release grants the check to the runtime role: the
+release that adds it withholds the grant, because the release before it would
+refuse to start with a routine it does not know. Until then only the fold
+duration is exported.
+
+A round counts as done only when it checked every organization. One that
+cannot be checked, now or ever, therefore makes the round age grow until
+`OpenGeniUsageAllowanceCheckStalled` fires after three hours. The database log
+names it (`usage allowance balance check of organization … failed`).
+
+When `OpenGeniUsageAllowanceDrift` fires, the control worker's log names each
+workspace the first time it goes wrong. Read its row in
+`opengeni_private.usage_allowance_balance_checks`: `used_drift` is counted
+minus expected, so a negative value means usage is missing from the balance
+and a positive one that it was counted twice, some time between the previous
+check and `drifted_since`. Correct the period's row in
+`workspace_allowance_counters` (and the member's, if known) by that amount;
+the next check then clears the drift by itself. To accept a balance as it is
+instead, delete the workspace's row in `usage_allowance_balance_checks`: the
+next check of a workspace older than the check starts over from its balance.
+
 ## Recipe: a fraction-only browser meter
 
 The packaged [session proxy](product-integration.md#default-integration-the-full-conversation)

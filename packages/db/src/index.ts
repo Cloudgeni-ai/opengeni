@@ -545,6 +545,7 @@ export * from "./organization-instruction-policies";
 export * from "./company-profile";
 export * from "./company-profile-agent-policy";
 export * from "./workspace-learning-policy";
+export * from "./usage-allowance-balance-check";
 export * from "./usage-allowances";
 export * from "./governed-learning-evaluator";
 export * from "./slack-task-policy";
