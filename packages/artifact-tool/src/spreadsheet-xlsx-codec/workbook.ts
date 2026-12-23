@@ -1,7 +1,8 @@
 import type ExcelJS from "exceljs";
 import { sha256Hex } from "@opengeni/contracts/values";
 import { Workbook, type Worksheet } from "../spreadsheet";
-import { formatCellAddress, formatRangeAddress } from "../spreadsheet-address";
+import { formatCellAddress, formatRangeAddress, parseCellAddress } from "../spreadsheet-address";
+import { translateFormula } from "../spreadsheet-formula";
 import type { CellValue } from "../spreadsheet-types";
 import { applyCellFormat, importCellFormat } from "./cell-format";
 import { exportCellValue, formulaResultForExcel, normalizeFormula } from "./cell-values";
@@ -36,7 +37,8 @@ export function importWorkbook(
   workbook.transact(() => {
     for (const sourceSheet of source.worksheets) {
       const worksheet = workbook.worksheets.add(sourceSheet.name);
-      const view = sourceSheet.views[0];
+      // A sheet without a sheetViews part has no views at runtime, not an empty list.
+      const view = (sourceSheet.views as ExcelJS.Worksheet["views"] | null)?.[0];
       worksheet.showGridLines = view?.showGridLines ?? true;
       if (view?.state === "frozen") {
         if (view.ySplit) worksheet.freezePanes.freezeRows(view.ySplit);
@@ -56,7 +58,7 @@ export function importWorkbook(
       sourceSheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
         row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
           const value = importCellValue(cell.value);
-          const formula = formulaOf(cell.value);
+          const formula = formulaOf(cell.value) ?? sharedFormulaOf(sourceSheet, cell);
           worksheet.setCell(
             rowNumber - 1,
             columnNumber - 1,
@@ -190,8 +192,21 @@ function importCellValue(value: ExcelJS.CellValue): CellValue {
 function formulaOf(value: ExcelJS.CellValue): string | null {
   if (!value || typeof value !== "object") return null;
   if ("formula" in value && value.formula) return normalizeFormula(value.formula);
-  if ("sharedFormula" in value && value.formula) return normalizeFormula(value.formula);
   return null;
+}
+
+/**
+ * A filled-down formula: the file writes it once, on the range's first cell,
+ * and every other cell only names that cell.
+ */
+function sharedFormulaOf(sheet: ExcelJS.Worksheet, cell: ExcelJS.Cell): string | null {
+  const value = cell.value;
+  if (!value || typeof value !== "object" || !("sharedFormula" in value)) return null;
+  const { row, col } = parseCellAddress(value.sharedFormula);
+  const first = sheet.findCell(row + 1, col + 1);
+  const formula = first ? formulaOf(first.value) : null;
+  if (!first || !formula) return null;
+  return translateFormula(formula, Number(cell.row) - row - 1, Number(cell.col) - col - 1);
 }
 
 function exportComments(workbook: Workbook, worksheet: Worksheet, target: ExcelJS.Worksheet): void {

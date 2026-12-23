@@ -162,7 +162,7 @@ test("a record key or file name holding NUL is a validation error", async () => 
     sizeBytes: 1,
     sha256: "a".repeat(64),
     objectKey: "bad-values/file",
-    scope: "site" as const,
+    scope: "shared" as const,
   };
   expect(await failure(store.insertFile(caller, file, { limits }))).toStartWith("validation:");
 });

@@ -331,10 +331,10 @@ export function referencesInFormula(formula: string): FormulaReference[] {
 export function translateFormula(formula: string, rowDelta: number, colDelta: number): string {
   assertFormulaByteLimit(formula, DEFAULT_FORMULA_LIMITS.maxFormulaBytes);
   const translated = mapFormulaCode(formula, (code) =>
-    code.replace(
-      /(^|[^A-Za-z0-9_.])((?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?![A-Za-z0-9_.(])/g,
+    translateWholeLines(code, rowDelta, colDelta).replace(
+      /(^|[^A-Za-z0-9_.[])((?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?![A-Za-z0-9_.(])/g,
       (
-        _full,
+        full,
         leading: string,
         sheetPrefix: string | undefined,
         absoluteCol: string,
@@ -342,6 +342,7 @@ export function translateFormula(formula: string, rowDelta: number, colDelta: nu
         absoluteRow: string,
         rowText: string,
       ) => {
+        if (!isColumnName(colName)) return full;
         const col = columnNameToIndex(colName);
         const row = Number(rowText) - 1;
         const nextCol = absoluteCol ? col : col + colDelta;
@@ -360,6 +361,37 @@ export function translateFormula(formula: string, rowDelta: number, colDelta: nu
   );
   assertFormulaByteLimit(translated, DEFAULT_FORMULA_LIMITS.maxFormulaBytes);
   return translated;
+}
+
+/** `YTD1` looks like a cell but is past the last column (`XFD`), so it is a defined name. */
+function isColumnName(letters: string): boolean {
+  return letters.length < 3 || letters.toUpperCase() <= "XFD";
+}
+
+/** Move whole-column (`A:C`) and whole-row (`1:3`) references. */
+function translateWholeLines(code: string, rowDelta: number, colDelta: number): string {
+  return code.replace(
+    /(^|[^A-Za-z0-9_.$'[])(?:(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*):(\$?)([1-9]\d*))(?![A-Za-z0-9_.$(!:])/g,
+    (full, leading: string, ...groups: Array<string | undefined>) => {
+      const [startColLock, startCol, endColLock, endCol, startRowLock, startRow, endRowLock] =
+        groups;
+      if (startCol && endCol) {
+        if (!isColumnName(startCol) || !isColumnName(endCol)) return full;
+        const start = columnNameToIndex(startCol) + (startColLock ? 0 : colDelta);
+        const end = columnNameToIndex(endCol) + (endColLock ? 0 : colDelta);
+        if (Math.min(start, end) < 0 || Math.max(start, end) >= EXCEL_MAX_COLUMNS) {
+          return `${leading}#REF!`;
+        }
+        return `${leading}${startColLock}${columnIndexToName(start)}:${endColLock}${columnIndexToName(end)}`;
+      }
+      const start = Number(startRow) + (startRowLock ? 0 : rowDelta);
+      const end = Number(groups[7]) + (endRowLock ? 0 : rowDelta);
+      if (Math.min(start, end) < 1 || Math.max(start, end) > EXCEL_MAX_ROWS) {
+        return `${leading}#REF!`;
+      }
+      return `${leading}${startRowLock}${start}:${endRowLock}${end}`;
+    },
+  );
 }
 
 export function formulaFromR1C1(formula: string, anchor: CellAddress): string {

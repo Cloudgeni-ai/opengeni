@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import ExcelJS from "exceljs";
 
 import {
   SpreadsheetFidelityError,
@@ -13,6 +14,19 @@ describe("XLSX codec", () => {
     const imported = await SpreadsheetFile.importXlsx(exported);
     expect(imported.worksheets.items.map((sheet) => sheet.name)).toEqual(["Sheet1"]);
     expect([...imported.worksheets.getItem("Sheet1").cellEntries()]).toEqual([]);
+  });
+
+  test("imports filled-down formulas as formulas, from a sheet without a view", async () => {
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    for (let row = 1; row <= 4; row += 1) sheet.getCell(`A${row}`).value = row;
+    sheet.fillFormula("B1:B4", "A1*2", [2, 4, 6, 8]);
+    const bytes = new Uint8Array(await source.xlsx.writeBuffer());
+
+    const imported = await SpreadsheetFile.importXlsx(new Blob([bytes]));
+    const range = imported.worksheets.getItem("S").getRange("B1:B4");
+    expect(range.formulas).toEqual([["=A1*2"], ["=A2*2"], ["=A3*2"], ["=A4*2"]]);
+    expect(range.values).toEqual([[2], [4], [6], [8]]);
   });
 
   test("round-trips formulas, styles, structure, tables, validation, and images", async () => {

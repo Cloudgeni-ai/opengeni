@@ -132,6 +132,12 @@ describe("spreadsheet formulas", () => {
       "=B2+$B$1+D$1+$D2+\"A1\"+'O''Brien'!F6",
     );
     expect(translateFormula("=XFD1", 0, 1)).toBe("=#REF!");
+    expect(translateFormula("=SUM(A:A)+SUM($B:C)+SUM(S!2:$3)+SUM(A1:B2)", 1, 1)).toBe(
+      "=SUM(B:B)+SUM($B:D)+SUM(S!3:$3)+SUM(B2:C3)",
+    );
+    expect(translateFormula("=SUM(Jan:Mar!A1)", 1, 0)).toBe("=SUM(Jan:Mar!A2)");
+    expect(translateFormula("=YTD1+A1", 1, 0)).toBe("=YTD1+A2");
+    expect(translateFormula("=SUM(Table1[Q1])+'Q1'!A1", 1, 0)).toBe("=SUM(Table1[Q1])+'Q1'!A2");
 
     const doubleQuotedSheet = `='A"B'!A1&"A1"`;
     expect(referencesInFormula(doubleQuotedSheet)).toEqual([
