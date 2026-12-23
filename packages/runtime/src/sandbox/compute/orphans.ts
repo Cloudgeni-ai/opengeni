@@ -169,8 +169,8 @@ function inUseBatches(
  * `named` decides from Opengeni's own records (the enrollment is active and its
  * group's lease holds this box, or a creator is still working on the group). A
  * sandbox younger than the settle window is left alone, because its create may
- * not have committed yet. With `inUse`, most sandboxes are passed over on one
- * read per batch instead. That read only ever leaves a sandbox alone until the
+ * not have committed yet. With `inUse`, most sandboxes of a workspace with
+ * several are passed over on one read per batch instead. That read only ever leaves a sandbox alone until the
  * next pass: whatever it does not vouch for, and every sandbox of a batch whose
  * read failed, gets the exact checks just before anything is done to it.
  * Orphans are handled a few at a time; once `signal`
@@ -184,8 +184,8 @@ export async function sweepComputeOrphans(input: {
   /** This deployment's gateway URL, stamped on every sandbox it creates. */
   gateway: string;
   /**
-   * Which of these sandboxes (one workspace's, at most
-   * COMPUTE_ORPHAN_SWEEP_BATCH) the records name and a chat still uses, by id:
+   * Which of these sandboxes (one workspace's, two to
+   * COMPUTE_ORPHAN_SWEEP_BATCH of them) the records name and a chat still uses, by id:
    * those `named` answers true for and `endIfUnused` would leave alone.
    */
   inUse?(
@@ -246,7 +246,8 @@ export async function sweepComputeOrphans(input: {
   const batches = inUse ? inUseBatches(candidates) : undefined;
   const knownInUse = async (identity: ComputeSandboxIdentity): Promise<boolean> => {
     const batch = batches?.get(identity.sandboxId);
-    if (!batch || !inUse) return false;
+    // One sandbox alone gains nothing: its exact checks cost as little.
+    if (!batch || !inUse || batch.identities.length < 2) return false;
     batch.answer ??= inUse(identity.workspaceId, batch.identities).then(
       (ids) => new Set(ids),
       () => null,

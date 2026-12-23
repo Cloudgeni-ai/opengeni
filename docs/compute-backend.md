@@ -164,6 +164,11 @@ skips sandbox enrollments, and machine routes list machines only.
   enrollment id in the lease envelope's `sessionState.providerState`, where
   the worker writes the provider state) or is warming, since a creator may be
   about to commit it (`computeSandboxNamed`).
+  Most sandboxes are in use, so for a workspace with several the sweep first
+  reads up to 200 of them together (`computeSandboxesInUse`) and passes over
+  those the records name and a chat still uses. That read is never evidence of
+  an orphan: every other sandbox, and every one of a batch whose read failed,
+  gets the exact checks just before anything is done to it.
   The control service's own inventory is the record, so nothing is lost when Opengeni's
   rows go: a failed revoke deletes nothing, and a failed delete leaves a listed
   sandbox for the next pass. The sweep handles eight orphans at a time and

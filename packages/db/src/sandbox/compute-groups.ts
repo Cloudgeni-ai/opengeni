@@ -289,6 +289,11 @@ export async function computeSandboxesInUse(
     withWorkspaceRls(boundedDb, input.workspaceId, async (scopedDb) => {
       // The tenancy lock is held: the statement below gets only the time left.
       await limit(scopedDb);
+      // Index lookups by id whatever the values: keep one plan per connection.
+      // Left to choose, PostgreSQL would plan each small page again.
+      await scopedDb.execute(
+        sql`select pg_catalog.set_config('plan_cache_mode', 'force_generic_plan', true)`,
+      );
       const rows = await rawRows<{ sandbox_id: string }>(
         scopedDb,
         sql`select candidate.sandbox_id
@@ -320,6 +325,8 @@ export async function computeSandboxesInUse(
  * action at least {@link ARCHIVED_CHAT_SANDBOX_KEPT_SECONDS} ago or stored by
  * the idle archiver, a sub-chat with its root, and none with work under way.
  * False for a group no chat names. Migration 1404's inventory repeats it.
+ * `offset 0` keeps PostgreSQL from planning each correlated EXISTS a second
+ * time as a hashed scan of the whole workspace, which is never used here.
  */
 function sandboxGroupOnlyOfArchivedChatsSql(input: {
   workspaceId: string;
@@ -337,6 +344,7 @@ function sandboxGroupOnlyOfArchivedChatsSql(input: {
       select 1 from sessions chat
       where chat.workspace_id = ${input.workspaceId}
         and chat.sandbox_group_id = ${input.sandboxGroupId}
+      offset 0
     ) and not exists (
       select 1 from sessions chat
       left join sessions root
@@ -352,6 +360,7 @@ function sandboxGroupOnlyOfArchivedChatsSql(input: {
             or (root.id is not null and ${archived(root)})
           )
         )
+      offset 0
     ))`;
 }
 
