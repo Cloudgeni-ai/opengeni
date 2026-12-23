@@ -110,6 +110,41 @@ describe("useSession", () => {
     await hook.unmount();
   });
 
+  test("a rename started through the previous conversation's callback is still sent", async () => {
+    const otherSessionId = "33333333-3333-4333-8333-333333333333";
+    const renamed: Array<[string, string | undefined]> = [];
+    const client = fakeClient({
+      getSession: async (_workspaceId, sessionId) => ({
+        ...serverSession,
+        id: sessionId,
+        title: "Untouched",
+      }),
+      updateSession: async (_workspaceId, sessionId, update) => {
+        renamed.push([sessionId, update.title]);
+        return { ...serverSession, id: sessionId, title: update.title ?? null };
+      },
+    });
+    const hook = await renderHook(
+      (sessionId: string) =>
+        useSession(sessionId, { client, workspaceId: WORKSPACE_ID, events: [] }),
+      SESSION_ID as string,
+    );
+    await flush();
+    const renamePrevious = hook.result.current.updateTitle;
+    await hook.rerender(otherSessionId);
+    await flush();
+
+    let result: { id: string; title?: string | null } | null = null;
+    await actRun(async () => {
+      result = await renamePrevious("Saved late");
+    });
+    expect(renamed).toEqual([[SESSION_ID, "Saved late"]]);
+    expect(result).toMatchObject({ id: SESSION_ID, title: "Saved late" });
+    expect(hook.result.current.session).toMatchObject({ id: otherSessionId, title: "Untouched" });
+    expect(hook.result.current.updating).toBe(false);
+    await hook.unmount();
+  });
+
   test("cancels its session detail read when the hook unmounts", async () => {
     let requestSignal: AbortSignal | undefined;
     const client = fakeClient({

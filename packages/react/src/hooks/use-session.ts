@@ -257,11 +257,7 @@ export function useSession(
       if (!sessionId) {
         return null;
       }
-      const result = await run(() => client.updateSession(workspaceId, sessionId, { title }));
-      if (result) {
-        setOverride(result);
-      }
-      return result;
+      return await run(() => client.updateSession(workspaceId, sessionId, { title }), setOverride);
     },
     [client, workspaceId, sessionId, run],
   );

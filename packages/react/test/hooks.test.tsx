@@ -2077,7 +2077,8 @@ describe("useGoal", () => {
 
       await flushing(async () => {
         finish();
-        await pending;
+        const result = await pending;
+        if (action === "pause") expect(result).toMatchObject({ status: "paused" });
       });
       expect(hook.result.current.goal?.text).toBe("second goal");
       expect(hook.result.current.isActive).toBe(true);
