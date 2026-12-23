@@ -278,6 +278,11 @@ export {
   type SubscriptionCoreServingConnection,
 } from "./subscription-core/catalog";
 export { SubscriptionCoreError } from "./subscription-core/errors";
+export {
+  SUBSCRIPTION_MODEL_CATALOG_KNOWN_MODEL_MS,
+  subscriptionModelListNames,
+  subscriptionTurnCatalogEntries,
+} from "./subscription-core/known-model-list";
 export * from "./subscription-usage-pool";
 export * from "./subscription-pool-notices";
 export type { SubscriptionCoreProvider } from "./subscription-core/provider";

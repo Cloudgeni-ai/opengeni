@@ -7,6 +7,7 @@ import {
   subscriptionCoreCodexConnectionAllowsModel,
   recordSubscriptionCoreCodexModelCatalog,
   SUBSCRIPTION_MODEL_CATALOG_TTL_MS,
+  subscriptionModelListNames,
   type CodexCredentialTokenSnapshot,
   type Database,
   type SubscriptionCoreCodexServingConnection,
@@ -301,30 +302,57 @@ async function readCoreConnectionCatalogForDisplay(
  * the union of another account's entitlements. Failed reads remain unknown.
  * Personal credentials require an accepted-turn lease and are not probed by
  * this workspace reader; their proven refusals remain model cooldowns.
+ *
+ * A turn that names what it needs (`wanted`) does not wait for lists that
+ * could not change where it goes: when every account's latest list named it
+ * within the last hour, the turn is placed on those (`subscriptionModelListNames`)
+ * and the lists that are due are read again beside it. A list without the model
+ * proves nothing once it is due, so then the turn waits for the current ones.
  */
 export async function refreshCoreCodexModelEntitlements(
   db: Database,
   settings: Settings,
   context: WorkspaceCodexCatalogContext,
   deps: CatalogDependencies = defaultCatalogDependencies(),
-  options: { refreshCredentials?: boolean } = {},
+  options: {
+    refreshCredentials?: boolean;
+    /** The catalog entries the turn needs (`subscriptionTurnCatalogEntries`). */
+    wanted?: readonly string[] | null;
+    /** A refresh of the same lists that is already running. */
+    running?: Promise<unknown> | undefined;
+  } = {},
 ): Promise<number> {
   const idleExpiry = Date.now() + CATALOG_CACHE_MS;
-  const connections = await deps.listServing(db, context);
-  const observations = await Promise.all(
-    connections
-      .filter((connection) => connection.ownership === "shared")
-      .map((connection) =>
-        loadCoreConnectionCatalog(
-          db,
-          settings,
-          context,
-          connection,
-          deps,
-          options.refreshCredentials !== false,
-        ),
-      ),
-  );
+  const load = (connection: SubscriptionCoreCodexServingConnection) =>
+    loadCoreConnectionCatalog(
+      db,
+      settings,
+      context,
+      connection,
+      deps,
+      options.refreshCredentials !== false,
+    );
+  const listShared = async () =>
+    (await deps.listServing(db, context)).filter((connection) => connection.ownership === "shared");
+  let connections = await listShared();
+  const { wanted, running } = options;
+  if (wanted?.length) {
+    const now = Date.now();
+    const known = connections.every(({ modelCatalog }) =>
+      subscriptionModelListNames(modelCatalog, wanted, now),
+    );
+    if (known) {
+      // Never rejects, records what it reads, and is shared with other turns.
+      const due = connections.filter(({ modelCatalog }) => modelCatalog!.expiresAt <= now);
+      for (const connection of due) void load(connection);
+      return due.length > 0 ? now : idleExpiry;
+    }
+  }
+  if (running) {
+    await Promise.allSettled([running]);
+    connections = await listShared();
+  }
+  const observations = await Promise.all(connections.map(load));
   // A draft hint may suppress later hints only while the facts it reused
   // remain fresh, not for another full TTL starting at the hint itself.
   return Math.min(idleExpiry, ...observations.map((observation) => observation.expiresAt));
