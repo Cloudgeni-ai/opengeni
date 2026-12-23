@@ -433,6 +433,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/sessions/turn-settlement.ts",
   "packages/db/src/sessions/turn-startup-milestones.ts",
   "packages/db/src/sessions/turns.ts",
+  "packages/db/src/sessions/update-refusal.ts",
   "packages/db/src/sessions/work-peek.ts",
   "packages/db/src/sessions/work-reconciliation.ts",
   "packages/db/src/sessions/workflow-wake-delivery.ts",
