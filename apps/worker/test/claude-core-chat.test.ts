@@ -1324,7 +1324,7 @@ describe("Claude custody edge paths on the core", () => {
 
   describe("a response in durable history settles with the next reservation", () => {
     const request = (n: number) => ({ requestId: `request-${n}`, transportAttempt: 1 });
-    const lane = (reserve?: () => Promise<void>) => {
+    const lane = (reserve?: () => Promise<void>, settle?: () => Promise<void>) => {
       const reserved: unknown[] = [];
       const settled: string[] = [];
       const requests = createCoreSubscriptionRequests({
@@ -1334,6 +1334,7 @@ describe("Claude custody edge paths on the core", () => {
           return { operationId: `operation-${sent.requestId}` };
         },
         settle: async ({ operationId }) => {
+          await settle?.();
           settled.push(operationId);
         },
         displayName: "Claude",
@@ -1380,7 +1381,7 @@ describe("Claude custody edge paths on the core", () => {
       expect(reserved).toHaveLength(2);
     });
 
-    test("not when that reservation is refused: the checkpoint still settles it", async () => {
+    test("on its own when that reservation is refused", async () => {
       let refuse = false;
       const { requests, settled } = lane(async () => {
         if (refuse) throw new Error("refused");
@@ -1389,7 +1390,36 @@ describe("Claude custody edge paths on the core", () => {
       requests.settleAnsweredWithNextRequest();
       refuse = true;
       await expect(requests.reserve(request(2))).rejects.toThrow("refused");
+      expect(settled).toEqual(["operation-request-1"]);
+      expect(requests.canRecover()).toBe(true);
+    });
+
+    test("not when a reservation is refused before its history is written", async () => {
+      let refuse = false;
+      const { requests, settled } = lane(async () => {
+        if (refuse) throw new Error("refused");
+      });
+      await answer(requests, 1);
+      refuse = true;
+      await expect(requests.reserve(request(2))).rejects.toThrow("refused");
+      expect(settled).toEqual([]);
       expect(requests.canRecover()).toBe(false);
+    });
+
+    test("later, at the checkpoint, when that write fails: the refusal stays the reported error", async () => {
+      let broken = false;
+      const fail = async () => {
+        if (broken) throw new Error("settle write failed");
+      };
+      const { requests, settled } = lane(async () => {
+        if (broken) throw new Error("refused");
+      }, fail);
+      await answer(requests, 1);
+      requests.settleAnsweredWithNextRequest();
+      broken = true;
+      await expect(requests.reserve(request(2))).rejects.toThrow("refused");
+      expect(requests.canRecover()).toBe(false);
+      broken = false;
       await requests.checkpoint();
       expect(settled).toEqual(["operation-request-1"]);
       expect(requests.canRecover()).toBe(true);

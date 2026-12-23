@@ -93,6 +93,20 @@ export function createCoreSubscriptionRequests(deps: CoreSubscriptionRequestsDep
   let lastResponseAt: number | null = null;
   const key = (request: SubscriptionCoreRequestIdentity) =>
     JSON.stringify([request.requestId, request.transportAttempt]);
+  // The next request that would have settled these is not coming. One whose
+  // write fails stays pending, as after a failed checkpoint; the failure that
+  // stopped the next request is the one to report.
+  const settleAnswered = async (): Promise<void> => {
+    for (const [id, pending] of requests) {
+      if (!pending.historyCommitted) continue;
+      try {
+        await deps.settle({ operationId: pending.operationId, outcome: "response_received" });
+        requests.delete(id);
+      } catch {
+        // Still reserved.
+      }
+    }
+  };
   return {
     async reserve(request: SubscriptionCoreRequestIdentity): Promise<void> {
       const answered = [...requests].filter(([, pending]) => pending.historyCommitted);
@@ -124,6 +138,7 @@ export function createCoreSubscriptionRequests(deps: CoreSubscriptionRequestsDep
           uncertain = true;
           admissionRefused = true;
         }
+        await settleAnswered();
         throw error;
       } finally {
         reserving = false;
@@ -175,14 +190,18 @@ export function createCoreSubscriptionRequests(deps: CoreSubscriptionRequestsDep
     /**
      * The history of every response received so far is durable: the next
      * reservation settles them in its own commit. Until then they stay
-     * pending, exactly as while the tools of a response run, and a path that
-     * sends no further request settles them with `checkpoint()`.
+     * pending, exactly as while the tools of a response run. When the next
+     * request does not come, they are settled by `checkpoint()` at the end of
+     * the turn, by the refused reservation itself, or, if a check stopped the
+     * request before its reservation, by `settleAnswered()`.
      */
     settleAnsweredWithNextRequest(): void {
       for (const request of requests.values()) {
         if (request.responseReceived) request.historyCommitted = true;
       }
     },
+    /** Settle what the next reservation would have settled; never throws. */
+    settleAnswered,
     /** Call only AFTER the response/history writer has committed durably. */
     async checkpoint(): Promise<void> {
       for (const [id, request] of requests) {

@@ -5,7 +5,10 @@ import {
 } from "@opengeni/db";
 import { ModelStepHandover } from "@opengeni/runtime";
 import { ensureRunAllowedBetweenModelCalls } from "../admission";
-import { settleAnsweredWithNextSubscriptionRequest } from "../subscription-core-placed";
+import {
+  settleAnsweredSubscriptionRequests,
+  settleAnsweredWithNextSubscriptionRequest,
+} from "../subscription-core-placed";
 import type { TurnStream } from "./turn-stream";
 
 export async function revalidateModelCallAdmission(
@@ -70,31 +73,38 @@ export async function revalidateModelCallAdmission(
   ]);
   const [pendingSteer, pendingAddition] = await waiting;
   if (history.status === "rejected") throw history.reason;
+  // Only now: a response counts as settled once its history is durable.
   settleAnsweredWithNextSubscriptionRequest(providerTurn);
-  if (usage.status === "rejected") throw usage.reason;
-  run.creditPolicyRevision = usage.value;
-  if (pendingSteer.status === "rejected") throw pendingSteer.reason;
-  // The Steer read ran alongside the slower checks, so the watch may have
-  // seen a Steer committed after it. Such a watch is not proof of a
-  // withdrawn Steer: read again before re-arming it, or the request would
-  // go out unpreemptible and the Steer would wait a whole further step.
-  const steerPending =
-    pendingSteer.value ||
-    (checkSteer &&
-      run.steerWatch?.signal().aborted === true &&
-      (await hasPendingSteerForTurn(db, runningTurn)));
-  if (steerPending) {
-    // The request has not left the worker. The SDK finishes the run at
-    // this boundary after delivering every event of the completed step.
-    run.steerHandover = true;
-    throw new ModelStepHandover("steer");
-  }
-  if (pendingAddition.status === "rejected") throw pendingAddition.reason;
-  if (pendingAddition.value) {
-    // Same boundary as a Steer, but the turn keeps going: the waiting
-    // messages are appended to its history and the next request reads them.
-    run.additionHandover = true;
-    throw new ModelStepHandover("addition");
+  try {
+    if (usage.status === "rejected") throw usage.reason;
+    run.creditPolicyRevision = usage.value;
+    if (pendingSteer.status === "rejected") throw pendingSteer.reason;
+    // The Steer read ran alongside the slower checks, so the watch may have
+    // seen a Steer committed after it. Such a watch is not proof of a
+    // withdrawn Steer: read again before re-arming it, or the request would
+    // go out unpreemptible and the Steer would wait a whole further step.
+    const steerPending =
+      pendingSteer.value ||
+      (checkSteer &&
+        run.steerWatch?.signal().aborted === true &&
+        (await hasPendingSteerForTurn(db, runningTurn)));
+    if (steerPending) {
+      // The request has not left the worker. The SDK finishes the run at
+      // this boundary after delivering every event of the completed step.
+      run.steerHandover = true;
+      throw new ModelStepHandover("steer");
+    }
+    if (pendingAddition.status === "rejected") throw pendingAddition.reason;
+    if (pendingAddition.value) {
+      // Same boundary as a Steer, but the turn keeps going: the waiting
+      // messages are appended to its history and the next request reads them.
+      run.additionHandover = true;
+      throw new ModelStepHandover("addition");
+    }
+  } catch (error) {
+    // No request follows whose reservation would settle the last response.
+    await settleAnsweredSubscriptionRequests(providerTurn);
+    throw error;
   }
   // The watch noticed a Steer that, read again just now, no longer waits
   // (withdrawn, or the automation run that steered was paused). Listen

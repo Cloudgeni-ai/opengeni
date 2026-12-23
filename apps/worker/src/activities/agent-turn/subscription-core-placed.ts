@@ -39,6 +39,13 @@ export function settleAnsweredWithNextSubscriptionRequest(
   placedSubscriptionCore(providerTurn)?.core.requests?.settleAnsweredWithNextRequest();
 }
 
+/** That next request was stopped before its reservation: settle the response now. */
+export async function settleAnsweredSubscriptionRequests(
+  providerTurn: SubscriptionCorePlacedFields,
+): Promise<void> {
+  await placedSubscriptionCore(providerTurn)?.core.requests?.settleAnswered();
+}
+
 /**
  * Admit a model request and load its credential beside the admission instead
  * of after it. The request's reservation, its last step before the wire,
