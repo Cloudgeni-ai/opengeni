@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
 import { nestedPostgresSqlState } from "../persistence-errors";
+import { sent } from "../sent-together";
 import { lockSiteRuntimeAdmission } from "../site-runtime-admission";
 import { SessionControlInvariantError } from "./errors";
 import type { WorkspaceControlLockMode, WorkspaceControlRow } from "./types";
@@ -167,15 +168,52 @@ export async function lockWorkspaceInferenceControl(
   // Keep the Site conversation -> control -> session order on those paths too.
   await lockSiteRuntimeAdmission(db, workspaceId);
   const budget = lockBudgetFor(options);
+  if (!budget && mode !== "none") return await sendWorkspaceControlLock(db, workspaceId, mode);
+  // A budgeted lock sets lock_timeout per step and stays sequential.
   const [prior] = budget
     ? await db.execute<{ value: string }>(sql`select current_setting('lock_timeout') as value`)
     : [];
-  const advisoryLock = (advisoryMode: "share" | "update") =>
-    db.execute(
-      sql`select ${advisoryLockFunction(advisoryMode)}(hashtextextended(${`workspace-control:${workspaceId}`}, 0))`,
+  if (mode !== "none") {
+    await boundedLockStep(db, workspaceId, budget, () =>
+      workspaceControlAdvisoryLock(db, workspaceId, mode),
     );
-  const rowLock = () =>
-    db.execute<WorkspaceControlRow>(sql`
+  }
+  const rows = await boundedLockStep(db, workspaceId, budget, () =>
+    workspaceControlRowLock(db, workspaceId, mode),
+  );
+  if (budget) {
+    await db.execute(sql`select set_config('lock_timeout', ${prior?.value ?? "0"}, true)`);
+  }
+  return requiredWorkspaceControl(workspaceId, rows);
+}
+
+/**
+ * Sends the advisory lock and then the row lock before it returns. The server
+ * runs them in this order, so the row lock is requested only once the advisory
+ * lock is held.
+ */
+export function sendWorkspaceControlLock(
+  db: Database,
+  workspaceId: string,
+  mode: "share" | "update",
+): Promise<WorkspaceControlRow> {
+  const advisory = sent(workspaceControlAdvisoryLock(db, workspaceId, mode));
+  const row = sent(workspaceControlRowLock(db, workspaceId, mode));
+  return sent(advisory.then(async () => requiredWorkspaceControl(workspaceId, await row)));
+}
+
+function workspaceControlAdvisoryLock(db: Database, workspaceId: string, mode: "share" | "update") {
+  return db.execute(
+    sql`select ${advisoryLockFunction(mode)}(hashtextextended(${`workspace-control:${workspaceId}`}, 0))`,
+  );
+}
+
+function workspaceControlRowLock(
+  db: Database,
+  workspaceId: string,
+  mode: WorkspaceControlLockMode,
+) {
+  return db.execute<WorkspaceControlRow>(sql`
       select
         workspace_id as "workspaceId",
         account_id as "accountId",
@@ -192,21 +230,12 @@ export async function lockWorkspaceInferenceControl(
       where workspace_id = ${workspaceId}
       ${lockClause(mode)}
     `);
-  let rows: WorkspaceControlRow[];
-  if (mode !== "none" && !budget) {
-    // Send both on the transaction-pinned connection without waiting for the
-    // advisory lock's reply. The server runs them in this order, so the row
-    // lock is still requested only after the advisory lock is held; this saves
-    // one round trip on every control-aware writer. A budgeted lock sets
-    // lock_timeout per step and stays sequential.
-    [, rows] = await Promise.all([advisoryLock(mode), rowLock()]);
-  } else {
-    if (mode !== "none") await boundedLockStep(db, workspaceId, budget, () => advisoryLock(mode));
-    rows = await boundedLockStep(db, workspaceId, budget, rowLock);
-  }
-  if (budget) {
-    await db.execute(sql`select set_config('lock_timeout', ${prior?.value ?? "0"}, true)`);
-  }
+}
+
+function requiredWorkspaceControl(
+  workspaceId: string,
+  rows: WorkspaceControlRow[],
+): WorkspaceControlRow {
   const row = rows[0];
   if (!row) {
     throw new SessionControlInvariantError(

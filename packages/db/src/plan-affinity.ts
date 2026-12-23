@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { PgTransactionConfig } from "drizzle-orm/pg-core";
 
 /**
@@ -22,26 +21,6 @@ import type { PgTransactionConfig } from "drizzle-orm/pg-core";
  * values. One that reads a search text, or a date window whose size decides
  * between two indexes, needs its values to plan and must stay out.
  */
-export type PlanFamily = "session-list";
+export type PlanFamily = "session-list" | "agent-step";
 
 export type RlsTransactionConfig = PgTransactionConfig & { planFamily?: PlanFamily };
-
-const beginningFamily = new AsyncLocalStorage<PlanFamily | undefined>();
-
-/**
- * Run `begin`, which opens a pool transaction before it first yields, for a
- * family. The transaction's own work must run under `outsidePlanFamily`, or a
- * separate transaction it opens would be taken for the family's.
- */
-export function beginningInPlanFamily<T>(family: PlanFamily | undefined, begin: () => T): T {
-  return family ? beginningFamily.run(family, begin) : begin();
-}
-
-export function outsidePlanFamily<T>(run: () => T): T {
-  return beginningFamily.getStore() ? beginningFamily.run(undefined, run) : run();
-}
-
-/** The family of the transaction being opened, if it named one. */
-export function planFamilyBeingOpened(): PlanFamily | undefined {
-  return beginningFamily.getStore();
-}

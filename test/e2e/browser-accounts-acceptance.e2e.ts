@@ -704,17 +704,18 @@ function finiteReadMayRetireAfterActorTransition(input: FiniteReadRetirementInpu
 function finiteReadMayRetireAfterLogoutAllAuthorityReset(
   input: LogoutAllFiniteReadRetirementInput,
 ): boolean {
-  // Chromium can omit every Playwright terminal for a finite request that was
-  // still queued when logout-all synchronously aborted the old actor. Retire
-  // only a pre-acceptance read whose old HttpOnly authority is bound to the
-  // exact accepted reset and differs from the confirmed replacement set.
+  // Chromium and Firefox can omit every Playwright terminal for a finite request
+  // that was still queued when logout-all synchronously aborted the old actor.
+  // Retire only a pre-acceptance read of the old workspace, or a poll of the old
+  // person's inbox, whose old HttpOnly authority is bound to the exact accepted
+  // reset and differs from the confirmed replacement set.
   const exactOldWorkspacePrefix = `/v1/workspaces/${encodeURIComponent(input.oldWorkspaceId)}/`;
   return (
     new Set(["GET", "HEAD"]).has(input.method) &&
     input.actorEpoch !== null &&
     input.actorEpoch !== input.confirmedActorEpoch &&
     !input.responseSeen &&
-    input.pathname.startsWith(exactOldWorkspacePrefix) &&
+    (input.pathname.startsWith(exactOldWorkspacePrefix) || input.pathname === "/v1/inbox") &&
     LOGOUT_ALL_FINITE_READ_RETIREMENT_DISPATCH_PHASES.has(input.dispatchPhase) &&
     input.currentSessionSetAuthorityHash !== null &&
     input.requestSessionSetAuthorityHash !== null &&
@@ -4486,7 +4487,14 @@ describe("provider-neutral browser account acceptance", () => {
         dispatchPhase: "cross-slot-deep-link",
       }),
     ).toBe(true);
+    // The inbox polls, so one can be on its way at the moment of signing out.
+    const inboxPoll = { ...logoutAllRetirement, pathname: "/v1/inbox" };
+    expect(finiteReadMayRetireAfterLogoutAllAuthorityReset(inboxPoll)).toBe(true);
     for (const invalid of [
+      { ...inboxPoll, responseSeen: true },
+      { ...inboxPoll, startedAt: 201 },
+      { ...inboxPoll, requestSessionSetAuthorityHash: "c".repeat(64) },
+      { ...inboxPoll, pathname: "/v1/inbox/settings" },
       { ...logoutAllRetirement, method: "POST" },
       { ...logoutAllRetirement, actorEpoch: null },
       { ...logoutAllRetirement, actorEpoch: "new-neutral-epoch" },

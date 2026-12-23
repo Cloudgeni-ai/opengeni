@@ -124,6 +124,8 @@ export function createPromptEpochBinding(input: {
       // False once the store declined a write (a fenced-out attempt).
       let extensible = true;
       let previous: Promise<unknown> = Promise.resolve();
+      // The settled epoch's prefix, parsed once and again only when it grows.
+      let parsed: { epoch: SessionPromptEpoch; prefix: PromptEpochPrefix | null } | undefined;
       const resolve = async (fresh: PromptEpochPrefix): Promise<PromptEpochPrefix | null> => {
         if (epoch === undefined) {
           epoch = await settle(input.db, {
@@ -147,7 +149,8 @@ export function createPromptEpochBinding(input: {
           });
         }
         if (!epoch) return null;
-        const prefix = promptEpochPrefixFromStored(epoch);
+        if (parsed?.epoch !== epoch) parsed = { epoch, prefix: promptEpochPrefixFromStored(epoch) };
+        const prefix = parsed.prefix;
         if (!prefix) return null;
         const tools = extendPromptEpochTools(prefix.tools, fresh.tools);
         if (!tools || !extensible) return prefix;
