@@ -289,9 +289,9 @@ AS $function$
 $function$;
 
 -- Which of these files a shared workspace still names without a foreign key.
--- Attachments and Knowledge sources are kept as JSON, so any text in these
--- columns that is exactly a file's id counts, whoever wrote it, except the
--- member's own unsent messages and personal Knowledge: those go with them.
+-- Attachments, avatars and Knowledge sources are kept as JSON, so any text in
+-- these columns that is exactly a file's id counts, whoever wrote it, except
+-- the member's own unsent messages and personal Knowledge: those go with them.
 -- It reads whole columns, and only for files nothing else refers to.
 CREATE FUNCTION opengeni_private.retention_files_named_v1(
   p_account_id uuid, p_workspace_id uuid, p_subject_id text, p_file_ids uuid[])
@@ -301,9 +301,13 @@ AS $function$
 DECLARE
   named_files uuid[];
   draft_files uuid[];
+  authors text[];
   author text;
   previous_subject text := current_setting('opengeni.subject_id', true);
+  previous_agents text := current_setting('opengeni.org_agents_v1', true);
 BEGIN
+  -- An agent of the whole organization is hidden without this.
+  PERFORM set_config('opengeni.org_agents_v1', '1', true);
   SELECT coalesce(array_agg(candidate.id), '{}') INTO named_files FROM unnest(p_file_ids) AS candidate(id)
   WHERE candidate.id::text IN (
     SELECT lower(named.value #>> '{}') FROM (
@@ -333,6 +337,22 @@ BEGIN
       WHERE notice.account_id = p_account_id AND notice.workspace_id = p_workspace_id
         AND notice.kind = 'scheduled_occurrence'
       UNION ALL
+      -- Any image of the workspace can be an avatar, not only a generated one.
+      SELECT chat.avatar FROM sessions chat
+      WHERE chat.account_id = p_account_id AND chat.workspace_id = p_workspace_id
+        AND chat.avatar IS NOT NULL
+      UNION ALL
+      SELECT project.avatar FROM channels project
+      WHERE project.account_id = p_account_id AND project.workspace_id = p_workspace_id
+        AND project.avatar IS NOT NULL
+      UNION ALL
+      SELECT agent.avatar FROM agents agent
+      WHERE agent.account_id = p_account_id AND agent.avatar IS NOT NULL
+      UNION ALL
+      SELECT proposal.avatar FROM slack_agent_proposals proposal
+      WHERE proposal.account_id = p_account_id AND proposal.workspace_id = p_workspace_id
+        AND proposal.avatar IS NOT NULL
+      UNION ALL
       SELECT revision.body -> 'source' FROM knowledge_entries entry
       JOIN knowledge_entry_revisions revision
         ON revision.account_id = entry.account_id AND revision.entry_id = entry.id
@@ -341,14 +361,24 @@ BEGIN
     ) source
     CROSS JOIN LATERAL jsonb_path_query(source.content, '$.** ? (@.type() == "string")')
       AS named(value));
-  -- An unsent message is visible to its author alone, also for the owner.
-  FOR author IN
+  PERFORM set_config('opengeni.org_agents_v1', coalesce(previous_agents, ''), true);
+  -- An unsent message is visible to its author alone, also for the owner. An
+  -- application can let people in who are in neither membership table; those
+  -- are known here by the files and chats they have.
+  SELECT coalesce(array_agg(person.subject_id), '{}') INTO authors FROM (
     SELECT member.subject_id FROM organization_memberships member
     WHERE member.account_id = p_account_id
     UNION SELECT member.subject_id FROM workspace_memberships member
     WHERE member.account_id = p_account_id AND member.workspace_id = p_workspace_id
-  LOOP
-    CONTINUE WHEN author = p_subject_id;
+    UNION SELECT file.owner_subject_id FROM files file
+    WHERE file.account_id = p_account_id AND file.workspace_id = p_workspace_id
+    UNION SELECT creator.subject_id FROM sessions chat
+    CROSS JOIN LATERAL (VALUES (chat.created_by_subject_id), (chat.owner_subject_id))
+      AS creator(subject_id)
+    WHERE chat.account_id = p_account_id AND chat.workspace_id = p_workspace_id
+  ) person
+  WHERE person.subject_id <> p_subject_id;
+  FOREACH author IN ARRAY authors LOOP
     PERFORM set_config('opengeni.subject_id', author, true);
     SELECT coalesce(array_agg(candidate.id), '{}') INTO draft_files
     FROM unnest(p_file_ids) AS candidate(id)
@@ -371,7 +401,8 @@ END $function$;
 
 -- Which stored files go. In the Personal workspace every file does, except
 -- another person's private one. In a shared workspace only a file of the
--- member's own documents does, and only while nothing else refers to it.
+-- member's own documents does, only when the member uploaded it, and only while
+-- nothing else refers to it. One without a recorded uploader stays.
 CREATE OR REPLACE FUNCTION opengeni_private.organization_retention_file_candidates(
   p_account_id uuid, p_membership_id uuid)
 RETURNS TABLE(file_id uuid, object_bucket text, object_key text) LANGUAGE plpgsql SECURITY DEFINER
@@ -418,7 +449,7 @@ BEGIN
     SELECT array_agg(file.id) INTO unreferenced FROM files file
     WHERE file.account_id = p_account_id AND file.workspace_id = shared_workspace
       AND file.id = ANY(owned_files)
-      AND (file.owner_subject_id IS NULL OR file.owner_subject_id = member_subject)
+      AND file.owner_subject_id = member_subject
       AND (file.private_owner_subject_ids IS NULL
         OR file.private_owner_subject_ids <@ ARRAY[member_subject])
       AND NOT EXISTS (SELECT 1 FROM documents reference
@@ -548,6 +579,7 @@ DECLARE
   prior_event organization_user_retention_deletion_events%%ROWTYPE;
   unsupported_kind text;
   candidate_file_ids uuid[];
+  other_bucket boolean;
   deleted_documents integer := 0;
   deleted_files integer := 0;
   deleted_vaults integer := 0;
@@ -741,16 +773,6 @@ BEGIN
     ORDER BY file.id FOR UPDATE;
   END LOOP;
   PERFORM pg_catalog.set_config('opengeni.workspace_id', coalesce(personal_workspace::text, ''), true);
-  IF EXISTS (
-    SELECT 1
-    FROM opengeni_private.organization_retention_file_candidates(
-      p_account_id, p_membership_id
-    ) candidate
-    WHERE candidate.object_bucket IS DISTINCT FROM p_object_bucket
-  ) THEN
-    RAISE EXCEPTION 'retention file bucket differs from configured object storage'
-      USING ERRCODE = '55000';
-  END IF;
   -- Freeze every external-key source before materializing obligations. The
   -- workspace row above excludes new FK children; these row locks exclude key
   -- rotation while exact obligations are copied and the workspace is erased.
@@ -789,17 +811,40 @@ BEGIN
   PERFORM 1 FROM recording_tracks WHERE workspace_id = personal_workspace ORDER BY recording_id, track_number FOR UPDATE;
   PERFORM 1 FROM workspace_artifact_uploads WHERE workspace_id = personal_workspace ORDER BY id FOR UPDATE;
   PERFORM 1 FROM app_package_exports WHERE workspace_id = personal_workspace ORDER BY object_key FOR UPDATE;
-  INSERT INTO organization_user_retention_object_obligations (
-    account_id, membership_id, object_kind, source_id, object_bucket, object_key,
-    prepared_operation_id, object_key_hash
+  -- The list again, now that the files are locked: somebody can have started to
+  -- use one while this waited for it. Only files that are in both lists go, and
+  -- exactly those whose object is listed here.
+  WITH listed AS MATERIALIZED (
+    SELECT candidate.object_kind, candidate.source_id, candidate.object_bucket,
+      candidate.object_key,
+      candidate.object_kind = 'file' AND candidate.source_id NOT LIKE 'feedback:%%' AS is_file
+    FROM opengeni_private.organization_retention_object_candidates(
+      p_account_id, p_membership_id
+    ) candidate
+  ), going AS MATERIALIZED (
+    SELECT listed.* FROM listed
+    WHERE NOT listed.is_file OR listed.source_id = ANY(candidate_file_ids::text[])
+  ), obligations AS (
+    INSERT INTO organization_user_retention_object_obligations (
+      account_id, membership_id, object_kind, source_id, object_bucket, object_key,
+      prepared_operation_id, object_key_hash
+    )
+    SELECT p_account_id, p_membership_id, going.object_kind,
+      going.source_id, p_object_bucket, going.object_key, p_operation_id,
+      encode(pg_catalog.sha256(pg_catalog.convert_to(going.object_key, 'UTF8')), 'hex')
+    FROM going
+    ON CONFLICT DO NOTHING
   )
-  SELECT p_account_id, p_membership_id, candidate.object_kind,
-    candidate.source_id, p_object_bucket, candidate.object_key, p_operation_id,
-    encode(pg_catalog.sha256(pg_catalog.convert_to(candidate.object_key, 'UTF8')), 'hex')
-  FROM opengeni_private.organization_retention_object_candidates(
-    p_account_id, p_membership_id
-  ) candidate
-  ON CONFLICT DO NOTHING;
+  SELECT
+    COALESCE(array_agg(going.source_id::uuid ORDER BY going.source_id)
+      FILTER (WHERE going.is_file), ARRAY[]::uuid[]),
+    COALESCE(bool_or(going.object_bucket IS DISTINCT FROM p_object_bucket)
+      FILTER (WHERE going.is_file), false)
+  INTO candidate_file_ids, other_bucket FROM going;
+  IF other_bucket THEN
+    RAISE EXCEPTION 'retention file bucket differs from configured object storage'
+      USING ERRCODE = '55000';
+  END IF;
   SELECT count(*)::integer INTO object_count
   FROM organization_user_retention_object_obligations obligation
   WHERE obligation.account_id = p_account_id AND obligation.membership_id = p_membership_id;

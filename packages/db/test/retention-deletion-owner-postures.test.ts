@@ -40,6 +40,7 @@ const bucket = "retention-bucket";
 
 type Fixture = Awaited<ReturnType<typeof provision>>;
 type Row = readonly [table: string, id: string];
+type StoredFile = Awaited<ReturnType<typeof insertFile>>;
 
 async function provision(client: DbClient) {
   const org = await provisionMemberOrganization(client, database.admin);
@@ -360,6 +361,30 @@ async function insertKnowledge(
 }
 
 const attachment = (file: string) => [{ kind: "file", fileId: file }];
+const avatar = (file: string) => ({ kind: "image", artifactId: file });
+
+/** An agent of the shared workspace, or of the whole organization. */
+const insertAgent = (
+  tx: postgres.TransactionSql,
+  on: Fixture,
+  scope: "workspace" | "organization",
+  file: string,
+) =>
+  tx`insert into agents (account_id, workspace_id, scope, agent_key, visibility, name, name_key,
+      origin, avatar)
+    values (${on.account}, ${scope === "workspace" ? on.shared : null}, ${scope},
+      ${scope === "workspace" ? null : "reporter"}, 'workspace', 'Reporter', 'reporter', 'app',
+      ${tx.json(avatar(file))})`;
+
+const insertNewChatDraft = (
+  tx: postgres.TransactionSql,
+  on: Fixture,
+  author: string,
+  file: string,
+) =>
+  tx`insert into new_session_drafts (account_id, workspace_id, subject_id, model,
+      reasoning_effort, resources)
+    values (${on.account}, ${on.shared}, ${author}, 'm', 'medium', ${tx.json(attachment(file))})`;
 
 /**
  * What names a shared workspace's file in JSON alone, by what it is. `chat` is
@@ -412,10 +437,51 @@ const fileNames: Record<
       values (${on.account}, ${on.shared}, ${chat}, ${on.colleague}, 'm', 'medium',
         ${tx.json(attachment(file))})`,
   "in a colleague's unsent new chat": (tx, on, _chat, file) =>
-    tx`insert into new_session_drafts (account_id, workspace_id, subject_id, model,
-        reasoning_effort, resources)
-      values (${on.account}, ${on.shared}, ${on.colleague}, 'm', 'medium',
-        ${tx.json(attachment(file))})`,
+    insertNewChatDraft(tx, on, on.colleague, file),
+  "in a draft of somebody only in the organization": async (tx, on, _chat, file) => {
+    const author = `user:${uuid()}`;
+    await tx`insert into organization_memberships
+      select (jsonb_populate_record(original, jsonb_build_object('id', gen_random_uuid(),
+        'subject_id', ${author}::text, 'status', 'suspended', 'personal_workspace_id', null))).*
+      from organization_memberships original
+      where account_id = ${on.account} and subject_id = ${on.colleague}`;
+    await insertNewChatDraft(tx, on, author, file);
+  },
+  "in a draft of somebody only in the workspace": async (tx, on, _chat, file) => {
+    const author = `user:${uuid()}`;
+    await tx`insert into workspace_memberships (account_id, workspace_id, subject_id, role,
+        permissions)
+      values (${on.account}, ${on.shared}, ${author}, 'member', '[]')`;
+    await insertNewChatDraft(tx, on, author, file);
+  },
+  "in a draft of somebody who only has a chat here": async (tx, on, chat, file) => {
+    const author = `host:${uuid()}`;
+    await tx`insert into sessions
+      select (jsonb_populate_record(original, jsonb_build_object('id', gen_random_uuid(),
+        'created_by_subject_id', ${author}::text))).*
+      from sessions original where id = ${chat}`;
+    await insertNewChatDraft(tx, on, author, file);
+  },
+  "in a draft of somebody who only has a file here": async (tx, on, _chat, file) => {
+    const author = `host:${uuid()}`;
+    await insertFile(tx, on, on.shared, { owner: author });
+    await insertNewChatDraft(tx, on, author, file);
+  },
+  "as a colleague's chat avatar": (tx, _on, chat, file) =>
+    tx`update sessions set avatar = ${tx.json(avatar(file))} where id = ${chat}`,
+  "as a project avatar": (tx, on, _chat, file) =>
+    tx`insert into channels (account_id, workspace_id, name, visibility, owner_subject_id, avatar)
+      values (${on.account}, ${on.shared}, 'Project', 'user_private', ${on.colleague},
+        ${tx.json(avatar(file))})`,
+  "as an agent avatar": (tx, on, _chat, file) => insertAgent(tx, on, "workspace", file),
+  "as an organization agent's avatar": (tx, on, _chat, file) =>
+    insertAgent(tx, on, "organization", file),
+  "as the avatar of an agent proposed in Slack": (tx, on, chat, file) =>
+    tx`insert into slack_agent_proposals (account_id, workspace_id, connection_id, slack_team_id,
+        target_account_id, target_workspace_id, proposed_by_session_id, slack_channel_id,
+        slack_thread_ts, message_operation_id, name, name_key, description, avatar)
+      values (${on.account}, ${on.shared}, ${uuid()}, 'T1', ${on.account}, ${on.shared}, ${chat},
+        'C1', '1', ${uuid()}, 'Reporter', 'reporter', 'Reports', ${tx.json(avatar(file))})`,
   "in the workspace's Knowledge": (tx, on, _chat, file) => insertKnowledge(tx, on, null, file),
   "in a colleague's own Knowledge": (tx, on, _chat, file) =>
     insertKnowledge(tx, on, on.colleague, file),
@@ -443,16 +509,17 @@ async function insertSubscription(
   return id;
 }
 
-async function insertMachine(tx: postgres.TransactionSql, on: Fixture) {
+async function insertMachine(tx: postgres.TransactionSql, on: Fixture, membership: string) {
   const id = uuid();
-  const authority = await insertAuthority(tx, on, "connected_machine", id);
+  const mine = membership === on.membership;
+  const authority = mine ? await insertAuthority(tx, on, "connected_machine", id) : uuid();
   await tx`insert into enrollments (id, account_id, workspace_id, pubkey, authority_scope,
       authority_id, owner_organization_membership_id)
-    values (${id}, ${on.account}, ${on.shared}, ${uuid()}, 'user', ${authority}, ${on.membership})`;
+    values (${id}, ${on.account}, ${on.shared}, ${uuid()}, 'user', ${authority}, ${membership})`;
   return id;
 }
 
-/** A colleague's shared chat whose turn used the member's own connection. */
+/** A turn in a colleague's shared chat that used this connection. */
 async function insertTurnWithConnection(
   tx: postgres.TransactionSql,
   on: Fixture,
@@ -568,6 +635,8 @@ async function eraseObjects(on: Fixture, scope: Scope) {
 async function deleteAll(on: Fixture) {
   const { claimed, scope } = await claim(on);
   const finalized = await finalizeOrganizationRetentionDeletion(on.client.db, scope);
+  // Asked again, for example after a lost answer, it says the same.
+  expect(await finalizeOrganizationRetentionDeletion(on.client.db, scope)).toEqual(finalized);
   const erased = await eraseObjects(on, scope);
   const completed = await completeOrganizationRetentionDeletion(on.client.db, scope);
   return { claimed, finalized, erased, completed, scope };
@@ -608,6 +677,7 @@ for (const posture of ownerPostures)
         const keptObjects: string[] = [];
         let subscriptions: string[] = [];
         let machine = "";
+        let colleagueMachine = "";
         let connection = { id: "", authority: null as string | null };
         // A second shared workspace, which is looked at after the first.
         const second: Fixture = {
@@ -686,12 +756,8 @@ for (const posture of ownerPostures)
             ),
             "member",
           );
-          const used = async (label: string) => {
-            const id = await file(
-              label,
-              await insertFile(tx, on, on.shared, { owner: on.member }),
-              false,
-            );
+          const used = async (label: string, owner: string | undefined = on.member) => {
+            const id = await file(label, await insertFile(tx, on, on.shared, { owner }), false);
             await documentOn(`document on ${label}`, id, "member");
             return id;
           };
@@ -709,6 +775,15 @@ for (const posture of ownerPostures)
             await use(tx, on, sharedChat, await used(label));
           for (const [label, name] of Object.entries(fileNames))
             await name(tx, on, colleagueChat, await used(label));
+          await documentOn(
+            "document on a file without a recorded uploader",
+            await file(
+              "file without a recorded uploader",
+              await insertFile(tx, on, on.shared),
+              false,
+            ),
+            "member",
+          );
           const elsewhere = await insertFile(tx, on, second.shared, { owner: on.member });
           gone["document in a second workspace"] = [
             "documents",
@@ -756,10 +831,9 @@ for (const posture of ownerPostures)
             "connections",
             (await insertConnection(tx, on, "legacy member")).id,
           ];
-          kept["workspace connection"] = [
-            "connections",
-            (await insertConnection(tx, on, "workspace")).id,
-          ];
+          const others = await insertConnection(tx, on, "workspace");
+          await insertTurnWithConnection(tx, on, sharedChat, { id: others.id, authority: uuid() });
+          kept["workspace connection"] = ["connections", others.id];
           gone.vault = ["vaults", await insertVault(tx, on, { mine: true })];
           gone["shared vault synced through the member's connection"] = [
             "vaults",
@@ -768,7 +842,8 @@ for (const posture of ownerPostures)
           kept["shared vault"] = ["vaults", await insertVault(tx, on, { mine: false })];
           gone["sandbox environment"] = ["rigs", await insertRig(tx, on, true)];
           kept["shared sandbox environment"] = ["rigs", await insertRig(tx, on, false)];
-          machine = await insertMachine(tx, on);
+          machine = await insertMachine(tx, on, on.membership);
+          colleagueMachine = await insertMachine(tx, on, uuid());
           subscriptions = [
             await insertSubscription(tx, on, "codex"),
             await insertSubscription(tx, on, "claude"),
@@ -783,7 +858,7 @@ for (const posture of ownerPostures)
         const result = await deleteAll(on);
 
         expect(result.finalized.deletedResources).toMatchObject({
-          documents: 29,
+          documents: 39,
           connections: 2,
           vaults: 2,
           rigs: 1,
@@ -792,7 +867,7 @@ for (const posture of ownerPostures)
           files: 9,
           personalWorkspaces: 1,
         });
-        expect(shown!.resourceCount).toBe(29 + 2 + 2 + 1 + 1 + 2);
+        expect(shown!.resourceCount).toBe(39 + 2 + 2 + 1 + 1 + 2);
         expect([
           shown!.objectCount,
           result.claimed.objectCount,
@@ -817,6 +892,9 @@ for (const posture of ownerPostures)
         expect(
           await database.admin`select status, connection_instance_id from enrollments where id = ${machine}`,
         ).toEqual([{ status: "revoked", connection_instance_id: null }] as never);
+        expect(
+          await database.admin`select status from enrollments where id = ${colleagueMachine}`,
+        ).toEqual([{ status: "active" }] as never);
         expect(
           await database.admin`select distinct status, credential_encrypted as credential,
               account_email as email, label, provider_account_id as account, provider_state::text as state,
@@ -845,11 +923,11 @@ for (const posture of ownerPostures)
           .filter(([, rows]) => rows !== 0);
         expect(Object.fromEntries(outside)).toEqual({
           connections: 2,
-          documents: 27,
+          documents: 37,
           enrollments: 1,
           files: 3,
           "opengeni_private.usage_allowance_membership_changes": 1,
-          organization_user_resource_authorities: 33,
+          organization_user_resource_authorities: 43,
           rigs: 1,
           subscription_connections: 2,
           turn_connection_authority_snapshots: 1,
@@ -897,6 +975,78 @@ for (const posture of ownerPostures)
             table,
             (await database.admin.unsafe(`select 1 from opengeni_private.${table}`)).length,
           ]).toEqual([table, 0]);
+      });
+    }, 180_000);
+
+    test("keeps a file somebody starts to use while it waits for it", async () => {
+      await underOwnerPosture(database, posture, async (client) => {
+        const on = await provision(client);
+        const chat = await chatOf(on, on.colleague, on.shared, "workspace_shared");
+        const files: StoredFile[] = [];
+        await seed(async (tx) => {
+          for (let index = 0; index < 3; index++) {
+            const file = await insertFile(tx, on, on.shared, { owner: on.member });
+            await insertDocument(tx, on, on.shared, file.id, "member");
+            files.push(file);
+          }
+        });
+        const [sent, known, unused] = files as [StoredFile, StoredFile, StoredFile];
+        await offboard(on);
+        const { scope } = await claim(on);
+        let finalizing!: ReturnType<typeof finalizeOrganizationRetentionDeletion>;
+        await seed(async (tx) => {
+          // The lock a foreign key takes; no triggers run here.
+          await tx`select 1 from files where id = ${sent.id} for key share`;
+          await fileUses["sent to a colleague's private Slack thread"]!(tx, on, chat, sent.id);
+          await fileUses["a workspace Knowledge entry"]!(tx, on, chat, known.id);
+          finalizing = finalizeOrganizationRetentionDeletion(client.db, scope);
+          for (let waiting = 0; waiting === 0;) {
+            const blocked = await tx`select 1 from pg_locks waiting
+              where not granted and pg_backend_pid() = any(pg_blocking_pids(waiting.pid))`;
+            waiting = blocked.length;
+          }
+        });
+        expect((await finalizing).deletedResources).toMatchObject({ documents: 3, files: 1 });
+        expect(await eraseObjects(on, scope)).toEqual([unused.key]);
+        expect((await completeOrganizationRetentionDeletion(client.db, scope)).outcome).toBe(
+          "completed",
+        );
+        for (const [file, there] of [
+          [sent, true],
+          [known, true],
+          [unused, false],
+        ] as const)
+          expect(await exists(["files", file.id])).toBe(there);
+        const uses = await database.admin`
+          select file_id from opengeni_private.slack_file_upload_operations where file_id = ${sent.id}
+          union all select prepared_file_id from knowledge_entries where prepared_file_id = ${known.id}`;
+        expect(uses.map((row) => row.file_id)).toEqual([sent.id, known.id]);
+      });
+    }, 180_000);
+
+    test("stops at a file in another bucket, and a new run finishes it", async () => {
+      await underOwnerPosture(database, posture, async (client) => {
+        const on = await provision(client);
+        const files: StoredFile[] = [];
+        await seed(async (tx) => {
+          for (let index = 0; index < 2; index++)
+            files.push(await insertFile(tx, on, on.personal, { owner: on.member }));
+        });
+        const [here, elsewhere] = files as [StoredFile, StoredFile];
+        const inBucket = async (name: string) =>
+          await database.admin`update files set bucket = ${name} where id = ${elsewhere.id}`;
+        await inBucket("another-bucket");
+        await offboard(on);
+        const { scope } = await claim(on);
+        const error = await failure(finalizeOrganizationRetentionDeletion(client.db, scope));
+        expect(error?.message).toBe("retention file bucket differs from configured object storage");
+        for (const file of files) expect(await exists(["files", file.id])).toBe(true);
+        await failOrganizationRetentionDeletion(client.db, {
+          ...scope,
+          reasonCode: "retention_deletion_incomplete",
+        });
+        await inBucket(bucket);
+        expect((await deleteAll(on)).erased.sort()).toEqual([here.key, elsewhere.key].sort());
       });
     }, 180_000);
 
@@ -1055,9 +1205,11 @@ test("every place that keeps attachments as JSON was considered", async () => {
     from pg_attribute attribute join pg_class relation on relation.oid = attribute.attrelid
     where relation.relkind in ('r', 'p') and not attribute.attisdropped
       and attribute.atttypid = 'jsonb'::regtype
-      and attribute.attname in ('resources', 'agent_config', 'accepted_execution_snapshot')
+      and attribute.attname in ('resources', 'agent_config', 'accepted_execution_snapshot', 'avatar')
     order by 1`;
   expect(columns.map(({ name }) => name)).toEqual([
+    "agents.avatar",
+    "channels.avatar",
     "composer_drafts.resources",
     "new_session_drafts.resources",
     "scheduled_task_runs.accepted_execution_snapshot",
@@ -1065,6 +1217,8 @@ test("every place that keeps attachments as JSON was considered", async () => {
     "session_turns.resources",
     // Which agent a chat runs as; it has no attachments.
     "sessions.agent_config",
+    "sessions.avatar",
     "sessions.resources",
+    "slack_agent_proposals.avatar",
   ]);
 });
