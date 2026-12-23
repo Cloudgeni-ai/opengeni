@@ -89,7 +89,7 @@ const PRODUCT_TOOL = `customer_product_${createHash("sha256")
   .digest("hex")
   .slice(0, 6)}__search_documents`;
 
-/** The API leaves these out of a chat with cards; the fixture's server lists every selected tool. */
+/** The API marks these unlisted in a chat with cards; the fixture's server lists every selected tool. */
 const replacedByCards = (name: string) =>
   [...TOOLS_DECISION_CARDS_REPLACE].some((tool) => name === `opengeni__${tool}`);
 

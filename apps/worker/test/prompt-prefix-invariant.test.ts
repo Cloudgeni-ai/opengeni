@@ -15,7 +15,6 @@
  * so these cases hold only for what the request appends or adds.
  */
 import { describe, expect, test } from "bun:test";
-import { TOOLS_DECISION_CARDS_REPLACE } from "@opengeni/core";
 import {
   capacityWaitParentExplanation,
   childWaitingCapacitySummary,
@@ -76,6 +75,7 @@ import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-ro
 import { registerSiteDataTools } from "../../api/src/mcp/site-data-tools";
 import { registerSiteSqlTools } from "../../api/src/mcp/site-sql-tools";
 import { registerDecisionCardTool } from "../../api/src/mcp/decision-card-tool";
+import { registerNotificationTools } from "../../api/src/mcp/notification-tools";
 import beforeAudiencesDefinitions from "./fixtures/app-data-tools-before-audiences.json";
 
 /**
@@ -164,9 +164,12 @@ function secretDeleteDefinition(): Promise<Record<string, unknown>> {
 
 /**
  * The configs the API registers its Site Data, Site SQL and decision card tools with, read
- * from its own registration functions (nothing is served or called).
+ * from its own registration functions (nothing is served or called). With
+ * `cardsReplaceNotices`, also the notification tools that cards stand in for.
  */
-function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]> {
+function apiToolConfigs(
+  cardsReplaceNotices?: boolean,
+): Map<string, Parameters<McpServer["registerTool"]>[1]> {
   const configs = new Map<string, Parameters<McpServer["registerTool"]>[1]>();
   const server = {
     registerTool: (name: string, config: Parameters<McpServer["registerTool"]>[1]) =>
@@ -179,7 +182,7 @@ function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]>
   const deps = { settings: testSettings() } as never;
   registerSiteDataTools(server, deps, grant, async () => {}, json);
   registerSiteSqlTools(server, deps, grant, async () => {}, json);
-  registerDecisionCardTool({
+  const chat = {
     server,
     deps,
     grant,
@@ -187,7 +190,11 @@ function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]>
     authorize: async () => {},
     attempt: () => ({}) as never,
     json,
-  });
+  };
+  const cards = registerDecisionCardTool({ ...chat, replacesNotices: cardsReplaceNotices });
+  if (cardsReplaceNotices !== undefined) {
+    registerNotificationTools({ ...chat, cards: cardsReplaceNotices ? () => cards : undefined });
+  }
   return configs;
 }
 
@@ -820,24 +827,41 @@ for (const wire of WIRES) {
       expect(off.requests[0]!.prefix.items.join("\n")).not.toContain("[Opengeni cards]");
     }, 60_000);
     test("decision cards replace a listed notify_user: the request only grows by the line", async () => {
-      const listed = [
+      const selection = [
         "set_waiting_on",
         "notify_user",
         "notification_withdraw",
         "decision_card",
       ] as const satisfies readonly (typeof FIRST_PARTY_MCP_TOOL_NAMES)[number][];
-      const [key, epoch] = await epochFor(wire, listedAppTools([...listed]));
+      const listing = (cardsReplaceNotices: boolean) => ({
+        ...listedAppTools([...selection]),
+        firstPartyToolConfigs: apiToolConfigs(cardsReplaceNotices),
+      });
+      const [key, epoch] = await epochFor(wire, listing(false));
       const start = { epochs: new Map([[key, epoch]]) };
-      const notices = prefixChat(wire, { ...listedAppTools([...listed]), ...start });
+      const notices = prefixChat(wire, { ...listing(false), ...start });
       await notices.turn(INITIAL_STATE, MESSAGE);
       const before = notices.requests[0]!;
-      expect(sentTool(before, "opengeni__notify_user")).toBeDefined();
-      // The two tools left the chat; their text stays until the next epoch.
-      const left = listed.filter((name) => !TOOLS_DECISION_CARDS_REPLACE.has(name));
-      const cards = prefixChat(wire, { ...listedAppTools(left), ...start });
+      const sent = sentTool(before, "opengeni__notify_user");
+      expect(JSON.stringify(sent)).toContain("Notify the person who owns this session");
+      // The tools' texts changed on the server; the chat keeps what it was sent.
+      const cards = prefixChat(wire, { ...listing(true), ...start });
       await cards.turn({ ...INITIAL_STATE, decisionCards: true }, MESSAGE);
       expect(cards.requests[0]!.prefix.tools).toEqual(before.prefix.tools);
       expect(cards.requests[0]!.prefix.items.join("\n")).toContain("use a card, kind fyi for news");
+      // A chat that starts now reads which tool to use instead.
+      const fresh = prefixChat(wire, listing(true));
+      await fresh.turn({ ...INITIAL_STATE, decisionCards: true }, MESSAGE);
+      expect(JSON.stringify(sentTool(fresh.requests[0]!, "opengeni__notify_user"))).toContain(
+        "decision_card replaces this tool",
+      );
+      // With tool search it isn't sent at all.
+      const searched = prefixChat(wire, {
+        firstPartyToolConfigs: apiToolConfigs(true),
+        firstPartyMcpTools: [...selection],
+      });
+      await searched.turn({ ...INITIAL_STATE, decisionCards: true }, MESSAGE);
+      expect(sentTool(searched.requests[0]!, "opengeni__notify_user")).toBeUndefined();
     }, 60_000);
     test("recorded calls: the notice is one new item once per chat, and the recording tools are never listed", async () => {
       const chat = prefixChat(wire);

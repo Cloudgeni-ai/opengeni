@@ -112,12 +112,12 @@ stack without a phone alert.
 
 ## One place to look
 
-In a chat whose agent has `decision_card`, cards replace its notifications:
-`notify_user` and `notification_withdraw` are not listed, and `call_user` points
-to cards. The person then has one stack instead of a stack and an inbox. Such an
-agent keeps `inbox_tidy`, for the notifications that are still open, and
-`request_human_input`, for secrets and for an answer the turn can't go on
-without.
+In a chat whose agent has `decision_card`, cards replace its notifications: a
+request no longer offers `notify_user` or `notification_withdraw`, and
+`call_user` points to cards. The person then has one stack instead of a stack and
+an inbox. Such an agent keeps `inbox_tidy`, for the notifications that are still
+open, and `request_human_input`, for secrets and for an answer the turn can't go
+on without.
 
 Two kinds of chats keep their notifications: a sub-session, which has no cards,
 and a chat a key or a service started, which may work for no person and whose
@@ -128,8 +128,29 @@ decides this for the API's tool list, the tools a chat shows, and the worker.
 The model learns it from one line in a turn's operational notice, when cards
 start or stop replacing notifications and after a compaction
 (`decision-cards-line.ts` in the worker). The line is a new item; nothing an
-earlier request sent changes. A chat that had `notify_user` keeps its text in
-the request until the next prompt epoch, and a call to it is refused.
+earlier request sent changes, so a chat that had `notify_user` keeps its text in
+the request until the next prompt epoch.
+
+A call to either tool still runs, because earlier text or a Skill can name them.
+The API registers them with `opengeni/unlisted` in `_meta`: the runtime neither
+sends nor suggests such a tool, but finds it by its exact name. An agent without
+tool search does list them, with a description that points to `decision_card`.
+
+- `notify_user` posts an FYI card under the same key. Posting the key again
+  updates the card; if they have read it, only changed content brings it back. A
+  key that belongs to a waiting decision is refused, so news never replaces a
+  question.
+- With urgency `time_sensitive`, with another member as recipient, or while an
+  older notification is still open under the key, it sends a notification as
+  before. An FYI card never alerts a phone.
+- `notification_withdraw` takes back the FYI card and the notification under the
+  key, never a decision.
+
+Every run of a schedule can be a new chat. An FYI from one run takes the place of
+unread FYIs with the same key from earlier runs of that schedule, so a daily note
+is one card. Decisions stay until they are answered or withdrawn. A run's cards
+go to the schedule's owner. A turn that works for no person can't post a card,
+and a schedule without an owner has neither tool in the chats it starts.
 
 ## The agent's tool
 
