@@ -62,6 +62,12 @@ beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("automation-interrupt");
   if (!acquired) throw new Error("Native PostgreSQL required for automation interrupt tests");
   shared = acquired;
+  // Turns for agent messages hash with pgcrypto, which this posture keeps
+  // outside the data schema.
+  const [crypto] = await shared.admin<Array<{ schema: string }>>`
+    select extnamespace::regnamespace::text as schema from pg_extension where extname = 'pgcrypto'`;
+  if (crypto!.schema !== shared.schema)
+    await shared.admin.unsafe(`alter extension pgcrypto set schema ${shared.schema}`);
   app = createDb(shared.appUrl, { searchPath: shared.schema });
 }, 600_000);
 beforeEach(() => {
@@ -143,7 +149,10 @@ async function fixture(options: { opened: boolean } = { opened: true }) {
 }
 type Ctx = Awaited<ReturnType<typeof fixture>>;
 
-async function automation(ctx: Ctx, options: { interrupts?: boolean; name?: string } = {}) {
+async function automation(
+  ctx: Ctx,
+  options: { interrupts?: boolean; name?: string; prompt?: string } = {},
+) {
   return await createValidatedScheduledTask({
     settings: settings(),
     db: app.db,
@@ -152,7 +161,7 @@ async function automation(ctx: Ctx, options: { interrupts?: boolean; name?: stri
     payload: CreateScheduledTaskRequest.parse({
       name: options.name ?? "Answer new messages",
       schedule: { type: "manual" },
-      prompt: PROMPT,
+      prompt: options.prompt ?? PROMPT,
       targetSessionId: ctx.sessionId,
       overlapPolicy: "steer",
       ...((options.interrupts ?? true) ? { steersAnyTurn: true } : {}),
@@ -534,6 +543,149 @@ test("two runs close together each interrupt once, and both stay in the chat", a
   expect(own.at(-1)?.status).toBe("completed");
   expect((await handovers(ctx)).filter((event) => event.turnId === person!.id)).toHaveLength(1);
   expect((await historyShape(ctx)).filter((item) => item === "user:automation")).toHaveLength(2);
+});
+
+/** What the chat read, told apart by automation: the given prompts, in order. */
+async function readInOrder(ctx: Ctx, texts: readonly string[]) {
+  const rows = await getActiveSessionHistoryItemsPaged(app.db, ctx.workspaceId, ctx.sessionId);
+  return rows.flatMap((row) => {
+    const text = JSON.stringify(row.item);
+    return texts.filter((candidate) => text.includes(candidate));
+  });
+}
+
+async function runUntilNothingWaits(ctx: Ctx, runtime: OpenGeniRuntime) {
+  for (let turn = 0; turn < 8; turn += 1) {
+    const [waiting] = await shared.admin<Array<{ count: number }>>`
+      select count(*)::int as count from session_system_updates
+       where session_id = ${ctx.sessionId} and state = 'pending'
+         and kind in ('scheduled_occurrence', 'agent_message')`;
+    if (waiting!.count === 0) return;
+    expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  }
+  throw new Error("something still waits after eight turns");
+}
+
+const BRIEF = "Write the daily brief";
+const AGENT_MESSAGE = "Please check the report";
+
+test("a run goes ahead of an ordinary run and an agent message that waited before it", async () => {
+  for (const when of ["during a turn", "between turns"] as const) {
+    const ctx = await fixture();
+    const messages = await automation(ctx);
+    const brief = await automation(ctx, { interrupts: false, name: "Daily brief", prompt: BRIEF });
+    const queue = async () => {
+      await fire(ctx, brief.id);
+      await messageFromAnotherAgent(ctx);
+      await fire(ctx, messages.id);
+    };
+    const during = when === "during a turn";
+    const model = new ScriptedModel([
+      during ? step("call-1") : say("Task done."),
+      say("One."),
+      say("Two."),
+      say("Three."),
+    ]);
+    const runtime = scriptedRuntime(model, queue);
+    expect((await runTurn(ctx, runtime)).status).toBe("idle");
+    expect(model.calls).toBe(1);
+    if (!during) await queue();
+    expect(await handovers(ctx)).toHaveLength(during ? 1 : 0);
+
+    // The next turn is the interrupting run's own; the others still arrive.
+    expect((await runTurn(ctx, runtime)).status).toBe("idle");
+    const [run] = await runs(ctx, messages.id);
+    expect((await turns(ctx)).at(-1)).toMatchObject({ scheduled_task_run_id: run!.id });
+    const read = [PROMPT, BRIEF, AGENT_MESSAGE];
+    expect((await readInOrder(ctx, read))[0]).toBe(PROMPT);
+    await runUntilNothingWaits(ctx, runtime);
+    expect(await readInOrder(ctx, read)).toEqual(read);
+    expect(await occurrenceStates(ctx)).toEqual(["delivered", "delivered"]);
+  }
+});
+
+const FIRST = "Answer the first message";
+const SECOND = "Answer the second message";
+
+test("two runs during one response, or one while the first is taken up, both arrive in order", async () => {
+  for (const when of ["one response", "before the claim", "during the claim"] as const) {
+    const ctx = await fixture();
+    const first = await automation(ctx, { name: "First", prompt: FIRST });
+    const second = await automation(ctx, { name: "Second", prompt: SECOND });
+    const model = new GeneratingModel(async () => {
+      await fire(ctx, first.id).catch((error) => callbackFailures.push(error));
+      if (when === "one response")
+        await fire(ctx, second.id).catch((error) => callbackFailures.push(error));
+    });
+    const runtime = scriptedRuntime(model);
+    expect((await runTurn(ctx, runtime)).status).toBe("idle");
+    expect(model.requests).toHaveLength(1);
+    if (when === "before the claim") await fire(ctx, second.id);
+    if (when === "during the claim") {
+      const [taken] = await Promise.all([runTurn(ctx, runtime), fire(ctx, second.id)]);
+      expect(taken.status).toBe("idle");
+    }
+    await runUntilNothingWaits(ctx, runtime);
+    expect(await readInOrder(ctx, [FIRST, SECOND])).toEqual([FIRST, SECOND]);
+    expect(await occurrenceStates(ctx)).toEqual(["delivered", "delivered"]);
+    const [person] = await turns(ctx);
+    expect((await handovers(ctx)).filter((event) => event.turnId === person!.id)).toHaveLength(1);
+    // The last request the model got holds both.
+    const last = JSON.stringify(model.requests.at(-1)!.input);
+    expect(last.indexOf(FIRST)).toBeGreaterThan(0);
+    expect(last.indexOf(SECOND)).toBeGreaterThan(last.indexOf(FIRST));
+  }
+});
+
+test("a run closes a question to a person, like session_steer, and is read next", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const model = new ScriptedModel([
+    {
+      id: crypto.randomUUID(),
+      output: [
+        functionCall(
+          "request_human_input",
+          {
+            questions: [
+              {
+                id: "colour",
+                kind: "text",
+                prompt: "Which colour?",
+                label: null,
+                helpText: null,
+                skillReview: null,
+                options: [],
+                secret: null,
+                required: true,
+                confirm: null,
+                validation: null,
+              },
+            ],
+            allowSkip: true,
+            expiresInSeconds: null,
+          },
+          "call-question",
+        ),
+      ],
+    },
+    say("Messages answered."),
+  ]);
+  const runtime = scriptedRuntime(model);
+  expect((await runTurn(ctx, runtime)).status).toBe("requires_action");
+  expect((await fire(ctx, task.id)).action).toBe("signal");
+  expect(wakes).toContain(ctx.sessionId);
+  const [question] = await shared.admin<Array<{ status: string }>>`
+    select status from session_human_input_requests where session_id = ${ctx.sessionId}`;
+  expect(question?.status).toBe("cancelled");
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  const input = model.requests.at(-1)!.input as Array<Record<string, unknown>>;
+  // The same result a question closed by session_steer gets.
+  expect(input.find((item) => item.type === "function_call_result")).toMatchObject({
+    callId: "call-question",
+    output: { text: expect.stringContaining("Tool execution was interrupted by steer") },
+  });
+  expect((await historyShape(ctx)).slice(-2)).toEqual(["user:automation", "assistant"]);
 });
 
 test("a repeated dispatch of one run never interrupts twice", async () => {
