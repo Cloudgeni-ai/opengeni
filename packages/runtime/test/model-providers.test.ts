@@ -718,8 +718,20 @@ describe("Vercel AI Gateway request fence", () => {
       classifyModelProviderFailure(APIError.generate(400, body, undefined, new Headers())),
     ).toMatchObject({ failureClass: "context_overflow" });
 
+    const byCode = await refused(
+      400,
+      JSON.stringify({ error: { code: "input_too_large", message: "Request rejected." } }),
+    );
+    expect(await byCode.json()).toEqual(body);
+
     const other = await refused(400, "unsupported parameter");
     expect(await other.json()).toEqual({ error: { type: "model_unavailable", message } });
+
+    const echoed = await refused(
+      400,
+      JSON.stringify({ error: { message: "Bad tool." }, request: "prompt is too long" }),
+    );
+    expect(await echoed.json()).toEqual({ error: { type: "model_unavailable", message } });
 
     const limited = await refused(429, "slow down", { "retry-after": "17", "x-private": "1" });
     expect(limited.headers.get("retry-after")).toBe("17");

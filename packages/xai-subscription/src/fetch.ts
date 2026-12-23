@@ -615,7 +615,8 @@ function sseProgress(block: string): SseProgress {
         return { valid: false, eventType: null, terminal: null, payload: null };
       }
       const type = rawType;
-      if (type === "response.completed") {
+      // The Agents SDK accepts either event as a finished response.
+      if (type === "response.completed" || type === "response.done") {
         return { valid: true, eventType: type, terminal: "completed", payload };
       }
       if (

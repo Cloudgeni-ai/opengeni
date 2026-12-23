@@ -5571,6 +5571,12 @@ describe("context window overflow classifier", () => {
 
   test("does not match unrelated provider failures", () => {
     expect(classifyContextWindowOverflowError(new Error("Too Many Requests"))).toBeNull();
+    // A tool's own provider refusing an oversized request is not the chat's.
+    expect(
+      classifyContextWindowOverflowError(
+        new ToolCallError("Failed to run function tools", new Error("prompt is too long")),
+      ),
+    ).toBeNull();
     expect(
       classifyContextWindowOverflowError(
         Object.assign(new Error("invalid tool call"), { status: 400 }),
@@ -7425,9 +7431,10 @@ describe("transient provider error classifier", () => {
       Object.assign(new Error("Connection error."), { cause: interrupted }),
     ])
       expect(agentRunFailurePayload(error)).toEqual({
-        error: "The SuperGrok response stream ended without a terminal response",
+        error: "The SuperGrok response was cut off before it finished.",
         code: "xai_stream_interrupted",
         retryable: false,
+        detail: "The SuperGrok response stream ended without a terminal response",
       });
   });
 

@@ -21,6 +21,7 @@ import {
   isAnthropicApiKeyCreditRefusal,
 } from "./anthropic-messages/api-key-credits";
 import {
+  AnthropicContextWindowError,
   AnthropicProtocolError,
   AnthropicProviderRejection,
   AnthropicSchemaEnforcementError,
@@ -897,11 +898,18 @@ export class AnthropicMessagesModel implements Model {
               response.headers.get("request-id") ?? undefined,
             );
           // Raised here, not at message_stop: the block that failed its
-          // schema can stay open on a stream.
-          if (message.stop_reason === "schema_enforcement_failed") {
+          // schema or ran out of context can stay open or hold cut-off JSON.
+          if (
+            message.stop_reason === "schema_enforcement_failed" ||
+            message.stop_reason === "model_context_window_exceeded"
+          ) {
             const requestId = response.headers.get("request-id");
             this.acceptedApiKey(response);
-            throw new AnthropicSchemaEnforcementError({
+            const UnfinishedError =
+              message.stop_reason === "schema_enforcement_failed"
+                ? AnthropicSchemaEnforcementError
+                : AnthropicContextWindowError;
+            throw new UnfinishedError({
               detail: anthropicResponseShape({
                 ...message,
                 content: [...blocks.values()].map((state) => state.block),

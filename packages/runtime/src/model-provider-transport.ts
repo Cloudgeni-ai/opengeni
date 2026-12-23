@@ -2,7 +2,7 @@ import type { ResolvedModelProvider } from "@opengeni/config";
 import { ANTIGRAVITY_BASE_URL } from "@opengeni/antigravity-subscription/constants";
 
 import { readErrorDetail } from "./anthropic-messages/errors";
-import { isContextOverflowText } from "./model-provider-failure";
+import { isContextOverflowText, providerErrorFields } from "./model-provider-failure";
 import {
   GATEWAY_REQUEST_BODY_NORMALIZED_HEADER,
   normalizeVercelGatewayRequestBody,
@@ -61,13 +61,12 @@ export function vercelGatewayRoutingFetch(
     // request no longer fits the context window, and when to retry.
     let contextExceeded = false;
     if (response.status === 400 || response.status === 413) {
-      contextExceeded = isContextOverflowText(
-        await readErrorDetail(
-          response.body,
-          GATEWAY_ERROR_DETAIL_TIMEOUT_MS,
-          init?.signal ?? undefined,
-        ),
+      const detail = await readErrorDetail(
+        response.body,
+        GATEWAY_ERROR_DETAIL_TIMEOUT_MS,
+        init?.signal ?? undefined,
       );
+      contextExceeded = errorBodyFields(detail).some(isContextOverflowText);
     } else {
       // Cancel the unread body now so buffered bytes and the connection are
       // not retained until GC.
@@ -99,6 +98,15 @@ export function vercelGatewayRoutingFetch(
       },
     );
   }) as typeof fetch;
+}
+
+/** The code, type and message of a provider's JSON error body, or its raw text. */
+function errorBodyFields(detail: string): string[] {
+  try {
+    return providerErrorFields(JSON.parse(detail));
+  } catch {
+    return [detail];
+  }
 }
 
 export function isModelCallFetch(input: Parameters<typeof fetch>[0]): boolean {

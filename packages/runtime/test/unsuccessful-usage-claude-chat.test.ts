@@ -108,6 +108,7 @@ function usageOf(report: UnsuccessfulModelResponse | undefined) {
       id: usage.responseId,
       input: usage.usage.inputTokens,
       output: usage.usage.outputTokens,
+      cached: [usage.usage.inputTokensDetails].flat()[0]?.cached_tokens,
     }
   );
 }
@@ -141,7 +142,7 @@ describe("usage of unsuccessful Claude responses", () => {
     const { reports, error } = await run(claude(stream([started(), ended("refusal"), stop])));
     expect(error).toMatchObject({ code: "content_policy_violation" });
     expect(reports.map((report) => report.status)).toEqual(["failed"]);
-    expect(usageOf(reports[0])).toEqual({ id: "msg_1", input: 5_100, output: 40 });
+    expect(usageOf(reports[0])).toEqual({ id: "msg_1", cached: 5_000, input: 5_100, output: 40 });
   });
 
   test("tool input cut off by the output limit reports usage and names the cause", async () => {
@@ -165,7 +166,7 @@ describe("usage of unsuccessful Claude responses", () => {
       detail: "stop_reason max_tokens; blocks tool_use",
     });
     expect(reports.map((report) => report.status)).toEqual(["incomplete"]);
-    expect(usageOf(reports[0])).toEqual({ id: "msg_1", input: 5_100, output: 900 });
+    expect(usageOf(reports[0])).toEqual({ id: "msg_1", cached: 5_000, input: 5_100, output: 900 });
   });
 
   test.each([
@@ -200,7 +201,7 @@ describe("usage of unsuccessful Claude responses", () => {
         responseId: "msg_1",
         streamedText: "Hello",
       });
-      expect(usageOf(reports[0])).toEqual({ id: "msg_1", input: 5_100, output: 1 });
+      expect(usageOf(reports[0])).toEqual({ id: "msg_1", cached: 5_000, input: 5_100, output: 1 });
     },
   );
 
@@ -216,7 +217,7 @@ describe("usage of unsuccessful Claude responses", () => {
       responseId: "msg_1",
       streamedText: "More",
     });
-    expect(usageOf(reports[0])).toEqual({ id: "msg_1", input: 10_200, output: 41 });
+    expect(usageOf(reports[0])).toEqual({ id: "msg_1", cached: 10_000, input: 10_200, output: 41 });
   });
 
   test("a continuation refused before it starts reports the finished request alone", async () => {
@@ -226,7 +227,7 @@ describe("usage of unsuccessful Claude responses", () => {
     ];
     const { reports } = await run(claude((url, init) => responses.shift()!(url, init)));
     expect(reports.map((report) => report.status)).toEqual(["failed"]);
-    expect(usageOf(reports[0])).toEqual({ id: "msg_1", input: 5_100, output: 40 });
+    expect(usageOf(reports[0])).toEqual({ id: "msg_1", cached: 5_000, input: 5_100, output: 40 });
   });
 
   test("a non-streamed refusal reports its usage", async () => {
@@ -246,7 +247,7 @@ describe("usage of unsuccessful Claude responses", () => {
       },
     );
     expect(reports.map((report) => report.status)).toEqual(["failed"]);
-    expect(usageOf(reports[0])).toEqual({ id: "msg_1", input: 10, output: 2 });
+    expect(usageOf(reports[0])).toEqual({ id: "msg_1", cached: 0, input: 10, output: 2 });
   });
 
   test("a finished, a preempted and a never started response report nothing", async () => {
@@ -288,7 +289,7 @@ describe("usage of unsuccessful Chat responses", () => {
     );
     expect(error).toMatchObject({ code: "provider_unknown_finish_reason" });
     expect(reports.map((report) => report.status)).toEqual(["failed"]);
-    expect(usageOf(reports[0])).toEqual({ id: "chat_1", input: 1_200, output: 40 });
+    expect(usageOf(reports[0])).toEqual({ id: "chat_1", cached: 1_000, input: 1_200, output: 40 });
   });
 
   test("an ambiguous non-streamed finish reports its usage", async () => {
@@ -319,7 +320,7 @@ describe("usage of unsuccessful Chat responses", () => {
       },
     );
     expect(reports.map((report) => report.status)).toEqual(["failed"]);
-    expect(usageOf(reports[0])).toEqual({ id: "chat_1", input: 1_200, output: 40 });
+    expect(usageOf(reports[0])).toEqual({ id: "chat_1", cached: 1_000, input: 1_200, output: 40 });
   });
 
   test.each([
@@ -348,7 +349,7 @@ describe("usage of unsuccessful Chat responses", () => {
     );
     expect(reports).toHaveLength(1);
     expect(reports[0]).toMatchObject({ status: "interrupted", streamedText: " again" });
-    expect(usageOf(reports[0])).toEqual({ id: "chat_1", input: 1_200, output: 40 });
+    expect(usageOf(reports[0])).toEqual({ id: "chat_1", cached: 1_000, input: 1_200, output: 40 });
   });
 
   test("a finished response and one without an id report nothing", async () => {

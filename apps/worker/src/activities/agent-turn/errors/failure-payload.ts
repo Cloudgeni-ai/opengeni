@@ -727,9 +727,10 @@ export function baseAgentRunFailurePayload(
     // Upstream work may already have happened, as for the other streams that
     // end without a terminal event.
     return {
-      error: "The SuperGrok response stream ended without a terminal response",
+      error: "The SuperGrok response was cut off before it finished.",
       code: XAI_STREAM_INTERRUPTED_CODE,
       retryable: false,
+      detail: "The SuperGrok response stream ended without a terminal response",
     };
   }
   if (isSessionEventPersistenceError(error)) {
@@ -898,7 +899,12 @@ export function baseAgentRunFailurePayload(
       };
     }
     // As for a Chat stream without terminal evidence below.
-    return { error: error.message, code: error.code, retryable: false };
+    return {
+      error: "Claude's response was cut off before it finished.",
+      code: error.code,
+      retryable: false,
+      detail: error.message,
+    };
   }
   if (
     status === undefined &&

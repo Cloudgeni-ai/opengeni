@@ -77,9 +77,10 @@ describe("Claude stream failures", () => {
   test("a stream without message_stop stops with its own code", async () => {
     const { payload } = await stream(finished);
     expect(payload).toEqual({
-      error: "Claude stream ended without message_stop",
+      error: "Claude's response was cut off before it finished.",
       code: "anthropic_stream_interrupted",
       retryable: false,
+      detail: "Claude stream ended without message_stop",
     });
   });
 

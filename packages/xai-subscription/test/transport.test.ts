@@ -593,6 +593,14 @@ describe("SuperGrok subscription fetch", () => {
     expect(phases.at(-1)).toBe("failed");
   });
 
+  test("response.done finishes a stream as response.completed does", async () => {
+    const { error, phases } = await rawStream(
+      `data: ${JSON.stringify({ type: "response.done", response: { id: "r", output: [] } })}\n\n`,
+    );
+    expect(error).toBeUndefined();
+    expect(phases.at(-1)).toBe("completed");
+  });
+
   test("an incomplete response names its reason", async () => {
     const { error } = await rawStream(
       `data: ${JSON.stringify({

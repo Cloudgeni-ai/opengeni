@@ -1507,6 +1507,39 @@ test.each([false, true])(
   },
 );
 
+test.each([true, false])(
+  "a tool call cut off by the context window is an overflow (block closed=%s)",
+  async (closed) => {
+    const [start, open, close, , stop] = events(
+      [{ type: "tool_use", id: "toolu_cut", name: "write", input: {} }],
+      "model_context_window_exceeded",
+    );
+    const model = new AnthropicMessagesModel(provider, "claude-opus-5-6", (async () =>
+      stream([
+        start,
+        open,
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: '{"path":"private-partial' },
+        },
+        ...(closed ? [close] : []),
+        {
+          type: "message_delta",
+          delta: { stop_reason: "model_context_window_exceeded" },
+          usage: { output_tokens: 9 },
+        },
+        stop,
+      ])) as typeof fetch);
+    const error = await collect(model, request()).catch((caught) => caught);
+    expect(error).toBeInstanceOf(AnthropicContextWindowError);
+    expect(JSON.stringify(error)).not.toContain("private-partial");
+    expect(classifyModelProviderFailure(error)).toMatchObject({
+      failureClass: "context_overflow",
+    });
+  },
+);
+
 test.each([false, true])(
   "the Agents SDK cannot execute a tool from refused output (stream=%s)",
   async (streamed) => {

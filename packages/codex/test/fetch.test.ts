@@ -2622,6 +2622,18 @@ describe("classifyCodexUsageLimitError", () => {
     expect(resetsInSeconds).toBeLessThanOrEqual(600);
   });
 
+  test("ignores a reset time no usage window could have", () => {
+    const resets = (error: Record<string, unknown>) =>
+      classifyCodexUsageLimitError({
+        status: 429,
+        error: { type: "usage_limit_reached", ...error },
+      });
+    expect(resets({ resets_at: Date.now() + 600_000 })).toEqual({ resetsInSeconds: null });
+    expect(resets({ resets_in_seconds: 1e12 })).toEqual({ resetsInSeconds: null });
+    const month = 31 * 24 * 60 * 60;
+    expect(resets({ resets_in_seconds: month })).toEqual({ resetsInSeconds: month });
+  });
+
   test("detects via the error body type when the top-level type is absent", () => {
     const err = Object.assign(new Error("boom"), {
       status: 429,

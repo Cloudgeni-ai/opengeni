@@ -145,6 +145,7 @@ describe.each(["codex", "xai"] as const)("%s terminal usage", (transport) => {
       );
       expect(reported?.responseId).toBe("resp_1");
       expect(reported?.usage.inputTokens).toBe(1200);
+      expect(reported?.usage.inputTokensDetails?.cached_tokens).toBe(1000);
       expect(reported?.usage.outputTokens).toBe(40);
       // Bookkeeping never leaks into what a log or a stored failure copies.
       expect(JSON.stringify(error)).not.toContain("terminalResponse");

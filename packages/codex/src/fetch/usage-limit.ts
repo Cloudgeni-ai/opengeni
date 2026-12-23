@@ -6,18 +6,28 @@ export type CodexUsageLimitInfo = {
   resetsInSeconds: number | null;
 };
 
+/** No usage window is this long: a later reset is a malformed or misread value. */
+const MAX_PLAUSIBLE_RESET_SECONDS = 366 * 24 * 60 * 60;
+
 /**
  * Seconds until the cap resets. The backend reports them, the reset time as
- * epoch seconds, or both.
+ * epoch seconds, or both. An implausibly distant reset counts as unreported,
+ * so it cannot park an account.
  */
 export function codexUsageLimitResetSeconds(
   error: Record<string, unknown> | undefined,
 ): number | undefined {
   const seconds = error?.resets_in_seconds;
-  if (typeof seconds === "number" && Number.isFinite(seconds)) return seconds;
+  if (
+    typeof seconds === "number" &&
+    seconds <= MAX_PLAUSIBLE_RESET_SECONDS &&
+    Number.isFinite(seconds)
+  )
+    return seconds;
   const at = error?.resets_at;
   if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) return undefined;
-  return Math.max(0, Math.ceil(at - Date.now() / 1000));
+  const remaining = Math.max(0, Math.ceil(at - Date.now() / 1000));
+  return remaining <= MAX_PLAUSIBLE_RESET_SECONDS ? remaining : undefined;
 }
 
 /**
