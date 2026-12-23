@@ -430,15 +430,24 @@ async function publishSandboxFileArtifactInScope(
   }
   const safeFilename = sandboxArtifactSafeFilename(filename);
   const contentType = sandboxFileContentType(filename);
-  const identity = sandboxArtifactIdentity({
-    workspaceId: input.grant.workspaceId,
-    sessionId: input.session.id,
-    path,
-    sha256,
-  });
+  // An earlier publication of these contents whose upload never finished stays
+  // failed for good once its cleanup runs, so publishing them again takes the
+  // next identity. Every request derives the same one.
+  let publishAttempt = 0;
+  let identity: ReturnType<typeof sandboxArtifactIdentity>;
+  let file: Awaited<ReturnType<typeof getFile>>;
+  for (; ; publishAttempt += 1) {
+    identity = sandboxArtifactIdentity({
+      workspaceId: input.grant.workspaceId,
+      sessionId: input.session.id,
+      path,
+      sha256,
+      attempt: publishAttempt,
+    });
+    file = await getFile(deps.db, input.grant.workspaceId, identity.fileId);
+    if (!file || file.status === "pending_upload" || file.status === "ready") break;
+  }
   const objectKey = `workspaces/${input.grant.workspaceId}/files/${identity.fileId}/sandbox/${safeFilename}`;
-  const existing = await getFile(deps.db, input.grant.workspaceId, identity.fileId);
-  let file = existing;
   let newlyPrepared = false;
 
   if (!file) {
@@ -488,6 +497,9 @@ async function publishSandboxFileArtifactInScope(
     // every request that joins it meanwhile reads the same result.
     const box = content;
     const target = file;
+    // The box may still hold the finished job of an earlier attempt, which
+    // uploaded to that attempt's object, so a later one runs its own job.
+    const exportKey = sandboxExportAttemptKey(box.transferKey, publishAttempt);
     const uploadRow = () => getFileUpload(deps.db, input.grant.workspaceId, identity.uploadId);
     let ready: typeof file | null = null;
     let uploadedPlan: ObjectUploadRecord | null | undefined;
@@ -502,7 +514,7 @@ async function publishSandboxFileArtifactInScope(
         uploaded = await onSandbox(false, async ({ service, lease }) =>
           service.beginWorkspaceFileExport(
             {
-              transferKey: box.transferKey,
+              transferKey: exportKey,
               path,
               sizeBytes,
               sha256,
@@ -600,6 +612,7 @@ async function publishSandboxFileArtifactInScope(
       file = await completeFileUpload(deps.db, input.grant.workspaceId, identity.uploadId);
     }
     await finishSandboxExport(box.transferKey);
+    if (exportKey !== box.transferKey) await finishSandboxExport(exportKey);
   } else if (file.status !== "ready" && content.kind === "bytes") {
     const existingObject = await storage.headObject(file.objectKey);
     if (existingObject) {
@@ -791,8 +804,10 @@ export function sandboxArtifactIdentity(input: {
   sessionId: string;
   path: string;
   sha256: string;
+  /** How many earlier publications of these contents failed for good. */
+  attempt?: number;
 }): { fileId: string; uploadId: string } {
-  const digest = createHash("sha256")
+  const hash = createHash("sha256")
     // Newly classified media must not collide with old binary-typed publications.
     // Preserve the v1 identity for every previously supported format.
     .update(
@@ -806,8 +821,9 @@ export function sandboxArtifactIdentity(input: {
     .update("\0")
     .update(input.path)
     .update("\0")
-    .update(input.sha256)
-    .digest("hex");
+    .update(input.sha256);
+  if (input.attempt) hash.update(`\0attempt:${input.attempt}`);
+  const digest = hash.digest("hex");
   return {
     fileId: uuidFromDigest(digest, 0),
     uploadId: uuidFromDigest(digest, 16),
@@ -851,6 +867,17 @@ function sandboxExportTransferKey(input: {
     .update(input.pathScope)
     .update("\0")
     .update(input.path)
+    .digest("hex");
+  return uuidFromDigest(digest, 0);
+}
+
+/** The upload job of a later publication attempt; the first keeps the file's own key. */
+function sandboxExportAttemptKey(transferKey: string, attempt: number): string {
+  if (attempt === 0) return transferKey;
+  const digest = createHash("sha256")
+    .update("opengeni-sandbox-file-export-attempt-v1\0")
+    .update(transferKey)
+    .update(`\0${attempt}`)
     .digest("hex");
   return uuidFromDigest(digest, 0);
 }
