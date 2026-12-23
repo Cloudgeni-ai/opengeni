@@ -156,6 +156,9 @@ function runsTaskOfRow(row: RowData) {
   return "status" in row && scheduledRunsOf(row) ? scheduledTaskIdOf(row) : null;
 }
 
+/** `divided` (the default) separates rows with hairlines; `plain` rows stand alone, as in the web sidebar. */
+type SessionRowVariant = "divided" | "plain";
+
 export interface SessionRowProps<Row extends RowData = Session> {
   session: Row;
   /** The deployment's client model catalog, for catalog labels. */
@@ -188,6 +191,8 @@ export interface SessionRowProps<Row extends RowData = Session> {
    * image avatar shows its initials; emoji, icon and letter avatars need none.
    */
   avatarClient?: SessionAvatarClient | null | undefined;
+  /** `plain`: a sidebar row, with room between its text and its pressed fill. */
+  variant?: SessionRowVariant | undefined;
   now?: Date | undefined;
 }
 
@@ -202,6 +207,7 @@ export function SessionRow({
   parentTitle,
   attention,
   avatarClient,
+  variant = "divided",
   now,
 }: SessionRowProps<RowData>) {
   const theme = useNativeTimelineTheme();
@@ -292,8 +298,8 @@ export function SessionRow({
         flexDirection: "row",
         alignItems: "center",
         gap: 12,
-        paddingHorizontal: 4,
-        paddingVertical: 10,
+        paddingHorizontal: variant === "plain" ? 8 : 4,
+        paddingVertical: variant === "plain" ? 8 : 10,
         borderRadius: theme.radius.md,
         backgroundColor: pressed ? c.hover : "transparent",
       })}
@@ -407,7 +413,7 @@ export function SectionLabel({ children }: { children: string }) {
   );
 }
 
-/** The web's divided list: rows separated by a hairline in border/60. */
+/** The web's divided list: rows separated by a hairline in border/60, or plain rows for a sidebar. */
 export function SessionRowList<Row extends RowData = Session>(props: {
   sessions: readonly Row[];
   models: readonly ClientModel[];
@@ -422,6 +428,8 @@ export function SessionRowList<Row extends RowData = Session>(props: {
   parentTitleOf?: ((session: Row) => string | undefined) | undefined;
   /** Loads image avatars with the person's own access (see {@link SessionRowProps.avatarClient}). */
   avatarClient?: SessionAvatarClient | null | undefined;
+  /** How rows are set apart; hairlines unless `plain`. */
+  variant?: SessionRowVariant | undefined;
 }) {
   const theme = useNativeTimelineTheme();
   return (
@@ -430,7 +438,7 @@ export function SessionRowList<Row extends RowData = Session>(props: {
         <View
           key={session.id}
           style={
-            index > 0
+            index > 0 && props.variant !== "plain"
               ? {
                   borderTopWidth: 1,
                   borderColor: theme.colors.border,
@@ -452,6 +460,7 @@ export function SessionRowList<Row extends RowData = Session>(props: {
             workspaceName={props.workspaceNameOf?.(session)}
             parentTitle={props.parentTitleOf?.(session)}
             avatarClient={props.avatarClient}
+            variant={props.variant}
           />
         </View>
       ))}

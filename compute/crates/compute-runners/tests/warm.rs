@@ -712,3 +712,33 @@ async fn a_create_and_a_save_cut_short_are_made_once() {
     stop.cancel();
     keeping.await.unwrap();
 }
+
+/// A builder no host has room for is asked for again at the next look,
+/// and the refresh it then does is the only one until the next is due.
+#[tokio::test]
+async fn a_builder_refused_for_want_of_room_is_asked_for_again() {
+    let fake = Fake::start().await;
+    {
+        let mut world = fake.world();
+        world.head = "b".repeat(40);
+        world.create_failures = 3;
+    }
+    let (mut current, stop, keeping) = keep_warm(&fake, rarely());
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        current.wait_for(|name| name.ends_with("-bbbbbbbbbbbb")),
+    )
+    .await
+    .expect("the refresh starts once there is room")
+    .unwrap();
+    fake.world().head = "c".repeat(40);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    {
+        let world = fake.world();
+        assert_eq!(world.create_failures, 0);
+        assert_eq!(world.templates.len(), 1, "{:?}", world.templates);
+        assert!(world.sandboxes.is_empty());
+    }
+    stop.cancel();
+    keeping.await.unwrap();
+}

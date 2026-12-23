@@ -1,23 +1,18 @@
 import type { AccessGrant } from "@opengeni/contracts";
 
-/** The chat whose route reaches a browser or Desktop on Connected Machine
- * `machineId`: the agent chat now using it while that chat works there (a
- * child given its parent's browser or Desktop, say), or else the chat that
- * opened it while that chat works there. Null when neither works there.
- *
- * The caller comes first because an agent reaches a personal machine only
- * with its own running attempt's per-chat permission, which belongs to its
- * own chat: routing its request through the opener's chat pairs its attempt
- * with another chat, and the machine refuses it even while both chats work
- * there. */
-export function connectedInteractionRouteSession<S extends { activeSandboxId?: string | null }>(
-  machineId: string,
-  source: S | null,
-  caller: S | null,
-): S | null {
-  if (caller?.activeSandboxId === machineId) return caller;
-  if (source?.activeSandboxId === machineId) return source;
-  return null;
+/** The chat a request to a browser or Desktop on a Connected Machine is made
+ * as. The browser or Desktop is reached on its own machine wherever either
+ * chat works now, so this decides only whose access is used: an agent's own
+ * chat, because its running attempt's permission for a personal machine
+ * belongs to that chat and no other; a person or service, the chat that
+ * opened it. */
+export async function connectedInteractionRouteSession<S extends { id: string }>(
+  grant: AccessGrant,
+  source: S,
+  loadCaller: (sessionId: string) => Promise<S>,
+): Promise<S> {
+  const callerId = agentCallerSessionId(grant);
+  return callerId === null || callerId === source.id ? source : await loadCaller(callerId);
 }
 
 /** The agent chat a grant acts for, or null for a person or service. */

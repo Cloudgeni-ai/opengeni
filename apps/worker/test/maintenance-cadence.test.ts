@@ -218,6 +218,7 @@ describe("internal maintenance jobs", () => {
     });
     expect(Object.fromEntries(cadences.map((c) => [c.job, c.periodMs]))).toEqual({
       "usage-allowance-fold": 1_000,
+      "usage-allowance-balance-check": 30_000,
       "insights-usage-charge-fold": 5_000,
       "insights-activity-hours": 15_000,
       "automation-run-counter-compaction": 60_000,

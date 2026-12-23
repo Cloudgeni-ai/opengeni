@@ -26,6 +26,7 @@ import {
 import { CheckboxField } from "../../ui/field";
 import { SelectMenu } from "../../ui/select-menu";
 import { useAppContext } from "../app-context";
+import { CONFIRM_ARM_MS } from "./confirm-arm";
 import { usePage } from "./navigation";
 
 // The confirmation and connect card for Site tool calls. Loaded only when a
@@ -214,9 +215,6 @@ export function SiteToolConsentDialog({
     </ConfirmDialog>
   );
 }
-
-/** How long the confirmation is on screen before it can be answered. */
-export const CONFIRM_ARM_MS = 500;
 
 export type ConnectRequest = SiteToolConnectPrompt & { workspaceId: string };
 

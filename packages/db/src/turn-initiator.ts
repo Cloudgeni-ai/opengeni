@@ -171,20 +171,44 @@ export function creatorColumns(value: FrozenTurnInitiator): {
 /** `usage_events` refuses a context above this many bytes of `jsonb::text`. */
 const MAX_USAGE_INITIATOR_CONTEXT_BYTES = 4096;
 
-// Who acted and what was charged: never dropped to make a usage record fit.
+// Who acted: never dropped to make a usage record fit.
 const REQUIRED_USAGE_CONTEXT_KEYS: ReadonlySet<string> = new Set([
   "label",
   "credentialRestriction",
+]);
+
+// What was charged. Opengeni's own values are small and always fit; an embedding
+// host may send the same names at any size, so an oversized one is dropped last.
+const BILLING_USAGE_CONTEXT_KEYS: ReadonlySet<string> = new Set([
   "creditDebitAttribution",
   "statelessUsage",
   "model",
 ]);
 
-/** Bytes of a value as PostgreSQL prints jsonb: a space after each `,` and `:`. */
+/**
+ * Bytes of a value as PostgreSQL prints jsonb: a space after each `,` and `:`,
+ * and every number in plain decimal. JavaScript writes 1e21 as `1e+21` and
+ * 1e-7 as `1e-7`; jsonb keeps all the digits (`1000000000000000000000`,
+ * `0.0000001`).
+ */
 function jsonbTextBytes(value: unknown): number {
   const json = JSON.stringify(value);
-  const separators = json.replace(/"(?:[^"\\]|\\.)*"/g, "").match(/[,:]/g)?.length ?? 0;
-  return Buffer.byteLength(json) + separators;
+  const outsideStrings = json.replace(/"(?:[^"\\]|\\.)*"/g, "");
+  const separators = outsideStrings.match(/[,:]/g)?.length ?? 0;
+  let expanded = 0;
+  for (const number of outsideStrings.matchAll(/-?(\d+)(?:\.(\d+))?e([+-]?\d+)/g)) {
+    expanded += plainDecimalLength(number) - number[0].length;
+  }
+  return Buffer.byteLength(json) + separators + expanded;
+}
+
+/** Characters of `-?D[.F]eX` written without an exponent, as PostgreSQL's numeric prints it. */
+function plainDecimalLength([text, whole, fraction = "", exponent]: RegExpMatchArray): number {
+  const digits = whole!.length + fraction.length;
+  const scale = fraction.length - Number(exponent);
+  const sign = text.startsWith("-") ? 1 : 0;
+  if (scale <= 0) return sign + digits - scale;
+  return sign + Math.max(1, digits - scale) + 1 + scale;
 }
 
 /**
@@ -203,7 +227,7 @@ export function usageInitiatorContext(context: TurnInitiatorContext): TurnInitia
   const { via, updateIds: _updateIds, ...rest } = context;
   const bounded: TurnInitiatorContext = { ...rest, contextTruncated: true };
   if (typeof bounded.label === "string") bounded.label = [...bounded.label].slice(0, 256).join("");
-  const optional = Object.keys(rest)
+  const largestFirst = Object.keys(rest)
     .filter((key) => !REQUIRED_USAGE_CONTEXT_KEYS.has(key))
     .sort((left, right) => jsonbTextBytes([rest[right]]) - jsonbTextBytes([rest[left]]));
   const hops = validAgentHops(via).map(({ context: _context, ...hop }) => hop);
@@ -214,8 +238,13 @@ export function usageInitiatorContext(context: TurnInitiatorContext): TurnInitia
   });
   // The first and the nearest hop come before keys only the embedding host reads.
   const ends = hops.length > 1 ? [hops[0]!, hops.at(-1)!] : hops;
-  for (const key of optional) {
+  for (const key of largestFirst) {
+    if (BILLING_USAGE_CONTEXT_KEYS.has(key)) continue;
     if (fits(withHops(ends))) break;
+    delete bounded[key];
+  }
+  for (const key of largestFirst) {
+    if (fits(withHops([]))) break;
     delete bounded[key];
   }
   if (!fits(withHops(ends))) return withHops([]);

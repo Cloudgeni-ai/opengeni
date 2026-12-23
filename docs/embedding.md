@@ -771,6 +771,11 @@ still reference the public Agents types, so the Agents packages remain declared
 dependencies, but Opengeni's executable `dist` contains no external Agents or
 Zod import. The publish-closure guard enforces that boundary.
 
+When you bundle your server, keep every `@opengeni/*` package external.
+`@opengeni/runtime`, `@opengeni/storage` and `@opengeni/api-router` load the
+Modal, object storage and Stripe libraries from files beside them on first use,
+and a single-file bundle leaves those files behind.
+
 ### Agent configuration
 
 Sessions with an agent configuration (`CreateSessionRequest.agent`, the

@@ -284,7 +284,9 @@ describe("session-only entry", () => {
     );
     // Clock times in notices and failure texts (a formatter, a type-only import).
     expect(reactSources.some((id) => id.endsWith("/src/lib/clock-time.ts"))).toBe(true);
-    expect(reactSources.length).toBe(148);
+    // Saving a draft edit as the page goes away (an event listener, no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/page-leave.ts"))).toBe(true);
+    expect(reactSources.length).toBe(149);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

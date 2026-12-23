@@ -437,6 +437,7 @@ export const RUNTIME_EXECUTABLE_OWNER_DEFINERS: readonly string[] = [
   "opengeni_private.list_organization_compute_v1(uuid,uuid,text)",
   "opengeni_private.list_organization_slack_bots(uuid,uuid)",
   "opengeni_private.list_organization_vaults_v1(uuid,jsonb)",
+  "opengeni_private.list_organization_workspace_page_v1(uuid,timestamp with time zone,uuid,uuid[],integer)",
   "opengeni_private.list_orphaned_idle_browser_checkpoints(integer)",
   "opengeni_private.list_pending_child_terminal_wake_repairs_v1(integer,uuid,uuid)",
   "opengeni_private.list_pending_modal_provider_creates()",

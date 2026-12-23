@@ -85,9 +85,12 @@ import { SiteOriginLink } from "../../session/site-origin-link";
 import { ProjectGlyph } from "../project-glyph";
 import { useRail } from "../rail-context";
 import {
+  ARCHIVE_QUICK_ACTION_ICON,
+  PIN_QUICK_ACTION_ICON,
   RAIL_ROW_OVERFLOW_TRIGGER_CLASS,
   RAIL_ROW_QUICK_ACTIONS_CLASS,
   RailRowQuickAction,
+  UNPIN_QUICK_ACTION_ICON,
 } from "../rail-row-quick-actions";
 import {
   ActiveWorkMark,
@@ -709,7 +712,7 @@ export function RowQuickActions({
           data-session-actions-mode="quick"
           onActivate={() => void onPin(session, !session.pinned, "actions")}
         >
-          <PinIcon className={session.pinned ? "size-3.5 fill-current" : "size-3.5"} />
+          {session.pinned ? UNPIN_QUICK_ACTION_ICON : PIN_QUICK_ACTION_ICON}
         </RailRowQuickAction>
       ) : null}
       {archiveLabel ? (
@@ -721,7 +724,7 @@ export function RowQuickActions({
           data-session-action="archive"
           onActivate={() => void onArchive(target, true, "actions")}
         >
-          <ArchiveIcon className="size-3.5" />
+          {ARCHIVE_QUICK_ACTION_ICON}
         </RailRowQuickAction>
       ) : null}
     </div>

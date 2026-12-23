@@ -783,7 +783,8 @@ The managed-human API surface is:
 - `DELETE /v1/organizations/:organizationId/workspaces/:workspaceId` for the
   same quiescence-fenced deletion used by a direct workspace administrator,
   after a transaction-scoped organization owner/admin check that excludes
-  Personal workspaces; and
+  Personal workspaces. The person is set for that check only, so the deletion
+  also waits for work in private chats the administrator can't open; and
 - `GET|PATCH /v1/organizations/:organizationId/retention-policy`.
 
 Workspace deletion is a hard delete, not an archive or retirement command.
@@ -1862,6 +1863,10 @@ re-resolve the current human access projection before every emitted frame and
 also on the bounded idle timer. A buffered or replayed event therefore fails
 closed after suspension or offboarding instead of retaining the grant captured
 when the HTTP request began.
+A chat that lost a turn this way and has no active one is `queued` while
+somebody else's turn waits there, else `idle` (migration 2170), and records
+`session.status.changed` when that is a change. Offboarding and removal from a
+workspace do the same.
 Reactivation restores only active organization and personal-workspace access,
 never old grants.
 Removing one workspace membership (migration 0278) is the same canonical
@@ -2009,11 +2014,38 @@ before external bytes are touched. The operator then deletes only those
 prepared objects and records separate content-free completion receipts; a
 provider failure retries only unfinished obligations, and every resume must
 present the same frozen bucket before deletion. The closed inventory
-covers Files, session recordings, browser-state uploads/artifacts,
-transcription and video staging objects, workspace artifact/editable blobs, and
-workspace-capture manifest/tree/blob payloads. Provider-native sandbox
+covers Files, session and other recordings, browser-state uploads/artifacts,
+video staging objects, app pages with their source, assets and server files,
+app uploads and exports, Site Data files, editable-document blobs, feedback
+screenshots, and workspace-capture manifest/tree/blob payloads. Account
+deletion reads the same inventory (`workspace_stored_objects_v1`). An archived
+chat's objects go through the archive deletion queue. Provider-native sandbox
 checkpoints remain under their surviving global GC authority. Unknown resource
-kinds or malformed/unrepresentable storage facts fail closed. Membership,
+kinds or malformed/unrepresentable storage facts fail closed.
+
+Outside the personal workspace the deletion takes the member's documents,
+connections (with the authority snapshots issued for them), vaults, including a
+vault synced through one of those connections, and sandbox environments. It
+revokes and clears their machines, and empties their subscriptions the way a
+disconnect does: the row stays, because usage, limits and turns of the whole
+organization refer to it. A file in a shared workspace goes only when the member
+uploaded it, it belongs to one of their documents and nothing else refers to it:
+no attachment, message, draft, schedule, avatar or Knowledge source. A file
+without a recorded uploader stays, and so does one that somebody starts to use
+while the deletion waits for it. An unsent draft counts when its author is a
+member, or has a chat or a file in that workspace. An
+editable-document object that another workspace stored under the same content
+key stays. Turns, usage and billing records are not changed.
+
+The preview, the claim, the deletion and the check afterwards read the same
+lists, with access to every row they name whether or not the database owner has
+`BYPASSRLS`. After deleting, the lists are read again. If anything is left,
+finalization is undone and fails with constraint `retention_deletion_incomplete`,
+and the sweep reports the kinds and numbers; fix the cause and run it again. A
+deletion that an earlier release finalized is checked the same way before it
+completes, and a new run continues it.
+
+Membership,
 lifecycle, grant/authority, cleanup-obligation, deletion-receipt, and event
 evidence is retained.
 
@@ -2095,6 +2127,14 @@ the attempt through its foreign key; `setActiveSandbox`, when an agent moves its
 own turn to a personal machine and the admission check holds both rows; and the
 work-claim writers, whose authority check holds both before they update the
 session.
+
+The sessions in that list include the ones the member only has a voice call in.
+A call's heartbeat and end lock session -> `session_realtime_modes`, so since
+migration 2122 the preparation seam locks those sessions too, before the command
+locks the calls. The same goes for machines: `setActiveSandbox` and attempt claim
+lock session -> `enrollments`, so changing a Connected Machine's audience and
+removing the machine lock the sessions that use it first, after the tenancy
+fences of the workspaces those sessions are in and in UUID order.
 
 The 0345 session-tenancy cutover extends the same prefix to every privileged
 membership lifecycle entry point, including the preparation seam and the
