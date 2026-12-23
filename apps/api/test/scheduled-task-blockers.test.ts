@@ -707,6 +707,28 @@ describe("events that came back from their run", () => {
     }
   });
 
+  test("events held back by a run that stays open are told once, about that run", () => {
+    const once = { ...listening, events: { once: true, completed: false } };
+    const openRun = { id: run("running").id, sessionId: chatId, createdAt: edited };
+    const held = { waiting: 2, untold: 2, reason: "scheduled_run_still_open", openRun };
+    // A run by hand isn't among the reviewed ones; an earlier refusal isn't the cause.
+    for (const runs of [[], [refusedModel()]]) {
+      const decision = block(decideScheduledTaskBlocker(facts(runs, { task: once, held })));
+      expect(decision).toMatchObject({
+        state: "notified",
+        reason: "scheduled_run_still_open",
+        blockedRunId: openRun.id,
+        reviewedRunId: null,
+        requireInboxNotice: true,
+        eventsTold: true,
+      });
+      expect(decision.notice?.sessionId).toBe(chatId);
+      expect(decision.message).toBe(
+        "This automation runs once, and its run was still open. 2 events weren't handled within 24 hours and aren't tried again by themselves. Open the automation to run or dismiss them.",
+      );
+    }
+  });
+
   test("a success keeps the notice while events wait for a person", () => {
     const failed = refusedModel();
     const succeeded = run("succeeded", { event: true });

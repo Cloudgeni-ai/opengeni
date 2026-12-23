@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import type { SessionEvent } from "@opengeni/contracts";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
+import { EVENT_WAITS_FOR_RUN_REASON } from "./event-triggers/dispatch";
 import { heldEventCounts } from "./event-triggers/held-events";
 import { appendSessionEvents, type AppendEventInput } from "./sessions/event-append";
 
@@ -89,6 +90,11 @@ export type ScheduledTaskHeldEvents = {
   untold: number;
   /** Why the newest of the untold ones last came back (a run's error). */
   reason: string | null;
+  /**
+   * For {@link EVENT_WAITS_FOR_RUN_REASON}: the run in the way, also one started
+   * by hand. It may have ended since; null when it has no run yet.
+   */
+  openRun?: Pick<ScheduledTaskBlockerRun, "id" | "sessionId" | "createdAt"> | null;
   /** Used up in a chat nobody can look into any more, and the owner doesn't know yet. */
   undecided: number;
 };
@@ -303,12 +309,32 @@ export async function reviewScheduledTaskBlockers(
           ? undefined
           : (await heldEventCounts(exec, workspaceId, [taskId])).get(taskId);
       const untoldWaiting = untold.filter((row) => row.status === "held").length;
+      const heldReason = untold.find((row) => row.status === "held")?.held_reason ?? null;
+      const [openRun] =
+        heldReason === EVENT_WAITS_FOR_RUN_REASON
+          ? await rawRows<{ id: string; session_id: string | null; created_at: Date | string }>(
+              exec,
+              sql`select id, session_id, created_at from scheduled_task_runs
+                where workspace_id = ${workspaceId} and task_id = ${taskId}
+                order by status in ('succeeded', 'failed', 'skipped'), created_at desc, id desc
+                limit 1`,
+            )
+          : [];
       const decision = decide({
         held: {
           retrying: counts?.retrying ?? 0,
           waiting: counts?.waiting ?? 0,
           untold: untoldWaiting,
-          reason: untold.find((row) => row.status === "held")?.held_reason ?? null,
+          reason: heldReason,
+          ...(openRun
+            ? {
+                openRun: {
+                  id: openRun.id,
+                  sessionId: openRun.session_id,
+                  createdAt: new Date(openRun.created_at),
+                },
+              }
+            : {}),
           undecided: untold.length - untoldWaiting,
         },
         task: {

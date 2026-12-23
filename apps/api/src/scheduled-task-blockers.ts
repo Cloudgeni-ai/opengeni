@@ -8,6 +8,7 @@ import {
 import {
   appendScheduledTaskBlockerNotice,
   dropScheduledTaskBlockerNotice,
+  EVENT_WAITS_FOR_RUN_REASON,
   getPendingScheduledTaskBlockerNotice,
   listScheduledTaskBlockerReviews,
   reviewScheduledTaskBlockers,
@@ -41,7 +42,8 @@ import { errorMessage } from "@opengeni/contracts/values";
  *   itself: a cause that needs a person is told at once, once, and one that
  *   may pass is told only for the events whose 24 hours are over. Those wait
  *   for a person, and the automation then pauses itself if nothing else is
- *   tried again and the same cause still stops every run.
+ *   tried again and the same cause still stops every run. A run-once
+ *   automation's run that stays open that long is such a cause that may pass.
  *
  * The notice is withdrawn when a later run succeeds or a person resumes,
  * pauses or deletes the schedule. Only scheduled (not manual) runs count, and
@@ -485,7 +487,7 @@ function clip(text: string, max: number): string {
 
 function notice(
   facts: ScheduledTaskBlockerFacts,
-  run: ScheduledTaskBlockerRun,
+  run: Pick<ScheduledTaskBlockerRun, "id" | "sessionId" | "createdAt">,
   state: "notified" | "paused",
   blocker: Blocker,
 ): Extract<ScheduledTaskBlockerDecision, { kind: "block" }>["notice"] {
@@ -528,8 +530,11 @@ const NOTHING_HELD: ScheduledTaskHeldEvents = {
 };
 
 /** Why the last attempt for a held event ended, for a cause that isn't a hard blocker. */
-function lastAttemptText(reason: string | null, latest: ScheduledTaskBlockerRun): string {
-  const failure = latest.error === reason ? turnFailureText(latest.turnFailure) : null;
+function lastAttemptText(
+  reason: string | null,
+  latest: ScheduledTaskBlockerRun | undefined,
+): string {
+  const failure = latest?.error === reason ? turnFailureText(latest?.turnFailure) : null;
   if (failure) return `The last attempt failed because ${failure.cause}. ${failure.fix}`;
   if (reason === "scheduled_workspace_paused") {
     return "The last attempt was skipped because the workspace's agent activity was paused.";
@@ -548,25 +553,33 @@ function lastAttemptText(reason: string | null, latest: ScheduledTaskBlockerRun)
 function waitingEventsDecision(
   facts: ScheduledTaskBlockerFacts,
   held: ScheduledTaskHeldEvents,
-  hard: Blocker | null,
+  hardCause: Blocker | null,
+  latest: ScheduledTaskBlockerRun | undefined,
 ): ScheduledTaskBlockerDecision {
   const { review } = facts;
-  const latest = facts.runs[0]!;
-  const pauses = hard !== null && held.retrying === 0 && latest.error === held.reason;
+  const waitsForRun = held.reason === EVENT_WAITS_FOR_RUN_REASON;
+  const about = (waitsForRun ? held.openRun : null) ?? latest;
+  // Without any run to point at, the automation itself still shows them.
+  if (!about) return { kind: "none", reviewedRunId: null, eventsTold: true };
+  // What an earlier run ended with isn't what holds these events back.
+  const hard = waitsForRun ? null : hardCause;
+  const sameCause = hard !== null && latest?.error === held.reason;
+  const pauses = sameCause && held.retrying === 0;
   const one = held.waiting === 1;
   const events = `${
     one
       ? "1 event wasn't handled within 24 hours and isn't tried again by itself."
       : `${held.waiting} events weren't handled within 24 hours and aren't tried again by themselves.`
   } ${pauses ? "Once the automation is on again, you can" : "Open the automation to"} run or dismiss ${one ? "it" : "them"}${pauses ? " there" : ""}.`;
-  const cause =
-    hard && latest.error === held.reason
+  const cause = waitsForRun
+    ? "This automation runs once, and its run was still open."
+    : sameCause
       ? pauses
         ? hard.text
         : withoutResume(hard.text)
       : lastAttemptText(held.reason, latest);
   const blocker = {
-    reason: hard?.reason ?? held.reason ?? latest.error ?? latest.status,
+    reason: hard?.reason ?? held.reason ?? latest?.error ?? latest?.status ?? "unknown",
     text: `${cause} ${events}`,
   };
   const state = pauses ? "paused" : "notified";
@@ -578,7 +591,7 @@ function waitingEventsDecision(
       reason: review.reason ?? blocker.reason,
       message: blocker.text,
       blockedRunId: review.blockedRunId,
-      blockedSince: review.blockedSince ?? latest.createdAt,
+      blockedSince: review.blockedSince ?? about.createdAt,
       reviewedRunId: null,
       notice: null,
       eventsTold: true,
@@ -589,11 +602,11 @@ function waitingEventsDecision(
     state,
     reason: blocker.reason,
     message: blocker.text,
-    blockedRunId: latest.id,
-    blockedSince: latest.createdAt,
+    blockedRunId: about.id,
+    blockedSince: about.createdAt,
     // Unless it pauses, the latest run is still judged by itself.
-    reviewedRunId: pauses ? latest.id : null,
-    notice: notice(facts, latest, state, blocker),
+    reviewedRunId: pauses ? about.id : null,
+    notice: notice(facts, about, state, blocker),
     requireInboxNotice: true,
     eventsTold: true,
   };
@@ -646,7 +659,9 @@ export function decideScheduledTaskBlocker(
   const decision = decideWithoutUndecidedEvents(facts);
   if (undecided === 0 || facts.task.status !== "active" || facts.task.deleted) return decision;
   return facts.runs.length === 0
-    ? { kind: "none", reviewedRunId: null, eventsTold: true }
+    ? decision.kind === "block"
+      ? decision
+      : { kind: "none", reviewedRunId: null, eventsTold: true }
     : withUndecidedEvents(facts, undecided, decision);
 }
 
@@ -670,12 +685,7 @@ function decideWithoutUndecidedEvents(
   // Runs before the last edit or resume say nothing about the schedule now.
   const current = (run: ScheduledTaskBlockerRun) => run.createdAt >= task.updatedAt;
   const hardCause = latest && current(latest) ? scheduledRunHardBlocker(task, latest) : null;
-  if (held.untold > 0) {
-    // Without any run to point at, the automation itself still shows them.
-    return latest
-      ? waitingEventsDecision(facts, held, hardCause)
-      : { kind: "none", reviewedRunId: null, eventsTold: true };
-  }
+  if (held.untold > 0) return waitingEventsDecision(facts, held, hardCause, latest);
   if (!latest || !SETTLED.has(latest.status) || latest.id === review?.reviewedRunId) {
     return none(null);
   }

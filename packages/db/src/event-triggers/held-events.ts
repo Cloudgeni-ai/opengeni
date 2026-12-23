@@ -51,7 +51,8 @@ export async function holdEventForListedCause(
 /**
  * An event attempt finds its automation paused before it has a run: when the
  * automation paused itself, its events go back to wait until it is turned on
- * again. A person's own pause drops them, as it does every event.
+ * again. Turned on again since the caller looked, they are tried again within
+ * seconds. A person's own pause drops them, as it does every event.
  */
 export async function holdEventOfSelfPausedTask(
   db: Database,
@@ -60,13 +61,16 @@ export async function holdEventOfSelfPausedTask(
   const occurrenceId = eventOccurrenceIdFromProducerKey(input.producerKey);
   if (!occurrenceId) return;
   await withWorkspaceRls(db, input.workspaceId, async (tx) => {
-    const paused = await rawRows(
+    const [task] = await rawRows<{ status: string }>(
       tx,
-      sql`select 1 from scheduled_tasks where workspace_id = ${input.workspaceId}
-        and id = ${input.taskId} and status = 'paused' and deleted_at is null for share`,
+      sql`select status from scheduled_tasks where workspace_id = ${input.workspaceId}
+        and id = ${input.taskId} and deleted_at is null for share`,
     );
+    if (!task) return;
     const reason =
-      paused.length > 0 ? await selfPauseReason(tx, input.workspaceId, input.taskId) : null;
+      task.status === "active"
+        ? "scheduled_task_paused_before_claim"
+        : await selfPauseReason(tx, input.workspaceId, input.taskId);
     if (reason === null) return;
     await tx.execute(sql`select return_unstarted_event_occurrence(
       ${input.workspaceId}, ${occurrenceId}, ${reason})`);

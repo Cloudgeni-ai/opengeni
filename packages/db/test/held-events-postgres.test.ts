@@ -31,6 +31,7 @@ import {
   getScheduledTaskRevisionAuthority,
   getScheduledTaskRunAcceptedExecution,
   holdEventForListedCause,
+  holdEventOfSelfPausedTask,
   initializeSessionStartAtomically,
   listDueEventTriggerTasks,
   listScheduledTaskBlockerReviews,
@@ -1459,6 +1460,117 @@ test.each([
   expect((await waiting()).map(([status]) => status)).toEqual(
     worked ? ["skipped", "skipped"] : ["batched", "batched"],
   );
+});
+
+test.each(["by hand", "on schedule", "for another event"])(
+  "events wait for a person once a run %s has been open for their 24 hours",
+  async (started) => {
+    const byEvent = started === "for another event";
+    const open = byEvent ? await startRun({ once: true }) : await runByHand();
+    const { grant, task } = open;
+    if (started === "on schedule") {
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update scheduled_task_runs set trigger_type = 'scheduled' where id = ${open.run.id}`;
+      });
+    }
+    const ids = async () =>
+      (
+        await shared.admin`select id from scheduled_task_event_inbox where task_id = ${task.id}
+          and status in ('held', 'pending')`
+      ).map((row) => row.id);
+    await newEvent(task.id);
+    if (byEvent) {
+      await shared.admin`update scheduled_task_event_inbox set status = 'held', attempts = 1,
+        retry_at = now() where task_id = ${task.id} and status = 'pending'`;
+    }
+    const waiting = await ids();
+    expect(waiting).toHaveLength(byEvent ? 1 : 2);
+    const due = async () =>
+      (await listScheduledTaskBlockerReviews(client.db, 100)).some((row) => row.id === task.id);
+    const pass = async () => {
+      await shared.admin`update scheduled_task_event_inbox set retry_at = now()
+        where task_id = ${task.id} and status = 'held' and retry_at is not null`;
+      await shared.admin`update scheduled_task_event_settings set dispatch_due_at = now()
+        where task_id = ${task.id}`;
+      return (await claimDue(grant, task.id)).start.map((attempt) => attempt.id);
+    };
+    // Within the 24 hours they wait for the run, and nobody needs to know.
+    expect(await pass()).toEqual([]);
+    expect(await due()).toBe(false);
+    await shared.admin`update scheduled_task_event_inbox set created_at = now() - interval '30 hours'
+      where id = any(${waiting})`;
+    // A newer run that was refused isn't the one they wait for.
+    await recordScheduledTaskAdmissionRefusal(client.db, {
+      workspaceId: grant.workspaceId,
+      taskId: task.id,
+      taskAuthorityRevision: task.authorityRevision,
+      taskExecutionDigest: task.executionDigest,
+      triggerType: "manual",
+      producerKey: `refused-${crypto.randomUUID()}`,
+      reason: "insufficient_credits",
+      retryable: true,
+    });
+    const told: unknown[] = [];
+    for (let round = 0; round < 4; round += 1) {
+      expect(await pass()).toEqual([]);
+      if (!(await due())) continue;
+      await reviewScheduledTaskBlockers(client.db, grant.workspaceId, task.id, ({ held }) => {
+        told.push([held?.untold, held?.reason, held?.openRun?.id]);
+        return { kind: "none", reviewedRunId: null, eventsTold: true };
+      });
+    }
+    expect(told).toEqual([[waiting.length, "scheduled_run_still_open", open.run.id]]);
+    // The run ends without having worked: a day-old event still starts only when asked.
+    await settle(open, "failed");
+    if (byEvent) {
+      await shared.admin`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
+        where task_id = ${task.id} and id <> all(${waiting})`;
+    }
+    expect(await pass()).toEqual([]);
+    expect(await ids()).toHaveLength(waiting.length);
+    const scope = { workspaceId: grant.workspaceId, taskId: task.id };
+    expect(await runHeldEvents(client.db, scope)).toBe(waiting.length);
+    const attempt = await pass();
+    expect(attempt).toHaveLength(1);
+    // Named again until a worker has it, but never another one.
+    expect(await pass()).toEqual(attempt);
+  },
+);
+
+test("a person's Run starts the events that wait for an open run", async () => {
+  const { grant, task } = await runByHand();
+  await dayOver(task.id);
+  await retryNow(task.id);
+  expect((await claimDue(grant, task.id)).start).toEqual([]);
+  expect(await runHeldEvents(client.db, { workspaceId: grant.workspaceId, taskId: task.id })).toBe(
+    1,
+  );
+  expect((await claimDue(grant, task.id)).start).toHaveLength(1);
+});
+
+test("an attempt that found its automation paused gives its event back once that is on again", async () => {
+  const { grant, task } = await refused("insufficient_credits", true);
+  await newEvent(task.id);
+  await retryNow(task.id);
+  const { start } = await claimDue(grant, task.id);
+  await markEventOccurrenceStarted(client.db, grant.workspaceId, start[0]!.id);
+  await pausesItself(grant, task.id);
+  await updateScheduledTask(client.db, grant.workspaceId, task.id, { status: "active" });
+  const input = {
+    workspaceId: grant.workspaceId,
+    taskId: task.id,
+    producerKey: eventOccurrenceProducerKey(start[0]!.id),
+  };
+  await holdEventOfSelfPausedTask(client.db, input);
+  expect((await states(task.id)).map(([status, , retries]) => [status, retries])).toEqual([
+    ["held", true],
+    ["held", true],
+  ]);
+  await holdEventOfSelfPausedTask(client.db, input);
+  await retryNow(task.id);
+  expect((await claimDue(grant, task.id)).start).toHaveLength(1);
+  expect((await claimDue(grant, task.id)).start).toEqual([]);
 });
 
 test.each([false, true])(

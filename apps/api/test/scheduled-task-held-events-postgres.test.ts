@@ -18,6 +18,7 @@ import {
   markEventOccurrenceStarted,
   recordEventDelivery,
   recordScheduledTaskAdmissionRefusal,
+  runHeldEvents,
   setScheduledTaskEvents,
   type DbClient,
 } from "@opengeni/db";
@@ -25,7 +26,10 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { registerScheduledTaskRoutes } from "../src/routes/scheduled-tasks";
-import { reviewScheduledTaskBlockerInventory } from "../src/scheduled-task-blockers";
+import {
+  reviewScheduledTaskBlockerInventory,
+  withdrawAnsweredHeldEventsNotice,
+} from "../src/scheduled-task-blockers";
 
 setDefaultTimeout(60_000);
 
@@ -216,6 +220,51 @@ test("a paused automation says to turn it on first, and keeps the events", async
   expect(refused!.billing_origin).toBeNull();
   await shared.admin`update scheduled_tasks set status = 'active' where id = ${task.id}`;
   expect((await request("run")).status).toBe(202);
+  expect(await claim()).toBe(1);
+});
+
+test("a run by hand that stays open tells the owner once that its events wait", async () => {
+  const { task, review, claim } = await fixture();
+  const owner = `user:owner-${crypto.randomUUID()}`;
+  // Its only run is one started by hand, which nobody has answered for a day.
+  const [open] = await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update scheduled_tasks set owner_subject_id = ${owner} where id = ${task.id}`;
+    await tx`delete from scheduled_task_blocker_reviews where task_id = ${task.id}`;
+    await tx`update scheduled_task_event_settings set once = true, armed_at = now() - interval '26 hours',
+      completed_at = null where task_id = ${task.id}`;
+    await tx`update scheduled_task_event_inbox set retry_at = now(), told_at = null, occurrence_id = null
+      where task_id = ${task.id}`;
+    await tx`delete from scheduled_task_event_occurrences where task_id = ${task.id}`;
+    return await tx`update scheduled_task_runs set trigger_type = 'manual', producer_key = 'by-hand',
+      status = 'queued', error = null, admission_refusal = null,
+      accepted_execution_snapshot = '{}'::jsonb
+      where task_id = ${task.id} returning id`;
+  });
+  const notices = () => shared.admin`select body, status, content_version
+    from opengeni_private.inbox_items where recipient_subject_id = ${owner}`;
+  for (let round = 0; round < 3; round += 1) {
+    await shared.admin`update scheduled_task_event_settings set dispatch_due_at = now()
+      where task_id = ${task.id}`;
+    expect(await claim()).toBe(0);
+    await reviewScheduledTaskBlockerInventory({ db: client.db, bus });
+  }
+  const told = await notices();
+  expect(told).toHaveLength(1);
+  expect(told[0]).toMatchObject({ status: "open", content_version: 1 });
+  expect(told[0]!.body).toBe(
+    "This automation runs once, and its run was still open. 1 event wasn't handled within 24 hours and isn't tried again by itself. Open the automation to run or dismiss it.",
+  );
+  const [blocked] = await shared.admin`select blocked_run_id from scheduled_task_blocker_reviews
+    where task_id = ${task.id}`;
+  expect(blocked!.blocked_run_id).toBe(open!.id);
+  // As the Run route does for its owner.
+  expect(await runHeldEvents(client.db, { workspaceId: task.workspaceId, taskId: task.id })).toBe(
+    1,
+  );
+  await withdrawAnsweredHeldEventsNotice({ db: client.db, bus }, task.workspaceId, task.id);
+  expect(await review()).toBe("clear");
+  expect((await notices())[0]!.status).toBe("resolved");
   expect(await claim()).toBe(1);
 });
 

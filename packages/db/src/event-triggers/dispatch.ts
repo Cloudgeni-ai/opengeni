@@ -80,6 +80,12 @@ export function eventChainLimitProducerKey(firstInboxId: string): string {
  */
 export const EVENT_OWNER_ONLY_REASON = "owner_only_event";
 
+/**
+ * Why events of a run-once automation wait for a person: another run of it was
+ * still open when their 24 hours ended.
+ */
+export const EVENT_WAITS_FOR_RUN_REASON = "scheduled_run_still_open";
+
 /** The producer key of the skipped run that records owner-only events left out of a shared chat. */
 export function eventOwnerOnlyProducerKey(firstInboxId: string): string {
   return `scheduled-task-event-owner-only:${firstInboxId}`;
@@ -595,12 +601,20 @@ async function claimLockedEventTriggerDispatch(
   }));
   const ranOnce = facts.once && facts.consumed_since_armed;
   const undecidedRun = !ranOnce && facts.other_run_open;
+  // Before another look in 10 minutes, as take_held_events counts it.
+  const dayEndsFirst = sql`coalesce(requested_at, created_at) + interval '24 hours'
+    <= now() + interval '10 minutes'`;
   if (ranOnce || undecidedRun) {
     // Its one run has the others' place. Until that run ends it may still turn
-    // out to have done nothing, and then they all go into the next attempt.
+    // out to have done nothing, and then they all go into the next attempt,
+    // unless their 24 hours end first: a run can stay open for days, so then
+    // the owner is told and only a person starts them, as for any other cause.
     await tx.execute(
       undecidedRun || facts.attempt_open
-        ? sql`update scheduled_task_event_inbox set retry_at = now() + interval '10 minutes'
+        ? sql`update scheduled_task_event_inbox set
+              retry_at = case when ${dayEndsFirst} then null else now() + interval '10 minutes' end,
+              held_reason = case when ${dayEndsFirst} then ${EVENT_WAITS_FOR_RUN_REASON}
+                else held_reason end
               where workspace_id = ${workspaceId} and task_id = ${taskId}
                 and attempts > 0 and status = 'held' and retry_at <= now()`
         : sql`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
@@ -631,6 +645,12 @@ async function claimLockedEventTriggerDispatch(
     }
   }
   if (undecidedRun) {
+    await tx.execute(
+      sql`update scheduled_task_event_inbox
+            set status = 'held', attempts = 1, held_reason = ${EVENT_WAITS_FOR_RUN_REASON}, retry_at = null
+            where workspace_id = ${workspaceId} and task_id = ${taskId} and status = 'pending'
+              and ${dayEndsFirst}`,
+    );
     await tx.execute(
       sql`update scheduled_task_event_settings set updated_at = now(),
             dispatch_due_at = case when exists (select 1 from scheduled_task_event_inbox waiting

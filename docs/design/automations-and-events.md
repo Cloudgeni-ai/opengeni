@@ -136,8 +136,11 @@ MCP source the trigger also holds the subscription arguments the server's
      fires first. That run takes every waiting event, however many attempts
      it needs to begin. A manual or scheduled run counts only if it did some
      work: one that was refused, or failed before the model answered, leaves
-     the events to be tried, and they wait while such a run is open. "Wake me when X, or at 17:00 anyway" is one once-automation
-     with an event trigger and a one-time (or manual) schedule. It is then
+     the events to be tried, and they wait while such a run is open. If it is
+     still open when their 24 hours end, the owner is told once and only a
+     person starts them, as after any other cause. "Wake me when X, or at
+     17:00 anyway" is one once-automation with an event trigger and a one-time
+     (or manual) schedule. It is then
      exhausted like a spent one-time schedule and pauses itself. Repeating
      event triggers work the other way round: they keep an automation running
      after its schedule's last run, so "on Friday at 9, and whenever X" still
