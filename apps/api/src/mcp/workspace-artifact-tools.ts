@@ -58,6 +58,17 @@ import {
 import { ToolArgumentError } from "./tool-refusal";
 import { type JsonResult, UUID_TARGET, authorizeFirstPartySession } from "./tool-support";
 
+const sandboxFilePublishInput = {
+  path: z4.string().min(1).max(4_096).optional(),
+  artifactId: z4.string().uuid().optional(),
+  visibility: z4
+    .enum(["private", "workspace"])
+    .optional()
+    .describe(
+      '"private" is Only me (only the person you work for); "workspace" is everyone in the workspace.',
+    ),
+};
+
 export function registerSandboxFileArtifactTool(
   server: McpServer,
   deps: ApiRouteDeps,
@@ -71,16 +82,7 @@ export function registerSandboxFileArtifactTool(
       // Sites take the same artifactId path, so they are named only where the
       // grant may change one.
       description: `Publish one file from this session's workspace so the person can open it. Use it for every file you hand over: document, spreadsheet, PDF, image, video, archive or data. Link the result as [Descriptive label](artifact:<artifactId>), or ![Descriptive label](artifact:<artifactId>) to preview an image, video, audio or PDF inline; never give a sandbox: link instead. The artifactId is also the file's workspace file ID, which tools such as a browser upload accept. A new file gets this chat's visibility unless you pass visibility. To change who can open an existing file${hasPermission(grant.permissions, "artifacts:publish") ? " or app" : ""}, such as a generated image, pass its artifactId and visibility instead of path. Check access.whoCanOpen in the result before sharing the link with anyone else.`,
-      inputSchema: {
-        path: z4.string().min(1).max(4_096).optional(),
-        artifactId: z4.string().uuid().optional(),
-        visibility: z4
-          .enum(["private", "workspace"])
-          .optional()
-          .describe(
-            '"private" is Only me (only the person you work for); "workspace" is everyone in the workspace.',
-          ),
-      },
+      inputSchema: sandboxFilePublishInput,
     },
     async ({ path, artifactId, visibility }, extra) => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
@@ -142,6 +144,103 @@ export function registerSandboxFileArtifactTool(
     },
   );
 }
+
+const artifactsGetSourceInput = {
+  artifactId: z4.string().uuid(),
+  versionId: z4.string().uuid().optional(),
+};
+
+const artifactsCreateInput = {
+  title: z4.string().min(1).max(120),
+  description: z4.string().max(2000).nullable().optional(),
+  slug: z4
+    .string()
+    .regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/)
+    .max(96)
+    .optional(),
+  html: z4.string().min(1).max(WORKSPACE_ARTIFACT_HTML_MAX_UTF8_BYTES).optional(),
+  uploadId: z4.string().uuid().optional(),
+  source: z4
+    .object({
+      entrypoint: z4.string().min(1).max(256),
+      files: z4
+        .array(
+          z4.object({
+            path: z4.string().min(1).max(256),
+            content: z4.string(),
+          }),
+        )
+        .min(1)
+        .max(WORKSPACE_ARTIFACT_SOURCE_MAX_FILES),
+    })
+    .optional(),
+  requestedTools: z4
+    .array(
+      z4.object({
+        serverId: z4.string().min(1).max(256),
+        toolName: z4.string().min(1).max(512),
+      }),
+    )
+    .max(WORKSPACE_ARTIFACT_REQUESTED_TOOLS_MAX)
+    .optional(),
+  visibility: z4.enum(["private", "workspace"]).optional(),
+  idempotencyKey: z4.string().min(1).max(200),
+};
+
+const artifactsPublishInput = {
+  artifactId: z4.string().uuid(),
+  expectedCurrentVersionId: z4.string().uuid(),
+  title: z4.string().min(1).max(120).optional(),
+  description: z4.string().max(2000).nullable().optional(),
+  html: z4.string().min(1).max(WORKSPACE_ARTIFACT_HTML_MAX_UTF8_BYTES).optional(),
+  uploadId: z4.string().uuid().optional(),
+  source: z4
+    .object({
+      entrypoint: z4.string().min(1).max(256),
+      files: z4
+        .array(
+          z4.object({
+            path: z4.string().min(1).max(256),
+            content: z4.string(),
+          }),
+        )
+        .min(1)
+        .max(WORKSPACE_ARTIFACT_SOURCE_MAX_FILES),
+    })
+    .optional(),
+  requestedTools: z4
+    .array(
+      z4.object({
+        serverId: z4.string().min(1).max(256),
+        toolName: z4.string().min(1).max(512),
+      }),
+    )
+    .max(WORKSPACE_ARTIFACT_REQUESTED_TOOLS_MAX)
+    .optional(),
+  idempotencyKey: z4.string().min(1).max(200),
+};
+
+const artifactsRollbackInput = {
+  artifactId: z4.string().uuid(),
+  versionId: z4.string().uuid(),
+  expectedCurrentVersionId: z4.string().uuid(),
+  reason: z4.string().min(1).max(4096),
+  idempotencyKey: z4.string().min(1).max(200),
+};
+
+const artifactsArchiveInput = {
+  artifactId: z4.string().uuid(),
+  expectedCurrentVersionId: z4.string().uuid(),
+  reason: z4.string().min(1).max(4096),
+  idempotencyKey: z4.string().min(1).max(200),
+};
+
+const artifactsRestoreInput = {
+  artifactId: z4.string().uuid(),
+  expectedCurrentVersionId: z4.string().uuid(),
+  reason: z4.string().min(1).max(4096),
+  idempotencyKey: z4.string().min(1).max(200),
+};
 
 export function registerWorkspaceArtifactTools(
   server: McpServer,
@@ -260,10 +359,7 @@ export function registerWorkspaceArtifactTools(
     {
       description:
         "Get artifact metadata, version id, and the version's source: its source JSON (or HTML when source is null; edit the HTML then) and its server code files (server, null without code). Each comes with a signed download URL, and with its text in content when the whole app is small; download only what has no content, with curl or Bun. Omit versionId for the current version.",
-      inputSchema: {
-        artifactId: z4.string().uuid(),
-        versionId: z4.string().uuid().optional(),
-      },
+      inputSchema: artifactsGetSourceInput,
     },
     async ({ artifactId, versionId }) => {
       await authorize();
@@ -344,42 +440,7 @@ export function registerWorkspaceArtifactTools(
     {
       description:
         'Create and publish an app from a complete HTML document. Its audience follows this chat unless you set visibility: in an Only me chat it is Only me (just the person you act for can see it; they can share it with the workspace from the app page, and in a Personal workspace publishing it to the web shares it), otherwise everyone in the workspace can open it. Set visibility to "workspace" or "private" only when the person asks for that audience. The exact HTML runs in an opaque-origin sandboxed iframe with JavaScript, external resources, forms, popups, and downloads enabled, but without parent-origin authority or top-level navigation. Keep the HTML small: compress images and link video or large media instead of embedding them; the result lists warnings for a heavy page and for inline scripts that fail before they run.',
-      inputSchema: {
-        title: z4.string().min(1).max(120),
-        description: z4.string().max(2000).nullable().optional(),
-        slug: z4
-          .string()
-          .regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/)
-          .max(96)
-          .optional(),
-        html: z4.string().min(1).max(WORKSPACE_ARTIFACT_HTML_MAX_UTF8_BYTES).optional(),
-        uploadId: z4.string().uuid().optional(),
-        source: z4
-          .object({
-            entrypoint: z4.string().min(1).max(256),
-            files: z4
-              .array(
-                z4.object({
-                  path: z4.string().min(1).max(256),
-                  content: z4.string(),
-                }),
-              )
-              .min(1)
-              .max(WORKSPACE_ARTIFACT_SOURCE_MAX_FILES),
-          })
-          .optional(),
-        requestedTools: z4
-          .array(
-            z4.object({
-              serverId: z4.string().min(1).max(256),
-              toolName: z4.string().min(1).max(512),
-            }),
-          )
-          .max(WORKSPACE_ARTIFACT_REQUESTED_TOOLS_MAX)
-          .optional(),
-        visibility: z4.enum(["private", "workspace"]).optional(),
-        idempotencyKey: z4.string().min(1).max(200),
-      },
+      inputSchema: artifactsCreateInput,
     },
     async ({
       title,
@@ -432,38 +493,7 @@ export function registerWorkspaceArtifactTools(
     {
       description:
         "Publish a new immutable HTML version. The exact HTML runs in an opaque-origin sandboxed iframe. First read the current source and pass its version id for optimistic concurrency. The result lists warnings for a heavy page (embedded images or video: compress or link them instead) and for inline scripts that fail before they run.",
-      inputSchema: {
-        artifactId: z4.string().uuid(),
-        expectedCurrentVersionId: z4.string().uuid(),
-        title: z4.string().min(1).max(120).optional(),
-        description: z4.string().max(2000).nullable().optional(),
-        html: z4.string().min(1).max(WORKSPACE_ARTIFACT_HTML_MAX_UTF8_BYTES).optional(),
-        uploadId: z4.string().uuid().optional(),
-        source: z4
-          .object({
-            entrypoint: z4.string().min(1).max(256),
-            files: z4
-              .array(
-                z4.object({
-                  path: z4.string().min(1).max(256),
-                  content: z4.string(),
-                }),
-              )
-              .min(1)
-              .max(WORKSPACE_ARTIFACT_SOURCE_MAX_FILES),
-          })
-          .optional(),
-        requestedTools: z4
-          .array(
-            z4.object({
-              serverId: z4.string().min(1).max(256),
-              toolName: z4.string().min(1).max(512),
-            }),
-          )
-          .max(WORKSPACE_ARTIFACT_REQUESTED_TOOLS_MAX)
-          .optional(),
-        idempotencyKey: z4.string().min(1).max(200),
-      },
+      inputSchema: artifactsPublishInput,
     },
     async ({
       artifactId,
@@ -515,13 +545,7 @@ export function registerWorkspaceArtifactTools(
     {
       description:
         "Promote an existing immutable artifact version back to current without rewriting history.",
-      inputSchema: {
-        artifactId: z4.string().uuid(),
-        versionId: z4.string().uuid(),
-        expectedCurrentVersionId: z4.string().uuid(),
-        reason: z4.string().min(1).max(4096),
-        idempotencyKey: z4.string().min(1).max(200),
-      },
+      inputSchema: artifactsRollbackInput,
     },
     async ({ artifactId, versionId, expectedCurrentVersionId, reason, idempotencyKey }) => {
       await authorize();
@@ -547,12 +571,7 @@ export function registerWorkspaceArtifactTools(
     {
       description:
         "Unpublish an active workspace artifact without deleting its immutable versions or retained source.",
-      inputSchema: {
-        artifactId: z4.string().uuid(),
-        expectedCurrentVersionId: z4.string().uuid(),
-        reason: z4.string().min(1).max(4096),
-        idempotencyKey: z4.string().min(1).max(200),
-      },
+      inputSchema: artifactsArchiveInput,
     },
     async ({ artifactId, expectedCurrentVersionId, reason, idempotencyKey }) => {
       await authorize();
@@ -578,12 +597,7 @@ export function registerWorkspaceArtifactTools(
     {
       description:
         "Republish an archived workspace artifact at its unchanged current immutable version.",
-      inputSchema: {
-        artifactId: z4.string().uuid(),
-        expectedCurrentVersionId: z4.string().uuid(),
-        reason: z4.string().min(1).max(4096),
-        idempotencyKey: z4.string().min(1).max(200),
-      },
+      inputSchema: artifactsRestoreInput,
     },
     async ({ artifactId, expectedCurrentVersionId, reason, idempotencyKey }) => {
       await authorize();
