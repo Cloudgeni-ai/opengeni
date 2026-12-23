@@ -582,7 +582,9 @@ export function DocumentEditorCore({
         }}
         onScroll={handleScroll}
         className={cn(
-          "relative min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain outline-hidden [overflow-anchor:none]",
+          // The stable gutter keeps the width fixed when a scrollbar appears, so a
+          // fitted table can't switch back and forth between fitting and scrolling.
+          "relative min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain outline-hidden [overflow-anchor:none] [scrollbar-gutter:stable]",
           layout === "paginated" ? "bg-og-surface-3" : "bg-og-surface-1",
         )}
         style={{ height: Math.max(1, viewportHeight) }}
