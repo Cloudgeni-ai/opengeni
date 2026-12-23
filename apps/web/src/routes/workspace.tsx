@@ -46,7 +46,7 @@ import { userErrorText } from "@opengeni/react/ui/api-error";
 import { orgLabel } from "@opengeni/react/app/lib/org";
 import { useStreamHealthTelemetry } from "@opengeni/react/app/lib/stream-health";
 import { authorizedWorkspaceFromList } from "@opengeni/react/app/lib/workspace-scope-context";
-import { useRememberPageBeforeSettings } from "@/lib/settings-return";
+import { useDesktopSettingsShortcut, useRememberPageBeforeSettings } from "@/lib/settings-return";
 import {
   updateWorkspaceOwnedState,
   workspaceOwnedValue,
@@ -859,6 +859,7 @@ function WorkspaceStreamHealth(): null {
 export function WorkspaceShellRoute({ workspaceId }: { workspaceId: string }) {
   const context = useAppContext();
   useRememberPageBeforeSettings(context.accessContext.subjectId);
+  useDesktopSettingsShortcut();
   const navigate = useNavigate();
   const managementLocation = useWorkspaceManagementLocation(workspaceId);
   return (

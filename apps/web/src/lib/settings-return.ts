@@ -1,3 +1,4 @@
+import { offerDesktopSettings } from "@opengeni/react/app/lib/desktop";
 import { keepReadingPlace } from "@opengeni/react/app/lib/reading-place";
 import { safeInAppPath } from "@opengeni/react/app/lib/return-to";
 import { workspaceManagementLocation } from "@opengeni/react/app/lib/workspace-management-location";
@@ -175,4 +176,27 @@ export function showOrLeaveSettings(input: {
     return;
   }
   if (!dialogOpen()) leaveSettings?.();
+}
+
+/**
+ * Answers the desktop app's Settings shortcut while a workspace page or
+ * personal settings is open. On other pages the app opens Settings itself.
+ */
+export function useDesktopSettingsShortcut(): void {
+  const router = useRouter();
+  useLayoutEffect(
+    () =>
+      offerDesktopSettings((path, toggle) =>
+        showOrLeaveSettings({
+          // Where the router is going, also while that page still loads.
+          pathname: router.latestLocation.pathname,
+          shownPathname: router.state.resolvedLocation?.pathname,
+          path,
+          toggle,
+          navigate: (to) => router.history.push(to),
+          goBack: () => router.history.back(),
+        }),
+      ),
+    [router],
+  );
 }

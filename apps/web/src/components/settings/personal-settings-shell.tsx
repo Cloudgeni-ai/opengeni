@@ -6,7 +6,12 @@ import { PrivacyPreferencesSection } from "./privacy-preferences";
 import { SettingsShell, settingsHomeLink } from "./settings-sidebar";
 import { parseReturnTo, returnToOf, returnToSearch } from "@opengeni/react/app/lib/return-to";
 import type { NavigateOptions } from "@tanstack/react-router";
-import { isSettingsPath, pageBeforeSettings, workspaceIdOfPath } from "@/lib/settings-return";
+import {
+  isSettingsPath,
+  pageBeforeSettings,
+  useDesktopSettingsShortcut,
+  workspaceIdOfPath,
+} from "@/lib/settings-return";
 import { useOptionalAppContext } from "@opengeni/react/app/app-context";
 import { usePersonalSecurityContext } from "@/lib/personal-security-context";
 import { thisComputerSettingsAvailable } from "@/lib/this-computer-page";
@@ -33,6 +38,7 @@ export function PersonalSettingsShell({
   });
   const returnTo = returnToOf(parseReturnTo(search));
   const app = useOptionalAppContext();
+  useDesktopSettingsShortcut();
   const userId = context?.authSession.user?.id;
   const subjectId = app?.accessContext.subjectId ?? (userId ? `user:${userId}` : null);
   const before = subjectId ? pageBeforeSettings(subjectId) : null;

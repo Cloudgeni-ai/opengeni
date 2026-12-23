@@ -160,27 +160,39 @@ export function applyDesktopWindowBar(root: HTMLElement, bridge: DesktopBridge |
     root.ownerDocument.defaultView?.addEventListener("resize", apply);
 }
 
+function isInAppPath(path: unknown): path is string {
+  return typeof path === "string" && path.startsWith("/") && !path.startsWith("//");
+}
+
 /**
  * Before the first render: mark the document so the desktop layout applies
  * from the first frame (the window bar for the window controls, draggable title areas,
  * window materials), and let the shell navigate client-side.
  */
-export function installDesktopShell(
-  navigate: (path: string) => void,
-  settings?: (path: string, toggle: boolean) => void,
-  bridge: DesktopBridge | null = desktopBridge,
-): void {
+export function installDesktopShell(navigate: (path: string) => void): void {
   if (desktopPlatform) document.documentElement.dataset.desktop = desktopPlatform;
-  applyDesktopWindowBar(document.documentElement, bridge);
-  if (!bridge) return;
-  const inApp = (path: unknown): path is string =>
-    typeof path === "string" && path.startsWith("/") && !path.startsWith("//");
+  applyDesktopWindowBar(document.documentElement, desktopBridge);
+  if (!desktopBridge) return;
   window.__opengeniDesktopNavigate = (path: string) => {
-    if (inApp(path)) navigate(path);
+    if (isInAppPath(path)) navigate(path);
   };
-  if (!settings) return;
-  window.__opengeniDesktopSettings = (path: string, toggle: boolean) => {
-    if (inApp(path)) settings(path, toggle === true);
+}
+
+/**
+ * Lets the page on screen answer the shell's Settings shortcut, until the
+ * returned function is called. Does nothing outside the desktop app.
+ */
+export function offerDesktopSettings(
+  settings: (path: string, toggle: boolean) => void,
+  bridge: DesktopBridge | null = desktopBridge,
+): () => void {
+  if (!bridge) return () => {};
+  const offered = (path: string, toggle: boolean) => {
+    if (isInAppPath(path)) settings(path, toggle === true);
+  };
+  window.__opengeniDesktopSettings = offered;
+  return () => {
+    if (window.__opengeniDesktopSettings === offered) delete window.__opengeniDesktopSettings;
   };
 }
 
