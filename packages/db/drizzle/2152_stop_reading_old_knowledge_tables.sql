@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
 -- The tables of the first Knowledge store (knowledge_claims, knowledge_sources,
--- knowledge_document_versions and 13 more) are no longer written. Seven routines
+-- knowledge_document_versions and 13 more) are no longer written. Eight routines
 -- still read them. This removes those reads, so that a later migration can drop
 -- the tables. Signatures, owners and grants stay as they are, and the previous
 -- release keeps working: it calls the same routines.
@@ -66,6 +66,14 @@ $old$,
         $new$$new$],
         [$old$        RETURN file_exists AND NOT protected;$old$,
         $new$        RETURN file_exists;$new$]]),
+      -- A deletion after the retention period kept a file that somebody else's imported
+      -- version used. No version names a file any more.
+      ('opengeni_private.organization_retention_file_candidates(uuid, uuid)', ARRAY[
+        [$old$      AND NOT EXISTS (SELECT 1 FROM knowledge_document_versions reference
+        WHERE reference.file_id = file.id AND NOT (reference.scope_kind = 'personal'
+          AND reference.scope_subject_id = member_subject))
+$old$,
+        $new$$new$]]),
       -- No entry comes from an imported document version.
       ('knowledge_index_retention_active(uuid, uuid, uuid, uuid)', ARRAY[
         [$old$    IF dep.legacy_document_version_id IS NOT NULL AND NOT EXISTS (

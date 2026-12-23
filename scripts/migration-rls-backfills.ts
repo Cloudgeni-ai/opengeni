@@ -57,9 +57,9 @@ const REVIEWED_ROUTINE_SOURCE_PATCH_SHA256 = new Set([
   // 2113 statement 3: replace anchored text in the event-sequence routines read
   // from pg_get_functiondef; each anchor quotes the routine's old writes.
   "56bf626eefc3b2f2c5adf1a90c157adcc3e124bcbea89cfff8e319642ba34a47",
-  // 2152 statement 7: remove the reads of the old Knowledge tables from seven
+  // 2152 statement 7: remove the reads of the old Knowledge tables from eight
   // routines read from pg_get_functiondef; each anchor quotes the old read.
-  "4fb115dbc021a3a972ef00d74e2f78a777637062f12d7ae880fc406586dba218",
+  "94c03299f2cf5dbf3730c85bba924c41478dd84bb6dff46de62470230c64d0ab",
 ]);
 
 export type BackfillFinding = {
