@@ -42,21 +42,16 @@ export { backgroundCommandCredentialsWorkflow } from "./workflows/background-com
 export { siteAuthMaintenanceWorkflow } from "./workflows/site-auth-maintenance";
 export {
   videoGenerationWorkflow,
-  videoGenerationWorkflowId,
   type VideoGenerationWorkflowInput,
 } from "./workflows/video-generation";
 export { sessionTitleWorkflow } from "./workflows/session-title";
 export {
   browserRecordingVideoWorkflow,
-  browserRecordingVideoWorkflowId,
   recordingDeletionWorkflow,
-  recordingDeletionWorkflowId,
   recordingImportedSummaryWorkflow,
   recordingImportedSummaryWorkflowId,
   recordingSpeakerScanWorkflow,
-  recordingSpeakerScanWorkflowId,
   recordingTranscriptWorkflow,
-  recordingTranscriptWorkflowId,
   type BrowserRecordingVideoWorkflowInput,
   type RecordingDeletionWorkflowInput,
   type RecordingImportedSummaryWorkflowInput,

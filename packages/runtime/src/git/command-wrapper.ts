@@ -160,8 +160,6 @@ function gitCommandWrapperScript(ghGateway: boolean): string {
   ].join("\n");
 }
 
-export const GIT_COMMAND_WRAPPER_SCRIPT = gitCommandWrapperScript(false);
-
 export function gitCommandWrapperCommandLines(ghGateway = false): string[] {
   return [
     // Record the box's creation-time env identity (if any) so the wrapper can
