@@ -269,6 +269,30 @@ describe("Gmail complete mailbox operations", () => {
     });
   });
 
+  test("an item deleted while its page is read is left out, and other failures still fail", async () => {
+    let status = 404;
+    const server = make(async (input) => {
+      const path = new URL(input.toString()).pathname.replace("/gmail/v1/users/me/", "");
+      const [kind, id] = path.split("/") as [string, string | undefined];
+      if (!id) return Response.json({ [kind]: [{ id: "a" }, { id: "gone" }], nextPageToken: "n" });
+      if (id === "gone") return Response.json({ error: { message: "x" } }, { status });
+      return Response.json(
+        kind === "messages" ? { id } : { id, message: { id }, messages: [{ id }] },
+      );
+    });
+    const ids = async (tool: string, key: string) => {
+      const page = await value(server, tool, {});
+      expect(page.nextPageToken).toBe("n");
+      return page[key].map((item: any) => item.id);
+    };
+    expect(await ids("search_messages", "messages")).toEqual(["a"]);
+    expect(await ids("search_threads", "threads")).toEqual(["a"]);
+    expect(await ids("list_drafts", "drafts")).toEqual(["a"]);
+    status = 429;
+    const limited: any = await server.callToolResult("search_messages", {});
+    expect(limited.isError).toBe(true);
+  });
+
   for (const inline of [false, true])
     test(`exact binary download ${inline ? "inline" : "external"} keeps bytes private and checks authority`, async () => {
       const bytes = Buffer.from([0, 255, 128, 10]);

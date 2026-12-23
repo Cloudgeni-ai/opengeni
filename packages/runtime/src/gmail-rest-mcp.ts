@@ -69,7 +69,7 @@ import {
   safeFileName,
   sha256,
 } from "./gmail-rest-mcp/mime";
-import { addPagination, boundedMap, headersRecord } from "./gmail-rest-mcp/requests";
+import { addPagination, boundedMap, headersRecord, unlessDeleted } from "./gmail-rest-mcp/requests";
 import {
   GMAIL_COMPOSE_REVIEW_TOOLS,
   GMAIL_REST_MCP_BRIDGE_DESCRIPTOR,
@@ -572,13 +572,16 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       detailUrl.searchParams.set("format", "metadata");
       for (const header of MESSAGE_HEADERS)
         detailUrl.searchParams.append("metadataHeaders", header);
-      const detail = await this.request<{ id?: string; messages?: GmailMessage[] }>(
-        "search_threads",
-        detailUrl,
-        {},
-        true,
-        GMAIL_BINARY_RESPONSE_MAX_BYTES,
+      const detail = await unlessDeleted(
+        this.request<{ id?: string; messages?: GmailMessage[] }>(
+          "search_threads",
+          detailUrl,
+          {},
+          true,
+          GMAIL_BINARY_RESPONSE_MAX_BYTES,
+        ),
       );
+      if (!detail) return null;
       return {
         id: detail.id ?? thread.id,
         messages: (detail.messages ?? []).map((message) =>
@@ -616,13 +619,16 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         for (const header of MESSAGE_HEADERS)
           detailUrl.searchParams.append("metadataHeaders", header);
       }
-      const detail = await this.request<{ id?: string; message?: GmailMessage }>(
-        "list_drafts",
-        detailUrl,
-        {},
-        true,
-        full ? GMAIL_BINARY_RESPONSE_MAX_BYTES : GOOGLE_RESPONSE_MAX_BYTES,
+      const detail = await unlessDeleted(
+        this.request<{ id?: string; message?: GmailMessage }>(
+          "list_drafts",
+          detailUrl,
+          {},
+          true,
+          full ? GMAIL_BINARY_RESPONSE_MAX_BYTES : GOOGLE_RESPONSE_MAX_BYTES,
+        ),
       );
+      if (!detail) return null;
       if (full && detail.message) await this.hydrateBody(detail.message, "list_drafts");
       return {
         ...(detail.message ? projectMessage(detail.message, full ? "full" : "metadata") : {}),
@@ -824,18 +830,21 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
             "id,threadId,labelIds,snippet,internalDate,sizeEstimate,historyId,payload(headers)",
           );
         }
-        const detail = await this.request<GmailMessage>(
-          tool,
-          detailUrl,
-          { signal: signal ?? null },
-          true,
-          GMAIL_BINARY_RESPONSE_MAX_BYTES,
+        const detail = await unlessDeleted(
+          this.request<GmailMessage>(
+            tool,
+            detailUrl,
+            { signal: signal ?? null },
+            true,
+            GMAIL_BINARY_RESPONSE_MAX_BYTES,
+          ),
         );
+        if (!detail) return null;
         if (view === "full") await this.hydrateBody(detail, tool, signal);
         return projectMessage(detail, view);
       });
       return {
-        messages,
+        messages: messages.filter((message) => message !== null),
         ...(listed.nextPageToken ? { nextPageToken: listed.nextPageToken } : {}),
         resultCountEstimate: listed.resultSizeEstimate ?? null,
       };
