@@ -1,6 +1,7 @@
 //! Periodic sampling of host memory and disk, and of VM processor use and
 //! traffic; the checks of running guests start from it too (see
-//! [`super::check`]).
+//! [`super::check`]), as does asking them which commands they run
+//! ([`super::commands`]).
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -259,6 +260,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         self.measure_relief();
         self.measure_resting_disks();
         self.check_guests();
+        self.ask_guests();
         self.refill();
     }
 

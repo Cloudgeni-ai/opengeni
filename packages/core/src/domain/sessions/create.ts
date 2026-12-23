@@ -71,9 +71,8 @@ import {
   authorizationHoldsOrganizationPermission,
   hasPermission,
   requirePermission,
-  workspaceSettingsAuthorized,
 } from "../../access";
-import { turnAppActionGrant } from "../../app-action-turn-grant";
+import { resolveTurnAppActionGrant } from "../../app-action-turn-grant";
 import { externalContinuationCommitAuthorizer } from "../../application/external-continuation";
 import { prepareExternalLinkTurnAdmission } from "../../application/external-link-work-admission";
 import { requirePersonalWorkspaceOpenToNewWork } from "../../application/organization-privacy";
@@ -339,14 +338,10 @@ async function createSessionForRequestInFileScope(
   }
   // What the first message may do through app actions, frozen with its turn.
   // Computed from the request's own grant once it is valid.
-  const initialAppActionGrant = turnAppActionGrant({
+  const initialAppActionGrant = await resolveTurnAppActionGrant(unresolvedDeps, {
     grant,
     authorization,
-    delegatedSignInChangesEnabled:
-      unresolvedDeps.settings.delegatedSignInAppActionChangesEnabled === true,
-    workspaceSettings:
-      authorization !== undefined &&
-      (await workspaceSettingsAuthorized(unresolvedDeps, authorization, workspaceId)),
+    workspaceId,
   });
   const db = unresolvedDeps.db;
   const visibilityProvided = hasOwnProperty(rawPayload, "visibility");

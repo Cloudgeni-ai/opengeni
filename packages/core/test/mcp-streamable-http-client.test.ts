@@ -16,7 +16,7 @@ const TOOLS = [{ name: "search", description: "Search.", inputSchema: { type: "o
  * every other result in the 2025 shape (no `resultType`), and also speaks the
  * plain 2025 `initialize` handshake.
  */
-function startDiscoverAnsweringLegacyServer() {
+function startDiscoverAnsweringLegacyServer(tools: unknown[] = TOOLS) {
   const methods: string[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -43,7 +43,7 @@ function startDiscoverAnsweringLegacyServer() {
         case "notifications/initialized":
           return new Response(null, { status: 202 });
         case "tools/list":
-          return reply({ tools: TOOLS });
+          return reply({ tools });
         default:
           return Response.json({
             jsonrpc: "2.0",
@@ -100,4 +100,12 @@ test("withMcpStreamableHttpClient does not retry unrelated failures", async () =
   ).rejects.toThrow("boom");
   expect(calls).toBe(1);
   expect(fixture.methods).toEqual(["server/discover"]);
+});
+
+test("one malformed tool does not cost a server its whole list", async () => {
+  const fixture = startDiscoverAnsweringLegacyServer([{ name: "broken" }, ...TOOLS]);
+  const listed = await withMcpStreamableHttpClient(connectInput(fixture.url), (client) =>
+    client.listTools(),
+  );
+  expect(listed.tools.map((tool) => tool.name)).toEqual(["search"]);
 });

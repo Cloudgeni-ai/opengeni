@@ -14,6 +14,11 @@ test("conflicts and permission failures do not send users into a retry loop", ()
   );
 });
 
+test("a setup finished in another person's browser says so", () => {
+  const { reason } = slackSettingsSearch({ slack: "error", reason: "browser_mismatch" });
+  expect(slackInstallFeedback(reason ?? null).title).toContain("someone else");
+});
+
 test("legacy redirect preserves only bounded Slack display fields", () => {
   expect(
     slackSettingsSearch({

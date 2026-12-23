@@ -596,6 +596,7 @@ export * from "./agent-calls";
 export * from "./inbox";
 export * from "./vaults";
 export * from "./persistence-errors";
+export { retryDatabaseConnectionLoss } from "./connection-loss-retry";
 export * from "./runtime-posture";
 export * from "./ai-processing-consent";
 export * from "./appearance-preferences";

@@ -431,7 +431,14 @@ export class OpConsumer {
             // outcome-unknown mutation. Cancel only this exact idempotent op and
             // retain the consumer until its terminal frame is physically proven;
             // never return a live locator and never replay the start.
-            await this.cancelAfterFailedAdoption();
+            // The cancel is repeated for only as long as the command's own
+            // liveness bound allows, so an agent that stays away ends the call.
+            const cancelling = { stopped: false };
+            try {
+              await Promise.race([this.cancelAfterFailedAdoption(cancelling), liveness.wall]);
+            } finally {
+              cancelling.stopped = true;
+            }
             await Promise.race([settled, liveness.wall]);
             throw adoptionError;
           }
@@ -522,8 +529,8 @@ export class OpConsumer {
     };
   }
 
-  private async cancelAfterFailedAdoption(): Promise<void> {
-    for (;;) {
+  private async cancelAfterFailedAdoption(cancelling: { stopped: boolean }): Promise<void> {
+    while (!cancelling.stopped) {
       try {
         const result = await this.controlOp({
           $case: "opCancel",

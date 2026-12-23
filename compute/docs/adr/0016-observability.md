@@ -93,8 +93,12 @@ for activity ([3](0003-activity-idle-and-sleep-levels.md)).
   resume and notice; saves time prepare, snapshot and merge; boots time
   prepare and launch. Steps that move objects count `uploaded` bytes (only
   chunks the store did not already hold, as stored, so compressed) and
-  `fetched` bytes (decoded). Pages fetched in the background after a wake
-  are not counted on any step.
+  `fetched` bytes (decoded). A fetch also counts the bytes of its disk
+  `written` here and those left `shared` with the image it was fetched
+  over, and its event says what the disk started as
+  (`compute.disk.start`): `image`, `image_copy` where the file system
+  shares no extents, or why there was no image to start from. Pages
+  fetched in the background after a wake are not counted on any step.
 - **Pressure per sandbox.** Exported as the stall time and major faults
   since the sandbox's previous step or summary event, from cumulative
   totals the sampler reads. A reading is taken at the start of each step

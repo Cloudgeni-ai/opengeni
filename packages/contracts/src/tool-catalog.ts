@@ -176,7 +176,47 @@ export type AttemptToolCatalogEntry = z.infer<typeof AttemptToolCatalogEntry>;
 export const ToolGatewayCatalogEntry = AttemptToolCatalogEntry;
 export type ToolGatewayCatalogEntry = AttemptToolCatalogEntry;
 
-export const ToolGatewayCatalog = /* @__PURE__ */ defineSchema(() =>
+/** Every tool of a catalog has one identity, one model name and one path. */
+function refuseRepeatedTools(repeatedPath: string) {
+  return (
+    catalog: { entries: readonly AttemptToolCatalogEntry[] },
+    context: z.RefinementCtx,
+  ): void => {
+    const identities = new Set<string>();
+    const modelNames = new Set<string>();
+    const toolPaths = new Set<string>();
+    for (const [index, entry] of catalog.entries.entries()) {
+      const identity = `${entry.identity.serverId}\u0000${entry.identity.toolName}`;
+      const toolPath = entry.codemodePath.join(".");
+      if (identities.has(identity)) {
+        context.addIssue({
+          code: "custom",
+          path: ["entries", index, "identity"],
+          message: "duplicate tool identity",
+        });
+      }
+      if (modelNames.has(entry.modelName)) {
+        context.addIssue({
+          code: "custom",
+          path: ["entries", index, "modelName"],
+          message: "duplicate model tool name",
+        });
+      }
+      if (toolPaths.has(toolPath)) {
+        context.addIssue({
+          code: "custom",
+          path: ["entries", index, "codemodePath"],
+          message: repeatedPath,
+        });
+      }
+      identities.add(identity);
+      modelNames.add(entry.modelName);
+      toolPaths.add(toolPath);
+    }
+  };
+}
+
+const toolGatewayCatalogOf = (entry: z.ZodType<ToolGatewayCatalogEntry>) =>
   z
     .object({
       version: z.literal(TOOL_GATEWAY_CATALOG_VERSION),
@@ -185,44 +225,23 @@ export const ToolGatewayCatalog = /* @__PURE__ */ defineSchema(() =>
       generation: primitives.positiveInteger,
       digest: sha256,
       createdAt: primitives.string.datetime({ offset: true }),
-      entries: z.array(ToolGatewayCatalogEntry).max(ATTEMPT_TOOL_CATALOG_MAX_ENTRIES),
+      entries: z.array(entry).max(ATTEMPT_TOOL_CATALOG_MAX_ENTRIES),
     })
     .strict()
-    .superRefine((catalog, context) => {
-      const identities = new Set<string>();
-      const modelNames = new Set<string>();
-      const toolPaths = new Set<string>();
-      for (const [index, entry] of catalog.entries.entries()) {
-        const identity = `${entry.identity.serverId}\u0000${entry.identity.toolName}`;
-        const toolPath = entry.codemodePath.join(".");
-        if (identities.has(identity)) {
-          context.addIssue({
-            code: "custom",
-            path: ["entries", index, "identity"],
-            message: "duplicate tool identity",
-          });
-        }
-        if (modelNames.has(entry.modelName)) {
-          context.addIssue({
-            code: "custom",
-            path: ["entries", index, "modelName"],
-            message: "duplicate model tool name",
-          });
-        }
-        if (toolPaths.has(toolPath)) {
-          context.addIssue({
-            code: "custom",
-            path: ["entries", index, "codemodePath"],
-            message: "duplicate tool path",
-          });
-        }
-        identities.add(identity);
-        modelNames.add(entry.modelName);
-        toolPaths.add(toolPath);
-      }
-    }),
+    .superRefine(refuseRepeatedTools("duplicate tool path"));
+
+export const ToolGatewayCatalog = /* @__PURE__ */ defineSchema(() =>
+  toolGatewayCatalogOf(ToolGatewayCatalogEntry),
 );
 export type ToolGatewayCatalog = z.infer<typeof ToolGatewayCatalog>;
+
+/**
+ * The same contract for a catalog whose entries the caller already validated
+ * one by one. `isValidated` must be true only for entries that went through
+ * `ToolGatewayCatalogEntry` and can't have changed since.
+ */
+export const toolGatewayCatalogOfValidated = (isValidated: (entry: unknown) => boolean) =>
+  toolGatewayCatalogOf(z.custom<ToolGatewayCatalogEntry>(isValidated));
 
 export const ToolGatewayCaller = /* @__PURE__ */ defineSchema(() =>
   z
@@ -274,7 +293,7 @@ export const TOOL_DISCOVERY_CARD_META_KEY = "opengeni/toolDiscoveryCard";
  */
 export const FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY = "opengeni/argumentRejected";
 
-export const AttemptToolCatalog = /* @__PURE__ */ defineSchema(() =>
+const attemptToolCatalogOf = (entry: z.ZodType<AttemptToolCatalogEntry>) =>
   z
     .object({
       version: z.literal(ATTEMPT_TOOL_CATALOG_VERSION),
@@ -290,44 +309,19 @@ export const AttemptToolCatalog = /* @__PURE__ */ defineSchema(() =>
       /** Native permission ceiling frozen by the worker with this catalog.
        * Absence is legacy/unknown, not permission to derive a larger live set. */
       firstPartyMcpPermissions: z.array(Permission).max(128).optional(),
-      entries: z.array(AttemptToolCatalogEntry).max(ATTEMPT_TOOL_CATALOG_MAX_ENTRIES),
+      entries: z.array(entry).max(ATTEMPT_TOOL_CATALOG_MAX_ENTRIES),
     })
     .strict()
-    .superRefine((catalog, context) => {
-      const identities = new Set<string>();
-      const modelNames = new Set<string>();
-      const codemodePaths = new Set<string>();
-      for (const [index, entry] of catalog.entries.entries()) {
-        const identity = `${entry.identity.serverId}\u0000${entry.identity.toolName}`;
-        const codemodePath = entry.codemodePath.join(".");
-        if (identities.has(identity)) {
-          context.addIssue({
-            code: "custom",
-            path: ["entries", index, "identity"],
-            message: "duplicate tool identity",
-          });
-        }
-        if (modelNames.has(entry.modelName)) {
-          context.addIssue({
-            code: "custom",
-            path: ["entries", index, "modelName"],
-            message: "duplicate model tool name",
-          });
-        }
-        if (codemodePaths.has(codemodePath)) {
-          context.addIssue({
-            code: "custom",
-            path: ["entries", index, "codemodePath"],
-            message: "duplicate Codemode tool path",
-          });
-        }
-        identities.add(identity);
-        modelNames.add(entry.modelName);
-        codemodePaths.add(codemodePath);
-      }
-    }),
+    .superRefine(refuseRepeatedTools("duplicate Codemode tool path"));
+
+export const AttemptToolCatalog = /* @__PURE__ */ defineSchema(() =>
+  attemptToolCatalogOf(AttemptToolCatalogEntry),
 );
 export type AttemptToolCatalog = z.infer<typeof AttemptToolCatalog>;
+
+/** See `toolGatewayCatalogOfValidated`. */
+export const attemptToolCatalogOfValidated = (isValidated: (entry: unknown) => boolean) =>
+  attemptToolCatalogOf(z.custom<AttemptToolCatalogEntry>(isValidated));
 
 export const AttemptToolCaller = /* @__PURE__ */ defineSchema(() =>
   z
