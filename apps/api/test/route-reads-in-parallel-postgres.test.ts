@@ -94,6 +94,10 @@ beforeAll(async () => {
     });
     if (created.status !== 201) throw new Error(`Schedule: ${await created.text()}`);
   }
+  // Only the second names a connector that is gone, so the two drift differently.
+  await shared.admin`update scheduled_tasks
+    set agent_config = jsonb_set(agent_config, '{tools}', '[{"kind":"mcp","id":"gone-connector"}]')
+    where workspace_id = ${workspaceId} and name = 'second'`;
 }, 180_000);
 
 afterAll(async () => {
@@ -150,6 +154,18 @@ pgTest(
 );
 
 pgTest(
+  "the client configuration reads the EU-only requirement beside the caller's models",
+  async () => {
+    await startsWhileLocked(
+      `/v1/config/client?workspaceId=${workspaceId}`,
+      "workspace_model_policies",
+      /organization_inference_residency/,
+    );
+  },
+  30_000,
+);
+
+pgTest(
   "schedules read their blockers beside access drift, and keep both",
   async () => {
     const path = `/v1/workspaces/${workspaceId}/scheduled-tasks`;
@@ -159,6 +175,14 @@ pgTest(
       /from scheduled_task_blocker_reviews/,
     )) as Record<string, unknown>[];
     expect(tasks.map((task) => task.name).sort()).toEqual(["first", "second"]);
+    const unavailable = (name: string) =>
+      (
+        tasks.find((task) => task.name === name)?.policyDrift as {
+          unavailableConnectors: { id: string }[];
+        } | null
+      )?.unavailableConnectors.map((connector) => connector.id) ?? [];
+    expect(unavailable("first")).toEqual([]);
+    expect(unavailable("second")).toEqual(["gone-connector"]);
     for (const task of tasks) {
       const alone = (await (
         await app.request(`${ORIGIN}${path}/${task.id}`, { headers })

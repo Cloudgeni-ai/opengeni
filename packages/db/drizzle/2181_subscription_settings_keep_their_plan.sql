@@ -2,7 +2,8 @@
 -- subscription_effective_settings was LANGUAGE sql with its own search_path.
 -- PostgreSQL cannot inline such a function, and plans its query again in every
 -- statement that calls it: about ten times the work of running it. One read of
--- the client configuration calls it four times.
+-- the client configuration calls it once or more, depending on which
+-- subscription providers are enabled.
 --
 -- The same query now runs from PL/pgSQL, which keeps its plan for as long as
 -- the connection lives. plan_cache_mode makes that start at the first call
