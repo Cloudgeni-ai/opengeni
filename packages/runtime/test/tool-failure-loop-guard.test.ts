@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { functionCall, assistantMessage, ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildOpenGeniAgent, prepareAgentTools, runAgentStream } from "../src/index";
+import { unavailableToolResult } from "../src/prompt-epoch";
 import { REPEATED_CALL_LIMIT, REPEATED_CALL_NOTICE } from "../src/repeated-tool-call-guard";
 import {
   CONSECUTIVE_TOOL_FAILURE_LIMIT,
@@ -195,6 +196,7 @@ describe("tool failure loop guard: what counts as a failure", () => {
       ),
     ).toBe(true);
     expect(isFailedToolResult("t", REPEATED_CALL_NOTICE)).toBe(true);
+    expect(isFailedToolResult("t", unavailableToolResult("t"))).toBe(true);
     // request_human_input's guardrail rejections, as the SDK returns them.
     expect(
       isFailedToolResult(

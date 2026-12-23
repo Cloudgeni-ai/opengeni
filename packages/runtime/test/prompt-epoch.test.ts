@@ -183,6 +183,14 @@ describe("applyPromptEpochPrefix", () => {
     ).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, async () => null)).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, undefined)).toBe(fresh);
+    // Names an earlier request kept are not carried over to it.
+    let kept: ReadonlySet<string> = new Set(["gone"]);
+    await resolvePromptEpoch(
+      fresh,
+      async () => null,
+      (names) => (kept = names),
+    );
+    expect([...kept]).toEqual([]);
   });
 });
 

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { TURN_OPERATIONAL_NOTICE_PREFIX } from "@opengeni/runtime";
 import {
   APPROVALS_ON_LINE,
@@ -81,4 +82,30 @@ test("an unreadable mode, and the line quoted by a person, change nothing", asyn
     item: { type: "message", role: "user", content: FULL_ACCESS_ON_LINE },
   };
   expect(await lineFor("full_access", [quoted])).toBe(FULL_ACCESS_ON_LINE);
+});
+
+test("an unattended turn is not told that approvals are on", async () => {
+  // The production option object, run with its reads replaced.
+  const source = readFileSync(
+    new URL("../src/activities/agent-turn/stream-attempt/model-input.ts", import.meta.url),
+    "utf8",
+  );
+  const option = /permissionMode: (\{[\s\S]*?\n {12}\}),/u.exec(source)?.[1];
+  if (!option) throw new Error("Missing permissionMode option");
+  const turnLine = async (stored: PermissionMode, unattended: boolean, rows: Rows = []) => {
+    const permissionMode = new Function(
+      "resolveSessionPermissionMode",
+      "unattended",
+      `const db = {}, input = {}, run = {}, offersAppActions = true;
+      ${new Bun.Transpiler({ loader: "ts" }).transformSync(`const option = ${option};`)}
+      return option;`,
+    )(async () => stored, unattended) as { mode: () => Promise<PermissionMode | undefined> };
+    return await lineFor(await permissionMode.mode(), rows);
+  };
+  expect(await turnLine("approvals", false)).toBe(APPROVALS_ON_LINE);
+  expect(await turnLine("approvals", true)).toBeUndefined();
+  expect(await turnLine("approvals", true, [notice(FULL_ACCESS_ON_LINE)])).toBe(
+    FULL_ACCESS_OFF_LINE,
+  );
+  expect(await turnLine("full_access", true)).toBe(FULL_ACCESS_ON_LINE);
 });

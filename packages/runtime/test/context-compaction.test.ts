@@ -1226,6 +1226,19 @@ describe("bounded checkpoint input", () => {
     ).toEqual(history);
   });
 
+  test("what is left after dropping a unit is cut with the caller's limit, not the default", () => {
+    // Too short for the first pass, whose marker would be longer.
+    const output = "twelve bytes";
+    const kept = (limit: number) =>
+      prepareCompactionPromptInput(
+        [user("x".repeat(40_000)), user("recent request"), call("c"), result("c", output)],
+        1_000,
+        limit,
+      ).input.at(-2)!.output;
+    expect(kept(DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toBe(output);
+    expect(String(kept(1))).toContain("tokens truncated");
+  });
+
   test("omits SuperGrok encrypted_content from the portable summarizer copy", () => {
     const reasoning = {
       type: "reasoning",
