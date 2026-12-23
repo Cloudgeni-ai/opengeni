@@ -53,9 +53,9 @@ import {
 import { withOrganizationIntegrationPolicyFence } from "@opengeni/db/organization-integration-policy";
 import type { Observability } from "@opengeni/observability";
 
-import { hasPermission } from "../access";
+import { hasPermission } from "../access/index";
 import { agentTemplateByKey } from "../agent-templates";
-import { buildCapabilityCatalog } from "./capabilities";
+import { buildCapabilityCatalog } from "./capabilities/catalog";
 import { activePersonalGitHubConnection } from "./personal-github-reader";
 
 type ReadinessDeps = {

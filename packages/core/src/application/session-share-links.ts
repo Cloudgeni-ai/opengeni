@@ -39,7 +39,7 @@ import {
   type Database,
   type SessionShareLinkRecord,
 } from "@opengeni/db";
-import { hasPermission } from "../access";
+import { hasPermission } from "../access/index";
 import { HTTPException } from "hono/http-exception";
 
 /**

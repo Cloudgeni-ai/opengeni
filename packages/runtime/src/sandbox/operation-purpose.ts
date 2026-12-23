@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { SandboxWorkspaceReadNotFoundError } from "@openai/agents/sandbox";
 import { SandboxFilesystemNotFoundError } from "modal";
-import { isDefinitePathNotFoundError } from "./channel-a";
+import { isDefinitePathNotFoundError } from "./channel-a/workspace-paths";
 
 /**
  * Platform-internal reasons for sandbox provider operations. Setup work runs

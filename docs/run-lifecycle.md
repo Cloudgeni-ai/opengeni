@@ -589,8 +589,8 @@ canonical PostgreSQL locks, but neither becomes an admission fence for the
 other. Ending or expiring the owner commits `session.realtime.ended`; an expired
 lease is also cleaned up lazily during a normal claim. The lifecycle is
 canonical in
-`packages/db/src/session-realtime.ts`, `packages/db/src/sessions/claim.ts`, and
-`apps/worker/src/workflows/session.ts`.
+`packages/db/src/session-realtime.ts`, `packages/db/src/sessions/claim.ts` (its
+steps are in `sessions/claim/`), and `apps/worker/src/workflows/session.ts`.
 
 The ordinary web session composes this durable mode through one lifecycle
 controller and a selected provider transport. Connected Codex keeps its native
@@ -6397,7 +6397,7 @@ history keeps their markers, and user attachments and native
 `computer_call_result` screenshots are not affected; Opengeni's own
 `interaction__browser_*` and `interaction__computer_*` screenshots are function
 results and are omitted like any other
-(`omitOlderHistoryImages` in `apps/worker/src/activities/retained-screenshots.ts`).
+(`omitOlderHistoryImages` in `apps/worker/src/activities/retained-screenshots/history-omission.ts`).
 
 Recording excerpts (`recording_audio` and `recording_frames`, see
 [recordings](recordings.md#recordings-for-the-chats-agent)) use the same

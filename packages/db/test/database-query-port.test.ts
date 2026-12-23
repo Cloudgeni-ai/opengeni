@@ -28,7 +28,8 @@ function assertQueryPort(db: Database) {
 test("schema-configured injected handles still satisfy the port", () => {
   const host = drizzle.mock({ schema: fullSchema });
   const port: Database = host;
-  expect(port).toBe(host);
+  // Not `toBe(host)`: comparing the two handle types can exceed the compiler's depth limit.
+  expect(Object.is(port, host)).toBe(true);
   expect(host.query.sessions).toBeDefined();
   expect(assertQueryPort).toBeFunction();
 });

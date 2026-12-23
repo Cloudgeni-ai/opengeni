@@ -165,14 +165,16 @@ test("Teams message admission and private creation have exactly one trusted prod
       new Set([
         "apps/api/src/integrations/teams-bot/activity.ts",
         "apps/api/src/integrations/teams-bot/pump.ts",
-        "packages/core/src/domain/sessions.ts",
+        "packages/core/src/domain/sessions/accept-message.ts",
+        "packages/core/src/domain/sessions/create.ts",
       ]),
     ],
     [
       "authorizeTeamsConversationAdmission",
       new Set([
         "packages/core/src/application/teams-private-session.ts",
-        "packages/core/src/domain/sessions.ts",
+        "packages/core/src/domain/sessions/accept-message.ts",
+        "packages/core/src/domain/sessions/create.ts",
       ]),
     ],
     [

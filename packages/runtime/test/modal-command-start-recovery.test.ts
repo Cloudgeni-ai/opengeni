@@ -23,13 +23,11 @@ import {
   ModalCommandRouterWire,
   ModalCommandStartNotDispatchedError,
 } from "../src/sandbox/providers/modal-command-router-wire";
-import { isModalTaskExecStartPreDispatchUnavailableError } from "../src/sandbox/providers/modal";
-import {
-  RoutingMutationOutcomeUnknownError,
-  RoutingSandboxSession,
-  type RoutingSandboxSessionDeps,
-} from "../src/sandbox/routing/routing-session";
-import type { ChannelASession } from "../src/sandbox/channel-a";
+import { isModalTaskExecStartPreDispatchUnavailableError } from "../src/sandbox/providers/modal/exec-errors";
+import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session/errors";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import { type RoutingSandboxSessionDeps } from "../src/sandbox/routing/routing-session/types";
+import type { ChannelASession } from "../src/sandbox/channel-a/types";
 
 const path = "/modal.task_command_router.TaskCommandRouter/TaskExecStart";
 const dns = "Name resolution failed for target dns:task-72zioucmtnmt4av4osz7bk19t.w.modal.host";

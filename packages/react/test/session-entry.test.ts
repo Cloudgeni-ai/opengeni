@@ -8,7 +8,7 @@ const sessionEntry = join(packageRoot, "src/session.ts");
 function importSpecifiersOf(source: string): string[] {
   const specifiers: string[] = [];
   const pattern =
-    /(?:import|export)\b[^;]*?from\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g;
+    /(?:import|export)\b[^;]*?[\s}*]from\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(source)) !== null) {
     const specifier = match[1] ?? match[2];
@@ -278,7 +278,7 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/lib/image-load-recovery.ts"))).toBe(true);
     // The ids of rows drawn for a message just sent here (a type-only import).
     expect(reactSources.some((id) => id.endsWith("/src/timeline/own-send.ts"))).toBe(true);
-    expect(reactSources.length).toBe(83);
+    expect(reactSources.length).toBe(146);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

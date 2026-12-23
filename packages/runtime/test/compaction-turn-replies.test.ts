@@ -9,15 +9,18 @@ import {
   COMPACT_USER_MESSAGE_MAX_TOKENS,
   RETAINED_REPLY_MAX_TOKENS,
   USER_MESSAGE_TRUNCATION_MARKER,
+} from "../src/compaction/constants";
+import {
   buildCompactionReplacement,
   buildCompactionReplacementHistory,
+  type CompactionTurnContext,
+} from "../src/compaction/replacement";
+import {
   buildRemoteV2Replacement,
   buildRemoteV2ReplacementHistory,
-  estimateTextTokens,
-  isCompactionSummary,
-  type CompactionItem,
-  type CompactionTurnContext,
-} from "../src/context-compaction";
+} from "../src/compaction/remote-v2";
+import { estimateTextTokens } from "../src/compaction/json-size";
+import { isCompactionSummary, type CompactionItem } from "../src/compaction/items";
 import { RETAINED_REPLY_TURN_FIELD, sanitizeHistoryItemsForModel } from "../src/history-sanitizer";
 
 // Turn ids as the worker reads them from session_history_items.turn_id.

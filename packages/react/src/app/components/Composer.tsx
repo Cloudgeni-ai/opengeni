@@ -7,7 +7,7 @@ import {
   type UseFileAttachmentsResult,
 } from "../../hooks/use-file-attachments";
 import type { ChatComposerMessages } from "../../components/composer";
-import type { ComposerState } from "../../hooks/use-composer";
+import type { ComposerState } from "../../hooks/use-composer/types";
 import type { SlashCommandContext } from "../../hooks/use-slash-commands";
 import type { ComposerQueuedRecall } from "../../hooks/use-queued-prompt-recall";
 import { resolveWorkspaceVoiceInputEnabled } from "@opengeni/sdk/browser";

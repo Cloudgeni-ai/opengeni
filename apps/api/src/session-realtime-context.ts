@@ -1,7 +1,7 @@
 import {
   CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS,
   type CodexRealtimeInitialItem,
-} from "@opengeni/codex";
+} from "@opengeni/contracts/codex-realtime-v3";
 import {
   COMPACTION_SUMMARY_MARKER,
   MODEL_CONTEXT_LABEL,

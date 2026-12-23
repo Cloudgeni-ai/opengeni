@@ -32,8 +32,8 @@ import {
   ChannelAUnavailableError,
   ChannelAUnsupportedError,
   ChannelAValidationError,
-  isDefinitePathNotFoundError,
-} from "./sandbox/channel-a";
+} from "./sandbox/channel-a/errors";
+import { isDefinitePathNotFoundError } from "./sandbox/channel-a/workspace-paths";
 import { withSandboxOperationPurpose } from "./sandbox/operation-purpose";
 import {
   classifyProviderSandboxFailure,

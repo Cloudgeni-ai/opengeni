@@ -29,7 +29,8 @@ import {
 import { createObservability } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { createSandboxLeaseActivities, type TerminateBoxFn } from "../src/activities/sandbox-lease";
+import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import { type TerminateBoxFn } from "../src/activities/sandbox-lease/types";
 import type { ActivityServices } from "../src/activities/types";
 
 let available = true;

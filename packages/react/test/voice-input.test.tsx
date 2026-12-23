@@ -14,7 +14,7 @@ import {
   useVoiceInput,
   type UseVoiceInputOptions,
 } from "../src/hooks/use-voice-input";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import { registerDom, renderComponent, renderHook, type RenderedComponent } from "./render-hook";
 import {
   FakeMediaRecorder,

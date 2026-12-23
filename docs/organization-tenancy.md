@@ -664,7 +664,7 @@ else, so each is a broken feature, not an authority hole:
 - `withCodexAppsRequestAuthorization`, `designateCodexAppsCredential`,
   `clearCodexAppsCredential` and
   `resolveCodexAppsCredentialIdForRun`
-  (`packages/core/src/domain/capabilities.ts`) - Codex Apps designation and
+  (`packages/core/src/domain/capabilities/`) - Codex Apps designation and
   execution.
 - SQL seams without the personal-workspace disjunct: the xAI subscription
   authority views/functions in 0234. Migration 0303 repairs
@@ -1954,6 +1954,24 @@ carries credentials, and a failed audit insert rolls the disconnect back.
 System revocations (refresh failures, setup rollbacks, deletion cascades) are
 not person-initiated disconnects and are not recorded this way.
 
+Changes to who may use a model subscription account are audited the same way
+(`packages/db/src/subscription-core/access-audit.ts`), with the same acting
+person or principal, `source` and agent session, in the transaction that makes
+the change. `subscription_connection.access_changed` records a save of what an
+account serves: its ownership and managing workspace, workspaces, Personal
+workspaces, chosen people and models, each before and after. `all` means every
+one, including any added later; a list means exactly those. It also covers a
+person sharing their own account, the organization taking over a workspace's
+account, and a workspace that stops using another workspace's account: that
+entry belongs to the workspace that stopped and names only it and the managing
+workspace. `subscription_connection.enabled_changed` records an account turned
+on or off for new work, a person's own included. The entry's workspace is the
+one whose route made the change, and null for the organization's route. Entries
+hold identifiers only: never credentials, account labels, email addresses or
+the ids of Personal workspaces an account reaches. A save that changes nothing,
+or is refused or out of date, writes nothing, and a failed audit insert rolls
+the change back.
+
 Signed object-storage URLs are the remaining deliberately-bounded bearer
 surface: provider-native signing has no revocation, so revocation prevents
 NEW mints immediately (every mint is route-time authorized against live
@@ -3155,7 +3173,7 @@ The workspace-writer lane is scoped to the API-direct surface on purpose: that
 is where the fence is a deliberate, observable refusal of a caller's request.
 The worker's turn-admission lane does not raise it at all (it accepts a
 recorded-but-legacy initiator by design), and the retained-process promotion
-path in `apps/worker/src/sandbox-routing.ts` collapses every promotion fence
+path in `apps/worker/src/sandbox-routing/` collapses every promotion fence
 into one durable-output rejection without discriminating the code, so counting
 there would need a separate change to that fence's contract.
 

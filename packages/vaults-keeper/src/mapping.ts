@@ -1,4 +1,16 @@
-import { providerUsernameHint } from "@opengeni/vaults";
+import {
+  decodeItemTypeMarker,
+  encodeItemTypeMarker,
+  isItemTypeMarkerName,
+  nameKey,
+  parseCardExpiry,
+  providerUsernameHint,
+  safeFieldName,
+  safeSecretName,
+  totpUri,
+  uniqueName,
+  VAULT_TYPE_MARKER_FIELD,
+} from "@opengeni/vaults";
 import {
   type ProviderItemMeta,
   type ProviderWriteField,
@@ -10,17 +22,9 @@ import {
   VaultProviderError,
   parseTotpInput,
 } from "./contract";
-import { nameKey, safeFieldName, safeSecretName, totpUri, uniqueName } from "./naming";
 import { keeperPasskeyMetas } from "./passkeys";
 import type { KeeperFile, KeeperRecord } from "./sdk";
 import { standardVaultFieldName, vaultItemCategoryToken } from "@opengeni/contracts";
-import {
-  decodeItemTypeMarker,
-  encodeItemTypeMarker,
-  isItemTypeMarkerName,
-  parseCardExpiry,
-  VAULT_TYPE_MARKER_FIELD,
-} from "@opengeni/vaults";
 
 /**
  * External field ids are positional, because Keeper record fields have no

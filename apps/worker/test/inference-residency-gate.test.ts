@@ -6,7 +6,7 @@ import {
   InferenceRegionRestrictedError,
   withInferenceResidency,
 } from "@opengeni/runtime";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import {
   assertTurnModelInferenceResidency,
   settingsWithTurnInferenceResidency,

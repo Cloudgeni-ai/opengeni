@@ -37,9 +37,10 @@ import { appendSessionCommandOutput } from "@opengeni/db/session-command-output"
 import { createObservability, type Observability } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { createSandboxLeaseActivities, type TerminateBoxFn } from "../src/activities/sandbox-lease";
+import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import { type TerminateBoxFn } from "../src/activities/sandbox-lease/types";
 import type { ActivityServices } from "../src/activities/types";
-import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 
 const WINDOW_MS = 30 * 60_000;
 const EPOCH = 12;

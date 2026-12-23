@@ -26,14 +26,16 @@ import {
   identityFieldName,
   mapItem,
 } from "./mapping";
-import { nameKey, safeSecretName, totpUri } from "./naming";
 import { decodeProtonPasskey } from "./passkeys";
 import {
-  VAULT_TYPE_MARKER_FIELD,
   encodeItemTypeMarker,
+  nameKey,
   parseCardExpiry,
   restrictToOperations,
+  safeSecretName,
   sshPublicKeyFromPrivateKey,
+  totpUri,
+  VAULT_TYPE_MARKER_FIELD,
 } from "@opengeni/vaults";
 import { standardVaultFieldName } from "@opengeni/contracts";
 import {

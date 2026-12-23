@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { reportSessionUsageRecordingFailure } from "../src/domain/sessions";
+import { reportSessionUsageRecordingFailure } from "../src/domain/sessions/usage";
 
 test("session create usage-recording warnings omit identifiers and exact errors", () => {
   const sentinel = "SECRET_SENTINEL_123_workspace_session_turn";

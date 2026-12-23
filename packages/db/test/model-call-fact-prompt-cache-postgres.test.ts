@@ -1,7 +1,19 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import type { PromptCacheRequestFingerprint } from "@opengeni/contracts";
-import { bootstrapWorkspace, createDb, createSession, recordModelCallFact } from "../src/index";
+import { sql } from "drizzle-orm";
+import {
+  bootstrapWorkspace,
+  createDb,
+  createSession,
+  ensureManagedAccessForUser,
+  recordModelCallFact,
+} from "../src/index";
+import { withWorkspaceSubjectRls } from "../src/database";
+import {
+  type SubscriptionSessionBinding,
+  writeSubscriptionSessionBinding,
+} from "../src/subscription-core-repository";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -62,6 +74,8 @@ const call = (
     inputTokens: number | null;
     cachedTokens: number | null;
     promptCache?: Parameters<typeof recordModelCallFact>[1]["promptCache"];
+    connectionId?: string;
+    model?: string;
   },
 ) =>
   recordModelCallFact(client.db, {
@@ -70,7 +84,8 @@ const call = (
     sourceKey: crypto.randomUUID(),
     provider: "anthropic",
     providerApi: "messages",
-    model: "claude-test",
+    model: input.model ?? "claude-test",
+    connectionId: input.connectionId ?? null,
     billingPath: "external",
     pricedCostMicros: 0,
     inputTokens: input.inputTokens,
@@ -236,3 +251,136 @@ test("repair paths that omit the observation leave diagnostics empty", async () 
   });
   expect(observed.promptCacheDiagnostics?.warmMiss?.class).toBe("unobserved");
 }, 180_000);
+
+async function connection(accountId: string, label: string): Promise<string> {
+  const [row] = await shared.admin<{ id: string }[]>`
+    insert into subscription_connections (
+      account_id, provider, kind, credential_encrypted, ownership, scope_kind,
+      allow_personal_workspaces, provider_account_id, plan_type, provider_state, label
+    ) values (
+      ${accountId}::uuid, 'codex', 'subscription', 'unused', 'shared', 'organization',
+      true, ${`account-${label}`}, 'pro', '{}'::jsonb, ${label}
+    ) returning id::text as id`;
+  return row!.id;
+}
+
+/** A chat with an owner: an ownerless one keeps no binding. */
+async function ownedChat(visibility: "workspace_shared" | "user_private") {
+  const userId = `cache-${crypto.randomUUID()}`;
+  const subjectId = `user:${userId}`;
+  const access = await ensureManagedAccessForUser(client.db, {
+    userId,
+    email: `${userId}@example.test`,
+    name: "Cache",
+  });
+  const { accountId } = access.workspaceGrants[0]!;
+  const [workspace] = await shared.admin<{ id: string }[]>`
+    insert into workspaces (account_id, name)
+    values (${accountId}::uuid, 'Shared') returning id::text as id`;
+  const workspaceId = workspace!.id;
+  await shared.admin`
+    insert into workspace_memberships (account_id, workspace_id, subject_id, role)
+    values (${accountId}::uuid, ${workspaceId}::uuid, ${subjectId}, 'owner')`;
+  await shared.admin`
+    insert into workspace_inference_controls (workspace_id, account_id)
+    values (${workspaceId}::uuid, ${accountId}::uuid)`;
+  const session = await withWorkspaceSubjectRls(client.db, workspaceId, subjectId, (tx) =>
+    createSession(tx, {
+      accountId,
+      workspaceId,
+      initialMessage: "",
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "low",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      visibility,
+      subjectId,
+      createdBy: { kind: "subject", subjectId },
+      createdByContext: {},
+    }),
+  );
+  return { accountId, workspaceId, sessionId: session.id, subjectId };
+}
+
+for (const visibility of ["workspace_shared", "user_private"] as const)
+  test(`a changed account is reported with its reason and cache state (${visibility} chat)`, async () => {
+    const { subjectId, ...base } = await ownedChat(visibility);
+    const start = Date.UTC(2026, 0, 1);
+    const [a, b] = [await connection(base.accountId, "a"), await connection(base.accountId, "b")];
+    let version: number | null = null;
+    const bind = async (
+      connectionId: string,
+      lastSwitchReason: SubscriptionSessionBinding["lastSwitchReason"],
+    ) => {
+      version = await withWorkspaceSubjectRls(
+        client.db,
+        base.workspaceId,
+        subjectId,
+        async (tx) => {
+          await tx.execute(
+            sql`select set_config('opengeni.initiating_human_subject_id', ${subjectId}, true)`,
+          );
+          return await writeSubscriptionSessionBinding(tx, {
+            ...base,
+            provider: "codex",
+            connectionId,
+            modelId: "claude-test",
+            choice: "automatic",
+            onlyThisModel: false,
+            lastModelCallAt: null,
+            lastSwitchReason,
+            expectedVersion: version,
+          });
+        },
+      );
+      expect(version).not.toBeNull();
+    };
+    const measured = { inputTokens: 200_000, cachedTokens: 199_000, promptCache: null };
+
+    await bind(a, "initial");
+    // The first call follows nothing, and the second stays on its account.
+    expect(
+      (await call(base, { ...measured, at: start, connectionId: a })).accountChange,
+    ).toBeNull();
+    expect(
+      (await call(base, { ...measured, at: start + 1_000, connectionId: a })).accountChange,
+    ).toBeNull();
+
+    await bind(b, "failover_same_provider");
+    const warm = await call(base, {
+      ...measured,
+      cachedTokens: 0,
+      at: start + 31_000,
+      connectionId: b,
+      promptCache: { request: fingerprint("b") },
+    });
+    expect(warm.accountChange).toEqual({
+      reason: "failover_same_provider",
+      gapMs: 30_000,
+      warm: true,
+    });
+    expect(warm.promptCacheDiagnostics?.warmMiss?.class).toBe("account_changed");
+
+    // Another model's call in between does not hide or invent a change.
+    expect(
+      (await call(base, { ...measured, at: start + 32_000, connectionId: a, model: "title-model" }))
+        .accountChange,
+    ).toBeNull();
+
+    await bind(a, "reselected_cold");
+    expect(
+      (await call(base, { ...measured, at: start + 31_000 + 3_600_000, connectionId: a }))
+        .accountChange,
+    ).toEqual({ reason: "reselected_cold", gapMs: 3_600_000, warm: false });
+
+    // The chat has moved on, so its binding says nothing about this call.
+    expect(
+      (await call(base, { ...measured, at: start + 32_000 + 3_600_000, connectionId: b }))
+        .accountChange,
+    ).toEqual({ reason: "unknown", gapMs: 1_000, warm: true });
+
+    // A call without a subscription account changes nothing.
+    expect((await call(base, { ...measured, at: start + 7_200_000 })).accountChange).toBeNull();
+  }, 180_000);

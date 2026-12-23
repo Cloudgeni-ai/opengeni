@@ -15,7 +15,8 @@ import {
   type SubmitComposerDraftRequest,
 } from "@opengeni/sdk";
 
-import { useComposer, type UseComposerOptions } from "../src/hooks/use-composer";
+import { useComposer } from "../src/hooks/use-composer";
+import { type UseComposerOptions } from "../src/hooks/use-composer/types";
 import { fakeClient, fakeTurn, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderHook } from "./render-hook";
 

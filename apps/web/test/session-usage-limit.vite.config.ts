@@ -15,4 +15,7 @@ export default defineConfig({
     ],
     dedupe: ["react", "react-dom", "radix-ui"],
   },
+  build: {
+    rolldownOptions: { input: path.resolve(import.meta.dirname, "session-usage-limit.html") },
+  },
 });

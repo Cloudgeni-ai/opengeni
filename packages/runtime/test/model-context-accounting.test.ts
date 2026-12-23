@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ModelRequest } from "@openai/agents";
-import { estimateSerializedValueTokens } from "../src/context-compaction";
+import { estimateSerializedValueTokens } from "../src/compaction/token-estimates";
 import {
   buildModelContextSnapshotFromRequest,
   buildProviderRequestSnapshot,

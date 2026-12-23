@@ -21,7 +21,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { SandboxChannelAService, untrackedSnapshotCommand } from "../src/sandbox/channel-a";
+import { SandboxChannelAService } from "../src/sandbox/channel-a";
+import { untrackedSnapshotCommand } from "../src/sandbox/channel-a/git-captures";
 import {
   CAPTURE_READER_UNSUPPORTED_EXIT,
   captureStatusCommand,
@@ -35,7 +36,7 @@ import {
   untrackedSnapshotReaderInvocation,
   untrackedSnapshotReaderScript,
 } from "../src/sandbox/git-capture-reads";
-import { parseHostPressure } from "../src/sandbox/channel-a";
+import { parseHostPressure } from "../src/sandbox/channel-a/git-captures";
 
 const roots: string[] = [];
 afterEach(() => {

@@ -75,7 +75,7 @@ import {
 import type { SessionWorkflowClient } from "../dependencies";
 import { normalizeResources } from "../domain/resources";
 import { validateDraftTimelineAnnotations } from "../domain/timeline-annotations";
-import { initiatingHumanForAllowance } from "../domain/sessions";
+import { initiatingHumanForAllowance } from "../domain/sessions/initiator";
 import { coreRoutedSubscriptionFunding, modelFundingForAdmission } from "../billing/limits";
 import { resolveWorkspaceCatalogSettings } from "../model-catalog";
 import {

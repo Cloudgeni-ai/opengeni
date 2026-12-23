@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { moduleSource } from "@opengeni/testing/module-source";
 import * as db from "@opengeni/db";
 import * as events from "@opengeni/events";
 import {
@@ -16,11 +16,9 @@ import {
   type TurnFinalizationDeps,
 } from "../src/activities/agent-turn/finalization";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
-import {
-  agentRunFailurePayload,
-  classifyXaiProviderError,
-} from "../src/activities/agent-turn/errors";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { classifyXaiProviderError } from "../src/activities/agent-turn/errors/provider-errors";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import { SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT } from "../src/activities/agent-turn/subscription-core-failover";
 import type { SubscriptionCoreTurn } from "../src/activities/agent-turn/turn-context";
 import {
@@ -571,17 +569,12 @@ test("a cancelled session title checkpoints the title lane of whichever core tur
   // Source-level wiring check (comments stripped, whitespace collapsed): the
   // parallel-title finish hook runs inside the stream attempt, which is not
   // unit-constructible. The lane itself is tested in the Codex suite.
-  const source = readFileSync(
-    new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    "utf8",
-  )
+  const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt")
     .replace(/^\s*\/\/.*$/gm, "")
     .replace(/\s+/g, " ");
-  const hook = source.slice(source.indexOf("const persistParallelSessionTitle = async ("));
-  expect(
-    hook.startsWith(
-      "const persistParallelSessionTitle = async ( generated: GeneratedSessionTitle | null, ): Promise<void> => { if (!generated) { await subscriptionCoreTurnOf(providerTurn)?.titleRequests?.checkpoint(); return; }",
-    ),
-  ).toBe(true);
+  const hook = source.slice(source.indexOf("async function persistParallelSessionTitle("));
+  expect(hook.slice(hook.indexOf("} = run.deps;"))).toStartWith(
+    "} = run.deps; if (!generated) { await subscriptionCoreTurnOf(providerTurn)?.titleRequests?.checkpoint(); return; }",
+  );
   expect(source.includes("codexSubscriptionCore?.titleRequests?.checkpoint()")).toBe(false);
 });

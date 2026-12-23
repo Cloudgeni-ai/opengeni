@@ -1,623 +1,125 @@
-import { domException } from "./dom-compat";
+import { type CallRecorder, createCallRecorder } from "./call-recorder";
 import {
-  CODEX_REALTIME_V3_MAX_EVENT_BYTES,
-  CODEX_REALTIME_V3_PENDING_MAX_BYTES,
-  CODEX_REALTIME_V3_PENDING_MAX_ENTRIES,
-  createCodexRealtimeV3Bridge,
-  parseCodexRealtimeV3Event,
-} from "./codex-realtime-v3";
-import type {
-  CodexRealtimeV3Bridge,
-  CodexRealtimeV3BridgeFatal,
-  CodexRealtimeV3BridgeSnapshot,
-  CodexRealtimeV3TranscriptEntry,
-} from "./codex-realtime-v3";
-import type { SessionRealtimeLifecycleProjection } from "./codex-realtime-lifecycle";
-import {
+  type CodexRealtimeAudibleOutputState,
+  type CodexRealtimeConnectionHealth,
+  CodexRealtimeMicrophoneError,
+  type CodexRealtimeMicrophoneErrorCode,
+  type CodexRealtimeWebrtcSession,
   acquireCodexRealtimeMicrophone,
   codexRealtimeMicrophoneHealthy,
-  CodexRealtimeMicrophoneError,
   defaultRealtimeRemoteAudio,
   startCodexRealtimeWebrtc,
 } from "./codex-realtime";
+import { abortable, waitForDataChannelOpen } from "./codex-realtime-controller/data-channel";
+import { createCodexRealtimeEarlyEventBuffer } from "./codex-realtime-controller/early-events";
+import {
+  type CodexRealtimeFailureCode,
+  CodexRealtimeGenerationError,
+  type CodexRealtimeRefusal,
+  REALTIME_FAILURE_CODES,
+  codexRealtimeFailureCode,
+  codexRealtimeRefusal,
+  isAbortError,
+  microphoneFailureMessage,
+  safeError,
+} from "./codex-realtime-controller/failures";
+import {
+  OWNER_DELEGATION_REPLAY_MAX_BYTES,
+  OWNER_DELEGATION_REPLAY_MAX_CALLS,
+  OWNER_DELEGATION_REPLAY_VERSION,
+  OWNER_RECORD_VERSION,
+  type OwnerDelegationReplay,
+  type OwnerRecord,
+  defaultStorage,
+  ownerStorageKey,
+  readOwnerRecord,
+} from "./codex-realtime-controller/owner-record";
+import {
+  CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS,
+  CONNECTION_TICKET_WAIT_MS,
+  DEFAULT_CONNECTION_ROTATION_INTERVAL_MS,
+  DEFAULT_CONNECTION_ROTATION_MAX_DEFERRAL_MS,
+  DEFAULT_RECONNECT_BACKOFF_MS,
+  HEARTBEAT_INTERVAL_MS,
+  MAX_BROWSER_TIMEOUT_MS,
+  OUTBOUND_SYNC_INTERVAL_MS,
+  REALTIME_EVENTS_DATA_CHANNEL_ID,
+  ROTATION_QUIET_POLL_MS,
+  ROTATION_QUIET_SETTLE_MS,
+  positiveDuration,
+  validateReconnectBackoff,
+} from "./codex-realtime-controller/timing";
 import type {
-  CodexRealtimeAudibleOutputState,
-  CodexRealtimeConnectionHealth,
-  CodexRealtimeMicrophoneErrorCode,
-  CodexRealtimeWebrtcSession,
-} from "./codex-realtime";
+  CodexRealtimeController,
+  CodexRealtimeControllerSnapshot,
+  CodexRealtimeDiagnostic,
+  CodexRealtimeDiagnosticKind,
+  ConnectionRuntime,
+  CreateCodexRealtimeControllerOptions,
+  Preparation,
+  RealtimeVideoSource,
+  RecoveryCause,
+} from "./codex-realtime-controller/types";
+import {
+  CODEX_REALTIME_V3_PENDING_MAX_ENTRIES,
+  type CodexRealtimeV3Bridge,
+  type CodexRealtimeV3BridgeFatal,
+  type CodexRealtimeV3TranscriptEntry,
+  createCodexRealtimeV3Bridge,
+} from "./codex-realtime-v3";
+import { domException } from "./dom-compat";
 import { OpenGeniApiError } from "./errors";
-import { prepareRealtimeWebrtc, type PreparedRealtimeWebrtc } from "./realtime-webrtc-preparation";
 import {
-  holdRealtimeConnectionTicket,
-  type RealtimeConnectionTicket,
-  type RealtimeConnectionTicketHolder,
-} from "./realtime-connection-ticket";
-import { watchRealtimeAudioFlow } from "./realtime-audio-flow";
-import {
-  createCallRecorder,
-  type CallCaptureSources,
-  type CallRecorder,
-  type CallRecorderClient,
-  type CallRecorderSnapshot,
-} from "./call-recorder";
-import type { RealtimeAudioFlowIssue, RealtimeAudioFlowWatch } from "./realtime-audio-flow";
+  type RealtimeAudioFlowIssue,
+  type RealtimeAudioFlowWatch,
+  watchRealtimeAudioFlow,
+} from "./realtime-audio-flow";
+import { holdRealtimeConnectionTicket } from "./realtime-connection-ticket";
+import { type PreparedRealtimeWebrtc, prepareRealtimeWebrtc } from "./realtime-webrtc-preparation";
 import type {
-  ActivateCodexRealtimeConnectionRequest,
-  BeginSessionRealtimeRequest,
-  CodexRealtimeWebrtcRequest,
-  CodexRealtimeWebrtcResponse,
-  GatewayRealtimeConnectRequest,
-  GatewayRealtimeConnectResponse,
-  PrepareSessionRealtimeConnectionRequest,
-  PrepareSessionRealtimeConnectionResponse,
-  SessionRealtimeWebsocketRequest,
-  SessionRealtimeWebsocketResponse,
-  EndSessionRealtimeRequest,
-  RenewSessionRealtimeRequest,
   SessionRealtimeInboundEntry,
   SessionRealtimeMode,
-  SessionRealtimeModel,
   SessionRealtimeMutationResponse,
   SyncSessionRealtimeLedgerRequest,
   SyncSessionRealtimeLedgerResponse,
-  RealtimeVoiceSettings,
 } from "./types";
-
-/** Live video the caller shares on a call: a camera, or a screen on the web. */
-export type RealtimeVideoSource = {
-  track: MediaStreamTrack;
-  kind: "camera" | "screen";
-};
 
 export { projectSessionRealtimeLifecycle } from "./codex-realtime-lifecycle";
 export type { SessionRealtimeLifecycleProjection } from "./codex-realtime-lifecycle";
-
-const HEARTBEAT_INTERVAL_MS = 10_000;
-const OUTBOUND_SYNC_INTERVAL_MS = 1_000;
-export const CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS = 20_000;
-/**
- * The id of the pre-negotiated events data channel (WARP), as in OpenAI's
- * example. Any id from 0 to 65534 works; the offer and request carry it.
- */
-export const REALTIME_EVENTS_DATA_CHANNEL_ID = 4;
-// How long a start waits for a connection still being prepared in advance
-// before negotiating anew. It was requested earlier, so it usually finishes
-// sooner than a new negotiation would.
-const CONNECTION_TICKET_WAIT_MS = 1_500;
-// Opengeni policy: rotate conservatively without asserting an upstream lifetime.
-// The shortest documented provider session lifetime is Azure OpenAI Realtime's
-// 30 minutes (OpenAI Realtime allows 60; GPT-Live documents an "expired" close
-// without publishing a figure), so rotation is due at 15 minutes and is forced
-// at the latest 5 minutes later, still 10 minutes inside that limit.
-const DEFAULT_CONNECTION_ROTATION_INTERVAL_MS = 15 * 60_000;
-const DEFAULT_CONNECTION_ROTATION_MAX_DEFERRAL_MS = 5 * 60_000;
-// A due rotation waits for this much silence in both directions, so it never
-// cuts the voice off mid-sentence or lands between a question and its answer.
-const ROTATION_QUIET_SETTLE_MS = 3_000;
-const ROTATION_QUIET_POLL_MS = 500;
-const DEFAULT_RECONNECT_BACKOFF_MS = [250, 1_000, 2_000, 5_000] as const;
-const MAX_BROWSER_TIMEOUT_MS = 2_147_483_647;
-const OWNER_RECORD_VERSION = 1;
-const OWNER_DELEGATION_REPLAY_VERSION = 1;
-const OWNER_DELEGATION_REPLAY_MAX_CALLS = 4_096;
-const OWNER_DELEGATION_REPLAY_MAX_BYTES = 4 * 1024 * 1024;
-const SESSION_REALTIME_INBOUND_ENTRY_KEYS = new Set([
-  "operationId",
-  "kind",
-  "role",
-  "providerEventId",
-  "delegationItemId",
-  "text",
-  "payload",
-  "modelContext",
-]);
-const SESSION_REALTIME_INBOUND_KINDS = new Set([
-  "user_transcript",
-  "assistant_transcript",
-  "delegation_call",
-  "interruption",
-  "error",
-]);
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-
-export type CodexRealtimeControllerStatus =
-  | "idle"
-  | "starting"
-  | "active"
-  | "stopping"
-  | "recovering"
-  | "lost_owner"
-  | "error";
-
-export type CodexRealtimeMicrophoneState =
-  | "inactive"
-  | "acquiring"
-  | "active"
-  | CodexRealtimeMicrophoneErrorCode;
-
-export type CodexRealtimeDiagnosticKind =
-  | "permission_failure"
-  | "device_failure"
-  | "autoplay_blocked"
-  | "negotiation_failure"
-  | "rotation"
-  | "reconnect"
-  | "lost_owner"
-  | "terminal_stop"
-  /**
-   * The call is live but the microphone delivers no sound at all, so the
-   * voice cannot hear the person. Clears once sound arrives.
-   */
-  | "no_input_audio"
-  /** A reply was produced but none of its audio played. Clears once audio plays. */
-  | "output_silent";
+export {
+  type CodexRealtimeRefusal,
+  type CodexRealtimeFailureCode,
+  codexRealtimeRefusal,
+  codexRealtimeFailureCode,
+} from "./codex-realtime-controller/failures";
+export {
+  type CodexRealtimeOwnerStorage,
+  sessionRealtimeOwnerStorageNamespace,
+  sessionRealtimeOwnerStorageKey,
+  hasStoredSessionRealtimeOwnerProof,
+} from "./codex-realtime-controller/owner-record";
+export {
+  CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS,
+  REALTIME_EVENTS_DATA_CHANNEL_ID,
+} from "./codex-realtime-controller/timing";
+export type {
+  RealtimeVideoSource,
+  CodexRealtimeControllerStatus,
+  CodexRealtimeMicrophoneState,
+  CodexRealtimeDiagnosticKind,
+  CodexRealtimeDiagnostic,
+  CodexRealtimeControllerSnapshot,
+  CodexRealtimeControllerClient,
+  CreateCodexRealtimeControllerOptions,
+  RealtimeControllerTransportStarter,
+  CodexRealtimeController,
+} from "./codex-realtime-controller/types";
 
 const AUDIO_FLOW_MESSAGES: Record<RealtimeAudioFlowIssue, string> = {
   no_input_audio:
     "Your microphone isn't picking up any sound, so the voice can't hear you. Check that no other app is using the microphone, or end the call and try again.",
   output_silent: "A reply arrived but couldn't be played. Check your volume and audio output.",
 };
-
-export type CodexRealtimeDiagnostic = {
-  kind: CodexRealtimeDiagnosticKind;
-  message: string;
-  recoverable: boolean;
-  connectionGeneration: number;
-  attempt: number;
-};
-
-export type CodexRealtimeControllerSnapshot = {
-  status: CodexRealtimeControllerStatus;
-  realtimeId: string | null;
-  mode: SessionRealtimeMode | null;
-  bridge: CodexRealtimeV3BridgeSnapshot | null;
-  microphone: CodexRealtimeMicrophoneState;
-  inputMuted: boolean;
-  audibleOutput: CodexRealtimeAudibleOutputState;
-  outputMuted: boolean;
-  connectionGeneration: number;
-  reconnectAttempt: number;
-  diagnostic: CodexRealtimeDiagnostic | null;
-  error: string | null;
-  /**
-   * Set when Opengeni refused or ended deployment-funded voice for credits or
-   * availability. Codes match voice input: `insufficient_credits`,
-   * `allowance_exhausted`, `monthly_model_cost_limit`, plus
-   * `realtime_voice_unavailable` and `region_restricted` (EU-only workspace,
-   * voice model not EU). Cleared on the next start.
-   */
-  refusal?: CodexRealtimeRefusal | null;
-  /**
-   * Why the call failed, as a stable code a host words in its own language,
-   * when Opengeni or the provider said: a refusal's code, the provider or
-   * subscription reason, or the session state that kept voice from starting.
-   * `error` keeps the server's own text for logs. Null for an uncoded failure
-   * (and for a microphone failure, which `microphone` records). Cleared on the
-   * next start. A custom controller that leaves this out words its own `error`.
-   */
-  failureCode?: CodexRealtimeFailureCode | null;
-  /**
-   * Live video on the call: whether the caller can share it now (the model
-   * takes video and the connection negotiated it) and what they share.
-   * `track` is the shared track itself, for a local preview (the controller
-   * owns it and stops it when sharing ends). Absent from custom controllers;
-   * treat absent as unavailable.
-   */
-  video?: {
-    available: boolean;
-    source: "camera" | "screen" | null;
-    track?: MediaStreamTrack | null | undefined;
-  };
-  /**
-   * The call's recording for the chat's agent, when the controller records
-   * calls (`callRecording`): `starting` while the server creates it (audio
-   * is already being captured), `recording` while it keeps up, `interrupted`
-   * while uploads keep failing. A call UI shows it so the caller knows.
-   * Null or absent when this call is not recorded.
-   */
-  recording?: CallRecorderSnapshot["state"] | null | undefined;
-};
-
-export type CodexRealtimeRefusal = { code: string; message: string };
-
-/**
- * Stable reasons a voice call could not start or keep going, other than the
- * microphone. New codes may be added; word an unknown one generically.
- */
-export type CodexRealtimeFailureCode =
-  // Opengeni refused deployment-funded voice (see `refusal`).
-  | "insufficient_credits"
-  | "allowance_exhausted"
-  | "monthly_model_cost_limit"
-  | "realtime_voice_unavailable"
-  | "region_restricted"
-  // The connected subscription or the voice provider.
-  | "incompatible"
-  | "entitlement_denied"
-  | "subscription_disabled"
-  | "reconnect_required"
-  | "credential_unavailable"
-  | "model_unavailable"
-  | "voice_unavailable"
-  | "rate_limited"
-  | "timeout"
-  | "cancelled"
-  | "network_error"
-  | "provider_error"
-  | "invalid_provider_response"
-  | "invalid_request"
-  // The session's state.
-  | "realtime_active"
-  | "control_not_active"
-  | "session_cancelled";
-
-const REALTIME_FAILURE_CODES: ReadonlySet<string> = new Set<CodexRealtimeFailureCode>([
-  "insufficient_credits",
-  "allowance_exhausted",
-  "monthly_model_cost_limit",
-  "realtime_voice_unavailable",
-  "region_restricted",
-  "incompatible",
-  "entitlement_denied",
-  "subscription_disabled",
-  "reconnect_required",
-  "credential_unavailable",
-  "model_unavailable",
-  "voice_unavailable",
-  "rate_limited",
-  "timeout",
-  "cancelled",
-  "network_error",
-  "provider_error",
-  "invalid_provider_response",
-  "invalid_request",
-  "realtime_active",
-  "control_not_active",
-  "session_cancelled",
-]);
-
-const REALTIME_REFUSAL_CODES = new Set([
-  "insufficient_credits",
-  "allowance_exhausted",
-  "monthly_model_cost_limit",
-  "realtime_voice_unavailable",
-  "region_restricted",
-]);
-
-/** A definitive credit/availability refusal from Opengeni, with its plain message. */
-export function codexRealtimeRefusal(error: unknown): CodexRealtimeRefusal | null {
-  if (!(error instanceof OpenGeniApiError) || !error.code) return null;
-  if (!REALTIME_REFUSAL_CODES.has(error.code)) return null;
-  const message = apiErrorMessage(error);
-  return {
-    code: error.code,
-    message:
-      message ??
-      (error.code === "insufficient_credits"
-        ? "Live voice needs credits. Add credits to continue."
-        : "Live voice is unavailable right now."),
-  };
-}
-
-/**
- * The coded reason of a failed voice request: an Opengeni refusal's `code`,
- * otherwise the error's `details.reason` (the provider, subscription or
- * session-state reason). Null when the failure carries no known code.
- */
-export function codexRealtimeFailureCode(error: unknown): CodexRealtimeFailureCode | null {
-  // By name too, so an error from another copy of this package still reads.
-  if (!(error instanceof Error) || error.name !== "OpenGeniApiError") return null;
-  const { code, details } = error as { code?: unknown; details?: Record<string, unknown> };
-  if (typeof code === "string" && REALTIME_REFUSAL_CODES.has(code)) {
-    return code as CodexRealtimeFailureCode;
-  }
-  const reason = details?.reason;
-  return typeof reason === "string" && REALTIME_FAILURE_CODES.has(reason)
-    ? (reason as CodexRealtimeFailureCode)
-    : null;
-}
-
-export type CodexRealtimeControllerClient = {
-  beginSessionRealtime(
-    workspaceId: string,
-    sessionId: string,
-    request: BeginSessionRealtimeRequest,
-  ): Promise<SessionRealtimeMutationResponse>;
-  heartbeatSessionRealtime(
-    workspaceId: string,
-    sessionId: string,
-    realtimeId: string,
-    request: RenewSessionRealtimeRequest,
-  ): Promise<SessionRealtimeMutationResponse>;
-  negotiateCodexRealtimeWebrtc(
-    workspaceId: string,
-    sessionId: string,
-    request: CodexRealtimeWebrtcRequest,
-    options?: { signal?: AbortSignal | undefined },
-  ): Promise<CodexRealtimeWebrtcResponse>;
-  /**
-   * Prepare a provider connection in advance (Instant Connect). Optional:
-   * without it, calls negotiate when they start.
-   */
-  prepareSessionRealtimeWebrtcConnection?(
-    workspaceId: string,
-    sessionId: string,
-    request: PrepareSessionRealtimeConnectionRequest,
-    options?: { signal?: AbortSignal | undefined },
-  ): Promise<PrepareSessionRealtimeConnectionResponse>;
-  negotiateRealtimeWebsocket?(
-    workspaceId: string,
-    sessionId: string,
-    request: SessionRealtimeWebsocketRequest,
-    options?: { signal?: AbortSignal | undefined },
-  ): Promise<SessionRealtimeWebsocketResponse>;
-  /** @deprecated Implement negotiateRealtimeWebsocket. */
-  negotiateGatewayRealtime?(
-    workspaceId: string,
-    sessionId: string,
-    request: GatewayRealtimeConnectRequest,
-    options?: { signal?: AbortSignal | undefined },
-  ): Promise<GatewayRealtimeConnectResponse>;
-  /** @deprecated Implement negotiateRealtimeWebsocket. */
-  negotiateXaiSubscriptionRealtime?(
-    workspaceId: string,
-    sessionId: string,
-    request: GatewayRealtimeConnectRequest,
-    options?: { signal?: AbortSignal | undefined },
-  ): Promise<GatewayRealtimeConnectResponse>;
-  activateCodexRealtimeConnection(
-    workspaceId: string,
-    sessionId: string,
-    realtimeId: string,
-    connectionId: string,
-    request: ActivateCodexRealtimeConnectionRequest,
-    options?: { signal?: AbortSignal | undefined },
-  ): Promise<SessionRealtimeMutationResponse>;
-  syncSessionRealtimeLedger(
-    workspaceId: string,
-    sessionId: string,
-    realtimeId: string,
-    request: SyncSessionRealtimeLedgerRequest,
-  ): Promise<SyncSessionRealtimeLedgerResponse>;
-  endSessionRealtime(
-    workspaceId: string,
-    sessionId: string,
-    realtimeId: string,
-    request: EndSessionRealtimeRequest,
-  ): Promise<SessionRealtimeMutationResponse>;
-};
-
-export type CodexRealtimeOwnerStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-
-/** Canonical browser-owner storage namespace for a public realtime model. */
-export function sessionRealtimeOwnerStorageNamespace(model: SessionRealtimeModel): string {
-  if (model === "opengeni-azure/gpt-live-1") return "azure-live-owner";
-  if (model.startsWith("opengeni-openai/") || model.startsWith("workspace-openai/")) {
-    return "gpt-live-owner";
-  }
-  if (model === "gpt-live-1-boulder-alpha") return "codex-realtime-owner";
-  if (model === "supergrok/grok-voice-think-fast-2.0") return "xai-realtime-owner";
-  return "gateway-realtime-owner";
-}
-
-/** Canonical browser-owner storage key shared by the SDK controller and React facade. */
-export function sessionRealtimeOwnerStorageKey(
-  workspaceId: string,
-  sessionId: string,
-  model: SessionRealtimeModel,
-): string {
-  return ownerStorageKey(workspaceId, sessionId, sessionRealtimeOwnerStorageNamespace(model));
-}
-
-/**
- * Preserve the existing pre-controller owner-presence projection used by the
- * lazy React control. The controller remains the sole authority that validates
- * or removes malformed records once it is constructed.
- */
-export function hasStoredSessionRealtimeOwnerProof(input: {
-  workspaceId: string;
-  sessionId: string;
-  model: SessionRealtimeModel;
-  storage?: CodexRealtimeOwnerStorage | undefined;
-}): boolean {
-  const storage = input.storage ?? defaultStorage();
-  if (!storage) return false;
-  try {
-    return (
-      storage.getItem(
-        sessionRealtimeOwnerStorageKey(input.workspaceId, input.sessionId, input.model),
-      ) !== null
-    );
-  } catch {
-    return false;
-  }
-}
-
-export type CreateCodexRealtimeControllerOptions = {
-  client: CodexRealtimeControllerClient;
-  workspaceId: string;
-  sessionId: string;
-  storage?: CodexRealtimeOwnerStorage | undefined;
-  /**
-   * Element that plays the voice's replies. Optional: without one the
-   * controller plays them through its own detached audio element.
-   */
-  remoteAudio?: HTMLAudioElement | undefined;
-  createPeerConnection?: (() => RTCPeerConnection) | undefined;
-  getUserMedia?: ((constraints: MediaStreamConstraints) => Promise<MediaStream>) | undefined;
-  randomUUID?: (() => string) | undefined;
-  now?: (() => Date) | undefined;
-  setInterval?: ((callback: () => void, delayMs: number) => unknown) | undefined;
-  clearInterval?: ((handle: unknown) => void) | undefined;
-  setTimeout?: ((callback: () => void, delayMs: number) => unknown) | undefined;
-  clearTimeout?: ((handle: unknown) => void) | undefined;
-  negotiationTimeoutMs?: number | undefined;
-  connectionRotationIntervalMs?: number | undefined;
-  /**
-   * How long a due rotation may wait for a quiet moment (the voice not
-   * speaking, nothing just said or sent) before it rotates anyway. Defaults to
-   * five minutes.
-   */
-  connectionRotationMaxDeferralMs?: number | undefined;
-  reconnectBackoffMs?: readonly number[] | undefined;
-  /** Defaults to connected Codex; alternate transports opt in explicitly. */
-  model?: SessionRealtimeModel | undefined;
-  ownerStorageNamespace?: string | undefined;
-  startTransport?: RealtimeControllerTransportStarter | undefined;
-  /** Alternate WebRTC transports can share local offer preparation. */
-  prepareWebrtc?: boolean | undefined;
-  /** Model-visible application context captured with each durable realtime message. */
-  getModelContext?: (() => string | undefined) | undefined;
-  /**
-   * BCP 47 tag of the language the person speaks (for example `nb-NO`), read
-   * whenever a provider connection opens. Models that hold a conversation in
-   * one fixed language (catalog entries with `languages`) listen and reply in
-   * it; the others detect the spoken language themselves.
-   */
-  getLanguage?: (() => string | undefined) | undefined;
-  /**
-   * Voice settings for this session's voice (voice, language, turn eagerness),
-   * read whenever a provider connection opens. Each set field overrides the
-   * workspace's saved settings for the model; settings the model does not
-   * offer (see its catalog entry) are ignored.
-   */
-  getVoiceSettings?: (() => RealtimeVoiceSettings | undefined) | undefined;
-  /**
-   * Negotiate live video, so the caller can share a camera or screen with
-   * `setVideoSource`. Only for a model whose catalog entry has
-   * `capabilities.videoInput`; transports without video ignore it.
-   */
-  video?: boolean | undefined;
-  /**
-   * Prepare the provider connection in advance when `prepare()` is called
-   * (the caller hovers or opens the call), so starting makes no provider
-   * request. Only for a model whose catalog entry has
-   * `capabilities.instantConnect`; other transports ignore it.
-   */
-  instantConnect?: boolean | undefined;
-  /**
-   * Pre-negotiate the events data channel (WARP). Only for a model whose
-   * catalog entry has `capabilities.preNegotiatedDataChannel`; other
-   * transports ignore it.
-   */
-  preNegotiatedDataChannel?: boolean | undefined;
-  /**
-   * Record the call for the chat's agent, which can then fetch exact
-   * stretches of what the caller said and showed. Best-effort and private to
-   * the caller; it never affects the call. Omit to not record.
-   */
-  callRecording?: { client: CallRecorderClient; sources: CallCaptureSources } | undefined;
-};
-
-export type RealtimeControllerTransportStarter = (input: {
-  prepared?: PreparedRealtimeWebrtc | undefined;
-  /** A connection prepared in advance for the prepared offer; start with its SDP. */
-  connectionTicket?: RealtimeConnectionTicket | undefined;
-  /** Pre-negotiate the events channel of a new (unprepared) offer with this id. */
-  dataChannelId?: number | undefined;
-  client: CodexRealtimeControllerClient;
-  workspaceId: string;
-  sessionId: string;
-  realtimeId: string;
-  operationId: string;
-  browserInstanceId: string;
-  ownerKey: string;
-  expectedVersion: number;
-  expectedConnectionEpoch: number;
-  rotate: boolean;
-  /** BCP 47 tag of the language the person speaks, when the host supplied one. */
-  language?: string | undefined;
-  /** Voice settings for this connection, when the host supplied them. */
-  voiceSettings?: RealtimeVoiceSettings | undefined;
-  signal: AbortSignal;
-  media: MediaStream;
-  onEventsCreated(events: RTCDataChannel): void;
-  onAudibleOutputState(state: CodexRealtimeAudibleOutputState): void;
-  onMicrophoneEnded(): void;
-  onConnectionHealth(health: CodexRealtimeConnectionHealth): void;
-}) => Promise<CodexRealtimeWebrtcSession>;
-
-export type CodexRealtimeController = {
-  /** Prepare local transport only. Does not capture audio or begin a server/provider call. */
-  prepare?(): Promise<void>;
-  /** Connect during ring only with an audio device that gates capture/playback until Answer; hold context delivery. */
-  prepareIncoming?(input: { callId: string; device: string }): Promise<void>;
-  /**
-   * What a call would start with changed (the conversation, instructions or
-   * voice settings): refresh the connection prepared in advance, if any, so
-   * starting needs no request. A start never uses stale context either way:
-   * the server checks the prepared session against the current one.
-   */
-  refreshPreparation?(): void;
-  /**
-   * Drop an unused preparation (local offer and prepared connection), for
-   * example while the page or app is in the background. `prepare()` makes a
-   * new one. Does nothing while a call starts or runs.
-   */
-  releasePreparation?(): void;
-  snapshot(): CodexRealtimeControllerSnapshot;
-  subscribe(listener: (snapshot: CodexRealtimeControllerSnapshot) => void): () => void;
-  /**
-   * Start a call. Resolves once voice is live, or without connecting when
-   * `stop()` ended the start first: a cancelled start is not a failure.
-   */
-  start(): Promise<void>;
-  observeLifecycle(lifecycle: SessionRealtimeLifecycleProjection | null): Promise<void>;
-  heartbeat(): Promise<void>;
-  flush(): Promise<void>;
-  ingestProviderEvent(payload: string): Promise<void>;
-  retry(): Promise<void>;
-  retryAudibleOutput(): Promise<boolean>;
-  setInputMuted(muted: boolean): void;
-  setOutputMuted(muted: boolean): void;
-  /**
-   * Share a camera or screen track on the call, or stop sharing with null.
-   * The controller owns the track from here: it stops it when sharing is
-   * replaced or stopped, or the call ends. Available while
-   * `snapshot().video.available`.
-   */
-  setVideoSource?(source: RealtimeVideoSource | null): Promise<void>;
-  stop(): Promise<void>;
-  /** Close browser resources but retain owner proof for truthful reload recovery. */
-  close(): void;
-};
-
-/** A local offer prepared before the call starts, with its connection prepared in advance. */
-type Preparation = {
-  abort: AbortController;
-  task: Promise<PreparedRealtimeWebrtc>;
-  /** The connection prepared in advance for this offer (Instant Connect). */
-  ticket: RealtimeConnectionTicketHolder | null;
-};
-
-type OwnerRecord = {
-  version: typeof OWNER_RECORD_VERSION;
-  workspaceId: string;
-  sessionId: string;
-  operationId: string;
-  browserInstanceId: string;
-  ownerKey: string;
-  delegationReplay?: OwnerDelegationReplay | undefined;
-  /** What was said since the last delegation, so a reload keeps it for the next one. */
-  undelegatedTranscript?: CodexRealtimeV3TranscriptEntry[] | undefined;
-};
-
-type OwnerDelegationReplay = {
-  version: typeof OWNER_DELEGATION_REPLAY_VERSION;
-  acceptedDelegationItemIds: string[];
-  pendingDelegations: SessionRealtimeInboundEntry[];
-};
-
-type ConnectionRuntime = {
-  generation: number;
-  transport: CodexRealtimeWebrtcSession;
-  bridge: CodexRealtimeV3Bridge;
-  /** Watches the live call for silent audio; absent where stats are unavailable. */
-  audioFlow: RealtimeAudioFlowWatch | null;
-};
-
-type RecoveryCause = "rotation" | "reconnect" | "microphone" | "reload" | "manual";
 
 /**
  * Compose the existing lifecycle API, WebRTC transport, and durable V3 bridge
@@ -2429,385 +1931,7 @@ export function createCodexRealtimeController(
   return controller;
 }
 
-type CodexRealtimeEarlyEventBuffer = {
-  attach(events: RTCDataChannel): void;
-  handoff(bridge: CodexRealtimeV3Bridge): void;
-  close(): void;
-};
-
-function createCodexRealtimeEarlyEventBuffer(input: {
-  onFatal(error: Error): void;
-}): CodexRealtimeEarlyEventBuffer {
-  let events: RTCDataChannel | null = null;
-  let buffered: string[] = [];
-  let bufferedBytes = 0;
-  let fatal = false;
-
-  const detach = (): void => {
-    events?.removeEventListener("message", onMessage);
-    events = null;
-  };
-  const fail = (): void => {
-    if (fatal) return;
-    fatal = true;
-    detach();
-    buffered = [];
-    bufferedBytes = 0;
-    input.onFatal(
-      new CodexRealtimeGenerationError(
-        "Codex realtime activation event buffer exceeded its hard limit",
-      ),
-    );
-  };
-  const onMessage = (message: MessageEvent): void => {
-    if (fatal || typeof message.data !== "string") return;
-    const parsed = parseCodexRealtimeV3Event(message.data);
-    // Invalid and oversized provider input is quarantined before it can occupy
-    // activation memory. Audio deltas are ephemeral browser playback only.
-    if (!parsed.ok || parsed.event.type === "output_audio.delta") return;
-    const bytes = new TextEncoder().encode(message.data).byteLength;
-    if (
-      bytes > CODEX_REALTIME_V3_MAX_EVENT_BYTES ||
-      buffered.length + 1 > CODEX_REALTIME_V3_PENDING_MAX_ENTRIES ||
-      bufferedBytes + bytes > CODEX_REALTIME_V3_PENDING_MAX_BYTES
-    ) {
-      fail();
-      return;
-    }
-    buffered.push(message.data);
-    bufferedBytes += bytes;
-  };
-
-  return {
-    attach: (channel) => {
-      if (fatal || events === channel) return;
-      if (events) throw new Error("Codex realtime activation buffer is already attached");
-      events = channel;
-      events.addEventListener("message", onMessage);
-    },
-    handoff: (bridge) => {
-      if (fatal) {
-        bridge.close();
-        return;
-      }
-      // JavaScript event dispatch cannot interleave between these synchronous
-      // operations. Reentrant arrivals append to the same array and are picked
-      // up by the loop before the early listener is removed; the direct bridge
-      // listener is enabled only after that removal, so there is no duplicate.
-      for (let index = 0; index < buffered.length; index += 1) {
-        void bridge.ingest(buffered[index]!).catch(() => undefined);
-      }
-      buffered = [];
-      bufferedBytes = 0;
-      detach();
-      bridge.listen();
-    },
-    close: () => {
-      detach();
-      buffered = [];
-      bufferedBytes = 0;
-    },
-  };
-}
-
-class CodexRealtimeGenerationError extends Error {
-  readonly name = "CodexRealtimeGenerationError";
-}
-
-function ownerStorageKey(
-  workspaceId: string,
-  sessionId: string,
-  namespace = "codex-realtime-owner",
-): string {
-  return `opengeni:${namespace}:${workspaceId}:${sessionId}`;
-}
-
-function readOwnerRecord(
-  storage: CodexRealtimeOwnerStorage | undefined,
-  key: string,
-  scope: Pick<CreateCodexRealtimeControllerOptions, "workspaceId" | "sessionId">,
-): OwnerRecord | null {
-  const raw = storage?.getItem(key);
-  if (!raw) return null;
-  if (new TextEncoder().encode(raw).byteLength > OWNER_DELEGATION_REPLAY_MAX_BYTES) {
-    storage?.removeItem(key);
-    return null;
-  }
-  try {
-    const parsed = recordValue(JSON.parse(raw));
-    const delegationReplay = readOwnerDelegationReplay(parsed?.delegationReplay);
-    if (
-      parsed?.version !== OWNER_RECORD_VERSION ||
-      parsed.workspaceId !== scope.workspaceId ||
-      parsed.sessionId !== scope.sessionId ||
-      !stringValue(parsed.operationId) ||
-      !stringValue(parsed.browserInstanceId) ||
-      !stringValue(parsed.ownerKey) ||
-      String(parsed.ownerKey).length < 32 ||
-      delegationReplay === null
-    ) {
-      storage?.removeItem(key);
-      return null;
-    }
-    const undelegatedTranscript = readUndelegatedTranscript(parsed.undelegatedTranscript);
-    return {
-      ...(parsed as Omit<OwnerRecord, "delegationReplay" | "undelegatedTranscript">),
-      ...(delegationReplay ? { delegationReplay } : {}),
-      ...(undelegatedTranscript ? { undelegatedTranscript } : {}),
-    };
-  } catch {
-    storage?.removeItem(key);
-    return null;
-  }
-}
-
-/** A malformed transcript is dropped; it never invalidates the owner. */
-function readUndelegatedTranscript(value: unknown): CodexRealtimeV3TranscriptEntry[] | undefined {
-  if (!Array.isArray(value) || value.length > CODEX_REALTIME_V3_PENDING_MAX_ENTRIES)
-    return undefined;
-  const entries: CodexRealtimeV3TranscriptEntry[] = [];
-  for (const candidate of value) {
-    const record = recordValue(candidate);
-    if (
-      !record ||
-      (record.role !== "user" && record.role !== "assistant") ||
-      typeof record.text !== "string" ||
-      record.text.length > 65_536 ||
-      typeof record.turnId !== "string" ||
-      record.turnId.length < 1 ||
-      record.turnId.length > 1_024
-    ) {
-      return undefined;
-    }
-    entries.push({ role: record.role, text: record.text, turnId: record.turnId });
-  }
-  return entries;
-}
-
-function readOwnerDelegationReplay(value: unknown): OwnerDelegationReplay | undefined | null {
-  if (value === undefined) return undefined;
-  const record = recordValue(value);
-  if (
-    record?.version !== OWNER_DELEGATION_REPLAY_VERSION ||
-    !Array.isArray(record.acceptedDelegationItemIds) ||
-    !Array.isArray(record.pendingDelegations) ||
-    record.acceptedDelegationItemIds.length + record.pendingDelegations.length >
-      OWNER_DELEGATION_REPLAY_MAX_CALLS ||
-    record.pendingDelegations.length > CODEX_REALTIME_V3_PENDING_MAX_ENTRIES
-  ) {
-    return null;
-  }
-  const acceptedDelegationItemIds: string[] = [];
-  const accepted = new Set<string>();
-  for (const candidate of record.acceptedDelegationItemIds) {
-    if (typeof candidate !== "string" || candidate.length < 1 || candidate.length > 1_024) {
-      return null;
-    }
-    if (!accepted.has(candidate)) {
-      accepted.add(candidate);
-      acceptedDelegationItemIds.push(candidate);
-    }
-  }
-  const pendingDelegations: SessionRealtimeInboundEntry[] = [];
-  const pendingIds = new Set<string>();
-  for (const candidate of record.pendingDelegations) {
-    const parsed = readSessionRealtimeInboundEntry(candidate);
-    if (
-      !parsed ||
-      parsed.kind !== "delegation_call" ||
-      !parsed.delegationItemId ||
-      accepted.has(parsed.delegationItemId) ||
-      pendingIds.has(parsed.delegationItemId)
-    ) {
-      return null;
-    }
-    pendingIds.add(parsed.delegationItemId);
-    pendingDelegations.push(parsed);
-  }
-  const replay: OwnerDelegationReplay = {
-    version: OWNER_DELEGATION_REPLAY_VERSION,
-    acceptedDelegationItemIds,
-    pendingDelegations,
-  };
-  if (
-    new TextEncoder().encode(JSON.stringify(replay)).byteLength > OWNER_DELEGATION_REPLAY_MAX_BYTES
-  ) {
-    return null;
-  }
-  return replay;
-}
-
-function readSessionRealtimeInboundEntry(value: unknown): SessionRealtimeInboundEntry | null {
-  const record = recordValue(value);
-  if (
-    !record ||
-    Object.keys(record).some((key) => !SESSION_REALTIME_INBOUND_ENTRY_KEYS.has(key)) ||
-    typeof record.operationId !== "string" ||
-    !UUID_PATTERN.test(record.operationId) ||
-    typeof record.kind !== "string" ||
-    !SESSION_REALTIME_INBOUND_KINDS.has(record.kind) ||
-    !optionalNullableEnum(record.role, ["user", "assistant"]) ||
-    !optionalNullableBoundedString(record.providerEventId, 1_024) ||
-    !optionalNullableBoundedString(record.delegationItemId, 1_024) ||
-    !optionalNullableBoundedString(record.text, 131_072) ||
-    (record.payload !== undefined && recordValue(record.payload) === null) ||
-    !optionalModelContext(record.modelContext)
-  ) {
-    return null;
-  }
-  return record as SessionRealtimeInboundEntry;
-}
-
-function optionalNullableEnum(value: unknown, allowed: readonly string[]): boolean {
-  return (
-    value === undefined || value === null || (typeof value === "string" && allowed.includes(value))
-  );
-}
-
-function optionalNullableBoundedString(value: unknown, maxLength: number): boolean {
-  return (
-    value === undefined ||
-    value === null ||
-    (typeof value === "string" && value.length <= maxLength)
-  );
-}
-
-function optionalModelContext(value: unknown): boolean {
-  return (
-    value === undefined ||
-    (typeof value === "string" &&
-      value.length >= 1 &&
-      value.length <= 32_768 &&
-      value.trim() === value)
-  );
-}
-
-function defaultStorage(): CodexRealtimeOwnerStorage | undefined {
-  return typeof sessionStorage === "undefined" ? undefined : sessionStorage;
-}
-
 function defaultRandomUUID(): string {
   if (!globalThis.crypto?.randomUUID) throw new Error("crypto.randomUUID is unavailable");
   return globalThis.crypto.randomUUID();
-}
-
-function waitForDataChannelOpen(events: RTCDataChannel, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) {
-    return Promise.reject(signal.reason ?? domException("Aborted", "AbortError"));
-  }
-  if (events.readyState === "open") return Promise.resolve();
-  if (events.readyState === "closing" || events.readyState === "closed") {
-    return Promise.reject(new Error("Codex realtime data channel closed before opening"));
-  }
-  return new Promise<void>((resolve, reject) => {
-    const cleanup = (): void => {
-      events.removeEventListener("open", onOpen);
-      events.removeEventListener("close", onClose);
-      events.removeEventListener("error", onError);
-      signal.removeEventListener("abort", onAbort);
-    };
-    const onOpen = (): void => {
-      cleanup();
-      resolve();
-    };
-    const onClose = (): void => {
-      cleanup();
-      reject(new Error("Codex realtime data channel closed before opening"));
-    };
-    const onError = (): void => {
-      cleanup();
-      reject(new Error("Codex realtime data channel failed before opening"));
-    };
-    const onAbort = (): void => {
-      cleanup();
-      reject(signal.reason ?? domException("Aborted", "AbortError"));
-    };
-    events.addEventListener("open", onOpen, { once: true });
-    events.addEventListener("close", onClose, { once: true });
-    events.addEventListener("error", onError, { once: true });
-    signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) onAbort();
-    else if (events.readyState === "open") onOpen();
-    else if (events.readyState === "closing" || events.readyState === "closed") onClose();
-  });
-}
-
-function positiveDuration(value: number, name: string): number {
-  if (!Number.isSafeInteger(value) || value <= 0)
-    throw new Error(`Codex realtime ${name} is invalid`);
-  return value;
-}
-
-function validateReconnectBackoff(values: readonly number[]): readonly number[] {
-  if (
-    values.length === 0 ||
-    values.some((value) => !Number.isSafeInteger(value) || value < 0 || value > 60_000)
-  ) {
-    throw new Error("Codex realtime reconnect backoff is invalid");
-  }
-  return [...values];
-}
-
-function recordValue(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
-/** Reject when `signal` aborts without cancelling the shared `promise`. */
-async function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) throw signal.reason ?? domException("Aborted", "AbortError");
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => reject(signal.reason ?? domException("Aborted", "AbortError"));
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([promise, aborted]);
-  } finally {
-    if (onAbort) signal.removeEventListener("abort", onAbort);
-  }
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
-function microphoneFailureMessage(error: CodexRealtimeMicrophoneError): string {
-  switch (error.code) {
-    case "permission_denied":
-      return "Microphone access is blocked. Allow it in site settings, then try again.";
-    case "device_not_found":
-      return "No microphone was found. Connect one, then try again.";
-    case "device_unavailable":
-      return "Your microphone is busy or unavailable. Close other apps using it, then try again.";
-    default:
-      return /timed out/i.test(error.message)
-        ? "Microphone access wasn't granted in time. Allow it when your browser asks, then try again."
-        : "The microphone could not start. Try again.";
-  }
-}
-
-/** The server's own message, without the transport prefix or reference id. */
-function apiErrorMessage(error: OpenGeniApiError): string | null {
-  try {
-    const body = JSON.parse(error.body) as Record<string, unknown>;
-    const nested =
-      body.error && typeof body.error === "object" ? (body.error as Record<string, unknown>) : body;
-    return typeof nested.message === "string" && nested.message ? nested.message : null;
-  } catch {
-    return null;
-  }
-}
-
-function safeError(error: unknown): string {
-  if (error instanceof OpenGeniApiError) {
-    const message = apiErrorMessage(error);
-    if (message) return /[.!?]$/.test(message) ? message : `${message}.`;
-  }
-  return error instanceof Error ? error.message : "Live voice failed in this browser.";
 }

@@ -3,7 +3,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { OpenGeniApiError } from "@opengeni/sdk";
-import type { ProviderConnectionView } from "../ai-gateway-connection";
+import type { ProviderConnectionView } from "../ai-gateway-connection/providers";
 
 let createRoot: typeof import("react-dom/client").createRoot;
 let ClaudeSignInPage: typeof import("./claude-signin").ClaudeSignInPage;

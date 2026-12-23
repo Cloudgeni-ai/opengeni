@@ -5,7 +5,7 @@ import { ModalCommandStartPreDispatchUnavailableError } from "../../../packages/
 import {
   RoutingMutationOutcomeUnknownError,
   RoutingWorkspaceRootChangedError,
-} from "../../../packages/runtime/src/sandbox/routing/routing-session";
+} from "../../../packages/runtime/src/sandbox/routing/routing-session/errors";
 import { APIConnectionError, APIConnectionTimeoutError } from "openai";
 import { ModelItem } from "@openai/agents-core/types";
 import {
@@ -173,20 +173,21 @@ import { preemptSandboxTurnForDeadlineRotation } from "../src/activities/agent-t
 import {
   connectedMcpConnectors,
   unavailableMcpConnectorsForPolicy,
-} from "../src/activities/agent-turn/tool-environment";
+} from "../src/activities/agent-turn/tool-environment/policy";
 import { mcpAccountsNeedingReconnect } from "@opengeni/core";
 import {
   SandboxExecReadinessTimeoutError,
   SandboxProvisionStageError,
   SandboxSiblingWarmingTimeoutError,
-  sandboxLeaseHolderIdForAttempt,
-} from "../src/sandbox-resume";
+} from "../src/sandbox-resume/readiness";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import { startGitCredentialRenewalLoop } from "../src/activities/git-credential-renewal";
 import {
   attachPendingUpdatesBeforePreparingModelInput,
   prepareHistoryWithStartupPhase,
-} from "../src/activities/agent-turn/stream-attempt";
+} from "../src/activities/agent-turn/stream-attempt/model-input";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
+import { moduleSource } from "@opengeni/testing/module-source";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();
 
@@ -194,12 +195,10 @@ const OPENAI_RESPONSES_RAW_MODEL_EVENT_SOURCE = "openai-responses";
 
 describe("approval RunState materialization boundary", () => {
   test("ordinary agent turns never read or decode the approval blob", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/run.ts", import.meta.url),
-    ).text();
-    const streamSource = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = ["run", "provider-requests", "sandbox-file-delivery"]
+      .map((name) => moduleSource(`apps/worker/src/activities/agent-turn/${name}`))
+      .join("\n");
+    const streamSource = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt");
 
     expect(source).not.toContain("getLatestRunStateResumeMetadata(");
     expect(source).not.toMatch(/\bgetLatestRunState\s*\(/);
@@ -208,9 +207,7 @@ describe("approval RunState materialization boundary", () => {
   });
 
   test("requires_action pause flushes paired history and attaches the open suffix", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt");
     expect(source).toContain("attachOpenSuffixToPendingToolCalls");
     expect(source).toContain("OPEN_SUFFIX_RUN_STATE_BLOB");
     expect(source).toContain("historySink.reconcileConversationTruth({ requireDurable: true })");
@@ -218,9 +215,7 @@ describe("approval RunState materialization boundary", () => {
   });
 
   test("resume attaches blocked machine input after the open suffix and before model input", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt/stored-work");
     const suffixAt = source.indexOf(
       "const openSuffixResume = await settleOpenSuffixResumeIfNeeded",
     );
@@ -349,9 +344,7 @@ describe("conversation history startup phase", () => {
   });
 
   test("the first model input of a turn loads through the history phase", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt/stored-work");
     const firstPreparation = source.indexOf(
       "await attachPendingUpdatesBeforePreparingModelInput({",
     );
@@ -1410,9 +1403,14 @@ describe("turn exact-content boundaries", () => {
   });
 
   test("mandatory history barriers precede completion and terminal failure emits no completion", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    // In the order one stream runs them: the stream, its pause, its completion.
+    const source = (
+      await Promise.all(
+        ["stream-attempt", "stream-attempt/open-waits", "stream-attempt/completion"].map((name) =>
+          Bun.file(new URL(`../src/activities/agent-turn/${name}.ts`, import.meta.url)).text(),
+        ),
+      )
+    ).join("\n");
     const streamCompletionAuthority = source.indexOf(
       "await assertSuccessfulAgentStreamCompletion({",
     );
@@ -1424,7 +1422,7 @@ describe("turn exact-content boundaries", () => {
     expect(streamFailureCatch).toBeGreaterThan(-1);
     expect(source.slice(streamFailureCatch, closedStreamAdmission)).not.toContain("await ");
     const streamFailurePublication = source.indexOf(
-      "await eventing.publish!([",
+      "await reportStreamFailure(modelStream, error);",
       closedStreamAdmission,
     );
     expect(closedStreamAdmission).toBeGreaterThan(-1);
@@ -1446,12 +1444,19 @@ describe("turn exact-content boundaries", () => {
       "assertAgentStreamNotCancelled(eventing.stream.cancelled);",
       postCompactionRecovery,
     );
+    const pause = source.indexOf(
+      "await settlePendingApprovals(modelStream);",
+      cancelledStreamGuard,
+    );
+    const completion = source.indexOf("return await completeTurn(modelStream);", pause);
+    expect(pause).toBeGreaterThan(cancelledStreamGuard);
+    expect(completion).toBeGreaterThan(pause);
     const interruptionPath = source.indexOf(
-      "if (eventing.stream.interruptions.length > 0 || programmaticPending.length > 0)",
+      "if (eventing.stream!.interruptions.length > 0 || programmaticPending.length > 0)",
       cancelledStreamGuard,
     );
     const completionPath = source.indexOf(
-      "requireAgentStreamFinalOutput(eventing.stream.finalOutput, inputWaitYielded)",
+      "requireAgentStreamFinalOutput(eventing.stream!.finalOutput, inputWaitYielded)",
       interruptionPath,
     );
     const mandatoryBarrier = source.indexOf(
@@ -1465,11 +1470,11 @@ describe("turn exact-content boundaries", () => {
     expect(postCompactionRecovery).toBeGreaterThan(drainedWaitReceipts);
     expect(source).toContain("eventing.preparedTools?.inputWaitYield?.yielded === true");
     expect(source).toContain(
-      "options.requireTerminalModelResponse &&\n      !eventing.preparedTools?.inputWaitYield?.yielded &&",
+      "options.requireTerminalModelResponse &&\n    !eventing.preparedTools?.inputWaitYield?.yielded &&",
     );
     // Receipt acceptance exempts a handoff but never asserts a yielded final.
     expect(source).toContain(
-      "requireAgentStreamFinalOutput(eventing.stream.finalOutput, inputWaitYielded)",
+      "requireAgentStreamFinalOutput(eventing.stream!.finalOutput, inputWaitYielded)",
     );
     expect(cancelledStreamGuard).toBeGreaterThan(postCompactionRecovery);
     expect(interruptionPath).toBeGreaterThan(cancelledStreamGuard);
@@ -1489,9 +1494,7 @@ describe("turn exact-content boundaries", () => {
       closedFailureAdmission,
     );
 
-    const failureSource = await Bun.file(
-      new URL("../src/activities/agent-turn/failure-settlement.ts", import.meta.url),
-    ).text();
+    const failureSource = moduleSource("apps/worker/src/activities/agent-turn/failure-settlement");
     const failureClassifier = failureSource.indexOf("const earlyDefinitionMismatch =");
     // Early setup exhaustion has no event sink; inspect the final common
     // eventing path rather than its earlier typed Temporal failure branch.
@@ -2088,8 +2091,6 @@ describe("model usage source key (re-dispatch charge stability)", () => {
       providerApi: "responses",
       model: "gpt-5",
       externallyBilled: true,
-      servingCredentialId: null,
-      priorSessionCredentialId: null,
       emittedSourceKeys: new Set(),
       renewLease: async () => undefined,
       leaseLost: () => false,
@@ -2321,8 +2322,6 @@ describe("production model-response usage callback authority", () => {
           model: "codex/gpt-5.6-sol",
           metricProvider: "codex-subscription",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys,
           renewLease: async () => undefined,
           leaseLost: () => false,
@@ -2417,8 +2416,6 @@ describe("production model-response usage callback authority", () => {
         model: "codex/gpt-5.6-sol",
         metricProvider: "codex-subscription",
         externallyBilled: true,
-        servingCredentialId: "credential-1",
-        priorSessionCredentialId: "credential-1",
         emittedSourceKeys: restartedEmittedSourceKeys,
         renewLease: async () => undefined,
         leaseLost: () => false,
@@ -2504,8 +2501,6 @@ describe("production model-response usage callback authority", () => {
         model: "claude-opus-5-5",
         metricProvider: "claude-subscription",
         externallyBilled: true,
-        servingCredentialId: "credential-1",
-        priorSessionCredentialId: "credential-1",
         emittedSourceKeys: new Set<string>(),
         renewLease: async () => undefined,
         leaseLost: () => false,
@@ -2599,8 +2594,6 @@ describe("production model-response usage callback authority", () => {
         externallyBilled: true,
         chargesOpenGeniCredits: false,
         countsTowardTokenCap: false,
-        servingCredentialId: null,
-        priorSessionCredentialId: null,
         emittedSourceKeys: new Set<string>(),
         renewLease: async () => undefined,
         leaseLost: () => false,
@@ -2677,8 +2670,6 @@ describe("production model-response usage callback authority", () => {
           model: "codex/gpt-5.6-sol",
           metricProvider: "codex-subscription",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys,
           renewLease: async () => undefined,
           leaseLost: () => false,
@@ -2941,8 +2932,6 @@ describe("production model-response usage callback authority", () => {
           model: "codex/gpt-5.6-sol",
           metricProvider: "codex-subscription",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys,
           renewLease: async () => undefined,
           leaseLost: () => false,
@@ -3051,8 +3040,6 @@ describe("production model-response usage callback authority", () => {
           providerApi: "responses",
           model: "codex/gpt-5.6-sol",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys: targetEmittedSourceKeys,
           renewLease: async () => {
             leaseRenewals += 1;
@@ -3193,61 +3180,6 @@ describe("model call usage observability", () => {
         }),
       },
     ]);
-    // The account-switch dimensions are LOG-ONLY (the research hypothesis) and
-    // must NEVER leak into the durable event payload.
-    expect(infos[0]).not.toHaveProperty("servingAccountHash");
-    expect(events[0]?.payload).not.toHaveProperty("servingAccountHash");
-    expect(events[0]?.payload).not.toHaveProperty("accountChangedFromPrevCall");
-  });
-
-  test("logs the opaque serving-account tag and account-switch flag when provided", async () => {
-    const infos: Array<Record<string, unknown>> = [];
-    const observability = {
-      info: (_message: string, attributes: Record<string, unknown>) => infos.push(attributes),
-      warn: mock(),
-    };
-
-    await emitModelCallUsage({
-      observability: observability as any,
-      publish: async (batch) => ({
-        accepted: true,
-        events: batch.map((event) => ({
-          ...event,
-          id: crypto.randomUUID(),
-          turnAssociation: "current" as const,
-        })) as any,
-      }),
-      accountId: "acct-1",
-      workspaceId: "ws-1",
-      sessionId: "sess-1",
-      turnId: "turn-1",
-      provider: "codex-subscription",
-      providerApi: "responses",
-      model: "codex/gpt-5.6",
-      purpose: "main",
-      sourceKey: "resp-1",
-      usage: {
-        responseId: "resp-1",
-        usage: {
-          inputTokens: 1200,
-          inputTokensDetails: { cached_tokens: 200 },
-        },
-      },
-      servingAccountHash: "abc123def456",
-      accountChangedFromPrevCall: true,
-    });
-
-    expect(infos[0]).toMatchObject({
-      inputTokens: 1200,
-      cachedTokens: 200,
-      servingAccountHash: "abc123def456",
-      accountChangedFromPrevCall: true,
-    });
-    expect(infos[0]).not.toHaveProperty("accountId");
-    expect(infos[0]).not.toHaveProperty("workspaceId");
-    expect(infos[0]).not.toHaveProperty("sessionId");
-    expect(infos[0]).not.toHaveProperty("turnId");
-    expect(infos[0]).not.toHaveProperty("sourceKey");
   });
 
   test("does not log a duplicate usage observation as authoritative", async () => {
@@ -3819,28 +3751,30 @@ describe("lazy sandbox provisioner single-flight", () => {
   });
 
   test("durably starts model preparation before native runStream and binds generic dispatch to fetch", async () => {
-    const source = await Bun.file(
+    const source = moduleSource(
+      "apps/worker/src/activities/agent-turn/stream-attempt/model-request",
+    );
+    const streamSource = await Bun.file(
       new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
     ).text();
-    const runStreamOnceAt = source.indexOf("const runStreamOnce = async");
+    const runStreamOnceAt = source.indexOf("export async function runStreamOnce(");
     const modelPreparationStartedAt = source.indexOf(
       'type: "turn.startup.phase.started"',
       runStreamOnceAt,
     );
     const runtimeRunStreamAt = source.indexOf("return await runtime.runStream(", runStreamOnceAt);
-    const codexLeaseAssertionAt = source.indexOf("leases.codex.assertUsable()", runStreamOnceAt);
-    const providerInvocationAt = source.indexOf(
-      "eventing.stream = await withProviderRequestContext(runStreamOnce)",
-      runStreamOnceAt,
+    const codexLeaseAssertionAt = streamSource.indexOf("leases.codex.assertUsable()");
+    const providerInvocationAt = streamSource.indexOf(
+      "eventing.stream = await withProviderRequestContext(() => runStreamOnce(modelStream))",
     );
     const genericWireHookAt = source.indexOf(
-      "onModelTransportStarted: recordFallbackProviderDispatchAtWire",
+      "onModelTransportStarted: () => recordFallbackProviderDispatchAtWire(modelStream)",
       runtimeRunStreamAt,
     );
 
     expect(runStreamOnceAt).toBeGreaterThan(-1);
     expect(modelPreparationStartedAt).toBeGreaterThan(runStreamOnceAt);
-    expect(codexLeaseAssertionAt).toBeGreaterThan(runStreamOnceAt);
+    expect(codexLeaseAssertionAt).toBeGreaterThan(-1);
     expect(codexLeaseAssertionAt).toBeLessThan(providerInvocationAt);
     expect(runtimeRunStreamAt).toBeGreaterThan(modelPreparationStartedAt);
     expect(genericWireHookAt).toBeGreaterThan(runtimeRunStreamAt);
@@ -4021,9 +3955,9 @@ describe("lazy sandbox provisioner single-flight", () => {
     const credentialSource = await Bun.file(
       new URL("../src/activities/agent-turn/run-credentials.ts", import.meta.url),
     ).text();
-    const streamSource = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const streamSource = moduleSource(
+      "apps/worker/src/activities/agent-turn/stream-attempt/model-input",
+    );
     const establishSource = await Bun.file(
       new URL("../src/activities/agent-turn/sandbox-establish.ts", import.meta.url),
     ).text();
@@ -4141,9 +4075,7 @@ describe("lazy sandbox provisioner single-flight", () => {
       establishCallAt,
     );
     const lazyBindAt = source.indexOf("await bindLazySandboxProvisioner(", toolsCallAt);
-    const toolsSource = await Bun.file(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-    ).text();
+    const toolsSource = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     const toolsAt = toolsSource.indexOf('phase: "tools"');
     const provisionerAt = establishSource.indexOf(
       "sandboxState.turnSandboxProvisioner = createTurnSandboxProvisioner<ResumedTurnSandbox>",
@@ -4181,17 +4113,13 @@ describe("lazy sandbox provisioner single-flight", () => {
   });
 
   test("personal-connection membership uses named live-authority, not a bare grant join", async () => {
-    const toolsSource = await Bun.file(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-    ).text();
+    const toolsSource = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     expect(toolsSource).toContain("namedSubjectHasLiveWorkspaceAuthority");
     expect(toolsSource).not.toContain("getWorkspaceGrant");
   });
 
   test("resuming journaled work starts deferred preparation before joining it", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt/stored-work");
     const resume = source.slice(source.indexOf("const codemodeOperations = await"));
     expect(resume).toMatch(
       /async \(\) => \{\s*eventing\.preparedTools\?\.startDeferredPreparation\?\.\(\);\s*await eventing\.toolPreparationReady;/,
@@ -4199,9 +4127,7 @@ describe("lazy sandbox provisioner single-flight", () => {
   });
 
   test("lazy tool readiness installs its rejection handler before publishing the promise", async () => {
-    const toolsSource = await Bun.file(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-    ).text();
+    const toolsSource = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     const readinessAt = toolsSource.indexOf(
       "const toolPreparationReady = eventing.preparedTools.ready.then",
     );

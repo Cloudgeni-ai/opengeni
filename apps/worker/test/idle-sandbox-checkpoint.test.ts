@@ -46,10 +46,8 @@ import { testSettings } from "@opengeni/testing/settings";
 import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
 import { releaseTurnSandboxAfterWriterDrain } from "../src/activities/agent-turn/quiescence";
 import type { ActivityServices } from "../src/activities/types";
-import {
-  maybePersistWarmWorkspaceSnapshot,
-  sandboxLeaseHolderIdForAttempt,
-} from "../src/sandbox-resume";
+import { maybePersistWarmWorkspaceSnapshot } from "../src/sandbox-resume/workspace-snapshot";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 
 const WINDOW_MS = 30 * 60_000;
 const INTERVAL_MS = 15 * 60_000;

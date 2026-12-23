@@ -34,17 +34,21 @@ import {
   connectableIntegrationNotice,
   connectableIntegrationsFromCatalogResult,
   connectableIntegrationsNamedIn,
-  connectedAccountsNotice,
-  createResolveMissingFunctionTool,
-  expandInteractionFamilyDisclosures,
-  installLazyToolRuntime,
-  LazyToolRuntime,
-  LazyToolModelProvider,
-  transformGenericDispatchResponse,
   type ConnectableIntegrationLookup,
   type ConnectableIntegration,
+} from "../src/lazy-tool-transport/connectable-integrations";
+import {
+  connectedAccountsNotice,
   type ConnectedToolAccount,
+} from "../src/lazy-tool-transport/connected-accounts";
+import {
+  createResolveMissingFunctionTool,
+  installLazyToolRuntime,
+  LazyToolRuntime,
 } from "../src/lazy-tool-transport";
+import { expandInteractionFamilyDisclosures } from "../src/lazy-tool-transport/family-disclosures";
+import { LazyToolModelProvider } from "../src/lazy-tool-transport/model";
+import { transformGenericDispatchResponse } from "../src/lazy-tool-transport/dispatch-history";
 import { baseModelInputFilterForSettings } from "../src/model-input";
 import { mcpServerNamespace, mcpWireToolNames } from "../src/mcp-model-tool-name";
 import { projectHistoryForProvider, TOOL_DISCLOSURE_KEY } from "../src/provider-history-adapter";

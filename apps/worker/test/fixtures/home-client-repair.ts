@@ -98,7 +98,7 @@ mock.module("@opengeni/runtime", () => ({
 }));
 
 if (scenario.startsWith("routing-")) {
-  const { wrapTurnBoxWithRouting } = await import("../../src/sandbox-routing");
+  const { wrapTurnBoxWithRouting } = await import("../../src/sandbox-routing/wrap-turn-box");
   let callbackCount = 0;
   wrapTurnBoxWithRouting({
     db: {} as never, settings: testSettings(), opJournal: {} as never,

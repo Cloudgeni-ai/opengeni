@@ -6,7 +6,8 @@ import {
   sessionAdmissionBlocked,
   sessionDisplayStatus,
 } from "../src/session-status-model";
-import { buildTimeline, groupTimeline } from "../src/timeline/projection";
+import { buildTimeline } from "../src/timeline/projection";
+import { groupTimeline } from "../src/timeline/projection/grouping";
 import type { SessionStatusItem } from "../src/timeline/types";
 import { createOpenGeniText } from "../src/messages/runtime";
 

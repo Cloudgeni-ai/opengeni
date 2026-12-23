@@ -22,7 +22,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp, type AppDependencies } from "../../api/src/app";
 import { registerNotificationTools } from "../../api/src/mcp/notification-tools";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
 // The chats the scheduler starts get the Opengeni tools and permissions the

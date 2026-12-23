@@ -3,12 +3,14 @@ import { existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { API_SOURCE_FILES } from "../src/api-source-files";
 import { DATABASE_SOURCE_FILES } from "../src/database-source-files";
+import { WORKER_SOURCE_FILES } from "../src/worker-source-files";
 import {
   DIAGNOSTIC_SOURCE_FILES,
   failureDiagnostic,
   fatalErrorLogCause,
 } from "../src/failure-diagnostic";
 import { createObservability } from "../src";
+import { RUNTIME_SOURCE_FILES } from "../src/runtime-source-files";
 
 const sentinel = "SECRET_CANARY_481FA";
 test("only the exact reviewed permission rejection receives a machine-owner reason", () => {
@@ -231,6 +233,18 @@ test("the reviewed database sources are exactly the modules of the database doma
   expect([...listed].sort()).toEqual(onDisk.sort());
 });
 
+test("the reviewed source list names every module of the runtime's compaction and connected-machine folders", () => {
+  const onDisk = ["compaction", "sandbox/selfhosted"].flatMap((folder) => {
+    const path = `packages/runtime/src/${folder}`;
+    const root = fileURLToPath(new URL(`../../../${path}/`, import.meta.url));
+    return readdirSync(root, { recursive: true })
+      .map((name) => `${path}/${String(name).replaceAll("\\", "/")}`)
+      .filter((name) => name.endsWith(".ts"));
+  });
+  // Add a new module's path to packages/observability/src/runtime-source-files.ts.
+  expect([...RUNTIME_SOURCE_FILES].sort()).toEqual(onDisk.sort());
+});
+
 test("the reviewed API sources include every module of the API's http and mcp folders", () => {
   const directory = fileURLToPath(new URL("../../../apps/api/src/", import.meta.url));
   const onDisk = ["http", "mcp"].flatMap((folder) =>
@@ -281,4 +295,16 @@ test("stack frames in modules split out of the API entry points keep their revie
     "apps/api/src/mcp/goal-tools.ts:2:3",
     "apps/api/src/managed-auth-handler.ts:3:3",
   ]);
+});
+
+test("the reviewed source list names every module of the worker's turn and sandbox lease folders", () => {
+  const onDisk = ["agent-turn", "sandbox-lease"].flatMap((folder) => {
+    const path = `apps/worker/src/activities/${folder}`;
+    const root = fileURLToPath(new URL(`../../../${path}/`, import.meta.url));
+    return readdirSync(root, { recursive: true })
+      .map((name) => `${path}/${String(name).replaceAll("\\", "/")}`)
+      .filter((name) => name.endsWith(".ts"));
+  });
+  // Add a new module's path to packages/observability/src/worker-source-files.ts.
+  expect([...WORKER_SOURCE_FILES].sort()).toEqual(onDisk.sort());
 });

@@ -12,7 +12,7 @@ import {
   splitApplyPatchThenInput,
 } from "../src/apply-patch-then";
 import { APPLY_PATCH_THEN_GUIDANCE } from "../src/agent-instructions/modules/sandbox";
-import { TurnSandboxCommandCancelledError } from "../src/sandbox/turn-tool-cancellation";
+import { TurnSandboxCommandCancelledError } from "../src/sandbox/turn-tool-cancellation/types";
 import {
   agentPromptExperimentsFor,
   buildAgentCapabilities,

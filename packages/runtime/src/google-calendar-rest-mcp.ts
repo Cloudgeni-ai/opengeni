@@ -15,7 +15,7 @@ import {
 import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session";
+import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 import { nangoProviderDomain, type NangoProxyTransport } from "@opengeni/contracts/nango";
 import {
   NANGO_PROXY_TRANSPORTS,

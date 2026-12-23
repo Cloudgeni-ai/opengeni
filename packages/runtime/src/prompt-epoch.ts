@@ -135,6 +135,31 @@ function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(canonicalJson(left)) === JSON.stringify(canonicalJson(right));
 }
 
+/** Equal JSON data, whatever the key order. False for anything but plain JSON. */
+function equalPlainJson(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let at = 0; at < left.length; at += 1) {
+      if (!equalPlainJson(left[at], right[at])) return false;
+    }
+    return true;
+  }
+  if (!isPlainRecord(left) || !isPlainRecord(right)) return false;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (const key of keys) {
+    if (!Object.hasOwn(right, key) || !equalPlainJson(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
 /** `widens` on two lists of schemas, position by position. */
 function widensEach(current: unknown, earlier: unknown): boolean {
   return (
@@ -215,6 +240,9 @@ function widens(current: unknown, earlier: unknown): boolean {
  * `oneOf`, `if`, `contains` or `$defs`, is a changed shape.
  */
 export function widenedPromptEpochSchema(current: unknown, earlier: unknown): boolean {
+  // Almost every request sends the schemas its epoch froze, so equality is
+  // answered before either schema is rebuilt without its annotations.
+  if (equalPlainJson(current, earlier)) return true;
   return widens(executableToolSchema(current), executableToolSchema(earlier));
 }
 

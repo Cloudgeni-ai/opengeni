@@ -34,9 +34,19 @@ Every managed email that fails or has an unknown outcome logs one
 `ManagedEmailDeliveryError` (`apps/api/src/auth/managed-email.ts`). It keeps
 only `deliveryOutcome`, the bounded `deliveryErrorClass`, `emailKind`,
 `emailProvider`, the provider's HTTP `status` and identifier-shaped
-`providerErrorName`, the deployment's own `senderDomain` and whether the
-sender is the built-in default (`builtInSender`). Recipients, bodies, links,
-tokens, provider message text and the API key never cross the boundary.
+`providerErrorName`, for Resend the refused request field
+(`providerErrorField`, only `to`, `from`, `subject`, `html`, `text`,
+`reply_to`, `tags` or `scheduled_at`), the deployment's own `senderDomain` and
+whether the sender is the built-in default (`builtInSender`). Recipients,
+bodies, links, tokens, provider message text and the API key never cross the
+boundary. A Resend 400 or 422 refusal of `to` has `deliveryErrorClass`
+`recipient_refused`, and a provider 429 has `provider_throttled`, except
+Resend's used-up daily or monthly quota, which keeps its own class
+(`daily_quota_exceeded`, `monthly_quota_exceeded`). Resend and
+SES (on AWS's own endpoints, including VPC interface endpoints, but not an
+emulator) refuse reserved documentation and test domains (RFC 2606, RFC 6761)
+without contacting the provider and log one warning, with
+`reservedRecipientDomain: true` and without the address.
 Operator-disabled delivery (`delivery_disabled`) is configured behaviour and is
 not logged.
 

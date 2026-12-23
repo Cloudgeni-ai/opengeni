@@ -9,7 +9,7 @@ import {
 import { Agent, Runner, tool, type ModelRequest, type StreamEvent } from "@openai/agents";
 import { ScriptedModel, assistantMessage, functionCall } from "@opengeni/testing/scripted-model";
 import { checkpointHistoryBeforeProviderDispatch } from "../src/activities/agent-turn/provider-dispatch-barrier";
-import { sandboxRouteTransitionCode } from "../src/activities/agent-turn/errors";
+import { sandboxRouteTransitionCode } from "../src/activities/agent-turn/errors/sandbox-failures";
 
 describe("sandboxless attempt attachment boundary", () => {
   test.each(["owner", "member", null])(

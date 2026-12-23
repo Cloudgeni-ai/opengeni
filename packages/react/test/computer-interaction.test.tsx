@@ -15,7 +15,8 @@ import type {
   ComputerTarget,
 } from "@opengeni/sdk/interaction";
 import { act, useLayoutEffect } from "react";
-import { computerKey, ComputerViewer } from "../src/components/computer-viewer";
+import { computerKey } from "../src/components/computer-viewer/canvas";
+import { ComputerViewer } from "../src/components/computer-viewer";
 import type {
   ComputerFrameWebSocket,
   ComputerFrameWebSocketFactory,

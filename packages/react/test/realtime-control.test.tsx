@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { moduleSource } from "../../testing/src/module-source";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, createRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -294,9 +295,7 @@ describe("ordinary session Codex realtime control", () => {
   });
 
   test("keeps the shipped control independent of Vite runtime globals", async () => {
-    const source = await Bun.file(
-      new URL("../src/realtime/realtime-control.tsx", import.meta.url),
-    ).text();
+    const source = moduleSource("packages/react/src/realtime/realtime-control.tsx");
     expect(source).not.toContain("import.meta.env");
   });
 

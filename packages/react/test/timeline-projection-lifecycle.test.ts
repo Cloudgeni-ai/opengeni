@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
-import { buildTimeline, groupTimeline } from "../src/timeline/projection";
+import { buildTimeline } from "../src/timeline/projection";
+import { groupTimeline } from "../src/timeline/projection/grouping";
 import { toolRowPresentation } from "../src/timeline/tool-presentation";
 import {
   approvalHistoryTitle,
@@ -93,6 +94,45 @@ describe("a tool call waiting for approval", () => {
       kind: "text",
       text: "You declined this",
     });
+  });
+});
+
+describe("a tool result recovered from history", () => {
+  const recovered = (output: unknown) => {
+    const items = buildTimeline(englishText, [
+      event(1, "turn.started"),
+      event(2, "agent.toolCall.created", {
+        id: "call-1",
+        name: "shop__send_order",
+        arguments: "{}",
+      }),
+      event(3, "agent.toolCall.output", {
+        id: "call-1",
+        output,
+        recovery: { interrupted: false, outcome: "durable_result_found" },
+      }),
+      event(4, "turn.completed"),
+    ]);
+    return items.find((item): item is ToolCallItem => item.kind === "tool-call")!;
+  };
+  const failure = JSON.stringify({
+    isError: true,
+    content: [{ type: "text", text: "The shop is closed." }],
+  });
+
+  test("reads as failed when the error is only inside its text block", () => {
+    expect(recovered({ type: "text", text: failure }).status).toBe("failed");
+  });
+
+  test("reads as done when its text block holds no error", () => {
+    expect(recovered({ type: "text", text: "Order sent" }).status).toBe("complete");
+    expect(recovered({ type: "text", text: '{"isError":false,"content":[]}' }).status).toBe(
+      "complete",
+    );
+  });
+
+  test("a string a tool printed is not taken for its own error", () => {
+    expect(recovered(failure).status).toBe("complete");
   });
 });
 

@@ -188,6 +188,34 @@ describe("a tool whose parameters only widen keeps the epoch's text", () => {
     }
   });
 
+  test("an equal schema widens whatever its key order, without being rebuilt", () => {
+    const reordered = {
+      additionalProperties: false,
+      required: [],
+      properties: kinds(["console", "download"], 2),
+      type: "object",
+    };
+    expect(widenedPromptEpochSchema(reordered, v1.parameters)).toBe(true);
+    // Every request compares every tool with its epoch, so an unchanged one
+    // is read once: rebuilding it without annotations reads its keys again.
+    let listed = 0;
+    const counted = new Proxy(structuredClone(v1.parameters), {
+      ownKeys: (target) => {
+        listed += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+    expect(widenedPromptEpochSchema(counted, v1.parameters)).toBe(true);
+    expect(listed).toBe(1);
+    // An undeclared key is not an equal one, though both read as undefined.
+    expect(
+      widenedPromptEpochSchema(
+        { type: "string", enum: undefined, format: "date" },
+        { type: "string", format: "date", minLength: 1 },
+      ),
+    ).toBe(false);
+  });
+
   test("only schema keywords widen, never literal values or property names", () => {
     const schema = (properties: Record<string, unknown>) => ({
       type: "object",

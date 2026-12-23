@@ -11,7 +11,8 @@ import {
   summarizeForCompaction,
   TRIMMED_CONTEXT_NOTICE,
 } from "../src/index";
-import { estimateTextTokens, USER_MESSAGE_TRUNCATION_MARKER } from "../src/context-compaction";
+import { estimateTextTokens } from "../src/compaction/json-size";
+import { USER_MESSAGE_TRUNCATION_MARKER } from "../src/compaction/constants";
 
 type Options = NonNullable<Parameters<typeof summarizeForCompaction>[2]>;
 type Request = Record<string, unknown>;

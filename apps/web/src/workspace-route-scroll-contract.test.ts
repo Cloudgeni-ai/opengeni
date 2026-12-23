@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { moduleSource } from "../../../packages/testing/src/module-source";
 
 type ScrollContract =
   | { kind: "page"; source: string; scrollSource?: string }
@@ -124,12 +126,12 @@ const workspaceRouteContracts = {
 } satisfies Record<string, ScrollContract>;
 
 async function source(path: string): Promise<string> {
-  return Bun.file(`${import.meta.dir}/${path}`).text();
+  return moduleSource(join("apps/web/src", path));
 }
 
 describe("workspace route scroll ownership", () => {
   test("classifies every route mounted inside the fixed app canvas", async () => {
-    const app = await source("App.tsx");
+    const app = await source("app-routes");
     const workspaceChildren = app.match(/workspaceRoute\.addChildren\(\[([\s\S]*?)\n  \]\),/);
     const workspaceChildrenSource = workspaceChildren?.[1];
     expect(workspaceChildrenSource).toBeDefined();

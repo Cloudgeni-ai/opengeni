@@ -2340,7 +2340,7 @@ describe("Transcription model picker", () => {
   });
 
   test("transcribing again prices every recorded track, since each is billed on its own", async () => {
-    const { transcribeAgainEstimate } = await import("./meeting-detail-page");
+    const { transcribeAgainEstimate } = await import("./meeting-detail-page/transcribe-again");
     const hour = 3_600_000;
     const track = (trackNumber: number, durationMilliseconds: number, chunkCount = 10) => ({
       trackNumber,
