@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { prefersReducedMotion } from "../../lib/motion";
 import type { OlderHistoryLoader } from "../../older-history";
 import { timelineGroupIndexAtSequence } from "../../timeline/focus-sequence";
@@ -13,6 +13,7 @@ import { JUMP_TO_LATEST_CATCHUP_DEBT_PX } from "./chrome";
 import type { LiveFolds } from "./live-folds";
 import type { TimelinePin } from "./pin";
 import type { ReaderInput } from "./reader-input";
+import { TimelineReadingPlaceContext, readTimelinePlace } from "./reading-place";
 import type { ReadingState } from "./reading-state";
 import {
   type OlderLoadAttempt,
@@ -217,6 +218,51 @@ export function useTimelineFollow({
     setRevealed(true);
     jumpToQuestion(key);
   });
+
+  // Reopened from Settings: put the row the reader was at back where it was,
+  // before the first paint. Without that row (it was inside an opened step),
+  // land on the group that holds the same moment.
+  const readingPlace = useContext(TimelineReadingPlaceContext);
+  const restoredPlaceRef = useRef<object | null>(null);
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- retries each commit; ref-guarded to run once
+  useLayoutEffect(() => {
+    const place = readingPlace?.restore;
+    const node = scrollRef.current;
+    if (!place || !node || restoredPlaceRef.current === place) return;
+    const index = timelineGroupIndexAtSequence(
+      groups.map((entry) => entry.group),
+      place.sequence,
+    );
+    const group = index >= 0 ? groups[index]?.key : undefined;
+    const top =
+      contentTopOf(node, place.key) ?? (group === undefined ? null : contentTopOf(node, group));
+    if (top === null) return;
+    restoredPlaceRef.current = place;
+    const exact = contentTopOf(node, place.key) !== null;
+    releasePinFromReader();
+    writeScrollTop(node, Math.max(0, top - (exact ? place.offset : QUESTION_NAV_MARGIN_PX)));
+    syncScrollBaseline(node);
+    setRevealed(true);
+    scheduleQuestionNav();
+  });
+  useLayoutEffect(() => {
+    const reader = readingPlace?.reader;
+    if (!reader) return;
+    const read = () => {
+      const node = scrollRef.current;
+      if (!node || !revealedRef.current) return null;
+      if (pinnedRef.current && !hasNewerRef.current) return "latest";
+      return readTimelinePlace(
+        node,
+        groups.map((entry) => entry.group),
+        resolvedItems,
+      );
+    };
+    reader.current = read;
+    return () => {
+      if (reader.current === read) reader.current = null;
+    };
+  }, [readingPlace?.reader, groups, resolvedItems, scrollRef, revealedRef, pinnedRef, hasNewerRef]);
 
   const driveFollowRef = useRef<(node: HTMLElement, now?: number) => void>(
     requestOlderIfUnderfilled as (node: HTMLElement, now?: number) => void,

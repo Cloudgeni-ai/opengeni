@@ -102,6 +102,13 @@ declare global {
   interface Window {
     /** The shell calls this to move the app to a path without a reload. */
     __opengeniDesktopNavigate?: ((path: string) => void) | undefined;
+    /**
+     * The shell calls this for its Settings shortcut and menu item: opens
+     * Settings at `path`, or with `toggle` leaves Settings when it is open.
+     * On a page without it, the shell opens Settings with
+     * `__opengeniDesktopNavigate`.
+     */
+    __opengeniDesktopSettings?: ((path: string, toggle: boolean) => void) | undefined;
   }
 }
 
@@ -158,12 +165,22 @@ export function applyDesktopWindowBar(root: HTMLElement, bridge: DesktopBridge |
  * from the first frame (the window bar for the window controls, draggable title areas,
  * window materials), and let the shell navigate client-side.
  */
-export function installDesktopShell(navigate: (path: string) => void): void {
+export function installDesktopShell(
+  navigate: (path: string) => void,
+  settings?: (path: string, toggle: boolean) => void,
+  bridge: DesktopBridge | null = desktopBridge,
+): void {
   if (desktopPlatform) document.documentElement.dataset.desktop = desktopPlatform;
-  applyDesktopWindowBar(document.documentElement, desktopBridge);
-  if (!desktopBridge) return;
+  applyDesktopWindowBar(document.documentElement, bridge);
+  if (!bridge) return;
+  const inApp = (path: unknown): path is string =>
+    typeof path === "string" && path.startsWith("/") && !path.startsWith("//");
   window.__opengeniDesktopNavigate = (path: string) => {
-    if (typeof path === "string" && path.startsWith("/") && !path.startsWith("//")) navigate(path);
+    if (inApp(path)) navigate(path);
+  };
+  if (!settings) return;
+  window.__opengeniDesktopSettings = (path: string, toggle: boolean) => {
+    if (inApp(path)) settings(path, toggle === true);
   };
 }
 

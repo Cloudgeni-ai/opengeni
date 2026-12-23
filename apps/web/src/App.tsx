@@ -91,6 +91,7 @@ import {
   workspaceStateRouteModule,
 } from "./app-routes/lazy-pages";
 import { router } from "./app-routes/router";
+import { showOrLeaveSettings } from "./lib/settings-return";
 
 export {
   workspaceAgentPath,
@@ -99,7 +100,19 @@ export {
 } from "@opengeni/react/app/lib/routes";
 export { appRoutePattern, appDestinationRoutePattern } from "./app-routes/router";
 
-installDesktopShell((path) => router.history.push(path));
+installDesktopShell(
+  (path) => router.history.push(path),
+  (path, toggle) =>
+    showOrLeaveSettings({
+      // Where the router is going, also while that page still loads.
+      pathname: router.latestLocation.pathname,
+      shownPathname: router.state.resolvedLocation?.pathname,
+      path,
+      toggle,
+      navigate: (to) => router.history.push(to),
+      goBack: () => router.history.back(),
+    }),
+);
 
 // A link from an app (Site) to one of this app's pages opens in place, like
 // the app's own links. The phone app's views leave the page instead, so the
