@@ -3805,7 +3805,7 @@ describe("Temporal workflow integration", () => {
               connectionId: f.connection.id,
               expectedVersion: f.connection.version,
               idempotencyKey: crypto.randomUUID(),
-              metadata: {},
+              metadata: { ...f.connection.metadata, disconnectedAt: new Date().toISOString() },
             });
           } else {
             await f.chooseNoRepositories();
