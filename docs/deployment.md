@@ -1838,9 +1838,12 @@ them (`pgbouncer.maxPreparedStatements`). A dedicated schema
 **Sizing.** Set `poolSize` above the peak of connections in use at once, summed
 over all pods. A transaction that finds none free waits, which
 `opengeni_database_pooler_clients_waiting` and
-`opengeni_database_pooler_wait_seconds_total` show. During a rollout the old
-and the new pooler both hold connections, so `max_connections` needs room for
-twice `poolSize` plus the direct connections. Keep `maxClientConnections` above
+`opengeni_database_pooler_wait_seconds_total` show. A client that has waited 3 s
+gets one of a small reserve, an eighth of `poolSize` on top of it: some
+transactions need a second connection before they end, and without a reserve
+they could block each other when they hold the whole pool. During a rollout the
+old and the new pooler both hold connections, so `max_connections` needs room
+for twice `poolSize` and its reserve, plus the direct connections. Keep `maxClientConnections` above
 the sum of all application pools. PgBouncer has one thread: watch its container
 CPU, and don't enable the pooler where it would come near one core (a
 statement costs it roughly 50 to 100 us). Keep its CPU

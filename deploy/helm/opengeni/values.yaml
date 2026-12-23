@@ -324,8 +324,9 @@ pgbouncer:
   port: 6432
   metricsPort: 9127
   # PostgreSQL connections shared by every client. Transactions beyond it wait
-  # for one (opengeni_database_pooler_clients_waiting). During a rollout two
-  # pods exist, so max_connections needs room for twice this number.
+  # for one (opengeni_database_pooler_clients_waiting), and after 3 s get one of
+  # a reserve, an eighth on top. During a rollout two pods exist, so
+  # max_connections needs room for twice both.
   poolSize: 96
   # Client connections cost the pooler a few kilobytes each. Keep this above
   # the sum of all application pools.

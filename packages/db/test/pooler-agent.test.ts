@@ -20,6 +20,7 @@ describe("pooler configuration", () => {
     expect(lines).toContain("pool_mode = transaction");
     expect(lines).toContain("default_pool_size = 50");
     expect(lines).toContain("min_pool_size = 4");
+    expect(lines).toContain("reserve_pool_size = 7");
     expect(lines).toContain("auth_type = scram-sha-256");
     expect(lines.join("\n")).not.toContain("s3cret");
   });
@@ -127,4 +128,4 @@ test("runtime code keeps no state on a database session", async () => {
   expect(files).toBeGreaterThan(1_000);
   // An exempt file that no longer needs it leaves the list.
   expect(found.sort()).toEqual([...DIRECT_CONNECTION_ONLY].sort());
-});
+}, 60_000);

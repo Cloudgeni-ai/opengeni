@@ -423,6 +423,32 @@ describe("the login's password rotates", () => {
   }, 120_000);
 });
 
+describe("a full pool", () => {
+  test("transactions that each need a second connection can't block each other", async () => {
+    const pooler = await startTestPooler(shared.appUrl, { OPENGENI_POOLER_POOL_SIZE: "2" });
+    const client = openClient(through(shared.appUrl, pooler.port), 8);
+    try {
+      let holding = 0;
+      let allHold!: () => void;
+      const bothHold = new Promise<void>((resolve) => (allHold = resolve));
+      const nested = () =>
+        client.db.transaction(async (outer) => {
+          await rawRows(outer, sql`select 1`);
+          if (++holding === 2) allHold();
+          await bothHold;
+          // The pool's two connections are both in a transaction that waits here.
+          const [row] = await rawRows<{ value: number }>(client.db, sql`select 1 as value`);
+          return row!.value;
+        });
+      const done = Promise.all([nested(), nested()]);
+      expect(await Promise.race([done, Bun.sleep(30_000).then(() => "blocked")])).toEqual([1, 1]);
+    } finally {
+      await client.close();
+      await pooler.close();
+    }
+  }, 60_000);
+});
+
 describe("the pooler's numbers", () => {
   test("say how many connections are shared", async () => {
     const pooler = await startTestPooler(shared.appUrl, { OPENGENI_POOLER_POOL_SIZE: "2" });

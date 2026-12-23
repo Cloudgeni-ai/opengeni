@@ -117,6 +117,9 @@ export function poolerServer(databaseUrl: string): PoolerServer {
   return { host, port: url.port || "5432", database, user, tlsMode };
 }
 
+/** Connections beyond the pool size, for a client that waits too long. */
+export const poolerReserve = (poolSize: number) => Math.max(2, Math.ceil(poolSize / 8));
+
 export function renderPoolerConfig(settings: PoolerSettings): string {
   const server = poolerServer(settings.databaseUrl);
   const verifies = server.tlsMode.startsWith("verify-");
@@ -136,6 +139,11 @@ export function renderPoolerConfig(settings: PoolerSettings): string {
     `auth_file = ${join(settings.directory, POOLER_USER_FILE)}`,
     "pool_mode = transaction",
     `default_pool_size = ${settings.poolSize}`,
+    // A few transactions run a statement on a second connection before they end.
+    // If such transactions ever held the whole pool, each would wait for the
+    // others. The reserve opens only for a client that has waited this long.
+    `reserve_pool_size = ${poolerReserve(settings.poolSize)}`,
+    "reserve_pool_timeout = 3",
     // With none open, the pooler answers a refused login by failing its
     // clients. With a few always open they wait, for example for the moment
     // between a password change and this agent following it.
