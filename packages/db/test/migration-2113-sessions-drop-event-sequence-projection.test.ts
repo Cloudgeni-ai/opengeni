@@ -36,8 +36,10 @@ beforeAll(async () => {
   if (!owned) throw new Error("Real PostgreSQL is required for migration 2113");
   prefix = await mkdtemp(join(tmpdir(), "opengeni-before-2113-"));
   const source = join(import.meta.dir, "../drizzle");
+  // Every other migration first, later numbers too: that is the schema a running
+  // deployment has. A new database applies the files in number order instead.
   for (const name of await readdir(source)) {
-    if (name.endsWith(".sql") && name < migration) {
+    if (name.endsWith(".sql") && name !== migration) {
       await copyFile(join(source, name), join(prefix, name));
     }
   }
