@@ -1,3 +1,4 @@
+import { dequal } from "dequal";
 import { MessageSquareTextIcon } from "lucide-react";
 import {
   type CSSProperties,
@@ -339,7 +340,8 @@ const ParagraphLeaf = memo(
   },
 );
 
-function DocumentTableView({
+/** Every saved edit projects the whole document again; an unchanged table keeps its layout. */
+const DocumentTableView = memo(function DocumentTableView({
   table,
   viewBlockId,
 }: {
@@ -421,7 +423,7 @@ function DocumentTableView({
       </table>
     </div>
   );
-}
+}, dequal);
 
 /** Measured before paint, and again once hidden text is shown or its fonts have loaded. */
 function useColumnContentWidths(

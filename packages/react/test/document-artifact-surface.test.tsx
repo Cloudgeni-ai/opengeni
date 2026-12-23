@@ -288,6 +288,60 @@ describe("artifact document surface", () => {
     );
   });
 
+  test("measures a table again only when the table itself changed", async () => {
+    const projection = (
+      revision: number,
+      text: string,
+      cell: string,
+    ): DocumentEditorProjection => ({
+      revision,
+      page: {
+        widthPt: 612,
+        heightPt: 792,
+        marginTopPt: 72,
+        marginRightPt: 72,
+        marginBottomPt: 72,
+        marginLeftPt: 72,
+      },
+      blocks: [
+        { kind: "paragraph", id: "p", runs: [{ text }] },
+        { kind: "table", id: "t", rows: [[[{ text: cell }]]], style: { columnWidthsPt: [450] } },
+      ],
+    });
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth")!;
+    let measured = 0;
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.tagName === "TD") measured += 1;
+        return 100;
+      },
+    });
+    try {
+      const rendered = await renderComponent(
+        <DocumentProjectionEditor projection={projection(1, "Before", "Cell")} />,
+      );
+      await flush();
+      expect(measured).toBeGreaterThan(0);
+      const first = measured;
+      await rendered.rerender(
+        <DocumentProjectionEditor projection={projection(2, "After", "Cell")} />,
+      );
+      await flush();
+      expect(rendered.container.textContent).toContain("After");
+      expect(measured).toBe(first);
+      await rendered.rerender(
+        <DocumentProjectionEditor projection={projection(3, "After", "Changed")} />,
+      );
+      await flush();
+      expect(rendered.container.querySelector("td")!.textContent).toBe("Changed");
+      expect(measured).toBeGreaterThan(first);
+      await rendered.unmount();
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, "offsetWidth", original);
+    }
+  });
+
   test("shows a font the device lacks in a generic of its own kind", async () => {
     const families: Array<[string, string]> = [
       ["Aptos", '"Aptos", sans-serif'],
