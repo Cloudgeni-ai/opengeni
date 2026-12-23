@@ -525,6 +525,14 @@ describe("what a card says about itself", () => {
     expect(
       decisionCardSwipeHint(card("a", { yesLabel: "Refund all three customers now" }), null, t),
     ).toBe("Swipe right for yes, left for no");
+    const choices = [
+      { id: "a", label: "Blue" },
+      { id: "b", label: "Green" },
+    ];
+    expect(decisionCardSwipeHint(card("a", { choices }), null, t)).toBe("");
+    expect(decisionCardSwipeHint(card("a", { choices }), "b", t)).toBe(
+      "Swipe right for “Pick Green”, left for “No”",
+    );
     expect(decisionCardSwipeHint(card("a", { kind: "fyi", noLabel: null }), null, t)).toBe(
       "Swipe right for “Got it”",
     );

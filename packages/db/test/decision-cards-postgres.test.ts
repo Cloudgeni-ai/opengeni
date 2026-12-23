@@ -7,8 +7,10 @@ import { sql } from "drizzle-orm";
 import {
   createDb,
   type DbClient,
+  decisionCardAlertStands,
   decisionCardChatAudience,
   getDecisionCard,
+  readDecisionStack,
   readPlacedDecisionCards,
   reopenDecisionCardForRemovedTurn,
   requestSessionArchive,
@@ -108,7 +110,92 @@ describe("the shared order", () => {
   });
 });
 
+describe("many changes at once", () => {
+  test("archiving a chat of several cards while each of them is moved", async () => {
+    const { db, scope, ada, chat, post, titles } = await setup();
+    const session = await chat();
+    const other = await chat();
+    const cards = [];
+    for (let index = 0; index < 6; index++) cards.push(await post(session.id, `c${index}`));
+    const elsewhere = await post(other.id, "elsewhere");
+    for (let round = 0; round < 4; round++) {
+      const outcomes = await Promise.allSettled([
+        requestSessionArchive(db, { ...scope, sessionId: session.id, subjectId: ada }),
+        ...[...cards]
+          .reverse()
+          .map(({ cardId }) =>
+            updateDecisionCardPlace(db, { ...scope, cardId, subjectId: ada, placement: "top" }),
+          ),
+        updateDecisionCardPlace(db, {
+          ...scope,
+          cardId: elsewhere.cardId,
+          subjectId: ada,
+          placement: "top",
+        }),
+      ]);
+      // A move of a card whose chat was archived first finds no card to move.
+      const lost = outcomes.flatMap((outcome) =>
+        outcome.status === "rejected" ? [String(outcome.reason)] : [],
+      );
+      expect(lost.filter((reason) => !reason.includes("Decision card not found"))).toEqual([]);
+      expect(await titles()).toEqual(["elsewhere"]);
+      await unarchiveSession(db, { ...scope, sessionId: session.id });
+      expect((await titles()).sort()).toEqual(["c0", "c1", "c2", "c3", "c4", "c5", "elsewhere"]);
+    }
+  });
+
+  test("spacing the order out again doesn't wait for a chat that is being deleted", async () => {
+    const { ada, chat, post, titles } = await setup();
+    const session = await chat();
+    const leaving = await chat();
+    const top = await post(session.id, "top");
+    const gone = await post(leaving.id, "gone");
+    await post(session.id, "bottom");
+    const under = { subjectId: ada, place: { after: top.cardId } };
+    const connection = await shared!.admin.reserve();
+    try {
+      await connection`begin`;
+      await connection`delete from decision_card_places where card_id = ${gone.cardId}`;
+      // Enough to run out of room between two neighbours.
+      for (let index = 0; index < 22; index++) {
+        await post(session.id, `n${index}`, { placement: under });
+      }
+      await connection`commit`;
+    } finally {
+      connection.release();
+    }
+    const order = await titles();
+    expect(order[0]).toBe("top");
+    expect(order.at(-1)).toBe("bottom");
+    expect(order).toHaveLength(24);
+  });
+});
+
 describe("a card's life", () => {
+  test("an answer id that is taken is refused and the card still waits", async () => {
+    const { chat, post, settle, titles } = await setup();
+    const session = await chat();
+    const first = await post(session.id, "first");
+    const second = await post(session.id, "second");
+    const answerId = crypto.randomUUID();
+    await settle(first.cardId, { answerId });
+    await expect(settle(second.cardId, { answerId })).rejects.toMatchObject({
+      name: "DecisionCardAnswerIdError",
+    });
+    expect(await titles()).toEqual(["second"]);
+    await settle(second.cardId);
+  });
+
+  test("the longest answer fits after the button's own words", async () => {
+    const { db, scope, ada, chat, post, settle } = await setup();
+    const session = await chat();
+    const { cardId } = await post(session.id, "ship");
+    const said = `${"y".repeat(60)}\n\n${"w".repeat(20_000)}`;
+    await settle(cardId, { said });
+    const card = await getDecisionCard(db, { ...scope, cardId, subjectId: ada });
+    expect(card?.answers[0]?.said).toBe(said);
+  });
+
   test("the first answer wins and a second one changes nothing", async () => {
     const { db, scope, ada, chat, post, settle } = await setup();
     const session = await chat();
@@ -164,6 +251,21 @@ describe("a card's life", () => {
     );
     expect(await titles()).toEqual(["a", "b", "c"]);
     await settle(cardId);
+  });
+
+  test("taking back an answer the agent already asked about again removes only the answer", async () => {
+    const { db, scope, ada, chat, post, settle, titles } = await setup();
+    const session = await chat();
+    const { cardId } = await post(session.id, "ship");
+    const turnId = crypto.randomUUID();
+    await settle(cardId, { turnId });
+    await post(session.id, "ship", { cardId, replaces: 1, draft: draft("ship", { changed: "x" }) });
+    await withWorkspaceRls(db, scope.workspaceId, (tx) =>
+      reopenDecisionCardForRemovedTurn(tx, { ...scope, turnId }),
+    );
+    const card = await getDecisionCard(db, { ...scope, cardId, subjectId: ada });
+    expect(card).toMatchObject({ state: "waiting", revision: 2, answers: [] });
+    expect(await titles()).toEqual(["ship"]);
   });
 
   test("a chat's archive takes its waiting cards out and restoring brings them back", async () => {
@@ -234,6 +336,58 @@ describe("phone alerts", () => {
     });
     const next = await post(session.id, "next");
     expect((await alerts(next.cardId)).map((alert) => alert.key)).toEqual(["r1"]);
+  });
+});
+
+describe("a card that no longer reaches its person", () => {
+  test("keeps its place but counts for nothing", async () => {
+    const { db, scope, ada, bea, chat, post } = await setup();
+    const session = await chat();
+    const { cardId } = await post(session.id, "ship", { deciders: [ada, bea] });
+    const stack = (subjectId: string) =>
+      readDecisionStack(db, { accountId: scope.accountId, subjectId });
+    expect((await stack(bea)).entries).toMatchObject([
+      { cardId, sessionId: session.id, key: "ship", sessionPrivate: false },
+    ]);
+    const alertKey = "r1";
+    const stands = (subjectId: string) =>
+      decisionCardAlertStands(db, { ...scope, subjectId, cardId, alertKey });
+    expect(await stands(bea)).toBe(true);
+    await shared!.admin`
+      delete from workspace_memberships
+      where workspace_id = ${scope.workspaceId} and subject_id = ${bea}`;
+    expect(await stack(bea)).toEqual({ entries: [], hidden: new Set([cardId]) });
+    expect(await stands(bea)).toBe(false);
+    expect(
+      (
+        await decisionCardChatAudience(db, {
+          ...scope,
+          sessionId: session.id,
+          subjectIds: [ada, bea],
+        })
+      ).canSee,
+    ).toEqual(new Set([ada]));
+    // A card above everything she still sees is the first one again.
+    const next = await post(session.id, "next", {
+      deciders: [bea],
+      hidden: new Map([[bea, new Set([cardId])]]),
+    });
+    expect(next.first).toEqual([bea]);
+
+    expect((await stack(ada)).entries).toHaveLength(1);
+    await shared!.admin`
+      update workspaces set settings = '{}'::jsonb where id = ${scope.workspaceId}`;
+    expect(await stack(ada)).toEqual({ entries: [], hidden: new Set([cardId]) });
+  });
+
+  test("a deleted chat leaves no alert standing", async () => {
+    const { db, scope, ada, chat, post } = await setup();
+    const session = await chat();
+    const { cardId } = await post(session.id, "ship");
+    const alert = { ...scope, subjectId: ada, cardId, alertKey: "r1" };
+    expect(await decisionCardAlertStands(db, alert)).toBe(true);
+    await shared!.admin`delete from sessions where id = ${session.id}`;
+    expect(await decisionCardAlertStands(db, alert)).toBe(false);
   });
 });
 

@@ -120,7 +120,7 @@ export const decisionCardPlaces = pgTable(
   }),
 );
 
-/** One row per phone alert; its triggers queue the push and drop an unsent one. */
+/** One row per phone alert; `sync_decision_card_pushes_v1` makes the phones' queue match them. */
 export const decisionCardAlerts = pgTable(
   "decision_card_alerts",
   {

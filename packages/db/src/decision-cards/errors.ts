@@ -17,6 +17,14 @@ export class DecisionCardConflictError extends Error {
   }
 }
 
+/** The answer's id already belongs to another answer, so this one was not recorded. */
+export class DecisionCardAnswerIdError extends Error {
+  readonly name = "DecisionCardAnswerIdError";
+  constructor() {
+    super("This answer id was already used for another answer");
+  }
+}
+
 /** The person is not one of the card's deciders, or can't see the card at all. */
 export class DecisionCardNotFoundError extends Error {
   readonly name = "DecisionCardNotFoundError";

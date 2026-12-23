@@ -748,13 +748,14 @@ export function decisionCardSwipeAnswer(dx: number, speed: number): "right" | "l
 /** What fits on the one line under the cards. */
 const HINT_FITS = 52;
 
-/** Told until the first swipe: what each way does on this card. */
+/** Told until the first swipe: what each way does on this card. Empty while a choice is missing. */
 export function decisionCardSwipeHint(
   card: DecisionCard,
   choiceId: string | null,
   t: OpenGeniText,
 ): string {
-  const yes = decisionCardYes(card, choiceId, t).label;
+  const { label: yes, move } = decisionCardYes(card, choiceId, t);
+  if (!move) return "";
   const no = decisionCardNo(card);
   if (!no) return t("decisionCards.swipeHintYes", { yes });
   const hint = t("decisionCards.swipeHint", { yes, no: no.label });

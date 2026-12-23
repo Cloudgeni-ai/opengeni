@@ -1,18 +1,24 @@
 import type { DecisionCardAnswerKind, DecisionCardDraft } from "@opengeni/contracts";
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
+import { lockTurnAttemptAdmissionFenceTx } from "../session-attempt-fence";
 import {
   decisionCardAlerts,
   decisionCardAnswers,
   decisionCardPlaces,
   decisionCards,
 } from "../schema";
-import { DecisionCardConflictError, DecisionCardNotFoundError } from "./errors";
-import { choosePlace, type DecisionCardPlacement, lockDecisionStack } from "./order";
+import {
+  DecisionCardAnswerIdError,
+  DecisionCardConflictError,
+  DecisionCardNotFoundError,
+} from "./errors";
+import { choosePlace, type DecisionCardPlacement, lockDecisionStacks } from "./order";
 
 // Every write of a decision card, on the caller's transaction: posting shares
 // it with the chat event, answering with the message that carries the answer.
-// Lock order: session rows (the caller's), the card, then stacks by subject.
+// Lock order: session rows (the caller's), cards by id, then every stack the
+// write touches (`lockDecisionStacks`), then places.
 
 export type DecisionCardScope = { accountId: string; workspaceId: string };
 
@@ -38,14 +44,36 @@ const cardIs = (scope: DecisionCardScope, cardId: string) =>
 const placesOf = (scope: DecisionCardScope, cardId: string) =>
   and(eq(decisionCardPlaces.workspaceId, scope.workspaceId), eq(decisionCardPlaces.cardId, cardId));
 
+/** Hold the stack of everyone a locked card asks. Returns who they are. */
+async function lockStacksOf(
+  tx: Database,
+  scope: DecisionCardScope,
+  cardIds: readonly string[],
+  others: readonly string[] = [],
+): Promise<string[]> {
+  const places = await tx
+    .selectDistinct({ subjectId: decisionCardPlaces.subjectId })
+    .from(decisionCardPlaces)
+    .where(
+      and(
+        eq(decisionCardPlaces.workspaceId, scope.workspaceId),
+        inArray(decisionCardPlaces.cardId, [...cardIds]),
+      ),
+    );
+  const asked = places.map((place) => place.subjectId);
+  await lockDecisionStacks(tx, scope.accountId, [...asked, ...others]);
+  return asked;
+}
+
 const SYNC_PUSHES_ROUTINE = "opengeni_private.sync_decision_card_pushes_v1(uuid)";
 
 /**
- * Make the phones' queue match these cards' alerts, after changing them. Does
- * nothing while the database still withholds the routine from the runtime
- * (2143); cards then alert no phone.
+ * Make the phones' queue match these cards' alerts, after changing them.
+ * Returns whose phones have an alert on its way now. Does nothing while the
+ * database still withholds the routine from the runtime (2143); cards then
+ * alert no phone.
  */
-async function syncPushes(tx: Database, cardIds: readonly string[]): Promise<void> {
+async function syncPushes(tx: Database, cardIds: readonly string[]): Promise<string[]> {
   // A separate statement: EXECUTE is checked when a statement starts, so a
   // guard inside the calling statement would not avoid the permission error.
   const [routine] = await rawRows<{ granted: boolean | null }>(
@@ -53,18 +81,25 @@ async function syncPushes(tx: Database, cardIds: readonly string[]): Promise<voi
     sql`select has_function_privilege(to_regprocedure(${SYNC_PUSHES_ROUTINE})::oid, 'EXECUTE')
       as granted`,
   );
-  if (routine?.granted !== true) return;
+  if (routine?.granted !== true) return [];
+  const alerted: string[] = [];
   for (const cardId of cardIds) {
-    await rawRows(tx, sql`select opengeni_private.sync_decision_card_pushes_v1(${cardId}::uuid)`);
+    const rows = await rawRows<{ subject_id: string }>(
+      tx,
+      sql`select unnest(opengeni_private.sync_decision_card_pushes_v1(${cardId}::uuid))
+        as subject_id`,
+    );
+    alerted.push(...rows.map((row) => row.subject_id));
   }
+  return alerted;
 }
 
-/** Forget the card's alerts. */
+/** Forget the card's alerts, everyone's or only these people's. */
 async function dropAlerts(
   tx: Database,
   scope: DecisionCardScope,
   cardId: string,
-  subjectId?: string,
+  subjectIds?: readonly string[],
 ): Promise<void> {
   await tx
     .delete(decisionCardAlerts)
@@ -72,7 +107,7 @@ async function dropAlerts(
       and(
         eq(decisionCardAlerts.workspaceId, scope.workspaceId),
         eq(decisionCardAlerts.cardId, cardId),
-        ...(subjectId ? [eq(decisionCardAlerts.subjectId, subjectId)] : []),
+        ...(subjectIds ? [inArray(decisionCardAlerts.subjectId, [...subjectIds])] : []),
       ),
     );
 }
@@ -91,6 +126,8 @@ export type PostDecisionCardInput = DecisionCardScope & {
   placement?: { subjectId: string; place: DecisionCardPlacement } | undefined;
   /** The revision an update replaces; null posts a new card. */
   replaces: number | null;
+  /** Per decider, the waiting cards in their stack they can't open: none of them is "first". */
+  hidden?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   eventSequence: number;
   now?: Date;
 };
@@ -98,13 +135,15 @@ export type PostDecisionCardInput = DecisionCardScope & {
 /**
  * Post a card, or update the one with the same key. An updated card waits for
  * the person again, with its earlier answers kept. A decision that lands
- * first in a decider's stack alerts their phones, once per revision.
+ * first in a decider's stack alerts their phones, once per revision; `alerted`
+ * says whose phones have that alert on its way.
  */
 export async function postDecisionCardInTransaction(
   tx: Database,
   input: PostDecisionCardInput,
-): Promise<{ revision: number; first: string[] }> {
+): Promise<{ revision: number; first: string[]; alerted: string[] }> {
   const now = input.now ?? new Date();
+  const deciders = [...new Set(input.deciders)].sort();
   const { kind, title, decideBy, ...content } = input.draft;
   const values = {
     kind,
@@ -124,17 +163,18 @@ export async function postDecisionCardInTransaction(
       .update(decisionCards)
       .set({ ...values, revision, state: "waiting", answerId: null, settledAt: null })
       .where(cardIs(input, input.cardId));
-    // Before the places go: they lead to the phones of someone no longer asked.
-    await dropAlerts(tx, input, input.cardId);
-    await syncPushes(tx, [input.cardId]);
-    await tx
-      .delete(decisionCardPlaces)
-      .where(
-        and(
-          placesOf(input, input.cardId),
-          notInArray(decisionCardPlaces.subjectId, [...input.deciders]),
-        ),
-      );
+    const asked = await lockStacksOf(tx, input, [input.cardId], deciders);
+    const gone = asked.filter((subjectId) => !deciders.includes(subjectId));
+    if (gone.length > 0) {
+      // Before the places go: they lead to the phones of someone no longer asked.
+      await dropAlerts(tx, input, input.cardId, gone);
+      await syncPushes(tx, [input.cardId]);
+      await tx
+        .delete(decisionCardPlaces)
+        .where(
+          and(placesOf(input, input.cardId), notInArray(decisionCardPlaces.subjectId, deciders)),
+        );
+    }
   } else {
     await tx.insert(decisionCards).values({
       ...values,
@@ -145,11 +185,11 @@ export async function postDecisionCardInTransaction(
       cardKey: input.key,
       createdAt: now,
     });
+    await lockDecisionStacks(tx, input.accountId, deciders);
   }
   const first: string[] = [];
-  for (const subjectId of [...new Set(input.deciders)].sort()) {
+  for (const subjectId of deciders) {
     const stack = { accountId: input.accountId, subjectId };
-    await lockDecisionStack(tx, stack);
     const [standing] = await tx
       .select()
       .from(decisionCardPlaces)
@@ -157,6 +197,21 @@ export async function postDecisionCardInTransaction(
     const asked = input.placement?.subjectId === subjectId ? input.placement.place : undefined;
     const stays = standing?.open === true && standing.kind === kind && asked === undefined;
     const away = standing?.awayUntil && standing.awayUntil > now ? standing.awayUntil : null;
+    if (stays) {
+      // An alert that hasn't reached a phone yet says what the card says now.
+      await tx
+        .update(decisionCardAlerts)
+        .set({ title, body: alertBody(content), eventSequence: input.eventSequence })
+        .where(
+          and(
+            eq(decisionCardAlerts.workspaceId, input.workspaceId),
+            eq(decisionCardAlerts.cardId, input.cardId),
+            eq(decisionCardAlerts.subjectId, subjectId),
+          ),
+        );
+    } else if (standing) {
+      await dropAlerts(tx, input, input.cardId, [subjectId]);
+    }
     // Only the person brings back what they put away; it alerts them then.
     if (away) await alertReturn(tx, input, { ...input, title, content }, subjectId, away);
     if (stays) {
@@ -171,6 +226,7 @@ export async function postDecisionCardInTransaction(
       cardId: input.cardId,
       kind,
       placement: asked ?? (standing ? "top" : "bottom"),
+      hidden: input.hidden?.get(subjectId),
       now,
     });
     const row = { kind, open: true, place: chosen.place, awayUntil: away, updatedAt: now };
@@ -210,8 +266,7 @@ export async function postDecisionCardInTransaction(
       })
       .onConflictDoNothing();
   }
-  await syncPushes(tx, [input.cardId]);
-  return { revision, first };
+  return { revision, first, alerted: await syncPushes(tx, [input.cardId]) };
 }
 
 const alertBody = (content: { ifYouWait?: unknown }): string =>
@@ -270,6 +325,7 @@ async function closePlaces(
   cardId: string,
   now: Date,
 ): Promise<void> {
+  await lockStacksOf(tx, scope, [cardId]);
   await tx
     .update(decisionCardPlaces)
     .set({ open: false, awayUntil: null, updatedAt: now })
@@ -296,7 +352,8 @@ export type SettleDecisionCardInput = DecisionCardScope & {
 
 /**
  * Record a decider's answer. The first one wins: anything else throws
- * {@link DecisionCardConflictError}, which rolls the caller's message back.
+ * {@link DecisionCardConflictError}, which rolls the caller's message back. So
+ * does an answer id that is taken ({@link DecisionCardAnswerIdError}).
  */
 export async function settleDecisionCardInTransaction(
   tx: Database,
@@ -314,21 +371,26 @@ export async function settleDecisionCardInTransaction(
   if (card.revision !== input.revision) {
     throw new DecisionCardConflictError("changed", input.cardId);
   }
-  await tx.insert(decisionCardAnswers).values({
-    id: input.answerId,
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: card.sessionId,
-    cardId: input.cardId,
-    cardRevision: input.revision,
-    subjectId: input.subjectId,
-    agentSessionId: input.agentSessionId ?? null,
-    answer: input.answer,
-    choiceId: input.choiceId ?? null,
-    said: input.said,
-    turnId: input.turnId ?? null,
-    createdAt: now,
-  });
+  const recorded = await tx
+    .insert(decisionCardAnswers)
+    .values({
+      id: input.answerId,
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: card.sessionId,
+      cardId: input.cardId,
+      cardRevision: input.revision,
+      subjectId: input.subjectId,
+      agentSessionId: input.agentSessionId ?? null,
+      answer: input.answer,
+      choiceId: input.choiceId ?? null,
+      said: input.said,
+      turnId: input.turnId ?? null,
+      createdAt: now,
+    })
+    .onConflictDoNothing({ target: decisionCardAnswers.id })
+    .returning({ id: decisionCardAnswers.id });
+  if (recorded.length === 0) throw new DecisionCardAnswerIdError();
   await tx
     .update(decisionCards)
     .set({ state: "answered", answerId: input.answerId, settledAt: now, updatedAt: now })
@@ -338,7 +400,8 @@ export async function settleDecisionCardInTransaction(
 
 /**
  * The person took back a queued message before the agent read it. When it
- * carried an answer, its card waits for them again, where it stood.
+ * carried an answer, its card waits for them again, where it stood. A card
+ * the agent changed meanwhile waits already; only the answer goes.
  */
 export async function reopenDecisionCardForRemovedTurn(
   tx: Database,
@@ -357,12 +420,17 @@ export async function reopenDecisionCardForRemovedTurn(
     .limit(1);
   if (!answer) return;
   const card = await lockCard(tx, input, answer.cardId);
-  if (card?.answerId !== answer.id) return;
+  if (!card) return;
+  if (card.answerId !== answer.id) {
+    await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
+    return;
+  }
   await tx
     .update(decisionCards)
     .set({ state: "waiting", answerId: null, settledAt: null, updatedAt: now })
     .where(cardIs(input, answer.cardId));
   await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
+  await lockStacksOf(tx, input, [answer.cardId]);
   await tx
     .update(decisionCardPlaces)
     .set({ open: true, updatedAt: now })
@@ -385,7 +453,7 @@ export async function updateDecisionCardPlaceInTransaction(
   if (!card) throw new DecisionCardNotFoundError();
   if (card.state !== "waiting") throw new DecisionCardConflictError(card.state, input.cardId);
   const stack = { accountId: input.accountId, subjectId: input.subjectId };
-  await lockDecisionStack(tx, stack);
+  await lockDecisionStacks(tx, input.accountId, [input.subjectId]);
   const mine = and(
     placesOf(input, input.cardId),
     eq(decisionCardPlaces.subjectId, input.subjectId),
@@ -406,7 +474,7 @@ export async function updateDecisionCardPlaceInTransaction(
   const awayUntil = input.awayUntil === undefined ? standing.awayUntil : input.awayUntil;
   await tx.update(decisionCardPlaces).set({ place, awayUntil, updatedAt: now }).where(mine);
   if (input.awayUntil === undefined) return;
-  await dropAlerts(tx, input, input.cardId, input.subjectId);
+  await dropAlerts(tx, input, input.cardId, [input.subjectId]);
   if (awayUntil && awayUntil > now) {
     await alertReturn(tx, input, { ...card, cardId: card.id }, input.subjectId, awayUntil);
   }
@@ -421,6 +489,37 @@ export async function updateDecisionCardPlace(
   await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, (tx) =>
     updateDecisionCardPlaceInTransaction(tx, input),
   );
+}
+
+/**
+ * One of an agent's writes that posts nothing in its chat, only while the
+ * calling attempt still owns the turn. False when it no longer does; `write`
+ * has then not run.
+ */
+export async function writeDecisionCardForAttempt(
+  db: Database,
+  attempt: {
+    workspaceId: string;
+    subjectId: string;
+    callerSessionId: string;
+    callerTurnId: string;
+    callerExecutionGeneration: number;
+    callerAttemptId: string;
+  },
+  write: (tx: Database) => Promise<void>,
+): Promise<boolean> {
+  return await withWorkspaceSubjectRls(db, attempt.workspaceId, attempt.subjectId, async (tx) => {
+    const fence = await lockTurnAttemptAdmissionFenceTx(tx, {
+      workspaceId: attempt.workspaceId,
+      sessionId: attempt.callerSessionId,
+      turnId: attempt.callerTurnId,
+      executionGeneration: attempt.callerExecutionGeneration,
+      attemptId: attempt.callerAttemptId,
+    });
+    if (!fence.allowed) return false;
+    await write(tx);
+    return true;
+  });
 }
 
 /** Archiving a chat takes its cards out of every stack; restoring it brings the waiting ones back. */
@@ -443,6 +542,7 @@ export async function setDecisionCardsArchivedInTransaction(
     .for("update");
   if (cards.length === 0) return;
   const ids = cards.map((card) => card.id);
+  await lockStacksOf(tx, cards[0]!, ids);
   const places = await tx
     .update(decisionCardPlaces)
     .set({ open: !input.archived, updatedAt: sql`now()` })

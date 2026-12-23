@@ -49,7 +49,12 @@ The device makes the answer's id. The card settles inside the transaction that
 accepts the message, under the card's row lock, so either both happen or
 neither does. A phone that sends the same answer again gets the settled card
 and adds no second message. The first answer wins when a card asks several
-people.
+people. An id that already belongs to another answer is refused with 409 and the
+code `DECISION_CARD_ANSWER_ID_USED`, and the card still waits: sending it again
+can't help, answering again with a new id does.
+
+A queued answer the person takes back is deleted, also when the agent has posted
+the card again meanwhile.
 
 ## The order
 
@@ -57,7 +62,10 @@ Each person has one stack per organization, across its workspaces. Decisions
 come first, then FYIs, each in one order. Agents place a card at the top, at
 the bottom, or before or after another card; there are no scores. A change of
 the order holds a lock on that person's stack, so agents placing cards at the
-same moment are applied one after the other.
+same moment are applied one after the other. Every write that touches places
+takes the locks in one order: the chat, the cards by id, the stacks by person,
+then the places. Deleting a chat or workspace takes no stack lock, so spacing the
+order out again skips a place that is being deleted instead of waiting for it.
 
 An agent places its own cards. A person can let one chat keep the whole stack
 (`PUT /v1/workspaces/{id}/decision-card-settings`); only its agent moves other
@@ -70,19 +78,31 @@ private chat's card is visible to that chat's person alone. A card's place in
 the stack holds ids, times and a sort key, never text, because one stack spans
 workspaces.
 
+A card keeps its place while its person can't reach it: they left the workspace,
+it turned cards off, or its chat is closed to them. Such a card isn't listed,
+isn't counted, and doesn't keep the next one from being first.
+
+A host that decides which chats may be opened (`sessionAuthorization`) is asked
+before a card is shown, put away, moved or answered, and answering also needs
+`session.append`. When it refuses, the card is not found.
+
 Only the people a card asks (its deciders) can answer it. Each must be able to
 open the chat, and anyone other than the person the agent works for must have
 allowed other members' agents to reach them.
 
 An agent in a shared chat is told only of cards from its workspace's shared
 chats, because others can read what it is told. It learns how many more there
-are, not what they say.
+are, not what they say. Behind such a host it is told of no other workspace's
+cards, because the host can only be asked about chats of its own workspace.
 
 ## Alerts
 
 A phone alerts when a decision lands first in the stack, once per revision, and
 when a card the person put away returns. Answering, withdrawing or putting the
-card away drops an alert no phone has received. An FYI never alerts. Something
+card away drops an alert no phone has received, and rewording the card changes
+what that alert says. Just before it is sent, the alert is checked once more as
+its person: a deleted chat, or a workspace they left, sends nothing. An FYI never
+alerts. Something
 that can't wait for the person to look needs a call.
 
 The database routine that queues these alerts is installed without permission to
@@ -135,7 +155,15 @@ settings, and each person picks who keeps their order under Preferences.
 `answer`. It belongs to the `notifications` capability. Sub-sessions don't have
 it: their lead decides what a person is asked.
 
+`post` and `move` return where the card now stands. `phoneAlerted` is true only
+when an alert is on its way to a phone of the person the agent works for.
+`list` returns the top of the stack and the chat's own latest cards with their
+newest answers, long ones shortened, and counts what it leaves out. Every write
+is held to the turn that made the call, so an attempt that was replaced changes
+nothing.
+
 `answer` records what the person told the agent in a message, for a card of its
 own chat or of another chat in the workspace. The answer is kept as the
 person's, with the chat it came through. Tool approvals are not cards and no
-agent can answer them.
+agent can answer them. Reading and answering cards are no app actions either
+(`admin_action_call`), where an agent's answer would count as the person's own.

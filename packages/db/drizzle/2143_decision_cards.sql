@@ -86,7 +86,8 @@ CREATE TABLE decision_card_answers (
     AND card_revision > 0
     AND char_length(subject_id) BETWEEN 1 AND 300
     AND (choice_id IS NULL OR char_length(choice_id) BETWEEN 1 AND 40)
-    AND char_length(said) <= 20000
+    -- 20000 of the person's own, after the button's label.
+    AND char_length(said) <= 20500
   ),
   CONSTRAINT decision_card_answers_card_fk FOREIGN KEY (workspace_id, card_id)
     REFERENCES decision_cards(workspace_id, id) ON DELETE CASCADE
@@ -199,23 +200,25 @@ CREATE POLICY account_isolation ON decision_card_settings
   WITH CHECK (account_id = opengeni_private.current_account_id());
 
 -- Makes the phones' queue match a card's alerts: queues each new alert, due
--- when it says, and drops one that is gone and that no phone has yet. The
--- owner's rights add the phones and the queue. It works on one card of the
--- caller's workspace, tells nothing back, and can only repeat what the card's
--- alerts already say.
-CREATE FUNCTION opengeni_private.sync_decision_card_pushes_v1(p_card_id uuid) RETURNS void
+-- when it says, brings a queued one's words up to date, and drops one that is
+-- gone and that no phone has yet. Returns whose phones have an alert about the
+-- card on its way now. The owner's rights add the phones and the queue. It
+-- works on one card of the caller's workspace and can only repeat what the
+-- card's alerts already say.
+CREATE FUNCTION opengeni_private.sync_decision_card_pushes_v1(p_card_id uuid) RETURNS text[]
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path FROM CURRENT
     AS $$
 DECLARE
   v_workspace_id uuid := opengeni_private.current_workspace_id();
+  v_alerted text[];
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM decision_cards card
     WHERE card.id = p_card_id AND card.workspace_id = v_workspace_id
       AND card.account_id = opengeni_private.current_account_id()
   ) THEN
-    RETURN;
+    RETURN '{}';
   END IF;
 
   DELETE FROM opengeni_private.native_push_deliveries delivery
@@ -233,37 +236,48 @@ BEGIN
         AND delivery.dedupe_key = 'card:' || p_card_id || ':' || alert.alert_key
     );
 
-  INSERT INTO opengeni_private.native_push_deliveries (
-    auth_session_id, dedupe_key, rule, payload, next_attempt_at)
-  SELECT device.auth_session_id,
-    'card:' || alert.card_id || ':' || alert.alert_key, 'needs_input',
-    jsonb_strip_nulls(jsonb_build_object(
-      'rule', 'needs_input',
-      'eventType', 'session.card.posted',
-      'sessionId', alert.session_id,
-      'workspaceId', alert.workspace_id,
-      'subjectId', device.subject_id,
-      'cardId', alert.card_id,
-      'title', alert.title,
-      'body', nullif(alert.body, ''),
-      'sequence', alert.event_sequence,
-      'collapseKey', 'card:' || alert.card_id,
-      'urgency', CASE WHEN EXISTS (
-        SELECT 1 FROM opengeni_private.inbox_settings settings
-        WHERE settings.account_id = alert.account_id
-          AND settings.subject_id = alert.subject_id
-          AND settings.time_sensitive_needs_you
-      ) THEN 'time_sensitive' END
-    )),
-    alert.due_at
-  FROM decision_card_alerts alert
-  JOIN opengeni_private.native_push_devices device
-    ON device.subject_id = alert.subject_id AND 'needs_input' = ANY (device.rules)
-  JOIN auth_sessions auth ON auth.id = device.auth_session_id AND auth.expires_at > now()
-  WHERE alert.workspace_id = v_workspace_id AND alert.card_id = p_card_id
-    -- An alert that went out long ago never goes out again.
-    AND alert.due_at > now() - interval '5 minutes'
-  ON CONFLICT (auth_session_id, dedupe_key) DO NOTHING;
+  WITH queued AS (
+    INSERT INTO opengeni_private.native_push_deliveries AS delivery (
+      auth_session_id, dedupe_key, rule, payload, next_attempt_at)
+    SELECT device.auth_session_id,
+      'card:' || alert.card_id || ':' || alert.alert_key, 'needs_input',
+      jsonb_strip_nulls(jsonb_build_object(
+        'rule', 'needs_input',
+        'eventType', 'session.card.posted',
+        'sessionId', alert.session_id,
+        'workspaceId', alert.workspace_id,
+        'subjectId', device.subject_id,
+        'cardId', alert.card_id,
+        -- Checked again when it is sent: the chat, or the person, may be gone.
+        'cardAlertKey', alert.alert_key,
+        'title', alert.title,
+        'body', nullif(alert.body, ''),
+        'sequence', alert.event_sequence,
+        'collapseKey', 'card:' || alert.card_id,
+        'urgency', CASE WHEN EXISTS (
+          SELECT 1 FROM opengeni_private.inbox_settings settings
+          WHERE settings.account_id = alert.account_id
+            AND settings.subject_id = alert.subject_id
+            AND settings.time_sensitive_needs_you
+        ) THEN 'time_sensitive' END
+      )),
+      alert.due_at
+    FROM decision_card_alerts alert
+    JOIN opengeni_private.native_push_devices device
+      ON device.subject_id = alert.subject_id AND 'needs_input' = ANY (device.rules)
+    JOIN auth_sessions auth ON auth.id = device.auth_session_id AND auth.expires_at > now()
+    WHERE alert.workspace_id = v_workspace_id AND alert.card_id = p_card_id
+      -- An alert that went out long ago never goes out again.
+      AND alert.due_at > now() - interval '5 minutes'
+    ON CONFLICT (auth_session_id, dedupe_key) DO UPDATE SET payload = excluded.payload
+      WHERE delivery.delivered_at IS NULL AND delivery.failed_at IS NULL
+        AND delivery.claim_id IS NULL
+    RETURNING delivery.payload ->> 'subjectId' AS subject_id, delivery.next_attempt_at
+  )
+  SELECT coalesce(array_agg(DISTINCT queued.subject_id), '{}') INTO v_alerted
+  -- The app's clock set the time, so allow it to run a little ahead.
+  FROM queued WHERE queued.next_attempt_at <= clock_timestamp() + interval '30 seconds';
+  RETURN v_alerted;
 END
 $$;
 

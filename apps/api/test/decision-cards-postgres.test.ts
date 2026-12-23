@@ -2,15 +2,23 @@
 // agent posts with its tool, the person answers over HTTP, and the answer is
 // one message in the chat, however often a phone sends it.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import type { Permission } from "@opengeni/contracts";
-import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
+import type { Permission, SessionAuthorizationPort } from "@opengeni/contracts";
+import {
+  type ApiRouteDeps,
+  sessionListsDecisionCards,
+  type SessionWorkflowClient,
+} from "@opengeni/core";
 import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
   type DbClient,
+  ensureCanonicalHumanIdentityForAuthUser,
+  getCanonicalHumanExactLoginBindingForAuthUser,
   initializeSessionStartAtomically,
   listSessionEvents,
+  registerNativePushDevice,
+  sessionToolFacts,
   synchronizeCanonicalHumanLoginBindings,
 } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -91,6 +99,28 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 
+/** Run with a host that decides which chats may be opened, by what `allows` says. */
+async function withHost<T>(
+  allows: (input: Parameters<SessionAuthorizationPort["authorizeSession"]>[0]) => boolean,
+  run: () => Promise<T>,
+): Promise<T> {
+  const standalone = { app, deps };
+  deps = {
+    ...deps,
+    sessionAuthorization: {
+      authorizeSession: async (input) =>
+        allows(input) ? { allowed: true } : { allowed: false, reason: "forbidden" },
+      resolveListScope: async () => ({ kind: "all" }),
+    },
+  };
+  app = createApp(deps);
+  try {
+    return await run();
+  } finally {
+    ({ app, deps } = standalone);
+  }
+}
+
 const card = (title: string, change: Record<string, unknown> = {}) => ({
   kind: "decision",
   title,
@@ -120,6 +150,34 @@ async function signUp(name: string): Promise<string> {
     )`;
   cookies.set(`user:${userId}`, { authSessionId, userId });
   return `user:${userId}`;
+}
+
+/** A phone of theirs that wants to hear when something needs them. */
+async function registerPhone(subjectId: string): Promise<void> {
+  const userId = subjectId.slice("user:".length);
+  await ensureCanonicalHumanIdentityForAuthUser(client.db, userId);
+  const identity = await synchronizeCanonicalHumanLoginBindings(client.db, userId);
+  const binding = await getCanonicalHumanExactLoginBindingForAuthUser(client.db, {
+    authUserId: userId,
+    providerId: "credential",
+  });
+  const authSessionId = crypto.randomUUID();
+  await shared!.admin`insert into auth_sessions (
+      id, user_id, token, expires_at, user_agent, identity_id, identity_revision, auth_revision,
+      login_binding_id, login_binding_revision
+    ) values (
+      ${authSessionId}, ${userId}, ${crypto.randomUUID()}, now() + interval '1 hour',
+      'OpenGeni app (iOS)', ${identity.identityId}, ${identity.identityRevision},
+      ${identity.authRevision}, ${binding.id}, ${binding.revision}
+    )`;
+  await registerNativePushDevice(client.db, {
+    authSessionId,
+    platform: "ios",
+    appId: "ai.opengeni.app",
+    environment: "development",
+    token: crypto.randomUUID().replaceAll("-", "").repeat(2),
+    rules: ["needs_input"],
+  });
 }
 
 async function team() {
@@ -214,6 +272,7 @@ async function team() {
       trigger: { kind: "next" },
     });
     if (claimed.action !== "claimed") throw new Error(`expected a claim, got ${claimed.action}`);
+    let replaced = false;
     let handler: (input: Record<string, unknown>) => Promise<{ content: { text: string }[] }>;
     registerDecisionCardTool({
       server: {
@@ -233,7 +292,7 @@ async function team() {
         callerSessionId: session.id,
         callerTurnId: claimed.turn.id,
         callerExecutionGeneration: claimed.turn.executionGeneration,
-        callerAttemptId: attemptId,
+        callerAttemptId: replaced ? crypto.randomUUID() : attemptId,
       }),
       json: (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }] }),
     });
@@ -243,7 +302,9 @@ async function team() {
       (await listSessionEvents(client.db, workspaceId, session.id, 0, 500)).filter(
         (event) => event.type === "user.message" && event.sequence > 2,
       );
-    return { session, workspaceId, tool, messages };
+    /** From here on another attempt has taken the turn over. */
+    const replace = () => void (replaced = true);
+    return { session, workspaceId, tool, messages, replace, turnId: claimed.turn.id, attemptId };
   };
   const stack = async (subjectId = ada) => {
     const listed = await http(subjectId, "GET", "/v1/decision-cards");
@@ -270,7 +331,7 @@ describe("a card from post to answer", () => {
     const { agent, stack, answer } = await team();
     const release = await agent();
     const posted = await release.tool({ action: "post", key: "release", card: card("Ship 2.4?") });
-    expect(posted).toMatchObject({ ok: true, key: "release", position: 1, phoneAlerted: true });
+    expect(posted).toMatchObject({ ok: true, key: "release", position: 1, phoneAlerted: false });
     expect(await stack()).toEqual([
       expect.objectContaining({ id: posted.cardId, title: "Ship 2.4?", state: "waiting" }),
     ]);
@@ -356,7 +417,173 @@ describe("a card from post to answer", () => {
   });
 });
 
+describe("an answer id", () => {
+  test("that belongs to another answer is refused, and the card still waits", async () => {
+    const { agent, answer, stack } = await team();
+    const release = await agent();
+    const other = await agent();
+    const first = await release.tool({ action: "post", key: "a", card: card("A?") });
+    const second = await release.tool({ action: "post", key: "b", card: card("B?") });
+    const elsewhere = await other.tool({ action: "post", key: "c", card: card("C?") });
+    const note = await release.tool({
+      action: "post",
+      key: "n",
+      card: { kind: "fyi", title: "2.4 is out", body: "" },
+    });
+    const answerId = crypto.randomUUID();
+    expect((await answer(release, first.cardId, { answerId, answer: "yes" })).status).toBe(200);
+    for (const [of, cardId, given] of [
+      [release, second.cardId, "yes"],
+      [other, elsewhere.cardId, "yes"],
+      [release, note.cardId, "seen"],
+    ] as const) {
+      const refused = await answer(of, cardId, { answerId, answer: given });
+      expect(refused).toMatchObject({
+        status: 409,
+        json: { code: "DECISION_CARD_ANSWER_ID_USED" },
+      });
+    }
+    expect((await stack()).map((each) => [each.title, each.state])).toEqual([
+      ["B?", "waiting"],
+      ["C?", "waiting"],
+      ["2.4 is out", "waiting"],
+      ["A?", "with_agent"],
+    ]);
+    expect(await release.messages()).toHaveLength(1);
+    expect(await other.messages()).toHaveLength(0);
+  });
+
+  test("sent five times at once marks an FYI read once", async () => {
+    const { agent, answer } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({
+      action: "post",
+      key: "n",
+      card: { kind: "fyi", title: "2.4 is out", body: "" },
+    });
+    const body = { answerId: crypto.randomUUID(), answer: "seen" };
+    const sent = await Promise.all(Array.from({ length: 5 }, () => answer(release, cardId, body)));
+    expect(sent.map((each) => [each.status, each.json.answers.length])).toEqual(
+      Array.from({ length: 5 }, () => [200, 1]),
+    );
+  });
+
+  test("may carry as much as a message of their own", async () => {
+    const { agent, answer } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    const text = "w".repeat(20_000);
+    const sent = await answer(release, cardId, { answer: "yes", text });
+    expect(sent.status).toBe(200);
+    expect(sent.json.answers[0].said).toBe(`Ship it\n\n${text}`);
+  });
+});
+
 describe("who may see and answer", () => {
+  test("a host that closes the chat closes its card", async () => {
+    const { ada, agent, answer, http, stack } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    const note = await release.tool({
+      action: "post",
+      key: "n",
+      card: { kind: "fyi", title: "2.4 is out", body: "" },
+    });
+    const path = `/v1/workspaces/${release.workspaceId}/decision-cards/${cardId}`;
+    await withHost(
+      () => false,
+      async () => {
+        expect(await stack()).toEqual([]);
+        const refused = await Promise.all([
+          http(ada, "PATCH", path, { awayUntil: new Date(Date.now() + 3_600_000).toISOString() }),
+          answer(release, cardId, { answer: "yes" }),
+          // One that would be refused with the card in the answer.
+          answer(release, cardId, { answer: "yes", revision: 9 }),
+          answer(release, note.cardId, { answer: "seen" }),
+        ]);
+        for (const each of refused) {
+          expect(each.status).toBe(404);
+          expect(JSON.stringify(each.json)).not.toContain("Ship");
+        }
+      },
+    );
+    // Reading the chat isn't yet answering in it.
+    await withHost(
+      (input) => input.operation === "session.read",
+      async () => {
+        expect(await stack()).toHaveLength(2);
+        expect((await answer(release, cardId, { answer: "yes" })).status).toBe(404);
+      },
+    );
+    expect((await stack()).map((each) => each.state)).toEqual(["waiting", "waiting"]);
+    expect(await release.messages()).toHaveLength(0);
+  });
+
+  test("an agent isn't shown cards of chats its host closes to it", async () => {
+    const { second, agent } = await team();
+    const open = await agent();
+    const closed = await agent();
+    const far = await agent({ workspaceId: second });
+    await open.tool({ action: "post", key: "o", card: card("Open?") });
+    const hidden = await closed.tool({ action: "post", key: "c", card: card("Closed?") });
+    await far.tool({ action: "post", key: "f", card: card("Far?") });
+    await withHost(
+      (input) => input.target.sessionId !== closed.session.id,
+      async () => {
+        const asks = await agent({ visibility: "user_private" });
+        const listed = await asks.tool({ action: "list" });
+        // Chats of another workspace can't be asked about here, so they stay out too.
+        expect(listed.stack.map((each: { title: string }) => each.title)).toEqual(["Open?"]);
+        expect(listed.notShownHere).toBe(2);
+        await expect(
+          asks.tool({
+            action: "answer",
+            cardId: hidden.cardId,
+            answer: { answer: "yes", theirWords: "Yes" },
+          }),
+        ).rejects.toThrow("not waiting");
+        await expect(
+          asks.tool({
+            action: "post",
+            key: "p",
+            card: card("P?"),
+            place: { before: hidden.cardId },
+          }),
+        ).rejects.toThrow("not in the stack");
+      },
+    );
+  });
+
+  test("cards of a workspace the person left, or that turned them off, count for nothing", async () => {
+    const { ada, main, second, agent } = await team();
+    const near = await agent({ visibility: "user_private" });
+    const far = await agent({ workspaceId: second });
+    await far.tool({ action: "post", key: "f", card: card("Far?") });
+    expect(await near.tool({ action: "post", key: "a", card: card("A?") })).toMatchObject({
+      position: 2,
+      waiting: 2,
+    });
+    const alone = async (key: string) => {
+      const posted = await near.tool({ action: "post", key, card: card(`${key}?`), place: "top" });
+      expect(posted.position).toBe(1);
+      const listed = await near.tool({ action: "list" });
+      expect(listed.stack.map((each: { title: string }) => each.title)).not.toContain("Far?");
+      expect(listed.notShownHere).toBeUndefined();
+      expect(posted.waiting).toBe(listed.stack.length);
+    };
+    await shared!.admin`
+      update workspaces set settings = settings - 'decisionCardsEnabled' where id = ${second}`;
+    await alone("b");
+    await shared!.admin`
+      update workspaces set settings = jsonb_set(settings, '{decisionCardsEnabled}', 'true')
+      where id = ${second}`;
+    expect((await near.tool({ action: "list" })).stack).toHaveLength(3);
+    await shared!.admin`
+      delete from workspace_memberships where workspace_id = ${second} and subject_id = ${ada}`;
+    await alone("c");
+    expect(main).not.toBe(second);
+  });
+
   test("a private chat's card is unknown to everyone else", async () => {
     const { bea, agent, stack, answer } = await team();
     const secret = await agent({ visibility: "user_private" });
@@ -488,6 +715,183 @@ describe("the agent's tool", () => {
         }),
       }),
     ).rejects.toThrow("Publish the image");
+  });
+});
+
+describe("what the tool returns and refuses", () => {
+  test("list stays short however many cards and answers there are, and counts the rest", async () => {
+    const { ada, agent, stack } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    const { admin } = shared!;
+    await admin`
+      with copies as (
+        insert into decision_cards (
+          id, account_id, workspace_id, session_id, card_key, kind, title, content, updated_at)
+        select gen_random_uuid(), account_id, workspace_id, session_id, 'copy-' || n, kind,
+          repeat('A long question that fills its line. ', 4), content, now() - interval '1 day'
+        from decision_cards, generate_series(1, 299) n where id = ${cardId}
+        returning id, account_id, workspace_id
+      )
+      insert into decision_card_places (
+        account_id, workspace_id, card_id, subject_id, kind, place)
+      select account_id, workspace_id, id, ${ada}, 'decision', 1000 + row_number() over ()
+      from copies`;
+    await admin`
+      insert into decision_card_answers (
+        id, account_id, workspace_id, session_id, card_id, card_revision, subject_id, answer, said,
+        created_at)
+      select gen_random_uuid(), account_id, workspace_id, session_id, id, 1, ${ada}, 'words',
+        n || repeat('w', 4000), now() + n * interval '1 second'
+      from decision_cards, generate_series(1, 5) n where id = ${cardId}`;
+    const listed = await release.tool({ action: "list" });
+    expect(listed.stack).toHaveLength(30);
+    expect(listed).toMatchObject({ moreBelow: 270, yourOlderCards: 280 });
+    expect(listed.yourCards).toHaveLength(20);
+    const [mine] = listed.yourCards;
+    expect(mine).toMatchObject({ key: "r", earlierAnswers: 3 });
+    expect(mine.answers.map((each: { said: string }) => each.said[0])).toEqual(["4", "5"]);
+    expect(mine.answers[1]).toMatchObject({ saidShortened: true });
+    expect(mine.answers[1].said).toHaveLength(500);
+    expect(JSON.stringify(listed).length).toBeLessThan(20_000);
+    // The person's own apps still get every card.
+    expect(await stack()).toHaveLength(300);
+  });
+
+  test("withdrawing a card that is being answered says so", async () => {
+    const { agent } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    const answering = await shared!.admin.reserve();
+    let withdrawing: Promise<unknown>;
+    try {
+      await answering`begin`;
+      await answering`update decision_cards
+        set state = 'answered', answer_id = ${crypto.randomUUID()}, settled_at = now()
+        where id = ${cardId}`;
+      withdrawing = release.tool({ action: "withdraw", key: "r" }).catch((error) => error);
+      for (let waiting = 0; waiting === 0;) {
+        await Bun.sleep(50);
+        const [row] = await shared!.admin<{ waiting: number }[]>`
+          select count(*)::int as waiting from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'`;
+        waiting = row!.waiting;
+      }
+      await answering`commit`;
+    } finally {
+      answering.release();
+    }
+    expect(String(await withdrawing)).toContain("already answered this card. Read the answer");
+  });
+
+  test("an attempt that lost its turn changes nothing", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    await release.tool({ action: "post", key: "a", card: card("A?") });
+    await release.tool({ action: "post", key: "b", card: card("B?") });
+    release.replace();
+    for (const call of [
+      { action: "answer", key: "a", answer: { answer: "yes", theirWords: "Yes" } },
+      { action: "move", key: "b", place: "top" },
+      { action: "post", key: "b", card: card("B?"), place: "top" },
+      { action: "post", key: "b", card: card("B, reworded?") },
+      { action: "withdraw", key: "a" },
+    ]) {
+      await expect(release.tool(call)).rejects.toThrow("The calling turn was replaced");
+    }
+    expect((await stack()).map((each) => [each.title, each.state])).toEqual([
+      ["A?", "waiting"],
+      ["B?", "waiting"],
+    ]);
+  });
+
+  test("a question or approval that waits in the chat is no card, and keeps waiting", async () => {
+    const { accountId, ada, agent, answer, http } = await team();
+    const release = await agent();
+    const asks = await agent();
+    const pendingId = crypto.randomUUID();
+    const { admin } = shared!;
+    await admin`
+      insert into session_human_input_requests (
+        id, account_id, workspace_id, session_id, turn_id, turn_generation, creation_attempt_id,
+        tool_call_id, questions)
+      select ${pendingId}, ${accountId}, ${asks.workspaceId}, ${asks.session.id}, ${asks.turnId},
+        execution_generation, ${asks.attemptId}, 'call-1', '[]'::jsonb
+      from session_turns where id = ${asks.turnId}`;
+    for (const by of [release, asks]) {
+      await expect(
+        by.tool({
+          action: "answer",
+          cardId: pendingId,
+          answer: { answer: "yes", theirWords: "Yes" },
+        }),
+      ).rejects.toThrow("not waiting");
+    }
+    expect((await answer(asks, pendingId, { answer: "yes" })).status).toBe(404);
+    const path = `/v1/workspaces/${asks.workspaceId}/decision-cards/${pendingId}`;
+    expect((await http(ada, "PATCH", path, { awayUntil: null })).status).toBe(404);
+    const [request] = await admin`
+      select status, response from session_human_input_requests where id = ${pendingId}`;
+    expect(request).toEqual({ status: "pending", response: null });
+  });
+
+  test("a phone of theirs is said to be alerted only when it is", async () => {
+    const { ada, agent } = await team();
+    await registerPhone(ada);
+    const release = await agent();
+    const { admin } = shared!;
+    const sync = "opengeni_private.sync_decision_card_pushes_v1(uuid)";
+    // Until a later release grants it, no alert goes out, and none is claimed.
+    expect(await release.tool({ action: "post", key: "a", card: card("A?") })).toMatchObject({
+      position: 1,
+      phoneAlerted: false,
+    });
+    await admin.unsafe(`grant execute on function ${sync} to opengeni_app`);
+    try {
+      expect(
+        await release.tool({ action: "post", key: "b", card: card("B?"), place: "top" }),
+      ).toMatchObject({ position: 1, phoneAlerted: true });
+      expect(await release.tool({ action: "post", key: "c", card: card("C?") })).toMatchObject({
+        phoneAlerted: false,
+      });
+    } finally {
+      await admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
+    }
+  });
+});
+
+describe("which chats have the tool", () => {
+  test("a person's own chat, not one another agent started, and only with cards on", async () => {
+    const { accountId, ada, main, agent } = await team();
+    const lead = await agent();
+    const worker = await createSession(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: ada,
+      parentSessionId: lead.session.id,
+      initialMessage: "Work",
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      createdBy: { kind: "subject", subjectId: ada, label: "Ada" },
+      createdByContext: { label: "Ada" },
+    });
+    const has = async (sessionId: string) =>
+      sessionListsDecisionCards(
+        await sessionToolFacts(client.db, { accountId, workspaceId: main, sessionId }),
+      );
+    expect(await has(lead.session.id)).toBe(true);
+    expect(await has(worker.id)).toBe(false);
+    // It stays that way: which chat started a chat never changes.
+    await expect(
+      shared!.admin`update sessions set parent_session_id = null where id = ${worker.id}`.execute(),
+    ).rejects.toThrow("immutable");
+    await shared!.admin`
+      update workspaces set settings = settings - 'decisionCardsEnabled' where id = ${main}`;
+    expect(await has(lead.session.id)).toBe(false);
   });
 });
 
