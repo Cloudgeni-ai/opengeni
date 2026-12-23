@@ -4924,8 +4924,9 @@ also accepts `commandIds` (up to eight) with `waitFor: "all"` (default) or
 them. A wait ends when the commands settle, at its deadline, on a pending Steer
 for the caller's turn, or on abort, never on new output alone; finish events are
 live hints rather than command-state authority, and waits recheck durable
-command state (reauthorizing) once a second if a hint is missed. The output is
-read once at the end. For a command of the turn's own sandbox, the worker first
+command state (reauthorizing) when the bus recovers from a gap, a second after
+they start and then every five seconds; without working live events they recheck
+every second. The output is read once at the end, on fresh authorization. For a command of the turn's own sandbox, the worker first
 reads it (which authorizes), refreshes it from the sandbox, then holds one API
 request for the whole wait and refreshes the command once a second beside it
 (`packages/runtime/src/command-read-refresh.ts`). A refresh that fails closed
