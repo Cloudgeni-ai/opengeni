@@ -939,7 +939,7 @@ async function measureDocumentTable(
     await openFixtureHost(page, baseUrl);
     try {
       return await page.evaluate(
-        async ({ fixtureBaseUrl, table, paneWidths }) => {
+        async ({ fixtureBaseUrl, fixtureTable, widths }) => {
           await import(/* @vite-ignore */ new URL("/styles.css", fixtureBaseUrl).href);
           const fixtureUrl = new URL("/artifact-document-newline-fixture.tsx", fixtureBaseUrl).href;
           const { mountDocumentTable } = (await import(/* @vite-ignore */ fixtureUrl)) as {
@@ -954,11 +954,11 @@ async function measureDocumentTable(
           const target = document.createElement("div");
           Object.assign(target.style, { width: "720px", height: "360px" });
           document.body.append(target);
-          mountDocumentTable(target, table);
+          mountDocumentTable(target, fixtureTable);
           while (!document.querySelector("table")) await frames(1);
           await document.fonts.ready;
           const sizes = [];
-          for (const paneWidth of paneWidths) {
+          for (const paneWidth of widths) {
             target.style.width = `${paneWidth}px`;
             await frames(4);
             const element = document.querySelector("table")!;
@@ -973,7 +973,7 @@ async function measureDocumentTable(
           }
           return sizes;
         },
-        { fixtureBaseUrl: baseUrl, table, paneWidths },
+        { fixtureBaseUrl: baseUrl, fixtureTable: table, widths: paneWidths },
       );
     } catch (cause) {
       if (attempt === 0 && isColdViteReload(cause)) continue;
