@@ -56,6 +56,9 @@ $$;
 -- back if the attempt has a run, which then decides itself. Attempts that each
 -- leave a chat behind are spaced further apart (10 minutes doubling to 4
 -- hours) than ones refused before a chat exists (5 seconds to 10 minutes).
+-- The latter means the automation itself can't start now, so all its events
+-- that would be tried sooner wait for the same next time: however many wait,
+-- one attempt finds out. Rows the dispatcher holds are left to it.
 CREATE OR REPLACE FUNCTION return_unstarted_event_occurrence(
   p_workspace_id uuid, p_occurrence_id uuid, p_reason text, p_run_id uuid DEFAULT NULL
 ) RETURNS integer
@@ -70,6 +73,8 @@ DECLARE
   worked boolean;
   returned integer;
   earliest timestamptz;
+  tried integer;
+  next_try timestamptz;
 BEGIN
   SELECT candidate.* INTO occurrence FROM scheduled_task_event_occurrences candidate
     WHERE candidate.workspace_id = p_workspace_id AND candidate.id = p_occurrence_id
@@ -111,19 +116,30 @@ BEGIN
     session_id = CASE WHEN began IS NOT NULL THEN chat END, after_sequence = began,
     status = 'started', started_at = coalesce(started_at, now())
     WHERE id = occurrence.id;
+  IF chat IS NULL THEN
+    SELECT max(inbox.attempts) INTO tried FROM scheduled_task_event_inbox inbox
+      WHERE inbox.workspace_id = p_workspace_id AND inbox.task_id = occurrence.task_id
+        AND inbox.attempts > 0 AND (inbox.occurrence_id = occurrence.id OR (
+          inbox.status = 'held' AND inbox.retry_at <= now() + interval '10 minutes'));
+    next_try := now() + pg_catalog.make_interval(secs =>
+      least(600, 5 * pg_catalog.power(2, least(coalesce(tried, 0), 8)))::double precision);
+    UPDATE scheduled_task_event_inbox inbox
+      SET retry_at = CASE WHEN next_try < inbox.created_at + interval '24 hours' THEN next_try END
+      WHERE inbox.id IN (SELECT waiting.id FROM scheduled_task_event_inbox waiting
+        WHERE waiting.workspace_id = p_workspace_id AND waiting.task_id = occurrence.task_id
+          AND waiting.attempts > 0 AND waiting.status = 'held' AND waiting.retry_at < next_try
+        FOR UPDATE SKIP LOCKED);
+  END IF;
   WITH due AS (
-    SELECT inbox.id, inbox.created_at, now() + pg_catalog.make_interval(secs =>
-      CASE WHEN chat IS NOT NULL
-        THEN least(14400, 600 * pg_catalog.power(2, least(inbox.attempts, 5)))
-        ELSE least(600, 5 * pg_catalog.power(2, least(inbox.attempts, 8))) END::double precision
-    ) AS at
+    SELECT inbox.id, inbox.created_at, coalesce(next_try, now() + pg_catalog.make_interval(secs =>
+      least(14400, 600 * pg_catalog.power(2, least(inbox.attempts, 5)))::double precision)) AS at
     FROM scheduled_task_event_inbox inbox
     WHERE inbox.workspace_id = p_workspace_id AND inbox.task_id = occurrence.task_id
       AND inbox.occurrence_id = occurrence.id AND inbox.status = 'batched'
     ORDER BY inbox.id FOR UPDATE
   ), held AS (
     UPDATE scheduled_task_event_inbox inbox
-    SET status = 'held', attempts = inbox.attempts + 1, held_reason = left(p_reason, 128),
+    SET status = 'held', attempts = greatest(inbox.attempts, tried) + 1, held_reason = left(p_reason, 128),
       held_occurrence_ids = CASE WHEN began IS NULL THEN inbox.held_occurrence_ids
         ELSE coalesce(inbox.held_occurrence_ids, '{}') || occurrence.id END,
       retry_at = CASE WHEN due.at < due.created_at + interval '24 hours' THEN due.at END
@@ -181,9 +197,10 @@ $$;
 -- automation's settings row and reads as the automation's owner. p_due_only:
 -- the dispatcher, for events whose retry is due; otherwise a person's Run,
 -- for every held event. Each chat an earlier attempt left the event in is
--- locked against new work until the caller commits. An event somebody worked
--- on there since is used up; one whose chat works right now waits; one whose
--- chat can't be seen is used up as undecided.
+-- locked against new work until the caller commits, so one call takes at most
+-- 100 events; the rest stay due. An event somebody worked on there since is
+-- used up; one whose chat works right now waits; one whose chat can't be seen
+-- is used up as undecided.
 CREATE OR REPLACE FUNCTION take_held_events(
   p_workspace_id uuid, p_task_id uuid, p_due_only boolean
 ) RETURNS SETOF uuid
@@ -204,7 +221,7 @@ BEGIN
     WHERE inbox.workspace_id = p_workspace_id AND inbox.task_id = p_task_id
       AND inbox.attempts > 0 AND inbox.status = 'held'
       AND (NOT p_due_only OR inbox.retry_at <= now())
-    ORDER BY inbox.id FOR UPDATE
+    ORDER BY inbox.id LIMIT 100 FOR UPDATE
   LOOP
     IF p_due_only AND held.created_at + interval '24 hours' <= now() THEN
       UPDATE scheduled_task_event_inbox SET retry_at = NULL WHERE id = held.id;

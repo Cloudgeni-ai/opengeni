@@ -13,8 +13,10 @@ import {
   listScheduledTaskRuns,
   listSessionEvents,
   markEventOccurrenceStarted,
+  mutateWorkspaceControlInTransaction,
   recordEventDelivery,
   setScheduledTaskEvents,
+  withWorkspaceSessionActivityRls,
   type DbClient,
   type StoredEventInput,
 } from "@opengeni/db";
@@ -264,4 +266,134 @@ describe("event runs", () => {
     expect(update?.payload).toBeDefined();
     expect("events" in update!.payload).toBe(false);
   });
+});
+
+/** Pauses (or resumes) every chat of the workspace, as its person does. */
+async function controlWorkspace(
+  grant: Grant,
+  action: "pause" | "resume",
+  expectedRevision: number,
+) {
+  await withWorkspaceSessionActivityRls(client.db, grant.workspaceId!, (db) =>
+    db.transaction((tx) =>
+      mutateWorkspaceControlInTransaction(tx as unknown as typeof db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId!,
+        actor: { type: "human", subjectId: grant.subjectId },
+        action,
+        reason: "maintenance",
+        operationKey: `${action}:${crypto.randomUUID()}`,
+        expectedRevision,
+      }),
+    ),
+  );
+}
+
+async function setModel(taskId: string, model: string | null) {
+  await shared!.admin`update scheduled_tasks set agent_config = ${
+    model === null
+      ? shared!.admin`agent_config - 'model'`
+      : shared!.admin`agent_config || ${shared!.admin.json({ model })}`
+  } where id = ${taskId}`;
+}
+
+/** One dispatcher pass and the runs it starts; returns how many it tried. */
+async function dispatchDue(grant: Grant, taskId: string): Promise<number> {
+  const { start } = await claimEventTriggerDispatch(client.db, grant.workspaceId!, taskId);
+  for (const occurrence of start) {
+    await markEventOccurrenceStarted(client.db, grant.workspaceId!, occurrence.id);
+    const input = {
+      workspaceId: grant.workspaceId!,
+      taskId,
+      triggerType: "event" as const,
+      producerKey: eventOccurrenceProducerKey(occurrence.id),
+    };
+    const result = await activities().dispatchScheduledTaskRun(input);
+    // Delivered again, a refused attempt stays refused.
+    if (result.action === "blocked") {
+      expect((await activities().dispatchScheduledTaskRun(input)).action).toBe("blocked");
+    }
+  }
+  return start.length;
+}
+
+/** Lets the time until the next retry pass; null when nothing retries any more. */
+async function passUntilRetry(taskId: string): Promise<number | null> {
+  const [next] = await shared!.admin<{ seconds: number | null }[]>`
+    select extract(epoch from min(retry_at) - now())::float8 as seconds
+    from scheduled_task_event_inbox where task_id = ${taskId}`;
+  const seconds = next!.seconds;
+  if (seconds === null) return null;
+  const by = `${Math.max(0, seconds) + 0.01} seconds`;
+  await shared!.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update scheduled_task_event_inbox set created_at = created_at - ${by}::interval,
+      retry_at = retry_at - ${by}::interval where task_id = ${taskId}`;
+    await tx`update scheduled_task_event_occurrences set created_at = created_at - ${by}::interval
+      where task_id = ${taskId}`;
+    await tx`update scheduled_task_runs set created_at = created_at - ${by}::interval
+      where task_id = ${taskId}`;
+  });
+  return seconds;
+}
+
+const inbox = (taskId: string) =>
+  shared!.admin`select status, retry_at from scheduled_task_event_inbox where task_id = ${taskId}`;
+
+describe("events of an automation that can't start", () => {
+  test.each(["scheduled_workspace_paused", "scheduled_model_unavailable"])(
+    "%s for a day is one run, however often its events are tried",
+    async (cause) => {
+      const grant = await workspace();
+      const { source, task } = await deployWatcher(grant);
+      if (cause === "scheduled_workspace_paused") await controlWorkspace(grant, "pause", 0);
+      else await setModel(task.id, "openai/retired-scheduled-model");
+      await deliver(grant, source.id, [deployEvent("d-1", 1)]);
+      let attempts = 0;
+      let elapsed = 0;
+      for (;;) {
+        attempts += await dispatchDue(grant, task.id);
+        // Two more events come while the first one waits.
+        if (attempts === 5 || attempts === 60) {
+          await deliver(grant, source.id, [deployEvent(`later-${attempts}`, 0)]);
+          attempts += await dispatchDue(grant, task.id);
+        }
+        const seconds = await passUntilRetry(task.id);
+        if (seconds === null) break;
+        elapsed += seconds;
+      }
+      // Tried all day (longer for the later events), and listed once a day.
+      expect(elapsed).toBeGreaterThan(23.5 * 3_600);
+      expect(attempts).toBeGreaterThan(130);
+      const runs = await listScheduledTaskRuns(client.db, grant.workspaceId!, task.id, 200);
+      console.info(
+        `${cause}: ${attempts} attempts in ${(elapsed / 3_600).toFixed(1)} h, ${runs.length} runs`,
+      );
+      expect(runs.length).toBe(Math.ceil(elapsed / 86_400));
+      for (const run of runs) expect(run).toMatchObject({ error: cause, sessionId: null });
+      // Nothing starts by itself any more; the events wait for a person.
+      expect(await inbox(task.id)).toEqual(
+        Array.from({ length: 3 }, () => ({ status: "held", retry_at: null })),
+      );
+      expect(await dispatchDue(grant, task.id)).toBe(0);
+    },
+    300_000,
+  );
+
+  test("once the cause is gone within the day, each event runs once", async () => {
+    const grant = await workspace();
+    const { source, task } = await deployWatcher(grant);
+    await setModel(task.id, "openai/retired-scheduled-model");
+    await deliver(grant, source.id, [deployEvent("d-1", 1)]);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      expect(await dispatchDue(grant, task.id)).toBe(1);
+      await passUntilRetry(task.id);
+    }
+    await setModel(task.id, null);
+    expect(await dispatchDue(grant, task.id)).toBe(1);
+    expect(await dispatchDue(grant, task.id)).toBe(0);
+    const runs = await listScheduledTaskRuns(client.db, grant.workspaceId!, task.id, 10);
+    expect(runs.map((run) => run.status)).toEqual(["dispatched", "failed"]);
+    expect(await inbox(task.id)).toEqual([{ status: "batched", retry_at: null }]);
+  }, 120_000);
 });

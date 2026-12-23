@@ -136,8 +136,9 @@ export async function setScheduledTaskEvents(
             ),
           );
         await tx.execute(
-          sql`update scheduled_task_event_inbox set status = 'skipped'
-            where workspace_id = ${input.workspaceId} and task_id = ${input.taskId} and status = 'pending'`,
+          sql`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
+            where workspace_id = ${input.workspaceId} and task_id = ${input.taskId}
+              and status in ('pending', 'held')`,
         );
         await syncEventSubscriptions(tx, input.workspaceId, input.taskId, previous);
         return;

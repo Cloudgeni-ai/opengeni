@@ -1,7 +1,7 @@
 import { EVENT_QUIET_MAX_WAIT_FACTOR, InboundEventSummary } from "@opengeni/contracts";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withWorkspaceRls } from "../database";
+import { type Database, rawRows, withWorkspaceRls, withWorkspaceSubjectRls } from "../database";
 import { EVENT_DISPATCH_VISIBILITY_MS } from "./deliveries";
 import {
   EVENT_DUPLICATE_AGENT_RUN_REASON,
@@ -116,7 +116,7 @@ type DispatchFacts = {
   now: Date | string;
 };
 
-/** A pending inbox event with what a run needs to carry it. */
+/** A pending or held inbox event with what a run needs to carry it. */
 type PendingInboxEvent = {
   inbox: typeof schema.scheduledTaskEventInbox.$inferSelect;
   event: {
@@ -156,12 +156,23 @@ export const EVENT_SUBJECT_BUSY_RECHECK_MS = 30_000;
 export const EVENT_SUBJECT_BUSY_HOLD_MS = 2 * 3_600_000;
 
 /**
+ * Held events are tried again one run at a time, this far apart: while their
+ * automation still can't start, one attempt is enough to know it.
+ */
+export const HELD_EVENT_RETRY_SPACING_MS = 30_000;
+
+function isHeld(entry: PendingInboxEvent): boolean {
+  return entry.inbox.status === "held";
+}
+
+/**
  * Split pending events into the runs they start. Without `runPerSubject` all
  * of them make one run; with it, events about the same subject do, ordered by
  * the first event's arrival. Without a quiet period a group is ready at once
  * (the settle delay already passed); with one, once no event about it arrived
  * for that long, or at the latest `EVENT_QUIET_MAX_WAIT_FACTOR` times that
- * after its first event.
+ * after its first event. An event an earlier attempt gave back has waited
+ * already: it never makes a new event of its group skip the quiet period.
  */
 export function eventRunGroups(
   pending: readonly PendingInboxEvent[],
@@ -175,7 +186,10 @@ export function eventRunGroups(
     else bySubject.set(key, [entry]);
   }
   const groups = [...bySubject].map(([key, entries]) => {
-    const arrivals = entries.map((entry) => entry.inbox.createdAt.getTime());
+    const fresh = entries.filter((entry) => !isHeld(entry));
+    const arrivals = (fresh.length > 0 ? fresh : entries).map((entry) =>
+      entry.inbox.createdAt.getTime(),
+    );
     const first = Math.min(...arrivals);
     const last = Math.max(...arrivals);
     const quietMs = policy.quietSeconds === null ? null : policy.quietSeconds * 1000;
@@ -304,7 +318,7 @@ async function createEventOccurrence(
   if (!occurrence) throw new Error("event occurrence was not created");
   await tx
     .update(schema.scheduledTaskEventInbox)
-    .set({ status: "batched", occurrenceId: occurrence.id })
+    .set({ status: "batched", occurrenceId: occurrence.id, retryAt: null })
     .where(
       inArray(
         schema.scheduledTaskEventInbox.id,
@@ -332,6 +346,11 @@ function byteLength(value: unknown): number {
  * than `maxChainDepth` are left out and skipped, with a skipped run receipt
  * (reason `chain_limit`). Occurrences whose start failed earlier are returned
  * again. A concurrent dispatcher holding the lock makes this a no-op.
+ *
+ * Events an earlier attempt gave back (`held`, migration 2131) join the
+ * pending ones once their retry is due and no earlier chat of theirs worked on
+ * them. Every one this step leaves waiting gets its next time here, so an
+ * automation is due only while something can be done for it.
  *
  * A claim that returns runs to start keeps the automation due again by a
  * start deadline, EVENT_DISPATCH_VISIBILITY_MS later (migration 1916): a
@@ -396,7 +415,9 @@ async function claimLockedEventTriggerDispatch(
     tx,
     sql`select task_id from scheduled_task_event_settings
           where workspace_id = ${workspaceId} and task_id = ${taskId}
-            and dispatch_due_at is not null and dispatch_due_at <= now()
+            and (dispatch_due_at <= now() or exists (select 1 from scheduled_task_event_inbox held
+              where held.workspace_id = ${workspaceId} and held.task_id = ${taskId}
+                and held.attempts > 0 and held.status = 'held' and held.retry_at <= now()))
           for update skip locked`,
   );
   if (locked.length === 0) return null;
@@ -428,15 +449,22 @@ async function claimLockedEventTriggerDispatch(
                 where run.workspace_id = task.workspace_id and run.task_id = task.id
                   and run.created_at >= settings.armed_at
                   and run.error is distinct from ${EVENT_DUPLICATE_AGENT_RUN_REASON}
-                  and run.error is distinct from ${EVENT_OWNER_ONLY_REASON})
+                  and run.error is distinct from ${EVENT_OWNER_ONLY_REASON}
+                  and not exists (select 1 from scheduled_task_event_occurrences given_back
+                    where given_back.workspace_id = run.workspace_id
+                      and given_back.task_id = run.task_id and given_back.returned_at is not null
+                      and run.producer_key = 'scheduled-task-event:' || given_back.id::text))
               or exists (select 1 from scheduled_task_event_occurrences occurrence
                 where occurrence.workspace_id = task.workspace_id and occurrence.task_id = task.id
+                  and occurrence.returned_at is null
                   and occurrence.created_at >= settings.armed_at)) as consumed_since_armed,
             (select count(*)::int from scheduled_task_event_occurrences occurrence
               where occurrence.workspace_id = task.workspace_id and occurrence.task_id = task.id
+                and (occurrence.returned_at is null or occurrence.session_id is not null)
                 and occurrence.created_at > now() - interval '1 hour') as recent_occurrences,
             (select min(occurrence.created_at) from scheduled_task_event_occurrences occurrence
               where occurrence.workspace_id = task.workspace_id and occurrence.task_id = task.id
+                and (occurrence.returned_at is null or occurrence.session_id is not null)
                 and occurrence.created_at > now() - interval '1 hour') as oldest_recent_occurrence_at
           from scheduled_task_event_settings settings
           join scheduled_tasks task on task.id = settings.task_id and task.workspace_id = settings.workspace_id
@@ -463,10 +491,24 @@ async function claimLockedEventTriggerDispatch(
       sql`update scheduled_task_event_inbox set status = 'skipped'
             where workspace_id = ${workspaceId} and task_id = ${taskId} and status = 'pending'`,
     );
+  const retryHeldAt = async (entries: readonly PendingInboxEvent[], atMs: number) => {
+    const held = entries.filter(isHeld).map((entry) => entry.inbox.id);
+    if (held.length === 0) return;
+    await tx
+      .update(schema.scheduledTaskEventInbox)
+      .set({ retryAt: new Date(atMs) })
+      .where(inArray(schema.scheduledTaskEventInbox.id, held));
+  };
   if (!facts || facts.task_deleted || facts.task_status !== "active") {
     // Events never wait for a paused or deleted automation, and an
-    // unstarted run of one is dropped with them.
+    // unstarted run of one is dropped with them. A held event that only a
+    // person can start any more stays for them.
     await skipPending();
+    await tx.execute(
+      sql`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
+            where workspace_id = ${workspaceId} and task_id = ${taskId}
+              and attempts > 0 and status = 'held' and retry_at is not null`,
+    );
     if (failedStarts.length > 0) {
       await tx.delete(schema.scheduledTaskEventOccurrences).where(
         inArray(
@@ -485,7 +527,26 @@ async function claimLockedEventTriggerDispatch(
     taskId: row.taskId,
     startAttempts: row.startAttempts,
   }));
-  if (facts.completed_at !== null || (facts.once && facts.consumed_since_armed)) {
+  const takeHeld = (scoped: Database) =>
+    rawRows<{ id: string }>(
+      scoped,
+      sql`select id from take_held_events(${workspaceId}, ${taskId}, true) as id`,
+    );
+  // As the owner, who sees the chats earlier attempts left the events in.
+  const heldIds = (
+    facts.task_owner === null
+      ? await takeHeld(tx)
+      : await withWorkspaceSubjectRls(
+          tx,
+          workspaceId,
+          facts.task_owner,
+          takeHeld,
+          undefined,
+          "none",
+        )
+  ).map((row) => row.id);
+  const finished = facts.completed_at !== null || (facts.once && facts.consumed_since_armed);
+  if (finished) {
     await skipPending();
     if (facts.completed_at === null) {
       await tx.execute(
@@ -493,13 +554,6 @@ async function claimLockedEventTriggerDispatch(
               where workspace_id = ${workspaceId} and task_id = ${taskId}`,
       );
     }
-    await clearDue();
-    return {
-      start: retry,
-      throttleNotice: null,
-      chainLimitNotice: null,
-      ownerOnlyNotice: null,
-    };
   }
   const queued = await tx
     .select({
@@ -532,7 +586,12 @@ async function claimLockedEventTriggerDispatch(
       and(
         eq(schema.scheduledTaskEventInbox.workspaceId, workspaceId),
         eq(schema.scheduledTaskEventInbox.taskId, taskId),
-        eq(schema.scheduledTaskEventInbox.status, "pending"),
+        heldIds.length === 0
+          ? eq(schema.scheduledTaskEventInbox.status, "pending")
+          : or(
+              eq(schema.scheduledTaskEventInbox.status, "pending"),
+              inArray(schema.scheduledTaskEventInbox.id, heldIds),
+            ),
       ),
     )
     .orderBy(schema.scheduledTaskEventInbox.occurredAt, schema.scheduledTaskEventInbox.id);
@@ -576,7 +635,7 @@ async function claimLockedEventTriggerDispatch(
   if (withheld.length > 0) {
     await tx
       .update(schema.scheduledTaskEventInbox)
-      .set({ status: "skipped" })
+      .set({ status: "skipped", retryAt: null })
       .where(
         inArray(
           schema.scheduledTaskEventInbox.id,
@@ -606,7 +665,7 @@ async function claimLockedEventTriggerDispatch(
   if (limited.length > 0) {
     await tx
       .update(schema.scheduledTaskEventInbox)
-      .set({ status: "skipped" })
+      .set({ status: "skipped", retryAt: null })
       .where(
         inArray(
           schema.scheduledTaskEventInbox.id,
@@ -650,24 +709,34 @@ async function claimLockedEventTriggerDispatch(
           subjects: groups.flatMap((group) => (group.subject === null ? [] : [group.subject])),
         })
       : new Set<string>();
-  const ready = groups.filter(
-    (group) => group.readyAtMs <= nowMs && !(group.subject !== null && busy.has(group.subject)),
-  );
+  let retried = false;
+  const ready = groups.filter((group) => {
+    if (group.readyAtMs > nowMs) return false;
+    if (group.subject !== null && busy.has(group.subject)) return false;
+    if (!group.entries.every(isHeld)) return true;
+    if (retried) return false;
+    return (retried = true);
+  });
   const waiting = groups.filter((group) => !ready.includes(group));
-  // When the first group still waiting can run: once its quiet period
-  // ends, or, while its subject's previous run is still working, after a
-  // short recheck.
-  const nextDue = waiting.reduce<number | null>((earliest, group) => {
+  // When a group still waiting can run: once its quiet period ends, while
+  // its subject's previous run is still working after a short recheck, and
+  // held events behind another retry a little after it. Only held events of
+  // one keep that time themselves; new ones are due through the settings.
+  let nextDue: number | null = null;
+  for (const group of waiting) {
     const at =
       group.subject !== null && busy.has(group.subject)
         ? Math.max(group.readyAtMs, nowMs + EVENT_SUBJECT_BUSY_RECHECK_MS)
-        : group.readyAtMs;
-    return earliest === null ? at : Math.min(earliest, at);
-  }, null);
+        : group.readyAtMs > nowMs
+          ? group.readyAtMs
+          : nowMs + HELD_EVENT_RETRY_SPACING_MS;
+    await retryHeldAt(group.entries, at);
+    if (!group.entries.every(isHeld)) nextDue = nextDue === null ? at : Math.min(nextDue, at);
+  }
   if (ready.length === 0) {
     await tx.execute(
       sql`update scheduled_task_event_settings
-            set dispatch_due_at = ${new Date(nextDue ?? nowMs).toISOString()}::timestamptz,
+            set dispatch_due_at = ${nextDue === null ? null : new Date(nextDue).toISOString()}::timestamptz,
               updated_at = now()
             where workspace_id = ${workspaceId} and task_id = ${taskId}`,
     );
@@ -692,6 +761,9 @@ async function claimLockedEventTriggerDispatch(
     const started: EventOccurrenceToStart[] = [];
     for (const group of startable) {
       started.push(await createEventOccurrence(tx, { workspaceId, taskId, facts }, group));
+    }
+    for (const group of ready.slice(allowed)) {
+      await retryHeldAt(group.entries, resumesAt.getTime());
     }
     await tx.execute(
       sql`update scheduled_task_event_settings

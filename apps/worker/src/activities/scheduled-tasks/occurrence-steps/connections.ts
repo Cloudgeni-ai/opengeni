@@ -40,6 +40,7 @@ export async function resolveOccurrenceConnections({
   clock,
   taskAuthoritySubjectId,
   followAcceptedDelivery,
+  heldForListedCause,
   acceptedTargetSessionId,
   targetSessionExecutionBase,
   settings,
@@ -52,6 +53,7 @@ export async function resolveOccurrenceConnections({
   clock: AdmissionClock;
   taskAuthoritySubjectId: string | null;
   followAcceptedDelivery: () => Promise<DispatchScheduledTaskRunResult>;
+  heldForListedCause: (reason: string) => Promise<boolean>;
   acceptedTargetSessionId: string | null;
   targetSessionExecutionBase: Awaited<ReturnType<typeof getScheduledTargetSessionExecution>>;
   settings: Settings;
@@ -138,6 +140,9 @@ export async function resolveOccurrenceConnections({
     taskConnections = await resolveTaskConnections();
   }
   if (taskConnections instanceof ConnectionAccountSelectionError) {
+    if (await heldForListedCause("connection_account_unavailable")) {
+      return { exit: { action: "blocked" as const, reason: "scheduled_run_terminal" as const } };
+    }
     const receipt = await recordScheduledTaskAdmissionFailure(db, {
       ...clock,
       workspaceId: task.workspaceId,

@@ -63,6 +63,7 @@ import {
   getScheduledTaskRunPersonalResourceAuthority,
   getSessionEvent,
   getSlackInteractionForSession,
+  holdEventForListedCause,
   initializeSessionStartAtomically,
   isWorkspaceAgentActivityPaused,
   markScheduledTaskRunFailedIfQueued,
@@ -273,6 +274,16 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       /** Another delivery accepted this occurrence first: answer from its receipt. */
       const followAcceptedDelivery = async (): Promise<DispatchScheduledTaskRunResult> =>
         await createScheduledTaskActivities(services).dispatchScheduledTaskRun(input);
+      // An event tried again while its automation still can't start for a cause
+      // the run history already shows goes back to wait, with no new run.
+      const heldForListedCause = async (reason: string): Promise<boolean> =>
+        input.triggerType === "event" &&
+        (await holdEventForListedCause(db, {
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+          producerKey: stableProducerKey,
+          reason,
+        }));
       // Every pre-admission refusal below is recorded as a visible run receipt
       // under this producer identity instead of throwing (which unnecessarily
       // retries dispatch) or returning a bare blocked result. Terminal refusals are
@@ -280,6 +291,9 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       // (`retryable`) are skipped and a later occurrence is admitted normally.
       // Redelivery replays the same receipt, so no occurrence gets two runs.
       const refuseAdmission: RefuseAdmission = async (reason, retryable, detail) => {
+        if (await heldForListedCause(reason)) {
+          return { action: "blocked", reason: "scheduled_run_terminal" };
+        }
         console.warn(
           `[scheduled-task] refused occurrence of ${task.id} (revision ${task.authorityRevision}): ${reason}: ${detail}`,
         );
@@ -504,6 +518,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         clock,
         taskAuthoritySubjectId,
         followAcceptedDelivery,
+        heldForListedCause,
         acceptedTargetSessionId,
         targetSessionExecutionBase,
         settings,
@@ -1688,6 +1703,13 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         return { kind: "complete" as const, result, run };
       };
 
+      if (
+        input.triggerType === "event" &&
+        (await isWorkspaceAgentActivityPaused(db, task.workspaceId)) &&
+        (await heldForListedCause("scheduled_workspace_paused"))
+      ) {
+        return { action: "blocked", reason: "scheduled_run_terminal" };
+      }
       let dispatchOutcome: Awaited<ReturnType<typeof executeDispatch>>;
       try {
         dispatchOutcome = incidentPreflightRequired
@@ -1785,6 +1807,17 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       input: Extract<DispatchScheduledTaskRunInput, { triggerType: "scheduled" | "event" }>,
     ): Promise<void> => {
       const { db } = await services();
+      if (
+        input.triggerType === "event" &&
+        (await holdEventForListedCause(db, {
+          workspaceId: input.workspaceId,
+          taskId: input.taskId,
+          producerKey: scheduledTaskRunProducerKey(input),
+          reason: SCHEDULED_TASK_DISPATCH_EXHAUSTED,
+        }))
+      ) {
+        return;
+      }
       try {
         await recordScheduledTaskAdmissionRefusal(db, {
           ...(input.triggerType === "scheduled" ? { clockRevision: input.clockRevision ?? 0 } : {}),
