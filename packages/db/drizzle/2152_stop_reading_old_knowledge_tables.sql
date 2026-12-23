@@ -8,8 +8,6 @@
 -- Document versions imported by the removed Google Drive source sync decide who
 -- may read a file. An installation that still has some must not lose that rule
 -- silently, so the migration stops there.
-SET LOCAL lock_timeout = '5s';
-
 ALTER TABLE knowledge_document_versions NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE knowledge_entries NO FORCE ROW LEVEL SECURITY;
 

@@ -64,7 +64,13 @@ const GO_WITH_THE_TABLES = [
 
 type Scope = { accountId: string; workspaceId: string };
 type Destination = "preference" | "instruction_policy";
-type Activation = { scope: Scope; receiptId: string; claimId: string; destination: Destination };
+type Activation = {
+  scope: Scope;
+  receiptId: string;
+  claimId: string;
+  approvalRevision: number;
+  destination: Destination;
+};
 
 let owned: OwnerMigratedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -126,6 +132,7 @@ async function activation(destination: Destination): Promise<Activation> {
   const eventId = crypto.randomUUID();
   const firstReview = crypto.randomUUID();
   const approval = crypto.randomUUID();
+  let approvalRevision = 0;
   const service = `service:governed-learning-activation:${HASH}`;
   const content = "Write short release notes.";
   await owned!.admin.begin(async (tx) => {
@@ -162,6 +169,7 @@ async function activation(destination: Destination): Promise<Activation> {
         returning review_revision as revision`;
       revisions.push(review.revision);
     }
+    approvalRevision = Number(revisions[1]);
     if (destination === "preference") {
       await tx`
         insert into preference_registry_preferences (id, account_id, stable_key, scope,
@@ -238,7 +246,7 @@ async function activation(destination: Destination): Promise<Activation> {
         ${revisions[0]!}, ${approval}, ${revisions[1]!}, ${HASH}, ${destination}, ${destinationId}, ${revisionId}, 0, ${hash}, 1,
         ${eventId}, now())`;
   });
-  return { scope, receiptId, claimId, destination };
+  return { scope, receiptId, claimId, approvalRevision, destination };
 }
 
 async function undo(target: Activation, operationId: string = crypto.randomUUID()) {
@@ -303,7 +311,22 @@ describe("2152: nothing reads the old Knowledge tables", () => {
 
     // An installation whose files came from the removed source sync keeps its rule.
     const versionId = crypto.randomUUID();
+    const entryId = crypto.randomUUID();
     const scope = undoneBefore.scope;
+    const refusal = async () =>
+      await migrate(owned!.ownerUrl).then(
+        () => "migrated",
+        (error: unknown) => String(error),
+      );
+    await admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`
+        insert into knowledge_entries (id, account_id, origin_workspace_id, scope,
+          scope_workspace_id, legacy_document_version_id)
+        values (${entryId}, ${scope.accountId}, ${scope.workspaceId}, 'workspace',
+          ${scope.workspaceId}, ${versionId})`;
+    });
+    expect(await refusal()).toContain("still limits who may read 0 files and 1 Knowledge entries");
     await admin.begin(async (tx) => {
       await tx`set local session_replication_role = replica`;
       await tx`
@@ -316,11 +339,7 @@ describe("2152: nothing reads the old Knowledge tables", () => {
           '1', ${HASH}, 'imported', ${crypto.randomUUID()}, 1, 'imported', ${HASH}, 'service',
           'service:sync', ${crypto.randomUUID()})`;
     });
-    const refusal = await migrate(owned.ownerUrl).then(
-      () => null,
-      (error: unknown) => error,
-    );
-    expect(String(refusal)).toContain("still limits who may read 1 files and 0 Knowledge entries");
+    expect(await refusal()).toContain("still limits who may read 1 files and 1 Knowledge entries");
     const [{ applied }] = await admin<[{ applied: boolean }]>`
       select exists(select 1 from schema_migrations where name = ${MIGRATION}) as applied`;
     expect(applied).toBe(false);
@@ -339,6 +358,9 @@ describe("2152: nothing reads the old Knowledge tables", () => {
     const [version] = await admin<[{ file_id: string | null }]>`
       select file_id from knowledge_document_versions where id = ${versionId}`;
     expect(version.file_id).toBeNull();
+    const [entry] = await admin<[{ legacy_document_version_id: string | null }]>`
+      select legacy_document_version_id from knowledge_entries where id = ${entryId}`;
+    expect(entry.legacy_document_version_id).toBeNull();
     await migrate(owned.ownerUrl);
     await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
 
@@ -349,7 +371,7 @@ describe("2152: nothing reads the old Knowledge tables", () => {
       const operationId = crypto.randomUUID();
       const receipt = await undo(target, operationId);
       expect(outcome(receipt)).toEqual(outcome(earlier));
-      expect(receipt.knowledgeRevocationReviewRevision).toBeGreaterThan(0);
+      expect(receipt.knowledgeRevocationReviewRevision).toBe(target.approvalRevision + 1);
       expect(await reviews(target)).toBe(2);
       expect(await undo(target, operationId)).toEqual(receipt);
       // The same activation can't be undone a second time.
@@ -374,5 +396,25 @@ describe("2152: nothing reads the old Knowledge tables", () => {
         and p.proname not like 'scoped_knowledge_%'
       order by 1`;
     expect(rows.map((row) => row.name)).toEqual(GO_WITH_THE_TABLES);
+  });
+
+  test("no TypeScript source reads them", async () => {
+    // The table definitions, and the readiness lists that say who may use the tables.
+    const names = /^packages\/db\/src\/(scoped-knowledge-schema\.ts|runtime-posture\/)/;
+    const camel = OLD_TABLES.map((table) =>
+      table.replace(/_(\w)/g, (_match, letter: string) => letter.toUpperCase()),
+    );
+    const mention = new RegExp(`\\b(${[...OLD_TABLES, ...camel].join("|")})\\b`);
+    const root = join(import.meta.dir, "../../..");
+    const files = new Bun.Glob("{apps,packages}/*/src/**/*.{ts,tsx}");
+    const readers: string[] = [];
+    let scanned = 0;
+    for await (const file of files.scan({ cwd: root })) {
+      scanned += 1;
+      if (!names.test(file) && mention.test(await Bun.file(join(root, file)).text()))
+        readers.push(file);
+    }
+    expect(scanned).toBeGreaterThan(1_000);
+    expect(readers).toEqual([]);
   });
 });

@@ -2,6 +2,7 @@
 "@opengeni/db": minor
 "@opengeni/core": minor
 "@opengeni/api-router": patch
+"@opengeni/sdk": patch
 ---
 
 Nothing reads the tables of the first Knowledge store any more, so a later release can drop them. Undoing an automatic learning activation no longer needs them, and works again where the database owner is not a superuser. Migration 2152 stops with instructions on an installation that still has files or Knowledge entries from the removed Google Drive source sync (docs/knowledge.md).
