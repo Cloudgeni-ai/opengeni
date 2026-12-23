@@ -170,12 +170,12 @@ function inUseBatches(
  * group's lease holds this box, or a creator is still working on the group). A
  * sandbox younger than the settle window is left alone, because its create may
  * not have committed yet. With `inUse`, most sandboxes of a workspace with
- * several are passed over on one read per batch instead. That read only ever leaves a sandbox alone until the
- * next pass: whatever it does not vouch for, and every sandbox of a batch whose
- * read failed, gets the exact checks just before anything is done to it.
- * Orphans are handled a few at a time; once `signal`
- * aborts (the caller's budget or cancellation) no new one starts and the
- * checks and requests in flight are abandoned at once. Failures are counted
+ * several are passed over on one read per batch instead. That read only ever
+ * leaves a sandbox alone until the next pass: whatever it does not vouch for,
+ * and every sandbox of a batch whose read failed, gets the exact checks just
+ * before anything is done to it. Orphans are handled a few at a time; once
+ * `signal` aborts (the caller's budget or cancellation) no new one starts and
+ * the checks and requests in flight are abandoned at once. Failures are counted
  * and, with `progress`, sit out a while so the candidates behind them are
  * reached.
  */
@@ -184,9 +184,9 @@ export async function sweepComputeOrphans(input: {
   /** This deployment's gateway URL, stamped on every sandbox it creates. */
   gateway: string;
   /**
-   * Which of these sandboxes (one workspace's, two to
-   * COMPUTE_ORPHAN_SWEEP_BATCH of them) the records name and a chat still uses, by id:
-   * those `named` answers true for and `endIfUnused` would leave alone.
+   * Which of these sandboxes (one workspace's, two to COMPUTE_ORPHAN_SWEEP_BATCH
+   * of them) the records name and a chat still uses, by id: those `named`
+   * answers true for and `endIfUnused` would leave alone.
    */
   inUse?(
     workspaceId: string,
