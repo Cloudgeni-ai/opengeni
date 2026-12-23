@@ -77,6 +77,7 @@ import {
   type SelfhostedOpStreamDeps,
   type SelfhostedSessionDeps,
 } from "@opengeni/runtime/sandbox";
+import { waitingConnectionInstance } from "./waiting-connection";
 
 type PersistableMutationAdmission = {
   admission: SandboxWorkspaceMutationAdmission;
@@ -812,6 +813,13 @@ export function wrapChannelABoxWithRouting(
         await resolveMachineAuthority(),
         sandbox,
       ),
+    waitingSelfhostedConnectionInstance: async (sandbox) =>
+      sandbox.enrollmentId
+        ? await waitingConnectionInstance(db, {
+            workspaceId: sandbox.workspaceId,
+            enrollmentId: sandbox.enrollmentId,
+          })
+        : null,
     relay: relayConfigFromSettings(settings),
     selfhostedTimeoutMs: settings.sandboxSelfhostedControlTimeoutMs,
     selfhostedExecTimeoutMs: settings.sandboxSelfhostedExecTimeoutMs,

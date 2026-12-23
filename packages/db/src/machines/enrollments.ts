@@ -123,6 +123,17 @@ export async function getEnrollment(
   }
 }
 
+function liveEnrollment(workspaceId: string, enrollmentId: string) {
+  return and(
+    eq(schema.enrollments.workspaceId, workspaceId),
+    eq(schema.enrollments.id, enrollmentId),
+    eq(schema.enrollments.status, "active"),
+    isNotNull(schema.enrollments.connectionInstanceId),
+    isNotNull(schema.enrollments.connectionLeaseExpiresAt),
+    gt(schema.enrollments.connectionLeaseExpiresAt, sql`clock_timestamp()`),
+  );
+}
+
 /** Read an enrollment only while its exact runner claim is live according to
  * PostgreSQL's clock. Callers receive capability + process identity from one
  * snapshot and never reinterpret lease time using an API host's wall clock. */
@@ -153,18 +164,26 @@ export async function getLiveEnrollmentConnection(
     const [row] = await scopedDb
       .select()
       .from(schema.enrollments)
-      .where(
-        and(
-          eq(schema.enrollments.workspaceId, workspaceId),
-          eq(schema.enrollments.id, enrollmentId),
-          eq(schema.enrollments.status, "active"),
-          isNotNull(schema.enrollments.connectionInstanceId),
-          isNotNull(schema.enrollments.connectionLeaseExpiresAt),
-          gt(schema.enrollments.connectionLeaseExpiresAt, sql`clock_timestamp()`),
-        ),
-      )
+      .where(liveEnrollment(workspaceId, enrollmentId))
       .limit(1);
     return row ? mapEnrollment(row) : null;
+  });
+}
+
+/** The connection instance that holds a machine's live runner claim, or null when
+ * none does; the liveness rule of {@link getLiveEnrollmentConnection}. */
+export async function getLiveConnectionInstance(
+  db: Database,
+  workspaceId: string,
+  enrollmentId: string,
+): Promise<string | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({ connectionInstanceId: schema.enrollments.connectionInstanceId })
+      .from(schema.enrollments)
+      .where(liveEnrollment(workspaceId, enrollmentId))
+      .limit(1);
+    return row?.connectionInstanceId ?? null;
   });
 }
 
