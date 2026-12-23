@@ -121,10 +121,27 @@ index 8374847c4a8064b1f17ae45771732c5f13cceb5d..393a532dc98e80c91c621fb3e3206f39
  }
  export {};
 diff --git a/dist/sandbox/daytona/sandbox.js b/dist/sandbox/daytona/sandbox.js
-index 68517e721ad21e35205abd513803f4ae71b7c251..b741fa06e674d185fe4c085cba1a093df2c2616d 100644
+index 68517e721ad21e35205abd513803f4ae71b7c251..d17a23efc42055377a04e99abef35651938b42b0 100644
 --- a/dist/sandbox/daytona/sandbox.js
 +++ b/dist/sandbox/daytona/sandbox.js
-@@ -751,7 +751,7 @@ class DaytonaSandboxClient {
+@@ -579,12 +579,14 @@ class DaytonaSandboxSession {
+     async runEditorFileCommand(command) {
+         const result = await this.sandbox.process.executeCommand(command, this.state.manifest.root, this.state.environment, this.state.timeoutSec);
+         if (result.exitCode !== 0) {
+-            throw new agents_core_1.UserError((result.artifacts?.stdout ||
++            throw Object.assign(new agents_core_1.UserError((result.artifacts?.stdout ||
+                 result.result ||
+                 'remote editor operation failed')
+                 .trim()
+                 .split(/\r?\n/u)
+-                .join('; '));
++                .join('; ')),
++                // The box answered that the path is no regular file (or, for a parent, no directory).
++                result.exitCode === 112 ? { code: 'not_a_regular_file' } : {});
+         }
+         return result.artifacts?.stdout ?? result.result ?? '';
+     }
+@@ -751,7 +753,7 @@ class DaytonaSandboxClient {
              target: (0, shared_1.readOptionalString)(state, 'target'),
          };
      }
@@ -133,7 +150,7 @@ index 68517e721ad21e35205abd513803f4ae71b7c251..b741fa06e674d185fe4c085cba1a093d
          (0, shared_1.assertRemoteSandboxSessionStateCanResume)(state);
          const client = await createDaytonaClient({
              ...this.options,
-@@ -770,6 +770,9 @@ class DaytonaSandboxClient {
+@@ -770,6 +772,9 @@ class DaytonaSandboxClient {
                  provider: 'daytona',
                  details: { sandboxId: state.sandboxId },
              });
@@ -143,7 +160,7 @@ index 68517e721ad21e35205abd513803f4ae71b7c251..b741fa06e674d185fe4c085cba1a093d
              return await this.recreateFromPersistedState(client, state);
          }
          const session = new DaytonaSandboxSession({
-@@ -781,6 +784,9 @@ class DaytonaSandboxClient {
+@@ -781,6 +786,9 @@ class DaytonaSandboxClient {
          await session.rematerializeMountEntries();
          return session;
      }
@@ -154,10 +171,27 @@ index 68517e721ad21e35205abd513803f4ae71b7c251..b741fa06e674d185fe4c085cba1a093d
          const sandbox = await (0, shared_1.withProviderError)('DaytonaSandboxClient', 'daytona', 'create sandbox', async () => await client.create({
              ...(state.sandboxSnapshotName
 diff --git a/dist/sandbox/daytona/sandbox.mjs b/dist/sandbox/daytona/sandbox.mjs
-index cd691f2246a96425f6cdf03894aeff7bc73c0cee..507d055c5c416314e46f9757b1c485be5bfeb1c9 100644
+index cd691f2246a96425f6cdf03894aeff7bc73c0cee..cf0154be708587e7a9f2aca203bbb92fb97f0a84 100644
 --- a/dist/sandbox/daytona/sandbox.mjs
 +++ b/dist/sandbox/daytona/sandbox.mjs
-@@ -714,7 +714,7 @@ export class DaytonaSandboxClient {
+@@ -543,12 +543,14 @@ export class DaytonaSandboxSession {
+     async runEditorFileCommand(command) {
+         const result = await this.sandbox.process.executeCommand(command, this.state.manifest.root, this.state.environment, this.state.timeoutSec);
+         if (result.exitCode !== 0) {
+-            throw new UserError((result.artifacts?.stdout ||
++            throw Object.assign(new UserError((result.artifacts?.stdout ||
+                 result.result ||
+                 'remote editor operation failed')
+                 .trim()
+                 .split(/\r?\n/u)
+-                .join('; '));
++                .join('; ')),
++                // The box answered that the path is no regular file (or, for a parent, no directory).
++                result.exitCode === 112 ? { code: 'not_a_regular_file' } : {});
+         }
+         return result.artifacts?.stdout ?? result.result ?? '';
+     }
+@@ -714,7 +716,7 @@ export class DaytonaSandboxClient {
              target: readOptionalString(state, 'target'),
          };
      }
@@ -166,7 +200,7 @@ index cd691f2246a96425f6cdf03894aeff7bc73c0cee..507d055c5c416314e46f9757b1c485be
          assertRemoteSandboxSessionStateCanResume(state);
          const client = await createDaytonaClient({
              ...this.options,
-@@ -733,6 +733,9 @@ export class DaytonaSandboxClient {
+@@ -733,6 +735,9 @@ export class DaytonaSandboxClient {
                  provider: 'daytona',
                  details: { sandboxId: state.sandboxId },
              });
@@ -176,7 +210,7 @@ index cd691f2246a96425f6cdf03894aeff7bc73c0cee..507d055c5c416314e46f9757b1c485be
              return await this.recreateFromPersistedState(client, state);
          }
          const session = new DaytonaSandboxSession({
-@@ -744,6 +747,9 @@ export class DaytonaSandboxClient {
+@@ -744,6 +749,9 @@ export class DaytonaSandboxClient {
          await session.rematerializeMountEntries();
          return session;
      }
@@ -1491,6 +1525,32 @@ index d462054fd897417c24134de99993db8d31985a00..70f0842ee767254eef6a85314e13f707
      }
      finally {
          await args.io
+diff --git a/dist/sandbox/shared/editor.js b/dist/sandbox/shared/editor.js
+index 84a760c3c5f91442f931e36f6039749b8e316c87..e6a38da09012a9b1b0109d3a9f1ff5b006f84e90 100644
+--- a/dist/sandbox/shared/editor.js
++++ b/dist/sandbox/shared/editor.js
+@@ -12,7 +12,7 @@ class RemoteSandboxEditor {
+     async createFile(operation) {
+         const path = await this.resolvePath(operation.path, { forWrite: true });
+         if (await this.pathExists(path)) {
+-            throw new agents_core_1.UserError(`Cannot create file because it already exists: ${path}`);
++            throw Object.assign(new agents_core_1.UserError(`Cannot create file because it already exists: ${path}`), { code: 'file_already_exists' });
+         }
+         const content = (0, agents_core_1.applyDiff)('', operation.diff, 'create');
+         const parent = (0, paths_1.posixDirname)(path);
+diff --git a/dist/sandbox/shared/editor.mjs b/dist/sandbox/shared/editor.mjs
+index 35a0886d17db75507512641b66d49590e82359c1..22ffe77ff7764ed60f92897a6ba009442b13740f 100644
+--- a/dist/sandbox/shared/editor.mjs
++++ b/dist/sandbox/shared/editor.mjs
+@@ -9,7 +9,7 @@ export class RemoteSandboxEditor {
+     async createFile(operation) {
+         const path = await this.resolvePath(operation.path, { forWrite: true });
+         if (await this.pathExists(path)) {
+-            throw new UserError(`Cannot create file because it already exists: ${path}`);
++            throw Object.assign(new UserError(`Cannot create file because it already exists: ${path}`), { code: 'file_already_exists' });
+         }
+         const content = applyDiff('', operation.diff, 'create');
+         const parent = posixDirname(path);
 diff --git a/dist/sandbox/shared/session.js b/dist/sandbox/shared/session.js
 index d6698518838dcab5f7a4b8843e1da5f6eacbf654..0559bc87fe27f7d6c9176df436c393a16d6064f1 100644
 --- a/dist/sandbox/shared/session.js
