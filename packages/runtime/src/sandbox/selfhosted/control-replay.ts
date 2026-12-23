@@ -181,15 +181,32 @@ export class ControlReplyRecovery {
     };
     let token = take();
     while (!token) {
-      const invalid = await this.refill(
-        conn,
-        subject,
-        pool,
-        timeoutMs,
-        lifetimeMs,
-        readySubject,
-        connectionCurrent,
-      );
+      const joined = pool.refill !== undefined;
+      let invalid: { data: Uint8Array } | undefined;
+      try {
+        invalid = await this.refill(
+          conn,
+          subject,
+          pool,
+          timeoutMs,
+          lifetimeMs,
+          readySubject,
+          connectionCurrent,
+        );
+      } catch (error) {
+        // A shared refill ends when the call that started it stops waiting.
+        // A call that only joined it was never sent, so it negotiates again
+        // unless its own connection was replaced too.
+        if (
+          joined &&
+          error instanceof ControlConnectionReplacedError &&
+          performance.now() < deadline &&
+          (!connectionCurrent || (await connectionCurrent().catch(() => true)))
+        ) {
+          continue;
+        }
+        throw error;
+      }
       if (invalid) {
         try {
           const response = ControlResponse.decode(invalid.data);
