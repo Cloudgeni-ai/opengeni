@@ -19,9 +19,18 @@ afterAll(async () => {
   await shared?.release();
 });
 
+/** What PgBouncer sends a client before it closes its connection. */
+function goodbye(message: string): Buffer {
+  const fields = Buffer.from(`SFATAL\0VFATAL\0C08P01\0M${message}\0\0`);
+  const header = Buffer.alloc(5);
+  header.write("E");
+  header.writeInt32BE(fields.length + 4, 1);
+  return Buffer.concat([header, fields]);
+}
+
 /** Passes everything on, except that it drops a connection that sends `text`. */
 async function startCutter() {
-  let cuts: { text: string; times: number } | undefined;
+  let cuts: { text: string; times: number; message?: string | undefined } | undefined;
   let made = 0;
   const target = new URL(shared.adminUrl);
   const sockets = new Set<Socket>();
@@ -38,7 +47,8 @@ async function startCutter() {
       if (cuts && cuts.times > 0 && chunk.toString("latin1").toLowerCase().includes(cuts.text)) {
         cuts.times -= 1;
         made += 1;
-        client.destroy();
+        if (cuts.message) client.end(goodbye(cuts.message));
+        else client.destroy();
         return;
       }
       upstream.write(chunk);
@@ -50,9 +60,9 @@ async function startCutter() {
   url.port = String((server.address() as { port: number }).port);
   return {
     url: url.toString(),
-    cut(text: string, times: number) {
+    cut(text: string, times: number, message?: string) {
       made = 0;
-      cuts = { text, times };
+      cuts = { text, times, message };
     },
     made: () => made,
     close: async () => {
@@ -112,6 +122,16 @@ test("a transaction moves to another connection only before it has begun", async
     await insert(5);
     expect(cutter.made()).toBe(2);
     expect(entered).toBe(1);
+
+    // PgBouncer says why before it closes, which must not become the caller's error.
+    for (const [index, message] of ["client_idle_timeout", "query_wait_timeout"].entries()) {
+      entered = 0;
+      cutter.cut("begin", 1, message);
+      await insert(10 + index);
+      expect(cutter.made()).toBe(1);
+      expect(entered).toBe(1);
+    }
+    expect(await ids()).toEqual([1, 5, 10, 11]);
 
     // A server that keeps dropping connections fails the caller.
     entered = 0;

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Glob } from "bun";
 import { resolve } from "node:path";
 import {
+  drainPooler,
   poolerServer,
   poolerSettingsFromEnvironment,
   renderPoolerConfig,
@@ -80,6 +81,41 @@ describe("pooler configuration", () => {
       expect(message).not.toContain("s3cret");
     }
   });
+});
+
+test("a drain closes idle clients, then lets a waiting one go before the pooler stops", async () => {
+  const drain = async (leaveAfterRounds: number) => {
+    const commands: string[] = [];
+    let rounds = 0;
+    const console = {
+      run: async (command: string) => {
+        if (command === "SHOW CLIENTS") {
+          return rounds >= leaveAfterRounds ? [] : [{ database: "opengeni" }];
+        }
+        if (command.startsWith("SET client_idle_timeout = '")) rounds += 1;
+        commands.push(command);
+        return [];
+      },
+      close: async () => undefined,
+    };
+    const { remaining } = await drainPooler(console, { database: "opengeni", roundMs: 5 });
+    return { commands, remaining };
+  };
+  // PgBouncer keeps a client that waits for a connection for two minutes, longer
+  // than the pod may take, so that wait is cut short before the shutdown.
+  const stop = [
+    "SET client_idle_timeout = 0",
+    "SET query_wait_timeout = 1",
+    "SHUTDOWN WAIT_FOR_SERVERS",
+  ];
+  expect(await drain(2)).toEqual({
+    commands: ["SET client_idle_timeout = '1'", "SET client_idle_timeout = '0.5'", ...stop],
+    remaining: 0,
+  });
+  const busy = await drain(Number.POSITIVE_INFINITY);
+  expect(busy.remaining).toBe(1);
+  expect(busy.commands).toHaveLength(5 + stop.length);
+  expect(busy.commands.slice(-3)).toEqual(stop);
 });
 
 test("the pooler's metrics add up its pools and leave its own console out", () => {

@@ -275,6 +275,68 @@ describe("the pooler restarts while clients work", () => {
     }
   }, 120_000);
 
+  test("an evicted pooler serves until its replacement does", async () => {
+    await probeTable("pooler_evict_probe");
+    const service = await startTestService(0);
+    const address = { OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}` };
+    const first = await startTestPooler(shared.appUrl, address);
+    // While no pod is ready, Kubernetes keeps sending connections to the stopping one.
+    service.pointTo(first.port);
+    const clients = [0, 1].map(() =>
+      openClient(through(shared.appUrl, service.port), 6, { maxLifetimeSeconds: 1 }),
+    );
+    let second: TestPooler | undefined;
+    try {
+      const work = traffic(clients, "pooler_evict_probe");
+      await Bun.sleep(500);
+      const drained = first.drain();
+      await Bun.sleep(3_000);
+      const during = work.acknowledged.size;
+      await Bun.sleep(1_000);
+      expect(work.acknowledged.size).toBeGreaterThan(during);
+      expect(first.agentLog()).not.toContain("drained");
+      second = await startTestPooler(shared.appUrl, address);
+      service.pointTo(second.port);
+      await drained;
+      expect(first.agentLog()).toContain('"nextPooler":true');
+      const before = work.acknowledged.size;
+      await Bun.sleep(1_000);
+      await work.stop();
+      expect([...new Set(work.failures)]).toEqual([]);
+      expect(work.acknowledged.size).toBeGreaterThan(before);
+      expect(await storedIds("pooler_evict_probe")).toEqual(work.acknowledged);
+    } finally {
+      await Promise.all(clients.map((client) => client.close()));
+      await service.close();
+      await Promise.all([first.close(), second?.close()]);
+    }
+  }, 120_000);
+
+  test("an evicted pooler without a replacement stops in time, and without clients at once", async () => {
+    const service = await startTestService(0);
+    const environment = {
+      OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}`,
+      OPENGENI_POOLER_NEXT_POOLER_WAIT_MS: "4000",
+    };
+    const seconds = (pooler: TestPooler) =>
+      Number(/"nextPooler":false,"seconds":([\d.]+)/.exec(pooler.agentLog())![1]);
+    const idle = await startTestPooler(shared.appUrl, environment);
+    const used = await startTestPooler(shared.appUrl, environment);
+    service.pointTo(used.port);
+    const client = openClient(through(shared.appUrl, service.port), 1);
+    try {
+      await idle.drain();
+      expect(seconds(idle)).toBeLessThan(3);
+      await rawRows(client.db, sql`select 1`);
+      await used.drain();
+      expect(seconds(used)).toBeGreaterThan(4);
+    } finally {
+      await client.close();
+      await service.close();
+      await Promise.all([idle.close(), used.close()]);
+    }
+  }, 60_000);
+
   test("a lost pooler costs the transactions it carried, and clients come back by themselves", async () => {
     await probeTable("pooler_loss_probe");
     const first = await startTestPooler(shared.appUrl);
@@ -424,7 +486,7 @@ describe("the login's password rotates", () => {
 });
 
 describe("a full pool", () => {
-  test("transactions that each need a second connection can't block each other", async () => {
+  test("transactions that hold the whole pool get their second connection from the reserve", async () => {
     const pooler = await startTestPooler(shared.appUrl, { OPENGENI_POOLER_POOL_SIZE: "2" });
     const client = openClient(through(shared.appUrl, pooler.port), 8);
     try {
@@ -437,6 +499,7 @@ describe("a full pool", () => {
           if (++holding === 2) allHold();
           await bothHold;
           // The pool's two connections are both in a transaction that waits here.
+          // With four such transactions the reserve of two would be held as well.
           const [row] = await rawRows<{ value: number }>(client.db, sql`select 1 as value`);
           return row!.value;
         });

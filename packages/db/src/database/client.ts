@@ -790,21 +790,18 @@ async function retryingStalePreparedResults<T>(
   }
 }
 
-/** Socket errors of an open connection that went away. */
-const LOST_CONNECTION_CODES = new Set(["CONNECTION_CLOSED", "ECONNRESET", "EPIPE"]);
-/** PgBouncer's last words to a client it moves to another pooler (pooler-agent.ts). */
-const POOLER_GOODBYES = new Set(["client_idle_timeout", "query_wait_timeout"]);
+/**
+ * An open connection that went away: socket errors, and PostgreSQL's shutdown.
+ * PgBouncer also sends a last error before it closes a connection, but the
+ * driver reports that statement as CONNECTION_CLOSED.
+ */
+const LOST_CONNECTION_CODES = new Set(["CONNECTION_CLOSED", "ECONNRESET", "EPIPE", "57P01"]);
 /** After this long the server is overloaded or absent, which another try would not help. */
 const REOPEN_WITHIN_MS = 5_000;
 
 /** Whether `error` says that the server or a pooler closed this connection. */
 function lostConnection(error: unknown): boolean {
-  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  return (
-    LOST_CONNECTION_CODES.has(code as string) ||
-    code === "57P01" ||
-    (code === "08P01" && POOLER_GOODBYES.has(message as string))
-  );
+  return LOST_CONNECTION_CODES.has((error as { code?: string } | undefined)?.code ?? "");
 }
 
 /**
