@@ -547,38 +547,57 @@ sign-in rate limit; wait a few minutes and run it again.
 
 ## Upgrade and roll back
 
-An install of 0.23.21 or earlier can't be upgraded directly to a current
-chart: the database migration refuses to start, because it needs a version in
-between first. There is no tested path yet, so stay on your version or set up
-a new install.
+The current database upgrade accepts installs from late November 2026 on. It refuses
+the database of anything older: every stable release up to 0.23.21, and canary
+charts up to `0.23.25-canary.37090755549001`. There is no tested path from
+those yet, so stay on your version or set up a new install.
+
+Only an upgrade to the very next release can run while Opengeni is in use. If
+you skip releases, the old version can stop answering or misread what the new
+one saves. Canary charts are published weeks apart and each holds many
+releases, so stop Opengeni for every canary upgrade and plan for the downtime.
 
 Before an upgrade, check the [deployment guide](deployment.md) for notes on
-the new version, such as a maintenance window. Then save the Secrets (see
-[Back up](#back-up)) and the database:
+the new version, save the Secrets (see [Back up](#back-up)), and delete
+`opengeni-chart` and download the new chart (step 3 of the install; replace
+`--devel` with `--version <version>` to pick a given one). Then:
 
-```bash
-kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
-  pg_dump -U opengeni -Fc opengeni > opengeni-before-upgrade.dump
-```
+1. Stop Opengeni and wait until it has stopped. Skip this only for an upgrade
+   to the very next release whose notes don't ask for it.
 
-1. Delete `opengeni-chart` and download the new chart (step 3 of the
-   install; replace `--devel` with `--version <version>` to pick a given
-   one).
-2. Run the same install command (step 5). Always pass all three values
-   files, in the same order: the chart refuses an upgrade that would leave
-   out the profile and delete the database.
-3. Run the [check](#check-that-it-works).
+   ```bash
+   kubectl -n opengeni scale deployment --replicas=0 \
+     opengeni-api opengeni-worker-control opengeni-worker-turns
+   kubectl -n opengeni wait --for=delete pod --timeout=5m \
+     -l 'app.kubernetes.io/component in (api,worker-control,worker-turns)'
+   ```
 
-Database changes run while the old version keeps serving, and almost all of
-them are compatible with the release right before. If you skip releases,
-Opengeni can stop answering partway through, until the new version has
-started. Upgrade at a quiet moment, or one release at a time.
+2. Back up the database:
+
+   ```bash
+   kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
+     pg_dump -U opengeni -Fc opengeni > opengeni-before-upgrade.dump
+   ```
+
+3. Run the same install command (step 5). It updates the database and then
+   starts Opengeni again. Always pass all three values files, in the same
+   order: the chart refuses an upgrade that would leave out the profile and
+   delete the database. If you turned on autoscaling, also scale the three
+   deployments back to 1 afterwards.
+4. Run the [check](#check-that-it-works).
+
+If the upgrade fails, Opengeni stays stopped. Fix the cause and run the
+command again, or restore the backup.
 
 An upgrade that changes the bundled PostgreSQL, as the one that adds its
 startup probe does, also restarts it. Opengeni has no database until it is
 ready again, usually a short interruption.
 
-To roll back:
+### Roll back
+
+`helm rollback` puts the old version back but doesn't undo the database
+changes. Use it on its own only to return to the release just before, and only
+if the notes for the new version don't rule it out:
 
 ```bash
 helm history opengeni --namespace opengeni
@@ -588,22 +607,28 @@ kubectl -n opengeni get pods
 
 Helm reports success before the old version has started, so check that its
 pods become ready. If they don't, the old version can't use the upgraded
-database, and the new version keeps serving. Either roll back to the new
-version's revision, or restore the backup from before the upgrade. Restoring
-discards everything saved in the database since that backup.
+database: roll back to the new version's revision, or restore the backup.
 
-Restoring brings back the database only. Files are not rolled back: a file deleted
-since the backup stays missing even though the restored database still lists
-it, and data you deleted since then comes back. If any chats are
-archived (by default after 30 idle days), read
+After an upgrade that skipped releases, which includes canary upgrades, don't
+run the old version on the upgraded database. Install a newer version that
+fixes the problem, or restore the backup from before the upgrade. Don't
+install the old chart with `helm upgrade` either: that runs the old version's
+database job on the newer database, which can leave both versions unable to
+start.
+
+### Restore the backup
+
+Restoring discards everything saved in the database since the backup, and
+brings back the database only. Files are not rolled back: a file deleted since
+the backup stays missing even though the restored database still lists it, and
+data you deleted since then comes back. If any chats are archived (by default
+after 30 idle days), read
 [what a database backup doesn't cover](backups.md#coverage-limits) and make its
 checks before you start Opengeni again.
 
-Stop Opengeni and restore the backup:
+Stop Opengeni as in step 1 of the upgrade, then restore the backup:
 
 ```bash
-kubectl -n opengeni scale deployment --replicas=0 \
-  opengeni-api opengeni-worker-control opengeni-worker-turns
 kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
   dropdb -U opengeni --force opengeni
 kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
@@ -613,11 +638,10 @@ kubectl -n opengeni exec -i opengeni-postgres-0 -c postgres -- \
   < opengeni-before-upgrade.dump
 ```
 
-Then start it again:
+Then start the version the backup was made with, which `helm history` lists:
 
 ```bash
-kubectl -n opengeni scale deployment --replicas=1 \
-  opengeni-api opengeni-worker-control opengeni-worker-turns
+helm rollback opengeni <revision> --namespace opengeni
 ```
 
 ## Back up
@@ -649,7 +673,7 @@ On a cloud VM, scheduled disk snapshots cover Postgres and files together.
 | The install stops with a message naming a setting | Set that setting in `my-values.yaml` and run the install again. |
 | The install failed at the `opengeni-generated-secrets` hook | `kubectl -n opengeni logs job/opengeni-generated-secrets` shows why; if the Job was never created, the reason is in the `helm` output. Fix it and run the install again; a successful run removes the hook's temporary access. If you give up instead, remove it: `kubectl -n opengeni delete serviceaccount,role,rolebinding,configmap opengeni-generated-secrets`. |
 | The browser warns about the certificate | `kubectl -n opengeni describe certificate`. Let's Encrypt needs the DNS record to point at the machine and port 80 to be open. |
-| An upgrade stops with "another operation (install/upgrade/rollback) is in progress" | An earlier upgrade was cut off. Find the last `deployed` revision with `helm history opengeni -n opengeni`, run `helm rollback opengeni <revision> -n opengeni`, then run the install command again. |
+| An upgrade stops with "another operation (install/upgrade/rollback) is in progress" | An earlier upgrade was cut off. Find the last `deployed` revision with `helm history opengeni -n opengeni`, run `helm rollback opengeni <revision> -n opengeni`, stop Opengeni again (step 1 of [the upgrade](#upgrade-and-roll-back)), then run the install command again. Keep the backup you made before the upgrade. |
 | Pods keep restarting long after the install | `kubectl -n opengeni get pods`, then `kubectl -n opengeni logs <pod>`. A setting error in the log names the variable to fix. |
 | Sign-up says the address is not allowed | Add it to `OPENGENI_ALLOWED_USER_EMAILS` and run the install again. |
 | Emails don't arrive | `kubectl -n opengeni logs -l app.kubernetes.io/component=api --tail=-1 \| grep ManagedEmail` names the error and the fix. With SES in the sandbox, verify the recipient or request production access. |
