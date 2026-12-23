@@ -221,12 +221,15 @@ function Picture(props: {
 
 function ChoiceRow(props: {
   choice: DecisionCardChoice;
+  /** It is what the agent suggests. */
+  suggested: boolean;
   group: string;
   on: boolean;
   boxed: boolean;
   onPick: () => void;
 }) {
-  const { boxed, choice, on } = props;
+  const { boxed, choice, on, suggested } = props;
+  const t = useOpenGeniText();
   return (
     <label
       className={cn(
@@ -251,8 +254,14 @@ function ChoiceRow(props: {
       />
       <span className="min-w-0 flex-1 break-words">
         <span className="block text-[15px] leading-5 font-medium text-og-fg">{choice.label}</span>
-        {choice.note ? (
-          <span className="block text-[13px] leading-[18px] text-og-fg-muted">{choice.note}</span>
+        {suggested || choice.note ? (
+          <span className="block text-[13px] leading-[18px] text-og-fg-muted">
+            {suggested ? (
+              <span className="font-medium text-og-fg-label">{t("decisionCards.suggested")}</span>
+            ) : null}
+            {suggested && choice.note ? " · " : null}
+            {choice.note}
+          </span>
         ) : null}
       </span>
     </label>
@@ -288,6 +297,7 @@ export function DecisionCardBody(props: {
     <ChoiceRow
       key={each.id}
       choice={each}
+      suggested={each.id === card.suggestedChoiceId}
       group={group}
       boxed={boxed}
       on={each.id === choiceId}
