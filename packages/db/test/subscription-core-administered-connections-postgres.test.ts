@@ -1066,9 +1066,9 @@ describe("the organization's personal-connections rule (owner scope)", () => {
 });
 
 describe("refresh writers and request custody of both scopes", () => {
-  test("an organization administrator's refresh writes through the shared refresh writer with the plan, under the organization's own authority", async () => {
-    const { persistSubscriptionCoreAdministratorRefresh } =
-      await import("../src/subscription-core-repository");
+  test("an organization administrator claims a refresh under the organization's own authority and stores the plan on that lease", async () => {
+    const { claimSubscriptionRefreshAsAdministrator, withSubscriptionRefreshLease } =
+      await import("../src/subscription-core/refresh-lease");
     const { setSubscriptionAdministrationSubject } =
       await import("../src/subscription-core/account-administrator");
     const org = await organization();
@@ -1081,20 +1081,38 @@ describe("refresh writers and request custody of both scopes", () => {
       values (${org.accountId}::uuid, ${sharedId}::uuid,
         ${shared.admin.json({ modelCooldowns: { "pro-model": { until: "2999-01-01T00:00:00Z" } } })},
         1, 1)`;
-    const refresh = (subjectId: string, generation: number, plan: string | null) =>
-      withRlsContext(client.db, { accountId: org.accountId, workspaceId: null }, async (tx) => {
-        await setSubscriptionAdministrationSubject(tx, { accountId: org.accountId, subjectId });
-        return await persistSubscriptionCoreAdministratorRefresh(tx, {
+    const refresh = async (subjectId: string, generation: number, plan: string | null) => {
+      const result = await withSubscriptionRefreshLease(
+        client.db,
+        {
           provider: FAKE_API_KEY_PROVIDER,
           accountId: org.accountId,
+          workspaceId: null,
           connectionId: sharedId,
-          expectedRefreshGeneration: generation,
-          credentialEncrypted: credential("sk-org-plan-2"),
-          expiresAt: null,
-          lastRefreshAt: new Date(),
-          planType: plan,
-        });
-      });
+        },
+        generation,
+        (request) =>
+          withRlsContext(client.db, { accountId: org.accountId, workspaceId: null }, async (tx) => {
+            await setSubscriptionAdministrationSubject(tx, { accountId: org.accountId, subjectId });
+            return await claimSubscriptionRefreshAsAdministrator(
+              tx,
+              sharedId,
+              request,
+              sql`connection.id = ${sharedId}::uuid`,
+            );
+          }),
+        {
+          exchange: async () => ({
+            credentialEncrypted: credential("sk-org-plan-2"),
+            expiresAt: null,
+            refreshedAt: new Date(),
+            planType: plan,
+          }),
+          record: (settle, rotated) => settle.persist(rotated),
+        },
+      );
+      return result.status === "completed" && result.recorded;
+    };
     const stored = async () => {
       const [row] = await shared.admin<
         { plan_type: string | null; generation: number; cooldowns: unknown }[]
@@ -1316,18 +1334,15 @@ describe("refresh writers and request custody of both scopes", () => {
         expect(signal.aborted).toBe(true);
         expect(performance.now() - started).toBeLessThan(deadline + 3_000);
         expect(joinCalls).toBe(1);
-        // Fetch has rejected, but the exact join promise is still pending.
-        const [held] = await shared.admin<{ acquired: boolean }[]>`
+        // Fetch has rejected, but the exact join promise is still pending. The
+        // request holds no lock, so a refresh or disconnect need not wait.
+        const [free] = await shared.admin<{ acquired: boolean }[]>`
           select pg_try_advisory_xact_lock(hashtextextended(
             ${`subscription-refresh:${connectionId}`}, 0)) as acquired`;
-        expect(held!.acquired).toBe(false);
+        expect(free!.acquired).toBe(true);
         expect(settled).toBe(false);
         teardown.resolve();
         expect((await result).kind).toBe("fetch_error");
-        const [released] = await shared.admin<{ acquired: boolean }[]>`
-          select pg_try_advisory_xact_lock(hashtextextended(
-            ${`subscription-refresh:${connectionId}`}, 0)) as acquired`;
-        expect(released!.acquired).toBe(true);
         expect(await storedQuota(connectionId)).toBeNull();
       } finally {
         clearTimeout(watchdog);

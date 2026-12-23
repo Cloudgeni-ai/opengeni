@@ -120,9 +120,7 @@ export async function rotateSubscriptionCoreCredential(
           }
         },
         record: (settle, exchanged) =>
-          exchanged.kind === "rotated"
-            ? settle.persist(exchanged)
-            : settle.fail(exchanged.stored),
+          exchanged.kind === "rotated" ? settle.persist(exchanged) : settle.fail(exchanged.stored),
       },
     );
   } catch (error) {

@@ -21,19 +21,19 @@ import {
   CODEX_REFRESH_WINDOW_MS,
   CodexAppsCredentialUnavailable,
   CodexReloginRequired,
-  parseIdToken,
   refreshCodexToken,
 } from "@opengeni/codex";
-import { withCodexTokenDeadline } from "./codex-token-resolver";
+import { exchangeCodexTokens } from "./codex-token-resolver";
 import { rawRows, withRlsContext, type Database } from "./database";
 import { setSubscriptionAdministrationSubject } from "./subscription-core/account-administrator";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-crypto";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
 import {
-  persistSubscriptionCoreRefreshWithPlan,
-  resolveSubscriptionConnectionId,
-} from "./subscription-core-repository";
+  claimSubscriptionRefresh,
+  withSubscriptionRefreshLease,
+} from "./subscription-core/refresh-lease";
+import { resolveSubscriptionConnectionId } from "./subscription-core-repository";
 import {
   reserveSubscriptionCoreCodexAppsRequest,
   settleSubscriptionCoreCodexAppsRequest,
@@ -411,9 +411,9 @@ export type SubscriptionCoreCodexAppsDeps = {
 
 /**
  * Rotate the designated connection's refresh token: begin authorizes by the
- * designation and takes the per-connection advisory key, the rotated token is
- * persisted immediately after the provider returns, and a permanent OAuth
- * refusal marks the connection needs-relogin under the same authorization.
+ * designation and claims the connection's refresh lease, the rotated token is
+ * stored on that lease as soon as the provider returns, and a permanent OAuth
+ * refusal marks the connection needs-relogin the same way.
  */
 async function refreshAppsCredential(
   db: Database,
@@ -422,70 +422,55 @@ async function refreshAppsCredential(
   observedRefreshGeneration: number,
   deps: SubscriptionCoreCodexAppsDeps,
 ): Promise<AppsRefreshOutcome> {
-  const refresh = deps.refresh ?? refreshCodexToken;
-  const now = deps.now ?? (() => new Date());
-  return await withRlsContext(
-    db,
-    { accountId: target.accountId, workspaceId: target.workspaceId },
-    async (tx): Promise<AppsRefreshOutcome> => {
-      const [begun] = await rawRows<{
-        refresh_generation: number | string;
-        credential_encrypted: string;
-      }>(
-        tx,
-        sql`select refresh_generation, credential_encrypted
-          from opengeni_private.begin_subscription_codex_apps_refresh(
-            ${target.accountId}::uuid, ${target.workspaceId}::uuid, ${target.connectionId}::uuid)`,
-      );
-      if (!begun) return { kind: "unavailable" };
-      const generation = Number(begun.refresh_generation);
-      if (generation !== observedRefreshGeneration) return { kind: "superseded" };
-      try {
-        const tokens = decodeTokens(key, begun.credential_encrypted);
-        const next = await withCodexTokenDeadline(refresh(tokens.refreshToken));
-        const rotated = {
-          access_token: next.accessToken ?? tokens.accessToken,
-          refresh_token: next.refreshToken ?? tokens.refreshToken,
-          id_token: next.idToken ?? tokens.idToken,
-        };
-        // The plan the new token reports; an unreadable token keeps the
-        // recorded plan.
-        let planType: string | null = null;
-        try {
-          planType = next.idToken ? parseIdToken(next.idToken).planType : null;
-        } catch {
-          planType = null;
-        }
-        // Persist before any other fallible work, through the shared refresh
-        // writer: outside a chat turn, on the authorization begin minted.
-        const persisted = await persistSubscriptionCoreRefreshWithPlan(tx, {
-          provider: "codex",
-          accountId: target.accountId,
-          workspaceId: target.workspaceId,
-          sessionId: null,
-          turnId: null,
-          connectionId: target.connectionId,
-          expectedRefreshGeneration: generation,
-          credentialEncrypted: encryptEnvironmentValue(key, JSON.stringify(rotated)),
-          expiresAt: accessTokenExpiry(rotated.access_token),
-          lastRefreshAt: now(),
-          planType,
-        });
-        if (!persisted) return { kind: "superseded" };
-        return { kind: "refreshed", accessToken: rotated.access_token };
-      } catch (error) {
-        if (error instanceof CodexReloginRequired) {
-          await tx.execute(
-            sql`select opengeni_private.fail_subscription_codex_apps_refresh(
-                ${target.accountId}::uuid, ${target.workspaceId}::uuid,
-                ${target.connectionId}::uuid, ${generation}::bigint, ${error.message})`,
-          );
-          return { kind: "relogin", message: error.message };
-        }
-        return { kind: "error", error };
-      }
-    },
-  );
+  try {
+    const result = await withSubscriptionRefreshLease(
+      db,
+      { ...target, provider: "codex" },
+      observedRefreshGeneration,
+      (request) =>
+        withRlsContext(db, { accountId: target.accountId, workspaceId: target.workspaceId }, (tx) =>
+          claimSubscriptionRefresh(tx, request, async () => {
+            const [begun] = await rawRows<{
+              refresh_generation: number | string;
+              credential_encrypted: string;
+            }>(
+              tx,
+              sql`select refresh_generation, credential_encrypted
+                from opengeni_private.begin_subscription_codex_apps_refresh(
+                  ${target.accountId}::uuid, ${target.workspaceId}::uuid,
+                  ${target.connectionId}::uuid)`,
+            );
+            return begun
+              ? {
+                  refreshGeneration: Number(begun.refresh_generation),
+                  credentialEncrypted: begun.credential_encrypted,
+                }
+              : null;
+          }),
+        ),
+      {
+        exchange: async (credential, signal) =>
+          await exchangeCodexTokens(decodeTokens(key, credential.credentialEncrypted), signal, {
+            refresh: deps.refresh ?? refreshCodexToken,
+            encrypt: (plaintext) => encryptEnvironmentValue(key, plaintext),
+            ...(deps.now ? { now: deps.now } : {}),
+          }),
+        record: (settle, exchanged) =>
+          exchanged.kind === "rotated"
+            ? settle.persist(exchanged)
+            : settle.fail(exchanged.error.message),
+      },
+    );
+    if (result.status === "refused")
+      return { kind: result.reason === "changed" ? "superseded" : "unavailable" };
+    const { exchanged, recorded } = result;
+    if (exchanged.kind === "relogin") return { kind: "relogin", message: exchanged.error.message };
+    return recorded
+      ? { kind: "refreshed", accessToken: exchanged.accessToken }
+      : { kind: "superseded" };
+  } catch (error) {
+    return { kind: "error", error };
+  }
 }
 
 const appsRefreshFlights = new Map<string, Promise<AppsRefreshOutcome>>();
@@ -493,7 +478,7 @@ const appsRefreshFlights = new Map<string, Promise<AppsRefreshOutcome>>();
 /**
  * Bearer for the designated core connection: the stored token while fresh,
  * otherwise one refresh per connection and generation in this process (the
- * advisory key serializes other replicas).
+ * refresh lease serializes other replicas).
  */
 export function buildSubscriptionCoreCodexAppsTokenResolver(
   db: Database,

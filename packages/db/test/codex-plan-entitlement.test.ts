@@ -59,20 +59,19 @@ describe("token refresh plan observation", () => {
     };
     const d: CodexAuthDeps = {
       loadCredential: async () => current,
-      recordRefresh: async (_db, input) => {
-        events.push(`record:${input.planType}`);
-        current = { ...current, version: input.version + 1, planType: input.planType ?? null };
-        return true;
-      },
-      setStatus: async () => true,
       refresh: async () => ({ accessToken: "AC2", refreshToken: "RF2", idToken }),
       encrypt: () => "v1:enc",
       keyBytes: () => new Uint8Array(32),
-      withRefreshLock: async (lockedDb, _workspaceId, _credentialId, fn) => {
-        events.push("lock");
-        const value = await fn(lockedDb);
-        events.push("unlock");
-        return value;
+      withRefreshLease: async (_db, credential, work) => {
+        const exchanged = await work.exchange(new AbortController().signal);
+        const persist = async ({ planType }: { planType: string | null }) => {
+          events.push(`record:${planType}`);
+          current = { ...current, version: credential.version + 1, planType };
+          return true;
+        };
+        const recorded = await work.record({ persist, fail: async () => true }, exchanged);
+        events.push("committed");
+        return { status: "completed", recorded, exchanged };
       },
       onPlanExclusionRetired: async (_db, workspaceId, credentialId) => {
         events.push(`wake:${workspaceId}:${credentialId}`);
@@ -85,6 +84,6 @@ describe("token refresh plan observation", () => {
       "cred_wake",
       d,
     ).refresh();
-    expect(events).toEqual(["lock", "record:pro", "unlock", "wake:ws_wake:cred_wake"]);
+    expect(events).toEqual(["record:pro", "committed", "wake:ws_wake:cred_wake"]);
   });
 });

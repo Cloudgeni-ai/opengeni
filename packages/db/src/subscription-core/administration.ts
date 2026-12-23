@@ -30,6 +30,7 @@ import {
   subscriptionConnectionEffectiveStatus,
 } from "../subscription-core-repository";
 import { organizationAdministeredConnection, type SubscriptionCoreAccessAudit } from "./access";
+import { knowsSubscriptionRefreshLeases } from "./refresh-lease";
 import { auditSubscriptionCoreEnabledChange } from "./access-audit";
 import { SubscriptionCoreError } from "./errors";
 import {

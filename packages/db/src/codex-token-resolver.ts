@@ -7,15 +7,16 @@
 // the agent-turn.ts call site is unchanged.
 //
 // Why @opengeni/db is the right home: the resolver only orchestrates accessors
-// this package already owns (loadCodexCredentialForRun / recordCodexTokenRefresh /
-// setCodexCredentialStatus / encryptEnvironmentValue) plus pure @opengeni/codex
-// refresh helpers and the @opengeni/config key — keeping the refresh-CAS + RLS
-// invariants co-located with the rows they protect.
+// this package already owns (the credential row, its refresh lease,
+// encryptEnvironmentValue) plus pure @opengeni/codex refresh helpers and the
+// @opengeni/config key — keeping the lease + RLS invariants co-located with the
+// rows they protect.
 //
 // CROSS-PROCESS SAFETY: the process-module `inflight` map coalesces local callers,
-// while a Postgres advisory transaction lock serializes API/worker replicas. A
-// waiter re-reads after taking that lock and skips refresh when the version moved.
-// The existing (id,version) CAS remains the final stale-family write fence.
+// while the connection's refresh lease (subscription-core/refresh-lease.ts) lets one
+// API or worker replica ask the provider at a time, with no database connection
+// held meanwhile. A waiter re-reads the row and skips its refresh when the version
+// moved. The (id,version) compare-and-set remains the final stale-family fence.
 
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
 import {
@@ -32,6 +33,11 @@ import {
 import { encryptEnvironmentValue } from "./environment-crypto";
 import type { CodexPlanEntitlementExclusion } from "./codex-plan-entitlement";
 import type { Database } from "./database";
+import type {
+  RotatedSubscriptionCredential,
+  SubscriptionRefreshSettlement,
+  withSubscriptionRefreshLease,
+} from "./subscription-core/refresh-lease";
 
 export type CodexCredentialTokens = {
   accessToken: string;
@@ -84,22 +90,6 @@ export type CodexAccountUsageSnapshot = {
    * advances the revision and makes this observation stale.
    */
   clearQuotaCooldownRevision?: number;
-};
-
-type CodexCredentialRefreshInput = {
-  id: string;
-  version: number;
-  workspaceId: string;
-  credentialEncrypted: string;
-  expiresAt: Date | null;
-  lastRefreshAt: Date;
-  /** `chatgpt_plan_type` from a rotated id_token; omitted when none was returned. */
-  planType?: string | null;
-};
-
-type CodexCredentialStatusTarget = {
-  id: string;
-  version: number;
 };
 
 // Single-flight per CREDENTIAL INSTANCE (row id + version), process-module scope.
@@ -204,6 +194,53 @@ export async function withCodexTokenDeadline<T>(
   });
 }
 
+type ExchangedCodexTokens =
+  | ({ kind: "rotated"; accessToken: string } & RotatedSubscriptionCredential)
+  | { kind: "relogin"; error: CodexReloginRequired };
+
+/** One provider refresh, up to the values to store. Any other failure throws. */
+export async function exchangeCodexTokens(
+  tokens: CodexCredentialTokens,
+  signal: AbortSignal,
+  deps: {
+    refresh: typeof refreshCodexToken;
+    encrypt: (plaintext: string) => string;
+    now?: () => Date;
+  },
+): Promise<ExchangedCodexTokens> {
+  let next: Awaited<ReturnType<typeof refreshCodexToken>>;
+  try {
+    // Bounds injected refresh implementations that ignore abort signals too.
+    next = await withCodexTokenDeadline(deps.refresh(tokens.refreshToken), { signal });
+  } catch (error) {
+    if (error instanceof CodexReloginRequired) return { kind: "relogin", error };
+    throw error;
+  }
+  const accessToken = next.accessToken ?? tokens.accessToken;
+  // A rotated id_token carries the account's CURRENT ChatGPT plan; an
+  // unreadable one keeps the recorded plan and never costs the new tokens.
+  let planType: string | null = null;
+  try {
+    planType = next.idToken ? (parseIdToken(next.idToken).planType ?? null) : null;
+  } catch {
+    planType = null;
+  }
+  return {
+    kind: "rotated",
+    accessToken,
+    credentialEncrypted: deps.encrypt(
+      JSON.stringify({
+        access_token: accessToken,
+        refresh_token: next.refreshToken ?? tokens.refreshToken,
+        id_token: next.idToken ?? tokens.idToken,
+      }),
+    ),
+    expiresAt: accessTokenExpiry(accessToken),
+    refreshedAt: deps.now?.() ?? new Date(),
+    planType,
+  };
+}
+
 // Dependencies are injectable so the lifecycle logic (single-flight, staleness,
 // needs_relogin transition) is unit-testable without a database. Production uses
 // the root composition wrapper supplies the real db + codex functions.
@@ -214,23 +251,21 @@ export type CodexAuthDeps = {
     workspaceId: string,
     credentialId: string,
   ) => Promise<CodexCredentialForRun | null>;
-  recordRefresh: (db: Database, input: CodexCredentialRefreshInput) => Promise<boolean>;
-  setStatus: (
-    db: Database,
-    workspaceId: string,
-    status: "active" | "needs_relogin" | "error",
-    lastError: string | null,
-    target: CodexCredentialStatusTarget,
-  ) => Promise<boolean>;
   refresh: typeof refreshCodexToken;
   encrypt: typeof encryptEnvironmentValue;
   keyBytes: typeof environmentsEncryptionKeyBytes;
-  withRefreshLock: <T>(
+  /**
+   * `withSubscriptionRefreshLease` for the credential the caller loaded. It
+   * refuses when that version is no longer the stored one.
+   */
+  withRefreshLease: <R>(
     db: Database,
-    workspaceId: string,
-    credentialId: string,
-    fn: (lockedDb: Database) => Promise<T>,
-  ) => Promise<T>;
+    credential: Pick<CodexCredentialForRun, "id" | "version">,
+    work: {
+      exchange: (signal: AbortSignal) => Promise<R>;
+      record: (settle: SubscriptionRefreshSettlement, exchanged: R) => Promise<boolean>;
+    },
+  ) => ReturnType<typeof withSubscriptionRefreshLease<R>>;
   recordUsage?: (
     db: Database,
     workspaceId: string,
@@ -239,8 +274,8 @@ export type CodexAuthDeps = {
   ) => Promise<boolean>;
   /**
    * A token refresh observed a different plan on a credential that carried a
-   * plan exclusion, which that write retired. Called after the refresh lock is
-   * released so capacity waiters blocked by the exclusion can re-evaluate.
+   * plan exclusion, which that write retired. Called after the write
+   * committed so capacity waiters blocked by the exclusion can re-evaluate.
    */
   onPlanExclusionRetired?: (
     db: Database,
@@ -251,7 +286,7 @@ export type CodexAuthDeps = {
    * Separates local refresh single-flight between resolvers that load the same
    * row under different authorities (for example Codex Apps versus inference),
    * so one caller never adopts another authority's outcome. The database refresh
-   * lock still serializes them; the second re-reads the version and skips the
+   * lease still serializes them; the second re-reads the version and skips the
    * provider refresh.
    */
   refreshKeyScope?: string;
@@ -263,7 +298,7 @@ export function buildCodexTokenResolver(
   workspaceId: string,
   // The RESOLVED effective credential id (pin > workspace active), threaded from
   // the worker. A mid-turn switch loads a DIFFERENT row id, gets a distinct
-  // single-flight key, and the (id, version) CAS in recordCodexTokenRefresh writes
+  // single-flight key, and the (id, version) CAS of the refresh write matches
   // 0 rows against the now-inactive row — so a refresh racing a switch can never
   // clobber the newly-active account. The single-flight map needs zero change.
   credentialId: string,
@@ -280,81 +315,54 @@ export function buildCodexTokenResolver(
     planType: cred.planType,
   });
 
-  // Credentials whose refresh just retired a plan exclusion; drained after the
-  // refresh lock is released (see onPlanExclusionRetired).
-  const planExclusionRetired = new Set<string>();
   const performRefresh = async (
-    refreshDb: Database,
     cred: CodexCredentialForRun,
   ): Promise<CodexCredentialTokenSnapshot> => {
-    try {
-      // Bound even injected/custom refresh implementations that ignore abort
-      // signals. The provider client has its own AbortController timeout; this
-      // outer fence ensures the DB advisory transaction cannot be held forever.
-      const next = await withCodexTokenDeadline(deps.refresh(cred.tokens.refreshToken));
-      const tokens = {
-        access_token: next.accessToken ?? cred.tokens.accessToken,
-        refresh_token: next.refreshToken ?? cred.tokens.refreshToken,
-        id_token: next.idToken ?? cred.tokens.idToken,
-      };
-      const key = deps.keyBytes(settings);
-      if (!key) {
-        throw new Error("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured");
-      }
-      // A rotated id_token carries the account's CURRENT ChatGPT plan. Persist
-      // it with the tokens so a plan change is visible without a reconnect.
-      const refreshedPlanType = next.idToken ? parseIdToken(next.idToken).planType : null;
-      // Compare-and-set on the loaded (id, version): if a disconnect→reconnect
-      // replaced the row mid-refresh, this writes 0 rows and we must NOT clobber
-      // the new credential with our now-defunct rotated tokens.
-      const persisted = await deps.recordRefresh(refreshDb, {
-        id: cred.id,
-        version: cred.version,
-        workspaceId,
-        credentialEncrypted: deps.encrypt(key, JSON.stringify(tokens)),
-        expiresAt: accessTokenExpiry(tokens.access_token),
-        lastRefreshAt: new Date(),
-        ...(refreshedPlanType ? { planType: refreshedPlanType } : {}),
-      });
-      if (!persisted) {
-        // The row changed under us. Our rotated tokens belong to a stale family;
-        // fall back to whatever is connected NOW (a reconnect leaves an active
-        // row). If nothing active remains, a relogin is genuinely required.
-        const current = await deps.loadCredential(refreshDb, settings, workspaceId, credentialId);
-        if (current && current.status === "active") {
-          return snapshot(current);
-        }
-        throw new CodexReloginRequired(
-          "Codex credential changed during token refresh; reconnect required.",
-        );
-      }
-      if (
-        refreshedPlanType &&
-        cred.planEntitlementExclusion &&
-        (cred.planType ?? "").toLowerCase() !== refreshedPlanType.toLowerCase()
-      ) {
-        planExclusionRetired.add(cred.id);
-      }
-      return {
-        accessToken: tokens.access_token,
-        chatgptAccountId: cred.chatgptAccountId,
-        isFedramp: cred.isFedramp,
-        credentialVersion: cred.version + 1,
-        planType: refreshedPlanType ?? cred.planType,
-      };
-    } catch (error) {
-      if (error instanceof CodexReloginRequired) {
-        // Stamp needs_relogin ONLY if the row we refreshed is STILL current
-        // (compare-and-set on the loaded id+version). A relogin triggered by the
-        // OLD token family must never stamp needs_relogin onto a freshly
-        // reconnected credential.
-        await deps.setStatus(refreshDb, workspaceId, "needs_relogin", error.message, {
-          id: cred.id,
-          version: cred.version,
-        });
-      }
-      throw error;
+    const key = deps.keyBytes(settings);
+    if (!key) {
+      throw new Error("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured");
     }
+    const result = await deps.withRefreshLease(db, cred, {
+      exchange: (signal) =>
+        exchangeCodexTokens(cred.tokens, signal, {
+          refresh: deps.refresh,
+          encrypt: (plaintext) => deps.encrypt(key, plaintext),
+        }),
+      // Both writes compare the loaded (id, version): a credential from a
+      // disconnect→reconnect mid-refresh is neither overwritten with our
+      // now-defunct tokens nor marked needs_relogin for the old family.
+      record: (settle, exchanged) =>
+        exchanged.kind === "rotated"
+          ? settle.persist(exchanged)
+          : settle.fail(exchanged.error.message),
+    });
+    if (result.status === "completed" && result.exchanged.kind === "relogin")
+      throw result.exchanged.error;
+    if (result.status === "refused" || !result.recorded || result.exchanged.kind !== "rotated") {
+      // The row changed before or under us. Fall back to whatever is connected
+      // NOW (another refresh or a reconnect leaves an active row). If nothing
+      // active remains, a relogin is genuinely required.
+      const current = await deps.loadCredential(db, settings, workspaceId, credentialId);
+      if (current?.status === "active") return snapshot(current);
+      throw new CodexReloginRequired(
+        "Codex credential changed during token refresh; reconnect required.",
+      );
+    }
+    const { accessToken, planType } = result.exchanged;
+    if (
+      planType &&
+      cred.planEntitlementExclusion &&
+      (cred.planType ?? "").toLowerCase() !== planType.toLowerCase()
+    ) {
+      await deps.onPlanExclusionRetired?.(db, workspaceId, cred.id).catch(() => undefined);
+    }
+    return {
+      accessToken,
+      chatgptAccountId: cred.chatgptAccountId,
+      isFedramp: cred.isFedramp,
+      credentialVersion: cred.version + 1,
+      planType: planType ?? cred.planType,
+    };
   };
 
   // ALL refreshes — whether proactive or a 401 retry — coalesce locally and then
@@ -365,40 +373,11 @@ export function buildCodexTokenResolver(
     if (existing) {
       return existing;
     }
-    const promise = deps
-      .withRefreshLock(db, workspaceId, credentialId, async (lockedDb) => {
-        try {
-          const current = await deps.loadCredential(lockedDb, settings, workspaceId, credentialId);
-          if (!current || current.status !== "active") {
-            throw new CodexReloginRequired(
-              "Codex credential became unavailable while waiting to refresh.",
-            );
-          }
-          if (current.version !== cred.version) {
-            return { ok: true as const, value: snapshot(current) };
-          }
-          return { ok: true as const, value: await performRefresh(lockedDb, current) };
-        } catch (error) {
-          // withCodexCredentialRefreshLock uses an advisory TRANSACTION lock.
-          // performRefresh may persist `needs_relogin` before surfacing a
-          // permanent OAuth failure; throwing from this callback would roll that
-          // status write back with the outer transaction. Return the failure so
-          // the transaction commits, then rethrow after the lock is released.
-          return { ok: false as const, error };
-        }
-      })
-      .then(async (outcome) => {
-        if (planExclusionRetired.delete(cred.id)) {
-          await deps.onPlanExclusionRetired?.(db, workspaceId, cred.id).catch(() => undefined);
-        }
-        if (!outcome.ok) throw outcome.error;
-        return outcome.value;
-      })
-      .finally(() => {
-        if (inflight.get(key) === promise) {
-          inflight.delete(key);
-        }
-      });
+    const promise = performRefresh(cred).finally(() => {
+      if (inflight.get(key) === promise) {
+        inflight.delete(key);
+      }
+    });
     inflight.set(key, promise);
     return promise;
   };

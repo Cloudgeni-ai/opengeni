@@ -48,6 +48,7 @@ import {
   type SubscriptionCoreWake,
 } from "./administration";
 import { organizationAdministeredConnection } from "./access";
+import { knowsSubscriptionRefreshLeases } from "./refresh-lease";
 import {
   subscriptionCoreConnectionKind,
   subscriptionCoreProviderId,

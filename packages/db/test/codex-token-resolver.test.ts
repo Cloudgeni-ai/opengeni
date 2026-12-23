@@ -99,12 +99,18 @@ function staleCredential(): CodexCredentialForRun {
 function fakeAuthDeps(overrides: Partial<CodexAuthDeps>): CodexAuthDeps {
   return {
     loadCredential: async () => staleCredential(),
-    recordRefresh: async () => true,
-    setStatus: async () => true,
     refresh: async () => ({ accessToken: "fresh-access", refreshToken: "refresh-2" }),
     encrypt: () => "encrypted",
     keyBytes: () => Buffer.alloc(32, 1),
-    withRefreshLock: async (lockedDb, _workspaceId, _credentialId, fn) => await fn(lockedDb),
+    withRefreshLease: async (_db, _credential, work) => {
+      const exchanged = await work.exchange(new AbortController().signal);
+      const settle = { persist: async () => true, fail: async () => true };
+      return {
+        status: "completed",
+        recorded: await work.record(settle, exchanged),
+        exchanged,
+      };
+    },
     ...overrides,
   };
 }
@@ -122,15 +128,15 @@ describe("buildCodexTokenResolver refresh single-flight", () => {
       "credential-shared",
       fakeAuthDeps({
         refreshKeyScope: "codex_apps",
-        // The designation disappears while the Apps refresh waits for the lock.
+        // The designation disappears while the Apps refresh waits for the lease.
         loadCredential: async () => {
           appsLoads += 1;
           if (appsLoads > 1) throw new Error("designated Apps credential unavailable");
           return staleCredential();
         },
-        withRefreshLock: async (lockedDb, _workspaceId, _credentialId, fn) => {
+        withRefreshLease: async () => {
           await appsLock.promise;
-          return await fn(lockedDb);
+          return { status: "refused", reason: "changed" };
         },
       }),
     );

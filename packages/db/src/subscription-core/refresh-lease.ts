@@ -143,9 +143,7 @@ export async function withSubscriptionRefreshLease<R>(
     // A newer credential cleared the lease already.
     release: async (lease, outcome) => {
       if (outcome === "superseded") return;
-      await settling(lease, (tx) =>
-        releaseSubscriptionCoreRefresh(tx, { ...target, workspaceId }),
-      );
+      await settling(lease, (tx) => releaseSubscriptionCoreRefresh(tx, { ...target, workspaceId }));
     },
   });
 }

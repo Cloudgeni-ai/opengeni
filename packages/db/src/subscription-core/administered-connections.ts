@@ -167,7 +167,10 @@ type Access = {
   /** The connection's credential row (null: not visible to this scope). */
   credentialRow(tx: Database): Promise<SubscriptionCoreConnectionCredentialRow | null>;
   /** Claim the connection's refresh lease under the scope's authority. */
-  claim(tx: Database, request: SubscriptionRefreshClaimRequest): Promise<SubscriptionRefreshClaimOutcome>;
+  claim(
+    tx: Database,
+    request: SubscriptionRefreshClaimRequest,
+  ): Promise<SubscriptionRefreshClaimOutcome>;
   /** Record one usage observation, fenced on the refresh generation. */
   record(
     tx: Database,
@@ -413,42 +416,42 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
               throw new Error("The connection changed before its provider read");
           });
           if (!admitted) throw new Error("The connection is no longer readable here");
-            controller.signal.throwIfAborted();
-            let complete = false;
-            let teardown: Promise<void> = Promise.resolve();
-            const onAbort = () => {
-              teardown = Promise.resolve().then(() => abortAndJoin?.(controller.signal));
-              // Observe immediately, but keep the original promise: rejection
-              // is not quiescence and must reach the awaited custody exit.
-              void teardown.catch(() => undefined);
-            };
-            controller.signal.addEventListener("abort", onAbort, { once: true });
-            try {
-              const response = await fetchImpl(url, {
-                ...init,
-                redirect: "error",
-                signal: controller.signal,
-              });
-              const body = await readBounded(response, controller.signal);
-              complete = true;
-              return new Response(body, {
-                status: response.status,
-                statusText: response.statusText,
-                headers: response.headers,
-              });
-            } finally {
-              if (!complete) {
-                if (!controller.signal.aborted)
-                  controller.abort(new Error("The provider read did not complete"));
-                // Return only after an injected transport has joined its
-                // local work for this request.
-              }
-              try {
-                await teardown;
-              } finally {
-                controller.signal.removeEventListener("abort", onAbort);
-              }
+          controller.signal.throwIfAborted();
+          let complete = false;
+          let teardown: Promise<void> = Promise.resolve();
+          const onAbort = () => {
+            teardown = Promise.resolve().then(() => abortAndJoin?.(controller.signal));
+            // Observe immediately, but keep the original promise: rejection
+            // is not quiescence and must reach the awaited custody exit.
+            void teardown.catch(() => undefined);
+          };
+          controller.signal.addEventListener("abort", onAbort, { once: true });
+          try {
+            const response = await fetchImpl(url, {
+              ...init,
+              redirect: "error",
+              signal: controller.signal,
+            });
+            const body = await readBounded(response, controller.signal);
+            complete = true;
+            return new Response(body, {
+              status: response.status,
+              statusText: response.statusText,
+              headers: response.headers,
+            });
+          } finally {
+            if (!complete) {
+              if (!controller.signal.aborted)
+                controller.abort(new Error("The provider read did not complete"));
+              // Return only after an injected transport has joined its
+              // local work for this request.
             }
+            try {
+              await teardown;
+            } finally {
+              controller.signal.removeEventListener("abort", onAbort);
+            }
+          }
         } finally {
           clearTimeout(timer);
           callerSignal?.removeEventListener("abort", abort);

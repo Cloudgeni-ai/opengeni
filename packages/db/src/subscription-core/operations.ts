@@ -20,7 +20,7 @@
  *
  * Each operation holds its own `subscription_operation_leases` row, fenced on
  * the exact operation id, attempt, holder and generation; it never touches
- * the chat-turn lease. Every refresh takes the per-connection advisory key
+ * the chat-turn lease. Every refresh claims the per-connection refresh lease
  * shared with chat refresh.
  */
 import { sql } from "drizzle-orm";
@@ -61,7 +61,6 @@ import {
 
 import {
   acquireSubscriptionOperationLease,
-  persistSubscriptionCoreRefreshWithPlan,
   releaseSubscriptionOperationLease,
   renewSubscriptionOperationLease,
   resolveSubscriptionConnectionId,
@@ -69,6 +68,7 @@ import {
   type SubscriptionOperationLeaseIdentity,
 } from "../subscription-core-repository";
 import { decodeSubscriptionQuota } from "./quota-codec";
+import { claimSubscriptionRefresh } from "./refresh-lease";
 
 const CORE_SUBSCRIPTION_SUBJECT = "service:subscription-core";
 

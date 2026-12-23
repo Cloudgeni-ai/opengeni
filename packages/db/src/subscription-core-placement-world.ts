@@ -36,6 +36,11 @@ import {
   subscriptionCoreProviderId,
   type SubscriptionCoreProvider,
 } from "./subscription-core/provider";
+import {
+  claimSubscriptionRefresh,
+  type SubscriptionRefreshClaimOutcome,
+  type SubscriptionRefreshClaimRequest,
+} from "./subscription-core/refresh-lease";
 
 const CORE_SUBSCRIPTION_SUBJECT = "service:subscription-core";
 
@@ -494,46 +499,46 @@ async function withSubscriptionCoreTurnRefresh<T>(
     });
     if (!leaseIsCurrent) return { status: "lease_lost" } as const;
     const begun = await operation(tx, async () => {
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(
         hashtextextended(${`subscription-refresh:${request.connectionId}`}, 0)
       )`,
-    );
-    const leaseStillCurrent = await assertSubscriptionTurnLeaseCurrent(tx, {
-      accountId: request.accountId,
-      workspaceId: request.workspaceId,
-      sessionId: request.sessionId,
-      turnId: request.turnId,
-      provider: providerId,
-      connectionId: request.connectionId,
-      holderId: request.holderId,
-      generation: request.generation,
-    });
-    if (!leaseStillCurrent) {
-      leaseLost = true;
-      return null;
-    }
-    const [credential] = await rawRows<{
-      refresh_generation: number | string;
-      credential_encrypted: string;
-      expires_at: Date | string | null;
-    }>(
-      tx,
-      sql`select refresh_generation, credential_encrypted, expires_at
+      );
+      const leaseStillCurrent = await assertSubscriptionTurnLeaseCurrent(tx, {
+        accountId: request.accountId,
+        workspaceId: request.workspaceId,
+        sessionId: request.sessionId,
+        turnId: request.turnId,
+        provider: providerId,
+        connectionId: request.connectionId,
+        holderId: request.holderId,
+        generation: request.generation,
+      });
+      if (!leaseStillCurrent) {
+        leaseLost = true;
+        return null;
+      }
+      const [credential] = await rawRows<{
+        refresh_generation: number | string;
+        credential_encrypted: string;
+        expires_at: Date | string | null;
+      }>(
+        tx,
+        sql`select refresh_generation, credential_encrypted, expires_at
         from opengeni_private.begin_subscription_core_refresh(${providerId},
           ${request.accountId}::uuid, ${request.workspaceId}::uuid,
           ${request.sessionId}::uuid, ${request.turnId}::uuid,
           ${request.sessionOwnerSubjectId}, ${request.initiatingHumanSubjectId},
           ${request.connectionId}::uuid, ${request.holderId}, ${request.generation}::bigint
         )`,
-    );
-    return credential
-      ? {
-          refreshGeneration: Number(credential.refresh_generation),
-          credentialEncrypted: credential.credential_encrypted,
-          expiresAt: credential.expires_at === null ? null : new Date(credential.expires_at),
-        }
-      : null;
+      );
+      return credential
+        ? {
+            refreshGeneration: Number(credential.refresh_generation),
+            credentialEncrypted: credential.credential_encrypted,
+            expiresAt: credential.expires_at === null ? null : new Date(credential.expires_at),
+          }
+        : null;
     });
     return leaseLost ? ({ status: "lease_lost" } as const) : begun;
   });
