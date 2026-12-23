@@ -5,7 +5,7 @@
 -- each call read and sorted every image the workspace keeps to queue one of
 -- them. With 140,000 images that took 390 ms and 100,000 buffers.
 --
--- It now takes the images one by one from the index 2162 builds, in the same
+-- It now takes the images one by one from the index 2164 builds, in the same
 -- order: by expiry, and one without an expiry as if it expired 30 days after
 -- it was ready. The 30 days are counted in UTC so that the index expression is
 -- immutable; the function must repeat that expression exactly to use the
