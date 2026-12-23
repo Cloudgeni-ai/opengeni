@@ -4,6 +4,7 @@ import {
   agentEditableBy,
   agentManageableBy,
   agentViewerCanMakePrivate,
+  agentVisibleTo,
   type AgentViewer,
 } from "../src/domain/agents";
 
@@ -60,5 +61,13 @@ describe("agent edit access", () => {
   test("a missing setting reads as creator and admins", () => {
     const { editAccess: _ignored, ...legacy } = agent("everyone");
     expect(agentEditableBy(member, legacy)).toBe(false);
+  });
+
+  test("work that goes on after the owner left doesn't see their Only me agent, only shared ones", () => {
+    const leftover: AgentViewer = { ...creator, privateSubject: null };
+    expect(agentVisibleTo(creator, agent("everyone", "private"))).toBe(true);
+    expect(agentVisibleTo(leftover, agent("everyone", "private"))).toBe(false);
+    expect(agentManageableBy(leftover, agent("everyone", "private"))).toBe(false);
+    expect(agentVisibleTo(leftover, agent("everyone"))).toBe(true);
   });
 });

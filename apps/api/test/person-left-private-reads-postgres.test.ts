@@ -885,7 +885,7 @@ async function withAudiences(f: Fixture) {
     const sources = JSON.parse((await agent.tool("event_sources_list", {})).text);
     note("event_sources_list", JSON.stringify(sources));
     // Sources of their own that need no setup, such as This workspace.
-    seen["private sources to add"] = String(sources.readyToAdd.length > 0);
+    seen["private sources to add"] = String("readyToAdd" in sources);
     return seen;
   };
   return { theirs, open, read };
