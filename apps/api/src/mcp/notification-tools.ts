@@ -209,6 +209,61 @@ export function agentNotificationKey(key: string): string {
   return parsed;
 }
 
+const notifyUserInput = {
+  title: z.string().trim().min(1).max(NOTIFICATION_TITLE_MAX_CHARS),
+  subtitle: z.string().trim().max(NOTIFICATION_SUBTITLE_MAX_CHARS).optional(),
+  message: z.string().trim().max(NOTIFICATION_BODY_MAX_CHARS).default(""),
+  facts: z
+    .array(
+      z.object({
+        label: z.string().trim().min(1).max(NOTIFICATION_FACT_LABEL_MAX_CHARS),
+        value: z.string().trim().min(1).max(NOTIFICATION_FACT_VALUE_MAX_CHARS),
+      }),
+    )
+    .max(NOTIFICATION_FACTS_MAX)
+    .optional(),
+  link: z
+    .object({
+      url: z.string().trim().max(2000).describe("An https URL outside this session."),
+      label: z.string().trim().min(1).max(NOTIFICATION_LINK_LABEL_MAX_CHARS),
+    })
+    .optional(),
+  key: z
+    .string()
+    .max(120)
+    .optional()
+    .describe("Stable id for this notification, e.g. 'migration' or 'report-ready'."),
+  urgency: z.enum(["normal", "time_sensitive"]).default("normal"),
+  recipient: z
+    .string()
+    .trim()
+    .min(1)
+    .max(320)
+    .optional()
+    .describe(
+      "Another workspace member to notify, by person id, email or name. Omit to notify the person you work for.",
+    ),
+};
+
+const notificationWithdrawInput = {
+  key: z.string().min(1).max(120),
+  recipient: z.string().trim().min(1).max(320).optional(),
+};
+
+const inboxTidyInput = {
+  dismissItemIds: z.array(z.string().uuid()).max(50).default([]),
+  snooze: z
+    .array(
+      z.object({
+        itemId: z.string().uuid(),
+        until: z.string().datetime({ offset: true }).describe("ISO time to hide the item until"),
+      }),
+    )
+    .max(50)
+    .default([]),
+  unsnoozeItemIds: z.array(z.string().uuid()).max(50).default([]),
+};
+
 export function registerNotificationTools(input: RegisterNotificationToolsInput): void {
   const { server, deps, grant, sessionId, authorize, attempt, json } = input;
 
@@ -242,41 +297,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         "Give each notification a stable key: posting the same key again updates it in place without a new alert (for progress such as '7 of 10 done'). urgency time_sensitive breaks through Focus on their phone; use it only for what cannot wait. Withdraw it with notification_withdraw when it no longer applies.",
         "recipient (optional): notify another member of this workspace instead, by their person id (as another tool result gave it), email or name. They see who it came from (the person this session works for). It only reaches people who allow other members' agents to notify them; otherwise you get an error saying so. Don't retry then: tell the person you work for.",
       ].join(" "),
-      inputSchema: {
-        title: z.string().trim().min(1).max(NOTIFICATION_TITLE_MAX_CHARS),
-        subtitle: z.string().trim().max(NOTIFICATION_SUBTITLE_MAX_CHARS).optional(),
-        message: z.string().trim().max(NOTIFICATION_BODY_MAX_CHARS).default(""),
-        facts: z
-          .array(
-            z.object({
-              label: z.string().trim().min(1).max(NOTIFICATION_FACT_LABEL_MAX_CHARS),
-              value: z.string().trim().min(1).max(NOTIFICATION_FACT_VALUE_MAX_CHARS),
-            }),
-          )
-          .max(NOTIFICATION_FACTS_MAX)
-          .optional(),
-        link: z
-          .object({
-            url: z.string().trim().max(2000).describe("An https URL outside this session."),
-            label: z.string().trim().min(1).max(NOTIFICATION_LINK_LABEL_MAX_CHARS),
-          })
-          .optional(),
-        key: z
-          .string()
-          .max(120)
-          .optional()
-          .describe("Stable id for this notification, e.g. 'migration' or 'report-ready'."),
-        urgency: z.enum(["normal", "time_sensitive"]).default("normal"),
-        recipient: z
-          .string()
-          .trim()
-          .min(1)
-          .max(320)
-          .optional()
-          .describe(
-            "Another workspace member to notify, by person id, email or name. Omit to notify the person you work for.",
-          ),
-      },
+      inputSchema: notifyUserInput,
     },
     async ({ title, subtitle, message, facts, link, key, urgency, recipient }) => {
       await authorize();
@@ -391,10 +412,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
     {
       description:
         "Withdraw a notification this session posted (by its key) once it no longer applies, for example when you are no longer blocked. It leaves the inbox and phone of everyone it reached; pass recipient to withdraw only the copy sent to that member.",
-      inputSchema: {
-        key: z.string().min(1).max(120),
-        recipient: z.string().trim().min(1).max(320).optional(),
-      },
+      inputSchema: notificationWithdrawInput,
     },
     async ({ key, recipient }) => {
       await authorize();
@@ -418,22 +436,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
     {
       description:
         "See and look after the inbox of the person this session works for. Lists the open items you may manage: by default the agent notifications from this session and sessions under it; every session's notifications when the person lets any agent tidy; and, when the person gives agents full access, every open item (questions, approvals, paused goals, replies and notifications) with its session, so you can keep them up to date. Pass dismissItemIds to dismiss items that are done, stale or duplicated, snooze to hide items until a time, and unsnoozeItemIds to bring snoozed ones back. Dismissing a question or approval only clears it from the inbox; its session still waits. Never answer a question or decide an approval for the person: tell them, and they settle it.",
-      inputSchema: {
-        dismissItemIds: z.array(z.string().uuid()).max(50).default([]),
-        snooze: z
-          .array(
-            z.object({
-              itemId: z.string().uuid(),
-              until: z
-                .string()
-                .datetime({ offset: true })
-                .describe("ISO time to hide the item until"),
-            }),
-          )
-          .max(50)
-          .default([]),
-        unsnoozeItemIds: z.array(z.string().uuid()).max(50).default([]),
-      },
+      inputSchema: inboxTidyInput,
     },
     async ({ dismissItemIds, snooze, unsnoozeItemIds }) => {
       await authorize();

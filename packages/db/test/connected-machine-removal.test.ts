@@ -521,7 +521,9 @@ describe("connected machine removal lifecycle", () => {
       }[]
     >`
       select id, status, active_turn_id, queue_version, queue_head_position,
-             queue_tail_position, last_sequence
+             queue_tail_position,
+             (select c.last_sequence from session_event_cursors c where c.session_id = sessions.id)
+               as last_sequence
       from sessions where id = ${session.id}`;
     const removedAfterTurn = await removeEnrollment(db, {
       accountId,
@@ -552,7 +554,9 @@ describe("connected machine removal lifecycle", () => {
       }[]
     >`
       select id, active_sandbox_id, active_epoch, sandbox_backend, status, active_turn_id,
-             queue_version, queue_head_position, queue_tail_position, last_sequence
+             queue_version, queue_head_position, queue_tail_position,
+             (select c.last_sequence from session_event_cursors c where c.session_id = sessions.id)
+               as last_sequence
       from sessions where id in (${session.id}, ${secondSession.id}) order by created_at, id`;
     expect(movedSessions.map((row) => [row.id, row.active_sandbox_id, row.active_epoch])).toEqual([
       [session.id, null, routed.pointer!.activeEpoch + 1],

@@ -6,7 +6,6 @@ import {
   compareXaiClientVersions,
   currentXaiClientVersion,
   fetchXaiSubscriptionQuota,
-  fetchXaiVerifiedIdentity,
   generateXaiSubscriptionImage,
   getXaiSubscriptionVideoStatus,
   isXaiSubscriptionTransportError,
@@ -235,10 +234,6 @@ describe("every other SuperGrok request", () => {
       run: (fetch) => pollXaiDeviceCode({ deviceCode: "device", intervalSeconds: 5 }, { fetch }),
     },
     "token refresh": { accepted: token, run: (fetch) => refreshXaiToken("r", { fetch }) },
-    identity: {
-      accepted: { sub: "user-1" },
-      run: (fetch) => fetchXaiVerifiedIdentity("a", { fetch }),
-    },
     image: {
       accepted: { data: [{ b64_json: "/9j/2Q==" }] },
       run: (fetch) => generateXaiSubscriptionImage({ prompt: "a sphere", ...auth, fetch }),
