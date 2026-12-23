@@ -72,9 +72,6 @@ function decodeWorkspacePageCursor(cursor: string): { createdAt: string; id: str
   return { createdAt: value[0], id: value[1] };
 }
 
-const ORGANIZATION_WORKSPACE_PAGE_ROUTINE =
-  "opengeni_private.list_organization_workspace_page_v1(uuid,timestamptz,uuid,uuid[],integer)";
-
 /**
  * One page of workspaces, newest first (creation time, then id), with an
  * opaque cursor for the next page. Only the page's rows are projected, so a
@@ -120,43 +117,28 @@ export async function listWorkspacePage(
       db,
       { accountId: source.accountId, workspaceId: null },
       async (scopedDb) => {
-        // A separate statement: EXECUTE is checked when a statement starts.
-        const [page] = await rawRows<{ granted: boolean | null }>(
-          scopedDb,
-          sql`select has_function_privilege(to_regprocedure(${ORGANIZATION_WORKSPACE_PAGE_ROUTINE})::oid, 'EXECUTE')
-            as granted`,
-        );
-        // Migration 1917 creates the page capability withheld; a later
-        // migration grants it. Until then each page reads the inventory.
-        const inventory =
-          page?.granted === true
-            ? sql`${workspaces.id} in (
-                select workspace_id from opengeni_private.list_organization_workspace_page_v1(
-                  ${source.accountId}::uuid,
-                  ${after?.createdAt ?? null}::timestamptz,
-                  ${after?.id ?? null}::uuid,
-                  ${
-                    scope
-                      ? sql`array[${sql.join(
-                          scope.map((id) => sql`${id}::uuid`),
-                          sql`, `,
-                        )}]::uuid[]`
-                      : sql`null::uuid[]`
-                  },
-                  ${limit + 1}::integer
-                )
-              )`
-            : and(
-                sql`${workspaces.id} in (
-                  select workspace_id from list_organization_workspace_ids(${source.accountId}::uuid)
-                )`,
-                scope ? inArray(workspaces.id, scope) : undefined,
-                keyset,
-              );
+        // The owner routine reads only its page and leaves out members'
+        // personal workspaces, which row security shows this scope.
+        const page = sql`${workspaces.id} in (
+          select workspace_id from opengeni_private.list_organization_workspace_page_v1(
+            ${source.accountId}::uuid,
+            ${after?.createdAt ?? null}::timestamptz,
+            ${after?.id ?? null}::uuid,
+            ${
+              scope
+                ? sql`array[${sql.join(
+                    scope.map((id) => sql`${id}::uuid`),
+                    sql`, `,
+                  )}]::uuid[]`
+                : sql`null::uuid[]`
+            },
+            ${limit + 1}::integer
+          )
+        )`;
         return await scopedDb
           .select({ workspace: workspaces, cursorCreatedAt })
           .from(workspaces)
-          .where(and(eq(workspaces.accountId, source.accountId), inventory))
+          .where(and(eq(workspaces.accountId, source.accountId), page))
           .orderBy(...order)
           .limit(limit + 1);
       },

@@ -23,6 +23,9 @@ import type {
 } from "../workspace-state";
 import { WorkspaceEventsApi } from "./workspace-events";
 
+/** The largest page the API returns. */
+const WORKSPACE_LIST_PAGE_SIZE = 200;
+
 /** A workspace list page; an older API's historical array is its whole list. */
 function workspaceListPage(
   response: WorkspaceListPage | Workspace[],
@@ -42,13 +45,26 @@ function workspaceListPage(
 /** Workspaces, their settings and their members. @internal */
 export class WorkspacesApi extends WorkspaceEventsApi {
   /**
-   * Every workspace the caller can read, in one request. It reads the
-   * complete list rather than following pages: until the database grants the
-   * bounded organization page (migration 1917), each organization page reads
-   * the whole inventory, so paging the whole list would multiply that work.
+   * Every workspace the caller can read, newest first. It follows the bounded
+   * pages, so no single request reads the whole list. An API that answers
+   * with its complete array, on the first page or later while its replicas
+   * are being replaced, has given the whole answer.
    */
   async listWorkspaces(): Promise<Workspace[]> {
-    return await this.requestJson<Workspace[]>("GET", "/v1/workspaces");
+    const workspaces = new Map<string, Workspace>();
+    let cursor: string | null = null;
+    do {
+      const response: WorkspaceListPage | Workspace[] = await this.requestWorkspaceList({
+        limit: WORKSPACE_LIST_PAGE_SIZE,
+        ...(cursor ? { cursor } : {}),
+      });
+      if (Array.isArray(response)) return response;
+      const page = workspaceListPage(response, undefined);
+      for (const workspace of page.workspaces) workspaces.set(workspace.id, workspace);
+      if (page.nextCursor === cursor) break;
+      cursor = page.nextCursor;
+    } while (cursor);
+    return [...workspaces.values()];
   }
 
   /**
@@ -56,17 +72,20 @@ export class WorkspacesApi extends WorkspaceEventsApi {
    * API answers with its complete list as a single page.
    */
   async listWorkspacesPage(options: WorkspaceListPageOptions = {}): Promise<WorkspaceListPage> {
+    return workspaceListPage(await this.requestWorkspaceList(options), options.cursor);
+  }
+
+  private async requestWorkspaceList(
+    options: WorkspaceListPageOptions,
+  ): Promise<WorkspaceListPage | Workspace[]> {
     const query: Record<string, string> = { view: "page" };
     if (options.limit !== undefined) query.limit = String(options.limit);
     if (options.cursor !== undefined) query.cursor = options.cursor;
-    return workspaceListPage(
-      await this.requestJson<WorkspaceListPage | Workspace[]>(
-        "GET",
-        "/v1/workspaces",
-        undefined,
-        query,
-      ),
-      options.cursor,
+    return await this.requestJson<WorkspaceListPage | Workspace[]>(
+      "GET",
+      "/v1/workspaces",
+      undefined,
+      query,
     );
   }
 
