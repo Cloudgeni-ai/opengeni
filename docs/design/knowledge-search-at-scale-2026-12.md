@@ -603,13 +603,17 @@ show a lower similarity than exact search gives it.)
 
 ### Keyword retrieval
 
-- Replace `ts_rank_cd(search_vector, q) > 0` in `candidate_rows` with a semi-join on
-  `knowledge_entry_search` filtered by `search_vector @@ q`, which the planner serves
-  with a bitmap scan of the existing GIN index, and keep `ts_rank_cd(...) > 0` as a
-  recheck on the matches. Measured at 100,000 chunks: 1.3 to 3 ms against 86 to 193
-  ms. The one semantic difference is that `@@` respects negation and phrase operators
-  (`-word`, `"a b"`), which a rank above zero does not; a query `deploy -staging`
-  stops returning entries that contain `staging`. This is a fix; tests should pin it.
+- On the bounded retrieval path, use the existing GIN index to find keyword
+  candidates with `search_vector @@ q_retrieval` (a bitmap scan), then rank the
+  authorized matches. The prototype measured 1.3 to 3 ms at 100,000 chunks for this
+  keyword retrieval shape, against 86 to 193 ms for the rank-first keyword shape.
+  This predicate does not apply to the shared `candidate_rows` or to exact hybrid
+  scoring. `@@` respects negation, which a rank above zero does not: for
+  `deploy -staging` the keyword retriever does not return an entry reading
+  `deploy staging`, but such an entry can still enter the window through the vector
+  retriever, and the exact path returns it as today
+  ([The read pipeline](#the-read-pipeline)). Keyword mode without
+  `"keywordRanking": 2` keeps its rank-above-zero predicate, as step 1 shipped it.
 - **Common terms are the remaining cost.** The hybrid path sends every query word as
   an OR (`packages/core/src/domain/knowledge-search.ts`), and the `simple`
   configuration has no stopwords, so a natural-language query matches nearly every
