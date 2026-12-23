@@ -78,7 +78,10 @@ const settings = testSettings({
   slackClientId: "slack-client-id",
   slackClientSecret: "slack-client-secret",
   slackSigningSecret: "slack-signing-secret",
-  socialOauthClientsJson: JSON.stringify({ x: { clientId: "x-client", clientSecret: "x-secret" } }),
+  socialOauthClientsJson: JSON.stringify({
+    x: { clientId: "x-client", clientSecret: "x-secret" },
+    reddit: { clientId: "reddit-client", clientSecret: "reddit-secret" },
+  }),
   githubAppId: "12345",
   githubClientId: "github-app-client",
   githubClientSecret: "github-app-secret",
@@ -1136,7 +1139,24 @@ describe("a consent an API key started finishes in its customer's browser", () =
   });
 });
 
-describe("X is bound to the person who started it", () => {
+const SOCIAL_FLOWS = [
+  {
+    name: "X",
+    provider: "x",
+    tokenPath: "/oauth2/token",
+    scope: "tweet.read tweet.write users.read offline.access",
+    identity: { data: { id: "u-777", username: "binding", name: "Binding" } },
+  },
+  {
+    name: "Reddit",
+    provider: "reddit",
+    tokenPath: "/api/v1/access_token",
+    scope: "identity read submit",
+    identity: { id: "u-777", name: "binding" },
+  },
+] as const;
+
+describe.each(SOCIAL_FLOWS)("$name is bound to the person who started it", (flow) => {
   const callbackPath = "/v1/social/oauth/callback";
   const savedAccounts = async (human: ManagedHuman) => {
     const [row] = await shared!.admin<Array<{ count: number }>>`
@@ -1152,15 +1172,15 @@ describe("X is bound to the person who started it", () => {
     const calls: string[] = [];
     const providerFetch: SocialProviderFetch = async (url) => {
       calls.push(url);
-      return url.endsWith("/oauth2/token")
+      return url.endsWith(flow.tokenPath)
         ? Response.json({
-            access_token: "x-access",
-            refresh_token: "x-refresh",
+            access_token: "social-access",
+            refresh_token: "social-refresh",
             token_type: "bearer",
             expires_in: 7200,
-            scope: "tweet.read tweet.write users.read offline.access",
+            scope: flow.scope,
           })
-        : Response.json({ data: { id: "u-777", username: "binding", name: "Binding" } });
+        : Response.json(flow.identity);
     };
     const result = await completeSocialOAuthCallback(
       { db: client!.db, settings, providerFetch },
@@ -1175,12 +1195,13 @@ describe("X is bound to the person who started it", () => {
       const human = await provisionManagedHuman();
       const app = buildApp();
       const start = async (headers: Record<string, string> = {}) => {
-        if (through === "Connect attempt") return await startAttempt(app, human, "x", headers);
+        if (through === "Connect attempt")
+          return await startAttempt(app, human, flow.provider, headers);
         const response = await postAs(
           app,
           human,
           "social/oauth/start",
-          { provider: "x", ownership: "workspace" },
+          { provider: flow.provider, ownership: "workspace" },
           headers,
         );
         const body = (await response.json()) as { authorizationUrl: string };
