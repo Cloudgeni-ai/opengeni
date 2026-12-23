@@ -201,6 +201,7 @@ function rejectedApprovalRow(
     failed: false,
     cancelled: false,
     detailPreview: false,
+    outcomePreview: true,
     preview: textPreview(
       t(
         automatic

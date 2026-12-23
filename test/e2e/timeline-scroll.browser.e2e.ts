@@ -41,6 +41,25 @@ function observeBrowserErrors(page: Page, browserErrors: string[]): void {
   });
 }
 
+/**
+ * Steps that load after their fold opened glide it to its full height. Before
+ * the glide starts they are laid out at that height for a moment that is never
+ * painted, so the fold has come to rest only after two such frames in a row.
+ */
+async function waitForOpenedSteps(page: Page) {
+  await page.evaluate(async () => {
+    const deadline = performance.now() + 5_000;
+    for (let framesAtRest = 0; framesAtRest < 2;) {
+      if (performance.now() > deadline) throw new Error("the steps did not finish opening");
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const fold = document.querySelector("[data-og-fold-content]");
+      const { maxScroll } = window.timelineCollapsedHistoryHarness!.metrics();
+      const atRest = fold?.getAnimations().length === 0 && maxScroll > 500;
+      framesAtRest = atRest ? framesAtRest + 1 : 0;
+    }
+  });
+}
+
 describe("timeline scroll ownership browser regression", () => {
   let productionServer: ReturnType<typeof Bun.serve> | undefined;
   let browser: Browser;
@@ -1709,11 +1728,7 @@ describe("timeline scroll ownership browser regression", () => {
 
     const step = page.locator('button[data-og-work-header="outer"]').first();
     await step.click();
-    await page.waitForFunction(
-      () => window.timelineCollapsedHistoryHarness!.metrics().maxScroll > 0,
-      undefined,
-      { timeout: 5_000 },
-    );
+    await waitForOpenedSteps(page);
 
     // Expansion now preserves the reader near the top. Move outside prefetch
     // range so this test isolates collapse-triggered underfill navigation.
@@ -1769,11 +1784,7 @@ describe("timeline scroll ownership browser regression", () => {
 
     const step = page.locator('button[data-og-work-header="outer"]').first();
     await step.click();
-    await page.waitForFunction(
-      () => window.timelineCollapsedHistoryHarness!.metrics().maxScroll > 0,
-      undefined,
-      { timeout: 5_000 },
-    );
+    await waitForOpenedSteps(page);
 
     // Expansion now preserves the reader near the top. Move outside prefetch
     // range so this test isolates collapse-triggered underfill navigation.
