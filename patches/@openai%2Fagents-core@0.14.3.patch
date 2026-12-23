@@ -1,3 +1,50 @@
+diff --git a/dist/agent.d.ts b/dist/agent.d.ts
+index 81880573f1ba74d26f23fe5f6b9ac1dfa33afd32..3fd60a00ec52fa3d32da023bb63ff34d4e19cc4c 100644
+--- a/dist/agent.d.ts
++++ b/dist/agent.d.ts
+@@ -1,6 +1,6 @@
+ import type { InputGuardrail, OutputGuardrail } from './guardrail';
+ import { AgentHooks } from './lifecycle';
+-import { type MCPServer, type MCPToolErrorFunction } from './mcp';
++import { type MCPFunctionToolFactory, type MCPServer, type MCPToolErrorFunction } from './mcp';
+ import type { Model, ModelSettings, Prompt } from './model';
+ import { RunContext } from './runContext';
+ import { type FunctionTool, type FunctionToolResult, type Tool, type ToolApprovalFunction, type ToolExecuteArgument, type ToolInputParametersStrict } from './tool';
+@@ -239,6 +239,10 @@ export interface AgentConfiguration<TContext = UnknownContext, TOutput extends A
+          * The SDK still invokes the original MCP tool name on the original server.
+          */
+         includeServerInToolNames?: boolean;
++        /**
++         * Makes the function tool of each listed MCP tool. Defaults to `mcpToFunctionTool`.
++         */
++        functionToolFactory?: MCPFunctionToolFactory;
+     };
+     /**
+      * A list of checks that run in parallel to the agent by default; set `runInParallel` to false to
+diff --git a/dist/agent.js b/dist/agent.js
+index f35797959be405f443257829e6c28eca1236c1be..15c848e8f2d3163c9ca3977a471b00ffe1950c81 100644
+--- a/dist/agent.js
++++ b/dist/agent.js
+@@ -423,6 +423,7 @@ class Agent extends lifecycle_1.AgentHooks {
+                 agent: this,
+                 convertSchemasToStrict: this.mcpConfig.convertSchemasToStrict === true,
+                 errorFunction: this.mcpConfig.errorFunction,
++                functionToolFactory: this.mcpConfig.functionToolFactory,
+                 includeServerInToolNames,
+                 reservedToolNames: includeServerInToolNames
+                     ? await this.getMcpToolReservedNames(runContext)
+diff --git a/dist/agent.mjs b/dist/agent.mjs
+index 466ca5f02adfe587a5913c688258de92252bc377..7c1a8ccf1676836a161576b2c4bdacfe520e4ceb 100644
+--- a/dist/agent.mjs
++++ b/dist/agent.mjs
+@@ -417,6 +417,7 @@ export class Agent extends AgentHooks {
+                 agent: this,
+                 convertSchemasToStrict: this.mcpConfig.convertSchemasToStrict === true,
+                 errorFunction: this.mcpConfig.errorFunction,
++                functionToolFactory: this.mcpConfig.functionToolFactory,
+                 includeServerInToolNames,
+                 reservedToolNames: includeServerInToolNames
+                     ? await this.getMcpToolReservedNames(runContext)
 diff --git a/dist/index.d.ts b/dist/index.d.ts
 index 21b58188472152339a1747df5cfe8dd256356cd1..1ecb7bff25d73312059991d05d44978f9331b033 100644
 --- a/dist/index.d.ts
@@ -16,7 +63,7 @@ index 21b58188472152339a1747df5cfe8dd256356cd1..1ecb7bff25d73312059991d05d44978f
  export { HostedTool, attachClientToolSearchExecutor, ComputerTool, computerTool, ShellTool, shellTool, ApplyPatchTool, applyPatchTool, HostedMCPTool, hostedMcpTool, FunctionTool, FunctionToolResult, FunctionToolTimeoutBehavior, ToolTimeoutErrorFunction, Tool, tool, toolNamespace, invokeFunctionTool, getClientToolSearchExecutor, getToolSearchRuntimeToolKey, ToolExecuteArgument, ToolEnabledFunction, ToolOptionsWithGuardrails, ToolAllowedCaller, ToolAllowedCallers, } from './tool';
  export type { ClientToolSearchExecutor, ClientToolSearchExecutorArgs, ClientToolSearchExecutorResult, ComputerOnSafetyCheckFunction, ComputerSafetyCheck, ComputerSafetyCheckResult, ShellToolEnvironment, ShellToolLocalEnvironment, ShellToolLocalSkill, ShellToolHostedEnvironment, ShellToolContainerAutoEnvironment, ShellToolContainerReferenceEnvironment, ShellToolContainerSkill, ShellToolSkillReference, ShellToolInlineSkill, ShellToolInlineSkillSource, ShellToolContainerNetworkPolicy, ShellToolContainerNetworkPolicyAllowlist, ShellToolContainerNetworkPolicyDisabled, ShellToolContainerNetworkPolicyDomainSecret, ToolInputParameters, ToolOutputSchema, ToolOptions, ToolNamespaceOptions, ToolOutputCustomData, FunctionToolCustomDataContext, FunctionToolCustomDataExtractor, ComputerToolCustomDataContext, ComputerToolCustomDataExtractor, ApplyPatchToolCustomDataContext, ApplyPatchToolCustomDataExtractor, } from './tool';
 diff --git a/dist/mcp.d.ts b/dist/mcp.d.ts
-index aa0b62edaa91a10ab64d7daa6a736ae22a35fa0b..125e854067ff262820f31cfdb1706c5a01a9c151 100644
+index aa0b62edaa91a10ab64d7daa6a736ae22a35fa0b..856edf5ea07185e14ea3968cbbf8d5764b342067 100644
 --- a/dist/mcp.d.ts
 +++ b/dist/mcp.d.ts
 @@ -14,6 +14,17 @@ export type MCPToolErrorFunction = (args: {
@@ -37,7 +84,24 @@ index aa0b62edaa91a10ab64d7daa6a736ae22a35fa0b..125e854067ff262820f31cfdb1706c5a
  }
  /**
   * Interface for MCP server implementations.
-@@ -294,6 +305,27 @@ export interface MCPServerStreamableHttpOptions {
+@@ -204,6 +215,7 @@ export type GetAllMcpToolsOptions<TContext> = {
+     agent?: Agent<TContext, any>;
+     generateMCPToolCacheKey?: MCPToolCacheKeyGenerator;
+     errorFunction?: MCPToolErrorFunction | null;
++    functionToolFactory?: MCPFunctionToolFactory;
+     includeServerInToolNames?: boolean;
+     reservedToolNames?: Set<string>;
+     tracingParent?: Span<any>;
+@@ -221,6 +233,8 @@ export type MCPFunctionToolConversionOptions = {
+     errorFunction?: MCPToolErrorFunction | null;
+ };
+ export declare function mcpToFunctionTool(mcpTool: MCPTool, server: MCPServer, convertSchemasToStrict: boolean, options?: MCPFunctionToolConversionOptions): FunctionTool<unknown, JsonObjectSchemaStrict<any>, string> | FunctionTool<unknown, JsonObjectSchemaNonStrict<any>, string>;
++/** Same parameters and result as `mcpToFunctionTool`, whose result it may defer. */
++export type MCPFunctionToolFactory = typeof mcpToFunctionTool;
+ /**
+  * Abstract base class for MCP servers that use a ClientSession for communication.
+  * Handles session management, tool listing, tool calling, and cleanup.
+@@ -294,6 +308,27 @@ export interface MCPServerStreamableHttpOptions {
      fetch?: any;
      reconnectionOptions?: any;
      sessionId?: string;
@@ -65,6 +129,128 @@ index aa0b62edaa91a10ab64d7daa6a736ae22a35fa0b..125e854067ff262820f31cfdb1706c5a
  }
  export interface MCPServerSSEOptions {
      url: string;
+diff --git a/dist/mcp.js b/dist/mcp.js
+index e1ef644f9d63166a100f4ce350983a8b7bd24e1a..1e3a3f34e274a63a3eac1224c2e2d2820a348d62 100644
+--- a/dist/mcp.js
++++ b/dist/mcp.js
+@@ -284,16 +284,17 @@ async function getMcpToolsFromServer({ server, runContext, agent, generateMCPToo
+         data: { server: (0, mcpLogging_1.getMcpServerExternalName)(server.name) },
+     }, tracingParent);
+ }
+-function convertMcpToolsToFunctionTools({ mcpTools, server, convertSchemasToStrict, toolNameOverrides, errorFunction, }) {
+-    return mcpTools.map((mcpTool, index) => mcpToFunctionTool(mcpTool, server, convertSchemasToStrict, {
+-        toolNameOverride: toolNameOverrides?.[index],
+-        errorFunction,
+-    }));
++function convertMcpToolsToFunctionTools({ mcpTools, server, convertSchemasToStrict, toolNameOverrides, errorFunction, functionToolFactory = mcpToFunctionTool, }) {
++    // One options object serves every tool that keeps its own name.
++    const shared = { errorFunction };
++    return mcpTools.map((mcpTool, index) => functionToolFactory(mcpTool, server, convertSchemasToStrict, toolNameOverrides?.[index] === undefined
++        ? shared
++        : { toolNameOverride: toolNameOverrides[index], errorFunction }));
+ }
+ /**
+  * Fetches all function tools from a single MCP server.
+  */
+-async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runContext, agent, generateMCPToolCacheKey, errorFunction, tracingParent, }) {
++async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runContext, agent, generateMCPToolCacheKey, errorFunction, functionToolFactory, tracingParent, }) {
+     const mcpTools = await getMcpToolsFromServer({
+         server,
+         runContext,
+@@ -306,6 +307,7 @@ async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runC
+         server,
+         convertSchemasToStrict,
+         errorFunction,
++        functionToolFactory,
+     });
+ }
+ /**
+@@ -321,7 +323,7 @@ async function getAllMcpTools(mcpServersOrOpts, runContext, agent, convertSchema
+             convertSchemasToStrict,
+         }
+         : mcpServersOrOpts;
+-    const { mcpServers, convertSchemasToStrict: convertSchemasToStrictFromOpts = false, runContext: runContextFromOpts, agent: agentFromOpts, generateMCPToolCacheKey, errorFunction, includeServerInToolNames = false, reservedToolNames, tracingParent, } = opts;
++    const { mcpServers, convertSchemasToStrict: convertSchemasToStrictFromOpts = false, runContext: runContextFromOpts, agent: agentFromOpts, generateMCPToolCacheKey, errorFunction, functionToolFactory, includeServerInToolNames = false, reservedToolNames, tracingParent, } = opts;
+     const allTools = [];
+     const toolNames = new Set();
+     if (includeServerInToolNames) {
+@@ -343,6 +345,7 @@ async function getAllMcpTools(mcpServersOrOpts, runContext, agent, convertSchema
+                 server,
+                 convertSchemasToStrict: convertSchemasToStrictFromOpts,
+                 errorFunction,
++                functionToolFactory,
+                 toolNameOverrides: mcpTools.map((_, toolIndex) => toolNameOverrides.get(getToolNameOverrideKey(serverIndex, toolIndex))),
+             });
+             const serverToolNames = new Set(serverTools.map((t) => t.name));
+@@ -367,6 +370,7 @@ async function getAllMcpTools(mcpServersOrOpts, runContext, agent, convertSchema
+             agent: agentFromOpts,
+             generateMCPToolCacheKey,
+             errorFunction,
++            functionToolFactory,
+             tracingParent,
+         });
+         const serverToolNames = new Set(serverTools.map((t) => t.name));
+diff --git a/dist/mcp.mjs b/dist/mcp.mjs
+index 2bc703c8ba9fe864d5ae5bdcb80c8b0581cf9f7f..78189ce7069dc1afb35a742879f0a8f77e22ee45 100644
+--- a/dist/mcp.mjs
++++ b/dist/mcp.mjs
+@@ -266,16 +266,17 @@ async function getMcpToolsFromServer({ server, runContext, agent, generateMCPToo
+         data: { server: getMcpServerExternalName(server.name) },
+     }, tracingParent);
+ }
+-function convertMcpToolsToFunctionTools({ mcpTools, server, convertSchemasToStrict, toolNameOverrides, errorFunction, }) {
+-    return mcpTools.map((mcpTool, index) => mcpToFunctionTool(mcpTool, server, convertSchemasToStrict, {
+-        toolNameOverride: toolNameOverrides?.[index],
+-        errorFunction,
+-    }));
++function convertMcpToolsToFunctionTools({ mcpTools, server, convertSchemasToStrict, toolNameOverrides, errorFunction, functionToolFactory = mcpToFunctionTool, }) {
++    // One options object serves every tool that keeps its own name.
++    const shared = { errorFunction };
++    return mcpTools.map((mcpTool, index) => functionToolFactory(mcpTool, server, convertSchemasToStrict, toolNameOverrides?.[index] === undefined
++        ? shared
++        : { toolNameOverride: toolNameOverrides[index], errorFunction }));
+ }
+ /**
+  * Fetches all function tools from a single MCP server.
+  */
+-async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runContext, agent, generateMCPToolCacheKey, errorFunction, tracingParent, }) {
++async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runContext, agent, generateMCPToolCacheKey, errorFunction, functionToolFactory, tracingParent, }) {
+     const mcpTools = await getMcpToolsFromServer({
+         server,
+         runContext,
+@@ -288,6 +289,7 @@ async function getFunctionToolsFromServer({ server, convertSchemasToStrict, runC
+         server,
+         convertSchemasToStrict,
+         errorFunction,
++        functionToolFactory,
+     });
+ }
+ /**
+@@ -303,7 +305,7 @@ export async function getAllMcpTools(mcpServersOrOpts, runContext, agent, conver
+             convertSchemasToStrict,
+         }
+         : mcpServersOrOpts;
+-    const { mcpServers, convertSchemasToStrict: convertSchemasToStrictFromOpts = false, runContext: runContextFromOpts, agent: agentFromOpts, generateMCPToolCacheKey, errorFunction, includeServerInToolNames = false, reservedToolNames, tracingParent, } = opts;
++    const { mcpServers, convertSchemasToStrict: convertSchemasToStrictFromOpts = false, runContext: runContextFromOpts, agent: agentFromOpts, generateMCPToolCacheKey, errorFunction, functionToolFactory, includeServerInToolNames = false, reservedToolNames, tracingParent, } = opts;
+     const allTools = [];
+     const toolNames = new Set();
+     if (includeServerInToolNames) {
+@@ -325,6 +327,7 @@ export async function getAllMcpTools(mcpServersOrOpts, runContext, agent, conver
+                 server,
+                 convertSchemasToStrict: convertSchemasToStrictFromOpts,
+                 errorFunction,
++                functionToolFactory,
+                 toolNameOverrides: mcpTools.map((_, toolIndex) => toolNameOverrides.get(getToolNameOverrideKey(serverIndex, toolIndex))),
+             });
+             const serverToolNames = new Set(serverTools.map((t) => t.name));
+@@ -349,6 +352,7 @@ export async function getAllMcpTools(mcpServersOrOpts, runContext, agent, conver
+             agent: agentFromOpts,
+             generateMCPToolCacheKey,
+             errorFunction,
++            functionToolFactory,
+             tracingParent,
+         });
+         const serverToolNames = new Set(serverTools.map((t) => t.name));
 diff --git a/dist/mcpServers.js b/dist/mcpServers.js
 index af947813fbe90ec3c275f6a1fd5e0793fb2ed720..40b75986657cc1399b69942373da7818bcb44fa8 100644
 --- a/dist/mcpServers.js

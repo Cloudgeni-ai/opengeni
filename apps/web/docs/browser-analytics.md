@@ -387,6 +387,10 @@ the router fails with an ordinary `TypeError` while the reload is in flight,
 and counting that as `route_error` would raise the route-error rate on every
 deploy. `route_error` therefore excludes stale-chunk failures.
 
+Firefox and Safari also fail lazy loads that are still running when the page
+starts to leave. Those are not counted, and don't reload the page over the
+navigation (`installLeavingPreloadErrorFilter`).
+
 Every router match has a styled error boundary (`src/components/route-error.tsx`),
 so a failing page keeps the workspace rail and offers Reload and Go home. Once a
 document has observed a chunk-load failure, any route failure it shows is

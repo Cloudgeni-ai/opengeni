@@ -30,14 +30,14 @@ export type HistoryPrefixKey = unknown;
 export class HistoryPrefixGuard {
   private persisted: HistoryPrefixKey[] = [];
 
-  seed(items: Array<Record<string, unknown>>, count: number, truncationTokens?: number) {
+  seed(items: Array<Record<string, unknown>>, count: number, truncationTokens: number) {
     const keys = this.keys(items, truncationTokens);
     if (keys.length < count)
       throw new Error("Conversation history seed is shorter than its durable prefix");
     this.persisted = keys.slice(0, count);
   }
 
-  verify(items: Array<Record<string, unknown>>, truncationTokens?: number): HistoryPrefixKey[] {
+  verify(items: Array<Record<string, unknown>>, truncationTokens: number): HistoryPrefixKey[] {
     const keys = this.keys(items, truncationTokens);
     for (let i = 0; i < this.persisted.length; i++) {
       if (i >= keys.length || !sameCanonicalJson(keys[i], this.persisted[i])) {
@@ -56,7 +56,7 @@ export class HistoryPrefixGuard {
 
   private keys(
     items: Array<Record<string, unknown>>,
-    truncationTokens?: number,
+    truncationTokens: number,
   ): HistoryPrefixKey[] {
     return sanitizeHistoryItemsForModel(items, truncationTokens).map((item) =>
       sorted(normalizeProtocolJsonValue(item, "$", REQUEST_MARKS_OMITTED)),

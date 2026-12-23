@@ -39,8 +39,8 @@ import {
   withWorkspaceSubjectSessionActivityRls,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { type AccessGrantAuthorization, workspaceSettingsAuthorized } from "../../access";
-import { turnAppActionGrant } from "../../app-action-turn-grant";
+import type { AccessGrantAuthorization } from "../../access";
+import { resolveTurnAppActionGrant } from "../../app-action-turn-grant";
 import { prepareExternalLinkTurnAdmission } from "../../application/external-link-work-admission";
 import { authorizeTeamsConversationAdmission } from "../../application/teams-private-session";
 import { resolveTurnBillingOrigin } from "../../billing-origin";
@@ -553,13 +553,10 @@ async function acceptSessionUserMessageInFileScope(
       requested: input.surface,
     });
     // What this message may do through app actions, frozen with its turn.
-    const appActionGrant = turnAppActionGrant({
+    const appActionGrant = await resolveTurnAppActionGrant(deps, {
       grant,
       authorization: input.authorization,
-      delegatedSignInChangesEnabled: deps.settings.delegatedSignInAppActionChangesEnabled === true,
-      workspaceSettings:
-        input.authorization !== undefined &&
-        (await workspaceSettingsAuthorized(deps, input.authorization, workspaceId)),
+      workspaceId,
     });
     // A person writing in a chat an automation started is there to answer:
     // its unattended default ends before this turn can be claimed. An
