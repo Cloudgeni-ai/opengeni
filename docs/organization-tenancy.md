@@ -1909,7 +1909,8 @@ with its observed authorization revision, and the session tenancy
 epoch/visibility/owner frozen at admission. `turn` actors copy the accepted
 turn's frozen snapshot; `direct` (API request) actors resolve the request
 principal's grant through the tenant-fenced
-`resolve_workspace_writer_grant_identity` SECURITY DEFINER seam; retained
+`resolve_workspace_writer_grant_identity` SECURITY DEFINER seam (it finds the
+membership for an owner without BYPASSRLS only since migration 2121); retained
 processes inherit their parent admission's tuple verbatim. A revoked or
 suspended grant fences a NEW direct mutation immediately
 (`authority_revoked`), and a pre-0277 row with no tenancy half fences a

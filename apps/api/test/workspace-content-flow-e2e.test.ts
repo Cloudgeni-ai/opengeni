@@ -30,6 +30,7 @@ import { sql } from "drizzle-orm";
 
 import { createApp } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* End to end through the real app and PostgreSQL. One person belongs to an
    EU-only organization and to one that isn't. An agent in the EU-only
@@ -169,6 +170,7 @@ describe("EU-only content between workspaces, end to end", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Maja Berg", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const cookie = sessionCookie(
       await app.request("/v1/auth/sign-in/email", {

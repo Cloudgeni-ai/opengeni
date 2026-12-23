@@ -15,6 +15,7 @@ import {
   withRlsContext,
   withWorkspaceRls,
   withWorkspaceSessionActivityRls,
+  readInWorkspace,
 } from "../database";
 import { decryptEnvironmentValue } from "../environment-crypto";
 import {
@@ -164,7 +165,7 @@ export async function listSessionMcpServerMetadata(
   workspaceId: string,
   sessionId: string,
 ): Promise<SessionMcpServerMetadata[]> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const grouped = await sessionMcpServerMetadataForSessions(scopedDb, workspaceId, [sessionId]);
     return grouped.get(sessionId) ?? [];
   });

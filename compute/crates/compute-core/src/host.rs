@@ -109,8 +109,9 @@ pub enum Input {
         disk: DiskSpace,
     },
     /// Work named `key` that has written nothing yet, such as a create,
-    /// waits for `disk` of local disk that is free only once disk relief
-    /// is in (see [`CreateRoom::AwaitsReading`]): it is booked from now
+    /// waits for `disk` of local disk: until disk relief frees it (see
+    /// [`CreateRoom::AwaitsReading`]), or until the image it is copied
+    /// from is here. It is booked from now
     /// on, so nothing else takes the room relief frees for it, and is
     /// given back to the same key's own checks ([`Host::create_room`],
     /// [`Host::disk_room_for`]). Reported again with nothing once the

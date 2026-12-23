@@ -468,7 +468,7 @@ human to acknowledge for and writes nothing.
 
 Read state is per viewer, so this only ever changes the rail for that one
 human; another member still sees the child unread. It only ever removes noise:
-`unread` is nothing but `sessions.last_sequence > acknowledged_sequence`, so a
+`unread` is nothing but the event cursor's `last_sequence > acknowledged_sequence`, so a
 child that emits one more event goes unread again with no special handling.
 `requires_action` remains a live lifecycle indicator until the input is
 resolved. A failed lifecycle remains visible inside the session, while the

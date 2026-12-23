@@ -28,6 +28,7 @@ import {
   createSessionAdminReach,
   registerSessionAdminAccessTools,
 } from "../src/mcp/session-admin-access-tools";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* End to end through the real app and PostgreSQL, without full access: an
    ordinary chat a person started reads what they can see at once, and a change
@@ -77,6 +78,7 @@ describe("app actions in an ordinary chat end to end", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Maja Berg", email, password: "password1234" }),
     });
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const [authUser] = await shared.admin<
       { id: string }[]

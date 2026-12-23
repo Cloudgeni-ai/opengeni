@@ -68,6 +68,8 @@ import {
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import { workspacePromptCacheKey } from "../src/activities/agent-turn/prompt-cache-key";
 import { lazyToolRuntimeForAgent } from "../../../packages/runtime/src/lazy-tool-transport";
+import { startTurnStartReads } from "../src/activities/agent-turn/turn-start-reads";
+import { plainAgentBuildReads } from "./fixtures/early-answers";
 
 const SCOPE = {
   accountId: "11111111-1111-4111-8111-111111111111",
@@ -326,7 +328,6 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       agentInstructionChecks.push(input.prompt);
       return null;
     }),
-    spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
     ...(typeof db.sessionHasToolRouterHistory === "function"
       ? [spyOn(db, "sessionHasToolRouterHistory").mockResolvedValue(false)]
       : []),
@@ -554,8 +555,24 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       rigVersion: null,
       workspaceRefs: context.workspaceRefs,
     });
+    const turnStartReads = {
+      ...startTurnStartReads({
+        db: {} as BuildTurnAgentDeps["db"],
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        session,
+        turnId: turn.id,
+        executionGeneration: 1,
+        attemptId: input.attemptId,
+        modelKey: "fixture-model",
+        skillSubjectId: null,
+      }),
+      ...plainAgentBuildReads(),
+    };
     const toolRuntime = await prepareTurnToolRuntime({
       ...context,
+      turnStartReads,
+      workspaceSettings: {},
       input,
       catalogSourceSettings: settings,
       db: {} as BuildTurnAgentDeps["db"],
@@ -636,6 +653,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     const compactionPromptCacheKey = compactionPrep.ok.promptCacheKey;
     const built = await buildTurnAgent({
       ...context,
+      turnStartReads,
       ...toolRuntime,
       ...(compactionPromptCacheKey ? { promptCacheKey: compactionPromptCacheKey } : {}),
       ...(options.resolvedBuiltin ? { resolvedModel } : {}),
@@ -1797,7 +1815,9 @@ describe("Skill attachment is distinct from Skill catalog availability", () => {
             },
           }),
         ).rejects.toBe(failure);
-        expect(phases).toEqual(["tool-preparation"]);
+        // The early read failed, so preparation read again and reports its own
+        // failure; the agent build never reads it.
+        expect(new Set(phases)).toEqual(new Set(["tool-preparation"]));
       }
     },
   );

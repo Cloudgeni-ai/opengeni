@@ -29,6 +29,7 @@ import {
   createSessionAdminReach,
   registerSessionAdminAccessTools,
 } from "../src/mcp/session-admin-access-tools";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* Every change to who may use a subscription account, and every on/off switch,
    writes one audit_events row naming who did it, the account, the workspace,
@@ -101,6 +102,7 @@ async function signedInPerson(): Promise<Person> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ name: "Ada Admin", email, password }),
   });
+  await settleDeferredManagedAuthEmails();
   await shared.admin`update auth_users set email_verified = true where email = ${email}`;
   const signin = await app.request("/v1/auth/sign-in/email", {
     method: "POST",

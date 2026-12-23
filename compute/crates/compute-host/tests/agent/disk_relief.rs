@@ -212,6 +212,54 @@ async fn a_create_short_only_by_an_unused_image_has_it_removed() {
     waiting.await.unwrap().unwrap();
 }
 
+/// A create that would fit beside its image only without its first files or
+/// its first wake's disk is refused before the image is fetched: nothing of
+/// it is written here, and another host can take the create at once. With
+/// room for all of it the same create goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_that_does_not_fit_beside_its_image_fetches_nothing() {
+    const MIB: u64 = 1 << 20;
+    let host = Host::start_with_image(false, &vec![0xab; 32 << 20]).await;
+    let kept = host.root.join("state/rootfs");
+    let images = || {
+        std::fs::read_dir(&kept)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_file())
+            .count()
+    };
+
+    // Room for the image and a copy of it, not for what its guest may write.
+    host.gauge.give(DiskSpace {
+        bytes: 80 * MIB,
+        inodes: PLENTY,
+    });
+    host.wait_until("the reading", |status| {
+        status.disk.is_some_and(|disk| disk.free == 80 * MIB)
+    })
+    .await;
+    let refused = host.create(id(1), 1, Some(host.image)).await.unwrap();
+    assert!(
+        matches!(refused, Err(HostError::HostFull { id: full, .. }) if full == id(1)),
+        "{refused:?}"
+    );
+    assert_eq!(images(), 0, "nothing was fetched");
+    assert_eq!(host.disk().await.booked, 0, "nothing stays booked");
+
+    host.gauge.give(DiskSpace {
+        bytes: 100 * MIB,
+        inodes: PLENTY,
+    });
+    host.wait_until("the reading", |status| {
+        status.disk.is_some_and(|disk| disk.free == 100 * MIB)
+    })
+    .await;
+    host.create(id(1), 1, Some(host.image))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(images(), 1);
+}
+
 /// A running sandbox's disk growth (ADR 49) short of disk by no more than
 /// a cached image nothing uses has it removed, and goes on once a reading
 /// shows the room, rather than being refused as busy while nothing frees

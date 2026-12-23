@@ -21,6 +21,7 @@ import {
   createSessionAdminReach,
   registerSessionAdminAccessTools,
 } from "../src/mcp/session-admin-access-tools";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* End to end through the real app and PostgreSQL: the owner of a Personal
    workspace changes its settings in the browser without holding an admin
@@ -107,6 +108,7 @@ describe("a Personal workspace owner's own chat", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Maja Berg", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const cookie = sessionCookie(
       await app.request("/v1/auth/sign-in/email", {
