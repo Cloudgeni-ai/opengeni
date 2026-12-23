@@ -581,7 +581,7 @@ function Key({ does, keys }: { does: string; keys: string[] }) {
       {keys.map((key) => (
         <kbd
           key={key}
-          className="inline-block min-w-5 rounded-[5px] border border-og-border bg-og-surface-1 px-[5px] text-center font-sans text-[11px] leading-[18px] font-medium text-og-fg-label"
+          className="inline-block min-w-5 rounded-[5px] border border-og-border bg-og-surface-1 px-[5px] text-center font-og-sans text-[11px] leading-[18px] font-medium text-og-fg-label"
         >
           {key}
         </kbd>

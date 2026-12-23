@@ -5126,9 +5126,6 @@
 :where(.og-root).font-og-sans,:where(.og-root) .font-og-sans {
     font-family: var(--og-font-sans);
   }
-:where(.og-root).font-sans,:where(.og-root) .font-sans {
-    font-family: var(--font-sans);
-  }
 :where(.og-root).text-2xl,:where(.og-root) .text-2xl {
     font-size: var(--text-2xl);
     line-height: var(--tw-leading, var(--text-2xl--line-height));
