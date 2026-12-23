@@ -466,6 +466,11 @@ async function deliveryEvents(
  * event only fires the triggers of the stream it arrived on (an MCP
  * subscription).
  *
+ * A blocked trigger still listens: its source or subscription stopped working
+ * for a while, and an event that arrives shows it works again. The feed that
+ * reads the missed events marks the trigger active only after storing them,
+ * so leaving blocked triggers out would drop exactly those events.
+ *
  * One event starts at most one run per agent and owner: when several
  * automations of the same agent (`agentConfig.agentId`) and owner match an
  * event, only one queues it: one that isn't held back by the storm guard or
@@ -521,7 +526,8 @@ async function queueMatchingEvents(
         on agent.workspace_id = task.workspace_id
           and agent.id::text = task.agent_config ->> 'agentId'
       where trigger.workspace_id = ${input.workspaceId}
-        and trigger.status = 'active' and task.status = 'active' and task.deleted_at is null
+        and trigger.status in ('active', 'blocked')
+        and task.status = 'active' and task.deleted_at is null
         and settings.completed_at is null
         and ${triggerHearsSource(sql`${input.sourceId}::uuid`)}
       order by trigger.task_id, trigger.position`,
