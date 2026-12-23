@@ -4,6 +4,7 @@
 // what the first one did. Each test also holds the other side: what belongs to
 // somebody else stays refused, and no access is left open afterwards.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
 import {
   acceptOrganizationInvitation,
   claimSessionWorkForAttempt,
@@ -282,6 +283,18 @@ describe.each([...ownerPostures])("owner routines, owner %s", (posture) => {
         version: { id: rig.activeVersion!.id, rigId: rig.id },
       });
       expect(await read(value.member)).toBeNull();
+      // The read looks into the environment's own workspace and comes back.
+      const after = await as(client, value, value.owner.subjectId, async (db) => {
+        const found = await db.execute(sql`select scheduled_scoped_rig_version_metadata(
+          ${value.accountId}::uuid, ${value.workspaceId}::uuid, ${value.owner.subjectId},
+          ${rig.id}::uuid, ${rig.activeVersion!.id}::uuid) as found`);
+        expect((found as unknown as { found: unknown }[])[0]!.found).not.toBeNull();
+        const [scope] = (await db.execute(
+          sql`select current_setting('opengeni.workspace_id') as workspace`,
+        )) as unknown as { workspace: string }[];
+        return scope!.workspace;
+      });
+      expect(after).toBe(value.workspaceId);
     }),
     180_000,
   );
