@@ -27,11 +27,13 @@ import {
   listSessionEventPage,
   listSlackInteractionProgressDeliveryEvidence,
   releaseSlackInteractionDelivery,
+  scheduledTurnWasReplacedByNewerRun,
 } from "@opengeni/db";
 import { SlackBotOperationConflictError } from "../slack-bot/api";
 import { type SlackMessageBlock } from "../slack-bot/messages";
 import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { postSlackAgentSuggestionAfterAnswer } from "./agent-handoff";
+import { slackChannelChatIsPrivate } from "./channel-chat-access";
 import {
   legacySlackApprovalCard,
   slackApprovalCard,
@@ -165,6 +167,9 @@ export async function deliverSlackSessionEvents(
     subjectId: SLACK_INTERACTION_BOT_SUBJECT_ID,
     sessionId: interaction.sessionId,
   });
+  // A chat its owner made Only me posts nothing more to the channel it started
+  // in. The cursor still moves past what this pass withholds.
+  const withheld = await slackChannelChatIsPrivate(deps, interaction);
   const requester = await validatedSlackRequester(deps, interaction, home);
   // Both orchestration notices are per-workspace and OFF unless this workspace
   // turned them on. Resolved lazily so an ordinary page of turn/progress events
@@ -277,6 +282,10 @@ export async function deliverSlackSessionEvents(
   // ensures progress cannot appear after a terminal result.
   for (const event of orderedEvents) {
     lastSequence = Math.max(lastSequence, event.sequence);
+    if (withheld) {
+      terminal = slackWithheldTerminal(event, terminal);
+      continue;
+    }
     if (event.type === "agent.message.completed") {
       const latestAssistantText = safePayloadText(event.payload, "text");
       // A streamed per-message completion is either commentary (activity,
@@ -609,6 +618,17 @@ export async function deliverSlackSessionEvents(
       );
       terminal = "failed";
     } else if (event.type === "turn.cancelled") {
+      // The schedule's newer run answers instead: nothing stopped, and the
+      // thread stays open for that answer.
+      if (
+        event.turnId &&
+        (await scheduledTurnWasReplacedByNewerRun(deps.db, {
+          workspaceId: interaction.workspaceId,
+          turnId: event.turnId,
+        }))
+      ) {
+        continue;
+      }
       terminal = "cancelled";
       if (stopNoticeHandled || !(await slackStopNoticeWarranted(deps, interaction, event))) {
         continue;
@@ -653,6 +673,20 @@ export async function deliverSlackSessionEvents(
       claimHolderId,
     });
   }
+}
+
+/** Whether a withheld event settles the task, as it would have when posted. */
+function slackWithheldTerminal(
+  event: SessionEvent,
+  current: Exclude<SlackInteraction["terminalDeliveryState"], "open"> | null,
+): Exclude<SlackInteraction["terminalDeliveryState"], "open"> | null {
+  if (event.type === "turn.failed") return "failed";
+  if (event.type === "turn.cancelled") return "cancelled";
+  if (event.type !== "turn.completed") return current;
+  const limit = safePayloadText(event.payload, "segmentLimit");
+  if (limit === SESSION_USAGE_LIMIT_SEGMENT) return "completed";
+  if (limit === "budget_exhausted") return "failed";
+  return !limit && safePayloadText(event.payload, "output").trim() ? "completed" : null;
 }
 
 export function slackDeliveryTextsCoalesce(left: string, right: string): boolean {

@@ -891,6 +891,26 @@ export function clearStoredAccessKey(): void {
   localStorage.removeItem(accessKeyStorageKey);
 }
 
+const managedSignInKey = "opengeni.managedSignIn";
+
+/** Whether this deployment used managed sign-in the last time this browser loaded it. */
+export function managedSignInExpected(): boolean {
+  try {
+    return localStorage.getItem(managedSignInKey) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function rememberManagedSignIn(auth: ClientConfig["auth"]): void {
+  try {
+    if (auth.mode === "managedSession") localStorage.setItem(managedSignInKey, "1");
+    else localStorage.removeItem(managedSignInKey);
+  } catch {
+    // Storage is blocked: the next load reads the sign-in after the configuration.
+  }
+}
+
 export function configureClientAuth(auth: ClientConfig["auth"]): void {
   activeAuthConfig = auth;
 }
@@ -1440,6 +1460,7 @@ export async function fetchClientConfig(
   reloadIfStaleApiContract(config);
   reloadIfStaleDeployment(config);
   configureClientAuth(config.auth);
+  rememberManagedSignIn(config.auth);
   return config;
 }
 

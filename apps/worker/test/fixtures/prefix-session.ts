@@ -78,7 +78,14 @@ import { withRecordingExcerptAudioForSdk } from "../../../../packages/runtime/sr
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
 import { portableCompactionUsesPreparedPrefix } from "../../src/activities/agent-turn/compaction-prep";
 import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
-import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
+import {
+  createPromptEpochBinding,
+  replayedToolOutputTruncationTokens,
+} from "../../src/activities/agent-turn/prompt-epoch";
+import {
+  permissionModeLine,
+  type PermissionMode,
+} from "../../src/activities/agent-turn/permission-mode";
 import { startTurnStartReads } from "../../src/activities/agent-turn/turn-start-reads";
 import {
   modelInputFileMediaTypesForTurn,
@@ -521,6 +528,8 @@ export type SessionState = {
   agentInstructions: string;
   /** The "Work without me" switch, now. */
   unattendedNow: boolean;
+  /** How the chat's app-action changes run (`resolveSessionPermissionMode`). */
+  permissionMode: PermissionMode;
   /** The chat has used tool search before. */
   toolRouterInHistory: boolean;
   /** The chat has a title. */
@@ -548,6 +557,7 @@ export const INITIAL_STATE: SessionState = {
   personalInstructions: "Keep answers short.",
   agentInstructions: "You help the team ship.",
   unattendedNow: false,
+  permissionMode: "approvals",
   toolRouterInHistory: false,
   titled: true,
   humanInputEnabled: true,
@@ -839,6 +849,8 @@ export function prefixChat(
     promptEpochs?: boolean;
     epochs?: Map<string, db.SessionPromptEpoch>;
     lazyToolSearch?: boolean;
+    /** The model's tool output limit, as deployment settings carry it. */
+    toolOutputTruncationTokens?: number;
     interactionTools?: boolean;
     /** The OpenAI wire runs as a workspace's own OpenAI connection. */
     directOpenAi?: boolean;
@@ -1101,6 +1113,9 @@ export function prefixChat(
     const settings: Settings = {
       ...wire.settings(),
       openaiModel: modelId,
+      ...(chatOptions.toolOutputTruncationTokens !== undefined
+        ? { modelToolOutputTruncationTokens: chatOptions.toolOutputTruncationTokens }
+        : {}),
       lazyToolSearchEnabled: chatOptions.lazyToolSearch ?? true,
       ...(chatOptions.interactionTools ? { delegationSecret: "fixture-delegation-secret" } : {}),
       allowedFirstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
@@ -1641,6 +1656,20 @@ export function prefixChat(
                 turnId,
               ),
             });
+      const permissionLine =
+        options.resume || trigger.kind === "answer"
+          ? undefined
+          : await permissionModeLine({
+              rows: history.map((item) => ({
+                turnId: rows.get(item)?.turnId ?? null,
+                item: item as Record<string, unknown>,
+              })),
+              turnId,
+              offersAppActions: toolRuntime.selectsAppActions,
+              mode: async () => state.permissionMode,
+              besideOtherNotes: recordingContext !== undefined,
+            });
+      const internalContext = [recordingContext, permissionLine].filter(Boolean).join("\n\n");
 
       const api =
         resolvedModel.provider.api === "anthropic-messages"
@@ -1691,13 +1720,17 @@ export function prefixChat(
         now: new Date(clock),
         audioInput: recordingAudioReplayForTurn(resolvedModel),
       });
-      const prepared = await prepareRunInput(built.agent, {
+      const prepared = await prepareRunInput(built.agent, { 
+        toolOutputTruncationTokens: await replayedToolOutputTruncationTokens(
+          settings.modelToolOutputTruncationTokens,
+          promptEpoch,
+        ),
         kind: "message",
         historyItems: projectModelInputForCapabilities(await projector(materialized), {
           supportsImageInput: true,
           inputFileMediaTypes: modelInputFileMediaTypesForTurn([], resolvedModel),
         }) as AgentInputItem[],
-        ...(recordingContext ? { internalContext: recordingContext } : {}),
+        ...(internalContext ? { internalContext } : {}),
         modelInputAlreadyProjected: true,
       });
       const first = requests.length;

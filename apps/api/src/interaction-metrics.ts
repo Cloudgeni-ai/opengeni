@@ -58,6 +58,14 @@ const COMPUTER_FRAME_EVIDENCE_MISMATCH_REASONS = new Set<ComputerFrameEvidenceMi
 type InteractionFailure = { outcome: string; reason: string; resourceId?: string | undefined };
 const failedReceipts = new WeakMap<Context, InteractionFailure>();
 
+const automatedAttachments = new WeakSet<Context>();
+
+/** The caller of this attachment is a program, so nobody is waiting to join:
+ * the attempt counts under mode "automated" instead of "human". */
+export function markAutomatedInteractionAttachment(context: Context): void {
+  automatedAttachments.add(context);
+}
+
 function observeReceipt(
   observability: Observability | null | undefined,
   context: Context | undefined,
@@ -456,7 +464,7 @@ export function observeInteractionRouteOutcome(
   interactionOperationMetricObserver(observability)({
     resource: operation.resource,
     operation: operation.operation,
-    mode: operation.mode,
+    mode: input.context && automatedAttachments.has(input.context) ? "automated" : operation.mode,
     outcome,
     reason,
     durationMs: input.durationMs,
