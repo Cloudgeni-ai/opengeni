@@ -23,7 +23,7 @@ import {
   connectionGrantTokenEndpoint,
   effectiveConnectionOAuthClient,
 } from "../connection-oauth-client";
-import { withConnectionRefreshLock } from "../connection-refresh-lock";
+import { withConnectionRefreshLease } from "../connection-refresh-lease";
 import { loadCustomApiAppRefreshClient } from "../custom-api-oauth-apps";
 import type { Database } from "../database";
 import {
@@ -80,7 +80,6 @@ export function buildConnectionTokenResolver(
   > & { expectedAuthorityGeneration?: number };
   const load = async (
     input: CredentialLookupInput,
-    lookupDb: Database = db,
   ): Promise<ConnectionCredentialForBroker | null> => {
     const subjectOwned = input.connectionRef.subjectScope === "subject";
     if (subjectOwned && !input.subjectId) {
@@ -101,7 +100,7 @@ export function buildConnectionTokenResolver(
     if (input.connectionRef.kind !== undefined) {
       request.kind = input.connectionRef.kind;
     }
-    const credential = await deps.loadCredential(lookupDb, settings, request);
+    const credential = await deps.loadCredential(db, settings, request);
     if (!credential) return null;
     if (
       input.expectedAuthorityGeneration !== undefined &&
@@ -309,31 +308,24 @@ export function buildConnectionTokenResolver(
     };
   };
 
-  const performRefresh = async (
+  const exchangeToken = async (
     cred: ConnectionCredentialForBroker,
     ref: McpServerConnectionRef,
-    lockedDb: Database,
-  ): Promise<ConnectionCredentialForBroker> => {
+  ): Promise<ConnectionTokenRefreshInput> => {
     const key = deps.keyBytes(settings);
     if (!key) {
       throw new Error("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured");
     }
     const refreshed = await measureMcpPhase("oauth_refresh", async () => {
       if (isIdJagCredential(cred.credential))
-        return refreshAutoConnectedCredential(
-          lockedDb,
-          settings,
-          cred,
-          ref,
-          options.refreshTransport,
-        );
+        return refreshAutoConnectedCredential(db, settings, cred, ref, options.refreshTransport);
       // A custom API sign-in refreshes with its app's current client, read
-      // here under the refresh lock: never a copy stored with the connection.
+      // here under the refresh lease: never a copy stored with the connection.
       const binding =
         cred.kind === "oauth2" ? effectiveConnectionOAuthClient(settings, cred) : null;
       const customApiApp =
         binding?.source === "custom_api_app"
-          ? await loadCustomApiAppRefreshClient(lockedDb, key, {
+          ? await loadCustomApiAppRefreshClient(db, key, {
               accountId: cred.accountId,
               workspaceId: cred.workspaceId,
               providerDomain: binding.providerDomain,
@@ -355,6 +347,9 @@ export function buildConnectionTokenResolver(
       expiresAt: refreshed.expiresAt,
       lastRefreshAt: deps.now(),
       subjectId: cred.subjectId,
+      refreshTokenReused:
+        stringValue(refreshed.credential.refresh_token) ===
+        stringValue(cred.credential.refresh_token),
     };
     if (refreshed.grantedScopes !== undefined) {
       refreshRecord.grantedScopes = refreshed.grantedScopes;
@@ -362,32 +357,7 @@ export function buildConnectionTokenResolver(
     if (refreshed.metadata !== undefined) {
       refreshRecord.metadata = refreshed.metadata;
     }
-    const persisted = await deps.recordRefresh(lockedDb, refreshRecord);
-    if (persisted) {
-      const current = await load(
-        {
-          workspaceId: cred.workspaceId,
-          connectionRef: { ...ref, connectionId: cred.id },
-          ...(cred.subjectId ? { subjectId: cred.subjectId } : {}),
-        },
-        lockedDb,
-      );
-      if (current) {
-        return current;
-      }
-    }
-    const winner = await load(
-      {
-        workspaceId: cred.workspaceId,
-        connectionRef: { ...ref, connectionId: cred.id },
-        ...(cred.subjectId ? { subjectId: cred.subjectId } : {}),
-      },
-      lockedDb,
-    );
-    if (winner?.status === "active") {
-      return winner;
-    }
-    throw new Error("connection credential changed during token refresh");
+    return refreshRecord;
   };
 
   const refreshSingleFlight = (
@@ -399,30 +369,39 @@ export function buildConnectionTokenResolver(
     if (existing) {
       return measureMcpPhase("oauth_wait", () => existing);
     }
-    const lockWait = beginMcpPhase("oauth_wait");
-    const promise = (deps.withRefreshLock ?? withConnectionRefreshLock)(
-      db,
-      cred,
-      async (lockedDb) => {
-        lockWait.end();
-        // A different worker may have rotated while this request waited. Never
-        // exchange the old token again, or switch to another authority generation.
-        const current = await load(
-          {
-            workspaceId: cred.workspaceId,
-            connectionRef: { ...ref, connectionId: cred.id },
-            ...(cred.subjectId ? { subjectId: cred.subjectId } : {}),
-          },
-          lockedDb,
-        );
-        if (!current || current.authorityGeneration !== cred.authorityGeneration)
-          throw new Error("Connection authority changed before token refresh");
-        if (current.status !== "active" || current.version !== cred.version) return current;
-        return performRefresh(current, ref, lockedDb);
-      },
-    ).finally(() => {
-      // A lock acquisition failure must also close the diagnostic interval.
-      lockWait.end("failed");
+    const current = () =>
+      load({
+        workspaceId: cred.workspaceId,
+        connectionRef: { ...ref, connectionId: cred.id },
+        ...(cred.subjectId ? { subjectId: cred.subjectId } : {}),
+      });
+    const leaseWait = beginMcpPhase("oauth_wait");
+    const refresh = async () => {
+      const outcome = await (deps.withRefreshLease ?? withConnectionRefreshLease)(db, cred, {
+        // The claim proved the row still holds exactly this credential.
+        exchange: () => {
+          leaseWait.end();
+          return exchangeToken(cred, ref);
+        },
+        record: (lease, refreshed) =>
+          deps.recordRefresh(db, { ...refreshed, ...(lease ? { lease } : {}) }),
+      });
+      leaseWait.end();
+      const latest = await current();
+      if (outcome.status === "completed") {
+        // A record that lost its lease adopts whatever is connected now.
+        if (latest && (outcome.value || latest.status === "active")) return latest;
+        throw new Error("connection credential changed during token refresh");
+      }
+      // Another process rotated it while this request waited. Never exchange
+      // the old token again, or switch to another authority generation.
+      if (!latest || latest.authorityGeneration !== cred.authorityGeneration)
+        throw new Error("Connection authority changed before token refresh");
+      return latest;
+    };
+    const promise = refresh().finally(() => {
+      // A failed claim must also close the diagnostic interval.
+      leaseWait.end("failed");
       if (inflight.get(key) === promise) {
         inflight.delete(key);
       }
@@ -498,7 +477,7 @@ export function buildConnectionTokenResolver(
    * A provider that ends a whole grant (see OAuthGrantFamily) refused this
    * connection's grant with invalid_grant. Every other active connection that
    * may hold the same grant, wherever it is, is refreshed with its own token
-   * under its own lock: only one the provider refuses too moves to
+   * under its own lease: only one the provider refuses too moves to
    * needs_reauth, through the normal path. One token's invalid_grant doesn't
    * prove the grant ended (a password change, the per-client token cap or an
    * unused token's expiry ends only that token), so a sibling that still

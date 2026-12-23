@@ -93,6 +93,12 @@ export type PinnedFetchOptions = {
   dnsRetryDelaysMs?: readonly number[];
   /** See {@link ResolvePinnedDestinationOptions.signal}. */
   signal?: AbortSignal | null;
+  /**
+   * Called once a socket (and its TLS session) is open, before the request is
+   * written. A request that failed without it never reached the server. Not
+   * called through an `agentFactory`.
+   */
+  onConnected?: () => void;
 };
 
 /**
@@ -906,7 +912,8 @@ export async function pinnedFetch(
   ): Promise<[Response, DispatcherLifecycle]> => {
     signal?.throwIfAborted();
     const dispatcher =
-      options.agentFactory?.(addresses) ?? createPinnedAgent(addresses, dialPinnedAddress);
+      options.agentFactory?.(addresses) ??
+      createPinnedAgent(addresses, dialPinnedAddress, options.onConnected);
     // Undici's request() acts on an abort only once its socket has connected,
     // so a connect that hangs (an unreachable host) would outlive the abort
     // until undici's own connect timeout. This one-shot dispatcher is ours:
@@ -1096,16 +1103,23 @@ export const isPrivateAddress = isNonPublicAddress;
 function createPinnedAgent(
   addresses: readonly DnsAddress[],
   dialPinnedAddress = false,
+  onConnected?: () => void,
 ): DispatcherLifecycle {
   const lookup = pinnedLookup(addresses);
   // The same connector undici builds from `{ lookup }` by default, tracked so
   // that destroying this one-shot dispatcher also ends a connect in progress.
   const connector = trackConnectingSockets(buildConnector({ lookup } as never) as never);
   const agent = new Agent({
-    connect: ((options: Record<string, unknown>, callback: never) =>
+    connect: ((
+      options: Record<string, unknown>,
+      callback: (error: Error | null, socket?: unknown) => void,
+    ) =>
       connector.connect(
         dialPinnedAddress ? { ...options, hostname: addresses[0]!.address } : options,
-        callback,
+        (error, socket) => {
+          if (!error) onConnected?.();
+          callback(error, socket);
+        },
       )) as never,
   });
   return {

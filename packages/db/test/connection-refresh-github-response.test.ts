@@ -221,7 +221,10 @@ describe("personal GitHub token refresh against GitHub's response contract", () 
     let stored = personalGitHubCredential();
     const statuses: string[] = [];
     const deps: ConnectionBrokerDeps = {
-      withRefreshLock: async (database, _credential, work) => work(database),
+      withRefreshLease: async (_database, _credential, work) => ({
+        status: "completed",
+        value: await work.record(undefined, await work.exchange()),
+      }),
       loadCredential: async () => stored,
       recordRefresh: async (_db, input) => {
         stored = {
@@ -265,7 +268,10 @@ describe("personal GitHub token refresh against GitHub's response contract", () 
     const github = fakeGitHubTokenEndpoint({ kind: "error", error: "bad_refresh_token" });
     const transitions: { status: string; lastError: string | null; version: number }[] = [];
     const deps: ConnectionBrokerDeps = {
-      withRefreshLock: async (database, _credential, work) => work(database),
+      withRefreshLease: async (_database, _credential, work) => ({
+        status: "completed",
+        value: await work.record(undefined, await work.exchange()),
+      }),
       loadCredential: async () => personalGitHubCredential(),
       recordRefresh: async () => true,
       setStatus: async (_db, _workspaceId, status, lastError, guard) => {

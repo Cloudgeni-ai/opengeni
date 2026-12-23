@@ -87,6 +87,17 @@ export const connections = pgTable(
     // (connection-oauth-client.ts). Written only by the server's own connect
     // flows and the backfill; null on rows saved before it existed.
     oauthClient: jsonb("oauth_client").$type<ConnectionOAuthClient>(),
+    // The claim to exchange this connection's refresh token
+    // (connection-refresh-lease.ts, migration 2147). The digest is of the
+    // ciphertext the claim covers; the last column says whether the provider
+    // kept the refresh token at the latest refresh instead of rotating it.
+    refreshLeaseOwner: uuid("refresh_lease_owner"),
+    refreshLeaseGeneration: bigint("refresh_lease_generation", { mode: "number" })
+      .notNull()
+      .default(0),
+    refreshLeaseExpiresAt: timestamp("refresh_lease_expires_at", { withTimezone: true }),
+    refreshLeaseCredentialDigest: text("refresh_lease_credential_digest"),
+    refreshTokenReused: boolean("refresh_token_reused"),
     createdBySubjectId: text("created_by_subject_id"),
     updatedBySubjectId: text("updated_by_subject_id"),
     // Explicit execution authority. Workspace rows have no member authority;

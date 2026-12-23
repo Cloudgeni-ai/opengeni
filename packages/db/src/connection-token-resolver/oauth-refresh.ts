@@ -57,6 +57,17 @@ export class ConnectionNotRefreshableError extends Error {
   }
 }
 
+/**
+ * The refresh token was sent and the provider's answer never arrived, or could
+ * not be read. The provider may already have replaced the token.
+ */
+export class ConnectionRefreshUnansweredError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super("The provider did not answer a connection refresh it may have carried out", options);
+    this.name = "ConnectionRefreshUnansweredError";
+  }
+}
+
 // The token endpoint rejecting the grant itself means re-auth is the only way
 // forward. 429 (throttling) and 408 are transient despite being 4xx; network
 // failures and AS 5xx are likewise retryable.
@@ -194,6 +205,9 @@ export async function refreshOAuthConnectionCredential(
   }
   const requestBody: BodyInit =
     tokenRequestEncoding === "json" ? JSON.stringify(Object.fromEntries(body.entries())) : body;
+  // Whether the token may have left: a failed lookup or connect sent nothing.
+  let sent = false;
+  const customFetch = transportOptions.fetchImpl;
   const response = await pinnedFetch(
     validatedTokenEndpoint,
     {
@@ -204,12 +218,27 @@ export async function refreshOAuthConnectionCredential(
     },
     settings,
     {
-      fetchImpl: transportOptions.fetchImpl ?? undiciFetch,
+      fetchImpl: customFetch
+        ? (input, init) => {
+            sent = true;
+            return customFetch(input, init);
+          }
+        : undiciFetch,
+      onConnected: () => {
+        sent = true;
+      },
       ...(transportOptions.dnsLookup ? { dnsLookup: transportOptions.dnsLookup } : {}),
       label: "OAuth token endpoint",
       requireHttpsOutsideLocalTest: true,
     },
-  );
+  ).catch((error: unknown) => {
+    throw sent ? new ConnectionRefreshUnansweredError({ cause: error }) : error;
+  });
+  if (response.status === 504) {
+    // A gateway in front of the provider gave up waiting for its answer.
+    await cancelResponseBody(response);
+    throw new ConnectionRefreshUnansweredError();
+  }
   if (response.status >= 300 && response.status < 400) {
     await cancelResponseBody(response);
     throw new ConnectionRefreshHttpError(response.status);
@@ -220,12 +249,16 @@ export async function refreshOAuthConnectionCredential(
       await readOAuthRefreshErrorCode(response),
     );
   }
-  const payload = await readOAuthTokenResponse(response);
+  const payload = await readOAuthTokenResponse(response).catch((error: unknown) => {
+    throw new ConnectionRefreshUnansweredError({ cause: error });
+  });
   const accessToken = stringValue(payload.access_token);
   if (!accessToken) {
     const oauthErrorCode = stringValue(payload.error);
     if (oauthErrorCode) throw refreshRefusedIn200(oauthErrorCode);
-    throw new Error("connection refresh response did not include access_token");
+    throw new ConnectionRefreshUnansweredError({
+      cause: new Error("connection refresh response did not include access_token"),
+    });
   }
   const expiresAt = expiresAtFromTokenResponse(payload, cred.expiresAt);
   const scopeText = stringValue(payload.scope);
