@@ -348,8 +348,9 @@ does not tell them apart. Two things follow:
 - A field titled `Key (2)` that is mirrored under another name of that family,
   such as `Key` or `Key (3)`, takes the name `Key (2)` once `Key` or a lower
   number is no longer listed. Deleting or just reordering duplicates can cause
-  that. A reference to a deleted duplicate can then read this field, and its
-  old name can go to another field, new or existing.
+  that. A reference to a deleted duplicate, or to another of these fields, can
+  then read this field, and its old name can go to another field, new or
+  existing.
 
 Otherwise this is as good as the provider's field ids:
 

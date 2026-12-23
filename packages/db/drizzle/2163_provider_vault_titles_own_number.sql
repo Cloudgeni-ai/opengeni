@@ -18,8 +18,8 @@
 -- looks like renumbered duplicates and keeps its name. And a field titled
 -- "pin (2)" that is stored as "pin" or "pin (3)" takes its own name once "pin"
 -- or a lower number is no longer listed, which reordering can cause too. That
--- name can be one a deleted duplicate had, and its old one can go to another
--- field, new or existing. Over 108 characters (with a duplicate's number),
+-- name can be one a deleted duplicate or another of these fields had, and its
+-- old one can go to another field, new or existing. Over 108 characters (with a duplicate's number),
 -- where the length limit can cut a number, any change of only trailing numbers
 -- keeps the name.
 --
