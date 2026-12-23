@@ -6,7 +6,7 @@ import type { CallModelInputFilter } from "@openai/agents";
 // references the prefixed tool name the agent actually sees
 // (opengeni__set_session_title).
 export const GENESIS_TITLE_DIRECTIVE =
-  "This session still needs a semantic display title. Before responding to the user, call opengeni__set_session_title once with a concise 3-7 word topic label for the actual task or subject, then address the request normally. Write a stable noun phrase, not a quote or prefix of the user's message. Omit greetings, request boilerplate such as ‘I want you to’ or ‘please’, URLs, identifiers, credentials, tokens, and other sensitive values.";
+  "This session still needs a semantic display title. If the user's messages hold only a greeting, thanks or small talk, don't set one yet; a later turn will. Otherwise, before responding to the user, call opengeni__set_session_title once with a concise 3-7 word topic label for the actual task or subject, in the language the user writes in, then address the request normally. Write a stable noun phrase, not a quote or prefix of the user's message, and never a description of the message itself, such as its language or tone. Omit greetings, request boilerplate such as ‘I want you to’ or ‘please’, URLs, identifiers, credentials, tokens, and other sensitive values.";
 
 /**
  * Inject the missing-title directive into exactly one model request's

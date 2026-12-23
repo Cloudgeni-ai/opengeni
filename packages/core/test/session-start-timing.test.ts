@@ -67,11 +67,11 @@ test("sync and async work failures retain exact identity without exporting the e
       throw failure;
     },
   ]) {
-    try {
-      await measureSessionStartPhase(o, "event_fanout", work);
-    } catch (error) {
-      expect(error).toBe(failure);
-    }
+    const outcome = await measureSessionStartPhase(o, "event_fanout", work).then(
+      () => "completed",
+      (error: unknown) => error,
+    );
+    expect(outcome).toBe(failure);
   }
   expect(endings).toEqual([
     { attributes: { outcome: "failed" } },

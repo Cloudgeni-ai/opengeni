@@ -16,6 +16,8 @@ import { ChatInteractiveBlock, InlineChatArtifact, MessageActions } from "./lazy
 import type { SessionChatPaneProps } from "./pane-search";
 import type { PaneUsage } from "./pane-usage";
 
+const NO_RATINGS: Record<string, "positive" | "negative"> = {};
+
 /** What each message in the timeline offers: fork, rating, images, links and artifacts. */
 export function usePaneMessageRendering({
   usage,
@@ -56,14 +58,14 @@ export function usePaneMessageRendering({
   );
 
   const [forkEventId, setForkEventId] = useState<string | null>(null);
-  const [turnRatings, setTurnRatings] = useState<Record<string, "positive" | "negative">>({});
+  const [turnRatings, setTurnRatings] = useState(NO_RATINGS);
   const mayRate = hasWorkspacePermission(
     context.accessContext,
     props.session.workspaceId,
     "sessions:create",
   );
   useEffect(() => {
-    setTurnRatings({});
+    setTurnRatings(NO_RATINGS);
     setForkEventId(null);
     if (!mayRate) return;
     return loadSessionFeedback(
