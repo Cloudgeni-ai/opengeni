@@ -481,11 +481,13 @@ export const DEFAULT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS = 30;
 
 /**
  * The pool reuses the most recently idle connection first, so a busy
- * connection never reaches the idle timeout. Its memory keeps growing with
- * every new statement text, every generic plan, and every IN-list or multi-row
- * VALUES arity it prepares. Recycling at most every ten minutes bounds that
- * growth; a new backend pays its warmup again (well under a second for every
- * statement the app runs), about 0.05% of the lifetime.
+ * connection never reaches the idle timeout. Its memory grows with every new
+ * statement text and generic plan until it has met every statement its process
+ * runs. For a pool that runs all of the app's statements that is over 200 MB, so
+ * a connection is replaced after at most ten minutes. The replacement is not
+ * free: it plans each statement again, up to six times before PostgreSQL keeps
+ * the plan. A longer lifetime saves that where the server has the memory for it
+ * (docs/deployment.md, "Budget PostgreSQL memory per connection").
  */
 export const DEFAULT_DATABASE_POOL_MAX_LIFETIME_SECONDS = 600;
 

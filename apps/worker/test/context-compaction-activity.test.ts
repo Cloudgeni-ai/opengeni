@@ -418,9 +418,6 @@ describe("standalone context compaction execution", () => {
           ${finished!.id}, coalesce(max(sequence), 0) + 1, 'agent.message.completed',
           ${shared.admin.json({ text: "We kept one key per session." })}
         from session_events where session_id = ${session.id}`;
-      await shared.admin`update sessions set last_sequence = (
-          select max(sequence) from session_events where session_id = ${session.id})
-        where id = ${session.id}`;
       const update = await addSessionSystemUpdate(client.db, {
         accountId: grant.accountId,
         workspaceId,
