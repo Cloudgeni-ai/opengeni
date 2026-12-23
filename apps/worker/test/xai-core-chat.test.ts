@@ -261,6 +261,9 @@ describe("SuperGrok capacity on the shared core", () => {
         turnId: "turn-1",
       },
     });
+    // Parking is a wait: it counts neither as a retry nor as a provider fault.
+    expect(deps.control.turnMetricOutcome).toBe("waiting_capacity");
+    expect(deps.control.turnRecoveryCause).toBeUndefined();
     expect(arm).toHaveBeenCalledTimes(1);
     expect(arm.mock.calls[0]![1]).toBe("xai");
     expect(arm.mock.calls[0]![2]).toMatchObject({

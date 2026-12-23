@@ -10,7 +10,10 @@ import { organizationApiKeyAllowsWorkspace } from "../organization-api-key-acces
 import { managedPersonalWorkspacePermissions } from "../personal-workspace-permissions";
 import { rawMembershipOutsidePersonalWorkspace } from "../personal-workspace-membership";
 import * as schema from "../schema";
-import { rlsSubjectIdOrEmpty, subjectWorkspaceAuthorityInScope } from "../workspace-authority";
+import {
+  rlsSubjectIdOrEmpty,
+  subjectHasLiveWorkspaceAuthorityInScope,
+} from "../workspace-authority";
 import { normalizeWorkspaceMembershipPermissions } from "../workspace-membership-permissions";
 
 const mayControl = (permissions: readonly Permission[]) =>
@@ -29,7 +32,7 @@ async function livePersonPermissions(
       sql`select current_setting('opengeni.organization_tenancy_lifecycle', true) as value`,
     );
     await setSubjectRlsContext(tx, input.subjectId);
-    const live = (await subjectWorkspaceAuthorityInScope(tx, input)) === "live";
+    const live = await subjectHasLiveWorkspaceAuthorityInScope(tx, input);
     const [membership] = live
       ? await rawRows<{ permissions: unknown }>(
           tx,

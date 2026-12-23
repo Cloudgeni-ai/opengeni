@@ -251,7 +251,11 @@ stores the declaring turn plus a 30-second-to-7-day relative safety deadline on
 the session. An active goal remains active while the session waits; use
 `goal_pause` instead when the goal itself must stop for a human decision. See
 [`mcp-surfaces.md`](mcp-surfaces.md) and
-[`durable-agent-inputs.md`](durable-agent-inputs.md).
+[`durable-agent-inputs.md`](durable-agent-inputs.md). An `idempotencyKey`
+identifies one wait of the calling turn: a retry in that turn returns the same
+receipt, and a later turn that reuses the key registers a new wait. A stored
+receipt answers only while its wait still holds for the calling turn, so
+`status: "waiting_for_input"` always means a wait is registered.
 
 New goal text and success criteria are each limited to 8 KiB of UTF-8, rewrite
 and pause rationales to 2 KiB, and progress notes to 8 KiB. Agent schemas expose

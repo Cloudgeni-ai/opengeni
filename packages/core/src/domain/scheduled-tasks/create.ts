@@ -511,7 +511,6 @@ export async function createValidatedScheduledTask(input: {
       workspaceId: input.grant.workspaceId,
       model: agentConfig.model,
       subjectId: ownerSubjectId,
-      authorizationSurface: input.authorizationSurface,
     });
   const requestedEvents = "events" in input.payload ? input.payload.events : undefined;
   const events = requestedEvents

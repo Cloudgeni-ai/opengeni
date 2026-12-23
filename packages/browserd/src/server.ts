@@ -283,6 +283,18 @@ export class BrowserControlServer extends ControlServerSessions {
         ...(blockers.length ? { blockers: summarizeUpdateBlockers(blockers) } : {}),
       });
     }
+    if (
+      segments[0] === "v1" &&
+      segments[1] === "stored-browser-sessions" &&
+      (segments.length === 2 || (segments.length === 3 && segments[2] === "remove"))
+    ) {
+      this.requireAdmin(request);
+      if (request.method !== (segments.length === 2 ? "GET" : "POST"))
+        throw new ProtocolError("invalid_action", "method not allowed", 405);
+      return segments.length === 2
+        ? success({ browserSessionIds: await this.supervisor.storedSessions() })
+        : await this.removeStoredSessions(request);
+    }
     if (segments[0] === "v1" && segments[1] === "computer-sessions") {
       if (!this.computerSupervisor) {
         throw new ProtocolError("unsupported", "computer controller is unavailable", 422);
