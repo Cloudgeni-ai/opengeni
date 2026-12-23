@@ -3,7 +3,8 @@
 // Deep link: opengeni://lab-cards?scenario=stack&scheme=dark&top=20
 // scenario: see DECISION_CARDS_FIXTURE_SCENARIOS. voice=on speaks a fixed
 // answer without a microphone; top=<seconds> posts a new card on top then;
-// back=<seconds> brings an offline phone back online.
+// back=<seconds> brings an offline phone back online; more=1 says that an
+// approval or question waits beside the cards.
 import {
   NativeDecisionDeck,
   useNativeDecisionStackStore,
@@ -35,6 +36,7 @@ type Params = {
   voice?: "on";
   top?: string;
   back?: string;
+  more?: "1";
 };
 
 export default function CardsLab() {
@@ -89,6 +91,7 @@ function CardsLabBody({ params }: { params: Params }) {
         markdownFor={() => markdown}
         onOpenChat={() => undefined}
         useVoice={params.voice === "on" ? useSpokenSample : useNoVoice}
+        moreWaiting={params.more === "1"}
         keyboardBottomOffset={insets.bottom}
       />
       <View style={{ height: insets.bottom }} />
