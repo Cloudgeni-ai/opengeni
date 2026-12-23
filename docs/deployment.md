@@ -69,6 +69,74 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
+## People suspended or offboarded before 2121
+
+Only for an installation whose database owner does not have `BYPASSRLS`. There,
+suspending or offboarding a member skipped the member's private chats and the
+chats they had started from an app. Since `2121` the commands reach them, but
+what was skipped before is still there.
+
+Check once after upgrading, and always **before giving that owner `BYPASSRLS`**:
+a queued turn in such a chat fails to start only because the owner can't see the
+chat, so it would start then. Run the check as a superuser or a separate role
+with `BYPASSRLS`, never by giving the right to the owner. Nothing is written, and
+the result has only ids and numbers:
+
+```sql
+begin transaction read only;
+set local row_security = off;
+with chat as (
+  select member.account_id, member.id as membership_id, member.status, session.id
+  from organization_memberships member
+  join sessions session on session.account_id = member.account_id
+    and session.owner_organization_membership_id = member.id
+  where member.status in ('suspended', 'revoked')
+    and (session.visibility = 'user_private' or session.site_access_root_id is not null)
+), still_open as (
+  select turn.session_id, 'turns' as kind from session_turns turn
+  where turn.status in ('queued', 'running', 'requires_action', 'recovering', 'waiting_capacity')
+    -- A turn that is being stopped right now.
+    and not exists (
+      select 1 from session_attempt_interruptions stop
+      where stop.attempt_id = turn.active_attempt_id
+        and stop.kind = 'organization_membership_revoked'
+    )
+  union all
+  select call.session_id, 'calls' from session_realtime_modes call
+  where call.state = 'active'
+  union all
+  select waiting.session_id, 'updates' from session_system_updates waiting
+  where waiting.state = 'pending'
+  union all
+  select goal.session_id, 'goals' from session_goals goal
+  where goal.status = 'active'
+  union all
+  select task.reusable_session_id, 'schedules' from scheduled_tasks task
+  where task.status = 'active' and task.deleted_at is null
+)
+select account_id, membership_id, status, jsonb_object_agg(kind, amount) as still_open
+from (
+  select chat.account_id, chat.membership_id, chat.status, still_open.kind, count(*) as amount
+  from chat join still_open on still_open.session_id = chat.id
+  group by chat.account_id, chat.membership_id, chat.status, still_open.kind
+) counted
+group by account_id, membership_id, status
+order by account_id, membership_id;
+rollback;
+```
+
+No rows means there is nothing to do. Otherwise, by `status`:
+
+- `suspended`, and the person is not coming back: offboard them. That stops
+  everything in one step.
+- `suspended`, and the person may come back: reactivate them and suspend them
+  again. Stop the turn workers first and start them again afterwards. Between the
+  two commands a queued turn in the person's Personal workspace could start
+  otherwise; the second command would interrupt it. Suspending ends access to
+  shared workspaces, so no turn can start there.
+- `revoked`: no command reaches these chats. Don't give the owner `BYPASSRLS`;
+  report the result to the maintainers.
+
 ## Deletion after the retention period (2123, 2124)
 
 Both migrations are rolling and need no configuration. `2123` builds an index

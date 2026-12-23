@@ -20,6 +20,7 @@ import {
 import { provisionMemberOrganization, memberTeardowns } from "./helpers/member-organization";
 import {
   acquireOwnerPostureDatabase,
+  documentedCheck,
   ownerPostures,
   readAccountState,
   stateDifference,
@@ -484,17 +485,8 @@ async function deleteAll(on: Fixture) {
 
 /** The check in docs/deployment.md, as an operator would run it. */
 async function documentedLeftovers(on: Fixture) {
-  const docs = await Bun.file(new URL("../../../docs/deployment.md", import.meta.url)).text();
-  const section = docs.split("## Deletion after the retention period")[1]!;
-  const query = section
-    .split("```sql\n")[1]!
-    .split("```")[0]!
-    .match(/^select[^]*?;$/m)![0];
-  return await database.admin.begin("read only", async (tx) => {
-    await tx`set local row_security = off`;
-    const rows = await tx.unsafe(query);
-    return rows.filter((row) => row.membership_id === on.membership);
-  });
+  const rows = await documentedCheck(database.admin, "Deletion after the retention period");
+  return rows.filter((row) => row.membership_id === on.membership);
 }
 
 const rootCause = (error: unknown): Error & { constraint_name?: string } => {
