@@ -4,7 +4,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ensureBlobs, ensureCommitBlobs, ensureDiffBlobs, missingBlobs } from "./git-blobs";
+import {
+  ensureBlobs,
+  ensureCommitBlobs,
+  ensureDiffBlobs,
+  missingBlobs,
+  MissingBlobsError,
+} from "./git-blobs";
+import { gitChangedFiles } from "./impact";
+import { prSelectionSignals } from "./pr-fast-plan";
 
 let directory: string;
 let upstream: string;
@@ -105,4 +113,22 @@ test("contents that cannot be fetched fail instead of being skipped", () => {
   expect(() => ensureBlobs(clone, [blob(first, "src/a.ts")])).toThrow(
     "Could not fetch 1 old file contents from origin",
   );
+});
+
+test("a plan fails, rather than selecting fewer tests, when the diff cannot be fetched", () => {
+  const clone = blobless("plan");
+  git(clone, ["remote", "set-url", "origin", pathToFileURL(join(directory, "gone")).href]);
+  const context = {
+    graph: { files: [], dependencies: new Map() } as never,
+    workspaces: { byDirectory: new Map() } as never,
+  };
+  const plan = { changedFiles: [], unitTests: [], e2eTests: [], base: first, head: second };
+  const previous = process.cwd();
+  process.chdir(clone);
+  try {
+    expect(() => gitChangedFiles(first, second)).toThrow(MissingBlobsError);
+    expect(() => prSelectionSignals(plan, undefined, context)).toThrow(MissingBlobsError);
+  } finally {
+    process.chdir(previous);
+  }
 });

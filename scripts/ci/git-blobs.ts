@@ -14,6 +14,9 @@ const MAX_BUFFER = 256 * 1024 * 1024;
 const SUBMODULE_MODE = "160000";
 const NO_OBJECT = /^0+$/;
 
+/** Old file contents could not be fetched, so nothing may be decided without them. */
+export class MissingBlobsError extends Error {}
+
 function git(root: string, args: readonly string[]): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: MAX_BUFFER });
 }
@@ -70,7 +73,7 @@ export function ensureBlobs(root: string, ids: Iterable<string>): void {
     missing = missingBlobs(root, missing);
   }
   if (missing.length > 0) {
-    throw new Error(
+    throw new MissingBlobsError(
       `Could not fetch ${missing.length} old file contents from origin (first: ${missing[0]})`,
       { cause: failure },
     );
