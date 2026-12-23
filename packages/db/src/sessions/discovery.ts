@@ -101,6 +101,8 @@ export type SessionDiscoverySummary = {
     type: SessionEventType;
     preview: string | null;
     previewOriginalChars: number | null;
+    /** The stored text was longer than what was read, by an unknown amount. */
+    previewTruncated?: true;
   } | null;
   workDiscovery: WorkDiscoveryProjection;
   createdAt: string;
@@ -1238,6 +1240,7 @@ export async function listSessionDiscoverySummaries(
                 type: latest.type as SessionEventType,
                 preview: latestPreview.text,
                 previewOriginalChars: latestPreview.originalChars,
+                ...(latestPreview.textTruncated ? { previewTruncated: true as const } : {}),
               }
             : null,
         workDiscovery: {

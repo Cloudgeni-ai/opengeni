@@ -385,7 +385,12 @@ describe("session event monitoring (real PostgreSQL)", () => {
       limit: 1,
       includeLastMessage: true,
     });
-    expect(long.sessions[0]?.latestMessage?.preview).toBe(`\u0000${"é".repeat(599)}`);
+    expect(long.sessions[0]?.latestMessage).toEqual({
+      type: "user.message",
+      preview: `\u0000${"é".repeat(599)}`,
+      previewOriginalChars: null,
+      previewTruncated: true,
+    });
   });
 
   test("returns authoritative typed latest events and enforces tenant RLS", async () => {

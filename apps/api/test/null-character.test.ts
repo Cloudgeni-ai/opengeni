@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createDb, dbSql as sql, type DbClient } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { Hono, type Context } from "hono";
-import { nullCharacterHttpError } from "../src/http/null-character";
+import type { ApiRouteDeps } from "@opengeni/core";
+import { installFallbackHandlers } from "../src/http/fallback-handlers";
 
 /**
  * PostgreSQL text cannot hold U+0000. A chat title or a search containing one
@@ -31,16 +32,11 @@ function appFailingWith(run: (c: Context) => Promise<unknown>) {
     await run(c);
     return c.json({ ok: true });
   });
-  app.onError(async (error, c) => {
-    const mapped = await nullCharacterHttpError(error, c);
-    return mapped
-      ? c.json({ code: mapped.code, retryable: mapped.retryable }, mapped.status as 400)
-      : c.json({ code: "internal" }, 500);
-  });
+  installFallbackHandlers(app, {} as ApiRouteDeps, new WeakMap(), () => undefined);
   return app;
 }
 
-const refused = { code: "validation_failed", retryable: false };
+const refused = { error: { code: "validation_failed", retryable: false } };
 
 describe("a null character in the request", () => {
   test("PostgreSQL's real refusals become a 400 when the request holds the character", async () => {

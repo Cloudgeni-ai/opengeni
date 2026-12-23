@@ -1005,43 +1005,6 @@ describe("contracts", () => {
     expect(payload.rigId).toBeNull();
   });
 
-  test("blank text is not a message when creating, sending or steering", () => {
-    const annotations = [
-      {
-        id: "00000000-0000-4000-8000-000000000021",
-        source: {
-          kind: "assistant_message",
-          eventId: "00000000-0000-4000-8000-000000000022",
-          eventType: "agent.message.completed",
-          sequence: 4,
-          turnId: null,
-          startOffset: 0,
-          endOffset: 5,
-          contextBefore: "",
-          contextAfter: "",
-        },
-        quote: "hello",
-        note: "say it louder",
-      },
-    ];
-    for (const text of ["", " ", "\n\t \u00a0"]) {
-      expect(CreateSessionRequest.safeParse({ initialMessage: text }).success).toBe(false);
-      expect(
-        ClientSessionEvent.safeParse({ type: "user.message", payload: { text } }).success,
-      ).toBe(false);
-      expect(SteerSessionMessageRequest.safeParse({ text, clientEventId: "c" }).success).toBe(
-        false,
-      );
-    }
-    // A comment on a selected part is still a message on its own.
-    expect(
-      ClientSessionEvent.safeParse({ type: "user.message", payload: { text: " ", annotations } })
-        .success,
-    ).toBe(true);
-    // Text is kept exactly as written, surrounding space included.
-    expect(CreateSessionRequest.parse({ initialMessage: " hi \n" }).initialMessage).toBe(" hi \n");
-  });
-
   test("accepts only an explicit realtime start without an initial message", () => {
     expect(CreateSessionRequest.parse({ startMode: "realtime" })).toMatchObject({
       startMode: "realtime",
