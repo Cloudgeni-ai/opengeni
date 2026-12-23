@@ -134,8 +134,8 @@ export function withDockerNetwork(
       : {}),
     ...(client.serializeSessionState
       ? {
-          serializeSessionState: async (state: SandboxSessionState, options) =>
-            await client.serializeSessionState!(state, options),
+          serializeSessionState: async (state: SandboxSessionState, serializeOptions) =>
+            await client.serializeSessionState!(state, serializeOptions),
         }
       : {}),
     ...(client.canPersistOwnedSessionState
