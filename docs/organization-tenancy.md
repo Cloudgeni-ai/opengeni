@@ -783,7 +783,8 @@ The managed-human API surface is:
 - `DELETE /v1/organizations/:organizationId/workspaces/:workspaceId` for the
   same quiescence-fenced deletion used by a direct workspace administrator,
   after a transaction-scoped organization owner/admin check that excludes
-  Personal workspaces; and
+  Personal workspaces. The person is set for that check only, so the deletion
+  also waits for work in private chats the administrator can't open; and
 - `GET|PATCH /v1/organizations/:organizationId/retention-policy`.
 
 Workspace deletion is a hard delete, not an archive or retirement command.
