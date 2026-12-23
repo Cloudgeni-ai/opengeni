@@ -6,10 +6,18 @@ import {
   compareXaiClientVersions,
   currentXaiClientVersion,
   fetchXaiSubscriptionQuota,
+  fetchXaiVerifiedIdentity,
+  generateXaiSubscriptionImage,
+  getXaiSubscriptionVideoStatus,
   isXaiSubscriptionTransportError,
   parseXaiClientVersionRejection,
+  pollXaiDeviceCode,
+  refreshXaiToken,
+  requestXaiDeviceCode,
   resetXaiClientVersionFloorForTests,
+  startXaiSubscriptionVideoWithBody,
   XAI_CLIENT_VERSION,
+  type XaiFetchLike,
   type XaiModelRequestEvent,
   type XaiProviderRequestSettlement,
   XaiSubscriptionClientOutdatedError,
@@ -201,5 +209,121 @@ describe("SuperGrok proxy JSON requests", () => {
     }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(XaiSubscriptionClientOutdatedError);
     expect(error).not.toBeInstanceOf(XaiSubscriptionReloginRequired);
+  });
+});
+
+describe("every other SuperGrok request", () => {
+  const auth = {
+    getToken: async () => ({ accessToken: "access", userId: "user-1" }),
+    refresh: async () => ({ accessToken: "fresh", userId: "user-1" }),
+  };
+  const token = { access_token: "a", refresh_token: "r", expires_in: 60 };
+  const requests: Record<
+    string,
+    { accepted: unknown; run: (fetch: XaiFetchLike) => Promise<unknown> }
+  > = {
+    "device code": {
+      accepted: {
+        device_code: "device",
+        user_code: "ABCD",
+        verification_uri: "https://x.ai/device",
+      },
+      run: (fetch) => requestXaiDeviceCode({ fetch }),
+    },
+    "device poll": {
+      accepted: token,
+      run: (fetch) => pollXaiDeviceCode({ deviceCode: "device", intervalSeconds: 5 }, { fetch }),
+    },
+    "token refresh": { accepted: token, run: (fetch) => refreshXaiToken("r", { fetch }) },
+    identity: {
+      accepted: { sub: "user-1" },
+      run: (fetch) => fetchXaiVerifiedIdentity("a", { fetch }),
+    },
+    image: {
+      accepted: { data: [{ b64_json: "/9j/2Q==" }] },
+      run: (fetch) => generateXaiSubscriptionImage({ prompt: "a sphere", ...auth, fetch }),
+    },
+    "video start": {
+      accepted: { request_id: "video-1" },
+      run: (fetch) =>
+        startXaiSubscriptionVideoWithBody({ body: { prompt: "fjord" }, ...auth, fetch }),
+    },
+    "video status": {
+      accepted: { status: "pending" },
+      run: (fetch) => getXaiSubscriptionVideoStatus({ providerJobId: "video-1", ...auth, fetch }),
+    },
+  };
+  const outdated = (sent: string, status: number) =>
+    new Response(`Grok CLI version (${sent}) is outdated, update to 99.0.1`, { status });
+
+  for (const [name, request] of Object.entries(requests)) {
+    // As plain text, and with the statuses that otherwise mean a rejected account.
+    test.each([426, 403, 401])(
+      `${name}: learns the required version from a %i refusal and sends once more`,
+      async (status) => {
+        const sent: { version: string; agent: string; authorization: string; body: unknown }[] = [];
+        const fetch: XaiFetchLike = async (_input, init) => {
+          const headers = new Headers(init?.headers);
+          const version = headers.get("x-grok-client-version") ?? "";
+          sent.push({
+            version,
+            agent: headers.get("user-agent") ?? "",
+            authorization: headers.get("authorization") ?? "",
+            body: init?.body,
+          });
+          return version === "99.0.1" ? Response.json(request.accepted) : outdated(version, status);
+        };
+        await request.run(fetch);
+        expect(sent.map((s) => s.version)).toEqual([XAI_CLIENT_VERSION, "99.0.1"]);
+        expect(sent[1]).toEqual({ ...sent[0]!, version: "99.0.1", agent: "opengeni/99.0.1" });
+        // A later request presents it at once.
+        await request.run(fetch);
+        expect(sent.map((s) => s.version).slice(2)).toEqual(["99.0.1"]);
+      },
+    );
+
+    test(`${name}: a refusal that persists ends, and is no fault of the account`, async () => {
+      let calls = 0;
+      const error = await request
+        .run(async () => {
+          calls += 1;
+          return outdated("99.0.1", 403);
+        })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(XaiSubscriptionClientOutdatedError);
+      expect(calls).toBe(2);
+    });
+
+    test(`${name}: any other error is sent once and read as before`, async () => {
+      let calls = 0;
+      const error = await request
+        .run(async () => {
+          calls += 1;
+          return Response.json({ error: "no such thing" }, { status: 400 });
+        })
+        .catch((caught: unknown) => caught);
+      expect(calls).toBe(1);
+      expect(error).toMatchObject({ status: 400 });
+      expect(error).not.toBeInstanceOf(XaiSubscriptionClientOutdatedError);
+    });
+  }
+
+  test("what one request learned, the others present", async () => {
+    await refreshXaiToken("r", {
+      fetch: async (_input, init) => {
+        const version = new Headers(init?.headers).get("x-grok-client-version")!;
+        return version === "99.0.1" ? Response.json(token) : outdated(version, 400);
+      },
+    });
+    const versions: (string | null)[] = [];
+    await startXaiSubscriptionVideoWithBody({
+      body: {},
+      ...auth,
+      fetch: async (_input, init) => {
+        versions.push(new Headers(init?.headers).get("x-grok-client-version"));
+        return Response.json({ request_id: "video-1" });
+      },
+    });
+    expect(versions).toEqual(["99.0.1"]);
   });
 });

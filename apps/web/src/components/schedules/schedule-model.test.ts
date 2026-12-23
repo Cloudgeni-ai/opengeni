@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import type { ScheduledTask } from "@opengeni/react/app/types";
+import type { ScheduledTask, ScheduledTaskScheduleSpec } from "@opengeni/react/app/types";
 import { formStateFromScheduledTask } from "@/lib/scheduled-tasks";
 import {
   selectedConnectionAccounts,
@@ -84,6 +84,26 @@ describe("schedule cadence", () => {
       minute: 0,
       daysOfWeek: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
     });
+  });
+
+  test("an edit that leaves the time alone keeps the stored schedule", () => {
+    const calendar = { type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 5 } as const;
+    const schedules: ScheduledTaskScheduleSpec[] = [
+      { type: "once", runAt: "2026-10-01T07:30:00.000Z", timeZone: "Europe/Oslo" },
+      { type: "interval", everySeconds: 1_800 },
+      calendar,
+      { ...calendar, daysOfWeek: ["MONDAY", "WEDNESDAY", "FRIDAY"] },
+    ];
+    for (const schedule of schedules) {
+      expect(specFromCadence(cadenceOfSchedule(schedule)!, NOW)).toEqual(schedule);
+    }
+    // The days are kept as a set, in week order.
+    expect(
+      specFromCadence(
+        cadenceOfSchedule({ ...calendar, daysOfWeek: ["FRIDAY", "MONDAY", "WEDNESDAY"] })!,
+        NOW,
+      ),
+    ).toEqual({ ...calendar, daysOfWeek: ["MONDAY", "WEDNESDAY", "FRIDAY"] });
   });
 
   test("describes stored specs in words, including 30-day intervals and on-demand", () => {

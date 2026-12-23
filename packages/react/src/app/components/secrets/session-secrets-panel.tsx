@@ -1,9 +1,4 @@
-import type {
-  SessionSecretsView,
-  VaultItemSummary,
-  VaultPolicy,
-  VaultSummary,
-} from "@opengeni/sdk";
+import type { VaultItemSummary, VaultPolicy, VaultSummary } from "@opengeni/sdk";
 import {
   CheckIcon,
   ChevronLeftIcon,
@@ -353,11 +348,4 @@ export function SessionSecretsMenuBody({
       </div>
     </>
   );
-}
-
-/** The panel for a chat that exists, from its secrets view. */
-export function sessionSecretsRows(
-  view: SessionSecretsView | null,
-): SessionSecretsVaultRow[] | null {
-  return view ? view.reachableVaults : null;
 }

@@ -15,6 +15,7 @@ import { LabelText } from "../label-text";
 import {
   NativeAllowanceExhaustedRow,
   NativeLearningRefusalRow,
+  NativeRefusedUpdateRow,
   NativeSessionUsageLimitRow,
 } from "../landmarks";
 import { nativeClockTime } from "../message-footer";
@@ -79,6 +80,7 @@ export function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notic
   if (item.allowance) return <NativeAllowanceExhaustedRow refusal={item.allowance} />;
   if (item.sessionUsageLimit) return <NativeSessionUsageLimitRow stop={item.sessionUsageLimit} />;
   if (item.learningRefusal) return <NativeLearningRefusalRow refusal={item.learningRefusal} />;
+  if (item.refusedUpdate) return <NativeRefusedUpdateRow update={item.refusedUpdate} />;
   // An agent's own wait is ordinary progress, not a warning: a quiet line that
   // discloses the reason, as on web. So is an attempt a Retry reopened: the
   // turn's outcome carries the failure that still matters.

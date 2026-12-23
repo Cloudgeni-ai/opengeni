@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type {
   ManagedEmailDeliveryResult,
   ManagedEmailMessage,
@@ -11,6 +11,7 @@ import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
 import { createManagedAuth } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { apiRequestBindingsForTransportPeer } from "../src/http/request-source";
 
 // When the email provider does not accept a verification email, a signed-out
@@ -35,6 +36,11 @@ afterAll(async () => {
   await client?.close().catch(() => undefined);
   await shared?.release();
 }, 180_000);
+
+// Signed-out sends finish after their answer; none may outlive its test.
+afterEach(async () => {
+  await settleDeferredManagedAuthEmails();
+});
 
 const SECRET = "managed-auth-email-refusal-test-secret-32-bytes";
 const SENT: ManagedEmailDeliveryResult = { status: "sent", providerMessageId: null };
@@ -143,6 +149,8 @@ describe("signed-out verification email the provider does not accept", () => {
     const before = attempts.length;
     const refused = await resend(existing);
     // The refused send was attempted, so this is the existing-account path.
+    // It runs after the answer (managed-auth-deferred-email.ts).
+    await settleDeferredManagedAuthEmails();
     expect(attempts.slice(before).map((message) => message.to)).toEqual([existing]);
     const missing = await resend(freshAddress("no-account"));
 
@@ -178,7 +186,10 @@ describe("signed-out verification email the provider does not accept", () => {
       answer = SENT;
       expect((await signUp(existing)).status).toBe(200);
       answer = outcome;
+      const before = attempts.length;
       const refused = await resend(existing);
+      await settleDeferredManagedAuthEmails();
+      expect(attempts.slice(before).map((message) => message.to)).toEqual([existing]);
       expect({ outcome, status: refused.response.status, body: refused.body }).toEqual({
         outcome,
         status: missing.response.status,
@@ -204,6 +215,43 @@ describe("signed-out verification email the provider does not accept", () => {
       fromNewClient(),
     );
     expect(reset.status).toBe(200);
+  }, 60_000);
+
+  test("a repeated sign-up for an unverified address still answers 200 and logs no address", async () => {
+    if (!shared) return;
+    const { signUp } = harness({ requireEmailVerification: true });
+    for (const outcome of [RECIPIENT_REFUSED, "throw"] as const) {
+      const existing = freshAddress("repeat-unverified");
+      answer = SENT;
+      expect((await signUp(existing)).status).toBe(200);
+
+      answer = outcome;
+      const before = attempts.length;
+      const methods = ["log", "info", "warn", "error", "debug"] as const;
+      const spies = methods.map((method) => spyOn(console, method));
+      let repeated: Response;
+      let calls: unknown[][];
+      try {
+        // Signed out and not deferred: Better Auth sends this one inline,
+        // through onExistingUserSignUp, and passes on no error.
+        repeated = await signUp(existing);
+        await settleDeferredManagedAuthEmails();
+        // Read before mockRestore, which clears them.
+        calls = spies.flatMap((spy) => [...spy.mock.calls]);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+      expect({ outcome, status: repeated.status }).toEqual({ outcome, status: 200 });
+      // The refused send ran, so this was the existing-account path.
+      expect(attempts.slice(before).map((message) => message.to)).toEqual([existing]);
+      const localPart = existing.split("@")[0]!;
+      // The undelivered email was logged, just without the address.
+      expect(calls.length).toBeGreaterThan(0);
+      const logged = calls
+        .map((call) => call.map((argument) => Bun.inspect(argument)).join(" "))
+        .filter((line) => line.includes(localPart));
+      expect(logged).toEqual([]);
+    }
   }, 60_000);
 });
 

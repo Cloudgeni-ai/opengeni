@@ -101,7 +101,7 @@ test("an immediate append awaits durable publication without an extra timer", as
     const db = {}, bus = {}, input = { workspaceId: "workspace", sessionId: "session", attemptId: "attempt" };
     const attempt = { turnId: "turn", executionGeneration: 1 }, producerId = "producer";
     let producerSeq = 0;
-    const observability = {}, heartbeatDetails = {}, eventing = { heartbeatsReleased: false };
+    const observability = {}, heartbeatDetails = {}, eventing = {};
     const recordCanonicalStartupMilestones = () => {};
     const turnLifecycleMetricsFor = () => ({ progress: () => {} });
     const recordSessionEventAppendLatency = () => {};
@@ -148,7 +148,8 @@ test("an immediate append awaits durable publication without an extra timer", as
   expect(heartbeat).toBe(false);
   release();
   expect(await result).toBe(receipt);
-  expect(heartbeat).toBe(true);
+  // The turn's one heartbeat owner beats on its own (turn-heartbeat.ts).
+  expect(heartbeat).toBe(false);
 });
 
 describe("attempt-local initial wire dispatch clock", () => {

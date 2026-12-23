@@ -11,7 +11,7 @@
 //              attached/rearmed -> the holder alone keeps the box warm.
 //              lifecycle claim -> wait for settlement; true epoch supersession
 //              -> release + surface a 409.
-//   heartbeat -> heartbeatLeaseHolder (epoch-fenced) refreshes the holder TTL.
+//   heartbeat -> heartbeatLeaseHolderStatus (epoch-fenced) refreshes the holder TTL.
 //   detach  -> releaseLeaseHolder (idempotent); the reaper (P1.3) stop()s the
 //              box at refcount 0 past the drain grace.
 //

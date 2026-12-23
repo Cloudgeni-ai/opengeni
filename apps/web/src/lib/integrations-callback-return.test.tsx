@@ -56,13 +56,12 @@ describe("integration callback forwarding", () => {
   test("keeps every flow's outcome parameters verbatim", () => {
     const href = workspaceIntegrationsCallbackHref(
       workspaceId,
-      "?fiken=error&reason=provider_denied&github_personal_oauth=error&accountHandle=12345&api_integration_expected=3&social_oauth=error&connect_item=linear",
+      "?fiken=error&reason=provider_denied&github_personal_oauth=error&accountHandle=12345&social_oauth=error&connect_item=linear",
     );
     const params = new URL(href, "https://app.test").searchParams;
     expect(Object.fromEntries(params)).toEqual({
       reason: "provider_denied",
       connect_item: "linear",
-      api_integration_expected: "3",
       social_oauth: "error",
       accountHandle: "12345",
       fiken: "error",
@@ -106,7 +105,7 @@ describe("integration callback forwarding", () => {
   test("replaces /integrations with the exact href, without re-encoding values", async () => {
     const target = workspaceIntegrationsCallbackHref(
       workspaceId,
-      "?integration_oauth=error&reason=state_expired&accountHandle=12345&api_integration_expected=3",
+      "?integration_oauth=error&reason=state_expired&accountHandle=12345",
     );
     const rootRoute = createRootRoute({ component: Outlet });
     const integrationsRoute = createRoute({

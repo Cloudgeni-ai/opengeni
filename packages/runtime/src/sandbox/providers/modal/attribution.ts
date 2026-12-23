@@ -7,16 +7,6 @@ export type ModalSandboxAttribution = {
   sandboxGroupId: string;
 };
 
-export function modalSandboxAttributionEnvironment(
-  input: ModalSandboxAttribution,
-): Record<string, string> {
-  return {
-    OPENGENI_SANDBOX_LEASE_ID: input.leaseId,
-    OPENGENI_SANDBOX_GROUP_ID: input.sandboxGroupId,
-    OPENGENI_WORKSPACE_ID: input.workspaceId,
-  };
-}
-
 export function modalSandboxAttributionTags(
   input: ModalSandboxAttribution,
 ): Record<string, string> {

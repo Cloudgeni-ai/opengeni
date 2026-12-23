@@ -11,7 +11,6 @@ import {
   createDb,
   createWorkspace,
   deleteSlackChannelRoute,
-  deleteSlackUserDmRoute,
   ensureManagedAccessForUserWithOrganizationMemberships,
   getSlackChannelRoute,
   getSlackUserDmRoute,
@@ -547,9 +546,5 @@ describe("route reads and writes", () => {
         { connectionId, slackUserId: "U-DM" },
       ),
     ).resolves.toBeNull();
-
-    await expect(
-      deleteSlackUserDmRoute(client.db, home, { connectionId, slackUserId: "U-DM" }),
-    ).resolves.toBe(true);
   });
 });

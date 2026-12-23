@@ -670,7 +670,7 @@ markers.
 ## Agent-visible content
 
 Opengeni never rewrites what an agent sees to hide secrets. These rules are
-also in `AGENTS.md`:
+also in `docs/rules/content-and-secrets.md`:
 
 1. Model context is append-only: nothing already sent to a model is
    rewritten, re-masked or reordered later.
