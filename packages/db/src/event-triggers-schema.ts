@@ -420,6 +420,11 @@ export const githubWebhookRedeliveryStates = pgTable(
     redeliveries: integer("redeliveries").notNull().default(0),
     refusals: integer("refusals").notNull().default(0),
     lastRequestedAt: timestamp("last_requested_at", { withTimezone: true }),
+    // Migration 2123: what GitHub's delivery list says the delivery was; null
+    // when not known (rows from before, or a replica of the release before).
+    event: text("event"),
+    installationId: bigint("installation_id", { mode: "number" }),
+    repositoryId: bigint("repository_id", { mode: "number" }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
