@@ -86,7 +86,9 @@ export type SessionEventWriteLocks = {
   control: WorkspaceControlRow | null;
   workspace: typeof schema.workspaces.$inferSelect | null;
   sessions: Array<SequencedSessionRow>;
-  cursors: Array<typeof schema.sessionEventCursors.$inferSelect>;
+  cursors: Array<
+    Pick<typeof schema.sessionEventCursors.$inferSelect, keyof typeof writeCursorColumns>
+  >;
   turns: Array<typeof schema.sessionTurns.$inferSelect>;
   attempts: Array<typeof schema.sessionTurnAttempts.$inferSelect>;
 };
@@ -100,6 +102,20 @@ type SessionEventWriteProjectionInput = SessionEventWriteLockInput & {
    * with the last lock statements instead of waiting a round trip after them.
    */
   pendingInterruptionProbe?: { sessionId: string; attemptId: string };
+};
+
+/**
+ * Every event write reads the cursor, so it reads only what allocation,
+ * activity and the identity check use, and does not depend on columns that
+ * other features add.
+ */
+const writeCursorColumns = {
+  sessionId: schema.sessionEventCursors.sessionId,
+  accountId: schema.sessionEventCursors.accountId,
+  workspaceId: schema.sessionEventCursors.workspaceId,
+  lastSequence: schema.sessionEventCursors.lastSequence,
+  activityAt: schema.sessionEventCursors.activityAt,
+  activityXid: schema.sessionEventCursors.activityXid,
 };
 
 const eventWorkspaceColumns = {
@@ -303,7 +319,7 @@ export async function lockSessionEventWriteRows(
     sessionLock !== "share" && sessionIds.length > 0
       ? sent(
           db
-            .select()
+            .select(writeCursorColumns)
             .from(schema.sessionEventCursors)
             .where(
               and(
