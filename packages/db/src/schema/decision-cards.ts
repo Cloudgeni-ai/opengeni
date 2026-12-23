@@ -1,0 +1,172 @@
+import type { DecisionCardAnswerKind, DecisionCardKind } from "@opengeni/contracts";
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  boolean,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { managedAccounts } from "./accounts";
+import { sessions } from "./sessions";
+import { workspaces } from "./workspaces";
+
+/** What an agent needs a person for, posted in its chat (2143, docs/decision-cards.md). */
+export const decisionCards = pgTable(
+  "decision_cards",
+  {
+    id: uuid("id").primaryKey(),
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    cardKey: text("card_key").notNull(),
+    kind: text("kind").$type<DecisionCardKind>().notNull(),
+    state: text("state")
+      .$type<"waiting" | "answered" | "withdrawn">()
+      .notNull()
+      .default("waiting"),
+    revision: integer("revision").notNull().default(1),
+    title: text("title").notNull(),
+    content: jsonb("content").$type<Record<string, unknown>>().notNull(),
+    decideBy: timestamp("decide_by", { withTimezone: true }),
+    answerId: uuid("answer_id"),
+    eventSequence: integer("event_sequence"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+  },
+  (table) => ({
+    key: unique("decision_cards_key_unique").on(table.workspaceId, table.sessionId, table.cardKey),
+    scope: unique("decision_cards_scope_unique").on(table.workspaceId, table.id),
+    workspace: foreignKey({
+      name: "decision_cards_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    session: foreignKey({
+      name: "decision_cards_session_fk",
+      columns: [table.workspaceId, table.sessionId],
+      foreignColumns: [sessions.workspaceId, sessions.id],
+    }).onDelete("cascade"),
+  }),
+);
+
+/** Every answer a card got, kept when the card comes back. */
+export const decisionCardAnswers = pgTable(
+  "decision_card_answers",
+  {
+    id: uuid("id").primaryKey(),
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    cardId: uuid("card_id").notNull(),
+    cardRevision: integer("card_revision").notNull(),
+    subjectId: text("subject_id").notNull(),
+    agentSessionId: uuid("agent_session_id"),
+    answer: text("answer").$type<DecisionCardAnswerKind>().notNull(),
+    choiceId: text("choice_id"),
+    said: text("said").notNull(),
+    turnId: uuid("turn_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    card: foreignKey({
+      name: "decision_card_answers_card_fk",
+      columns: [table.workspaceId, table.cardId],
+      foreignColumns: [decisionCards.workspaceId, decisionCards.id],
+    }).onDelete("cascade"),
+    byCard: index("decision_card_answers_card_idx").on(
+      table.workspaceId,
+      table.cardId,
+      table.createdAt,
+    ),
+    byTurn: index("decision_card_answers_turn_idx")
+      .on(table.workspaceId, table.turnId)
+      .where(sql`${table.turnId} is not null`),
+  }),
+);
+
+/** Where a card stands in each decider's stack: ids and a sort key, never its text. */
+export const decisionCardPlaces = pgTable(
+  "decision_card_places",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    cardId: uuid("card_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    kind: text("kind").$type<DecisionCardKind>().notNull(),
+    open: boolean("open").notNull().default(true),
+    place: bigint("place", { mode: "number" }).notNull(),
+    awayUntil: timestamp("away_until", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    identity: primaryKey({
+      name: "decision_card_places_pkey",
+      columns: [table.workspaceId, table.cardId, table.subjectId],
+    }),
+    card: foreignKey({
+      name: "decision_card_places_card_fk",
+      columns: [table.workspaceId, table.cardId],
+      foreignColumns: [decisionCards.workspaceId, decisionCards.id],
+    }).onDelete("cascade"),
+    stack: index("decision_card_places_stack_idx")
+      .on(table.accountId, table.subjectId, table.place)
+      .where(sql`${table.open}`),
+  }),
+);
+
+/** One row per phone alert; its triggers queue the push and drop an unsent one. */
+export const decisionCardAlerts = pgTable(
+  "decision_card_alerts",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    cardId: uuid("card_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    alertKey: text("alert_key").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    eventSequence: integer("event_sequence"),
+    dueAt: timestamp("due_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    identity: primaryKey({
+      name: "decision_card_alerts_pkey",
+      columns: [table.workspaceId, table.cardId, table.subjectId, table.alertKey],
+    }),
+    card: foreignKey({
+      name: "decision_card_alerts_card_fk",
+      columns: [table.workspaceId, table.cardId],
+      foreignColumns: [decisionCards.workspaceId, decisionCards.id],
+    }).onDelete("cascade"),
+  }),
+);
+
+/** A person's own decision-card settings in one account. */
+export const decisionCardSettings = pgTable(
+  "decision_card_settings",
+  {
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    subjectId: text("subject_id").notNull(),
+    keeperWorkspaceId: uuid("keeper_workspace_id"),
+    keeperSessionId: uuid("keeper_session_id"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    identity: primaryKey({
+      name: "decision_card_settings_pkey",
+      columns: [table.accountId, table.subjectId],
+    }),
+  }),
+);

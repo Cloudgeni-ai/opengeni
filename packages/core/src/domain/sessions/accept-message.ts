@@ -179,6 +179,11 @@ async function acceptSessionUserMessageInFileScope(
     authorization?: AccessGrantAuthorization;
     /** Trusted Teams inbox reference; never populated from public JSON. */
     teamsConversation?: TeamsConversationProof;
+    /**
+     * Trusted write that commits or rolls back with the message, such as the
+     * decision card it answers. Not called when the message is a replay.
+     */
+    withAcceptedTurn?: (tx: Database, turnId: string) => Promise<void>;
   },
 ): Promise<{
   accepted: SessionEvent;
@@ -619,6 +624,7 @@ async function acceptSessionUserMessageInFileScope(
           { sessionId, turnId },
           initiatingHumanSubjectId,
         );
+        await input.withAcceptedTurn?.(tx, turnId);
       },
       ...(input.personalResourceAttachment
         ? { personalResourceAttachment: input.personalResourceAttachment }
