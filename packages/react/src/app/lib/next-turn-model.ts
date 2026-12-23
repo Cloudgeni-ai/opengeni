@@ -6,7 +6,8 @@ import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
  * `model` is null while the composer's draft loads.
  */
 type Entry = { model: string | null };
-const chats = new Map<string, Entry>();
+/** Every open composer of a chat, the latest one to announce its model last. */
+const chats = new Map<string, readonly Entry[]>();
 const listeners = new Set<() => void>();
 const notify = () => {
   for (const listener of listeners) listener();
@@ -23,11 +24,12 @@ export function usePublishNextTurnModel(sessionId: string, model: string | null 
   useLayoutEffect(() => {
     if (model === undefined) return;
     const entry: Entry = { model };
-    chats.set(sessionId, entry);
+    chats.set(sessionId, [...(chats.get(sessionId) ?? []), entry]);
     notify();
     return () => {
-      if (chats.get(sessionId) !== entry) return;
-      chats.delete(sessionId);
+      const others = (chats.get(sessionId) ?? []).filter((other) => other !== entry);
+      if (others.length > 0) chats.set(sessionId, others);
+      else chats.delete(sessionId);
       notify();
     };
   }, [sessionId, model]);
@@ -38,7 +40,7 @@ export function usePublishNextTurnModel(sessionId: string, model: string | null 
  * A chat with no composer choice (a read-only one) keeps `fallback`.
  */
 export function useNextTurnModel(sessionId: string, fallback: string): string | null {
-  const read = useCallback(() => chats.get(sessionId), [sessionId]);
+  const read = useCallback(() => chats.get(sessionId)?.at(-1), [sessionId]);
   const entry = useSyncExternalStore(subscribe, read, () => undefined);
   return entry ? entry.model : fallback;
 }

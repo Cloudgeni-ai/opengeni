@@ -6,6 +6,7 @@ import {
   usageLimitHeadline,
   usageLimitWait,
   waitEventProvider,
+  waitsForCodex,
 } from "./usage-limit-wait";
 
 const resetsAt = "2026-12-16T18:00:00.000Z";
@@ -59,6 +60,7 @@ describe("usage-limit wait", () => {
       "codex.capacity.superseded",
       "codex.capacity.resumed",
       "turn.started",
+      "turn.completed",
       "turn.superseded",
       "turn.cancelled",
       "turn.failed",
@@ -70,6 +72,16 @@ describe("usage-limit wait", () => {
     }
     // Loaded newest-first answers the same.
     expect(currentCapacityWait(chat, [claudeWait(5), codexWait(3)])?.sequence).toBe(5);
+  });
+
+  test("a chat waits for Codex unless a loaded wait of its turn says otherwise", () => {
+    expect(waitsForCodex(chat, [codexWait(3)])).toBe(true);
+    expect(waitsForCodex(chat, [claudeWait(3)])).toBe(false);
+    expect(waitsForCodex(chat, [codexWait(3), event("turn.superseded", 4)])).toBe(false);
+    // Find or a message link can leave the wait out of the loaded events.
+    expect(waitsForCodex(chat, [])).toBe(true);
+    expect(waitsForCodex(chat, [claudeWait(3, {}, "turn-0")])).toBe(true);
+    expect(waitsForCodex({ ...chat, status: "idle" }, [codexWait(3)])).toBe(false);
   });
 
   test("another turn's wait or ending is ignored", () => {

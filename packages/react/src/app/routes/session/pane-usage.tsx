@@ -39,12 +39,7 @@ import {
   turnFailedOnCodexUsage,
   unavailableModelName,
 } from "../../lib/unavailable-session-model";
-import {
-  currentCapacityWait,
-  usageLimitHeadline,
-  usageLimitWait,
-  waitEventProvider,
-} from "../../lib/usage-limit-wait";
+import { usageLimitHeadline, usageLimitWait, waitsForCodex } from "../../lib/usage-limit-wait";
 import { useCodexUsageModelSwitch } from "../../lib/use-codex-usage-model-switch";
 import type { PaneDelivery } from "./pane-delivery";
 import type { PaneModelChoice } from "./pane-model-choice";
@@ -117,10 +112,6 @@ export function usePaneUsage({
   const canControl = workspacePermissions.includes("sessions:control");
   // The active turn may wait for another provider than the chat's model: an
   // earlier or scheduled run keeps the model it started with.
-  const capacityWait = useMemo(
-    () => currentCapacityWait(props.session, props.events),
-    [props.session, props.events],
-  );
   const usageWait = useMemo(
     () => usageLimitWait(props.session, props.events),
     [props.session, props.events],
@@ -131,7 +122,7 @@ export function usePaneUsage({
   const codexUsageBlocked =
     isCodexProductModel(props.session.model) &&
     (props.session.status === "waiting_capacity"
-      ? capacityWait !== null && waitEventProvider(capacityWait) === "codex"
+      ? waitsForCodex(props.session, props.events)
       : props.session.status === "failed"
         ? turnFailedOnCodexUsage(
             { code: props.failure?.failureCode, turnId: failureTurnId },

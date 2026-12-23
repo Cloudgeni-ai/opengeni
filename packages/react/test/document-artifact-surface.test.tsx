@@ -14,6 +14,10 @@ import {
   type DocumentEditorProjection,
   type DocumentSelection,
 } from "../src/artifacts-document";
+import {
+  displayFontFamily,
+  fittedTableLayout,
+} from "../src/components/artifacts/document-editor/display-style";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";
 
 registerDom();
@@ -141,14 +145,14 @@ describe("artifact document surface", () => {
     await rendered.unmount();
   });
 
-  test("keeps table headers readable and wide columns scrollable in both layouts", async () => {
+  test("keeps table headers readable and fits wide tables in both layouts", async () => {
     const document = Document.create();
     document.blocks.addTable(
       [
         ["Owner", "Status", "Next step"],
         ["Taylor", "Ready", "Review"],
       ],
-      { headerRows: 1, columnWidthsPt: [150, 150, 150], widthPt: 450 },
+      { headerRows: 1, columnWidthsPt: [225, 180, 45], widthPt: 450 },
     );
     const rendered = await renderComponent(
       <DocumentArtifactSurface
@@ -165,7 +169,24 @@ describe("artifact document surface", () => {
     const table = surface.querySelector("table")!;
     expect(table.parentElement?.className).toContain("overflow-x-auto");
     expect(table.parentElement?.className).toContain("max-w-full");
-    expect(table.style.width).toBe("450pt");
+    // Never wider than its space, never wider than authored, proportions kept.
+    expect(table.className).toContain("w-full");
+    expect(table.style.width).toBe("");
+    expect(table.style.maxWidth).toBe("450pt");
+    // Without room for readable columns (54 + 54 + 45) it keeps its authored
+    // width and scrolls. The test DOM drops min(), so check the value itself.
+    expect(fittedTableLayout({ columnWidthsPt: [225, 180, 45], widthPt: 450 }).minWidth).toBe(
+      "min(450pt, calc((153pt - 100%) * 9999))",
+    );
+    expect([...table.querySelectorAll("col")].map((col) => col.style.width)).toEqual([
+      "50%",
+      "40%",
+      "10%",
+    ]);
+    // Fitting is display only: the document keeps its authored widths.
+    const block = document.blocks.items[0]!;
+    expect(block.kind === "table" && block.style.widthPt).toBe(450);
+    expect(block.kind === "table" && [...block.style.columnWidthsPt!]).toEqual([225, 180, 45]);
     const header = table.querySelector("th")!;
     expect(header.style.background).toBe("#f3f4f6");
     expect(header.style.color).toBe("#171717");
@@ -194,6 +215,52 @@ describe("artifact document surface", () => {
     await flush();
     expect(custom.container.querySelector("th")?.getAttribute("style")).toContain("#fff");
     await custom.unmount();
+  });
+
+  test("shows a font the device lacks in a generic of its own kind", async () => {
+    const families: Array<[string, string]> = [
+      ["Aptos", '"Aptos", sans-serif'],
+      ["Source Sans 3", '"Source Sans 3", sans-serif'],
+      ["Microsoft Sans Serif", '"Microsoft Sans Serif", sans-serif'],
+      ["Times New Roman", '"Times New Roman", serif'],
+      ["Source Serif 4", '"Source Serif 4", serif'],
+      ["Courier New", '"Courier New", monospace'],
+      ["Inter, Arial, sans-serif", '"Inter", "Arial", sans-serif'],
+      ["'Segoe UI', Georgia", '"Segoe UI", "Georgia", sans-serif'],
+      ["serif", "serif"],
+    ];
+    for (const [authored, shown] of families) expect(displayFontFamily(authored)).toBe(shown);
+    expect(displayFontFamily(undefined)).toBeUndefined();
+    expect(displayFontFamily(" , ")).toBeUndefined();
+
+    const projection: DocumentEditorProjection = {
+      revision: 1,
+      page: {
+        widthPt: 612,
+        heightPt: 792,
+        marginTopPt: 72,
+        marginRightPt: 72,
+        marginBottomPt: 72,
+        marginLeftPt: 72,
+      },
+      blocks: [
+        { kind: "paragraph", id: "p", runs: [{ text: "Body", style: { fontFamily: "Aptos" } }] },
+        {
+          kind: "table",
+          id: "t",
+          rows: [[[{ text: "Cell", style: { fontFamily: "Aptos" } }]]],
+        },
+      ],
+    };
+    const rendered = await renderComponent(<DocumentProjectionEditor projection={projection} />);
+    await flush();
+    const paragraph = rendered.container.querySelector<HTMLElement>("[data-og-paragraph]")!;
+    expect(paragraph.style.fontFamily).toContain("sans-serif");
+    expect(paragraph.querySelector("span")!.style.fontFamily).toContain("sans-serif");
+    expect(rendered.container.querySelector<HTMLElement>("td span")!.style.fontFamily).toContain(
+      "sans-serif",
+    );
+    await rendered.unmount();
   });
 
   test("inherits paper text for translucent fills while retaining explicitly authored run colors", async () => {

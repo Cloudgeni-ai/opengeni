@@ -54,3 +54,23 @@ test("the account menu follows the model of the next message, not the last run",
   expect(await show("chat-1", "codex/gpt-6-astra")).toBe("codex");
   expect(await show(null)).toBe("claude");
 });
+
+test("closing one of a chat's two composers keeps the other's model", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  const show = async (second: boolean) => {
+    await act(async () =>
+      root!.render(
+        <>
+          <Accounts />
+          <Composer chat="chat-1" model="codex/gpt-6-astra" />
+          {second ? <Composer key="second" chat="chat-1" model="codex/gpt-6-sol" /> : null}
+        </>,
+      ),
+    );
+    return container.textContent;
+  };
+  expect(await show(true)).toBe("codex");
+  expect(await show(false)).toBe("codex");
+});

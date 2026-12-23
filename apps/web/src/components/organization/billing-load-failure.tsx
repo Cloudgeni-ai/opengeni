@@ -18,8 +18,9 @@ export function BillingLoadFailure(props: {
   retrying?: boolean | undefined;
   onRetry: () => void;
 }) {
-  const retrying = props.retrying ?? false;
   const [tried, setTried] = useState(false);
+  // A background read nobody asked for here doesn't count as a retry.
+  const retrying = tried && (props.retrying ?? false);
   if (isPermissionDenied(props.error)) {
     return <p className="text-xs leading-[18px] text-fg-muted">{props.denied}</p>;
   }

@@ -10,6 +10,7 @@ import {
   stabilizeCaretAfterTrailingNewline,
   syncTrailingBreak,
 } from "./caret";
+import { displayFontFamily, fittedTableLayout } from "./display-style";
 import {
   type DocumentViewBlock,
   type DocumentViewChange,
@@ -330,7 +331,7 @@ function DocumentTableView({
   table: DocumentViewTable;
   viewBlockId: string;
 }) {
-  const columnWidths = table.style.columnWidthsPt;
+  const layout = fittedTableLayout(table.style);
   const headerColor = tableHeaderTextColor(table.style.headerFill);
   return (
     <div
@@ -342,15 +343,16 @@ function DocumentTableView({
         className="w-full border-collapse text-left"
         style={{
           fontSize: "0.92em",
-          width: table.style.widthPt ? `${table.style.widthPt}pt` : undefined,
+          maxWidth: layout.maxWidth,
+          minWidth: layout.minWidth,
         }}
       >
-        {columnWidths ? (
+        {layout.columns ? (
           <colgroup>
-            {columnWidths.map((width, index) => (
+            {layout.columns.map((width, index) => (
               // Column position is its identity in the document table model.
               // oxlint-disable-next-line react/no-array-index-key
-              <col key={index} style={{ width: `${width}pt` }} />
+              <col key={index} style={{ width }} />
             ))}
           </colgroup>
         ) : null}
@@ -444,7 +446,7 @@ function toParagraphStyle(paragraph: DocumentViewParagraph): CSSProperties {
     marginBottom: `${paragraph.style.spaceAfterPt ?? 0}pt`,
     lineHeight: paragraph.style.lineHeight ?? 1.35,
     breakBefore: paragraph.style.pageBreakBefore ? "page" : undefined,
-    fontFamily: firstRun?.style.fontFamily,
+    fontFamily: displayFontFamily(firstRun?.style.fontFamily),
     fontSize: firstRun?.style.fontSizePt ? `${firstRun.style.fontSizePt}pt` : undefined,
     fontWeight: paragraph.style.headingLevel ? 650 : undefined,
   };

@@ -37,13 +37,7 @@ export function currentCapacityWait(
   session: Pick<Session, "status" | "activeTurnId">,
   events: readonly SessionEvent[],
 ): SessionEvent | null {
-  if (session.status !== "waiting_capacity") return null;
-  let wait: SessionEvent | null = null;
-  for (const event of events) {
-    if (event.type !== "codex.capacity.waiting" && event.type !== "turn.capacity_waiting") continue;
-    if (session.activeTurnId && event.turnId && event.turnId !== session.activeTurnId) continue;
-    if (!wait || event.sequence > wait.sequence) wait = event;
-  }
+  const wait = session.status === "waiting_capacity" ? latestActiveWait(session, events) : null;
   if (!wait) return null;
   const { sequence, turnId } = wait;
   const ended = events.some(
@@ -53,6 +47,34 @@ export function currentCapacityWait(
       (event.turnId ?? null) === (turnId ?? null),
   );
   return ended ? null : wait;
+}
+
+/** The newest wait loaded for the chat's active turn, ended or not. */
+function latestActiveWait(
+  session: Pick<Session, "activeTurnId">,
+  events: readonly SessionEvent[],
+): SessionEvent | null {
+  let wait: SessionEvent | null = null;
+  for (const event of events) {
+    if (event.type !== "codex.capacity.waiting" && event.type !== "turn.capacity_waiting") continue;
+    if (session.activeTurnId && event.turnId && event.turnId !== session.activeTurnId) continue;
+    if (!wait || event.sequence > wait.sequence) wait = event;
+  }
+  return wait;
+}
+
+/**
+ * Whether a waiting chat on a Codex model waits for Codex. Find or a link to
+ * an older message can leave the wait itself out of the loaded events; the
+ * chat's own Codex model then stands.
+ */
+export function waitsForCodex(
+  session: Pick<Session, "status" | "activeTurnId">,
+  events: readonly SessionEvent[],
+): boolean {
+  if (session.status !== "waiting_capacity") return false;
+  const wait = currentCapacityWait(session, events);
+  return wait ? waitEventProvider(wait) === "codex" : latestActiveWait(session, events) === null;
 }
 
 export type UsageLimitWait = {
