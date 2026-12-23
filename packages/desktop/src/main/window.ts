@@ -259,13 +259,6 @@ export class MainWindow {
       .catch(() => this.load(contents, url));
   }
 
-  reload(accountId: string, path?: string): void {
-    const entry = this.views.get(accountId);
-    if (!entry) return;
-    if (path) this.load(entry.view.webContents, new URL(path, entry.baseUrl));
-    else entry.view.webContents.reload();
-  }
-
   /** Load an account's page again after it failed, in the background. */
   retry(accountId: string, url: string): void {
     const entry = this.views.get(accountId);

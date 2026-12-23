@@ -551,6 +551,54 @@ describe("native recorder", () => {
     expect(await store.getRecording(RECORDING)).toBeNull();
   });
 
+  test("discarding a failed recording leaves one that started since alone", async () => {
+    const { store } = await storeIn();
+    const fake = fakeNative((id) => store.directory(id));
+    const second = "33333333-3333-4333-8333-333333333333";
+    const put = store.putRecording;
+    let saved = () => {};
+    const failed = recorderWith(fake, store);
+    await failed.start();
+    const slow = new Promise<void>((done) => {
+      saved = done;
+    });
+    store.putRecording = async (recording) => {
+      if (recording.recordingId === RECORDING) await slow;
+      await put(recording);
+    };
+    fake.emitError({ recordingId: RECORDING, code: "capture_failed", message: "No input" });
+    await new Promise((done) => setTimeout(done, 20));
+    const discarded = failed.discard();
+    const next = recorderWith(fake, store, [second]);
+    await next.start();
+    saved();
+    await discarded;
+    expect(fake.state.active).toBe(second);
+    expect(next.snapshot.state).toBe("recording");
+    await next.discard();
+    expect(fake.state.active).toBeNull();
+  });
+
+  test("a capture that fails while it resumes stays failed", async () => {
+    const { store } = await storeIn();
+    const fake = fakeNative((id) => store.directory(id));
+    let resumed = () => {};
+    fake.native.resume = () =>
+      new Promise((done) => {
+        resumed = done;
+      });
+    const recorder = recorderWith(fake, store);
+    await recorder.start();
+    recorder.pause();
+    recorder.resume();
+    fake.emitError({ recordingId: RECORDING, code: "capture_failed", message: "No input" });
+    resumed();
+    await new Promise((done) => setTimeout(done, 20));
+    expect(recorder.snapshot.state).toBe("failed");
+    expect(fake.state.active).toBeNull();
+    await recorder.discard();
+  });
+
   test("a recording that can't be saved at the start fails and can be started again", async () => {
     const { store } = await storeIn();
     const fake = fakeNative((id) => store.directory(id));

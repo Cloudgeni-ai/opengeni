@@ -396,6 +396,8 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       if (snapshot.state !== "paused") return;
       void native.resume().then(
         () => {
+          // It failed, stopped or was discarded in the meantime.
+          if (!capturing || snapshot.state !== "paused") return;
           live?.setPaused(false);
           emit({ state: "recording", pauseReason: null });
         },
@@ -449,7 +451,9 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       live = null;
       await ending;
       ending = null;
-      await native.cancel().catch(() => undefined);
+      // While this waited, another recorder may have started: that one goes on.
+      const active = native.activeRecordingId();
+      if (!active || active === recordingId) await native.cancel().catch(() => undefined);
       await writes;
       if (recordingId) await uploader.discard(recordingId);
       emit({
