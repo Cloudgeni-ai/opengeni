@@ -697,6 +697,14 @@ export const retainedScreenshotArtifacts = pgTable(
     readyExpiry: index("retained_screenshot_artifacts_ready_expiry_idx")
       .on(table.retentionExpiresAt, table.artifactId)
       .where(sql`${table.status} = 'ready'`),
+    // Migration 2162: the order in which images leave a full workspace.
+    workspaceLeaving: index("retained_screenshot_artifacts_workspace_leaving_idx")
+      .on(
+        table.workspaceId,
+        sql`(coalesce(${table.retentionExpiresAt}, (coalesce(${table.readyAt}, ${table.createdAt}) at time zone 'UTC' + interval '30 days') at time zone 'UTC'))`,
+        table.artifactId,
+      )
+      .where(sql`${table.status} = 'ready'`),
     pendingReconcile: index("retained_screenshot_artifacts_pending_reconcile_idx")
       .on(table.updatedAt, table.artifactId)
       .where(
