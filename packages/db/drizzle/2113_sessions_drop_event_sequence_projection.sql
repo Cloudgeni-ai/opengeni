@@ -1,5 +1,5 @@
 -- deployment-mode: rolling
--- contract-step: "perf(db): allocate session event sequences from the event cursor" (#9068) and "fix(db): read Console activity from the session event cursor before retiring the projection" (#9179); from a release containing both, no binary reads or writes sessions.last_sequence and every activity reader, Console session counts included, takes activity from the event cursor (lists since 1878)
+-- contract-step: "perf(db): allocate session event sequences from the event cursor" (#9068); from a release containing it, no binary reads or writes sessions.last_sequence, and lists take activity from the event cursor since 1878. A release without "fix(db): read Console activity from the session event cursor before retiring the projection" (#9179) still counts Console sessions by sessions.updated_at, so there those counts and last activity come out too low; accepted, because that is display only
 -- online-safety-exception: explicit-lock: the column drop, the trigger changes and the view swap take ACCESS EXCLUSIVE on both tables anyway; locking sessions first matches event writers (session, then cursor), so a writer waits instead of deadlocking
 -- Contract step of 1878: an event append stops rewriting the sessions row.
 --
@@ -37,10 +37,15 @@
 -- it was introduced, and the BEFORE INSERT legacy normalizer keeps rebasing a
 -- stale single-row writer onto the cursor.
 --
--- Rolling: the previous release must contain both #9068 and #9179. It then
--- allocates from the cursor and never names sessions.last_sequence; list
--- readers take activity from the cursor since 1878, Console session counts
--- since #9179, and the list hint payload is unchanged.
+-- Rolling: the previous release must contain #9068. It then allocates from
+-- the cursor and never names sessions.last_sequence; every activity reader
+-- except the Console takes activity from the cursor since 1878, and the list
+-- hint payload is unchanged.
+-- Accepted effect, display only: a release without #9179 counts Console
+-- sessions, and shows their last activity, by sessions.updated_at. Events no
+-- longer advance that, so both come out too low on that staff page while such
+-- a release runs beside this schema, or after going back to it. Nothing stored
+-- is wrong, and a release with #9179 shows the right numbers again.
 -- No lock_timeout of its own, so the runner retries the short lock wait.
 SET LOCAL statement_timeout = '5min';
 
