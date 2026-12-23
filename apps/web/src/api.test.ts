@@ -983,6 +983,41 @@ describe("web API auth helpers", () => {
     }
   });
 
+  test("lets a request that outlives its page finish when the document is replaced", async () => {
+    const originalFetch = globalThis.fetch;
+    const signals: (AbortSignal | null | undefined)[] = [];
+    globalThis.fetch = ((_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      signals.push(init?.signal);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+      });
+    }) as unknown as typeof fetch;
+
+    try {
+      configureManagedActorEpoch("document-keepalive");
+      const save = { method: "PUT", body: "{}" };
+      const url = "https://api.example.test/v1/draft";
+      const ordinary = managedActorFetch(url, save).catch((error: unknown) => error);
+      const outliving = managedActorFetch(url, { ...save, keepalive: true }).catch(
+        (error: unknown) => error,
+      );
+      await Promise.resolve();
+      expect(signals).toHaveLength(2);
+
+      handleManagedActorPageHide(false);
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
+      expect(await ordinary).toMatchObject({ name: "AbortError" });
+
+      // Another account taking over still stops it.
+      configureManagedActorEpoch("someone-else");
+      expect(signals[1]?.aborted).toBe(true);
+      expect(await outliving).toMatchObject({ name: "AbortError" });
+    } finally {
+      configureManagedActorEpoch(null);
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("keeps live transports intact when the document enters the back-forward cache", async () => {
     const originalFetch = globalThis.fetch;
     const observed: { signal?: AbortSignal | null } = {};
