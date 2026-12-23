@@ -1632,7 +1632,7 @@ describe("session content garbage under the content lock", () => {
       await shared.admin.unsafe(`
         create role content_garbage_restricted nologin nobypassrls;
         grant usage on schema public, opengeni_private to content_garbage_restricted;
-        grant execute on all functions in schema opengeni_private to content_garbage_restricted;
+        grant execute on all functions in schema public, opengeni_private to content_garbage_restricted;
         grant select on all tables in schema public to content_garbage_restricted;
         grant delete on session_content_blobs to content_garbage_restricted`);
       for (const restricted of [true, false]) {
@@ -1643,7 +1643,8 @@ describe("session content garbage under the content lock", () => {
           await own.begin(async (tx) => {
             if (restricted) {
               await tx`select set_config('opengeni.account_id', ${scope.accountId}, true),
-                set_config('opengeni.workspace_id', ${scope.workspaceId}, true)`;
+                set_config('opengeni.workspace_id', ${scope.workspaceId}, true),
+                set_config('opengeni.session_variable_set_attachments_v1', '1', true)`;
               await tx`set local role content_garbage_restricted`;
             }
             const deleted = await deleteChosen(tx, scope, found);
