@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { SandboxWorkspaceReadNotFoundError } from "@openai/agents/sandbox";
-import { SandboxFilesystemNotFoundError } from "modal";
+import { isModalSdkError } from "../modal-sdk-loader";
 import { isDefinitePathNotFoundError } from "./channel-a/workspace-paths";
 
 /**
@@ -91,7 +91,7 @@ export function isReadOnlyPathProbeMiss(op: string, error: unknown): boolean {
     READ_ONLY_PATH_PROBES.has(op) &&
     (isDefinitePathNotFoundError(error) ||
       error instanceof SandboxWorkspaceReadNotFoundError ||
-      error instanceof SandboxFilesystemNotFoundError)
+      isModalSdkError(error, "SandboxFilesystemNotFoundError"))
   );
 }
 
@@ -138,7 +138,7 @@ function isEditTargetMissing(error: object): boolean {
   }
   const { name, code, syscall, osNotFound } = error as Record<string, unknown>;
   return (
-    error instanceof SandboxFilesystemNotFoundError ||
+    isModalSdkError(error, "SandboxFilesystemNotFoundError") ||
     // E2B's file API answer; a stopped sandbox has its own error.
     name === "FileNotFoundError" ||
     osNotFound === true ||

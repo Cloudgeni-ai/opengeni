@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Settings } from "@opengeni/config";
-import Stripe from "stripe";
+import type Stripe from "stripe";
+import { stripeSdk } from "./stripe-sdk-loader";
 
 export function stripeProviderForSecretKey(
   secret: string | undefined,
@@ -71,7 +72,7 @@ export async function deleteClosedOrganizationStripeCustomers(
     const mode = stripeProviderForSecretKey(key);
     if (clients.has(mode))
       throw new StripeCustomerDeletionBlocked("stripe_keys_do_not_cover_both_modes", true);
-    clients.set(mode, new Stripe(key, { timeout: 10_000, maxNetworkRetries: 1 }));
+    clients.set(mode, new (stripeSdk())(key, { timeout: 10_000, maxNetworkRetries: 1 }));
   }
   for (const mapping of mappings) {
     if (mapping.provider !== "stripe" && !clients.has(mapping.provider)) {
@@ -81,11 +82,12 @@ export async function deleteClosedOrganizationStripeCustomers(
   if (!clients.size && mappings.length)
     throw new StripeCustomerDeletionBlocked("stripe_credentials_missing", true);
   const missing = (error: unknown) =>
-    error instanceof Stripe.errors.StripeInvalidRequestError && error.code === "resource_missing";
+    error instanceof stripeSdk().errors.StripeInvalidRequestError &&
+    error.code === "resource_missing";
   const rejectProviderError = (error: unknown): never => {
     if (
-      error instanceof Stripe.errors.StripeAuthenticationError ||
-      error instanceof Stripe.errors.StripePermissionError
+      error instanceof stripeSdk().errors.StripeAuthenticationError ||
+      error instanceof stripeSdk().errors.StripePermissionError
     ) {
       throw new StripeCustomerDeletionBlocked("stripe_credentials_rejected", true);
     }
