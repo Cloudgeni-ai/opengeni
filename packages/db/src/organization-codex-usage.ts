@@ -413,7 +413,7 @@ function organizationCodexCredentialAccess(
             claimSubscriptionRefreshAsAdministrator(tx, credential.id, request, condition()),
           ),
         {
-          exchange: (_current, signal) => work.exchange(signal),
+          exchange: (_current, call) => work.exchange(call),
           record: (settle, exchanged) =>
             work.record(
               { ...settle, fail: () => settle.fail("Sign in to ChatGPT again") },

@@ -29,6 +29,7 @@ import { setSubscriptionAdministrationSubject } from "./subscription-core/accoun
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-crypto";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
+import { refreshInBackground } from "./subscription-core/background-refresh";
 import {
   claimSubscriptionRefresh,
   withSubscriptionRefreshLease,
@@ -450,8 +451,8 @@ async function refreshAppsCredential(
           }),
         ),
       {
-        exchange: async (credential, signal) =>
-          await exchangeCodexTokens(decodeTokens(key, credential.credentialEncrypted), signal, {
+        exchange: async (credential, call) =>
+          await exchangeCodexTokens(decodeTokens(key, credential.credentialEncrypted), call, {
             refresh: deps.refresh ?? refreshCodexToken,
             encrypt: (plaintext) => encryptEnvironmentValue(key, plaintext),
             ...(deps.now ? { now: deps.now } : {}),
@@ -481,7 +482,7 @@ const appsRefreshFlights = new Map<string, Promise<AppsRefreshOutcome>>();
  * Bearer for the designated core connection: the stored token while fresh,
  * otherwise one refresh per connection and generation in this process (the
  * refresh lease serializes other replicas). A token that still works is used
- * at once when another request is refreshing it or the refresh fails.
+ * at once while that refresh runs.
  */
 export function buildSubscriptionCoreCodexAppsTokenResolver(
   db: Database,
@@ -503,8 +504,7 @@ export function buildSubscriptionCoreCodexAppsTokenResolver(
       chatgptAccountId: credential.chatgptAccountId,
     };
     if (!stale) return current;
-    const works = () => (expiry?.getTime() ?? 0) > Date.now();
-    const wait = !works();
+    const wait = (expiry?.getTime() ?? 0) <= Date.now();
     // Per workspace as well: an organization-scoped connection can be
     // designated by several workspaces, and one workspace's `unavailable`
     // (its designation ended) must never be shared with another's request.
@@ -525,6 +525,14 @@ export function buildSubscriptionCoreCodexAppsTokenResolver(
       ).finally(() => appsRefreshFlights.delete(flightKey));
       appsRefreshFlights.set(flightKey, flight);
     }
+    if (!wait) {
+      const running = flight;
+      refreshInBackground(target.connectionId, async () => {
+        const outcome = await running;
+        if (outcome.kind === "error") throw outcome.error;
+      });
+      return current;
+    }
     const outcome = await flight;
     switch (outcome.kind) {
       case "refreshed":
@@ -541,7 +549,6 @@ export function buildSubscriptionCoreCodexAppsTokenResolver(
       case "unavailable":
         throw new SubscriptionCoreCodexAppsUnavailableError();
       default:
-        if (works()) return current;
         throw outcome.error;
     }
   };

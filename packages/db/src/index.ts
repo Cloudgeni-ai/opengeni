@@ -777,6 +777,7 @@ export {
   type CodexTokenDeadlineClock,
   type CodexTokenDeadlineOptions,
 } from "./codex-token-resolver";
+export { settleSubscriptionRefreshes } from "./subscription-core/background-refresh";
 export {
   ConnectionNotRefreshableError,
   ConnectionRefreshHttpError,

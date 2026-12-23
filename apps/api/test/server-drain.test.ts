@@ -231,5 +231,12 @@ describe("graceful HTTP drain", () => {
     expect(source).toContain("httpDrain.stop(server, httpDrainDeadline)");
     expect(source).toContain("httpDrain.stop(metricsServer, httpDrainDeadline)");
     expect(source).toContain("timeoutMs: settings.apiShutdownGraceMs");
+    // Running subscription token refreshes store their token before the pool closes.
+    expect(source.indexOf("settleSubscriptionRefreshes(httpDrainDeadline")).toBeGreaterThan(
+      source.indexOf("await httpDrained;"),
+    );
+    expect(source.indexOf("settleSubscriptionRefreshes(httpDrainDeadline")).toBeLessThan(
+      source.indexOf("        dbClient.close(),\n        readinessDbClient"),
+    );
   });
 });

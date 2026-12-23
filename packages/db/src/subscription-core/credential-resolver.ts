@@ -4,8 +4,8 @@
  * refresh it proactively when stale, and share one in-flight refresh per
  * connection and refresh generation within the process (the connection's
  * refresh lease serializes other replicas). A credential that still works is
- * never held up by a refresh: it is used while another request refreshes,
- * during the pause after a failed attempt, and when this request's own fails.
+ * never held up by a refresh: the request that finds it stale starts one in
+ * the background and goes on.
  *
  * The caller supplies the provider's view of a loaded credential, how a
  * snapshot is built from it, and the errors it raises; this module decides
@@ -17,6 +17,7 @@ import {
 } from "@opengeni/subscriptions";
 
 import { ConnectionRefreshNotAttemptedError } from "../refresh-lease";
+import { refreshInBackground } from "./background-refresh";
 
 /**
  * When a credential is refreshed: this long before expiry, or `fallbackMs`
@@ -206,23 +207,35 @@ export function buildSubscriptionCoreCredentialResolver<
     inflight.set(key, flight);
     return (await flight.promise) as SubscriptionCoreRefreshOutcomeOf<Refreshed>;
   };
+  const notePlan = (outcome: Refreshed, loaded: Loaded) => {
+    if (
+      outcome.planType !== undefined &&
+      outcome.planType !== null &&
+      loaded.planType !== null &&
+      outcome.planType !== loaded.planType
+    ) {
+      try {
+        input.onPlanChanged?.();
+      } catch {
+        // A wake hint must never fail the request it rode on.
+      }
+    }
+  };
   const doRefresh = async (loaded: Loaded, force: boolean): Promise<Snapshot> => {
-    const works = () => !force && (expiryOf(loaded)?.getTime() ?? 0) > Date.now();
-    const outcome = await sharedRefresh(loaded, !works());
+    if (!force && (expiryOf(loaded)?.getTime() ?? 0) > Date.now()) {
+      refreshInBackground(input.connectionId, async () => {
+        const outcome = await sharedRefresh(loaded, false);
+        if (outcome.kind === "error") throw outcome.error;
+        // Any other outcome is on the connection, which the next use reads.
+        if (outcome.kind === "refreshed") notePlan(outcome as Refreshed, loaded);
+      });
+      issued(loaded.refreshGeneration);
+      return input.snapshot(loaded);
+    }
+    const outcome = await sharedRefresh(loaded, true);
     switch (outcome.kind) {
       case "refreshed":
-        if (
-          outcome.planType !== undefined &&
-          outcome.planType !== null &&
-          loaded.planType !== null &&
-          outcome.planType !== loaded.planType
-        ) {
-          try {
-            input.onPlanChanged?.();
-          } catch {
-            // A wake hint must never fail the request it rode on.
-          }
-        }
+        notePlan(outcome as Refreshed, loaded);
         issued(outcome.refreshGeneration);
         return input.refreshedSnapshot(outcome as Refreshed, loaded);
       case "superseded": {
@@ -235,9 +248,7 @@ export function buildSubscriptionCoreCredentialResolver<
       case "lease_lost":
         throw errors.leaseLost();
       case "error":
-        if (!works()) throw outcome.error;
-        issued(loaded.refreshGeneration);
-        return input.snapshot(loaded);
+        throw outcome.error;
       default:
         throw errors.accessLost();
     }

@@ -6,6 +6,7 @@ import {
   type SubscriptionCoreRefreshPolicy,
   subscriptionCoreRefreshPolicy,
 } from "../src/subscription-core/credential-resolver";
+import { settleSubscriptionRefreshes } from "../src/subscription-core/background-refresh";
 
 type Loaded = SubscriptionCoreLoadedCredentialBase & { token: string };
 
@@ -69,8 +70,9 @@ describe("shared credential resolver refresh policy", () => {
       });
     const works = credential(new Date(Date.now() + 240_000));
     const expired = credential(new Date(Date.now() - 1_000));
-    // Its own failed attempt.
+    // Its own attempt fails.
     expect(await build(works).getToken()).toBe("current");
+    await settleSubscriptionRefreshes();
     // Somebody's refresh in this process is under way.
     const refused = build(works, flight.promise).refresh();
     void refused.catch(() => undefined);
@@ -83,6 +85,37 @@ describe("shared credential resolver refresh policy", () => {
     // An unknown expiry is no proof that the credential still works.
     await expect(build(credential(null)).getToken()).rejects.toThrow("provider down");
     expect(waits).toEqual([false, true, true, true]);
+  });
+
+  test("a request goes on before the provider answers; a new plan is noted when it does", async () => {
+    const answer = Promise.withResolvers<void>();
+    let plans = 0;
+    const loaded = { ...credential(new Date(Date.now() + 240_000)), planType: "plus" };
+    const resolver = buildSubscriptionCoreCredentialResolver({
+      flightNamespace: "background",
+      connectionId: crypto.randomUUID(),
+      holderKey: "holder",
+      policy: () => ({ windowMs: 300_000, fallbackMs: 3_600_000 }),
+      load: async () => ({ kind: "loaded", credential: loaded }),
+      embeddedExpiry: () => null,
+      refresh: async () => {
+        await answer.promise;
+        return { kind: "refreshed", refreshGeneration: 2, planType: "pro" };
+      },
+      snapshot: (current: Loaded) => current.token,
+      refreshedSnapshot: () => "rotated",
+      onPlanChanged: () => (plans += 1),
+      errors: {
+        relogin: () => new Relogin(),
+        leaseLost: () => new Error("lease lost"),
+        accessLost: () => new Error("access lost"),
+      },
+    });
+    expect(await resolver.getToken()).toBe("current");
+    expect(plans).toBe(0);
+    answer.resolve();
+    await settleSubscriptionRefreshes();
+    expect(plans).toBe(1);
   });
 
   test("a refresh that must happen doesn't join one that gives up instead of waiting", async () => {
@@ -110,11 +143,11 @@ describe("shared credential resolver refresh policy", () => {
         accessLost: () => new Error("access lost"),
       },
     });
-    const early = resolver.getToken();
+    expect(await resolver.getToken()).toBe("current");
     await Bun.sleep(1);
     expect(await resolver.refresh()).toBe("rotated");
     ahead.resolve();
-    expect(await early).toBe("current");
+    await settleSubscriptionRefreshes();
     expect(waits).toEqual([false, true]);
   });
 
@@ -178,14 +211,18 @@ describe("shared credential resolver refresh policy", () => {
 
   test("a renewing credential refreshes inside its window or when its age is unknown", async () => {
     const policy = { windowMs: 60_000, fallbackMs: 3_600_000 };
-    for (const [loaded, expected] of [
-      [credential(new Date(Date.now() + 30_000)), "rotated"],
-      [credential(new Date(Date.now() + 600_000)), "current"],
-      [credential(null), "rotated"],
-      [credential(null, new Date()), "current"],
+    for (const [loaded, expected, refreshes] of [
+      // Still works: this request goes on with it while the refresh runs.
+      [credential(new Date(Date.now() + 30_000)), "current", 1],
+      [credential(new Date(Date.now() + 600_000)), "current", 0],
+      [credential(new Date(Date.now() - 1_000)), "rotated", 1],
+      [credential(null), "rotated", 1],
+      [credential(null, new Date()), "current", 0],
     ] as const) {
-      const { resolver } = resolverFor(policy, loaded);
+      const { resolver, refreshed } = resolverFor(policy, loaded);
       expect(await resolver.getToken()).toBe(expected);
+      await settleSubscriptionRefreshes();
+      expect(refreshed).toHaveLength(refreshes);
     }
   });
 
@@ -301,10 +338,10 @@ describe("shared credential resolver forced refresh", () => {
     expect(await other.refresh()).toBe(2);
     expect(await mine.refresh()).toBe(2);
     expect(rotations).toEqual(["other@1"]);
-    // Another rotation lands, but the stored credential is already inside its
-    // renewal window: the newer generation is still renewed, not reused.
+    // Another rotation lands, but the stored credential is already expired:
+    // the newer generation is still renewed, not reused.
     expect(await other.refresh()).toBe(3);
-    store.expiresAt = new Date(Date.now() + 1_000);
+    store.expiresAt = new Date(Date.now() - 1_000);
     expect(await mine.refresh()).toBe(4);
     expect(rotations).toEqual(["other@1", "other@2", "mine@3"]);
   });

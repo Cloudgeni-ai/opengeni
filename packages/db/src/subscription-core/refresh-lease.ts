@@ -1,4 +1,4 @@
-import type { ProviderId } from "@opengeni/subscriptions";
+import type { ProviderId, RotationCall } from "@opengeni/subscriptions";
 import { sql } from "drizzle-orm";
 
 import { type Database, isTransactionHandle, rawRows, withRlsContext } from "../database";
@@ -76,8 +76,8 @@ export async function withSubscriptionRefreshLease<R>(
   observedRefreshGeneration: number,
   claim: (request: SubscriptionRefreshClaimRequest) => Promise<SubscriptionRefreshClaimOutcome>,
   work: {
-    /** The provider call. Runs outside any transaction and must stop on `signal`. */
-    exchange: (credential: SubscriptionRefreshCredential, signal: AbortSignal) => Promise<R>;
+    /** The provider call. Runs outside any transaction and keeps to `call`. */
+    exchange: (credential: SubscriptionRefreshCredential, call: RotationCall) => Promise<R>;
     record: (settle: SubscriptionRefreshSettlement, exchanged: R) => Promise<boolean>;
   },
   /** `wait: false` as in `runRefreshLease`. */
@@ -120,7 +120,8 @@ export async function withSubscriptionRefreshLease<R>(
         throw error;
       }
     },
-    exchange: (lease, signal) => beforeDeadline(work.exchange(lease, signal), signal),
+    exchange: (lease, signal, beforeSend) =>
+      beforeDeadline(work.exchange(lease, { signal, beforeSend }), signal),
     renew: (lease) =>
       settling(
         lease,

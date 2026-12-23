@@ -18,6 +18,7 @@ import {
   withSubscriptionRefreshLease,
 } from "../src/subscription-core/refresh-lease";
 import { REFRESH_LEASE_MS } from "../src/refresh-lease";
+import { settleSubscriptionRefreshes } from "../src/subscription-core/background-refresh";
 import { renewSubscriptionCoreRefresh } from "../src/subscription-core-repository";
 import { withSubscriptionCoreCodexRefreshLock } from "../src/subscription-core-codex-bindings";
 import { SUBSCRIPTION_CORE_CODEX } from "../src/subscription-core-codex-adapter";
@@ -46,6 +47,7 @@ beforeAll(async () => {
   two = createDb(shared.appUrl, { max: 1 });
 }, 180_000);
 afterAll(async () => {
+  await settleSubscriptionRefreshes();
   await Promise.all([setup?.close(), one?.close(), two?.close()]);
   await shared?.release();
 }, 180_000);
@@ -317,6 +319,27 @@ describe.skipIf(!real)("subscription refresh lease", () => {
     await holder.answer();
     expect((await bearer(two, slow, never).getToken()).accessToken).toBe("access-2");
 
+    // The request that starts the refresh doesn't wait for it either.
+    const own = await fixture();
+    await worksFor(own, 240);
+    const answer = Promise.withResolvers<void>();
+    const started = await timed(() =>
+      bearer(one, own, async () => (await answer.promise, tokens("2"))).getToken(),
+    );
+    expect(started.value.accessToken).toBe("synthetic-access");
+    let closing = true;
+    const settled = settleSubscriptionRefreshes().then(() => (closing = false));
+    await Bun.sleep(300);
+    expect(closing).toBe(true);
+    expect(await stored(own)).toMatchObject({ generation: 1, refreshToken: "synthetic-refresh" });
+    answer.resolve();
+    await settled;
+    expect(await stored(own)).toMatchObject({
+      generation: 2,
+      refreshToken: "refresh-2",
+      owner: null,
+    });
+
     const down = await fixture();
     await worksFor(down, 240);
     let asked = 0;
@@ -328,6 +351,7 @@ describe.skipIf(!real)("subscription refresh lease", () => {
       const answered = await timed(() => bearer(two, down, unavailable).getToken());
       expect(answered.value.accessToken).toBe("synthetic-access");
     }
+    await settleSubscriptionRefreshes();
     // At least one call fell into the pause and went on without asking.
     expect(asked).toBeGreaterThan(0);
     expect((await stored(down)).status).toBe("active");

@@ -91,7 +91,7 @@ export async function rotateSubscriptionCoreCredential(
       observedRefreshGeneration,
       (request) => authority.claim(request),
       {
-        exchange: async ({ credentialEncrypted }) => {
+        exchange: async ({ credentialEncrypted }, call) => {
           const current = decodeSubscriptionCoreCredential(provider, key, credentialEncrypted);
           // Renewal depends on the credential's format, never on the provider.
           const refresher = subscriptionCoreCredentialRefresher(provider.adapter, current);
@@ -103,7 +103,7 @@ export async function rotateSubscriptionCoreCredential(
             return { kind: "relogin", message, stored: message };
           }
           try {
-            const rotated = await refresher.rotate(current);
+            const rotated = await refresher.rotate(current, call);
             return {
               kind: "rotated",
               credential: rotated.credential,

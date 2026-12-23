@@ -63,7 +63,10 @@ describe("token refresh plan observation", () => {
       encrypt: () => "v1:enc",
       keyBytes: () => new Uint8Array(32),
       withRefreshLease: async (_db, credential, work) => {
-        const exchanged = await work.exchange(new AbortController().signal);
+        const exchanged = await work.exchange({
+          signal: new AbortController().signal,
+          beforeSend: () => undefined,
+        });
         const persist = async ({ planType }: { planType: string | null }) => {
           events.push(`record:${planType}`);
           current = { ...current, version: credential.version + 1, planType };

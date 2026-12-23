@@ -8,6 +8,7 @@ import {
   withCodexTokenDeadline,
 } from "../src/codex-token-resolver";
 import type { Database } from "../src/database";
+import { settleSubscriptionRefreshes } from "../src/subscription-core/background-refresh";
 import { errorMessage } from "@opengeni/contracts/values";
 
 type PendingTimer = { callback: () => void; dueAt: number };
@@ -103,7 +104,10 @@ function fakeAuthDeps(overrides: Partial<CodexAuthDeps>): CodexAuthDeps {
     encrypt: () => "encrypted",
     keyBytes: () => Buffer.alloc(32, 1),
     withRefreshLease: async (_db, _credential, work) => {
-      const exchanged = await work.exchange(new AbortController().signal);
+      const exchanged = await work.exchange({
+        signal: new AbortController().signal,
+        beforeSend: () => undefined,
+      });
       const settle = { persist: async () => true, fail: async () => true };
       return {
         status: "completed",
@@ -183,7 +187,7 @@ describe("buildCodexTokenResolver with a token that still works", () => {
       }),
     );
 
-  test("uses it when the lease is taken or the refresh fails; an expired or refused one fails", async () => {
+  test("goes on with it while the refresh runs or fails; an expired or refused one waits and fails", async () => {
     const waits: boolean[] = [];
     const failing: Partial<CodexAuthDeps> = {
       withRefreshLease: async (_db, _credential, _work, { wait }) => {
@@ -192,9 +196,32 @@ describe("buildCodexTokenResolver with a token that still works", () => {
       },
     };
     expect((await build(240_000, failing, "works").getToken()).accessToken).toBe("old-access");
+    await settleSubscriptionRefreshes();
     await expect(build(-1_000, failing, "expired").getToken()).rejects.toThrow("not refreshed");
     await expect(build(240_000, failing, "works").refresh()).rejects.toThrow("not refreshed");
     expect(waits).toEqual([false, true, true]);
+  });
+
+  test("doesn't wait for a provider that hasn't answered, and the refresh is stored afterwards", async () => {
+    const answer = deferred<void>();
+    let stored = 0;
+    const slow: Partial<CodexAuthDeps> = {
+      withRefreshLease: async (_db, _credential, work) => {
+        const exchanged = await work.exchange({
+          signal: new AbortController().signal,
+          beforeSend: () => undefined,
+        });
+        await answer.promise;
+        const persist = async () => ((stored += 1), true);
+        const recorded = await work.record({ persist, fail: async () => true }, exchanged);
+        return { status: "completed", recorded, exchanged };
+      },
+    };
+    expect((await build(240_000, slow, "slow").getToken()).accessToken).toBe("old-access");
+    expect(stored).toBe(0);
+    answer.resolve();
+    await settleSubscriptionRefreshes();
+    expect(stored).toBe(1);
   });
 
   test("doesn't wait for a refresh this process already has under way", async () => {

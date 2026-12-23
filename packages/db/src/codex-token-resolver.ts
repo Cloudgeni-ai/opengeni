@@ -30,10 +30,12 @@ import {
   parseIdToken,
   refreshCodexToken,
 } from "@opengeni/codex";
+import { fetchWithinRotation, type RotationCall } from "@opengeni/subscriptions";
 import { encryptEnvironmentValue } from "./environment-crypto";
 import type { CodexPlanEntitlementExclusion } from "./codex-plan-entitlement";
 import type { Database } from "./database";
 import { ConnectionRefreshNotAttemptedError } from "./refresh-lease";
+import { refreshInBackground } from "./subscription-core/background-refresh";
 import type {
   RotatedSubscriptionCredential,
   SubscriptionRefreshSettlement,
@@ -202,7 +204,7 @@ type ExchangedCodexTokens =
 /** One provider refresh, up to the values to store. Any other failure throws. */
 export async function exchangeCodexTokens(
   tokens: CodexCredentialTokens,
-  signal: AbortSignal,
+  call: RotationCall,
   deps: {
     refresh: typeof refreshCodexToken;
     encrypt: (plaintext: string) => string;
@@ -212,7 +214,10 @@ export async function exchangeCodexTokens(
   let next: Awaited<ReturnType<typeof refreshCodexToken>>;
   try {
     // Bounds injected refresh implementations that ignore abort signals too.
-    next = await withCodexTokenDeadline(deps.refresh(tokens.refreshToken), { signal });
+    next = await withCodexTokenDeadline(
+      deps.refresh(tokens.refreshToken, fetchWithinRotation(globalThis.fetch, call)),
+      { signal: call.signal },
+    );
   } catch (error) {
     if (error instanceof CodexReloginRequired) return { kind: "relogin", error };
     throw error;
@@ -263,7 +268,7 @@ export type CodexAuthDeps = {
     db: Database,
     credential: Pick<CodexCredentialForRun, "id" | "version">,
     work: {
-      exchange: (signal: AbortSignal) => Promise<R>;
+      exchange: (call: RotationCall) => Promise<R>;
       record: (settle: SubscriptionRefreshSettlement, exchanged: R) => Promise<boolean>;
     },
     options: { wait: boolean },
@@ -329,8 +334,8 @@ export function buildCodexTokenResolver(
       db,
       cred,
       {
-        exchange: (signal) =>
-          exchangeCodexTokens(cred.tokens, signal, {
+        exchange: (call) =>
+          exchangeCodexTokens(cred.tokens, call, {
             refresh: deps.refresh,
             encrypt: (plaintext) => deps.encrypt(key, plaintext),
           }),
@@ -411,16 +416,16 @@ export function buildCodexTokenResolver(
           ? cred.lastRefreshAt.getTime() < Date.now() - CODEX_REFRESH_FALLBACK_MS
           : true);
     if (!stale) return snapshot(cred);
-    const works = () => !force && (exp?.getTime() ?? 0) > Date.now();
-    if (!works()) return await doRefresh(cred);
-    try {
-      return await doRefresh(cred, false);
-    } catch (error) {
-      // The stored token still works: no need for another request's refresh,
-      // the pause after a failed one, or a provider that doesn't answer.
-      if (error instanceof CodexReloginRequired || !works()) throw error;
-      return snapshot(cred);
-    }
+    if (force || (exp?.getTime() ?? 0) <= Date.now()) return await doRefresh(cred);
+    // The stored token still works: no need to wait for the provider, another
+    // request's refresh or the pause after a failed one.
+    refreshInBackground(cred.id, async () => {
+      await doRefresh(cred, false).catch((error) => {
+        // Marked on the connection, which the next use reads.
+        if (!(error instanceof CodexReloginRequired)) throw error;
+      });
+    });
+    return snapshot(cred);
   };
 
   return { getToken: () => resolve(false), refresh: () => resolve(true) };
