@@ -285,17 +285,17 @@ describe("allowance balances checked against the ledger", () => {
   test("checks agree while debits and folds commit around them", async () => {
     const scopes = [await fixture({ grant: 400 }), await fixture({ unbilled: true })];
     await round();
-    let running = true;
+    const load = { running: true };
     const writers = scopes.flatMap((scope) =>
       [1, 2, 3].map(async (n) => {
-        while (running) await debit(scope, n);
+        while (load.running) await debit(scope, n);
       }),
     );
     const folds = (async () => {
-      while (running) await fold();
+      while (load.running) await fold();
     })();
     for (let i = 0; i < 15; i += 1) expect((await round()).drifted).toBe(0);
-    running = false;
+    load.running = false;
     await Promise.all([...writers, folds]);
     expect((await round()).drifted).toBe(0);
   });
@@ -352,9 +352,9 @@ describe("allowance balances checked against the ledger", () => {
     await debit(scope, 1);
     await shared.admin`update opengeni_private.usage_allowance_pending
       set settled_at=settled_at-interval '10 minutes' where workspace_id=${scope.workspaceId}`;
-    const age = (await checkUsageAllowanceBalances(app.db)).oldestPendingSeconds;
-    expect(age).toBeGreaterThan(599);
-    expect(age).toBeLessThan(700);
+    const waiting = (await checkUsageAllowanceBalances(app.db)).oldestPendingSeconds;
+    expect(waiting).toBeGreaterThan(599);
+    expect(waiting).toBeLessThan(700);
   });
 
   test("a check reads only the ledger rows since the last one", async () => {
