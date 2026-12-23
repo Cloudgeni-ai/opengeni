@@ -2,13 +2,16 @@ import {
   Agent,
   OpenAIProvider,
   OpenAIResponsesModel,
-  Runner,
+  Runner as SdkRunner,
+  setTracingDisabled,
   tool,
   type AgentInputItem,
+  type RunStreamEvent,
 } from "@openai/agents";
 import { heapStats } from "bun:jsc";
 import { createHash } from "node:crypto";
 import { sanitizeHistoryItemsForModel } from "../packages/runtime/src/history-sanitizer";
+import { Runner } from "../packages/runtime/src/agent-loop/run";
 import { AppendOnlyOpenAIResponsesModel } from "../packages/runtime/src/append-only-responses-model";
 import { ReplayableJsonOpenAI } from "../packages/runtime/src/replayable-json-body";
 
@@ -28,7 +31,8 @@ const OPAQUE_REASONING_BYTES = nonNegativeInteger(
 const RECONCILE_EACH_RESPONSE = process.env.OPENGENI_BENCH_RECONCILE === "1";
 const REPLAYABLE_JSON = process.env.OPENGENI_BENCH_REPLAYABLE_JSON === "1";
 const INCREMENTAL_RESPONSES_INPUT = process.env.OPENGENI_BENCH_INCREMENTAL_RESPONSES_INPUT === "1";
-const LAST_MODEL_RESPONSE_ONLY = process.env.OPENGENI_BENCH_LAST_MODEL_RESPONSE_ONLY === "1";
+/** The SDK's own loop keeps every raw response; the loop our turns use keeps the last one. */
+const OWN_AGENT_LOOP = process.env.OPENGENI_BENCH_OWN_AGENT_LOOP === "1";
 const GC_EACH_REQUEST = process.env.OPENGENI_BENCH_GC_EACH_REQUEST === "1";
 
 if (process.argv.includes("--check") && !process.argv.includes("--child")) {
@@ -183,19 +187,18 @@ const agent = new Agent({
   model,
   tools: [benchmarkTool],
 });
-const runner = new Runner({ tracingDisabled: true });
+setTracingDisabled(true);
 const history = initialHistory();
 await Bun.sleep(20);
 const baseline = compactMemory();
 const startedAt = performance.now();
-const result = await runner.run(agent, history, {
-  stream: true,
-  historyOwnership: "external",
-  ...(LAST_MODEL_RESPONSE_ONLY ? { modelResponseRetention: "last" as const } : {}),
-  maxTurns: MODEL_CALLS + 1,
-});
+const maxTurns = MODEL_CALLS + 1;
+const result = OWN_AGENT_LOOP
+  ? await new Runner({ modelProvider: provider }).run(agent, history, { maxTurns })
+  : await new SdkRunner().run(agent, history, { stream: true, maxTurns });
 let persistedHistoryCount = history.length;
-for await (const event of result.toStream()) {
+const events: AsyncIterable<RunStreamEvent> = result;
+for await (const event of events) {
   if (
     RECONCILE_EACH_RESPONSE &&
     event.type === "raw_model_stream_event" &&
@@ -218,7 +221,6 @@ Bun.gc(true);
 await Bun.sleep(100);
 const afterGc = compactMemory();
 
-const serializedStateBytes = Buffer.byteLength(result.state.toString(), "utf8");
 console.log(
   JSON.stringify(
     {
@@ -233,7 +235,7 @@ console.log(
         reconcileEachResponse: RECONCILE_EACH_RESPONSE,
         replayableJson: REPLAYABLE_JSON,
         incrementalResponsesInput: INCREMENTAL_RESPONSES_INPUT,
-        lastModelResponseOnly: LAST_MODEL_RESPONSE_ONLY,
+        ownAgentLoop: OWN_AGENT_LOOP,
         gcEachRequest: GC_EACH_REQUEST,
       },
       elapsedMs: performance.now() - startedAt,
@@ -246,9 +248,7 @@ console.log(
       afterGc,
       retained: {
         historyItems: result.history.length,
-        generatedItems: result.newItems.length,
-        modelResponses: result.rawResponses.length,
-        serializedStateBytes,
+        generatedItems: result.state._generatedItems.length,
       },
       samples,
     },
@@ -306,8 +306,6 @@ type BenchmarkOutput = {
   retained: {
     historyItems: number;
     generatedItems: number;
-    modelResponses: number;
-    serializedStateBytes: number;
   };
 };
 
@@ -331,7 +329,7 @@ async function runComparison(): Promise<void> {
         ...productionShape,
         OPENGENI_BENCH_REPLAYABLE_JSON: optimized ? "1" : "0",
         OPENGENI_BENCH_INCREMENTAL_RESPONSES_INPUT: optimized ? "1" : "0",
-        OPENGENI_BENCH_LAST_MODEL_RESPONSE_ONLY: optimized ? "1" : "0",
+        OPENGENI_BENCH_OWN_AGENT_LOOP: optimized ? "1" : "0",
       },
       stdin: "ignore",
       stdout: "pipe",
@@ -369,9 +367,6 @@ async function runComparison(): Promise<void> {
       throw new Error("optimized long-turn pipeline changed model wire bytes or retained history");
     }
   }
-  if (optimizedRuns.some((measurement) => measurement.retained.modelResponses !== 1)) {
-    throw new Error("optimized long-turn pipeline retained more than the latest raw response");
-  }
 
   const summarize = (results: BenchmarkOutput[]) => ({
     peakRssBytes: median(results.map((measurement) => measurement.peakRssBytes)),
@@ -387,7 +382,6 @@ async function runComparison(): Promise<void> {
       ),
     ),
     elapsedMs: median(results.map((measurement) => measurement.elapsedMs)),
-    stateBytes: median(results.map((measurement) => measurement.retained.serializedStateBytes)),
   });
   const baselineSummary = summarize(baselineRuns);
   const optimizedSummary = summarize(optimizedRuns);
@@ -409,7 +403,6 @@ async function runComparison(): Promise<void> {
           settledRssMiB: +(baselineSummary.settledRssBytes / 1024 ** 2).toFixed(1),
           settledDeltaMiB: +(baselineSummary.settledDeltaBytes / 1024 ** 2).toFixed(1),
           elapsedMs: +baselineSummary.elapsedMs.toFixed(1),
-          stateMiB: +(baselineSummary.stateBytes / 1024 ** 2).toFixed(1),
         },
         optimized: {
           peakRssMiB: +(optimizedSummary.peakRssBytes / 1024 ** 2).toFixed(1),
@@ -417,7 +410,6 @@ async function runComparison(): Promise<void> {
           settledRssMiB: +(optimizedSummary.settledRssBytes / 1024 ** 2).toFixed(1),
           settledDeltaMiB: +(optimizedSummary.settledDeltaBytes / 1024 ** 2).toFixed(1),
           elapsedMs: +optimizedSummary.elapsedMs.toFixed(1),
-          stateMiB: +(optimizedSummary.stateBytes / 1024 ** 2).toFixed(1),
         },
         ratios: {
           peak: +peakRatio.toFixed(3),

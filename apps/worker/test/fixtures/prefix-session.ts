@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spyOn } from "bun:test";
 import sharp from "sharp";
-import { Agent, Runner, tool as functionTool, type AgentInputItem } from "@openai/agents";
+import { Agent, tool as functionTool, type AgentInputItem } from "@openai/agents";
+import { Runner } from "../../../../packages/runtime/test/support/agent-loop";
 import {
   antigravitySubscriptionRequestStorage,
   antigravityWire,
@@ -804,7 +805,7 @@ async function sdkFunctionCallResult(
       }),
     ],
   });
-  const result = await new Runner({ tracingDisabled: true }).run(agent, "Fetch it.");
+  const result = await new Runner().run(agent, "Fetch it.");
   const item = result.history.find(
     (entry) =>
       entry.type === "function_call_result" && (entry as { callId?: string }).callId === callId,

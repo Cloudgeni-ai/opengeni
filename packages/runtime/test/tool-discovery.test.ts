@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   Agent,
   OpenAIResponsesModel,
-  Runner,
   tool,
   Usage,
   type Model,
@@ -11,6 +10,7 @@ import {
   type StreamEvent,
   type Tool,
 } from "@openai/agents";
+import { Runner } from "./support/agent-loop";
 import OpenAI from "openai";
 import { testSettings } from "@opengeni/testing";
 import { createHttpDecisionModel } from "@opengeni/decisions";
@@ -1495,7 +1495,7 @@ test.each(
     });
     const result = await runner.run(agent, "Read task 7", {
       stream: true,
-      historyOwnership: "external",
+
       resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
       callModelInputFilter: baseModelInputFilterForSettings(
         testSettings({ sandboxBackend: "none" }),
@@ -1581,7 +1581,7 @@ test.each(["codex_native", "openai_native", "generic_dispatch"] as const)(
     });
     const result = await runner.run(agent, "Read task 7", {
       stream: true,
-      historyOwnership: "external",
+
       resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
       callModelInputFilter: baseModelInputFilterForSettings(
         testSettings({ sandboxBackend: "none" }),
@@ -1687,7 +1687,7 @@ test.each(["codex_native", "openai_native"] as const)(
     });
     const result = await runner.run(agent, historical as never, {
       stream: true,
-      historyOwnership: "external",
+
       resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
     });
     for await (const event of result.toStream()) void event;
@@ -1749,7 +1749,7 @@ test("native routes never reinterpret an application function named tool_invoke 
     modelProvider: new LazyToolModelProvider({ getModel: () => model }, runtime),
   }).run(agent, "Use application function", {
     stream: true,
-    historyOwnership: "external",
+
     resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
   });
   for await (const event of result.toStream()) void event;
@@ -2278,7 +2278,7 @@ describe("searches that name an integration the person can connect", () => {
         modelProvider: new LazyToolModelProvider({ getModel: () => model }, runtime),
       }).run(agent, "check my gmail and tell me if anything important came this week", {
         stream: true,
-        historyOwnership: "external",
+
         resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
         callModelInputFilter: baseModelInputFilterForSettings(
           testSettings({ sandboxBackend: "none" }),
@@ -3372,7 +3372,7 @@ describe("plain tool names and unloaded candidates on every route", () => {
         modelProvider: new LazyToolModelProvider({ getModel: () => scripted }, runtime),
       }).run(agent, "what happened in the company this week?", {
         stream: true,
-        historyOwnership: "external",
+
         resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
         callModelInputFilter: baseModelInputFilterForSettings(
           testSettings({ sandboxBackend: "none" }),

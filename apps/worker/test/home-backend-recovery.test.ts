@@ -1,6 +1,7 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
 import * as db from "@opengeni/db";
-import { Agent, Runner, tool } from "@openai/agents";
+import { Agent, tool } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import {
   RoutingBackendRecoveryRequiredError,
   RoutingMutationOutcomeUnknownError,
@@ -54,7 +55,7 @@ describe("home resolver recovery through real SDK function tools", () => {
       const stream = await new Runner().run(
         new Agent({ name: "home-recovery", model, tools: [read, peer] }),
         "Read the file",
-        { stream: true, historyOwnership: "external" },
+        { stream: true },
       );
       const completed = stream.completed.catch((error: unknown) => error);
       let failure: unknown;

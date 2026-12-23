@@ -3,7 +3,6 @@ import { z } from "zod";
 import {
   Agent,
   RunContext,
-  Runner,
   tool,
   type Model,
   type ModelRequest,
@@ -11,6 +10,7 @@ import {
   type StreamEvent,
   type Tool,
 } from "@openai/agents";
+import { Runner } from "./support/agent-loop";
 import { ToolGatewayInputValidationError } from "@opengeni/tool-gateway";
 import { LOADED_TOOL_CALL_HINT } from "../src/lazy-tool-transport/constants";
 import { LazyToolModelProvider } from "../src/lazy-tool-transport/model";
@@ -104,10 +104,9 @@ async function run(tools: Tool[], outputs: ModelResponse["output"][]) {
   });
   const result = await runner.run(agent, "File an issue.", {
     stream: true,
-    historyOwnership: "external",
+
     maxTurns: 8,
     // As turns run it, so request_human_input's guardrail answers before any pause.
-    toolExecution: { preApprovalInputGuardrails: true },
     toolNotFoundBehavior: "return_error_to_model",
     resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
   });

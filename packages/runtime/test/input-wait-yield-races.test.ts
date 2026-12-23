@@ -223,7 +223,7 @@ describe("accepted input wait terminal authority", () => {
     expect(gate.yielded).toBe(false);
     expect(() => gate.beginWait()).toThrow("sealed");
     complete(true);
-    expect(await handled).toEqual({ finalOutput: "", includeInHistory: false });
+    expect(await handled).toEqual({ finalOutput: "" });
     expect(gate.yielded).toBe(true);
   });
 

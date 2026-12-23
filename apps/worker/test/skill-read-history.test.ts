@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { Runner, type AgentInputItem, type ModelRequest, type StreamEvent } from "@openai/agents";
+import { type AgentInputItem, type ModelRequest, type StreamEvent } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   assistantMessage,
@@ -215,11 +216,10 @@ test("skill_read returns a short receipt while the same revision is in active mo
       skillCatalog: [],
       mcpServers: prepared.mcpServers,
     });
-    const result = await new Runner({ tracingDisabled: true }).run(
-      agent,
-      initial as AgentInputItem[],
-      { stream: true, historyOwnership: "external", maxTurns: 20 },
-    );
+    const result = await new Runner().run(agent, initial as AgentInputItem[], {
+      stream: true,
+      maxTurns: 20,
+    });
     stream = result;
     for await (const _ of result.toStream()) {
       /* the checkpoint barrier persists each complete pair */

@@ -1,15 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
   Agent,
-  Runner,
   tool,
-  Usage,
   type MCPServer,
   type Model,
   type ModelRequest,
   type ModelResponse,
   type StreamEvent,
 } from "@openai/agents";
+import { Runner, streamed } from "./support/agent-loop";
 import { z } from "zod";
 import {
   callNamesConnectedMachine,
@@ -25,16 +24,12 @@ import { LazyToolModelProvider } from "../src/lazy-tool-transport/model";
 class ScriptedModel implements Model {
   calls = 0;
   constructor(private outputs: ModelResponse["output"][]) {}
-  async getResponse(_request: ModelRequest): Promise<ModelResponse> {
-    this.calls += 1;
-    return {
-      usage: new Usage({ inputTokens: 1, outputTokens: 1, totalTokens: 2 }),
-      output: this.outputs[this.calls - 1]!,
-    };
+  async getResponse(): Promise<ModelResponse> {
+    throw new Error("a turn streams its model calls");
   }
-  // eslint-disable-next-line require-yield
-  async *getStreamedResponse(_request: ModelRequest): AsyncIterable<StreamEvent> {
-    throw new Error("not streamed");
+  getStreamedResponse(_request: ModelRequest): AsyncIterable<StreamEvent> {
+    this.calls += 1;
+    return streamed(this.outputs[this.calls - 1]!);
   }
 }
 
@@ -211,7 +206,7 @@ describe("route-moving tools", () => {
     ]);
     const agent = new Agent({ name: "Test", model, mcpServers: [firstPartyServer(log)] });
     installRouteMoveOrdering(agent as never);
-    const result = await new Runner({ tracingDisabled: true }).run(agent, "Close the dialog");
+    const result = await new Runner().run(agent, "Close the dialog");
     expect(result.finalOutput).toBe("Done.");
     // Started together, the read after the action could be served first and
     // show the window before it, and the read before it could replace the
@@ -241,7 +236,7 @@ describe("route-moving tools", () => {
     ]);
     const agent = new Agent({ name: "Test", model, mcpServers: [firstPartyServer(log)] });
     installRouteMoveOrdering(agent as never);
-    await new Runner({ tracingDisabled: true }).run(agent, "Close the dialog");
+    await new Runner().run(agent, "Close the dialog");
     expect(log).toEqual([
       "computer_act@a:start",
       "computer_act@a:end",
@@ -268,7 +263,7 @@ describe("route-moving tools", () => {
       mcpServers: [firstPartyServer(log)],
     });
     installRouteMoveOrdering(agent as never);
-    await new Runner({ tracingDisabled: true }).run(agent, "Work on both computers");
+    await new Runner().run(agent, "Work on both computers");
     const at = (entry: string) => log.indexOf(entry);
     const firstEnd = log.findIndex((entry) => entry.endsWith(":end"));
     // Both sessions' actions and the shell command start together.
@@ -292,7 +287,7 @@ describe("route-moving tools", () => {
     ]);
     const agent = new Agent({ name: "Test", model, mcpServers: [firstPartyServer(log)] });
     installRouteMoveOrdering(agent as never);
-    await new Runner({ tracingDisabled: true }).run(agent, "Fill the form");
+    await new Runner().run(agent, "Fill the form");
     const at = (entry: string) => log.indexOf(entry);
     expect(at("browser_observe@s/t2:start")).toBeLessThan(at("browser_act@s/t1:end"));
     expect(at("browser_observe@s/t1:start")).toBeGreaterThan(at("browser_act@s/t1:end"));
@@ -318,7 +313,6 @@ describe("route-moving tools", () => {
     installRouteMoveOrdering(agent as never);
     const runtime = installLazyToolRuntime(agent as never, "generic_dispatch", new Set());
     await new Runner({
-      tracingDisabled: true,
       modelProvider: new LazyToolModelProvider({ getModel: () => model }, runtime),
     }).run(agent, "Close the dialog", {
       resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
@@ -354,7 +348,7 @@ describe("route-moving tools", () => {
     ]);
     const agent = new Agent({ name: "Test", model, mcpServers: [firstPartyServer(log)] });
     installRouteMoveOrdering(agent as never);
-    const result = await new Runner({ tracingDisabled: true }).run(agent, "Open things");
+    const result = await new Runner().run(agent, "Open things");
     expect(result.finalOutput).toBe("Done.");
     expect(log).toEqual([
       // The two plain opens start together.
@@ -407,7 +401,7 @@ describe("route-moving tools", () => {
       mcpServers: [firstPartyServer(log)],
     });
     installRouteMoveOrdering(agent as never);
-    const result = await new Runner({ tracingDisabled: true }).run(agent, "Open the Mac screen");
+    const result = await new Runner().run(agent, "Open the Mac screen");
     expect(result.finalOutput).toBe("Done.");
     expect(log).toEqual([
       "computer_targets:start",
@@ -461,7 +455,6 @@ describe("route-moving tools", () => {
     installRouteMoveOrdering(agent as never);
     const runtime = installLazyToolRuntime(agent as never, "generic_dispatch", new Set());
     const result = await new Runner({
-      tracingDisabled: true,
       modelProvider: new LazyToolModelProvider({ getModel: () => model }, runtime),
     }).run(agent, "Open the Mac screen", {
       resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),

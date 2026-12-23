@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Runner } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { assistantMessage, functionCall, ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
@@ -286,11 +286,10 @@ describe("skill_read and skill_checkout with an unavailable Skill", () => {
         skillCatalog: [],
         mcpServers: prepared.mcpServers,
       });
-      const result = await new Runner({ tracingDisabled: true }).run(
-        agent,
-        "Did anyone log in today?",
-        { stream: true, maxTurns: 10 },
-      );
+      const result = await new Runner().run(agent, "Did anyone log in today?", {
+        stream: true,
+        maxTurns: 10,
+      });
       for await (const event of result.toStream()) {
         for (const normalized of normalizeSdkEvent(event)) {
           if (normalized.type !== "agent.toolCall.output") continue;

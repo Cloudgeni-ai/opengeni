@@ -30,8 +30,6 @@ import {
   getAllMcpTools,
   getLogger,
   invalidateServerToolsCache,
-  run as runAgent,
-  type Model,
 } from "@openai/agents";
 import {
   Agent,
@@ -40,6 +38,7 @@ import {
   RunToolApprovalItem,
   Usage,
 } from "@openai/agents-core";
+import { Runner } from "./support/agent-loop";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { IntegrationInvocationError } from "@opengeni/capabilities";
 import { OpenGeniApiError } from "@opengeni/sdk";
@@ -2976,50 +2975,24 @@ describe("runtime event normalization", () => {
         reason: "Approve the sign-in on your phone.",
       };
       const runWith = async (argumentsJson: string, unattendedNow = false) => {
-        const requests: Array<{ input: unknown }> = [];
-        const model: Model = {
-          async getResponse(modelRequest) {
-            requests.push(modelRequest as { input: unknown });
-            return requests.length === 1
-              ? {
-                  usage: new Usage(),
-                  responseId: "response-1",
-                  output: [
-                    {
-                      type: "function_call",
-                      callId: "handoff-call",
-                      name: INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME,
-                      arguments: argumentsJson,
-                      status: "completed",
-                    },
-                  ],
-                }
-              : {
-                  usage: new Usage(),
-                  responseId: "response-2",
-                  output: [
-                    {
-                      type: "message",
-                      role: "assistant",
-                      status: "completed",
-                      content: [{ type: "output_text", text: "corrected" }],
-                    },
-                  ],
-                };
+        const model = new ScriptedModel([
+          {
+            output: [
+              scriptedFunctionCall(
+                INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME,
+                JSON.parse(argumentsJson),
+                "handoff-call",
+              ),
+            ],
           },
-          // oxlint-disable-next-line require-yield
-          async *getStreamedResponse() {
-            throw new Error("not streamed");
-          },
-        };
+          { outputText: "corrected" },
+        ]);
         const agent = buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), [], {
           mcpServers: [interactionServer],
           ...(unattendedNow ? { unattendedNow: true } : {}),
         }) as unknown as { clone: (config: unknown) => Agent };
-        const result = await runAgent(agent.clone({ model }), "hand the sign-in over", {
-          toolExecution: { preApprovalInputGuardrails: true },
-        });
-        return { result, requests };
+        const result = await new Runner().run(agent.clone({ model }), "hand the sign-in over");
+        return { result, requests: model.requests };
       };
 
       // A string where a number belongs: the turn continues and the model
@@ -8901,14 +8874,16 @@ describe("runtime event normalization", () => {
     );
     const [durable] = normalizeSdkEvent(outputEvent);
     expect((durable!.payload as { output?: unknown }).output).toEqual(fullResult);
-    expect(result.state.toString()).toContain(OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY);
+    const kept = () =>
+      result.state._generatedItems.map((item) => (item as { customData?: unknown }).customData);
+    expect(JSON.stringify(kept())).toContain(OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY);
 
     expect(releaseMcpResultCustomDataFromSdkEvent(outputEvent)).toBe(true);
     expect(outputEvent.item.customData).toEqual({
       [OPENGENI_INNER_MCP_CUSTOM_DATA_KEY]: { innerReceipt: "retain-inner-1" },
     });
-    expect(result.state.toString()).not.toContain(OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY);
-    expect(result.state.toString()).toContain("retain-inner-1");
+    expect(JSON.stringify(kept())).not.toContain(OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY);
+    expect(JSON.stringify(kept())).toContain("retain-inner-1");
     expect(releaseMcpResultCustomDataFromSdkEvent(outputEvent)).toBe(false);
   });
 

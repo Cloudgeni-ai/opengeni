@@ -5,7 +5,7 @@
  * in wall time.
  *
  * Each scenario is one fresh chat with one person message. The turn runs through
- * the real Agents SDK runner and the runtime's own progressive tool disclosure
+ * the runtime's own agent loop and its progressive tool disclosure
  * (LazyToolRuntime on the native or generic route), with the real composed
  * system prompt, against a real Responses model. Tool calls other than discovery
  * are answered with a fixed simulated success, so the measurement is the agent's
@@ -24,7 +24,6 @@
  */
 import {
   Agent,
-  Runner,
   tool,
   type Model,
   type ModelProvider,
@@ -37,6 +36,7 @@ import OpenAI from "openai";
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { testSettings } from "../../packages/testing/src/settings";
+import { Runner } from "../../packages/runtime/src/agent-loop/run";
 import { AppendOnlyOpenAIResponsesModel } from "../../packages/runtime/src/append-only-responses-model";
 import { LazyToolModelProvider } from "../../packages/runtime/src/lazy-tool-transport/model";
 import {
@@ -368,17 +368,15 @@ async function runScenario(scenario: TurnScenario, repeat: number): Promise<RunR
   let finalOutput: string | undefined;
   try {
     const result = await runner.run(agent, scenario.task, {
-      stream: true,
       maxTurns: Number(values["max-turns"]),
       toolNotFoundBehavior: "return_error_to_model",
       // The runtime's own history rules: search notices and family disclosures.
       callModelInputFilter: baseModelInputFilterForSettings(settings),
       resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
-    } as never);
-    for await (const _event of (result as { toStream(): AsyncIterable<unknown> }).toStream())
-      void _event;
-    await (result as { completed: Promise<void> }).completed;
-    finalOutput = String((result as { finalOutput?: unknown }).finalOutput ?? "").slice(0, 400);
+    });
+    for await (const _event of result) void _event;
+    await result.completed;
+    finalOutput = (result.finalOutput ?? "").slice(0, 400);
   } catch (caught) {
     error =
       caught instanceof Error ? `${caught.name}: ${caught.message}`.slice(0, 500) : String(caught);

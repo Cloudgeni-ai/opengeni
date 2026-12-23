@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
-import { Agent, Runner, tool, type ModelRequest, type StreamEvent } from "@openai/agents";
+import { Agent, tool, type ModelRequest, type StreamEvent } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import {
   ActiveBackendUnresolvableError,
   RoutingSandboxSession,
@@ -94,7 +95,6 @@ describe("provider dispatch history barrier", () => {
 
     const result = await new Runner().run(agent, "start", {
       stream: true,
-      historyOwnership: "external",
     });
     activeStream = result as unknown as { state: { history?: unknown[] } };
     for await (const _event of result.toStream()) {
@@ -188,7 +188,6 @@ describe("provider dispatch history barrier", () => {
 
     const result = await new Runner().run(agent, "start", {
       stream: true,
-      historyOwnership: "external",
     });
     let failure: unknown = null;
     try {

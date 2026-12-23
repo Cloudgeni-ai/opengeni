@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Agent, RunContext, RunState } from "@openai/agents";
+import { Agent, RunContext } from "@openai/agents";
+import { RunState } from "../../../packages/runtime/src/agent-loop/runState";
 import {
   OPEN_SUFFIX_RUN_STATE_BLOB,
   SecretReferenceError,

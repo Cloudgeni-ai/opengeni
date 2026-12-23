@@ -13,7 +13,8 @@
 //   - swap back to the group box routes there again (heterogeneous, single-active).
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { Agent, run as runAgent, type Tool } from "@openai/agents";
+import { Agent, type Tool } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { wrapChannelABoxWithRouting } from "@opengeni/core";
 import { spawnSync } from "node:child_process";
@@ -241,7 +242,7 @@ async function requestShellTools(proxy: object): Promise<string> {
     (candidate) => candidate.type === "shell",
   )!;
   const model = new ScriptedModel("done");
-  await runAgent(
+  await new Runner().run(
     new Agent({
       name: "turn",
       model,

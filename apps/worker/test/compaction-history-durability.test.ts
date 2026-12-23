@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   Agent,
-  Runner,
   tool,
   type AgentInputItem,
   type ModelRequest,
   type StreamEvent,
 } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { ScriptedModel, assistantMessage, functionCall } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
@@ -56,19 +56,15 @@ test("rejects history shrinkage and same-length replacement, including a long tu
   expect(guard.verify(next)).toEqual(keys);
 });
 
-for (const ownership of ["external", "sdk"] as const) {
-  test(`${ownership} ownership preserves its compaction contract in input and history`, async () => {
-    const model = new ScriptedModel("answer");
-    const result = await new Runner({ tracingDisabled: true }).run(
-      new Agent({ name: "contract", model }),
-      seed as AgentInputItem[],
-      { historyOwnership: ownership },
-    );
-    const expected = ownership === "external" ? seed : seed.slice(125);
-    expect(model.requests[0]!.input).toEqual(expected);
-    expect(result.history.slice(0, expected.length)).toEqual(expected);
-  });
-}
+test("a run sends and keeps the whole input, also across a compaction item", async () => {
+  const model = new ScriptedModel("answer");
+  const result = await new Runner().run(
+    new Agent({ name: "contract", model }),
+    seed as AgentInputItem[],
+  );
+  expect(model.requests[0]!.input).toEqual(seed as AgentInputItem[]);
+  expect(result.history.slice(0, seed.length)).toEqual(seed as AgentInputItem[]);
+});
 
 let shared: SharedTestDatabase | null = null;
 let app: ReturnType<typeof createDb> | null = null;
@@ -191,10 +187,10 @@ for (const callCount of [1, 45]) {
       })),
       { output: [assistantMessage("Verified answer", "answer-id")] },
     ]);
-    const result = await new Runner({ tracingDisabled: true }).run(
+    const result = await new Runner().run(
       new Agent({ name: "durability", model, tools: [echo] }),
       initial as AgentInputItem[],
-      { stream: true, historyOwnership: "external", maxTurns: 100 },
+      { stream: true, maxTurns: 100 },
     );
     stream = result;
     for await (const _ of result.toStream()) {
@@ -216,10 +212,10 @@ for (const callCount of [1, 45]) {
     });
     for (let continuation = 0; continuation < 3; continuation++) {
       const followup = new ScriptedModel("Already investigated");
-      await new Runner({ tracingDisabled: true }).run(
+      await new Runner().run(
         new Agent({ name: "reload", model: followup }),
         reloaded as AgentInputItem[],
-        { historyOwnership: "external" },
+        {},
       );
       expect(followup.requests[0]!.input).toEqual(reloaded);
     }

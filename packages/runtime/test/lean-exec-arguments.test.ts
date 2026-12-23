@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { Agent, run as runAgent, type Tool } from "@openai/agents";
+import { Agent, type Tool } from "@openai/agents";
+import { Runner } from "./support/agent-loop";
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import {
@@ -213,7 +214,7 @@ describe("composed shell capability", () => {
   /** The tool block one provider request carries for these tools. */
   async function requestToolBlock(tools: Tool<unknown>[]): Promise<string> {
     const model = new ScriptedModel("done");
-    await runAgent(new Agent({ name: "turn", model, tools }), "hi");
+    await new Runner().run(new Agent({ name: "turn", model, tools }), "hi");
     return JSON.stringify(model.requests[0]!.tools);
   }
 

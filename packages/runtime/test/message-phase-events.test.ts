@@ -3,10 +3,10 @@ import {
   Agent,
   OpenAIChatCompletionsModel,
   OpenAIResponsesModel,
-  Runner,
   tool,
   toolSearchTool,
 } from "@openai/agents";
+import { Runner } from "./support/agent-loop";
 import { RunItemStreamEvent, RunMessageOutputItem } from "@openai/agents-core";
 import { isStreamedAssistantMessageCompletion } from "@opengeni/contracts";
 import { ChatTurnFold } from "@opengeni/sdk/chat";
@@ -126,7 +126,7 @@ async function runRealResponsesTurn(responses: ResponsesEvent[][]) {
       }),
     ],
   });
-  const stream = await new Runner({ tracingDisabled: true }).run(agent, "Check the file.", {
+  const stream = await new Runner().run(agent, "Check the file.", {
     stream: true,
   });
   const sdkEvents: unknown[] = [];
@@ -289,7 +289,7 @@ describe("assistant message phase on runtime events", () => {
         }),
       ],
     });
-    const stream = await new Runner({ tracingDisabled: true }).run(agent, "Find it.", {
+    const stream = await new Runner().run(agent, "Find it.", {
       stream: true,
     });
     const messagePhases = new AssistantMessagePhaseTracker();
@@ -407,7 +407,7 @@ describe("assistant message phase on runtime events", () => {
       model,
       tools: [toolSearchTool({ execution: "client", execute: (async () => []) as never })],
     });
-    const stream = await new Runner({ tracingDisabled: true }).run(agent, "Find it.", {
+    const stream = await new Runner().run(agent, "Find it.", {
       stream: true,
     });
     const sdkEvents: unknown[] = [];
@@ -476,7 +476,7 @@ describe("assistant message phase on runtime events", () => {
         }),
       ],
     });
-    const stream = await new Runner({ tracingDisabled: true }).run(agent, "Find it.", {
+    const stream = await new Runner().run(agent, "Find it.", {
       stream: true,
     });
     const sdkEvents: unknown[] = [];

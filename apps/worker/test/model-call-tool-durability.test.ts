@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Agent, Runner, tool } from "@openai/agents";
+import { Agent, tool } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import { ScriptedModel, assistantMessage, functionCall } from "@opengeni/testing/scripted-model";
 import {
   createModelCallAdmission,
@@ -41,7 +42,7 @@ function harness() {
     ],
   });
   const run = () =>
-    new Runner({ tracingDisabled: true }).run(agent, "test", {
+    new Runner().run(agent, "test", {
       stream: true,
       beforeToolExecution: ({ items }) =>
         admission.awaitToolCallsDurable(

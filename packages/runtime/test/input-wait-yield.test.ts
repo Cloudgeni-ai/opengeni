@@ -1,12 +1,8 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { MaxTurnsExceededError, Runner, shellTool, tool } from "@openai/agents";
+import { MaxTurnsExceededError, tool, type ToolToFinalOutputFunction } from "@openai/agents";
+import { Runner } from "./support/agent-loop";
 import { SandboxAgent } from "@openai/agents/sandbox";
-import {
-  assistantMessage,
-  functionCall,
-  shellCall,
-  ScriptedModel,
-} from "@opengeni/testing/scripted-model";
+import { assistantMessage, functionCall, ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   buildOpenGeniAgent,
@@ -769,7 +765,7 @@ describe("trusted input wait runtime yield", () => {
   }
 
   for (const outcome of ["success", "error"] as const) {
-    test(`real native-shell SDK cap joins unresolved external wait: ${outcome}`, async () => {
+    test(`the model call limit joins unresolved external wait: ${outcome}`, async () => {
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const atCap = Promise.withResolvers<void>();
@@ -785,6 +781,14 @@ describe("trusted input wait runtime yield", () => {
       const begin = gate.beginStream.bind(gate);
       const observed = spyOn(gate, "beginStream").mockImplementation((signal) => {
         const scope = begin(signal);
+        // The program still runs when its call has returned, and only then asks to wait.
+        const finishTools = scope.toolUseBehavior as ToolToFinalOutputFunction;
+        scope.toolUseBehavior = async (...args: Parameters<ToolToFinalOutputFunction>) => {
+          const decision = await finishTools(...args);
+          pending = gatewayWait(f).catch(() => undefined);
+          await entered.promise;
+          return decision;
+        };
         const maxTurns = scope.errorHandlers.maxTurns!;
         scope.errorHandlers.maxTurns = (args) => {
           const pending = maxTurns(args);
@@ -795,21 +799,17 @@ describe("trusted input wait runtime yield", () => {
       });
       let pending: Promise<unknown> | undefined;
       try {
-        const model = new ScriptedModel([{ output: [shellCall(["external wait"], "shell")] }]);
+        const model = new ScriptedModel([
+          { output: [functionCall("run_program", {}, "program-call")] },
+        ]);
         const agent = buildOpenGeniAgent(f.settings, [], { model, inputWaitYield: gate });
         agent.tools.push(
-          shellTool({
-            shell: {
-              run: async () => {
-                pending = gatewayWait(f).catch(() => undefined);
-                await entered.promise;
-                return {
-                  output: [
-                    { stdout: "submitted", stderr: "", outcome: { type: "exit", exitCode: 0 } },
-                  ],
-                };
-              },
-            },
+          tool({
+            name: "run_program",
+            description: "Starts a program that uses the turn's own tools",
+            parameters: { type: "object", properties: {}, additionalProperties: false },
+            strict: false,
+            execute: async () => "started",
           }),
         );
         const stream = await runAgentStream(agent, "wait", f.settings);
@@ -913,16 +913,16 @@ describe("trusted input wait runtime yield", () => {
       { maxCalls: 10, outcome: "throw", trusted: true },
       { maxCalls: 10, outcome: "success", trusted: false },
     ] as const) {
-      test(`native shell Codemode termination (cap=${maxCalls}, outcome=${outcome}, trusted=${trusted}, owned=${owned})`, async () => {
+      test(`a program's wait ends the turn (cap=${maxCalls}, outcome=${outcome}, trusted=${trusted}, owned=${owned})`, async () => {
         const f = await fixture({ outcome, trusted });
         if (owned) f.settings.sandboxBackend = "local";
         f.settings.agentMaxModelCallsPerTurn = maxCalls;
         const shouldYield = outcome === "success" && trusted;
         try {
           const model = new ScriptedModel([
-            { output: [shellCall(["invoke program"], "native-shell-call")] },
+            { output: [functionCall("run_program", {}, "program-call")] },
             shouldYield
-              ? { error: new Error("native shell wait must not reach inference again") }
+              ? { error: new Error("a program's wait must not reach inference again") }
               : { outputText: "recover" },
           ]);
           const agent = buildOpenGeniAgent(f.settings, [], {
@@ -930,26 +930,20 @@ describe("trusted input wait runtime yield", () => {
             inputWaitYield: f.prepared.inputWaitYield,
           });
           agent.tools.push(
-            shellTool({
-              shell: {
-                run: async () => {
-                  await f.prepared.attemptToolEnvironment!.call({
-                    operationId: "66666666-6666-4666-8666-666666666666",
-                    catalogDigest: f.prepared.attemptToolCatalog!.digest,
-                    identity: { serverId: "opengeni", toolName: "wait_for_input" },
-                    arguments: {},
-                    caller: { kind: "codemode", subjectId: "agent:test" },
-                  });
-                  return {
-                    output: [
-                      {
-                        stdout: "program receipt",
-                        stderr: "",
-                        outcome: { type: "exit", exitCode: 0 },
-                      },
-                    ],
-                  };
-                },
+            tool({
+              name: "run_program",
+              description: "Runs a program that uses the turn's own tools",
+              parameters: { type: "object", properties: {}, additionalProperties: false },
+              strict: false,
+              execute: async () => {
+                await f.prepared.attemptToolEnvironment!.call({
+                  operationId: "66666666-6666-4666-8666-666666666666",
+                  catalogDigest: f.prepared.attemptToolCatalog!.digest,
+                  identity: { serverId: "opengeni", toolName: "wait_for_input" },
+                  arguments: {},
+                  caller: { kind: "codemode", subjectId: "agent:test" },
+                });
+                return "program receipt";
               },
             }),
           );
@@ -969,10 +963,10 @@ describe("trusted input wait runtime yield", () => {
           expect(stream.finalOutput).toBe(shouldYield ? "" : "recover");
           expect(stream.error).toBeNull();
           expect(stream.cancelled).toBe(false);
-          const outputs = stream.history.filter((item) => item.type === "shell_call_output");
+          const outputs = stream.history.filter((item) => item.type === "function_call_result");
           expect(outputs).toHaveLength(1);
           if (outcome !== "throw") expect(JSON.stringify(outputs)).toContain("program receipt");
-          expect(JSON.stringify(outputs)).toContain("native-shell-call");
+          expect(JSON.stringify(outputs)).toContain("program-call");
           expect(
             stream.history.filter((item) => item.type === "message" && item.role === "assistant"),
           ).toHaveLength(shouldYield ? 0 : 1);
@@ -1106,7 +1100,7 @@ describe("trusted input wait runtime yield", () => {
             },
           }),
         );
-        const stream = await new Runner({ tracingDisabled: true }).run(agent, "wait", {
+        const stream = await new Runner().run(agent, "wait", {
           stream: true,
         });
         for await (const _event of stream) {
@@ -1141,7 +1135,7 @@ describe("trusted input wait runtime yield", () => {
           mcpServers: f.prepared.mcpServers,
           inputWaitYield: f.prepared.inputWaitYield,
         });
-        const result = await new Runner({ tracingDisabled: true }).run(agent, "wait");
+        const result = await new Runner().run(agent, "wait");
         expect(result.finalOutput).toBe("recover");
         expect(model.calls).toBe(2);
         expect(f.prepared.inputWaitYield?.requested).toBe(false);
@@ -1292,7 +1286,7 @@ describe("trusted input wait runtime yield", () => {
         mcpServers: f.prepared.mcpServers,
         inputWaitYield: f.prepared.inputWaitYield,
       });
-      await new Runner({ tracingDisabled: true }).run(agent, "continue");
+      await new Runner().run(agent, "continue");
       expect(model.calls).toBe(2);
       expect(f.prepared.inputWaitYield?.requested).toBe(false);
     } finally {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { StreamedRunResult } from "@openai/agents-core";
+import { StreamedRunResult } from "../../../packages/runtime/src/agent-loop/result";
 import {
   assertAgentStreamNotCancelled,
   assertSuccessfulAgentStreamCompletion,
@@ -12,18 +12,18 @@ describe("agent stream terminal authority", () => {
   test("an SDK abort EOF cannot become an empty successful turn", async () => {
     const runtimeController = new AbortController();
     const rotation = new SandboxDeadlineRotationError("sandbox-group", 7);
-    const stream = new StreamedRunResult({
-      state: { _currentStep: undefined } as never,
-      signal: runtimeController.signal,
-    });
+    const stream = new StreamedRunResult(
+      { _currentStep: undefined } as never,
+      runtimeController.signal,
+    );
     const iterator = stream.toStream()[Symbol.asyncIterator]();
 
     runtimeController.abort(rotation);
     expect(await iterator.next()).toMatchObject({ done: true });
 
-    // The SDK closes its readable side synchronously on abort, then rejects
+    // The run closes its readable side synchronously on abort, then rejects
     // `completed` when its internal run loop exits. Exercise that exact split
-    // without replacing the SDK object with a friendlier fake.
+    // without replacing the real result with a friendlier fake.
     (
       stream as unknown as {
         _raiseError(error: unknown): void;

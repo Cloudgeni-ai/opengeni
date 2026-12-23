@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Agent, Runner, tool } from "@openai/agents";
+import { Agent, tool } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import { ScriptedModel, assistantMessage, functionCall } from "@opengeni/testing/scripted-model";
 import {
   ModelRequestCaptureModel,
@@ -51,7 +52,7 @@ async function fixture(admit: () => Promise<void>, lazy: LazyToolTransport | nul
     installLazyToolRuntime(agent, lazy, new Set());
   }
   const stream = await withModelCallLifecycle(barrier, () =>
-    new Runner({ tracingDisabled: true }).run(agent, "test", { stream: true }),
+    new Runner().run(agent, "test", { stream: true }),
   );
   void stream.completed.catch(() => undefined);
   const iterator = stream.toStream()[Symbol.asyncIterator]();
@@ -193,7 +194,7 @@ test("disconnect after a tool response drains custody and resumes durable histor
         }),
       ],
     });
-    const result = await new Runner({ tracingDisabled: true }).run(nextAgent, durableHistory);
+    const result = await new Runner().run(nextAgent, durableHistory);
     expect(result.finalOutput).toBe("continued");
     expect(duplicateEffects).toBe(0);
     expect(ctx.tools()).toBe(1);
