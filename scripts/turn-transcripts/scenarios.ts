@@ -20,6 +20,8 @@ export type Reply = {
   calls?: ScriptedCall[];
   /** Input tokens the provider reports; large values bring on compaction. */
   inputTokens?: number;
+  /** The provider says nothing about the tokens it used. */
+  withoutUsage?: true;
   /**
    * How the response ends. `length`: the output limit. `failed`: the provider
    * reports a failure. `cut-off`: the stream ends without a final event.
@@ -116,6 +118,17 @@ export const SCENARIOS: readonly Scenario[] = [
         await chat.send("And then?");
         await chat.turn();
       },
+    }),
+  },
+  {
+    name: "a provider that doesn't report usage",
+    apis: both,
+    script: () => ({
+      replies: [
+        { calls: [{ id: "c1", name: "step" }], withoutUsage: true },
+        { ...done, withoutUsage: true },
+      ],
+      tools: { step },
     }),
   },
   {

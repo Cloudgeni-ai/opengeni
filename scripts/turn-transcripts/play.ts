@@ -139,13 +139,17 @@ function answer(
       ...(status === "failed"
         ? { error: { code: "server_error", message: "The model had a problem." } }
         : {}),
-      usage: {
-        input_tokens: usage.input,
-        input_tokens_details: { cached_tokens: 0 },
-        output_tokens: usage.output,
-        output_tokens_details: { reasoning_tokens: 0 },
-        total_tokens: usage.input + usage.output,
-      },
+      ...(reply.withoutUsage
+        ? {}
+        : {
+            usage: {
+              input_tokens: usage.input,
+              input_tokens_details: { cached_tokens: 0 },
+              output_tokens: usage.output,
+              output_tokens_details: { reasoning_tokens: 0 },
+              total_tokens: usage.input + usage.output,
+            },
+          }),
     };
     events.push({ type: "response.created", response: { id: `resp_${n}`, status: "in_progress" } });
     output.forEach((item, index) => {
@@ -187,7 +191,10 @@ function answer(
       events.push(chunk({ role: "assistant", reasoning_content: reply.reasoning }));
     for (const piece of reply.text ?? []) events.push(chunk({ role: "assistant", content: piece }));
     for (const call of toolCalls) events.push(chunk({ tool_calls: [call] }));
-    final = [chunk({}, finish), { ...chunk({}), choices: [], usage: usageBody }];
+    final = [
+      chunk({}, finish),
+      ...(reply.withoutUsage ? [] : [{ ...chunk({}), choices: [], usage: usageBody }]),
+    ];
     json = {
       id: `chatcmpl_${n}`,
       object: "chat.completion",
@@ -204,7 +211,7 @@ function answer(
           },
         },
       ],
-      usage: usageBody,
+      ...(reply.withoutUsage ? {} : { usage: usageBody }),
     };
   }
   const headers = { "request-id": `req_${n}`, "x-request-id": `req_${n}` };
