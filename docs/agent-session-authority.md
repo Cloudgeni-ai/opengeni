@@ -232,10 +232,17 @@ subscriptions, but it reads none of their private things:
 - A host or [credential provider](workspace-integrations.md) that gives the turn
   credentials isn't told who they were, so it can't give their own. Workspace
   credentials still work.
+- None of their personal documents are admitted to the turn.
 
 What the workspace shares stays available, nothing already sent to the model
 changes, nothing is deleted, and everything applies again once the person is
 back.
+
+Only work that is left goes on this way: a goal, a child's result or a
+compaction. New direction in their name does not. After a removal from only the
+workspace, a message of theirs that still waits is refused at the claim
+(`initiator_membership_required`) and runs once they are added again. An
+agent's message for them and their scheduled runs are refused for good.
 
 One rule decides this, in `packages/db/src/private-subject.ts`. It answers with
 the person whose private things may be read, or null, inside the statement that

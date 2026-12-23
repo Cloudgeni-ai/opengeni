@@ -20,6 +20,7 @@ import {
   getGeneratedImageArtifacts,
   initializeSessionStartAtomically,
   saveKnowledgeEntry,
+  removeWorkspaceMember,
   savePersonalInstructions,
   updateOrganizationMember,
   withSessionRlsActorContext,
@@ -126,7 +127,7 @@ async function fixture(learnsFor: "the person" | "the workspace") {
     await shared.admin`insert into workspace_memberships
         (account_id, workspace_id, subject_id, role, permissions)
       values (${scope.accountId}, ${scope.workspaceId}, ${subjectId}, ${role},
-        '["sessions:read","sessions:control"]'::jsonb)`;
+        '["sessions:read","sessions:control","workspace:admin"]'::jsonb)`;
     return { subjectId, membershipId: String(membership!.id) };
   };
   const colleague = await join("owner");
@@ -276,16 +277,26 @@ async function fixture(learnsFor: "the person" | "the workspace") {
     sharedFact,
     agent: await agentOf({ ...scope, sessionId, ...theirs }),
     /** The person loses access; then a child of theirs reports to the chat. */
-    leave: async (kind: "suspend" | "offboard") => {
+    leave: async (kind: "suspend" | "offboard" | "remove") => {
       await settle(theirs);
-      const operationId = crypto.randomUUID();
-      await updateOrganizationMember(client.db, {
-        organizationId: scope.accountId,
-        actorSubjectId: colleague.subjectId,
-        operationId,
-        membershipId: person.membershipId,
-        transition: { kind, expectedAuthorizationRevision: 1, operationId },
-      });
+      if (kind === "remove") {
+        expect(
+          await removeWorkspaceMember(client.db, {
+            ...scope,
+            actorSubjectId: colleague.subjectId,
+            targetSubjectId: person.subjectId,
+          }),
+        ).toBe(true);
+      } else {
+        const operationId = crypto.randomUUID();
+        await updateOrganizationMember(client.db, {
+          organizationId: scope.accountId,
+          actorSubjectId: colleague.subjectId,
+          operationId,
+          membershipId: person.membershipId,
+          transition: { kind, expectedAuthorizationRevision: 1, operationId },
+        });
+      }
       const childSessionId = crypto.randomUUID();
       await addSessionSystemUpdate(client.db, {
         ...scope,
@@ -406,7 +417,7 @@ async function listed(agent: Agent) {
   return (JSON.parse(text) as { files: { id: string }[] }).files.map((file) => file.id).sort();
 }
 
-test.each(["suspend", "offboard"] as const)(
+test.each(["suspend", "offboard", "remove"] as const)(
   "after %s, a chat that learns for the person reads and changes no Knowledge",
   async (kind) => {
     const f = await fixture("the person");
@@ -481,7 +492,7 @@ test("a chat that learns for the workspace never saw personal Knowledge and goes
   expect((await agent.call("knowledge_save", save())).isError).toBe(false);
 });
 
-test.each(["suspend", "offboard"] as const)(
+test.each(["suspend", "offboard", "remove"] as const)(
   "after %s, their private files are neither listed nor named, and shared ones still are",
   async (kind) => {
     const f = await fixture("the person");

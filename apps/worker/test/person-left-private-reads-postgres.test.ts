@@ -19,19 +19,26 @@ import {
   createFileUpload,
   createSession,
   encryptEnvironmentValue,
+  getSession,
   getSessionTurn,
   initializeSessionStartAtomically,
+  issueSelfUserResourceGrant,
   listSessionEvents,
   materializeGoalContinuation,
   readPrivateSubject,
+  releaseSessionAdmissionBlocksAfterAccessChange,
+  removeWorkspaceMember,
   requestSessionCompaction,
   savePersonalInstructions,
+  submitHumanPromptInTransaction,
   updateOrganizationMember,
   upsertSessionGoal,
   upsertWorkspaceCredentialProvider,
   withSessionRlsActorContext,
+  withWorkspaceSubjectSessionActivityRls,
 } from "@opengeni/db";
 import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
+import { addDocumentToBase, ensureDefaultBase } from "@opengeni/documents";
 import { createObservability } from "@opengeni/observability";
 import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
 import type { ObjectStorage } from "@opengeni/storage";
@@ -47,7 +54,9 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { ApplicationFailure } from "@temporalio/activity";
 import { createActivityTestHarness } from "../src/activities";
+import type { PreClaimFailureDetail } from "../src/activities/types";
 import {
   prepareRunCredentials,
   type PrepareRunCredentialsDeps,
@@ -61,8 +70,8 @@ import {
 // A chat keeps working after the person it works for lost access: a goal goes
 // on, a child reports. Those turns read nothing private of theirs any more,
 // and what the chat already sent stays as it was. Through the production turn
-// on real PostgreSQL, with the real suspension and the real revocation from
-// the organization.
+// on real PostgreSQL, with the real suspension, the real revocation from the
+// organization and the real removal from only the workspace.
 setDefaultTimeout(180_000);
 let shared: RestrictedRuntimeTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -122,7 +131,7 @@ function storage(): ObjectStorage {
 }
 
 type Scope = { accountId: string; workspaceId: string };
-type Leaving = "suspend" | "offboard";
+type Leaving = "suspend" | "offboard" | "remove";
 
 async function organization(privateNotes = "BODY_OF_private-notes") {
   const id = crypto.randomUUID();
@@ -141,7 +150,11 @@ async function organization(privateNotes = "BODY_OF_private-notes") {
     await shared.admin`insert into workspace_memberships
         (account_id, workspace_id, subject_id, role, permissions)
       values (${scope.accountId}, ${scope.workspaceId}, ${subjectId}, ${role},
-        '["sessions:read","sessions:control"]'::jsonb)`;
+        ${shared.admin.json([
+          "sessions:read",
+          "sessions:control",
+          ...(role === "owner" ? ["workspace:admin"] : []),
+        ])})`;
   const join = async (role: "owner" | "member") => {
     const subjectId = `user:${crypto.randomUUID()}`;
     const [personal] = await shared.admin`insert into workspaces
@@ -157,7 +170,19 @@ async function organization(privateNotes = "BODY_OF_private-notes") {
   };
   const colleague = await join("owner");
   const person = await join("member");
+  let removedOnly = false;
   const change = async (kind: Leaving | "reactivate") => {
+    removedOnly = kind === "remove";
+    if (kind === "remove") {
+      expect(
+        await removeWorkspaceMember(client.db, {
+          ...scope,
+          actorSubjectId: colleague.subjectId,
+          targetSubjectId: person.subjectId,
+        }),
+      ).toBe(true);
+      return;
+    }
     const operationId = crypto.randomUUID();
     const [row] = await shared.admin<{ revision: number }[]>`
       select authorization_revision::int as revision from organization_memberships
@@ -170,9 +195,9 @@ async function organization(privateNotes = "BODY_OF_private-notes") {
       transition: { kind, expectedAuthorizationRevision: row!.revision, operationId },
     });
   };
-  /** Back in the organization, and added to the workspace again. */
+  /** Back in the organization if they left it, and in the workspace again. */
   const comeBack = async () => {
-    await change("reactivate");
+    if (!removedOnly) await change("reactivate");
     await addToWorkspace(person.subjectId, "member");
   };
   const saveSkill = async (name: string, options: { personal: boolean; body?: string }) =>
@@ -255,8 +280,8 @@ async function openChat(
     createdEventPayload: {},
     goal: null,
   });
-  const attempt = async () => {
-    const activities = createActivityTestHarness({
+  const activities = () =>
+    createActivityTestHarness({
       settings: testSettings({
         databaseUrl: shared.appUrl,
         openaiModel: "scripted-model",
@@ -271,14 +296,49 @@ async function openChat(
       objectStorage: storage(),
       runtime: scriptedRuntime(model, () => during()),
     });
-    return await activities.runAgentTurn({
-      ...scope,
-      sessionId,
-      workflowId: `session-${sessionId}`,
+  const claimNext = {
+    ...scope,
+    sessionId,
+    workflowId: `session-${sessionId}`,
+    trigger: { kind: "next" as const },
+  };
+  const attempt = async () =>
+    await activities().runAgentTurn({
+      ...claimNext,
       workflowRunId: crypto.randomUUID(),
       attemptId: crypto.randomUUID(),
-      trigger: { kind: "next" },
     });
+  /** What the session workflow does once: look, claim and run, and settle a
+   * claim that was refused. */
+  const cycle = async () => {
+    const worker = activities();
+    const peek = await worker.peekSessionWork({
+      workspaceId,
+      sessionId,
+      includeAdmissionFence: true,
+      observerAccountId: accountId,
+      includeDeletion: true,
+    });
+    if (peek.kind !== "runnable") return peek.kind;
+    const attemptId = crypto.randomUUID();
+    try {
+      const ran = await worker.runAgentTurn({
+        ...claimNext,
+        workflowRunId: crypto.randomUUID(),
+        attemptId,
+      });
+      return `ran: ${ran.status}`;
+    } catch (error) {
+      if (!(error instanceof ApplicationFailure)) throw error;
+      const settled = await worker.failSessionAttempt({
+        ...claimNext,
+        attemptId,
+        preClaimFailure: error.details![0] as PreClaimFailureDetail,
+        admissionFence: peek.admissionFence,
+        admissionWakeRevision: peek.admissionWakeRevision,
+      });
+      return settled.action;
+    }
   };
   /** One turn; the requests it sent. */
   let turnId = "";
@@ -299,6 +359,7 @@ async function openChat(
     /** The turn that ran last, as it is stored. */
     lastTurn: async () => (await getSessionTurn(client.db, workspaceId, turnId))!,
     attempt,
+    cycle,
     run,
     during: (work: () => Promise<void>) => {
       during = work;
@@ -581,10 +642,13 @@ const attachedText = JSON.stringify(ATTACHED).slice(1, -1);
 const leftover = [
   ["a colleague's", "goal", "suspend"],
   ["a colleague's", "goal", "offboard"],
+  ["a colleague's", "goal", "remove"],
   ["a colleague's", "child result", "suspend"],
   ["a colleague's", "child result", "offboard"],
+  ["a colleague's", "child result", "remove"],
   ["their own", "child result", "suspend"],
   ["their own", "child result", "offboard"],
+  ["their own", "child result", "remove"],
 ] as const;
 
 describe("work that is left after the person lost access", () => {
@@ -908,5 +972,160 @@ describe("the credentials a host gives a turn", () => {
     } finally {
       await stop();
     }
+  });
+});
+
+// The claim reads the person's documents as the database owner, which must see
+// the membership that is there, and that it is gone, with or without BYPASSRLS.
+describe.each(["nobypassrls", "bypassrls"])("removed from only the workspace, owner %s", (role) => {
+  const asOwner = async (attribute: string) => {
+    await shared.admin.unsafe(`alter role "${shared.ownerRole}" ${attribute}`);
+    await client.close();
+    client = createDb(shared.appUrl, { searchPath: shared.schema });
+  };
+  beforeAll(async () => await asOwner(role));
+  afterAll(async () => await asOwner("nobypassrls"));
+
+  const says = async (o: Organization, sessionId: string, subjectId: string, text: string) =>
+    await withWorkspaceSubjectSessionActivityRls(client.db, o.workspaceId, subjectId, (db) =>
+      db.transaction((tx) =>
+        submitHumanPromptInTransaction(tx as never, {
+          accountId: o.accountId,
+          workspaceId: o.workspaceId,
+          sessionId,
+          subjectId,
+          actor: { type: "human", subjectId },
+          personalConnectionDelegations: [],
+          operationKey: crypto.randomUUID(),
+          delivery: "send",
+          text,
+          resources: [],
+          reasoningEffortFallback: "medium",
+          source: "user",
+        }),
+      ),
+    );
+
+  test("a turn that goes on has none of their documents", async () => {
+    const o = await organization();
+    const { accountId, workspaceId } = o;
+    const { subjectId } = o.person;
+    const scope = { accountId, workspaceId };
+    const c = await chat(o, "a colleague's", [
+      { output: [assistantMessage("third done")] },
+      { output: [assistantMessage("fourth done")] },
+    ]);
+    const base = await ensureDefaultBase(client.db, scope);
+    const document = await withSessionRlsActorContext(
+      { subjectId, privateFileOwnerSubjectId: subjectId },
+      async () =>
+        await addDocumentToBase(client.db, {
+          ...scope,
+          baseId: base.id,
+          fileId: c.attached,
+          authorityKind: "personal",
+          createdBy: subjectId,
+          initiatingSubjectId: subjectId,
+          access: { viewerSubjectId: subjectId },
+        }),
+    );
+    // Indexed, without the trigger that stamps it.
+    const authority = await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      const [row] = await tx<{ authority: string }[]>`update documents set status = 'ready',
+          index_sequence = 1, indexed_at = now()
+        where id = ${document.id} returning authority_id as authority`;
+      return row!.authority;
+    });
+    await issueSelfUserResourceGrant(client.db, {
+      ...scope,
+      subjectId,
+      authorityId: authority,
+      resourceKind: "document",
+      mode: "always",
+      context: "workspace_shared",
+      workspaceSharedAcknowledged: true,
+    });
+    const readable = async () => {
+      const { id } = await c.lastTurn();
+      const rows = await shared.admin<{ document: string }[]>`select document_id as document
+        from session_attempt_personal_document_snapshots where turn_id = ${id}`;
+      return rows.map((row) => row.document);
+    };
+    await c.leftover("child result");
+    await c.run();
+    expect(await readable()).toEqual([document.id]);
+    await o.change("remove");
+    // The removal revokes the grant as well; the turn has none without that too.
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      const granted = await tx`update organization_user_resource_grants
+        set status = 'active', revoked_at = null
+        where account_id = ${accountId} and status = 'revoked' returning id`;
+      expect(granted).toHaveLength(1);
+    });
+    await c.leftover("goal");
+    await c.run();
+    expect(await readable()).toEqual([]);
+  });
+
+  test.each(["user", "api"])("their own %s message waits until they are back", async (source) => {
+    const o = await organization();
+    const c = await chat(o, "a colleague's", [{ output: [assistantMessage("third done")] }]);
+    // The removal cancels what they had queued; this one is accepted after it.
+    await o.change("remove");
+    await says(o, c.sessionId, o.person.subjectId, "THEIR_NEXT_MESSAGE");
+    await shared.admin`update session_turns set source = ${source}
+      where session_id = ${c.sessionId} and status = 'queued'`;
+    const sent = c.model.sent.length;
+    expect(await c.cycle()).toBe("blocked");
+    expect(await getSession(client.db, o.workspaceId, c.sessionId)).toMatchObject({
+      status: "requires_action",
+      admissionBlock: { reason: "initiator_membership_required" },
+    });
+    expect(await c.cycle()).toBe("admission-blocked");
+    expect(c.model.sent).toHaveLength(sent);
+    await o.comeBack();
+    await releaseSessionAdmissionBlocksAfterAccessChange(client.db, {
+      accountId: o.accountId,
+      workspaceId: o.workspaceId,
+      change: "membership",
+    });
+    expect(await c.cycle()).toBe("ran: idle");
+    expect(appended(c.last, c.model.sent.at(-1)!)).toContain("THEIR_NEXT_MESSAGE");
+  });
+
+  test("a result refused before is delivered with the next claim", async () => {
+    const o = await organization();
+    const c = await chat(o, "a colleague's", [
+      { output: [assistantMessage("third done")] },
+      { output: [assistantMessage("fourth done")] },
+    ]);
+    const name = "prepare_session_attempt_personal_document_reads(uuid, uuid, uuid, uuid)";
+    const [current] = await shared.admin<{ definition: string }[]>`
+      select pg_get_functiondef(${`${shared.schema}.${name}`}::regprocedure) as definition`;
+    const before = current!.definition.replace(
+      "turn_row.source IN ('goal', 'system', 'compaction')",
+      "false",
+    );
+    expect(before).not.toBe(current!.definition);
+    await o.change("remove");
+    await c.leftover("child result");
+    const sent = c.model.sent.length;
+    await shared.admin.unsafe(before);
+    try {
+      expect(await c.cycle()).toBe("blocked");
+    } finally {
+      await shared.admin.unsafe(current!.definition);
+    }
+    // The chat rests until a person writes there, as before.
+    expect(await c.cycle()).toBe("admission-blocked");
+    expect(c.model.sent).toHaveLength(sent);
+    await says(o, c.sessionId, o.colleague.subjectId, "COLLEAGUE_WRITES");
+    expect(await c.cycle()).toBe("ran: idle");
+    while ((await c.cycle()) === "ran: idle");
+    const received = JSON.stringify(c.model.sent.at(-1)!.input);
+    expect(received).toContain("COLLEAGUE_WRITES");
+    expect(received.split("CHILD_FINISHED")).toHaveLength(2);
   });
 });

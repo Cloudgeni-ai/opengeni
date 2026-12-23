@@ -23,6 +23,7 @@ import {
   materializeGoalContinuation,
   refusedSystemUpdate,
   registerPendingSessionToolCall,
+  removeWorkspaceMember,
   sendAgentMessageInTransaction,
   steerAgentSessionInTransaction,
   submitHumanPromptInTransaction,
@@ -78,7 +79,7 @@ async function addMember({ accountId, workspaceId }: Scope, role: "owner" | "mem
   await shared.admin`insert into workspace_memberships
       (account_id, workspace_id, subject_id, role, permissions)
     values (${accountId}, ${workspaceId}, ${subjectId}, ${role},
-      '["sessions:read","sessions:control"]'::jsonb)`;
+      '["sessions:read","sessions:control","workspace:admin"]'::jsonb)`;
   return { subjectId, membershipId: membership!.id };
 }
 
@@ -401,6 +402,15 @@ async function idleChat(
         },
       }),
     ).toMatchObject({ status: "suspended" });
+  const remove = async () =>
+    expect(
+      await removeWorkspaceMember(client.db, {
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        actorSubjectId: owner.subjectId,
+        targetSubjectId: person.subjectId,
+      }),
+    ).toBe(true);
   const blocked = async () =>
     (await listSessionEvents(client.db, scope.workspaceId, chat.sessionId)).filter(
       (event) =>
@@ -449,6 +459,7 @@ async function idleChat(
     colleagueTurnWaits,
     dropped,
     suspend,
+    remove,
     blocked,
     updates,
     settle,
@@ -575,6 +586,20 @@ describe("machine input for a person who is then suspended", () => {
     });
   }
 });
+
+test.each(["message", "Steer"] as const)(
+  "an agent's %s for a person removed from only the workspace is refused, and the chat goes on",
+  async (kind) => {
+    const chat = await idleChat("a colleague's", "without");
+    const id = await chat.direct(kind);
+    await chat.remove();
+    const error = await failureOf(chat.claim());
+    expect(refusedSystemUpdate(error)?.id).toBe(id);
+    expect(await chat.settle(error)).toMatchObject({ action: "refused" });
+    await chat.childResult();
+    expect((await chat.claim()).turn.source).toBe("system");
+  },
+);
 
 describe("an agent's message for a suspended person reaches a colleague's turn", () => {
   const refusal = (id: string) => ({
