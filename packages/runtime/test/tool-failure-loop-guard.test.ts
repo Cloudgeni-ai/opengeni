@@ -416,11 +416,13 @@ async function run(
   f: Awaited<ReturnType<typeof fixture>>,
   model: ScriptedModel,
   history: Record<string, unknown>[] = [],
+  toolSearch = false,
 ): Promise<Awaited<ReturnType<typeof runAgentStream>>> {
   const agent = buildOpenGeniAgent(f.settings, [], {
     model,
     mcpServers: f.prepared.mcpServers,
     inputWaitYield: f.prepared.inputWaitYield,
+    ...(toolSearch ? { lazyToolTransport: "generic_dispatch" as const } : {}),
   });
   seedToolFailureLoopGuard(agent, history);
   const stream = await runAgentStream(agent, "Publish the report.", f.settings);
@@ -1012,6 +1014,42 @@ describe("tool failure loop guard: a real turn", () => {
       await f.prepared.close();
     }
   });
+
+  for (const toolSearch of [true, false]) {
+    test(`calls to a tool the chat does not have stop the turn ${toolSearch ? "with" : "without"} tool search`, async () => {
+      const f = await fixture(() => publishError);
+      try {
+        const model = new ScriptedModel([
+          ...Array.from({ length: SAME_TOOL_FAILURE_LIMIT }, (_, index) => ({
+            output: [functionCall("crm__delete_record", { id: String(index) }, `c${index}`)],
+          })),
+          { error: new Error("a stopped turn must never request another model step") },
+        ]);
+        const stream = await run(f, model, [], toolSearch);
+        expect(model.requests[0]!.tools.some((tool) => tool.name === "tool_search")).toBe(
+          toolSearch,
+        );
+        expect(stream.error).toBeNull();
+        expect(model.calls).toBe(SAME_TOOL_FAILURE_LIMIT);
+        expect(f.calls).toEqual([]);
+        // The model saw each earlier failure before it called again.
+        expect(
+          (model.requests.at(-1)!.input as Record<string, unknown>[]).filter(
+            (item) => item.type === "function_call_result",
+          ),
+        ).toHaveLength(SAME_TOOL_FAILURE_LIMIT - 1);
+        const gate = f.prepared.inputWaitYield!;
+        expect(gate.toolFailureStop).toEqual({
+          rule: "same_tool",
+          toolName: UNKNOWN_TOOL_NAME,
+          failures: SAME_TOOL_FAILURE_LIMIT,
+        });
+        expect(stream.finalOutput).toBe(toolFailureStopMessage(gate.toolFailureStop!));
+      } finally {
+        await f.prepared.close();
+      }
+    });
+  }
 
   test("an identical action with the same result runs every time", async () => {
     const f = await fixture(() => ({ content: [{ type: "text", text: "Published." }] }));

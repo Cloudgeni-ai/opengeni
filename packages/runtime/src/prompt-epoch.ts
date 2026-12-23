@@ -295,9 +295,10 @@ function keepsFrozenText(frozen: PromptEpochTool, parameters: unknown): boolean 
  *   also completes an epoch stored before they were recorded.
  *
  * Tools the request does not have stay: `applyPromptEpochPrefix` keeps
- * sending them, and a tool that returns is still in its place. Applied to the same request, the grown list sends exactly the bytes
- * the epoch's list does; it only keeps later requests from rewording or
- * reordering what this request sent fresh.
+ * sending them, and a tool that returns is still in its place. Applied to the
+ * same request, the grown list sends exactly the bytes the epoch's list does;
+ * it only keeps later requests from rewording or reordering what this request
+ * sent fresh.
  */
 export function extendPromptEpochTools(
   epochTools: readonly PromptEpochTool[],

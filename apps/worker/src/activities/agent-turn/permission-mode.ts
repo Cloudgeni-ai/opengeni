@@ -9,10 +9,11 @@ import { TURN_OPERATIONAL_NOTICE_PREFIX } from "@opengeni/runtime";
 export type PermissionMode = "full_access" | "approvals" | "nobody_confirms";
 
 export const APPROVALS_ON_LINE =
-  "[Opengeni permissions] Approvals are on: each change you make with app actions waits for the person's yes in this chat. Reads run at once.";
+  "[Opengeni permissions] Approvals are on: each change you make with app actions waits for the person's yes in this chat. Reads run at once. This holds until a later [Opengeni permissions] line.";
 export const FULL_ACCESS_ON_LINE =
-  "[Opengeni permissions] Full access is on: in turns started by the person who gave it, changes you make with app actions run at once, without asking. Connected apps keep their own approval settings.";
-export const FULL_ACCESS_OFF_LINE = "[Opengeni permissions] Full access is off.";
+  "[Opengeni permissions] Full access is on: in turns started by the person who gave it, changes you make with app actions run at once, without asking. Connected apps keep their own approval settings. This holds until a later [Opengeni permissions] line.";
+export const FULL_ACCESS_OFF_LINE =
+  "[Opengeni permissions] Full access is off. This holds until a later [Opengeni permissions] line.";
 
 const LINES: ReadonlySet<string> = new Set([
   APPROVALS_ON_LINE,
