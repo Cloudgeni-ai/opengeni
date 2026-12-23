@@ -105,8 +105,8 @@ afterAll(async () => {
   await shared?.release();
 }, 60_000);
 
-/** Requests `path` while `table` is locked, and waits for a statement matching `other`. */
-async function startsWhileLocked(path: string, table: string, other: RegExp) {
+/** Requests `path` while `table` is locked, and waits for `times` statements matching `other`. */
+async function startsWhileLocked(path: string, table: string, other: RegExp, times = 1) {
   // Once unlocked, so type discovery and first-use reads are out of the way.
   expect((await app.request(`${ORIGIN}${path}`, { headers })).status).toBe(200);
   let release!: () => void;
@@ -126,7 +126,7 @@ async function startsWhileLocked(path: string, table: string, other: RegExp) {
   try {
     for (let attempt = 0; attempt < 200 && !(started && waiting > 0); attempt += 1) {
       await Bun.sleep(25);
-      started = statements.some((statement) => other.test(statement));
+      started = statements.filter((statement) => other.test(statement)).length >= times;
       const [row] = await shared.admin`select count(*)::int as waiting from pg_locks
         where not granted and relation = ${table}::regclass`;
       waiting = row!.waiting;
@@ -156,10 +156,12 @@ pgTest(
 pgTest(
   "the client configuration reads the EU-only requirement beside the caller's models",
   async () => {
+    // Voice input reads the same requirement for itself, hence two.
     await startsWhileLocked(
       `/v1/config/client?workspaceId=${workspaceId}`,
       "workspace_model_policies",
       /organization_inference_residency/,
+      2,
     );
   },
   30_000,
