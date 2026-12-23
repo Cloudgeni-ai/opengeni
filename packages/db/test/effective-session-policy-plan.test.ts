@@ -10,10 +10,12 @@ import {
   getSession,
   getSessionForSubject,
   effectiveSessionPolicyQuery,
+  readEffectiveSessionPolicies,
   listSessionEntriesForSubject,
   listSessionsForSubject,
   withWorkspaceSubjectRls,
 } from "../src";
+import { newestStartPolicyQuery } from "../src/newest-start-policy";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -211,11 +213,18 @@ test("effective session policy reads recent history only, however long the sessi
   await shared.admin`analyze session_turns`;
 
   const measure = async (expected: { model: string; walked: number }) => {
-    const query = effectiveSessionPolicyQuery(client.db, grant.workspaceId, [session.id]).toSQL();
-    for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
+    // The newest start decides each of these histories, so both statements answer.
+    for (const [statement, mode] of [
+      [effectiveSessionPolicyQuery, "force_generic_plan"],
+      [effectiveSessionPolicyQuery, "force_custom_plan"],
+      [newestStartPolicyQuery, "force_generic_plan"],
+      [newestStartPolicyQuery, "force_custom_plan"],
+    ] as const) {
+      const query = statement(client.db, grant.workspaceId, [session.id]).toSQL();
       await withWorkspaceSubjectRls(client.db, grant.workspaceId, grant.subjectId, async (tx) => {
-        const [row] = await effectiveSessionPolicyQuery(tx, grant.workspaceId, [session.id]);
+        const [row] = await statement(tx, grant.workspaceId, [session.id]);
         expect(row?.model).toBe(expected.model);
+        if (statement === newestStartPolicyQuery) expect(row).toMatchObject({ settled: true });
         await tx.execute(sql.raw(`set local plan_cache_mode = ${mode}`));
         await tx.execute(sql.raw(`prepare effective_policy_plan as ${query.sql}`));
         let plan: unknown;
@@ -254,7 +263,10 @@ test("effective session policy reads recent history only, however long the sessi
             Number(root["Shared Hit Blocks"] ?? 0) + Number(root["Shared Read Blocks"] ?? 0),
           ).toBeLessThan(300);
         } catch (error) {
-          console.error("effective policy plan failure", JSON.stringify({ mode, plan }));
+          console.error(
+            "effective policy plan failure",
+            JSON.stringify({ statement: statement.name, mode, plan }),
+          );
           throw error;
         } finally {
           await tx.execute(sql.raw("deallocate effective_policy_plan"));
@@ -665,10 +677,12 @@ test("the bounded read picks the same turn as the full walk for any history", as
   expect(fallbacks).toBeLessThan(sessions.length);
   expect(personApiFallbacks).toBeGreaterThan(0);
   for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
-    const { current, previous } = await currentAndPreviousPolicies(grant, sessions, mode);
+    const { current, previous, read } = await currentAndPreviousPolicies(grant, sessions, mode);
     // The statement this replaced, run on the same rows: same turn everywhere.
     expect(current).toEqual(previous);
     expect(new Map([...current].map(([id, policy]) => [id, policy.model]))).toEqual(expected);
+    // What callers get, from the newest start alone where that decides it.
+    expect(read).toEqual(previous);
   }
 }, 180_000);
 
@@ -760,9 +774,10 @@ async function currentAndPreviousPolicies(
           ]),
         );
       const current = byId(await effectiveSessionPolicyQuery(tx, grant.workspaceId, sessionIds));
+      const read = byId(await readEffectiveSessionPolicies(tx, grant.workspaceId, sessionIds));
       const previousRows = await tx.execute(previousPolicyStatement(grant.workspaceId, sessionIds));
       const previous = byId(previousRows as unknown as Array<PolicyColumns & { id: string }>);
-      return { current, previous };
+      return { current, previous, read };
     },
   );
 }
