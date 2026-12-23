@@ -1322,6 +1322,80 @@ describe("Claude custody edge paths on the core", () => {
     expect(lane.canRecover()).toBe(true);
   });
 
+  describe("a response in durable history settles with the next reservation", () => {
+    const request = (n: number) => ({ requestId: `request-${n}`, transportAttempt: 1 });
+    const lane = (reserve?: () => Promise<void>) => {
+      const reserved: unknown[] = [];
+      const settled: string[] = [];
+      const requests = createCoreSubscriptionRequests({
+        reserve: async (sent) => {
+          reserved.push(sent.answeredOperationIds ?? []);
+          await reserve?.();
+          return { operationId: `operation-${sent.requestId}` };
+        },
+        settle: async ({ operationId }) => {
+          settled.push(operationId);
+        },
+        displayName: "Claude",
+        outcomeUnknown: () => new Error("unknown outcome"),
+        isOutcomeUnknown: () => false,
+        continuesAfterResponse: true,
+      });
+      return { requests, reserved, settled };
+    };
+    const answer = async (requests: ReturnType<typeof lane>["requests"], n: number) => {
+      await requests.reserve(request(n));
+      await requests.observe({ ...request(n), outcome: "response_received" });
+    };
+
+    test("once, in the reservation, and without a write of its own", async () => {
+      const { requests, reserved, settled } = lane();
+      await answer(requests, 1);
+      requests.settleAnsweredWithNextRequest();
+      expect(requests.canRecover()).toBe(false);
+      await answer(requests, 2);
+      expect(reserved).toEqual([[], ["operation-request-1"]]);
+      await requests.checkpoint();
+      expect(settled).toEqual(["operation-request-2"]);
+      expect(requests.canRecover()).toBe(true);
+    });
+
+    test("not while its history is still being written: a continuation leaves it reserved", async () => {
+      const { requests, reserved, settled } = lane();
+      await answer(requests, 1);
+      await answer(requests, 2);
+      expect(reserved).toEqual([[], []]);
+      requests.settleAnsweredWithNextRequest();
+      await requests.reserve(request(3));
+      expect(reserved[2]).toEqual(["operation-request-1", "operation-request-2"]);
+      expect(settled).toEqual([]);
+    });
+
+    test("not for a request still waiting for its response", async () => {
+      const { requests, reserved } = lane();
+      await answer(requests, 1);
+      await requests.reserve(request(2));
+      requests.settleAnsweredWithNextRequest();
+      await expect(requests.reserve(request(3))).rejects.toThrow("unknown outcome");
+      expect(reserved).toHaveLength(2);
+    });
+
+    test("not when that reservation is refused: the checkpoint still settles it", async () => {
+      let refuse = false;
+      const { requests, settled } = lane(async () => {
+        if (refuse) throw new Error("refused");
+      });
+      await answer(requests, 1);
+      requests.settleAnsweredWithNextRequest();
+      refuse = true;
+      await expect(requests.reserve(request(2))).rejects.toThrow("refused");
+      expect(requests.canRecover()).toBe(false);
+      await requests.checkpoint();
+      expect(settled).toEqual(["operation-request-1"]);
+      expect(requests.canRecover()).toBe(true);
+    });
+  });
+
   test("the session-title lane never continues after a response", async () => {
     const placed = placedCore();
     const lane = placed.core.titleRequests!;

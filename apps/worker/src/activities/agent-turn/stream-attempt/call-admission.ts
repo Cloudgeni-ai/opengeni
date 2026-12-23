@@ -1,7 +1,11 @@
-import { hasPendingSteerForTurn, hasPendingTurnAdditionForTurn } from "@opengeni/db";
+import {
+  hasPendingSteerForTurn,
+  hasPendingTurnAdditionForTurn,
+  withSharedReads,
+} from "@opengeni/db";
 import { ModelStepHandover } from "@opengeni/runtime";
 import { ensureRunAllowedBetweenModelCalls } from "../admission";
-import { revalidatePlacedSubscriptionCore } from "../subscription-core-placed";
+import { settleAnsweredWithNextSubscriptionRequest } from "../subscription-core-placed";
 import type { TurnStream } from "./turn-stream";
 
 export async function revalidateModelCallAdmission(
@@ -27,14 +31,26 @@ export async function revalidateModelCallAdmission(
   const checkSteer = options.yieldToSteer === true && run.yieldsToSteer;
   const checkAdditions = checkSteer && !run.skipNextAdditionRead;
   if (checkSteer) run.skipNextAdditionRead = false;
+  const runningTurn = {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    turnId: run.activeTurnId,
+  };
   // The checks are independent, so they run together; this sits on the
   // critical path of every model call. All of them settle before any outcome
   // is reported, and failures surface in the original order (durable
-  // history, subscription source, usage, then a pending Steer), so a refusal
-  // is the same one the sequential checks would have produced.
-  const [history, source, usage, pendingSteer, pendingAddition] = await Promise.allSettled([
+  // history, usage, then a pending Steer), so a refusal is the same one the
+  // sequential checks would have produced. The subscription source is checked
+  // by the request's own reservation, its last step before the wire.
+  const waiting = withSharedReads(() =>
+    Promise.allSettled([
+      checkSteer ? hasPendingSteerForTurn(db, runningTurn) : false,
+      checkAdditions ? hasPendingTurnAdditionForTurn(db, runningTurn) : false,
+    ]),
+  );
+  const [history, usage] = await Promise.allSettled([
     historySink.reconcileConversationTruth({ requireDurable: true }),
-    revalidatePlacedSubscriptionCore(db, providerTurn),
     ensureRunAllowedBetweenModelCalls({
       modelId: resolvedModel?.configured.id ?? turn.model,
       settings,
@@ -51,25 +67,10 @@ export async function revalidateModelCallAdmission(
       ...(billingState.isOwnSubscriptionTurn ? { ownSubscription: true } : {}),
       ...(billingState.billingOrigin ? { billingOrigin: billingState.billingOrigin } : {}),
     }),
-    checkSteer
-      ? hasPendingSteerForTurn(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: run.activeTurnId,
-        })
-      : Promise.resolve(false),
-    checkAdditions
-      ? hasPendingTurnAdditionForTurn(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: run.activeTurnId,
-        })
-      : Promise.resolve(false),
   ]);
+  const [pendingSteer, pendingAddition] = await waiting;
   if (history.status === "rejected") throw history.reason;
-  if (source.status === "rejected") throw source.reason;
+  settleAnsweredWithNextSubscriptionRequest(providerTurn);
   if (usage.status === "rejected") throw usage.reason;
   run.creditPolicyRevision = usage.value;
   if (pendingSteer.status === "rejected") throw pendingSteer.reason;
@@ -81,12 +82,7 @@ export async function revalidateModelCallAdmission(
     pendingSteer.value ||
     (checkSteer &&
       run.steerWatch?.signal().aborted === true &&
-      (await hasPendingSteerForTurn(db, {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        turnId: run.activeTurnId,
-      })));
+      (await hasPendingSteerForTurn(db, runningTurn)));
   if (steerPending) {
     // The request has not left the worker. The SDK finishes the run at
     // this boundary after delivering every event of the completed step.
