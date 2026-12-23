@@ -19,6 +19,7 @@ import {
   createSession,
   hasPendingSteerForTurn,
   hasPendingTurnAdditionForTurn,
+  readSessionUsageLimit,
 } from "../src/index";
 
 // `callInRlsScope` runs one function in its own transaction and scope with one
@@ -229,8 +230,8 @@ test("a call inside a transaction is part of it and restores its scope", async (
   expect((await callInRlsScope<Seen>(db, tenantB, probe()))?.notes).toEqual(["first"]);
 });
 
-test("the checks before a model request wait on the database twice", async () => {
-  const session = await createSession(db, {
+const chat = () =>
+  createSession(db, {
     accountId: tenantA.accountId,
     workspaceId: tenantA.workspaceId,
     initialMessage: "hello",
@@ -242,6 +243,97 @@ test("the checks before a model request wait on the database twice", async () =>
     latencyMode: "standard",
     sandboxBackend: "none",
   });
+
+test("a check whose allowance policy can't be read refuses", async () => {
+  const check = () => checkWorkspaceAllowance(db, tenantA);
+  expect(await check()).toBeNull();
+  await shared.admin`revoke select on organization_privacy_preferences from opengeni_app`;
+  try {
+    for (const read of [check, () => withSharedReads(check)])
+      await expect(read()).rejects.toMatchObject({ cause: { code: "42501" } });
+  } finally {
+    await shared.admin`grant select on organization_privacy_preferences to opengeni_app`;
+  }
+  expect(await check()).toBeNull();
+});
+
+test("an agent's Steer that can't be read is not taken for none", async () => {
+  const { accountId, workspaceId } = tenantA;
+  const { id: sessionId } = await chat();
+  const pending = () =>
+    hasPendingSteerForTurn(db, { accountId, workspaceId, sessionId, turnId: crypto.randomUUID() });
+  expect(await pending()).toBe(false);
+  await shared.admin`
+    insert into session_system_updates (
+      account_id, workspace_id, session_id, kind, classification, source_id,
+      dedupe_key, summary, payload, lineage, state
+    ) values (
+      ${accountId}, ${workspaceId}, ${sessionId}, 'agent_steer_instruction', 'action_required',
+      ${sessionId}, ${`steer:${sessionId}`}, 'a newer direction',
+      ${shared.admin.json({
+        type: "agent_steer_instruction",
+        instruction: "a newer direction",
+        operationId: crypto.randomUUID(),
+      })}, ${shared.admin.json({})}, 'pending')`;
+  // Only a read that finds this row fails: the other Steer checks find none.
+  await shared.admin.unsafe(`
+    create function unreadable_steer(kind text) returns boolean language plpgsql as $$
+    begin
+      if kind = 'agent_steer_instruction' then raise exception 'the Steer is unreadable'; end if;
+      return true;
+    end $$;
+    create policy unreadable_steer on session_system_updates as restrictive for select
+      using (unreadable_steer(kind::text))`);
+  try {
+    for (const read of [pending, () => withSharedReads(pending)])
+      await expect(read()).rejects.toMatchObject({
+        cause: { message: "the Steer is unreadable" },
+      });
+  } finally {
+    await shared.admin.unsafe(`
+      drop policy unreadable_steer on session_system_updates;
+      drop function unreadable_steer(text)`);
+  }
+  expect(await pending()).toBe(true);
+});
+
+test("a usage limit read for a person runs in that person's scope", async () => {
+  // The first read of a chat's limit creates its row, which tells who read it.
+  await shared.admin.unsafe(`
+    create table limit_readers (session_id uuid not null, subject text not null);
+    grant insert on limit_readers to public;
+    create function note_limit_reader() returns trigger language plpgsql as $$
+    begin
+      insert into public.limit_readers
+        values (new.root_session_id, coalesce(current_setting('opengeni.subject_id', true), ''));
+      return new;
+    end $$;
+    create trigger note_limit_reader before insert on opengeni_private.session_usage_limit_roots
+      for each row execute function note_limit_reader()`);
+  try {
+    const { accountId, workspaceId, subjectId } = tenantA;
+    const readers = [];
+    for (const input of [{}, { subjectId }, { subjectId, runtime: true }, { runtime: true }]) {
+      const { id: sessionId } = await chat();
+      await shared.admin`delete from opengeni_private.session_usage_limit_roots
+        where root_session_id = ${sessionId}`;
+      await shared.admin`truncate limit_readers`;
+      const read = await readSessionUsageLimit(db, { accountId, workspaceId, sessionId, ...input });
+      expect(read.outcome).toBe("ok");
+      const rows = await shared.admin<{ subject: string }[]>`select subject from limit_readers`;
+      readers.push(rows.map((row) => row.subject));
+    }
+    expect(readers).toEqual([[""], [subjectId], [subjectId], [""]]);
+  } finally {
+    await shared.admin.unsafe(`
+      drop trigger note_limit_reader on opengeni_private.session_usage_limit_roots;
+      drop function note_limit_reader();
+      drop table limit_readers`);
+  }
+});
+
+test("the checks before a model request wait on the database twice", async () => {
+  const session = await chat();
   const slow = await startPgWireProxy(shared.appUrl, { delayMs: 40, trace: true });
   const pool = createDb(slow.url, { max: 4 });
   const scope = { accountId: tenantA.accountId, workspaceId: tenantA.workspaceId };
