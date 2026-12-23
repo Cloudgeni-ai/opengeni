@@ -738,6 +738,9 @@ function observingStaleRefusal<T extends postgres.Row[]>(
   return query;
 }
 
+/** The schema changes one pooled server connection may have lived through. */
+const POOLED_SCHEMA_CHANGE_ATTEMPTS = 10;
+
 /**
  * Run a pool transaction again when it failed only because a statement in it
  * was prepared against an older row type (see {@link isStalePreparedResultError}).
@@ -760,6 +763,12 @@ function observingStaleRefusal<T extends postgres.Row[]>(
  * plus one is therefore enough for any transaction to reach a refreshed
  * connection; another schema change in the meantime can only add a refusal,
  * which surfaces unchanged once the attempts are spent.
+ *
+ * Behind a transaction pooler the refusals come from the pooler's server
+ * connections, which outlive this pool and its statements. The driver then
+ * moves the whole pool to a new version of every text, so each refusal gets
+ * past one of the schema changes a server connection has lived through:
+ * {@link POOLED_SCHEMA_CHANGE_ATTEMPTS} covers that many.
  */
 async function retryingStalePreparedResults<T>(
   attempts: number,
@@ -1004,14 +1013,14 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
   });
   // Registering the full schema eagerly allocates one relational query builder
   // per table on every transaction/savepoint, even for a single raw SQL query.
-  // One attempt per pool connection plus one: see retryingStalePreparedResults.
+  // See retryingStalePreparedResults for the number of attempts.
   const db = drizzle(
     preparingUnsafe(
       poolObserver ? observingPoolAdmission(client, poolObserver) : client,
       preparedStatements,
       false,
       credential,
-      poolMax + 1,
+      Math.max(poolMax + 1, POOLED_SCHEMA_CHANGE_ATTEMPTS),
     ),
   );
   const warmConnections = Math.min(poolMax, Math.max(0, Math.floor(options.warmConnections ?? 0)));

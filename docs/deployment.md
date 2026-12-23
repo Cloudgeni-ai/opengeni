@@ -4712,7 +4712,12 @@ The runtime secret must provide values such as:
   a transaction-pooling proxy on a port other than 6432. Opengeni uses named
   prepared statements on direct connections, which saves a round trip and a
   re-plan per query, and turns them off by itself on port 6432 (PgBouncer,
-  including Azure Flexible Server's built-in pooler).
+  including Azure Flexible Server's built-in pooler). A pooler that carries
+  prepared statements in transaction mode (PgBouncer 1.21 or newer with
+  `max_prepared_statements` above 0) can keep them: set the value to `true`
+  explicitly. Statements the pooler's server connections prepared before a
+  migration are replaced on first use, so such a pooler needs no `RECONNECT`
+  after a migration.
 - `OPENGENI_RUNTIME_DATABASE_ROLE=opengeni_app` for standalone FORCE-RLS deployments (the default)
 - Optional `OPENGENI_DATABASE_NOTIFICATION_URL`: a direct or session-pooled connection
   to the **same database and runtime role**, for committed sidebar invalidations.
