@@ -486,7 +486,7 @@ export function registerApiIntegrationRoutes(
       const workspaceId = c.req.param("workspaceId");
       const { grant } = await requireIntegrationSetupAuthorization(c, deps, workspaceId);
       const capabilityId = decodeURIComponent(c.req.param("capabilityId"));
-      const instanceKey = decodeURIComponent(c.req.param("instanceKey"));
+      const instanceKey = parsePathParam(c, "instanceKey", InstanceKeyParam);
       refuseOrganizationInstance(instanceKey);
       const payload = await parseRequestJson(c, UninstallApiIntegrationRequest);
       try {
