@@ -36,6 +36,12 @@ function tileEdge(theme: ReturnType<typeof useNativeTimelineTheme>): ViewStyle {
   };
 }
 
+/** Dictation for the card on screen. */
+export type DecisionCardVoice = Omit<NativeVoiceInput, "stop"> & {
+  /** Stop, write it down and send it. */
+  send: () => void;
+};
+
 export type DecisionCardPanel = "none" | "write" | "speak" | "later";
 
 /** A 48 pt button of the card. Two share a line; long labels wrap inside. */
@@ -144,7 +150,7 @@ function useBack(onBack: () => void) {
 }
 
 /** A recording that couldn't be written down comes up again, to try again or throw away. */
-function startSpeaking(voice: NativeVoiceInput) {
+function startSpeaking(voice: DecisionCardVoice) {
   if (voice.status !== "error") voice.start();
 }
 
@@ -198,9 +204,7 @@ export type DecisionCardFooterProps = {
   text: string;
   onText: (text: string) => void;
   /** Speaking an answer; absent where the deployment can't transcribe. */
-  voice?: NativeVoiceInput | undefined;
-  /** Send the words as soon as they are written down. */
-  onSpoken: () => void;
+  voice?: DecisionCardVoice | undefined;
 };
 
 export function DecisionCardFooter(props: DecisionCardFooterProps) {
@@ -219,7 +223,7 @@ function Panel(props: DecisionCardFooterProps) {
       return <WritePanel {...props} />;
     case "speak":
       return props.voice ? (
-        <SpeakPanel {...props} voice={props.voice} />
+        <SpeakPanel onPanel={props.onPanel} voice={props.voice} />
       ) : (
         <WritePanel {...props} />
       );
@@ -633,9 +637,8 @@ function Levels({ level, tick }: { level: number | null; tick: number }) {
 
 function SpeakPanel({
   onPanel,
-  onSpoken,
   voice,
-}: DecisionCardFooterProps & { voice: NativeVoiceInput }) {
+}: Pick<DecisionCardFooterProps, "onPanel"> & { voice: DecisionCardVoice }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -729,10 +732,7 @@ function SpeakPanel({
           primary
           label={t("decisionCards.send")}
           disabled={!recording}
-          onPress={() => {
-            onSpoken();
-            voice.stop();
-          }}
+          onPress={voice.send}
           style={half}
         />
       </View>

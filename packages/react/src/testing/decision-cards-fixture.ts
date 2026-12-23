@@ -313,6 +313,8 @@ export type DecisionCardsFixture = {
   answers: AnswerDecisionCardRequest[];
   /** Turns the connection off and on. */
   setOnline: (online: boolean) => void;
+  /** The agent changes a card, which makes it another version. */
+  change: (id: string, over: Partial<DecisionCard>) => void;
   /** An agent puts a new card on top, as when one is posted while you read. */
   postOnTop: () => void;
 };
@@ -423,6 +425,10 @@ export function createDecisionCardsFixture(options: {
     answers,
     setOnline: (value) => {
       online = value;
+    },
+    change: (id, over) => {
+      const card = cards.find((each) => each.id === id)!;
+      set(id, { revision: card.revision + 1, ...over });
     },
     postOnTop: () => {
       cards = [

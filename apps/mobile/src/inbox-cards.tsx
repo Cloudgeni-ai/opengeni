@@ -1,8 +1,4 @@
-import {
-  NativeDecisionDeck,
-  type DecisionStackSnapshot,
-  type DecisionStackStore,
-} from "@opengeni/react-native/decision-cards";
+import { NativeDecisionDeck, type DecisionStackStore } from "@opengeni/react-native/decision-cards";
 import {
   fontStyle,
   Icon,
@@ -15,7 +11,7 @@ import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard } from "@opengeni/sdk";
 import * as Haptics from "expo-haptics";
 import { router, useIsFocused, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
@@ -38,23 +34,21 @@ const FEEDBACK = {
 };
 
 /** The person's stack of decision cards, in place of the inbox's rows. */
-export function InboxCards(props: { store: DecisionStackStore; stack: DecisionStackSnapshot }) {
-  const { store, stack } = props;
+export function InboxCards({ store }: { store: DecisionStackStore }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const insets = useSafeAreaInsets();
   const { account, client, workspaceId } = useAccount();
   const focused = useIsFocused();
 
-  // A tapped notification names its card: bring it on screen once it is read.
+  // A tapped notification or a line in a chat names its card. Taken off the
+  // address once, so the next tap on the same one counts again.
   const { card: asked } = useLocalSearchParams<{ card?: string }>();
-  const shownFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!asked || shownFor.current === asked) return;
-    if (!stack.waiting.some((card) => card.id === asked)) return;
-    shownFor.current = asked;
-    store.show(asked);
-  }, [asked, stack.waiting, store]);
+    if (!asked) return;
+    store.open(asked);
+    router.setParams({ card: undefined });
+  }, [asked, store]);
 
   const onOpenChat = useCallback(
     (card: DecisionCard) =>
