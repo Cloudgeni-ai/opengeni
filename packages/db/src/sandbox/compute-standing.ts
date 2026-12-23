@@ -45,7 +45,8 @@ export type SandboxComputeStanding = {
   organizationCreatedAt: Date | null;
   /** The card verification gate is on, the organization is bounded and
    * neither it nor its acting owner (in another organization they run) has a
-   * verified card: starting a box is refused. */
+   * verified card, or an automatic hold asks for this organization's own card:
+   * starting a box is refused. */
   cardRequired: boolean;
   /** The card is required, but its tier's `cardTrialBoxSeconds` is not used
    * yet: an agent turn may still start one box (see acquireLease). A failed
@@ -270,7 +271,17 @@ export async function resolveSandboxComputeStanding(
 ): Promise<SandboxComputeStanding> {
   const plans = { subscriptionPlansEnabled: input.subscriptionPlansEnabled };
   const own = await withAccountRls(db, input.accountId, async (tx) => {
-    const standing = await resolveSandboxPlanStanding(tx, input.accountId, input.limits);
+    const resolved = await resolveSandboxPlanStanding(tx, input.accountId, input.limits);
+    // An automatic hold that asks for a card (migration 2161): without one the
+    // organization is asked for it, whatever the deployment's card gate says.
+    // With a card the hold still stands (the card or the person already
+    // cleared another organization), so it stays restricted.
+    const holdNeedsCard =
+      resolved.cardRequested !== null &&
+      (await readCardVerificationInTransaction(tx, input.accountId)) === null;
+    const standing = holdNeedsCard
+      ? { ...resolved, tier: resolved.cardRequested!.unrestrictedTier }
+      : resolved;
     const bounded = sandboxPlanTierUnpaid(standing.tier, plans) && !standing.paidHistory;
     // A Free or plan-less organization that never paid can be restricted
     // through its acting person, whether or not its tier is unpaid: without
@@ -284,6 +295,7 @@ export async function resolveSandboxComputeStanding(
         limit.boxSecondsPerPersonPerDay !== undefined);
     return {
       standing,
+      holdNeedsCard,
       bounded,
       restrictable,
       seconds: needsSeconds ? await organizationBoxSecondsToday(tx, input.accountId) : 0,
@@ -295,7 +307,12 @@ export async function resolveSandboxComputeStanding(
   let cardRequired = false;
   let cardTrial = false;
   let cardTrialSpent = false;
-  if (own.bounded && (await readCardVerificationGate(db))) {
+  if (own.holdNeedsCard) {
+    // As for a held organization: no trial, and nothing new joins a box no
+    // turn holds.
+    cardRequired = true;
+    cardTrialSpent = true;
+  } else if (own.bounded && (await readCardVerificationGate(db))) {
     try {
       cardRequired =
         (await withAccountRls(db, input.accountId, (tx) =>
@@ -356,7 +373,13 @@ export async function resolveSandboxComputeStanding(
   }
   // Another organization of the same owner inherits the card they verified
   // for sandboxes (never for Free credit: one Free grant per card and person).
-  if (result.cardRequired && person.ownsOrganization && person.cardVerifiedElsewhere) {
+  // Not while a hold asks for a card: that takes this organization's own.
+  if (
+    result.cardRequired &&
+    !own.holdNeedsCard &&
+    person.ownsOrganization &&
+    person.cardVerifiedElsewhere
+  ) {
     result.cardRequired = false;
     result.cardTrial = false;
     result.cardTrialSpent = false;
