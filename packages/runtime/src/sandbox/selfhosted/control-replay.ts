@@ -180,6 +180,7 @@ export class ControlReplyRecovery {
       return pool.tokens.shift();
     };
     let token = take();
+    let renegotiating = false;
     while (!token) {
       const joined = pool.refill !== undefined;
       let invalid: { data: Uint8Array } | undefined;
@@ -192,6 +193,7 @@ export class ControlReplyRecovery {
           lifetimeMs,
           readySubject,
           connectionCurrent,
+          renegotiating ? deadline : undefined,
         );
       } catch (error) {
         // A shared refill ends when the call that started it stops waiting.
@@ -203,6 +205,7 @@ export class ControlReplyRecovery {
           performance.now() < deadline &&
           (!connectionCurrent || (await connectionCurrent().catch(() => true)))
         ) {
+          renegotiating = true;
           continue;
         }
         throw error;
@@ -280,6 +283,8 @@ export class ControlReplyRecovery {
     lifetimeMs: number,
     readySubject: string | undefined,
     connectionCurrent?: () => Promise<boolean>,
+    /** Set when the caller already spent part of its time on a joined refill. */
+    callerDeadline = Infinity,
   ): Promise<{ data: Uint8Array } | undefined> {
     if (pool.refill) return pool.refill;
     const pending = this.fetchBatch(
@@ -290,6 +295,7 @@ export class ControlReplyRecovery {
       lifetimeMs,
       readySubject,
       connectionCurrent,
+      callerDeadline,
     );
     pool.refill = pending;
     void pending
@@ -308,6 +314,8 @@ export class ControlReplyRecovery {
     lifetimeMs: number,
     readySubject: string | undefined,
     connectionCurrent?: () => Promise<boolean>,
+    /** Set when the caller already spent part of its time on a joined refill. */
+    callerDeadline = Infinity,
   ): Promise<{ data: Uint8Array } | undefined> {
     const startedAt = performance.now();
     const windowMs = lifetimeMs * 2;
@@ -326,7 +334,7 @@ export class ControlReplyRecovery {
       subject,
       probe,
       timeoutMs,
-      startedAt + lifetimeMs,
+      Math.min(startedAt + lifetimeMs, callerDeadline),
       readySubject,
       connectionCurrent,
     );

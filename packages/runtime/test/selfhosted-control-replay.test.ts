@@ -597,6 +597,31 @@ describe("control reply recovery", () => {
     expect(deliveries).toHaveLength(1);
   });
 
+  test("a call that negotiates again after joining keeps its own time limit", async () => {
+    let firstCurrent = true;
+    const recovery = new ControlReplyRecovery(600, 20);
+    const connection = {
+      supportsHeaders: true,
+      async request(_target: string, _payload: Uint8Array, options: { timeout: number }) {
+        await Bun.sleep(options.timeout);
+        throw timeout();
+      },
+    };
+    const first = recovery
+      .request(connection, subject, new Uint8Array(), 100, async () => firstCurrent)
+      .catch((error: unknown) => error);
+    const startedAt = performance.now();
+    const second = recovery
+      .request(connection, subject, new Uint8Array(), 100, async () => true)
+      .catch((error: unknown) => error);
+    await Bun.sleep(400);
+    firstCurrent = false;
+    expect(await first).toBeInstanceOf(Error);
+    expect(await second).toBeInstanceOf(Error);
+    // One limit is 700 ms; a fresh one after the first call gave up ends past 1,100 ms.
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+  });
+
   test("lost mutation reply is recovered with the same delivery, never a second execution", async () => {
     const deliveries: string[] = [];
     let executions = 0;
