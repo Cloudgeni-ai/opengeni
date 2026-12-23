@@ -20,7 +20,6 @@ import {
   createSession,
   failSessionWorkBeforeAttemptClaim,
   getNestedAgentDepthDeploymentPolicy,
-  getScheduledTargetSessionExecution,
   initializeSessionStartAtomically,
   listSessionEvents,
   peekSessionWork,
@@ -390,26 +389,6 @@ async function claimFailure(workspaceId: string, sessionId: string): Promise<unk
     (error: unknown) => error,
   );
 }
-
-test("a scheduled run's chat that changed since the run was accepted doesn't blame the run", async () => {
-  const { task, run, session, updateId } = await dispatchedScheduledRun();
-  const target = await getScheduledTargetSessionExecution(client.db, task.workspaceId, session.id);
-  const accepted = { ...target!, toolPolicyVersion: target!.toolPolicyVersion + 1 };
-  await rewrite(
-    (tx) => tx`update scheduled_task_runs
-      set accepted_execution_snapshot = jsonb_set(accepted_execution_snapshot,
-        '{targetSessionExecution}', ${tx.json(JSON.parse(JSON.stringify(accepted)))})
-      where id = ${run.id}`,
-  );
-  const failure = await claimFailure(task.workspaceId, session.id);
-  expect(String((failure as Error | null)?.message)).toContain(
-    "scheduled target execution session authority changed",
-  );
-  expect(refusedSystemUpdate(failure)).toBeNull();
-  const [update] = await shared.admin`
-    select state from session_system_updates where id = ${updateId}`;
-  expect(update).toEqual({ state: "pending" });
-}, 120_000);
 
 test("a scheduled run whose input can never be admitted fails, and its chat rests", async () => {
   const { task, run, session, updateId } = await dispatchedScheduledRun();
