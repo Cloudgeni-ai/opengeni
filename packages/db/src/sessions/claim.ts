@@ -225,23 +225,6 @@ export async function claimSessionWorkForAttempt(
           return { action: "unclaimed", reason: "stale-approval" };
         }
 
-        const [pendingAgentSteer] = await tx
-          .select({ id: schema.sessionSystemUpdates.id })
-          .from(schema.sessionSystemUpdates)
-          .where(
-            and(
-              eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
-              eq(schema.sessionSystemUpdates.sessionId, sessionId),
-              eq(schema.sessionSystemUpdates.kind, "agent_steer_instruction"),
-              eq(schema.sessionSystemUpdates.state, "pending"),
-            ),
-          )
-          .orderBy(
-            desc(schema.sessionSystemUpdates.createdAt),
-            desc(schema.sessionSystemUpdates.id),
-          )
-          .limit(1)
-          .for("update");
         // A human/API Steer is the newest explicit replacement direction. It
         // must claim next even when an older Agent Steer is pending; the
         // internal instruction is delivered as context on that same human turn
@@ -251,7 +234,7 @@ export async function claimSessionWorkForAttempt(
           before: earlierMessages,
           batch: queuedBatch,
           withdrawn: withdrawnMessages,
-        } = await selectQueuedSessionClaimBatch(tx, session, pendingAgentSteer?.id ?? null);
+        } = await selectQueuedSessionClaimBatch(tx, session);
         triedTurnIds = queuedBatch.map((turn) => turn.id);
         const queuedTurnRow = queuedBatch.at(-1);
         for (const member of queuedBatch) {

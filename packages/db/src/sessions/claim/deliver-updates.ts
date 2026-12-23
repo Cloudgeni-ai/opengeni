@@ -21,6 +21,7 @@ import {
   pendingInboxReadWindow,
   planInboxBatch,
   recognizedInboxPayload,
+  refuseMessageOfPersonWhoLeft,
   systemUpdatesInModelOrder,
 } from "../system-update-batches";
 import { mapSessionSystemUpdate } from "../system-updates";
@@ -245,9 +246,10 @@ export async function deliverPendingUpdates(
       continue;
     }
     if (input.validatePendingSystemUpdateAuthority) {
-      const validation = await whileAdmitting(update, () =>
-        input.validatePendingSystemUpdateAuthority!(tx, mapSessionSystemUpdate(update)),
-      );
+      // What this check throws never names the update: it also reads the chat,
+      // its settings and its connections. Its own refusals return `reject`.
+      const pending = whileAdmitting(update, () => mapSessionSystemUpdate(update));
+      const validation = await input.validatePendingSystemUpdateAuthority(tx, pending);
       if (validation.action === "reject") {
         await tx
           .update(schema.sessionSystemUpdates)
@@ -260,6 +262,7 @@ export async function deliverPendingUpdates(
         continue;
       }
     }
+    await refuseMessageOfPersonWhoLeft(tx, session!, update);
     const payload = update.payload;
     if (payload.type === "goal_continuation") {
       const goalId = typeof payload.goalId === "string" ? payload.goalId : null;

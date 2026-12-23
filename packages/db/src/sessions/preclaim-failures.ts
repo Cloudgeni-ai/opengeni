@@ -3,7 +3,7 @@ import {
   type SessionEvent,
   type SessionTurnStatus,
 } from "@opengeni/contracts";
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { cancelTurnInteractionInterventionsInTransaction } from "../browser-auth/interventions";
 import { settleSessionMaintenanceInTransaction } from "../browser-auth/maintenance-settlement";
@@ -560,26 +560,9 @@ export async function settleSessionWorkBeforeAttemptClaim(
           if (input.trigger.kind === "approval") {
             return { action: "stale", turnId: null, events: [] } as const;
           }
-          const [pendingAgentSteer] = await tx
-            .select({ id: schema.sessionSystemUpdates.id })
-            .from(schema.sessionSystemUpdates)
-            .where(
-              and(
-                eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
-                eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
-                eq(schema.sessionSystemUpdates.kind, "agent_steer_instruction"),
-                eq(schema.sessionSystemUpdates.state, "pending"),
-              ),
-            )
-            .orderBy(
-              desc(schema.sessionSystemUpdates.createdAt),
-              desc(schema.sessionSystemUpdates.id),
-            )
-            .limit(1);
           const { batch: queuedBatch } = await selectQueuedSessionClaimBatch(
             tx as unknown as Database,
             session,
-            pendingAgentSteer?.id ?? null,
           );
           if (queuedBatch.length > 0) {
             turn = queuedBatch.at(-1) ?? null;

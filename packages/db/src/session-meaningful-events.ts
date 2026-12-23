@@ -66,7 +66,8 @@ export function reportedChildIdleEpisodeSql(
 
 /** Whether the session's newest work is an update that was refused before its
  * claim: nothing has started or ended since. Both probes are bounded by the
- * newest start, like `stopHoldSequenceTx`. */
+ * newest start, like `stopHoldSequenceTx`. `unreported`: the turn before it
+ * completed, and no idle result has told the parent since. */
 export function endedOnRefusedUpdateSql(workspace: SQL, session: SQL): SQL {
   return sql`
     select exists (
@@ -83,7 +84,21 @@ export function endedOnRefusedUpdateSql(workspace: SQL, session: SQL): SQL {
           where ended.workspace_id = ${workspace} and ended.session_id = ${session}
             and ended.type in ('turn.completed', 'turn.failed', 'turn.cancelled', 'turn.superseded')
             and ended.sequence > refused.sequence)
-    ) as refused`;
+    ) as refused, exists (
+      select 1 from (
+        select type, sequence from session_events
+        where workspace_id = ${workspace} and session_id = ${session}
+          and type in ('turn.completed', 'turn.failed', 'turn.cancelled', 'turn.superseded')
+        order by sequence desc limit 1
+      ) newest
+      where newest.type = 'turn.completed' and not exists (
+        select 1 from session_system_update_outbox notice
+        where notice.workspace_id = ${workspace} and notice.source_session_id = ${session}
+          and notice.kind = 'child_terminal_result'
+          and notice.dedupe_key ~ '^child-completion:[0-9a-f-]{36}:[0-9]{1,10}$'
+          and (substring(notice.dedupe_key from '^child-completion:[0-9a-f-]{36}:([0-9]{1,10})$'))::bigint
+            >= newest.sequence)
+    ) as unreported`;
 }
 
 function correlatedReference(reference: SQLWrapper): SQLWrapper {

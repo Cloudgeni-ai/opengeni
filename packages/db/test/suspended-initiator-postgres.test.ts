@@ -12,18 +12,23 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  failSessionWorkBeforeAttemptClaim,
   listSessionEvents,
+  materializeGoalContinuation,
+  refusedSystemUpdate,
+  sendAgentMessageInTransaction,
   steerAgentSessionInTransaction,
   submitHumanPromptInTransaction,
   updateOrganizationMember,
+  upsertSessionGoal,
   withWorkspaceSubjectSessionActivityRls,
   type DbClient,
 } from "../src";
 
-// Suspending a person cancels what waits in their own chats. Machine input for
-// them in someone else's chat, or that arrives in theirs afterwards, still
-// starts, without their own connections. Real PostgreSQL under the restricted
-// runtime role, through the real suspension.
+// Suspending a person cancels what waits in their own chats. An agent's message
+// or Steer sent for them is direction in their name, so it is refused. A child's
+// result or a goal still runs, without their own connections. Real PostgreSQL
+// under the restricted runtime role, through the real suspension.
 setDefaultTimeout(180_000);
 let shared: RestrictedRuntimeTestDatabase;
 let client: DbClient;
@@ -108,8 +113,13 @@ async function connectGitHub(scope: Scope, ownerSubjectId: string): Promise<GitH
 }
 
 /** An idle chat of `whose`, with the person's repository, where the person wrote
- * last, `github` given or not. */
-async function idleChat(whose: "a colleague's" | "their own", github: "with" | "without") {
+ * last, `github` given or not. Without a `receiving` context, a result runs on
+ * the connections it carries itself instead of those of that last message. */
+async function idleChat(
+  whose: "a colleague's" | "their own",
+  github: "with" | "without",
+  receiving = true,
+) {
   const id = crypto.randomUUID();
   const access = await bootstrapWorkspace(client.db, {
     accountExternalSource: "suspended-initiator",
@@ -176,7 +186,12 @@ async function idleChat(whose: "a colleague's" | "their own", github: "with" | "
       });
       if (result.action !== "claimed") throw new Error(`Not claimed: ${result.reason}`);
       await appendSessionEvents(client.db, scope.workspaceId, sessionId, [
-        { type: "turn.started", turnId: result.turn.id, payload: {} },
+        {
+          type: "turn.started",
+          turnId: result.turn.id,
+          ...(receiving ? { turnAttemptId: attemptId } : {}),
+          payload: {},
+        },
       ]);
       return { turn: result.turn, attemptId };
     };
@@ -197,24 +212,53 @@ async function idleChat(whose: "a colleague's" | "their own", github: "with" | "
     activeTurnId: null,
     events: [{ type: "turn.completed", payload: {} }],
   });
-  /** Another of the person's agents Steers the chat. */
-  const steer = async () => {
+  /** Another of the person's agents writes to the chat, or Steers it. */
+  const direct = async (kind: "message" | "Steer") => {
     const caller = await open(subjectId, null, false);
-    await chat.transaction((tx) =>
-      steerAgentSessionInTransaction(tx, {
-        ...scope,
-        targetSessionId: chat.sessionId,
-        actor: {
-          type: "agent_attempt",
-          sessionId: caller.sessionId,
-          turnId: caller.first.turn.id,
-          attemptId: caller.first.attemptId,
-          executionGeneration: caller.first.turn.executionGeneration,
-        },
-        operationKey: crypto.randomUUID(),
-        instruction: "Check the repository again",
-      }),
+    const input = {
+      ...scope,
+      targetSessionId: chat.sessionId,
+      actor: {
+        type: "agent_attempt" as const,
+        sessionId: caller.sessionId,
+        turnId: caller.first.turn.id,
+        attemptId: caller.first.attemptId,
+        executionGeneration: caller.first.turn.executionGeneration,
+      },
+      operationKey: crypto.randomUUID(),
+    };
+    const text = "Check the repository again";
+    return await chat.transaction(async (tx) =>
+      kind === "Steer"
+        ? (await steerAgentSessionInTransaction(tx, { ...input, instruction: text })).updateId
+        : (await sendAgentMessageInTransaction(tx, { ...input, text })).updateId,
     );
+  };
+  /** The next continuation of a goal the person set in the chat. */
+  const continueGoal = async () => {
+    await upsertSessionGoal(client.db, {
+      ...scope,
+      sessionId: chat.sessionId,
+      text: "Finish the job",
+      createdBy: "api",
+      mutationPolicy: "preserve_intent",
+    });
+    expect(
+      await materializeGoalContinuation(client.db, {
+        ...scope,
+        sessionId: chat.sessionId,
+        workflowId: `session-${chat.sessionId}`,
+        budgetBlocked: null,
+        policy: {
+          model: "default-model",
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          tools: [],
+          sandboxBackend: "none",
+        },
+        prompt: () => "Continue",
+      }),
+    ).toMatchObject({ action: "continue" });
   };
   /** A child chat that the person's turn in this chat created has ended. */
   const childResult = async () => {
@@ -256,46 +300,175 @@ async function idleChat(whose: "a colleague's" | "their own", github: "with" | "
         event.type === "session.status.changed" &&
         (event.payload as { status?: string }).status === "requires_action",
     );
-  return { ...chat, subjectId, github: own, steer, childResult, suspend, blocked };
+  const updates = async () =>
+    await shared.admin<Array<{ id: string; state: string }>>`
+      select id, state from session_system_updates where session_id = ${chat.sessionId}
+      order by created_at, id`;
+  /** What the workflow does with a claim refused for good. */
+  const settle = async (error: unknown) => {
+    const refusedUpdate = refusedSystemUpdate(error);
+    return await failSessionWorkBeforeAttemptClaim(client.db, scope.workspaceId, {
+      accountId: scope.accountId,
+      sessionId: chat.sessionId,
+      workflowId: `session-${chat.sessionId}`,
+      trigger: { kind: "next" },
+      error: "Agent turn admission failed before attempt claim.",
+      admissionFailure: {
+        disposition: "permanent",
+        code: "claim_invariant",
+        errorClass: (error as Error).constructor.name,
+      },
+      ...(refusedUpdate ? { refusedUpdate } : {}),
+    });
+  };
+  return {
+    ...chat,
+    ...scope,
+    owner,
+    subjectId,
+    github: own,
+    direct,
+    childResult,
+    continueGoal,
+    suspend,
+    blocked,
+    updates,
+    settle,
+  };
 }
+
+const failureOf = async (run: Promise<unknown>) =>
+  await run.then(
+    () => {
+      throw new Error("The claim was not refused");
+    },
+    (error: unknown) => error,
+  );
 
 describe("machine input for a person who is then suspended", () => {
   for (const github of ["with", "without"] as const) {
-    test(`an Agent Steer in a colleague's chat starts, last used ${github} their GitHub`, async () => {
+    for (const kind of ["message", "Steer"] as const) {
+      test(`an agent's ${kind} in a colleague's chat is refused, last used ${github} their GitHub`, async () => {
+        const chat = await idleChat("a colleague's", github);
+        const id = await chat.direct(kind);
+        await chat.suspend();
+        const error = await failureOf(chat.claim());
+        expect(refusedSystemUpdate(error)?.id).toBe(id);
+        expect(await chat.settle(error)).toMatchObject({ action: "refused" });
+        expect((await chat.updates()).map((row) => [row.id, row.state])).toEqual([[id, "failed"]]);
+        const events = await listSessionEvents(client.db, chat.workspaceId, chat.sessionId);
+        expect(
+          events.filter((event) => event.type === "system.update.cancelled").map((e) => e.payload),
+        ).toMatchObject([
+          {
+            reason: "admission_refused",
+            errorClass: "MessageSenderLeftWorkspaceError",
+            updateIds: [id],
+          },
+        ]);
+        expect(await chat.blocked()).toEqual([]);
+        // The rest of the chat goes on.
+        await chat.childResult();
+        expect((await chat.claim()).turn.source).toBe("system");
+      });
+    }
+
+    for (const whose of ["a colleague's", "their own"] as const) {
+      test(`a child's result in ${whose} chat runs with nothing of theirs, last used ${github} their GitHub`, async () => {
+        const chat = await idleChat(whose, github);
+        // Suspending cancels what already waits in the person's own chats.
+        if (whose === "a colleague's") await chat.childResult();
+        await chat.suspend();
+        if (whose === "their own") await chat.childResult();
+        expect((await chat.claim()).turn).toMatchObject({
+          source: "system",
+          initiatingHumanSubjectId: chat.subjectId,
+          personalConnectionDelegations: [],
+        });
+        expect(await chat.blocked()).toEqual([]);
+      });
+    }
+
+    test(`a goal in a colleague's chat goes on with nothing of theirs, last used ${github} their GitHub`, async () => {
       const chat = await idleChat("a colleague's", github);
-      await chat.steer();
+      await chat.continueGoal();
       await chat.suspend();
-      const { turn } = await chat.claim();
-      expect(turn).toMatchObject({
-        source: "system",
-        initiatingHumanSubjectId: chat.subjectId,
+      expect((await chat.claim()).turn).toMatchObject({
+        source: "goal",
         personalConnectionDelegations: [],
       });
       expect(await chat.blocked()).toEqual([]);
     });
+  }
 
-    test(`a child's result in a colleague's chat starts, last used ${github} their GitHub`, async () => {
-      const chat = await idleChat("a colleague's", github);
+  for (const receiving of [true, false]) {
+    test(`their own connector account is left out too, a shared one stays, ${receiving ? "after" : "without"} their last message`, async () => {
+      const chat = await idleChat("a colleague's", "with", receiving);
       await chat.childResult();
+      const account = (subjectScope: "subject" | "workspace", letter: string) => {
+        const connectionId = crypto.randomUUID();
+        return {
+          serverId: `account-${letter.repeat(64)}`,
+          canonicalServerId: `mail-${letter}`,
+          connectionId,
+          originWorkspaceId: chat.workspaceId,
+          subjectScope,
+          ownerSubjectId: subjectScope === "subject" ? chat.subjectId : null,
+          accountLabel: "Accepted account",
+          providerDomain: "mail.test",
+          kind: "oauth2",
+          connectionRef: {
+            connectionId,
+            subjectScope,
+            providerDomain: "mail.test",
+            kind: "oauth2",
+          },
+          connectionAuthorityGeneration: 1,
+        };
+      };
+      const own = account("subject", "a");
+      const sharedAccount = account("workspace", "b");
+      const bindings = shared.admin.json([own, sharedAccount]);
+      await shared.admin`insert into connections
+        (id, account_id, workspace_id, provider_domain, kind, credential_encrypted)
+      values (${sharedAccount.connectionId}, ${chat.accountId}, ${chat.workspaceId},
+        'mail.test', 'oauth2', 'test-only')`;
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update session_turns set mcp_account_bindings = ${bindings}
+        where session_id = ${chat.sessionId}`;
+        await tx`update session_system_updates set mcp_account_bindings = ${bindings}
+        where session_id = ${chat.sessionId}`;
+      });
       await chat.suspend();
-      const { turn } = await chat.claim();
-      expect(turn).toMatchObject({ source: "system", initiatingHumanSubjectId: chat.subjectId });
-      expect(await chat.blocked()).toEqual([]);
-    });
-
-    test(`a child's result after the suspension starts in their own chat, last used ${github} their GitHub`, async () => {
-      const chat = await idleChat("their own", github);
-      await chat.suspend();
-      await chat.childResult();
-      const { turn } = await chat.claim();
-      expect(turn).toMatchObject({ source: "system", initiatingHumanSubjectId: chat.subjectId });
-      expect(await chat.blocked()).toEqual([]);
+      await chat.claim();
+      const turns = await shared.admin<Array<{ bindings: Array<{ serverId: string }> }>>`
+      select mcp_account_bindings as bindings from session_turns
+      where session_id = ${chat.sessionId} order by created_at desc limit 1`;
+      expect(turns[0]!.bindings.map(({ serverId }) => serverId)).toEqual([sharedAccount.serverId]);
     });
   }
 
-  test("a person who keeps their access keeps their GitHub", async () => {
-    const chat = await idleChat("a colleague's", "with");
-    await chat.steer();
-    expect((await chat.claim()).turn.personalConnectionDelegations).toEqual([chat.github]);
+  for (const kind of ["message", "Steer"] as const) {
+    test(`an agent's ${kind} for a person who keeps their access runs with their GitHub`, async () => {
+      const chat = await idleChat("a colleague's", "with");
+      await chat.direct(kind);
+      expect((await chat.claim()).turn.personalConnectionDelegations).toEqual([chat.github]);
+    });
+  }
+});
+
+test("a private chat's owner who is not the person an update names doesn't blame the update", async () => {
+  const chat = await idleChat("a colleague's", "without");
+  await chat.childResult();
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set visibility = 'user_private',
+        owner_subject_id = ${chat.owner.subjectId},
+        owner_organization_membership_id = ${chat.owner.membershipId}
+      where id = ${chat.sessionId}`;
   });
+  const error = await failureOf(chat.claim());
+  expect(String((error as Error).message)).toContain("does not match the session owner");
+  expect(refusedSystemUpdate(error)).toBeNull();
 });

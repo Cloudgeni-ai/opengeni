@@ -18,6 +18,7 @@ import {
   configureChildLifecycleNotices,
   createDb,
   createSession,
+  deleteSessionQueueItemInTransaction,
   failSessionWorkBeforeAttemptClaim,
   getSession,
   getSessionHistoryItems,
@@ -28,9 +29,11 @@ import {
   materializeGoalContinuation,
   peekSessionWork,
   refusedSystemUpdate,
+  sendAgentMessageInTransaction,
   sessionSystemUpdateOutboxKindPayload,
   settleSessionIdleWithParentOutbox,
   steerAgentSessionInTransaction,
+  stopSessionWorkstreamInTransaction,
   submitHumanPromptInTransaction,
   withWorkspaceSubjectSessionActivityRls,
   type DbClient,
@@ -65,8 +68,28 @@ type Agent = {
   executionGeneration: number;
 };
 
-/** An update refused for good while the claim admits exactly that update. */
 class NeverAdmissibleError extends Error {}
+
+/** Runs `run` while these updates carry accounts that cannot be read, which
+ * refuses each of them for good. */
+async function whileUnreadable<T>(ids: ReadonlySet<string>, run: () => Promise<T>): Promise<T> {
+  if (ids.size === 0) return await run();
+  const write = async (value: string | null) =>
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      return await tx<Array<{ id: string; accounts: string }>>`update session_system_updates
+        set personal_connection_delegations =
+          coalesce(${value}::text::jsonb, personal_connection_delegations)
+        where id in ${tx([...ids])} returning id, personal_connection_delegations::text as accounts`;
+    });
+  const stored = await write(null);
+  await write('[{"serverId":"broken"}]');
+  try {
+    return await run();
+  } finally {
+    await write(stored[0]?.accounts ?? "[]");
+  }
+}
 
 async function newWorkspace(): Promise<Scope> {
   const id = crypto.randomUUID();
@@ -117,28 +140,35 @@ async function openChat(options: { beside?: Scope; createdBy?: Agent; goal?: boo
       db.transaction((tx) => run(tx as unknown as Transaction)),
     );
 
-  const claim = async (refused: ReadonlySet<string> = new Set()) => {
+  const claim = async (
+    refused: ReadonlySet<string> = new Set(),
+    claimOptions: Pick<
+      Parameters<typeof claimSessionWorkForAttempt>[2],
+      "validatePendingSystemUpdateAuthority"
+    > = {},
+  ) => {
     const attemptId = crypto.randomUUID();
-    const result = await claimSessionWorkForAttempt(client.db, workspaceId, {
-      sessionId,
-      workflowId,
-      workflowRunId: crypto.randomUUID(),
-      attemptId,
-      dispatchId: crypto.randomUUID(),
-      trigger: { kind: "next" },
-      validatePendingSystemUpdateAuthority: async (_tx, update) => {
-        if (refused.has(update.id)) throw new NeverAdmissibleError("never admissible");
-        return { action: "accept" };
-      },
-    });
+    const result = await whileUnreadable(refused, () =>
+      claimSessionWorkForAttempt(client.db, workspaceId, {
+        sessionId,
+        workflowId,
+        workflowRunId: crypto.randomUUID(),
+        attemptId,
+        dispatchId: crypto.randomUUID(),
+        trigger: { kind: "next" },
+        ...claimOptions,
+      }),
+    );
     if (result.action !== "claimed") return null;
+    // Without the attempt this turn is no receiving context for later updates,
+    // so each of them runs on the accounts it carries itself.
     await appendSessionEvents(client.db, workspaceId, sessionId, [
       { type: "turn.started", turnId: result.turn.id, payload: {} },
     ]);
     return { turn: result.turn, attemptId };
   };
   type Claimed = NonNullable<Awaited<ReturnType<typeof claim>>>;
-  const finish = async ({ turn, attemptId }: Claimed) =>
+  const finish = async ({ turn, attemptId }: Claimed, output = "Done") =>
     expect(
       await applySessionTurnSettlement(client.db, workspaceId, {
         sessionId,
@@ -148,7 +178,7 @@ async function openChat(options: { beside?: Scope; createdBy?: Agent; goal?: boo
         turnStatus: "completed",
         sessionStatus: "idle",
         activeTurnId: null,
-        events: [{ type: "turn.completed", payload: { output: "Done" } }],
+        events: [{ type: "turn.completed", payload: { output } }],
       }),
     ).toMatchObject({ action: "settled" });
   /** Records a permanent refusal; `error` names the update, or doesn't. */
@@ -256,6 +286,65 @@ async function openChat(options: { beside?: Scope; createdBy?: Agent; goal?: boo
         instruction,
       }),
     );
+  const message = async (agent: Agent) =>
+    (
+      await transaction((tx) =>
+        sendAgentMessageInTransaction(tx, {
+          accountId,
+          workspaceId,
+          targetSessionId: sessionId,
+          actor: agent,
+          operationKey: crypto.randomUUID(),
+          text: "For you",
+        }),
+      )
+    ).updateId;
+  const actor = { type: "human" as const, subjectId };
+  const deleteQueued = async (turnId: string) =>
+    await transaction((tx) =>
+      deleteSessionQueueItemInTransaction(tx, {
+        accountId,
+        workspaceId,
+        sessionId,
+        turnId,
+        expectedTurnVersion: 1,
+        actor,
+        operationKey: crypto.randomUUID(),
+      }),
+    );
+  const stop = async () =>
+    await transaction((tx) =>
+      stopSessionWorkstreamInTransaction(tx, {
+        accountId,
+        workspaceId,
+        sessionId,
+        actor,
+        operationKey: crypto.randomUUID(),
+      }),
+    );
+  /** The next continuation of this chat's goal, pending. */
+  const continueGoal = async () => {
+    expect(
+      await materializeGoalContinuation(client.db, {
+        accountId,
+        workspaceId,
+        sessionId,
+        workflowId,
+        budgetBlocked: null,
+        policy: {
+          model: "default-model",
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          tools: [],
+          sandboxBackend: "none",
+        },
+        prompt: () => "Continue",
+      }),
+    ).toMatchObject({ action: "continue" });
+    const [row] = await shared.admin<Array<{ id: string }>>`select id from session_system_updates
+      where session_id = ${sessionId} and kind = 'goal_continuation' and state = 'pending'`;
+    return row!.id;
+  };
   const updates = async () =>
     Object.fromEntries(
       (
@@ -291,6 +380,10 @@ async function openChat(options: { beside?: Scope; createdBy?: Agent; goal?: boo
     send,
     childResult,
     steer,
+    message,
+    deleteQueued,
+    stop,
+    continueGoal,
     updates,
     delivered,
     cancelled,
@@ -440,31 +533,24 @@ describe("one update refused for good", () => {
 
   test("a refused goal continuation with nothing else to run fails the chat", async () => {
     const { parent } = await parentWithChildren(0, { goal: true });
-    const { accountId, workspaceId, sessionId } = parent;
-    expect(
-      await materializeGoalContinuation(client.db, {
-        accountId,
-        workspaceId,
-        sessionId,
-        workflowId: `session-${sessionId}`,
-        budgetBlocked: null,
-        policy: {
-          model: "default-model",
-          reasoningEffort: "medium",
-          latencyMode: "standard",
-          tools: [],
-          sandboxBackend: "none",
-        },
-        prompt: () => "Continue",
-      }),
-    ).toMatchObject({ action: "continue" });
-    const [continuation] = Object.keys(await parent.updates());
-    const error = await parent.claimError(new Set([continuation!]));
+    const continuation = await parent.continueGoal();
+    const error = await parent.claimError(new Set([continuation]));
     expect(await parent.settleRefusal(error)).toMatchObject({ action: "failed" });
-    expect(await parent.updates()).toEqual({ [continuation!]: "failed" });
+    expect(await parent.updates()).toEqual({ [continuation]: "failed" });
     expect(await parent.status()).toBe("failed");
     expect(await parent.peek()).toBe("idle");
   });
+});
+
+test("a refused goal continuation never fails a chat where a person's message waits", async () => {
+  const { parent } = await parentWithChildren(0, { goal: true });
+  const continuation = await parent.continueGoal();
+  const error = await parent.claimError(new Set([continuation]));
+  expect(refusedSystemUpdate(error)?.id).toBe(continuation);
+  const turnId = await parent.send();
+  expect(await parent.settleRefusal(error)).toMatchObject({ action: "refused" });
+  expect(await parent.status()).not.toBe("failed");
+  expect((await parent.claim())!.turn.id).toBe(turnId);
 });
 
 describe("two workers and crashes", () => {
@@ -592,6 +678,65 @@ describe("a refusal the claim cannot name", () => {
     expect(Object.values(await parent.updates())).toEqual(["superseded", "delivered", "delivered"]);
   });
 
+  for (const when of ["after the failure", "before the failure"] as const) {
+    test(`a person's message sent ${when} runs, and then the Agent Steer that waited`, async () => {
+      const { parent } = await parentWithChildren(0);
+      const caller = await openChat({ beside: parent });
+      await parent.steer(agentOf(caller, (await caller.claim())!));
+      const early = when === "before the failure" ? await parent.send() : null;
+      expect(await parent.settleRefusal(unnamed)).toMatchObject({ action: "failed" });
+      const turnId = early ?? (await parent.send());
+      expect(await parent.peek()).toBe("runnable");
+      const claimed = (await parent.claim())!;
+      expect(claimed.turn.id).toBe(turnId);
+      await parent.finish(claimed);
+      expect(await parent.runAll()).toHaveLength(1);
+      expect(Object.values(await parent.updates())).toEqual(["delivered"]);
+    });
+  }
+
+  test("a message that cannot be claimed either fails, instead of being tried forever", async () => {
+    const { parent } = await parentWithChildren(0);
+    const caller = await openChat({ beside: parent });
+    await parent.steer(agentOf(caller, (await caller.claim())!));
+    await parent.settleRefusal(unnamed);
+    const turnId = await parent.send();
+    expect(await parent.settleRefusal(unnamed)).toMatchObject({ action: "failed", turnId });
+    expect(await parent.peek()).toBe("idle");
+  });
+
+  test("a chat whose waiting Agent Steer is held rests once the person deletes their message", async () => {
+    const { parent } = await parentWithChildren(0);
+    const caller = await openChat({ beside: parent });
+    await parent.steer(agentOf(caller, (await caller.claim())!));
+    await parent.settleRefusal(unnamed);
+    await parent.deleteQueued(await parent.send());
+    expect(await parent.peek()).toBe("idle");
+    expect(await parent.idle()).toMatchObject({ action: "settled" });
+  });
+
+  test("after a Stop, a later failure also holds what arrived in between", async () => {
+    const { parent } = await parentWithChildren(0);
+    const caller = await openChat({ beside: parent });
+    const agent = agentOf(caller, (await caller.claim())!);
+    await parent.stop();
+    await parent.message(agent);
+    expect(await parent.peek()).toBe("runnable");
+    expect(await parent.settleRefusal(unnamed)).toMatchObject({ action: "failed" });
+    expect(await parent.peek()).toBe("idle");
+    await parent.message(agent);
+    expect(await parent.peek()).toBe("runnable");
+  });
+
+  test("a chat that only holds input after a Stop is not failed", async () => {
+    const { parent, children } = await parentWithChildren(1);
+    await parent.stop();
+    await parent.childResult(children[0]!.sessionId);
+    expect(await parent.peek()).toBe("idle");
+    expect(await parent.settleRefusal(unnamed)).toMatchObject({ action: "stale" });
+    expect(await parent.status()).toBe("idle");
+  });
+
   test("a refusal in a chat that had already failed drops only its update", async () => {
     const { parent, children } = await parentWithChildren(1);
     expect(await parent.childResult(children[0]!.sessionId)).toBeString();
@@ -625,13 +770,113 @@ test("a database failure while admitting an update drops nothing", async () => {
   expect(await parent.delivered()).toEqual([id]);
 });
 
+/** What the claim says when something other than the update is wrong. */
+async function expectUnnamed(chat: Chat, ids: string[], run: () => Promise<unknown>) {
+  const error = await run().then(
+    () => null,
+    (failure: unknown) => failure,
+  );
+  expect(error).not.toBeNull();
+  expect(refusedSystemUpdate(error)).toBeNull();
+  expect(await chat.settleRefusal(error)).toMatchObject({ action: "failed" });
+  expect(await chat.updates()).toEqual(Object.fromEntries(ids.map((id) => [id, "pending"])));
+}
+
+describe("a problem that is not the update's never drops it", () => {
+  for (const [name, cause] of [
+    ["an aborted read", new DOMException("The operation was aborted", "AbortError")],
+    ["a timeout", new DOMException("The operation timed out", "TimeoutError")],
+    ["a lost connection", new TypeError("fetch failed")],
+    ["a chat that is not found", new Error("Session not found")],
+  ] as const) {
+    test(`${name} while its authority is checked`, async () => {
+      const { parent, children } = await parentWithChildren(1);
+      const id = await parent.childResult(children[0]!.sessionId);
+      await expectUnnamed(parent, [id], () =>
+        parent.claim(new Set(), {
+          validatePendingSystemUpdateAuthority: async () => {
+            throw new Error("The update could not be checked", { cause });
+          },
+        }),
+      );
+    });
+  }
+
+  /** Changes rows as only a defect or an outside write could. */
+  const corrupt = async (write: (tx: typeof shared.admin) => Promise<unknown>) =>
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await write(tx as unknown as typeof shared.admin);
+    });
+
+  for (const [kind, column] of [
+    ["a child's result", "personal_connection_delegations"],
+    ["a child's result", "mcp_account_bindings"],
+    ["a goal continuation", "personal_connection_delegations"],
+  ] as const) {
+    test(`the chat's own stored accounts cannot be read (${column}), ${kind}`, async () => {
+      const { parent, children } = await parentWithChildren(1, { goal: true });
+      const id =
+        kind === "a child's result"
+          ? await parent.childResult(children[0]!.sessionId)
+          : await parent.continueGoal();
+      await corrupt(
+        (tx) => tx`update session_turns
+          set ${tx(column)} = '[{"serverId":"broken"}]'::jsonb
+          where session_id = ${parent.sessionId}`,
+      );
+      await corrupt(
+        (tx) => tx`update sessions set execution_context_turn_id =
+            (select id from session_turns where session_id = ${parent.sessionId} limit 1)
+          where id = ${parent.sessionId}`,
+      );
+      await expectUnnamed(parent, [id], () => parent.claim());
+    });
+  }
+
+  test("two updates read together contradict each other", async () => {
+    const { parent, children } = await parentWithChildren(1);
+    const caller = await openChat({ beside: parent });
+    const agent = agentOf(caller, (await caller.claim())!);
+    // Someone else wrote last here, so neither continues that person's work.
+    const [first] = await shared.admin<Array<{ id: string }>>`
+      select id from session_turns where session_id = ${parent.sessionId}`;
+    await parent.message(agent);
+    const claimed = (await parent.claim())!;
+    await parent.finish(claimed);
+    await corrupt(
+      (tx) => tx`update session_turns set initiating_human_subject_id = 'user:someone-else',
+        initiator_subject_id = 'user:someone-else' where id = ${first!.id}`,
+    );
+    const lead = await parent.message(agent);
+    const result = await parent.childResult(children[0]!.sessionId);
+    await corrupt(async (tx) => {
+      await tx`update session_system_updates
+        set lineage = lineage || '{"connectionAuthoritySubjectId":"user:another"}'::jsonb
+        where id = ${lead}`;
+      await tx`update session_system_updates
+        set lineage = session_system_updates.lineage || ${tx.json({ parentTurnId: claimed.turn.id })},
+          subscription_authority = first.subscription_authority,
+          mcp_account_bindings = first.mcp_account_bindings
+        from session_system_updates first
+        where session_system_updates.id = ${result} and first.id = ${lead}`;
+    });
+    const error = await parent.claim().then(
+      () => null,
+      (failure: unknown) => failure,
+    );
+    expect(String((error as Error | null)?.message)).toContain("does not match turn provenance");
+    expect(refusedSystemUpdate(error)).toBeNull();
+  });
+});
+
 describe("a child with nothing left tells its parent once", () => {
-  async function childWithRefusedWork(options: { reported: boolean }) {
+  async function childWithRefusedWork(options: { reported: boolean; output?: string }) {
     const { parent, children } = await parentWithChildren(1);
     const child = children[0]!;
     const first = (await child.claim())!;
     const grandchild = await openChat({ beside: child, createdBy: agentOf(child, first) });
-    await child.finish(first);
+    await child.finish(first, options.output);
     if (options.reported) {
       await child.idle();
       expect((await deliverNotices(parent)).map((row) => row.classification)).toEqual(["success"]);
@@ -641,9 +886,28 @@ describe("a child with nothing left tells its parent once", () => {
     return { parent, child };
   }
 
-  for (const reported of [false, true]) {
-    test(reported ? "also when it had reported before" : "on its first report", async () => {
-      const { parent, child } = await childWithRefusedWork({ reported });
+  test("an answer it had not reported yet reaches the parent, once", async () => {
+    const { parent, child } = await childWithRefusedWork({ reported: false });
+    await child.idle();
+    await child.idle();
+    const notices = await deliverNotices(parent);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      kind: "child_terminal_result",
+      classification: "success",
+      payload: { childSessionId: child.sessionId, status: "idle", finalAnswer: { text: "Done" } },
+    });
+    await child.idle();
+    expect(await deliverNotices(parent)).toEqual([]);
+  });
+
+  for (const nothing of ["its answer was reported before", "it ended without an answer"] as const) {
+    test(`it failed, when ${nothing}`, async () => {
+      const { parent, child } = await childWithRefusedWork(
+        nothing === "it ended without an answer"
+          ? { reported: false, output: "" }
+          : { reported: true },
+      );
       await child.idle();
       await child.idle();
       const notices = await deliverNotices(parent);

@@ -224,7 +224,10 @@ export async function settleSessionIdleWithParentOutbox(
             eq(schema.sessionSystemUpdates.state, "pending"),
           ),
         );
-      const pendingSteer = pendingInputs.some(({ kind }) => kind === "agent_steer_instruction");
+      // A Steer that a hold covers starts nothing, like the rest of the backlog.
+      const pendingSteer = pendingInputs.some(
+        ({ kind, runnable }) => runnable && kind === "agent_steer_instruction",
+      );
       const pendingImmediate = pendingInputs.some(
         ({ kind, runnable }) =>
           runnable &&
@@ -325,13 +328,16 @@ export async function settleSessionIdleWithParentOutbox(
         // for rollback without moving the original out from under an old
         // enricher or reaper. Only the original can deliver.
         // A child whose last input was refused did not do that work: its
-        // parent gets the notice of a failed child, not an earlier answer.
-        const refused =
-          !reported && (await endedOnRefusedUpdateTx(tx as unknown as Database, session));
+        // parent gets the notice of a failed child. An answer it finished
+        // before that and never reported comes first, as an ordinary result.
+        const ended = reported
+          ? null
+          : await endedOnRefusedUpdateTx(tx as unknown as Database, session);
         const finalAnswer =
-          reported || refused
+          !ended || (ended.refused && !ended.unreported)
             ? null
             : await childFinalAnswerTx(tx as unknown as Database, workspaceId, session.id);
+        const refused = ended?.refused === true && !finalAnswer;
         await enqueueChildLifecycleNoticeOutboxTx(tx as unknown as Database, workspaceId, session, {
           dedupeKey: `child-completion:${session.id}:${episodeKey}`,
           kind: "child_terminal_result",
@@ -367,10 +373,10 @@ type IdleEpisodeSession = { workspaceId: string; id: string };
 // command output are not new work, however many events they append. Stop at
 // the work boundary rather than enumerating every possible diagnostic.
 async function endedOnRefusedUpdateTx(tx: Database, session: IdleEpisodeSession) {
-  const [row] = await tx.execute<{ refused: boolean }>(
+  const [row] = await tx.execute<{ refused: boolean; unreported: boolean }>(
     endedOnRefusedUpdateSql(sql`${session.workspaceId}::uuid`, sql`${session.id}::uuid`),
   );
-  return row?.refused === true;
+  return { refused: row?.refused === true, unreported: row?.unreported === true };
 }
 
 async function reportedChildIdleEpisodeTx(tx: Database, session: IdleEpisodeSession) {

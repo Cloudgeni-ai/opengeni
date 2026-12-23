@@ -1113,18 +1113,26 @@ source and error class, the worker logs a warning and counts it in
 The other updates and any queued message run as if the refused one had never
 been there; the model is not told about it. The timeline shows what was refused
 and links a child result to its chat. With nothing else to run the chat goes
-idle and, if it is a child, reports to its parent once; a refused goal
+idle and, if it is a child, reports to its parent once: with the answer it had
+finished and not reported yet, or otherwise as failed. A refused goal
 continuation fails the chat instead, because the goal would otherwise produce
 the same refusal again.
 
 Only a failure that is final for that update drops it. Database failures and
-anything the claim cannot attribute never name one, and contract skew keeps its
-retries first: the update is dropped only once the window above has passed. When
-no update is named, the chat fails and every update stays pending. They are then held
-(`admission_failure` in `packages/db/src/session-input-hold.ts`): nothing that
-was pending at the failure, an Agent Steer included, starts a claim by itself.
-A person's message, or one attempt for each newer machine input, takes them
-along.
+anything the claim cannot attribute never name one. That includes every
+comparison with the receiving chat's own data and everything the authority check
+throws, which also reads the chat, its settings and its connections; that
+check's own refusals are returned, not thrown. Contract skew keeps its retries
+first: the update is dropped only once the window above has passed.
+
+When no update is named, the chat fails and every update stays pending. They are
+then held (`admission_failure` in `packages/db/src/session-input-hold.ts`):
+nothing that was pending at the failure, an Agent Steer included, starts a claim
+by itself or keeps a queued message waiting. A person's message, or one attempt
+for each newer machine input, starts a turn, and the held updates follow as
+usual. The claim and the settlement of a failed claim choose the Steer in one
+place (`runnableAgentSteerUpdateIdTx`), by the same hold as the peek: if they
+disagreed, the workflow would claim again and again.
 
 During an executing turn, own-client PostgreSQL connection outages use only
 `CONNECTION_CLOSED`, `CONNECTION_DESTROYED`, `CONNECTION_ENDED`, `ECONNREFUSED`,

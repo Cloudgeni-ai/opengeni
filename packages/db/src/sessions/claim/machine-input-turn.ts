@@ -349,10 +349,9 @@ async function resolveTurnPolicy({
           (session.maxNestedAgentDepthOverride ?? null) ||
         targetPolicy.effectiveMaxNestedAgentDepth !== session.effectiveMaxNestedAgentDepth
       ) {
-        throw namingRefusedUpdate(
-          authorityUpdate,
-          new Error("scheduled target execution session authority changed"),
-        );
+        // This compares with the chat as it is now, so it may be the chat that
+        // changed: the update is not named.
+        throw new Error("scheduled target execution session authority changed");
       }
       // The turn runs on the chat's model settings as they are when
       // it is created, like every other turn in this chat. The
@@ -590,10 +589,8 @@ async function resolveCausalHuman({
       throw new Error("Private internal update has incomplete session owner authority");
     }
     if (initiatingHumanSubjectId && initiatingHumanSubjectId !== privateOwnerSubjectId) {
-      throw namingRefusedUpdate(
-        provenanceSource,
-        new Error("Private internal update subject does not match the session owner"),
-      );
+      // The chat's owner may be what is wrong, so the update is not named.
+      throw new Error("Private internal update subject does not match the session owner");
     }
     // This is the immutable owner frozen on the locked target session,
     // not an ambient request subject. The attempt snapshot below also
@@ -750,12 +747,13 @@ async function acceptConnectionAccounts({
     connectionAccountGaps = (resolved.gaps ?? []).slice(0, 32);
   }
   // Work already accepted for a person who has left since (suspended,
-  // offboarded or removed) still starts, without their own connections.
+  // offboarded or removed), such as a child's result or a goal, still starts,
+  // without their own connections. An agent's message or Steer for them never
+  // gets here (`refuseMessageOfPersonWhoLeft`).
   // The database refuses to accept those for them, which would hold up
   // the whole chat. A receiving context and a scheduled run copy
   // connections that were accepted before.
   if (
-    !receiverContext &&
     !scheduledTaskRunId &&
     initiatingHumanSubjectId &&
     acceptedPersonalConnectionDelegations.length > 0 &&

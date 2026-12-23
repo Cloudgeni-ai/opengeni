@@ -14,6 +14,7 @@ import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
 import { sessionRealtimeIsActiveInTransaction } from "../session-realtime";
 import { sessionInputWaitStateTx } from "./input-wait-state";
+import { runnableAgentSteerUpdateIdTx } from "./pending-steer";
 import {
   armedGoalContinuationIsWorkTx,
   passiveCommandNoticeSql,
@@ -102,28 +103,14 @@ export async function markSessionWorkflowWakeDelivered(
           { workspaceControl: locks.control ?? undefined, lockedSession: session },
         );
         if (effectiveControl.state === "active" && !session.admissionBlock) {
-          const [pendingAgentSteer] = await tx
-            .select({ id: schema.sessionSystemUpdates.id })
-            .from(schema.sessionSystemUpdates)
-            .where(
-              and(
-                eq(schema.sessionSystemUpdates.workspaceId, input.workspaceId),
-                eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
-                eq(schema.sessionSystemUpdates.kind, "agent_steer_instruction"),
-                eq(schema.sessionSystemUpdates.state, "pending"),
-              ),
-            )
-            .limit(1);
-          // An Agent Steer lifts every hold except the one it was already
-          // pending under when admission failed. A Steer that hold covers
-          // starts nothing, so it must not keep the wake pending.
+          // A Steer that a hold covers starts nothing, so it must not keep the
+          // wake pending.
           if (
-            pendingAgentSteer &&
-            (await sessionInputHoldTx(
+            (await runnableAgentSteerUpdateIdTx(
               tx as unknown as Database,
               input.workspaceId,
               input.sessionId,
-            )) === null
+            )) !== null
           ) {
             return {
               action: "pending_admission",
