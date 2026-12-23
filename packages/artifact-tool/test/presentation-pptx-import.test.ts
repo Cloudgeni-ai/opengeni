@@ -217,6 +217,22 @@ function mixedPresentation(): Presentation {
 }
 
 describe("bounded PPTX import and regeneration", () => {
+  test("keeps chart axis titles", async () => {
+    const presentation = Presentation.create();
+    presentation.slides.add().charts.add("bar", {
+      name: "arr",
+      position: { left: 90, top: 170, width: 700, height: 270 },
+      categories: ["Q1", "Q2"],
+      series: [{ name: "Revenue", values: [12, 18] }],
+      xAxis: { title: "Quarter" },
+      yAxis: { title: "R&D <EUR>" },
+    });
+    const imported = await PresentationFile.importPptx(await bytesOf(presentation));
+    const chart = imported.slides.items[0]!.charts.items[0]!;
+    expect(chart.xAxis?.title).toBe("Quarter");
+    expect(chart.yAxis?.title).toBe("R&D <EUR>");
+  });
+
   test("imports editable geometry, text, images, tables, charts, notes, and canonical z-order", async () => {
     const imported = await PresentationFile.importPptx(await bytesOf(mixedPresentation()));
     const slide = imported.slides.items[0]!;
