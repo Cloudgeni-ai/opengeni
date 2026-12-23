@@ -542,6 +542,7 @@ test("an inbox refresh behind the Answer dialog keeps the person at the question
 async function answering(
   submit: (clientEventId: string | undefined) => Promise<{ clientEventId: string | null }>,
   statusAfter = "answered",
+  pendingReads = 1,
 ) {
   const question = item(1, {
     kind: "question",
@@ -556,7 +557,7 @@ async function answering(
       id: question.sourceKey,
       workspaceId,
       sessionId: question.sessionId,
-      status: reads++ === 0 ? "pending" : statusAfter,
+      status: reads++ < pendingReads ? "pending" : statusAfter,
       allowSkip: true,
       questions: [
         {
@@ -613,6 +614,11 @@ async function answering(
     view,
     dialog,
     type,
+    reopen: async () => {
+      await press(dialog()!, /^Close$/);
+      expect(dialog()).toBeNull();
+      await press(view.container, /^Answer$/);
+    },
     send: () => press(dialog()!, /^(Send|Submit)/),
     toasts: () => {
       for (const each of toast.getHistory()) {
@@ -749,6 +755,29 @@ test("sending again after a lost reply counts as sent: it is the same answer", a
     await send();
     expect(ids[0]).toBeTruthy();
     expect(ids[1]).toBe(ids[0]);
+    expect(dialog()).toBeNull();
+    expect(toasts()).toContain("Answer sent");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the same answer still counts as sent after closing and reopening the question", async () => {
+  let kept: string | undefined;
+  const { view, dialog, reopen, type, send, toasts } = await answering(
+    async (clientEventId) => {
+      if (kept) return { clientEventId: kept };
+      kept = clientEventId;
+      throw new Error("network");
+    },
+    "answered",
+    2,
+  );
+  try {
+    await send();
+    await reopen();
+    await type("The disk was full");
+    await send();
     expect(dialog()).toBeNull();
     expect(toasts()).toContain("Answer sent");
   } finally {

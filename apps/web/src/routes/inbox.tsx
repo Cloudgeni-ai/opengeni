@@ -873,8 +873,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   );
 }
 
+const answerKeyStart = (item: InboxEntry) => `${JSON.stringify(item.id)}:`;
 const answerKey = (item: InboxEntry, response: SubmitHumanInputResponseRequest) =>
-  JSON.stringify([item.id, response]);
+  answerKeyStart(item) + JSON.stringify(response);
 
 /**
  * The event id for one answer: the same answer sent again after a lost reply
@@ -890,6 +891,11 @@ function answerId(
   const id = ids.get(key) ?? globalThis.crypto.randomUUID();
   ids.set(key, id);
   return id;
+}
+
+/** Drops a settled question's answers: their keys hold what the person wrote. */
+function forgetAnswers(ids: Map<string, string>, item: InboxEntry): void {
+  for (const key of ids.keys()) if (key.startsWith(answerKeyStart(item))) ids.delete(key);
 }
 
 /**
@@ -992,6 +998,8 @@ function AnswerDialog({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [unsent, setUnsent] = useState<ComponentProps<typeof UnsentAnswer> | null>(null);
+  // Kept when the question is closed and reopened: a send that failed here may
+  // still have been saved, and the same answer again must count as this person's.
   const sentIds = useRef(new Map<string, string>());
   // The dialog stays open while an answer is on its way, so its result always
   // lands on the question it belongs to. Only leaving the page can miss it.
@@ -1016,7 +1024,6 @@ function AnswerDialog({
     setLoadError(null);
     setSubmitError(null);
     setUnsent(null);
-    sentIds.current.clear();
     if (!item) return;
     let current = true;
     void context.client
@@ -1025,6 +1032,7 @@ function AnswerDialog({
         if (!current) return;
         if (loaded.status !== "pending") {
           setLoadError("This question was already answered or is no longer open.");
+          forgetAnswers(sentIds.current, item);
           latestOnAnswered.current(item);
           return;
         }
@@ -1050,6 +1058,7 @@ function AnswerDialog({
         response,
         answerId(sentIds.current, item, response),
       );
+      forgetAnswers(sentIds.current, item);
       onAnswered(item);
       if (result !== "sent") {
         setUnsent({ how: result, typed: typedAnswers(request, response) });
