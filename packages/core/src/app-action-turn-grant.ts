@@ -1,6 +1,12 @@
 import { Permission, type AccessGrant } from "@opengeni/contracts";
 import type { TurnAppActionGrant } from "@opengeni/db";
-import { hasLiteralPermission, hasPermission, type AccessGrantAuthorization } from "./access";
+import {
+  hasLiteralPermission,
+  hasPermission,
+  workspaceSettingsAuthorized,
+  type AccessGrantAuthorization,
+} from "./access";
+import type { ApiRouteDeps } from "./dependencies";
 
 /**
  * What a message's turn may do through app actions, frozen when the message
@@ -57,4 +63,23 @@ export function turnAppActionGrant(input: {
         (permission === "workspace:admin" && input.workspaceSettings),
     ),
   };
+}
+
+/** {@link turnAppActionGrant} for one accepted request, typed or spoken in a live voice call. */
+export async function resolveTurnAppActionGrant(
+  deps: Pick<ApiRouteDeps, "db" | "settings">,
+  input: {
+    grant: AccessGrant;
+    authorization?: AccessGrantAuthorization | null | undefined;
+    workspaceId: string;
+  },
+): Promise<TurnAppActionGrant | null> {
+  const { grant, authorization, workspaceId } = input;
+  return turnAppActionGrant({
+    grant,
+    authorization,
+    delegatedSignInChangesEnabled: deps.settings.delegatedSignInAppActionChangesEnabled === true,
+    workspaceSettings:
+      !!authorization && (await workspaceSettingsAuthorized(deps, authorization, workspaceId)),
+  });
 }
