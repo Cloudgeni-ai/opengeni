@@ -158,6 +158,13 @@ describe("automation words", () => {
     expect(automationRunErrorText(t, "scheduled_turn_failed")).toBe(
       t("automations.run.error.turnFailed"),
     );
+    // Nobody is sent to a chat that is gone; other reasons read the same.
+    expect(automationRunErrorText(t, "scheduled_turn_failed", { chatDeleted: true })).toBe(
+      t("automations.run.error.turnFailedChatDeleted"),
+    );
+    expect(automationRunErrorText(t, "scheduled_turn_cancelled", { chatDeleted: true })).toBe(
+      t("automations.run.error.turnStopped"),
+    );
     expect(automationRunErrorText(t, " scheduled_session_not_idle ")).toBe(
       t("automations.run.error.chatBusy"),
     );

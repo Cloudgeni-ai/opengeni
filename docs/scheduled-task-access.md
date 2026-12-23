@@ -780,6 +780,14 @@ finishes), but it is no longer indistinguishable from a running one:
 - `since` is when the current unanswered wait began. A person's decision
   restarts it; the scheduler's own timeout decisions do not.
 
+A chat a run worked in can be deleted once every run in it has finished; its
+updates and turns go with it. The runs stay in the automation's history with
+their status, error and times. They come back with `sessionId: null` and
+`sessionDeleted: true`, which the run lists show as "Its chat was deleted".
+While a run is still queued or dispatched, deleting its chat answers 409
+(`session_delete_unfinished_automation_run`). An update or a turn of a run is
+never deleted on its own.
+
 `agentConfig.approvalTimeoutSeconds` (60 s to 30 days; default none: wait
 indefinitely) bounds that wait. It is frozen in each run's accepted execution.
 The session workflow sleeps on a durable Temporal timer until `expiresAt`

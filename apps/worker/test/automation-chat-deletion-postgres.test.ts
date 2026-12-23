@@ -51,7 +51,9 @@ function settings() {
   });
 }
 
-async function fixture() {
+async function fixture(
+  runMode: "new_session_per_run" | "reusable_session" = "new_session_per_run",
+) {
   const subjectId = `user:automation-chat-deletion:${crypto.randomUUID()}`;
   const access = await bootstrapWorkspace(app.db, {
     accountExternalSource: "automation-chat-deletion",
@@ -77,9 +79,9 @@ async function fixture() {
     payload: CreateScheduledTaskRequest.parse({
       name: "Check the deploys",
       schedule: { type: "manual" },
-      prompt: "Check the deploys",
-      runMode: "new_session_per_run",
-      overlapPolicy: "allow_concurrent",
+      agentConfig: { prompt: "Check the deploys", resources: [], tools: [], metadata: {} },
+      runMode,
+      overlapPolicy: runMode === "reusable_session" ? "buffer_one" : "allow_concurrent",
     }),
   });
   return { grant, workspaceId: grant.workspaceId!, taskId: task.id };
@@ -221,18 +223,38 @@ test("deleting one chat leaves the automation's other runs and chats alone", asy
   expect((await fire(ctx)).sessionId).toBeString();
 });
 
+test("a chat several runs shared deletes, and the next run gets a new chat", async () => {
+  const ctx = await fixture("reusable_session");
+  const first = await fire(ctx);
+  await work(ctx, first.sessionId);
+  const second = await fire(ctx);
+  expect(second.sessionId).toBe(first.sessionId);
+  // One finished run doesn't free a chat another run is still open in.
+  expect((await remove(ctx, first.sessionId)).status).not.toBe("deleted");
+  await work(ctx, first.sessionId);
+  expect((await remove(ctx, first.sessionId)).status).toBe("deleted");
+  for (const { runId } of [first, second])
+    expect(await runRow(runId)).toMatchObject({ status: "succeeded", session_id: null });
+  const third = await fire(ctx);
+  expect(third.sessionId).not.toBe(first.sessionId);
+  expect((await work(ctx, third.sessionId)).status).toBe("idle");
+});
+
 test("an update or a turn of a run isn't deleted on its own", async () => {
   const ctx = await fixture();
   const { runId, sessionId } = await fire(ctx);
   await work(ctx, sessionId);
-  for (const statement of [
-    shared.admin`delete from session_system_updates where scheduled_task_run_id = ${runId}`,
-    shared.admin`delete from session_turns where scheduled_task_run_id = ${runId}`,
-  ])
-    expect(await refusal(statement)).toMatchObject({
+  for (const table of ["session_system_updates", "session_turns"]) {
+    const attempt = shared.admin.begin(async (sql) => {
+      // As this version's processes identify themselves; another guard refuses the rest.
+      await sql`select set_config('opengeni.session_variable_set_attachments_v1', '1', true)`;
+      await sql`delete from ${sql(table)} where scheduled_task_run_id = ${runId}`;
+    });
+    expect(await refusal(attempt)).toMatchObject({
       code: "42501",
       message: "scheduled occurrence evidence cannot be deleted",
     });
+  }
   expect(await evidence(runId)).toEqual({ updates: 1, turns: 1 });
 });
 
@@ -244,9 +266,9 @@ test("a chat whose automation run is still open isn't deleted, and says so", asy
   await shared.admin`update sessions set status = 'idle' where id = ${sessionId}`;
   expect(await remove(ctx, sessionId)).toEqual({ status: "unfinished_automation_run" });
   // The database refuses it too, whoever asks.
-  expect(
-    await refusal(shared.admin`delete from sessions where id = ${sessionId}`),
-  ).toMatchObject({ code: "42501" });
+  expect(await refusal(shared.admin`delete from sessions where id = ${sessionId}`)).toMatchObject({
+    code: "42501",
+  });
   expect(await runRow(runId)).toMatchObject({ status: "dispatched", session_id: sessionId });
   expect((await evidence(runId)).updates).toBe(1);
 });

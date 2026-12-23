@@ -1105,7 +1105,7 @@ function durationLabel(run: ScheduledTaskRun): string | null {
 function runOutcome(run: ScheduledTaskRun): string | undefined {
   const accessFailures = scheduledTaskAccessFailuresText(run.accessFailures);
   if (run.error?.trim()) {
-    const error = scheduledRunErrorText(run.error);
+    const error = scheduledRunErrorText(run.error, { chatDeleted: run.sessionDeleted });
     return accessFailures ? `${error} ${accessFailures}` : error;
   }
   if (accessFailures) return accessFailures;
@@ -1182,6 +1182,8 @@ function RunsList({
                 <LockIcon aria-hidden="true" className="size-3" />
                 You can't open this chat
               </span>
+            ) : sessionAccess === "deleted" ? (
+              "Its chat was deleted"
             ) : null,
           ].filter((part) => part !== null);
           return (

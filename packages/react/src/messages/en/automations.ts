@@ -235,6 +235,7 @@ export const automationsMessages = {
   "automations.rows.sentAgain_one": "Sent again once",
   "automations.rows.sentAgain_other": "Sent again {count} times",
   "automations.rows.type": "Type",
+  "automations.run.chatDeleted": "Its chat was deleted",
   "automations.run.error.accessUnavailable":
     "The access it was saved with has changed. Its owner can save it again to approve it with their current access. If they've left, it can't run as them again.",
   "automations.run.error.accountDenied":
@@ -272,6 +273,7 @@ export const automationsMessages = {
   "automations.run.error.rigUnavailable": "Its rig has no usable version.",
   "automations.run.error.turnFailed":
     "The agent ran into an error. Open the chat to see what happened.",
+  "automations.run.error.turnFailedChatDeleted": "The agent ran into an error.",
   "automations.run.error.turnInterrupted": "A newer message in the chat interrupted the run.",
   "automations.run.error.turnStopped": "The run was stopped before it finished.",
   "automations.run.error.turnWithdrawn":
