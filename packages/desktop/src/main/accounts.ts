@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { normalizeServerUrl, type AppLinkAccount } from "@opengeni/sdk/app-links";
@@ -87,10 +87,19 @@ const INDEX_FILE = "accounts.json";
 const BACKUP_FILE = "accounts.backup.json";
 const TOKENS_DIR = "credentials";
 
-/** `flush` waits until the data is on disk, so losing power can't leave an empty file. */
-function writeAtomic(path: string, data: string | Buffer, flush: boolean): void {
+/**
+ * `flush` waits until the data is on disk, so losing power can't leave an empty
+ * file. `beforeReplace` runs once the new data is safely written.
+ */
+function writeAtomic(
+  path: string,
+  data: string | Buffer,
+  flush: boolean,
+  beforeReplace?: () => void,
+): void {
   const temporary = `${path}.${process.pid}.tmp`;
   writeFileSync(temporary, data, { mode: 0o600, flush });
+  beforeReplace?.();
   renameSync(temporary, path);
 }
 
@@ -123,9 +132,10 @@ export class AccountStore {
     mkdirSync(join(directory, TOKENS_DIR), { recursive: true, mode: 0o700 });
     const saved = this.read(INDEX_FILE);
     const backup = this.read(BACKUP_FILE);
-    this.state = saved ?? backup ?? { accounts: [], activeId: null };
+    this.state = this.complete(saved, backup) ?? { accounts: [], activeId: null };
     // The first launch of a version that keeps the backup, or one after an older version ran.
-    if (saved && accountIds(saved) !== accountIds(backup)) this.backUp();
+    // Never from a list that was only partly understood: the backup may know more.
+    if (saved && !this.unread.has(INDEX_FILE) && signIns(saved) !== signIns(backup)) this.backUp();
   }
 
   snapshot(): AccountsState {
@@ -144,6 +154,7 @@ export class AccountStore {
   }
 
   setActive(id: string | null): void {
+    this.readAgain();
     if (id !== null && !this.get(id)) return;
     if (id === this.state.activeId) return;
     this.state.activeId = id;
@@ -156,10 +167,7 @@ export class AccountStore {
    * browser storage and its links stay put.
    */
   upsert(input: Omit<StoredAccount, "id">, token: string): StoredAccount {
-    // A list that was only locked while the app started still has the other accounts.
-    if (this.unread.has(INDEX_FILE) && this.state.accounts.length === 0) {
-      this.state = this.read(INDEX_FILE) ?? this.state;
-    }
+    this.readAgain();
     const baseUrl = normalizeServerUrl(input.baseUrl) ?? input.baseUrl;
     const existing = this.state.accounts.find(
       (account) => account.baseUrl === baseUrl && account.subjectId === input.subjectId,
@@ -177,8 +185,7 @@ export class AccountStore {
       ? this.state.accounts.map((candidate) => (candidate.id === account.id ? account : candidate))
       : [...this.state.accounts, account];
     this.state.activeId = account.id;
-    this.backUp();
-    this.write(true);
+    this.writeSignIns();
     return account;
   }
 
@@ -186,6 +193,7 @@ export class AccountStore {
     id: string,
     patch: Partial<Pick<StoredAccount, "workspaceId" | "email" | "signedOut" | "lastPath">>,
   ): void {
+    this.readAgain();
     const account = this.get(id);
     if (!account) return;
     const next = { ...account, ...patch };
@@ -194,16 +202,17 @@ export class AccountStore {
     this.state.accounts = this.state.accounts.map((candidate) =>
       candidate.id === id ? next : candidate,
     );
-    this.write();
+    if (next.signedOut === account.signedOut) this.write();
+    else this.writeSignIns();
   }
 
   /** Remove an account and its credential. The active account moves to the next one. */
   remove(id: string): void {
+    this.readAgain();
     rmSync(this.tokenPath(id), { force: true });
     this.state.accounts = this.state.accounts.filter((account) => account.id !== id);
     if (this.state.activeId === id) this.state.activeId = this.state.accounts[0]?.id ?? null;
-    this.backUp();
-    this.write(true);
+    this.writeSignIns();
   }
 
   token(id: string): string | null {
@@ -237,12 +246,10 @@ export class AccountStore {
       if (!Array.isArray(parsed.accounts)) throw new Error("no accounts");
       const accounts = parsed.accounts.filter(isStoredAccount);
       if (accounts.length < parsed.accounts.length) this.unread.add(file);
-      const activeId =
-        typeof parsed.activeId === "string" &&
-        accounts.some((account) => account.id === parsed.activeId)
-          ? parsed.activeId
-          : (accounts[0]?.id ?? null);
-      return { accounts, activeId };
+      return {
+        accounts,
+        activeId: typeof parsed.activeId === "string" ? parsed.activeId : null,
+      };
     } catch (caught) {
       const code = (caught as NodeJS.ErrnoException).code;
       if (code === "ENOENT") return null;
@@ -254,11 +261,57 @@ export class AccountStore {
   }
 
   /**
-   * Written on every page change too, which shouldn't wait for the disk; only
-   * signing in or out does.
+   * The list, or the backup when it can't be read. A list that was only partly
+   * understood gets the accounts it lacks from the backup, except those that
+   * signed out since: their credential is gone.
    */
-  private write(flush = false): void {
-    this.save(INDEX_FILE, flush);
+  private complete(
+    saved: AccountsState | null,
+    backup: AccountsState | null,
+  ): AccountsState | null {
+    const known = saved ?? backup;
+    if (!known) return null;
+    const accounts = [...known.accounts];
+    if (saved && backup && this.unread.has(INDEX_FILE)) {
+      for (const account of backup.accounts) {
+        if (!accounts.some(({ id }) => id === account.id) && this.hasToken(account.id)) {
+          accounts.push(account);
+        }
+      }
+    }
+    const activeId = accounts.some(({ id }) => id === known.activeId)
+      ? known.activeId
+      : (accounts[0]?.id ?? null);
+    return { accounts, activeId };
+  }
+
+  private hasToken(id: string): boolean {
+    try {
+      return existsSync(this.tokenPath(id));
+    } catch {
+      return false;
+    }
+  }
+
+  /** Before a change: a list that was only locked while the app started can be read by now. */
+  private readAgain(): void {
+    if (!this.unread.has(INDEX_FILE)) return;
+    const saved = this.read(INDEX_FILE);
+    if (saved) this.state = this.complete(saved, this.read(BACKUP_FILE)) ?? this.state;
+  }
+
+  /** Written on every page change, which shouldn't wait for the disk. */
+  private write(): void {
+    this.save(INDEX_FILE, false);
+  }
+
+  /**
+   * After signing in or out. The list goes first: until it is on disk, the
+   * previous backup may be the only copy that can be read.
+   */
+  private writeSignIns(): void {
+    this.save(INDEX_FILE, true);
+    this.backUp();
   }
 
   private backUp(): void {
@@ -278,19 +331,20 @@ export class AccountStore {
 
   private save(file: string, flush: boolean): void {
     const path = join(this.directory, file);
-    if (this.unread.has(file)) {
+    writeAtomic(path, `${JSON.stringify(this.state, null, 2)}\n`, flush, () => {
+      if (!this.unread.has(file)) return;
       renameSync(path, path.replace(/\.json$/u, `.damaged-${Date.now()}.json`));
       this.unread.delete(file);
-    }
-    writeAtomic(path, `${JSON.stringify(this.state, null, 2)}\n`, flush);
+    });
   }
 }
 
-function accountIds(state: AccountsState | null): string | null {
+/** Who is in the list and whether they are signed in: what the backup must agree on. */
+function signIns(state: AccountsState | null): string | null {
   return (
     state &&
     state.accounts
-      .map((account) => account.id)
+      .map((account) => `${account.id}${account.signedOut ? " signed out" : ""}`)
       .sort()
       .join()
   );

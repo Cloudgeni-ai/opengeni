@@ -116,6 +116,70 @@ describe("an account list that can't be read", () => {
     expect(setAside()).toEqual([list]);
   });
 
+  for (const [entry, damaged] of [
+    ["one entry", (ann: object, bob: { id: string }) => [ann, { id: bob.id }]],
+    ["every entry", () => [{ id: 1 }, null]],
+  ] as const) {
+    test(`${entry} not understood: the backup completes the list and isn't reduced`, () => {
+      const store = open();
+      const ann = signIn(store, "ann");
+      const bob = signIn(store, "bob");
+      const full = readFileSync(backup(), "utf8");
+      const list = JSON.stringify({ accounts: damaged(ann, bob), activeId: bob.id });
+      writeFileSync(index(), list);
+
+      const again = open();
+      expect(ids(again)).toEqual([ann.id, bob.id]);
+      expect(again.active()?.id).toBe(bob.id);
+      expect(readFileSync(backup(), "utf8")).toBe(full);
+      again.update(ann.id, { lastPath: "/workspaces/w1" });
+      expect(setAside()).toEqual([list]);
+      expect(ids(open())).toEqual([ann.id, bob.id]);
+    });
+  }
+
+  test("completing a list doesn't bring back who signed out in an older version", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    // The older version deletes the credential, and doesn't know the backup.
+    rmSync(join(directory, "credentials", `${bob.id}.bin`));
+    writeFileSync(index(), JSON.stringify({ accounts: [ann, null], activeId: ann.id }));
+    expect(ids(open())).toEqual([ann.id]);
+  });
+
+  test("a full disk during a sign-in loses nobody", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    writeFileSync(index(), "damaged");
+    const again = open();
+    // Folders where the temporary files go: neither the list nor the backup can be written.
+    const blocked = [index(), backup()].map((path) => `${path}.${process.pid}.tmp`);
+    for (const path of blocked) mkdirSync(path);
+    expect(() => signIn(again, "cat")).toThrow();
+    for (const path of blocked) rmSync(path, { recursive: true });
+    expect(readFileSync(index(), "utf8")).toBe("damaged");
+    expect(ids(open())).toEqual([ann.id, bob.id]);
+  });
+
+  test("a list that was only locked keeps changes the backup lacks", () => {
+    const ann = signIn(open(), "ann");
+    const cat = { ...ann, id: "cat", subjectId: "cat" };
+    // An older version added an account, so the backup doesn't have it.
+    writeFileSync(index(), JSON.stringify({ accounts: [ann, cat], activeId: "cat" }));
+    renameSync(index(), `${index()}.held`);
+    mkdirSync(index());
+    const again = open();
+    expect(ids(again)).toEqual([ann.id]);
+    rmSync(index(), { recursive: true });
+    renameSync(`${index()}.held`, index());
+
+    again.update(ann.id, { lastPath: "/workspaces/w1" });
+    expect(ids(open())).toEqual([ann.id, "cat"]);
+    expect(setAside()).toEqual([]);
+  });
+
   test("a file that can't be set aside isn't overwritten", () => {
     signIn(open(), "ann");
     writeFileSync(index(), "damaged");
@@ -149,6 +213,14 @@ describe("the backup of the account list", () => {
     store.remove(ann.id);
     writeFileSync(index(), "");
     expect(ids(open())).toEqual([bob.id]);
+  });
+
+  test("an account the server signed out doesn't come back signed in", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    store.update(ann.id, { signedOut: true });
+    writeFileSync(index(), "");
+    expect(open().get(ann.id)?.signedOut).toBe(true);
   });
 
   test("a list emptied by signing out stays empty", () => {
