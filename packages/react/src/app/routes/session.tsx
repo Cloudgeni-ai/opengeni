@@ -219,8 +219,13 @@ export function SessionRoute({
     jumpToSequence,
   });
   const readingPlace = useMemo(
-    () => ({ reader, restore: readerPlace, restoring: history.restoring }),
-    [reader, readerPlace, history.restoring],
+    () => ({
+      reader,
+      restore: history.restore,
+      restoring: history.restoring,
+      givenUp: history.givenUp,
+    }),
+    [reader, history.restore, history.restoring, history.givenUp],
   );
   const attention = useRouteAttention({
     openSession,
