@@ -14,7 +14,13 @@ import { siteDataCsvCell } from "../site-data/operations";
  * import) and blobs into base64.
  */
 
-export type SiteSqlExportTable = { name: string; columns: string[]; rows: unknown[][] };
+export type SiteSqlExportTable = {
+  name: string;
+  columns: string[];
+  rows: unknown[][];
+  /** Columns SQLite computes: exported as values, left out of INSERT statements. */
+  generatedColumns?: readonly string[];
+};
 
 /** Rows per INSERT statement of a SQL dump. */
 export const SITE_SQL_INSERT_ROWS = 500;
@@ -41,6 +47,8 @@ export function siteSqlLiteral(value: unknown): string {
   if (typeof value === "boolean") return value ? "1" : "0";
   if (isBlob(value)) return `X'${Buffer.from(value.$base64, "base64").toString("hex")}'`;
   const text = typeof value === "string" ? value : JSON.stringify(value);
+  // SQLite ends a statement at a NUL, so text holding one travels as its bytes.
+  if (text.includes("\0")) return `CAST(X'${Buffer.from(text, "utf8").toString("hex")}' AS TEXT)`;
   return `'${text.replaceAll("'", "''")}'`;
 }
 
@@ -68,14 +76,16 @@ export function siteSqlSchemaStatements(schema: readonly SiteDbSchemaEntry[]): s
  */
 export function siteSqlInsertStatements(table: SiteSqlExportTable): string[] {
   if (table.rows.length === 0) return [];
-  const columns = table.columns.map(quoteSiteSqlIdentifier).join(", ");
+  const generated = new Set(table.generatedColumns);
+  const stored = (_: unknown, index: number) => !generated.has(table.columns[index]!);
+  const columns = table.columns.filter(stored).map(quoteSiteSqlIdentifier).join(", ");
   const head = `INSERT INTO ${quoteSiteSqlIdentifier(table.name)} (${columns}) VALUES `;
   const headBytes = Buffer.byteLength(head, "utf8") + 1;
   const statements: string[] = [];
   let tuples: string[] = [];
   let bytes = headBytes;
   for (const row of table.rows) {
-    const tuple = `(${row.map(siteSqlLiteral).join(", ")})`;
+    const tuple = `(${row.filter(stored).map(siteSqlLiteral).join(", ")})`;
     const size = Buffer.byteLength(tuple, "utf8") + 2;
     if (
       tuples.length > 0 &&
