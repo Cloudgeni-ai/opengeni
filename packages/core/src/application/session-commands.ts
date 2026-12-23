@@ -1342,7 +1342,7 @@ async function replaceWaitingScheduledRunInTransaction(
     actor: { type: "service", subjectId: "scheduler" },
     operationKey: `scheduled-run-replaced:${waiting.runId}`,
     expectOnlyReply: true,
-    keepCapacityWaitNotice: true,
+    replacedByNewerRun: true,
   });
 }
 
