@@ -285,6 +285,46 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
     });
   }, 60_000);
 
+  test("gh works again when access comes back after a setup without it", async () => {
+    // Attaching a repository during an outage runs setup with the real routes.
+    const held = { ...personalBinding, token: "", unavailable: REASON };
+    for (const hadAccessBefore of [true, false]) {
+      await withBox(async (box) => {
+        const folder = join(box.workspace, "repos/octocat/private");
+        await box.exec({
+          cmd: `git init -q '${folder}' && git -C '${folder}' remote add origin ${PERSONAL_REMOTE} && git -C '${folder}' -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m first`,
+        });
+        if (hadAccessBefore) {
+          await runRepositoryCloneHook(box.session, [personal], {
+            environment: {},
+            gitCredentialBindings: [{ ...personalBinding, providerBindingCount: 1 }],
+          });
+        }
+        await runRepositoryCloneHook(box.session, [personal, app], {
+          environment: {},
+          gitCredentialBindings: [held, appBinding],
+        });
+        const commands = [
+          `cd '${folder}' && gh pr list`,
+          "gh api user",
+          `cd '${folder}' && OPENGENI_GIT_BINDING=${PERSONAL_BINDING} gh pr list`,
+        ];
+        for (const cmd of commands) {
+          const stopped = await box.exec({ cmd });
+          expect(stopped.exitCode).toBe(2);
+          expect(stopped.stderr).toContain(REASON);
+          expect(stopped.output).not.toContain("GH=");
+        }
+        await refreshGitCredentialBindingTokenFiles(box.session, [personalBinding]);
+        for (const cmd of commands) {
+          const allowed = await box.exec({ cmd });
+          expect(allowed.stderr).not.toContain(REASON);
+          expect(allowed.stdout).toBe("GH=opengeni-gateway\n");
+        }
+      });
+    }
+  }, 60_000);
+
   test("two accounts: only the unavailable one stops", async () => {
     const otherRoute = `https://broker.example.test/v1/git/personal/${"b".repeat(43)}`;
     const other = {
@@ -315,6 +355,13 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
       });
       expect((await box.fill(otherRoute)).stdout).toContain("password=other-pass");
       expect((await box.fill(CLOSED_ROUTE)).stderr).toContain(REASON);
+      // The reason in gh follows the pass here too.
+      const gh = async (binding: string) =>
+        (await box.exec({ cmd: `OPENGENI_GIT_BINDING=${binding} gh pr list` })).stderr;
+      expect(await gh(PERSONAL_BINDING)).toContain(REASON);
+      expect(await gh(other.credentialBindingId)).not.toContain(REASON);
+      await refreshGitCredentialBindingTokenFiles(box.session, [personalBinding]);
+      expect(await gh(PERSONAL_BINDING)).not.toContain(REASON);
     });
   }, 60_000);
 

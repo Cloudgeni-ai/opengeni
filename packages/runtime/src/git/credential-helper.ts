@@ -81,7 +81,7 @@ export function gitCredentialHelperCommandLines(
 ): string[] {
   const brokerRoutes = runtimeGitHttpBrokerRouteDescriptors(resources, bindings);
   const hostProviderCases = gitAskpassHostProviderCaseLines(resources, brokerRoutes);
-  const personalGateway = personalGitHubGatewayDescriptor(brokerRoutes, bindings);
+  const personalGateway = personalGitHubGatewayDescriptor(brokerRoutes);
   const bindingCases = [
     ...gitCredentialHelperBindingCaseLines(resources, bindings),
     ...gitCredentialHelperBrokerCaseLines(brokerRoutes),
@@ -143,29 +143,17 @@ export function gitCredentialHelperCommandLines(
           .filter(([, ids]) => ids.size > 1)
           .map(([provider]) => provider)
       : [];
-  // The CLI wrapper asks whether a binding is brokered; for an unavailable one
-  // it stops there with the reason (gitCredentialTokenWriterCommandLines).
-  const unavailableStop = (binding: GitCredentialBindingSeed) =>
-    `cat "$opengeni_git_session_dir/${gitCredentialBindingHash(binding.credentialBindingId)}-token-missing" >&2; exit 2`;
-  const unavailableStops = new Map(
-    bindings
-      .filter((binding) => binding.unavailable)
-      .map((binding) => [
-        gitCredentialBindingHash(binding.credentialBindingId),
-        unavailableStop(binding),
-      ]),
-  );
   const brokeredOriginCases = brokerRoutes.flatMap((route) => {
     return gitRemoteUriAliases(route.repositoryUri, route.provider).map(
       (uri) =>
-        `    ${shellQuote(`${route.provider}|${uri}`)}) ${unavailableStops.get(route.bindingHash) ?? "return 0"} ;;`,
+        `    ${shellQuote(`${route.provider}|${uri}`)}) stop_without_pass ${route.bindingHash}; return 0 ;;`,
     );
   });
   const brokeredBindingHashCases = bindings
     .filter((binding) => binding.transport?.kind === "http_broker")
     .map(
       (binding) =>
-        `    ${shellQuote(`${binding.provider}|${gitCredentialBindingHash(binding.credentialBindingId)}`)}) ${binding.unavailable ? unavailableStop(binding) : "return 0"} ;;`,
+        `    ${shellQuote(`${binding.provider}|${gitCredentialBindingHash(binding.credentialBindingId)}`)}) stop_without_pass ${gitCredentialBindingHash(binding.credentialBindingId)}; return 0 ;;`,
     );
   const providerBindingKinds = new Map<
     GitCredentialProvider,
@@ -183,14 +171,6 @@ export function gitCredentialHelperCommandLines(
   const brokerOnlyProviders = [...providerBindingKinds.entries()]
     .filter(([, counts]) => counts.brokered > 0 && counts.direct === 0)
     .map(([provider]) => provider);
-  // The one account behind a broker-only provider is unavailable: outside the
-  // attached repositories the tools stop with its reason too.
-  const unavailableProviderCases = brokerOnlyProviders.flatMap((provider) => {
-    const [binding, ...others] = bindings.filter((candidate) => candidate.provider === provider);
-    return binding?.unavailable && others.length === 0
-      ? [`    ${shellQuote(provider)}) ${unavailableStop(binding)} ;;`]
-      : [];
-  });
   return [
     ...gitCredentialTokenWriterCommandLines(bindings, stagedSeeds),
     ...gitCredentialBindingInventoryCommandLines(resources, bindings),
@@ -372,6 +352,14 @@ export function gitCredentialHelperCommandLines(
     "    *) return 1 ;;",
     "  esac",
     "}",
+    // Read when the command runs: renewal swaps the pass and the reason.
+    ...(brokeredBindingHashCases.length > 0
+      ? [
+          "stop_without_pass() {",
+          '  [ -s "$opengeni_git_session_dir/$1-token" ] || ! cat "$opengeni_git_session_dir/$1-token-missing" >&2 2>/dev/null || exit 2',
+          "}",
+        ]
+      : []),
     "binding_hash_is_brokered() {",
     '  case "$provider|$1" in',
     ...brokeredBindingHashCases,
@@ -428,9 +416,6 @@ export function gitCredentialHelperCommandLines(
     '  if [ -n "$binding_hash" ]; then',
     '    token_file="$opengeni_git_session_dir/$binding_hash-token"',
     "  else",
-    ...(unavailableProviderCases.length > 0
-      ? ['    case "$provider" in', ...unavailableProviderCases, "    esac"]
-      : []),
     '    case " $broker_only_providers " in',
     '      *" $provider "*) printf \'%s\\n\' "$tool provider API authentication is host-brokered for this session; use the configured provider MCP tools" >&2; exit 2 ;;',
     "    esac",

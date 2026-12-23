@@ -121,9 +121,13 @@ export async function stageGitHttpBrokerBindingSeeds(
   const brokered = bindings.filter(
     (binding) => binding.transport?.kind === "http_broker" && !binding.unavailable,
   );
-  if (brokered.length === 0) return { editor: null, staged: [], ghGatewayKit: null };
+  if (brokered.length === 0 && !options.ghGatewayKit) {
+    return { editor: null, staged: [], ghGatewayKit: null };
+  }
   const editor = session.createEditor?.(runAs);
   if (!editor) {
+    // Only the optional kit was to be delivered.
+    if (brokered.length === 0) return { editor: null, staged: [], ghGatewayKit: null };
     throw new Error("Sandbox does not support private Git broker credential delivery");
   }
   // The kit is static and optional: it is written alongside the seeds, and a

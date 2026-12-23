@@ -136,7 +136,6 @@ export async function runRepositoryCloneHook(
         ghGatewayKit:
           personalGitHubGatewayDescriptor(
             runtimeGitHttpBrokerRouteDescriptors(resources, gitCredentialBindings),
-            gitCredentialBindings,
           ) !== null,
         ...(options.brokerSeedRetryDelaysMs
           ? { retryDelaysMs: options.brokerSeedRetryDelaysMs }
