@@ -33,7 +33,7 @@ export const CONNECTION_STATUS_META = (
   offline: {
     label: t("machineStatusPill.offline"),
     dotClassName: "bg-og-status-failed",
-    badgeClassName: "text-og-fg-subtle border-og-border bg-og-status-failed/10",
+    badgeClassName: "text-og-fg-muted border-og-border bg-og-status-failed/10",
     pulse: false,
   },
 });

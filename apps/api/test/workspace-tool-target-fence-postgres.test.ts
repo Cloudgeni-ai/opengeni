@@ -56,6 +56,7 @@ import {
   resolveWorkspaceToolManifest,
   type TargetGatewayOptions,
 } from "../src/workspace-tool-target";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 const encryptionKey = randomBytes(32).toString("base64");
 let shared: SharedTestDatabase | null = null;
@@ -1669,6 +1670,7 @@ describe("a person on the managed browser session path", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: "Fence Owner", email, password }),
       });
+      await settleDeferredManagedAuthEmails();
       await shared.admin`update auth_users set email_verified = true where email = ${email}`;
       const signedIn = await api.request("/v1/auth/sign-in/email", {
         method: "POST",

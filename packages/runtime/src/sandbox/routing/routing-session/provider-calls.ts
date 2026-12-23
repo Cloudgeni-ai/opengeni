@@ -2,7 +2,7 @@ import {
   type MaterializationFailureReason,
   materializationVerificationDiagnostic,
 } from "../../materialization-verification-error";
-import { isCallerPathRejection, isReadOnlyPathProbeMiss } from "../../operation-purpose";
+import { isCallerRequestRejection, isReadOnlyPathProbeMiss } from "../../operation-purpose";
 import { withSandboxProviderOperation } from "../../provider-operation-gate";
 import { SelfhostedControlError } from "../../selfhosted/control-rpc";
 import { renderSelfhostedFault, selfhostedFaultContext } from "../../selfhosted/fault-rendering";
@@ -59,7 +59,7 @@ export class RoutingProviderCalls extends RoutingRoutes {
       outcome = "completed";
       return result;
     } catch (error) {
-      if (isReadOnlyPathProbeMiss(op, error) || isCallerPathRejection(op, error)) {
+      if (isReadOnlyPathProbeMiss(op, error) || isCallerRequestRejection(op, error)) {
         outcome = "completed";
       }
       throw error;
@@ -234,7 +234,7 @@ export class RoutingProviderCalls extends RoutingRoutes {
       materializationFailureReason = materializationVerificationDiagnostic(error)?.reason;
       if (isReadOnlyPathProbeMiss(op, error)) {
         outcome = "not_found";
-      } else if (isCallerPathRejection(op, error)) {
+      } else if (isCallerRequestRejection(op, error)) {
         outcome = "rejected";
       }
       throw error;

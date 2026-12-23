@@ -1924,6 +1924,12 @@ restore the role's old password. A change in the files starts the order over
 at the first candidate, which is then the password the server still has, so
 nothing is refused until the role changes back, and each pool switches once.
 
+A rotation needs no connection to close. PostgreSQL checks a password only at
+login, so connections that are already open keep working with the old one until
+their lifetime ends. To end them earlier, for example because the old password
+leaked, restart the pods or end the role's sessions with `pg_terminate_backend`. For the same reason a change made with `ALTER ROLE ...
+SET` reaches a pool only as its connections are replaced.
+
 Change the role only after the files show both passwords. If the role changes
 first, new connections fail until the files catch up. Outside Kubernetes,
 where the files are written one at a time, write the previous file before the
@@ -2462,10 +2468,30 @@ or not the account exists and however long the provider takes. The lookup and
 the send then run in the API process after the answer. A rolling restart waits
 for them with what is left of its HTTP drain budget; a crash, or sends still
 running when that budget ends, lose those emails, and the person asks again.
-With 1,000 such sends already running in one API process, a new request gets
+With 1,000 such sends for the same endpoint already running in one API
+process, a new request to it gets
 503 `EMAIL_REQUESTS_BUSY` with `Retry-After: 5` instead, decided before the
 lookup. A signed-in verification resend still sends before answering and gets
 the coded delivery errors.
+
+Email sign-up works the same way when email verification is required (every
+managed deployment except local, unless `OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION`
+turns it off). After the refusals that don't depend on the address (allowed
+addresses, paused sign-ups, the signup challenge, the setup code, a breached
+password, an invalid address or password, and Heedeo scoring, which now covers
+every such sign-up; docs/signup-abuse-protection.md),
+every sign-up gets Better Auth's "check your email" answer for the address it
+names, before the address is looked up. Creating the account, replacing an
+unverified account's password, and sending the verification email then run in
+the API process after the answer, under the same restart behaviour and its own
+1,000-send limit. So the account exists a moment after the answer rather than
+at it. Two sign-ups for one new address at the same moment both get their
+link (the one that loses the race to create the account goes again as a
+repeated sign-up, so the newest password wins); a sign-up whose account
+creation fails for another reason, such as a database error, gets the same
+answer and no email, where it used to get an error.
+A reserved `.invalid` address, which reaches no one, is still refused in the
+request.
 
 ### Durable invited-user email delivery (0351)
 
@@ -4599,6 +4625,28 @@ operating system: a 32 GiB server with 8 GiB of `shared_buffers` has roughly
 estimate per-backend memory for your own workload, divide the server's used
 memory minus its idle baseline by the connection count.
 
+A turn runs the same statements every time, so a turn worker's backends grow
+fast and then level off. How fast depends on the work. In a run of 760 similar
+turns on one worker, whose connections were never replaced, the worker prepared
+290 different statements in the first 30 turns and four more after that. Its ten
+busiest backends grew like this (at 100 turns an hour):
+
+| Connection age                       | 10 min | 30 min | 1 h | 2 h | 4 h | 7 h |
+| ------------------------------------ | -----: | -----: | --: | --: | --: | --: |
+| Memory per backend, mean MB          |     60 |     78 |  94 | 102 | 106 | 110 |
+| Planning per turn, ms of its queries |    480 |    225 | 160 |  95 | 115 |  50 |
+
+A busy deployment with mixed work gets there much sooner: turn worker connections
+older than four minutes held 104 to 108 MB on average, and API connections 109 to
+116 MB within 90 seconds of a start. Budget at least 140 MB for each connection
+that stays open, and use the 223 MB above as the bound.
+
+A rollout needs the most. Old and new pods run side by side until the old turn
+workers have finished their turns, so two sets of connections are open at once.
+In one rollout of that deployment PostgreSQL's private memory reached 16.6 GB
+with 275 connections, and the available memory of the server, which also runs the
+pods, fell by about 11 GB. Leave room for that before you raise the lifetime.
+
 The application pools (API runtime, worker, readiness and editable-artifact
 service pools) bound how long a backend can accumulate. The API's managed-auth
 pool keeps its own fixed settings.
@@ -4609,14 +4657,18 @@ pool keeps its own fixed settings.
   idle backend's memory: at five minutes, staging's backends averaged about
   65 MB and its 32 GiB server ran out of memory at about 340 connections.
 - `OPENGENI_DATABASE_POOL_MAX_LIFETIME_SECONDS` (default 600) bounds each
-  connection's age. Each connection slot draws its lifetime once from the top
-  quarter below the bound (450-600 s by default) and keeps it for the life of
-  the process, so pools opened together do not reconnect together. A pool reuses its most recently idle connection first, so
+  connection's age in every application pool. Each connection slot draws its
+  lifetime once from the top quarter below the bound (450-600 s by default) and
+  keeps it for the life of the process, so pools opened together do not
+  reconnect together. A pool reuses its most recently idle connection first, so
   a busy one never reaches the idle timeout; the lifetime stops it collecting
-  new statements, generic plans and every arity of statements whose text varies
-  with a list's length. A replacement backend spends well under a second of
-  extra query time re-warming. An expiring connection finishes its current
-  query or transaction first.
+  new statements and generic plans. A replacement plans every statement again,
+  up to six times each before PostgreSQL keeps the plan. For a turn worker that
+  is the larger part of a turn's database time: with four hours (14400) a turn
+  reached its first model request in 771 ms instead of 980 at the median, with
+  30% less PostgreSQL CPU. Raise it only if the server has the memory above to
+  spare during a rollout. An expiring connection finishes its current query or
+  transaction first.
 - `0` turns either timer off; use it rather than a very large number. Values
   above 2,147,483 s (about 24.8 days, the longest timer the runtime can arm)
   are rejected.
@@ -6453,7 +6505,7 @@ Minimum production dashboards should cover:
 - Worker execution: activity run rate, failure rate, and p50/p95/p99 `runAgentTurn` duration by `activity`, `status`, `environment`, and `component`.
 - Turn lifecycle: `opengeni_turns_total{outcome}`, `opengeni_turn_duration_seconds`, `opengeni_turns_inflight`, `opengeni_turn_oldest_inflight_age_seconds`, and `opengeni_turn_oldest_no_progress_age_seconds`. Durable recovery is a separate control-worker projection: `opengeni_session_recovery_backlog{state}` counts recovering sessions with no active attempt (including ones in recorded backoff), `opengeni_session_recovery_scheduled{state}` counts those still inside their recorded Retry-After/connectivity backoff, and `opengeni_session_recovery_oldest_overdue_seconds{state}` drives `OpenGeniSessionRecoveryBacklogStale`; see [`run-lifecycle.md`](run-lifecycle.md). In-flight and progress gauges are worker-local and exact-attempt-qualified: recoverable replacement attempts coexist without overwriting one another, and physical activity finalization always removes its own attempt even when durable outcome classification is unavailable.
 - Turn startup: the canonical `Opengeni · Turn Startup` dashboard exposes 7-day and 30-day views of `opengeni_turn_worker_preparation_duration_seconds`, every bounded `opengeni_turn_startup_phase_duration_seconds` phase, and real cumulative `opengeni_turn_startup_milestone_duration_seconds{milestone="queue"|"provider_dispatch"|"first_byte"}` p50/p95/p99. The same dispatch and first-byte milestones are also recorded from the start of the attempt that reached them as `opengeni_turn_startup_since_attempt_start_seconds`, which excludes time behind an earlier turn, capacity waits and recovery gaps; the latency alerts use it, and runnable waiting alerts on `opengeni_turns_queued_oldest_age_seconds{hold="ready"}`. Phase observations can overlap or nest: never sum them as elapsed critical-path time. `runtime_stream_initialization` replaces the misleading phase name `provider_dispatch`; the actual wire-dispatch milestone is unchanged. Nonblocking MCP preparation is recorded separately as `opengeni_tool_background_preparation_duration_seconds`, not as startup, even when it overlaps startup. The production observability example retains 30 days; environment overlays must preserve equivalent local or remote-write retention if they promise the 30-day view.
-- Model, MCP, Codex, and sandbox SLIs: `opengeni_model_calls_total{provider,outcome}`, `opengeni_model_call_duration_seconds{provider}`, `opengeni_model_invalid_requests_total{provider,path,code}` (a provider 400 by the request path it names with indices collapsed, such as `input[].tools[].name`; monitoring only, never the message), `opengeni_context_compaction_starts_total{trigger}`, `opengeni_context_compactions_total{trigger}`, `opengeni_context_compaction_pending`, `opengeni_context_compaction_oldest_pending_age_seconds`, `opengeni_context_compaction_monitor_fresh`, `opengeni_mcp_tool_calls_total{outcome,tool,origin}`, `opengeni_mcp_tool_call_duration_seconds{outcome,tool,origin}` (`tool` is a first-party catalog name or `external`; `origin` is `customer` for a server a customer attached, else `platform`), `opengeni_codex_credential_selections_total{strategy,reason}`, `opengeni_subscription_account_changes_total{provider,reason,cache}` (model calls another subscription account served than the previous call; see [context-compaction.md](context-compaction.md)), `opengeni_codex_credential_failures_total{kind,outcome}`, `opengeni_codex_pool_observations_total{depth}`, `opengeni_codex_pool_low_total{depth}`, the shared subscription core shadow (`opengeni_subscription_core_shadow_comparisons_total{provider,parity,placement}`, `..._parity_failures_total{provider,reason}`, `..._violations_total{provider,requirement}`, `..._inputs_total{provider,input}`, `..._skips_total{provider,reason}`, `..._duration_seconds{provider}`; see [subscription-accounts.md](subscription-accounts.md#shadow-comparison)), `opengeni_sandbox_creates_total{backend,image_source,outcome}`, `opengeni_sandbox_create_duration_seconds{backend,image_source}`, logical `opengeni_sandbox_provisions_total{backend,stage,category,outcome,expected}` plus `opengeni_sandbox_provision_duration_seconds` and `opengeni_sandbox_provision_internal_attempts`, internal `opengeni_sandbox_provision_attempts_total{backend,stage,category,outcome}` plus its duration histogram, `opengeni_sandbox_operations_total{backend,op,outcome}` (`ok`, expected path `not_found`, `rejected` for a caller-supplied path the SDK refused before any provider work, or actual `failed`; the failure-ratio alert counts only `ok` and `failed`), `opengeni_sandbox_operation_duration_seconds{backend,op}`, `opengeni_sandbox_inventory_refresh_timestamp_seconds{domain}`, the chart's freshness-filtered `opengeni:*:fresh_max` inventory recording rules, `opengeni_sandbox_warming_timeouts_total{backend,stage}`, `opengeni_sandbox_orphans_terminated_total`, and the Modal orphan sweep's provider inventory `opengeni_modal_sandbox_inventory{state=running|unleased|lease_missing_instance}` (inventory domain `modal_provider`, published only after a complete app listing). `opengeni_sandbox_leases_interaction_only{idle_bucket}` (inventory domain `interaction_idle`) counts warm leases held only by Browser/Computer sessions by time since their last interaction activity: interaction holders never expire by timestamp; once every Browser/Computer session on a box has been unused for the sandbox idle grace they are saved or released and the box drains (`opengeni_sandbox_idle_interaction_release_total{outcome}`, see [run-lifecycle.md](run-lifecycle.md)). `opengeni_sandbox_compute_bounds_drains_total{reason,mode}` counts boxes of unpaid organizations the reaper drained under the free compute bounds (`compute_closed`, `compute_daily_budget`, `compute_idle`, `compute_turnless`; `mode` `drained` or `stop_requested`). `opengeni_sandbox_viewer_only_drains_total{reason}` counts warm boxes held only by viewers that the reaper drained because nobody used the page for the viewer idle window (`viewer_idle`) or its workspace or organization was over its viewer-only box limit (`viewer_workspace_limit`, `viewer_organization_limit`); see [run-lifecycle.md](run-lifecycle.md). Logical provision metrics deliberately classify expected lifecycle transitions separately from actual failures; correlation/provider/session identities and error text are not labels.
+- Model, MCP, Codex, and sandbox SLIs: `opengeni_model_calls_total{provider,outcome}`, `opengeni_model_call_duration_seconds{provider}`, `opengeni_model_invalid_requests_total{provider,path,code}` (a provider 400 by the request path it names with indices collapsed, such as `input[].tools[].name`; monitoring only, never the message), `opengeni_context_compaction_starts_total{trigger}`, `opengeni_context_compactions_total{trigger}`, `opengeni_context_compaction_pending`, `opengeni_context_compaction_oldest_pending_age_seconds`, `opengeni_context_compaction_monitor_fresh`, `opengeni_mcp_tool_calls_total{outcome,tool,origin}`, `opengeni_mcp_tool_call_duration_seconds{outcome,tool,origin}` (`tool` is a first-party catalog name or `external`; `origin` is `customer` for a server a customer attached, else `platform`), `opengeni_codex_credential_selections_total{strategy,reason}`, `opengeni_subscription_account_changes_total{provider,reason,cache}` (model calls another subscription account served than the previous call; see [context-compaction.md](context-compaction.md)), `opengeni_codex_credential_failures_total{kind,outcome}`, `opengeni_codex_pool_observations_total{depth}`, `opengeni_codex_pool_low_total{depth}`, the shared subscription core shadow (`opengeni_subscription_core_shadow_comparisons_total{provider,parity,placement}`, `..._parity_failures_total{provider,reason}`, `..._violations_total{provider,requirement}`, `..._inputs_total{provider,input}`, `..._skips_total{provider,reason}`, `..._duration_seconds{provider}`; see [subscription-accounts.md](subscription-accounts.md#shadow-comparison)), `opengeni_sandbox_creates_total{backend,image_source,outcome}`, `opengeni_sandbox_create_duration_seconds{backend,image_source}`, logical `opengeni_sandbox_provisions_total{backend,stage,category,outcome,expected}` plus `opengeni_sandbox_provision_duration_seconds` and `opengeni_sandbox_provision_internal_attempts`, internal `opengeni_sandbox_provision_attempts_total{backend,stage,category,outcome}` plus its duration histogram, `opengeni_sandbox_operations_total{backend,op,outcome}` (`ok`, expected path `not_found`, `rejected` for a request the caller got wrong, see [application-observability.md](application-observability.md), or actual `failed`; the failure-ratio alert counts only `ok` and `failed`), `opengeni_sandbox_operation_duration_seconds{backend,op}`, `opengeni_sandbox_inventory_refresh_timestamp_seconds{domain}`, the chart's freshness-filtered `opengeni:*:fresh_max` inventory recording rules, `opengeni_sandbox_warming_timeouts_total{backend,stage}`, `opengeni_sandbox_orphans_terminated_total`, and the Modal orphan sweep's provider inventory `opengeni_modal_sandbox_inventory{state=running|unleased|lease_missing_instance}` (inventory domain `modal_provider`, published only after a complete app listing). `opengeni_sandbox_leases_interaction_only{idle_bucket}` (inventory domain `interaction_idle`) counts warm leases held only by Browser/Computer sessions by time since their last interaction activity: interaction holders never expire by timestamp; once every Browser/Computer session on a box has been unused for the sandbox idle grace they are saved or released and the box drains (`opengeni_sandbox_idle_interaction_release_total{outcome}`, see [run-lifecycle.md](run-lifecycle.md)). `opengeni_sandbox_compute_bounds_drains_total{reason,mode}` counts boxes of unpaid organizations the reaper drained under the free compute bounds (`compute_closed`, `compute_daily_budget`, `compute_idle`, `compute_turnless`; `mode` `drained` or `stop_requested`). `opengeni_sandbox_viewer_only_drains_total{reason}` counts warm boxes held only by viewers that the reaper drained because nobody used the page for the viewer idle window (`viewer_idle`) or its workspace or organization was over its viewer-only box limit (`viewer_workspace_limit`, `viewer_organization_limit`); see [run-lifecycle.md](run-lifecycle.md). Logical provision metrics deliberately classify expected lifecycle transitions separately from actual failures; correlation/provider/session identities and error text are not labels.
 - Product failures users hit (all labels are closed sets; no account, workspace, user, session, provider URL, or tool name is ever a label):
   - `opengeni_http_request_rejections_total{method,route,status,code,reason,component}` counts every API response with status >= 400. `code` is the public `ErrorEnvelope.code`; `reason` is `permission:<catalog permission>` when the refusal names a missing permission, else the typed `details.code`, else `control:<code>` for a Connected Machine control failure, else a route's own UPPER_SNAKE code. A body that names none of these is classified without changing what the client receives: a reason the route declared for that request, else the typed reason of the error it threw or that error's `cause` (a `ClassifiedRefusal`'s `rejectionReason` such as `workspace_grant_missing` or `organization_key_workspace_out_of_scope`, a domain error's own `code` such as `workspace_membership_required`, or for a 4xx the domain error's class name in snake_case), else a code-authored snake_case message our own code threw, else what the status alone says (`method_not_allowed`, `payload_too_large`, `unsupported_media_type`, `rate_limited`), else `unclassified`. A route that rethrows a domain refusal as an `HTTPException` passes it as `cause`. The API `HTTP request completed` log line carries the same `rejectionCode`/`rejectionReason` plus a one-way `rejectionFingerprint` (`m_<10 hex>`) of the message with identifiers, quoted values, and numbers normalized away; `bun run scripts/resolve-rejection-fingerprint.ts m_...` maps it back to the source literal. A refusal with a closed sub-reason also logs `rejectionDetail`: for `site_gateway_signature_invalid` it is the failed gateway check (`missing_headers` means unsigned traffic that did not come through the app gateway; `bad_signature` or `skew` point at a gateway/API secret or clock mismatch). A refused request also names its caller without publishing an identifier or credential: `callerCorrelationId` is, for a signed agent-attempt bearer (also an expired one), the hashed attempt key the worker logs as `correlationId` (`turnExecutionTelemetryKey`, see `docs/run-lifecycle.md`), so a process that outlived its turn leads to that turn; any other bearer gets `callerCredentialKey` (`cred_<32 hex>`, a domain-separated hash that groups requests sent with one credential); `callerAgent` is the first User-Agent product token (`opengeni-agent/1.2.3`). The refused target is logged the same way: `rejectionTargetKey` (`tgt_<32 hex>`) is a domain-separated hash of the request path and `rejectionWorkspaceKey` (`wsk_<32 hex>`) of its workspace id, so many keys from one caller mean a bulk script and one repeated key a retry loop; `bun run scripts/rejection-target-key.ts <path|workspace id>` computes the key for a known target. Message text never reaches logs or metrics.
   - `opengeni_interaction_operations_total{resource,operation,mode,outcome,reason}` covers Browser/Computer control routes (observe, state, DOM read, screenshot, tab list/open/select/close, attach, plus failures of act/create/lifecycle/auth routes); `outcome="denied"` is a 401/403 refusal. The reason is the controller's operator-only classification, receipt error code or HTTP-derived refusal. `locator_condition_unmet` means a visible/hidden wait expired with the browser answering. Like other `locator_*` outcomes it remains counted but is excluded from the platform alert. A probe that itself times out, a document that never loads, or an older controller reporting only `timeout` still counts toward the alert.

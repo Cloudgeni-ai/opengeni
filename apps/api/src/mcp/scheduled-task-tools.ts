@@ -62,19 +62,17 @@ import {
 } from "../http/api-error";
 import { deleteScheduledTaskWithDurableCleanup } from "../scheduled-task-deletion";
 import { withAgentScheduleTimeZone } from "../scheduled-task-time-zone";
-import { contractToolInput } from "./contract-input";
 import { registerEventTools } from "./event-tools";
 import type { PolicyMcpServer } from "./policy-server";
 import { mcpMutationReceipt } from "./receipts";
 import {
   resolveScheduledTaskCreateInput,
   scheduledTaskAgentNameRefusal,
-  scheduledTaskCreateToolValidation,
   withResolvedScheduledTaskAgent,
 } from "./scheduled-task-input";
 import {
   scheduleTimeZoneReceiptFacts,
-  scheduledTaskCreateToolProjection,
+  scheduledTaskCreateToolInput,
   scheduledTaskReceipt,
   scheduledTaskUpdateChangesState,
   scheduledTaskUpdateToolInput,
@@ -230,6 +228,34 @@ function createSessionLinkWake(
   };
 }
 
+const scheduledTasksListInput = {
+  limit: z4.number().int().positive().max(50).optional(),
+  offset: z4.number().int().nonnegative().max(10_000).optional(),
+};
+
+const scheduledTasksGetInput = {
+  id: z4.string().uuid(),
+  includeEntity: z4.boolean().optional(),
+  promptOffset: z4.number().int().nonnegative().max(2_147_483_647).optional(),
+  expectedExecutionDigest: z4.string().min(1).max(128).optional(),
+};
+
+const scheduledTasksPauseInput = { id: z4.string().uuid() };
+
+const scheduledTasksResumeInput = { id: z4.string().uuid() };
+
+const scheduledTasksTriggerInput = {
+  id: z4.string().uuid(),
+  triggerId: z4.string().min(1).max(128).optional(),
+};
+
+const scheduledTasksDeleteInput = { id: z4.string().uuid() };
+
+const scheduledTaskRunsListInput = {
+  taskId: z4.string().uuid(),
+  limit: z4.number().int().positive().optional(),
+};
+
 /** The scheduled_task* and event* tools. Returns how a session link wakes this chat, when it may. */
 export function registerScheduledTaskTools(
   server: PolicyMcpServer,
@@ -304,10 +330,7 @@ export function registerScheduledTaskTools(
     {
       description:
         "List compact scheduled-task summaries. Prompts, goal text, resource/tool bodies, and metadata values are represented by byte/count facts; page with offset and use scheduled_tasks_get for a bounded explicit detail projection.",
-      inputSchema: {
-        limit: z4.number().int().positive().max(50).optional(),
-        offset: z4.number().int().nonnegative().max(10_000).optional(),
-      },
+      inputSchema: scheduledTasksListInput,
     },
     async ({ limit: requestedLimit, offset: requestedOffset }) => {
       const limit = requestedLimit ?? 25;
@@ -339,12 +362,7 @@ export function registerScheduledTaskTools(
     {
       description:
         "Get one scheduled task. The default is the same compact summary used by scheduled_tasks_list; pass includeEntity=true for a bounded projection with an 8 KiB prompt preview, bounded goal fields, resource/tool identity previews, and metadata keys without values. For exact complete message text, pass promptOffset=0, then follow prompt.nextOffset with expectedExecutionDigest from the first page. This returns only the prompt page and preserves every character.",
-      inputSchema: {
-        id: z4.string().uuid(),
-        includeEntity: z4.boolean().optional(),
-        promptOffset: z4.number().int().nonnegative().max(2_147_483_647).optional(),
-        expectedExecutionDigest: z4.string().min(1).max(128).optional(),
-      },
+      inputSchema: scheduledTasksGetInput,
     },
     async ({ id, includeEntity, promptOffset, expectedExecutionDigest }) => {
       const [visible] = await withEvents([await requireVisibleTask(id)]);
@@ -365,10 +383,7 @@ export function registerScheduledTaskTools(
         (eventTriggers
           ? " To run when something happens in another app, add events with triggers on sources from event_sources_list, with or without a schedule. For “wake me when…”, set events.once and keep this chat as the destination."
           : ""),
-      inputSchema: contractToolInput(
-        scheduledTaskCreateToolProjection(eventTriggers),
-        scheduledTaskCreateToolValidation(sessionId),
-      ),
+      inputSchema: scheduledTaskCreateToolInput(eventTriggers, sessionId !== null),
     },
     async (rawArgs) => {
       const { input: zonedArgs, timeZoneDefault } = await withAgentScheduleTimeZone(
@@ -544,7 +559,7 @@ export function registerScheduledTaskTools(
     "scheduled_tasks_pause",
     {
       description: "Pause a scheduled task.",
-      inputSchema: { id: z4.string().uuid() },
+      inputSchema: scheduledTasksPauseInput,
     },
     async ({ id }) => {
       // Admins can pause any schedule, including someone else's Only me one,
@@ -589,7 +604,7 @@ export function registerScheduledTaskTools(
     "scheduled_tasks_resume",
     {
       description: "Resume a scheduled task.",
-      inputSchema: { id: z4.string().uuid() },
+      inputSchema: scheduledTasksResumeInput,
     },
     async ({ id }) => {
       const existing = await requireVisibleTask(id);
@@ -645,10 +660,7 @@ export function registerScheduledTaskTools(
     {
       description:
         "Trigger a scheduled task immediately. Pass a stable triggerId to make a retried trigger idempotent (one charge, one run).",
-      inputSchema: {
-        id: z4.string().uuid(),
-        triggerId: z4.string().min(1).max(128).optional(),
-      },
+      inputSchema: scheduledTasksTriggerInput,
     },
     async ({ id, triggerId }) => {
       const task = await requireVisibleTask(id);
@@ -761,7 +773,7 @@ export function registerScheduledTaskTools(
     "scheduled_tasks_delete",
     {
       description: "Delete a scheduled task.",
-      inputSchema: { id: z4.string().uuid() },
+      inputSchema: scheduledTasksDeleteInput,
     },
     async ({ id }) => {
       const target = await getScheduledTaskIncludingDeleted(deps.db, grant.workspaceId, id);
@@ -794,10 +806,7 @@ export function registerScheduledTaskTools(
     "scheduled_task_runs_list",
     {
       description: "List runs for a scheduled task.",
-      inputSchema: {
-        taskId: z4.string().uuid(),
-        limit: z4.number().int().positive().optional(),
-      },
+      inputSchema: scheduledTaskRunsListInput,
     },
     async ({ taskId, limit }) => {
       const task = await requireVisibleTask(taskId);

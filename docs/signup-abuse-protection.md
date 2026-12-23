@@ -706,6 +706,14 @@ How it works:
   takes at most `OPENGENI_HEEDEO_TIMEOUT_MS`, retrying a 5xx once within it. A
   timeout, network error, 4xx (including 401/403 and 429), 5xx or malformed
   answer fails open in every mode and is stored as `error`.
+- Where email verification is required, an email sign-up is answered before
+  its address is looked up and its account is created after the answer
+  (docs/deployment.md), so the answer can't show whether the address already
+  has an account. Its `signup` event is therefore sent in the request, after
+  the same refusals, for every such sign-up, including a repeated one for an
+  address that already has an account; a `block` in `enforce` gets the same
+  generic refusal whatever the address. The verdict is stored against the
+  account once it is created; a repeated sign-up stores none unless refused.
 
 Stored: `opengeni_private.signup_heedeo_evaluations`, one row per evaluated,
 skipped or refused signup while the mode is on, kept 180 days (each API process deletes older rows at most every ten
@@ -752,7 +760,9 @@ enforce can refuse each of them. Turn it on only after the release has rolled
 out everywhere (older processes don't score), and after reviewing shadow
 verdicts. Privacy: the script reads the browser on Heedeo's full collection
 profile (its default), and Heedeo receives the email and address of each new
-signup; mention Heedeo in the privacy policy before turning it on.
+signup, and of each repeated email sign-up for an existing address where email
+verification is required; mention Heedeo in the privacy policy before turning
+it on.
 
 ## Farm signals
 

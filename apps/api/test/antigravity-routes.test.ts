@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  type AccessGrant,
+  CreateScheduledTaskRequest,
+  type SessionAuthorizationSurface,
+  UpdateScheduledTaskRequest,
+} from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import {
@@ -15,11 +21,13 @@ import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-h
 import {
   checkLimit,
   coreRoutedSubscriptionFunding,
+  createValidatedScheduledTask,
   loadAntigravityModelIds,
   resolveDefaultSessionModel,
   resolveScheduledTaskDefaultModel,
   resolveScheduledTaskPreflightModel,
   resolveWorkspaceModelSelection,
+  validatedScheduledTaskUpdate,
 } from "@opengeni/core";
 import { projectWorkspaceModelCatalog } from "../src/model-catalog";
 import { createApp } from "../src/app";
@@ -463,6 +471,57 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
         await scheduledTask(sharedWorkspaceId, model),
       ),
     ).toBe(model);
+    // Saving a schedule that can only fail is refused at once: a new one, one
+    // moved to that model, and one turned on with it. Other edits still save.
+    const grantFor = (workspace: string): AccessGrant => ({
+      accountId,
+      workspaceId: workspace,
+      subjectId,
+      permissions: ["workspace:admin"],
+    });
+    const save = (
+      workspace: string,
+      taskModel?: string,
+      authorizationSurface: SessionAuthorizationSurface = "http",
+    ) =>
+      createValidatedScheduledTask({
+        settings,
+        db: client!.db,
+        objectStorage: null,
+        grant: grantFor(workspace),
+        payload: CreateScheduledTaskRequest.parse({
+          name: "Saved by a person",
+          schedule: { type: "manual" },
+          agentConfig: { prompt: "Check in", ...(taskModel ? { model: taskModel } : {}) },
+        }),
+        toolsProvided: false,
+        authorizationSurface,
+      });
+    const edit = (existing: Awaited<ReturnType<typeof scheduledTask>>, payload: unknown) =>
+      validatedScheduledTaskUpdate({
+        settings,
+        db: client!.db,
+        objectStorage: null,
+        grant: grantFor(existing.workspaceId),
+        existing,
+        payload: UpdateScheduledTaskRequest.parse(payload),
+        authorizationSurface: "http",
+      });
+    const refused = {
+      status: 422,
+      message:
+        "Only a personal account serves this model here, and this automation's runs can't use it. Choose another model.",
+    };
+    await expect(save(sharedWorkspaceId, model)).rejects.toMatchObject(refused);
+    // An agent's save is unchanged for now.
+    const unusable = await save(sharedWorkspaceId, model, "first_party_mcp");
+    const usable = await save(sharedWorkspaceId);
+    expect(await save(workspaceId, model)).toMatchObject({ agentConfig: { model } });
+    await expect(edit(usable, { agentConfigPatch: { model } })).rejects.toMatchObject(refused);
+    await expect(
+      edit({ ...unusable, status: "paused" }, { status: "active" }),
+    ).rejects.toMatchObject(refused);
+    expect(await edit(unusable, { name: "Renamed" })).toMatchObject({ name: "Renamed" });
     // In the owner's Personal workspace a task uses the account it froze when
     // it was saved; one saved before the account was connected froze none.
     expect(

@@ -171,6 +171,9 @@ export async function readSessionPromptEpochs(
  * gets the stored epoch, or null when there is none (its request then goes as
  * rendered; its result cannot be committed anyway).
  *
+ * Nearly every request finds its epoch stored. The fence decides nothing then,
+ * a fenced-out attempt gets the same row, so only a write takes it.
+ *
  * A new epoch of a live history that already has one on another model (a
  * model switch) takes over that history's Skill versions rather than
  * `fresh.skillVersions`: the history, not the model, holds the Skill reads
@@ -196,6 +199,12 @@ export async function settleSessionPromptEpoch(
     };
   },
 ): Promise<SessionPromptEpoch | null> {
+  const stored = await readSessionPromptEpoch(db, input);
+  if (
+    stored &&
+    (stored.anthropicSystemSplit !== undefined || input.fresh.anthropicSystemSplit === undefined)
+  )
+    return stored;
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },

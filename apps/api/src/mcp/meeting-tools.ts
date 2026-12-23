@@ -251,6 +251,188 @@ function sameName(left: string, right: string): boolean {
   return normal(left) === normal(right);
 }
 
+const meetingsSearchInput = {
+  query: z.string().max(200).optional().describe("Words said in the meeting or in its title."),
+  person: z
+    .string()
+    .max(200)
+    .optional()
+    .describe("A speaker's name or part of it, or their people id."),
+  startedFrom: z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe("Only meetings started at or after this ISO date and time."),
+  startedTo: z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe("Only meetings started before this ISO date and time."),
+  externalRef: z
+    .string()
+    .max(512)
+    .optional()
+    .describe("The reference a product stored with its meetings, such as a project id."),
+  limit: z.number().int().min(1).max(25).default(10),
+  cursor: z.string().max(200).optional().describe("nextCursor from the previous page."),
+};
+
+const meetingReadInput = {
+  meetingId: z.uuid().describe("A meeting id from meetings_search."),
+  from: z
+    .string()
+    .max(12)
+    .optional()
+    .describe('Start of the stretch to read, as "m:ss" or "h:mm:ss".'),
+  to: z.string().max(12).optional().describe('End of the stretch, as "m:ss" or "h:mm:ss".'),
+  versionId: z
+    .uuid()
+    .optional()
+    .describe("An earlier transcript version to read instead of the current one."),
+  cursor: z
+    .string()
+    .max(64)
+    .optional()
+    .describe("nextCursor from the previous part; from is then not needed."),
+  maxChars: z
+    .number()
+    .int()
+    .min(1_000)
+    .max(MEETING_READ_MAX_CHARS)
+    .default(MEETING_READ_DEFAULT_CHARS),
+  images: z
+    .boolean()
+    .default(false)
+    .describe(
+      `Also return the pictures of the images in what this call reads (at most ${MEETING_READ_IMAGE_LIMIT}), each with its window's text. A picture costs about 1,000 to 2,000 tokens.`,
+    ),
+  notesFrom: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe(
+      "Read only the notes, from this character on (the number in their cut mark), with their revision.",
+    ),
+  notepadFrom: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe("Read only the notepad, from this character on (the number in its cut mark)."),
+};
+
+const meetingNotesSaveInput = {
+  meetingId: z.uuid().describe("A meeting id from meetings_search."),
+  notes: z
+    .string()
+    .min(1)
+    .max(RECORDING_NOTE_MAX_BYTES)
+    .optional()
+    .describe("The complete notes, in Markdown. Give notes or edits, not both."),
+  edits: z
+    .array(
+      z.object({
+        oldText: z
+          .string()
+          .min(1)
+          .max(RECORDING_NOTE_MAX_BYTES)
+          .describe(
+            "Exact text from the notes as they are now, occurring exactly once; include enough of it to be unique.",
+          ),
+        newText: z
+          .string()
+          .max(RECORDING_NOTE_MAX_BYTES)
+          .describe(
+            "What replaces it: to add after a line, repeat that line and append; empty removes it.",
+          ),
+      }),
+    )
+    .min(1)
+    .max(50)
+    .optional()
+    .describe(
+      "Changes to make in order, each to the notes as the changes before it left them. If one doesn't fit, nothing is saved.",
+    ),
+  expectedRevision: z
+    .number()
+    .int()
+    .min(0)
+    .describe("The notes' revision from meeting_read, or 0 when it showed none."),
+  title: z
+    .string()
+    .max(1_000)
+    .optional()
+    .describe(
+      'A short name for the meeting saying what it was about, in the language it was held in, such as "Q3 pricing review with Acme". Kept only while the meeting has no name from a person or a calendar event.',
+    ),
+};
+
+const meetingUpdateInput = {
+  meetingId: z.uuid().describe("A meeting id from meetings_search."),
+  title: z
+    .string()
+    .max(300)
+    .optional()
+    .describe(
+      "The meeting's new name, given by the person. It replaces any name from a calendar event or the conversation.",
+    ),
+  visibility: z
+    .enum(["workspace", "only_me"])
+    .optional()
+    .describe(
+      '"workspace" shares it with everyone in this workspace; "only_me" makes it visible only to the person who recorded it.',
+    ),
+  speakers: z
+    .array(
+      z.union([
+        z.object({
+          label: z.string().min(1).max(128),
+          name: z.string().min(1).max(200),
+        }),
+        z.object({
+          label: z.string().min(1).max(128),
+          personId: z.uuid(),
+        }),
+      ]),
+    )
+    .min(1)
+    .max(64)
+    .optional()
+    .describe(
+      "Speakers to name, by the label meeting_read gave: { label, name } for a plain name, or { label, personId } for a person from the workspace. Naming a suggested speaker confirms the suggestion. A name that matches exactly one person in the workspace's people directory is linked to that person.",
+    ),
+  corrections: z
+    .array(
+      z.object({
+        at: z
+          .string()
+          .max(12)
+          .describe('The stamp of the line as meeting_read shows it, such as "12:31".'),
+        words: z
+          .string()
+          .min(1)
+          .max(1_000)
+          .describe(
+            "The words to correct, exactly as the line reads now; they must occur in it once.",
+          ),
+        correction: z.string().max(1_000).describe("What they should say; empty removes them."),
+      }),
+    )
+    .min(1)
+    .max(20)
+    .optional()
+    .describe(
+      "Misheard words to correct in the current transcript, each in the line at its stamp. All are saved or none: words not found once in the line, or changed by someone since, are refused with the line as it reads now.",
+    ),
+  transcriptVersion: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe(
+      "The transcript's version from meeting_read, required with corrections; they are refused when the meeting's transcript is no longer that version.",
+    ),
+};
+
 export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
   const { server, deps, grant, sessionId, authorize, json } = input;
 
@@ -357,33 +539,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     {
       description:
         "Find recorded meetings the person you act for can see: those shared with the workspace (including from members' Personal workspaces) and their own, including their own Only me meetings from their other workspaces of this organization (marked recordedIn). Filter by words said or in the title, a named speaker, when they started, or a product's reference. Newest first, with each meeting's speakers and, when searching for words, the first transcript lines that contain them. Each meeting's named is true when a person or a calendar event gave it its title, and false while its title is only a stand-in (the default, or one guessed from the app or from what was said). Read a meeting with meeting_read. Link a meeting for the person as [its title](meeting:<id>).",
-      inputSchema: {
-        query: z
-          .string()
-          .max(200)
-          .optional()
-          .describe("Words said in the meeting or in its title."),
-        person: z
-          .string()
-          .max(200)
-          .optional()
-          .describe("A speaker's name or part of it, or their people id."),
-        startedFrom: z.iso
-          .datetime({ offset: true })
-          .optional()
-          .describe("Only meetings started at or after this ISO date and time."),
-        startedTo: z.iso
-          .datetime({ offset: true })
-          .optional()
-          .describe("Only meetings started before this ISO date and time."),
-        externalRef: z
-          .string()
-          .max(512)
-          .optional()
-          .describe("The reference a product stored with its meetings, such as a project id."),
-        limit: z.number().int().min(1).max(25).default(10),
-        cursor: z.string().max(200).optional().describe("nextCursor from the previous page."),
-      },
+      inputSchema: meetingsSearchInput,
     },
     async (request) => {
       const before = request.cursor ? decodeSearchCursor(request.cursor) : undefined;
@@ -482,50 +638,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     {
       description:
         'Read a recorded meeting the person you act for can see: its details, speakers (each with its label, and its personId when it is a person from the workspace), notes and transcript, as lines like "[12:31] Ingrid Solberg: …" with names and corrections applied. Its named is true when a person or a calendar event gave it its title, and false while its title is only a stand-in (the default, or one guessed from the app or from what was said). The notepad is what people jotted down during the meeting; the notes are its written-up summary, with their revision for meeting_notes_save. Long notes or a long notepad end with a mark saying how much is not shown; pass notesFrom or notepadFrom to read on from that character. Long transcripts come in parts: pass nextCursor to continue, or from and to (such as "12:00" and "1:05:00") to read one stretch. While a meeting is still being recorded, the lines are its rough live preview if one is on. Images people added at a moment (screenshots and photos) show as lines like "[12:40] Image 2: screenshot of Safari, …"; pass images true to also get those pictures, each with the text of the window it shows. Link a meeting for the person as [its title](meeting:<id>).',
-      inputSchema: {
-        meetingId: z.uuid().describe("A meeting id from meetings_search."),
-        from: z
-          .string()
-          .max(12)
-          .optional()
-          .describe('Start of the stretch to read, as "m:ss" or "h:mm:ss".'),
-        to: z.string().max(12).optional().describe('End of the stretch, as "m:ss" or "h:mm:ss".'),
-        versionId: z
-          .uuid()
-          .optional()
-          .describe("An earlier transcript version to read instead of the current one."),
-        cursor: z
-          .string()
-          .max(64)
-          .optional()
-          .describe("nextCursor from the previous part; from is then not needed."),
-        maxChars: z
-          .number()
-          .int()
-          .min(1_000)
-          .max(MEETING_READ_MAX_CHARS)
-          .default(MEETING_READ_DEFAULT_CHARS),
-        images: z
-          .boolean()
-          .default(false)
-          .describe(
-            `Also return the pictures of the images in what this call reads (at most ${MEETING_READ_IMAGE_LIMIT}), each with its window's text. A picture costs about 1,000 to 2,000 tokens.`,
-          ),
-        notesFrom: z
-          .number()
-          .int()
-          .min(0)
-          .optional()
-          .describe(
-            "Read only the notes, from this character on (the number in their cut mark), with their revision.",
-          ),
-        notepadFrom: z
-          .number()
-          .int()
-          .min(0)
-          .optional()
-          .describe("Read only the notepad, from this character on (the number in its cut mark)."),
-      },
+      inputSchema: meetingReadInput,
     },
     async (request) => {
       const cursor = request.cursor ? decodeCursor(request.cursor) : undefined;
@@ -714,51 +827,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     {
       description:
         "Save a meeting's notes: its written-up summary, decisions and action items in Markdown, shown on the meeting page to everyone who can see the meeting. Pass notes to replace them as a whole, or edits to change only parts of them and keep the rest as it is, which is how to add to or fix notes someone already wrote. Read the meeting with meeting_read first and pass the notes' revision as expectedRevision (0 when it has none), so edits someone made meanwhile are not overwritten. The notepad people wrote during the meeting is never changed. Pass title to name the meeting after what it was about; it is used only while nobody gave the meeting a name and no calendar event named it.",
-      inputSchema: {
-        meetingId: z.uuid().describe("A meeting id from meetings_search."),
-        notes: z
-          .string()
-          .min(1)
-          .max(RECORDING_NOTE_MAX_BYTES)
-          .optional()
-          .describe("The complete notes, in Markdown. Give notes or edits, not both."),
-        edits: z
-          .array(
-            z.object({
-              oldText: z
-                .string()
-                .min(1)
-                .max(RECORDING_NOTE_MAX_BYTES)
-                .describe(
-                  "Exact text from the notes as they are now, occurring exactly once; include enough of it to be unique.",
-                ),
-              newText: z
-                .string()
-                .max(RECORDING_NOTE_MAX_BYTES)
-                .describe(
-                  "What replaces it: to add after a line, repeat that line and append; empty removes it.",
-                ),
-            }),
-          )
-          .min(1)
-          .max(50)
-          .optional()
-          .describe(
-            "Changes to make in order, each to the notes as the changes before it left them. If one doesn't fit, nothing is saved.",
-          ),
-        expectedRevision: z
-          .number()
-          .int()
-          .min(0)
-          .describe("The notes' revision from meeting_read, or 0 when it showed none."),
-        title: z
-          .string()
-          .max(1_000)
-          .optional()
-          .describe(
-            'A short name for the meeting saying what it was about, in the language it was held in, such as "Q3 pricing review with Acme". Kept only while the meeting has no name from a person or a calendar event.',
-          ),
-      },
+      inputSchema: meetingNotesSaveInput,
     },
     async (request) => {
       if ((request.notes === undefined) === (request.edits === undefined)) {
@@ -872,75 +941,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     {
       description:
         "Change a meeting for the person you act for, as they could on its page: rename it, share it with this workspace or make it Only me, name its speakers, or correct misheard words in its transcript. Everyone who can see the meeting sees the change at once. Only the person who recorded a meeting can share it or make it Only me; meeting_read's recordedByYou says whether they did. A word correction changes only those words in that one line, never its speaker or the notes, and correcting them back restores what was transcribed.",
-      inputSchema: {
-        meetingId: z.uuid().describe("A meeting id from meetings_search."),
-        title: z
-          .string()
-          .max(300)
-          .optional()
-          .describe(
-            "The meeting's new name, given by the person. It replaces any name from a calendar event or the conversation.",
-          ),
-        visibility: z
-          .enum(["workspace", "only_me"])
-          .optional()
-          .describe(
-            '"workspace" shares it with everyone in this workspace; "only_me" makes it visible only to the person who recorded it.',
-          ),
-        speakers: z
-          .array(
-            z.union([
-              z.object({
-                label: z.string().min(1).max(128),
-                name: z.string().min(1).max(200),
-              }),
-              z.object({
-                label: z.string().min(1).max(128),
-                personId: z.uuid(),
-              }),
-            ]),
-          )
-          .min(1)
-          .max(64)
-          .optional()
-          .describe(
-            "Speakers to name, by the label meeting_read gave: { label, name } for a plain name, or { label, personId } for a person from the workspace. Naming a suggested speaker confirms the suggestion. A name that matches exactly one person in the workspace's people directory is linked to that person.",
-          ),
-        corrections: z
-          .array(
-            z.object({
-              at: z
-                .string()
-                .max(12)
-                .describe('The stamp of the line as meeting_read shows it, such as "12:31".'),
-              words: z
-                .string()
-                .min(1)
-                .max(1_000)
-                .describe(
-                  "The words to correct, exactly as the line reads now; they must occur in it once.",
-                ),
-              correction: z
-                .string()
-                .max(1_000)
-                .describe("What they should say; empty removes them."),
-            }),
-          )
-          .min(1)
-          .max(20)
-          .optional()
-          .describe(
-            "Misheard words to correct in the current transcript, each in the line at its stamp. All are saved or none: words not found once in the line, or changed by someone since, are refused with the line as it reads now.",
-          ),
-        transcriptVersion: z
-          .number()
-          .int()
-          .min(1)
-          .optional()
-          .describe(
-            "The transcript's version from meeting_read, required with corrections; they are refused when the meeting's transcript is no longer that version.",
-          ),
-      },
+      inputSchema: meetingUpdateInput,
     },
     async (request) => {
       const title = request.title?.replace(/\s+/gu, " ").trim();
