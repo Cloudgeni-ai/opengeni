@@ -1,5 +1,7 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, not, sql, type SQL } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
+import { withSessionRlsActorContext } from "./database/actor-context";
+import { othersPrivateSlackChatSql } from "./sessions/private-slack";
 import { anyOf } from "./sql-arrays";
 import * as schema from "./schema";
 
@@ -478,13 +480,46 @@ export async function getSessionInboxRecipient(
   });
 }
 
-/** Titles of sessions in one workspace, read under that workspace's context. */
+/**
+ * Titles of sessions in one workspace, read under that workspace's context.
+ * Pass the person the titles are shown to: sessions they cannot open (one its
+ * owner has since made private, somebody else's private Slack chat) are then
+ * absent from the result.
+ */
 export async function getSessionTitles(
   db: Database,
   workspaceId: string,
   sessionIds: readonly string[],
+  viewerSubjectId?: string,
 ): Promise<Map<string, string | null>> {
   if (sessionIds.length === 0) return new Map();
+  if (viewerSubjectId !== undefined) {
+    return await withSessionRlsActorContext({ subjectId: viewerSubjectId }, () =>
+      readSessionTitles(
+        db,
+        workspaceId,
+        sessionIds,
+        not(
+          othersPrivateSlackChatSql(
+            {
+              workspaceId: sql`${schema.sessions.workspaceId}`,
+              rootSessionId: sql`${schema.sessions.rootSessionId}`,
+            },
+            { subjectId: viewerSubjectId },
+          ),
+        ),
+      ),
+    );
+  }
+  return await readSessionTitles(db, workspaceId, sessionIds);
+}
+
+async function readSessionTitles(
+  db: Database,
+  workspaceId: string,
+  sessionIds: readonly string[],
+  visible?: SQL,
+): Promise<Map<string, string | null>> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const rows = await scopedDb
       .select({ id: schema.sessions.id, title: schema.sessions.title })
@@ -493,6 +528,7 @@ export async function getSessionTitles(
         and(
           eq(schema.sessions.workspaceId, workspaceId),
           anyOf(schema.sessions.id, [...sessionIds]),
+          visible,
         ),
       );
     return new Map(rows.map((row) => [row.id, row.title]));
