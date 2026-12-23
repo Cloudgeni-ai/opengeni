@@ -13,7 +13,9 @@
 -- Both rules hold here for every release's write. The current release already
 -- leaves these runs out by itself, so neither trigger changes what it writes.
 -- The triggers are SECURITY INVOKER, read only what the writing statement
--- could read under its own row security, and never fail the write.
+-- could read under its own row security, and never fail the write. JIT is off:
+-- row security inflates the cost estimate, and compiling would take far longer
+-- than the few index reads.
 
 -- A review that would tell the owner about a streak stays clear when, without
 -- the replaced runs, too few failed or skipped runs are left to tell them
@@ -25,6 +27,7 @@
 CREATE OR REPLACE FUNCTION opengeni_private.blocker_review_leaves_out_replaced_runs_v1() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path FROM CURRENT
+    SET jit TO 'off'
     AS $$
 DECLARE
   v_replaced bigint;
@@ -92,6 +95,7 @@ END $$;
 CREATE OR REPLACE FUNCTION opengeni_private.slack_delivery_stays_open_for_newer_run_v1() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path FROM CURRENT
+    SET jit TO 'off'
     AS $$
 DECLARE
   v_replaced bigint;
