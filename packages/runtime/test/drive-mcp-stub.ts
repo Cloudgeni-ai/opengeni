@@ -124,6 +124,7 @@ export function startStubDriveServer(
       return await fetch(new URL(`${url.pathname}${url.search}`, server.url), {
         method: request.method,
         headers: request.headers,
+        signal: request.signal,
         ...(request.body ? { body: await request.arrayBuffer() } : {}),
       });
     },

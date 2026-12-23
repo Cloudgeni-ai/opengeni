@@ -402,7 +402,17 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
     }
     return {
       ...(response.ok ? {} : { isError: true }),
-      content: [{ type: "text", text: JSON.stringify(payload) }],
+      content: [
+        { type: "text", text: JSON.stringify(payload) },
+        ...(sent.renewedForNextCall
+          ? [
+              {
+                type: "text" as const,
+                text: "The Google Drive sign-in has been renewed. Check whether the change was made, and try again if not.",
+              },
+            ]
+          : []),
+      ],
       structuredContent: payload,
     };
   }
@@ -416,7 +426,11 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
     call: DriveCall,
     url: URL,
     request: RequestInit,
-  ): Promise<{ response: Response; credential: OkCredential } | null> {
+  ): Promise<{
+    response: Response;
+    credential: OkCredential;
+    renewedForNextCall?: boolean;
+  } | null> {
     const credential = await this.resolve(call.toolName, url);
     if (credential.status === "auth_needed") return null;
     call.signal?.throwIfAborted();
@@ -424,11 +438,17 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
     if (response.status !== 401 || call.renewed) return { response, credential };
     call.renewed = true;
     if (!call.replaySafe) {
-      if (call.signal?.aborted) return { response, credential };
+      // Read first: the request's time limit or a cancel during the refresh
+      // would otherwise lose Google's answer.
+      const body = await readBoundedBytes(response, 8 * 1024 * 1024).catch(() => null);
+      const answer = {
+        response: new Response(body && new Uint8Array(body), { status: 401 }),
+        credential,
+      };
+      if (call.signal?.aborted) return answer;
       const renewed = await this.resolve(call.toolName, url, true).catch(() => null);
-      if (renewed?.status !== "auth_needed") return { response, credential };
-      await response.body?.cancel().catch(() => undefined);
-      return null;
+      if (renewed?.status === "auth_needed") return null;
+      return { ...answer, renewedForNextCall: renewed !== null };
     }
     await response.body?.cancel().catch(() => undefined);
     call.signal?.throwIfAborted();
@@ -671,8 +691,8 @@ async function collectPermissions(
     )
       return incomplete();
     permissions = all;
-    if (typeof next !== "string" || !next) return jsonResult({ permissions });
-    if (seen.has(next)) return incomplete();
+    if (!next) return jsonResult({ permissions });
+    if (typeof next !== "string" || seen.has(next)) return incomplete();
     seen.add(next);
     pageToken = next;
   }

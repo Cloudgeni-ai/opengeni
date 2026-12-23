@@ -7,7 +7,7 @@ import {
   type ResolveConnectionCredentialInput,
   type ResolveConnectionCredentialResult,
 } from "../src/index";
-import { OFFICIAL_DRIVE_MCP_URL } from "../src/drive-mcp";
+import { DriveMcpServer, OFFICIAL_DRIVE_MCP_URL } from "../src/drive-mcp";
 import { documentedDriveTools, startStubDriveServer, STUB_NANGO_URL } from "./drive-mcp-stub";
 
 const cleanups: (() => unknown)[] = [];
@@ -27,7 +27,7 @@ type Options = {
   /** The sign-in Google accepts; a forced refresh hands out "Bearer fresh". */
   accepted?: string;
   /** What a forced refresh gives instead. */
-  refreshed?: () => ResolveConnectionCredentialResult;
+  refreshed?: () => ResolveConnectionCredentialResult | Promise<ResolveConnectionCredentialResult>;
 };
 
 const unauthorized = () =>
@@ -165,6 +165,7 @@ test("a refused write is never sent again, and the next one uses the renewed sig
   const refused = await drive.call("trash_file", { fileId: "f1" });
   expect(refused.isError).toBe(true);
   expect(refused.structuredContent).toMatchObject({ error: { code: 401 } });
+  expect(refused.content[1]!.text).toContain("sign-in has been renewed");
   expect(drive.sent).toHaveLength(1);
   expect(drive.refreshes()).toEqual([false, true]);
   expect((await drive.call("trash_file", { fileId: "f1" })).isError).toBeFalsy();
@@ -184,6 +185,26 @@ test("a write keeps Google's answer when access ends during the refresh", async 
     }),
   });
   const refused = await drive.call("trash_file", { fileId: "f1" });
+  expect(refused.structuredContent).toMatchObject({ error: { code: 401 } });
+  expect(refused.content).toHaveLength(1);
+  expect(drive.sent).toHaveLength(1);
+});
+
+test("a refused write keeps Google's answer when the request ends during the refresh", async () => {
+  const controller = new AbortController();
+  const drive = await driveTurn({
+    refreshed: async () => {
+      controller.abort();
+      await Bun.sleep(20);
+      return {
+        status: "ok",
+        connectionId: "drive-connection",
+        headers: { authorization: "Bearer fresh" },
+      };
+    },
+  });
+  const refused = await drive.call("trash_file", { fileId: "f1" }, controller.signal);
+  expect(refused.isError).toBe(true);
   expect(refused.structuredContent).toMatchObject({ error: { code: 401 } });
   expect(drive.sent).toHaveLength(1);
 });
@@ -212,6 +233,40 @@ test("a refresh that lands on another account sends nothing with it", async () =
   });
   expect((await drive.call("get_changes_start_token", {})).isError).toBe(true);
   expect(drive.sent).toHaveLength(1);
+
+  // The bridge refuses it itself too, where no caller tracks the connection.
+  const sent: (string | null)[] = [];
+  const bridge = new DriveMcpServer(
+    {
+      url: OFFICIAL_DRIVE_MCP_URL,
+      connectionRef: {
+        providerDomain: nangoProviderDomain("google-drive"),
+        kind: "oauth2",
+        subjectScope: "subject",
+      },
+    },
+    {
+      workspaceId: "ws_1",
+      subjectId: "user:a",
+      serverId: "drive",
+      resolveCredential: async ({ forceRefresh }) => ({
+        status: "ok",
+        connectionId: forceRefresh ? "other-connection" : "drive-connection",
+        headers: { authorization: forceRefresh ? "Bearer fresh" : "Bearer stale" },
+      }),
+      fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+        sent.push(new Headers(init?.headers).get("authorization"));
+        return unauthorized();
+      }) as typeof fetch,
+      createRemoteServer: () => {
+        throw new Error("not used");
+      },
+    },
+  );
+  await expect(bridge.callToolResult("get_changes_start_token", {})).rejects.toThrow(
+    "account changed",
+  );
+  expect(sent).toEqual(["Bearer stale"]);
 });
 
 test("a call cancelled during the refresh is not sent again", async () => {
@@ -332,4 +387,28 @@ test("a page token Google repeats ends the list as incomplete", async () => {
   expect(result.structuredContent.incomplete).toBe(true);
   expect(permissions).toHaveLength(200);
   expect(drive.sent).toHaveLength(3);
+});
+
+test("a page token that is not text ends the list as incomplete", async () => {
+  for (const token of [5, true, {}]) {
+    const { result, permissions } = await listAccess(
+      permissionPages(3, () => token as unknown as string),
+    );
+    expect(result.structuredContent.incomplete).toBe(true);
+    expect(permissions).toHaveLength(100);
+  }
+});
+
+test("a sign-in refused again on a later page is Google's answer, after one refresh", async () => {
+  const pages = permissionPages(3);
+  const drive = await driveTurn({
+    nango: true,
+    rest: (request, url) =>
+      url.searchParams.has("pageToken") ? unauthorized() : pages(request, url),
+  });
+  const result = await drive.call("get_file_permissions", { fileId: "f1" });
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent).toMatchObject({ error: { code: 401 } });
+  expect(drive.sent).toHaveLength(3);
+  expect(drive.refreshes()).toEqual([false, true, false]);
 });
