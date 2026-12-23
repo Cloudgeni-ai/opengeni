@@ -1,16 +1,11 @@
 export { knowledgeIndexChunks } from "./knowledge-index";
 export type { KnowledgeIndexChunk } from "./knowledge-index";
-export { projectKnowledgeRecord } from "./knowledge-projection";
 export {
   withEmbeddingUsageSink,
   type EmbeddingRequestUsage,
   type EmbeddingUsageSink,
 } from "./embedding-usage";
-export {
-  resolveDocumentAuthority,
-  resolveEffectiveDocumentAccess,
-  canViewDocument,
-} from "./access";
+export { resolveDocumentAuthority, canViewDocument } from "./access";
 export * from "./authority-reclassification";
 export * from "./bases";
 export {
@@ -29,21 +24,9 @@ export {
   documentOpenAIEmbeddingConfig,
   deterministicEmbedding,
 } from "./embedding";
-export * from "./index-listing";
 export { getDocumentForIndexing, indexDocumentNow } from "./indexing";
-export * from "./inventory";
-export * from "./knowledge-browse";
-export { getEffectiveKnowledgeRecord } from "./knowledge-records";
-export * from "./knowledge-search";
 export * from "./limits";
 export * from "./parsing";
-export {
-  searchDocuments,
-  type DocumentCandidateRelevanceFloor,
-  selectDocumentSearchCandidateWindow,
-  searchEffectiveDocuments,
-  getDocumentChunk,
-} from "./search";
 export * from "./services";
 export type {
   ParsedDocument,
@@ -60,14 +43,4 @@ export type {
   ReclassifyDocumentAuthorityInput,
   RunDocumentDefaultCollectionBackfillInput,
   DocumentMigrationAuditInput,
-  AgentDocumentAuthorityContext,
-  DocumentInventoryStatusCounts,
-  DocumentInventorySourceKindCounts,
-  DocumentInventoryAuthorityKindCounts,
-  DocumentInventory,
-  DocumentInventoryInput,
-  DocumentSearchInput,
-  EffectiveDocumentSearchInput,
-  ListEffectiveIndexedDocumentsInput,
-  EffectiveKnowledgeBrowseInput,
 } from "./types";

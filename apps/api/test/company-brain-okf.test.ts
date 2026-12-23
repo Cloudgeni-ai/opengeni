@@ -11,7 +11,6 @@ import {
 import {
   boundCompanyBrainGuidanceEntries,
   createCompanyBrainOkfPackage,
-  parseCompanyBrainOkf,
   serializeCompanyBrainOkf,
 } from "../src/company-brain-okf";
 
@@ -94,6 +93,13 @@ function makePackage(knowledge = unavailableKnowledge()) {
     },
     knowledge,
   });
+}
+
+/** The package a reader finds in the one fenced YAML block, which must end the document. */
+function parseCompanyBrainOkf(markdown: string): unknown {
+  const payload = /```yaml\n(.*)\n```\s*$/s.exec(markdown)?.[1];
+  if (!payload) throw new Error("Company Brain OKF payload is missing");
+  return CompanyBrainOkfPackage.parse(JSON.parse(payload));
 }
 
 describe("Company Brain OKF package", () => {

@@ -114,7 +114,6 @@ test("full history reads never return an oversized legacy row whole", async () =
     insert into session_events (account_id, workspace_id, session_id, sequence, type, payload)
     values (${grant.accountId}, ${grant.workspaceId}, ${session.id}, 2, 'agent.message.completed',
       jsonb_build_object('text', 'after the big one'))`;
-  await shared.admin`update sessions set last_sequence = 2 where id = ${session.id}`;
   const [{ bytes } = { bytes: 0 }] = await shared.admin<{ bytes: number }[]>`
     select octet_length(payload::text) as bytes from session_events
     where session_id = ${session.id} and sequence = 1`;

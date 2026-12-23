@@ -28,6 +28,7 @@ import {
   disconnectAuditActor,
   stampActionAuditProvenance,
 } from "../src/http/disconnect-audit-actor";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* Every successful disconnect of a model subscription or a connector writes
    one audit_events row naming who did it, when, what, where and through which
@@ -93,6 +94,7 @@ async function signedInPerson(): Promise<Person> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ name: "Ada Admin", email, password }),
   });
+  await settleDeferredManagedAuthEmails();
   await shared.admin`update auth_users set email_verified = true where email = ${email}`;
   const signin = await app.request("/v1/auth/sign-in/email", {
     method: "POST",
