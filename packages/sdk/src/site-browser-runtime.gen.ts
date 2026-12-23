@@ -8827,7 +8827,7 @@ export const SITE_BROWSER_RUNTIME: string = [
   "...response,projection:\"summary\",pinned:response.pinned.map(sessionListEntry),sessions:response.sessions.map(sessionListEntry)}",
   "}",
   "async listProjectChats(workspaceId,options){",
-  "let channelIds=[...new Set(options.channelIds)],projects=[];",
+  "let channelIds=[...new Set(options.channelIds.map((id)=>id.toLowerCase()))],projects=[];",
   "for(let start=0;",
   "start<channelIds.length;",
   "start+=PROJECT_CHATS_MAX_PROJECTS){",
