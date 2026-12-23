@@ -228,8 +228,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * notice about one; until both are granted, nobody is told.
  * 2127 withholds the due list that also names automations with a held event;
  * until it is granted, the dispatcher uses the first version.
- * 2143 withholds queueing phone alerts about decision cards; until it is
- * granted, a card alerts no phone.
+ * 2143 withheld queueing phone alerts about decision cards and 2164 grants it.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -248,7 +247,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "list_due_event_trigger_tasks_v2(integer)",
-  "sync_decision_card_pushes_v1(uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**

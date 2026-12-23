@@ -438,7 +438,8 @@ archived by a person qualifies when all of these hold for the idle period:
   sessions;
 - it is not marked keep-live, is not an imported archive, and has no session
   wait;
-- it has no pending human input request, active goal, pending machine input
+- it has no pending human input request, waiting
+  [decision card](decision-cards.md), active goal, pending machine input
   that can start a turn, inbound outbox delivery, running background command,
   scheduled task that reuses it, or site-authentication maintenance binding.
   A finished background command's pending result does not block: without a

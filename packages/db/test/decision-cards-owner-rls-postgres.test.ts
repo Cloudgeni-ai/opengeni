@@ -124,17 +124,52 @@ describe("row security also binds the tables' owner", () => {
   });
 });
 
+test("the idle archive leaves a chat alone while a card in it waits, a private one too", async () => {
+  const { scope, chat, post, settle } = await decisionCardFixture(app.db, owned!.admin);
+  const [asks, quiet] = [await chat("user_private"), await chat("user_private")];
+  const { cardId } = await post(asks.id, "Ship 2.4 now?");
+  await owned!.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set created_at = now() - interval '40 days', status = 'idle'
+      where workspace_id = ${scope.workspaceId}`;
+    await tx`update session_turns set created_at = now() - interval '40 days',
+        updated_at = now() - interval '40 days', status = 'completed'
+      where workspace_id = ${scope.workspaceId}`;
+  });
+  const candidates = async () => {
+    const listed = await rawRows<{ session_id: string }>(
+      app.db,
+      sql`select session_id from opengeni_private.session_archive_candidates(3600, 100)
+        where workspace_id = ${scope.workspaceId}`,
+    );
+    // The archiver checks each chat once more under its lock.
+    const [again] = await rawRows<{ listed: boolean }>(
+      app.db,
+      sql`select exists (
+        select 1 from opengeni_private.session_archive_candidates(3600, 1, ${asks.id})) as listed`,
+    );
+    return { all: new Set(listed.map((row) => row.session_id)), asks: again!.listed };
+  };
+  expect(await candidates()).toEqual({ all: new Set([quiet.id]), asks: false });
+  await settle(cardId);
+  expect(await candidates()).toEqual({ all: new Set([quiet.id, asks.id]), asks: true });
+});
+
 const SYNC = "opengeni_private.sync_decision_card_pushes_v1(uuid)";
 
 describe("the phone alert", () => {
-  test("waits for the grant a later release brings", async () => {
+  test("stays silent, and says so, while the runtime may not queue it", async () => {
     const ada = await signedInOnPhone();
     const { chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat();
-    const { cardId, alerted } = await post(session.id, "Ship 2.4 now?");
-    expect(alerted).toEqual([]);
-    expect(await pushes(cardId)).toEqual([]);
-    await owned!.admin.unsafe(`grant execute on function ${SYNC} to opengeni_app`);
+    await owned!.admin.unsafe(`revoke execute on function ${SYNC} from opengeni_app`);
+    try {
+      const { cardId, alerted } = await post(session.id, "Ship 2.4 now?");
+      expect(alerted).toEqual([]);
+      expect(await pushes(cardId)).toEqual([]);
+    } finally {
+      await owned!.admin.unsafe(`grant execute on function ${SYNC} to opengeni_app`);
+    }
   });
 
   test("is never queued or dropped by someone who can't see the chat", async () => {
