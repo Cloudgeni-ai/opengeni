@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { compileOpenApiRevision, directIntegrationTransport, invokeOpenApiOperation } from "../src";
+import { buildSchema, introspectionFromSchema } from "graphql";
+import {
+  compileGraphqlRevision,
+  compileOpenApiRevision,
+  directIntegrationTransport,
+  invokeGraphqlOperation,
+  invokeOpenApiOperation,
+} from "../src";
 
 const revision = compileOpenApiRevision(
   {
@@ -91,9 +98,42 @@ describe("an API integration's response body", () => {
     expect(await outcome("orders_create", html(201))).toBe("unknown");
     expect(await outcome("orders_create", html(502))).toBe("unknown");
     expect(await outcome("orders_create", html(400))).toBe("failed");
+    expect(await outcome("orders_create", html(408))).toBe("unknown");
     expect(await outcome("orders_list", html(200))).toBe("failed");
     const broken = () => new Response(body(["{"], "break"), { headers: JSON_TYPE });
     expect(await outcome("orders_create", broken())).toBe("unknown");
     expect(await outcome("orders_list", broken())).toBe("failed");
+  });
+
+  test("that is too large leaves a GraphQL change unconfirmed", async () => {
+    const endpoint = "https://graphql.example.com/api";
+    const graphql = compileGraphqlRevision(
+      introspectionFromSchema(
+        buildSchema("type Query { order: String } type Mutation { createOrder: String }"),
+      ),
+      { definitionId: "orders-graphql", endpoint },
+    );
+    const call = (toolId: string) =>
+      invokeGraphqlOperation(
+        {
+          revision: graphql,
+          endpoint,
+          authority: { accountId: "account-1", workspaceId: "workspace-1" },
+          transport: directIntegrationTransport(async () =>
+            Response.json({ data: "x".repeat(200) }),
+          ),
+          maxResponseBytes: 100,
+        },
+        toolId,
+        {},
+      );
+    await expect(call("mutation_createorder")).rejects.toMatchObject({
+      code: "response_too_large",
+      outcome: "unknown",
+    });
+    await expect(call("query_order")).rejects.toMatchObject({
+      code: "response_too_large",
+      outcome: "failed",
+    });
   });
 });

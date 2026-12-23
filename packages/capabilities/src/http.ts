@@ -174,9 +174,10 @@ export async function readIntegrationResponse(
 /**
  * What an answer whose body can't be read says about the call. A change the
  * provider did not refuse may have been made, so it must not look repeatable.
+ * A 408 is no refusal: a gateway also sends it after passing the change on.
  */
 function unreadableOutcome(response: Response, call: IntegrationCallRead): "failed" | "unknown" {
-  const refused = response.status >= 400 && response.status < 500;
+  const refused = response.status >= 400 && response.status < 500 && response.status !== 408;
   return call.mutates && !refused ? "unknown" : "failed";
 }
 
@@ -209,7 +210,15 @@ async function readCallBody(
       { signal: call.signal ? AbortSignal.any([call.signal, stalled.signal]) : stalled.signal },
     );
   } catch (error) {
-    if (error instanceof ResponseBodyLimitError) throw error;
+    if (error instanceof ResponseBodyLimitError) {
+      throw new IntegrationInvocationError(
+        "response_too_large",
+        `The provider's response is larger than the ${error.maxBytes}-byte limit; ask for less, for example a smaller page or fewer fields`,
+        unreadableOutcome(response, call),
+        false,
+        response.status,
+      );
+    }
     const timedOut = stalled.signal.aborted && !call.signal?.aborted;
     throw new IntegrationInvocationError(
       timedOut ? "request_timeout" : "request_failed",

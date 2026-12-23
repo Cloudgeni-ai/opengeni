@@ -42,6 +42,7 @@ import {
   GmailRestInputError,
   GmailRestOutcomeUnknownError,
   GmailRestProviderError,
+  gmailOutcomeUncertain,
   gmailProviderError,
   gmailProviderReason,
   gmailRetryAfter,
@@ -389,7 +390,9 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       )
         throw error;
       const refused =
-        error instanceof GmailRestProviderError && error.status !== undefined && error.status < 500;
+        error instanceof GmailRestProviderError &&
+        error.status !== undefined &&
+        !gmailOutcomeUncertain(error.status);
       if (requestContext.mutationSubmitted && !refused)
         throw new GmailRestOutcomeUnknownError(
           "Gmail mutation was submitted but its result could not be delivered; outcome is uncertain",
@@ -1597,7 +1600,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     ).catch((error) => {
       // A refusal stays one when its body is not JSON, as Google's front end
       // answers in HTML: the change did not happen.
-      if (!replaySafe && (response.ok || response.status >= 500))
+      if (!replaySafe && (response.ok || gmailOutcomeUncertain(response.status)))
         throw new GmailRestOutcomeUnknownError(
           `Gmail mutation returned an unreadable response (${response.status}); outcome is uncertain`,
         );
@@ -1611,7 +1614,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       );
     });
     if (!response.ok) {
-      if (!replaySafe && response.status >= 500)
+      if (!replaySafe && gmailOutcomeUncertain(response.status))
         throw new GmailRestOutcomeUnknownError(
           `Gmail mutation returned ${response.status}; outcome is uncertain`,
         );

@@ -797,8 +797,9 @@ async function socialTokenRequest(
       reason,
     );
   }
-  const expiresIn =
-    typeof payload.expires_in === "number" ? payload.expires_in : Number(payload.expires_in);
+  // Capped at 100 years: past what a date can hold this would throw after the
+  // provider had already replaced the refresh token.
+  const expiresIn = Math.min(Number(payload.expires_in), 100 * 365 * 24 * 60 * 60);
   return {
     accessToken,
     tokenType: typeof payload.token_type === "string" ? payload.token_type : "Bearer",

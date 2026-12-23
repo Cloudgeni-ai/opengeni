@@ -69,4 +69,11 @@ describe("the expiry recorded after a refresh", () => {
     expect(refreshed.expiresAt).toEqual(ahead);
     expect(refreshed.credential.expires_at).toBe(ahead.toISOString());
   });
+
+  test("a lifetime no date can hold still saves the replaced refresh token", async () => {
+    const endless = { expires_in: 1e15, refresh_token_expires_in: 1e15 };
+    const refreshed = await refresh(endless, past());
+    expect(refreshed.expiresAt!.getTime()).toBeGreaterThan(Date.now());
+    expect(refreshed.credential.refresh_token).toBe("refresh-next");
+  });
 });

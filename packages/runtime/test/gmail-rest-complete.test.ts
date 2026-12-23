@@ -311,7 +311,15 @@ describe("Gmail complete mailbox operations", () => {
     expect(refused.outcome).toBe("not_executed");
     expect(JSON.stringify(refused.result)).toContain("rate_limited");
     expect((await send(502)).outcome).toBe("uncertain");
+    expect((await send(408)).outcome).toBe("uncertain");
     expect((await send(200)).outcome).toBe("uncertain");
+  });
+
+  test("a change answered with a JSON 408 stays uncertain", async () => {
+    const server = make(async () => Response.json({ error: { code: 408 } }, { status: 408 }));
+    await expect(
+      server.callToolResult("send_message", { to: ["a@example.test"], subject: "s", body: "b" }),
+    ).rejects.toMatchObject({ connectorActionOutcome: "uncertain" });
   });
 
   test("a reply in a long conversation references its first and newest messages", async () => {
