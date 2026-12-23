@@ -1618,6 +1618,13 @@ own things: `connections:personal` (their own connected accounts) and
 `secrets:use`, to the names a stored custom set may hold; no stored set
 changes.
 
+Organization keys, personal keys, MCP connections and trusted issuers store what
+was chosen, without a narrow name that a broad one in the same set includes;
+`readStoredOrganizationAccessPolicy` adds it when the row is read, and ignores a
+name it doesn't know. An older release refuses a set with an unknown name, and
+during a rollout it reads the same rows. A set where a narrow name was chosen
+without its broad one does store that name.
+
 #### What a turn may do for its person
 
 A chat keeps the permission set it started with (`firstPartyMcpPermissions`,
@@ -1631,6 +1638,19 @@ gives nobody a permission they lack.
 - The person is the turn's initiating human, or the subject that started it.
   Their workspace membership is read in the same statement that proves the
   attempt is live, so the check adds no read to a call.
+- A person who has left the workspace holds nothing: removed from it, or
+  suspended or offboarded by the organization (`namedSubjectLeftWorkspace`, the
+  same rule that stops their own work). The organization's record of a person is
+  never deleted while the organization exists, so somebody who left can't be
+  mistaken for one of the two people below who never had a membership.
+- Two people have no membership and keep the chat's own permissions: an external
+  user in their own Personal workspace, and a person known only from a host's
+  signed token, whose access that host decides.
+- A child chat or schedule that an agent makes inherits the agent's own
+  permissions, not the person's limit of that moment (`permissionsToHandOn`).
+  The limit applies again at each call the child or the run makes, so access
+  that is given back works there too. Permissions the agent names itself are
+  still checked against what the person may do now.
 - A refused call does nothing and answers with one sentence naming what the
   person may not do and that a workspace admin can change it.
 - `goal_complete`, `goal_pause` and `wait_for_input` always work, so a chat can

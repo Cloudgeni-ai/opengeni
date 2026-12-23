@@ -47,6 +47,7 @@ import {
   isDeveloperSetupAuthorization,
   isDeveloperSetupGrant,
   requireAgentOrganizationPermissionsHeld,
+  permissionsToHandOn,
   requireExplicitPermissionDelegation,
 } from "../../access";
 import { prepareExternalLinkTaskAdmission } from "../../application/external-link-work-admission";
@@ -822,12 +823,17 @@ export async function frozenScheduledTaskCreatorPolicy(input: {
   const firstPartyMcpTools = Array.isArray(signedSelection)
     ? currentSelection.filter((name) => signedSelection.includes(name))
     : currentSelection;
+  // Each run is limited to what its person may do then, so the schedule keeps
+  // the agent's own permissions. An agent never makes a schedule that runs
+  // without its person (`requireScheduledTaskWorkspaceRunAuthor`).
+  const handedOn = permissionsToHandOn(input.grant);
   const firstPartyMcpPermissions = (
     session.firstPartyMcpPermissions ?? [...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS]
-  ).filter((permission) =>
-    hasPermission(input.grant.permissions, permission, input.grant.permissionMode),
+  ).filter((permission) => hasPermission(handedOn, permission, input.grant.permissionMode));
+  requireExplicitPermissionDelegation(
+    { permissions: handedOn, permissionMode: input.grant.permissionMode },
+    firstPartyMcpPermissions,
   );
-  requireExplicitPermissionDelegation(input.grant, firstPartyMcpPermissions);
   if (firstPartyMcpPermissions.length === 0) {
     throw new HTTPException(403, {
       message:

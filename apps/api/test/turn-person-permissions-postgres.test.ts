@@ -17,15 +17,20 @@ import {
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import {
+  acceptOrganizationInvitation,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createApiKey,
   createDb,
+  createOrganizationInvitation,
   createSession,
   createVault,
   type Database,
+  ensureExternalIdentity,
   ensureManagedAccessForUser,
   initializeSessionStartAtomically,
+  removeWorkspaceMember,
+  updateOrganizationMember,
 } from "@opengeni/db";
 import * as schema from "@opengeni/db/schema";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -124,6 +129,8 @@ async function signedUpPerson(userId: string) {
 /** A live turn that works for `initiator`, and its agent's own credential. */
 async function turnFor(input: {
   initiator?: TurnInitiator;
+  /** Where the chat is; left out, a workspace of its own. */
+  place?: { accountId: string; workspaceId: string };
   /** What the person's membership says; left out, there is no such membership. */
   permissions?: Permission[];
   /** What the chat itself was given. */
@@ -131,7 +138,7 @@ async function turnFor(input: {
 }) {
   const suffix = crypto.randomUUID();
   const { initiator, accountId, workspaceId } = input.initiator
-    ? { initiator: input.initiator, ...(await hostWorkspace(suffix)) }
+    ? { initiator: input.initiator, ...(input.place ?? (await hostWorkspace(suffix))) }
     : await signedUpPerson(suffix);
   const setPermissions = async (permissions: Permission[]) => {
     await shared.admin`
@@ -215,7 +222,12 @@ async function agentOfChat(input: {
     settings,
     db,
     bus: new MemoryEventBus(),
-    workflowClient: {} as SessionWorkflowClient,
+    workflowClient: {
+      signalUserMessage: async () => {},
+      startSessionWorkflow: async () => {},
+      wakeSessionWorkflow: async () => {},
+      requestSessionWorkflowWakeDispatch: async () => {},
+    } as unknown as SessionWorkflowClient,
     sessionAuthorization: null,
   });
   // What a long response reads when it asks again who it is answering.
@@ -385,6 +397,77 @@ describe("the person a turn works for loses a permission", () => {
         saveTo: "workspace",
       }),
     ).toEqual({ isError: true, text: refusal("change secrets") });
+  });
+});
+
+describe("a child chat the agent starts", () => {
+  /** The child of this turn's chat, as its own agent. */
+  async function childOf(turn: Awaited<ReturnType<typeof turnFor>>) {
+    const created = await turn.call("session_create", {
+      initialMessage: "Help with this",
+      sandboxBackend: "none",
+    });
+    expect(created).toMatchObject({ isError: false });
+    const [stored] = await shared.admin<{ id: string; held: Permission[] | null }[]>`
+      select id, first_party_mcp_permissions as held from sessions
+      where parent_session_id = ${turn.sessionId}`;
+    const agent = await agentOfChat({
+      accountId: turn.accountId,
+      workspaceId: turn.workspaceId,
+      sessionId: stored!.id,
+      settings: agentSettings(),
+      agentPermissions: stored!.held ?? undefined,
+    });
+    return { ...agent, held: stored!.held };
+  }
+
+  test("follows what the person may do now, both ways", async () => {
+    const turn = await turnFor({ permissions: without("goals:manage") });
+    const child = await childOf(turn);
+    // It starts with what its parent was given, not with today's limit.
+    expect(new Set(child.held)).toEqual(new Set(MEMBER));
+    expect((await child.call("goal_set", goal)).text).toBe(refusal("manage goals"));
+    await turn.setPermissions(MEMBER);
+    expect((await child.call("goal_set", goal)).isError).toBe(false);
+    await turn.setPermissions(without("scheduled_tasks:manage", "scheduled_tasks:run"));
+    expect((await child.call("scheduled_tasks_list")).text).toBe(refusal("manage schedules"));
+  });
+
+  test("changes the person's own logins, and nothing shared", async () => {
+    const turn = await turnFor({
+      permissions: [...without("secrets:write"), "secrets:personal"],
+    });
+    const child = await childOf(turn);
+    const save = { item: "My mail", fields: [{ name: "password", value: "first" }] };
+    expect(await child.call("secret_save", save)).toMatchObject({ isError: false });
+    expect((await child.call("secret_save", { ...save, saveTo: "workspace" })).isError).toBe(true);
+    await turn.setPermissions(without("secrets:write"));
+    expect((await child.call("secret_save", { ...save, mode: "update" })).text).toBe(
+      refusal("change secrets"),
+    );
+  });
+
+  test("never holds more than its parent", async () => {
+    const agentPermissions = without("goals:manage", "artifacts:publish");
+    const child = await childOf(await turnFor({ permissions: MEMBER, agentPermissions }));
+    expect(new Set(child.held)).toEqual(new Set(agentPermissions));
+  });
+
+  test("is not handed what the person may not do now", async () => {
+    const turn = await turnFor({ permissions: without("goals:manage") });
+    const start = { initialMessage: "Help with this", sandboxBackend: "none" };
+    const named = await turn.call("session_create", {
+      ...start,
+      firstPartyMcpPermissions: ["sessions:control", "goals:manage"],
+    });
+    expect(named.isError).toBe(true);
+    expect(named.text).toContain("beyond the creating grant: goals:manage");
+    const withGoal = await turn.call("session_create", { ...start, goal });
+    expect(withGoal.isError).toBe(true);
+    expect(withGoal.text).toContain("require goals:manage");
+    const children = await shared.admin`
+      select id from sessions where parent_session_id = ${turn.sessionId}`;
+    expect(children).toHaveLength(0);
   });
 });
 
@@ -635,6 +718,172 @@ describe("whom the check leaves alone", () => {
     });
     expect((await chosen.call("goal_set", goal)).isError).toBe(false);
     expect((await chosen.call("scheduled_tasks_list")).text).toBe(refusal("manage schedules"));
+  });
+});
+
+describe("somebody who left the workspace", () => {
+  /** A colleague's chat, and a member of the same workspace who can leave it. */
+  async function chatAndMember() {
+    const turn = await turnFor({});
+    const { accountId, workspaceId } = turn;
+    const owner = turn.initiator.subjectId;
+    const userId = crypto.randomUUID();
+    await signedUpPerson(userId);
+    const subjectId = `user:${userId}`;
+    const invitation = await createOrganizationInvitation(client.db, {
+      organizationId: accountId,
+      actorSubjectId: owner,
+      operationId: crypto.randomUUID(),
+      targetSubjectId: subjectId,
+      targetEmail: `${userId}@example.test`,
+      role: "member",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    await acceptOrganizationInvitation(client.db, {
+      organizationId: accountId,
+      invitationId: invitation.id,
+      actorSubjectId: subjectId,
+      operationId: crypto.randomUUID(),
+      expectedRevision: invitation.revision,
+    });
+    await shared.admin`
+      insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+      values (${accountId}, ${workspaceId}, ${subjectId}, 'custom', ${shared.admin.json(MEMBER)})
+      on conflict (subject_id, workspace_id) do update set permissions = excluded.permissions`;
+    /**
+     * A goal goes on for whoever wrote last, here `person`. An accepted turn's
+     * person never changes, so its trigger is put aside.
+     */
+    const worksFor = async (person: string) => {
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update session_turns
+          set initiator_kind = 'service', initiator_subject_id = 'goal',
+            initiating_human_subject_id = ${person}
+          where id = ${turn.attempt.turnId}`;
+      });
+    };
+    const change = async (kind: "suspend" | "offboard") => {
+      const [seat] = await shared.admin`
+        select id, authorization_revision from organization_memberships
+        where account_id = ${accountId} and subject_id = ${subjectId}`;
+      await updateOrganizationMember(client.db, {
+        organizationId: accountId,
+        actorSubjectId: owner,
+        operationId: crypto.randomUUID(),
+        membershipId: seat!.id,
+        transition: { kind, expectedAuthorizationRevision: seat!.authorization_revision },
+      });
+    };
+    const leave = {
+      "was removed from the workspace": async () => {
+        await removeWorkspaceMember(client.db, {
+          accountId,
+          workspaceId,
+          actorSubjectId: owner,
+          targetSubjectId: subjectId,
+        });
+      },
+      "was suspended": () => change("suspend"),
+      "was offboarded": () => change("offboard"),
+      "was offboarded and their own things were deleted": async () => {
+        await change("offboard");
+        // What the retention period leaves: the record, without their workspace.
+        await shared.admin`
+          update organization_memberships set personal_workspace_id = null
+          where account_id = ${accountId} and subject_id = ${subjectId}`;
+      },
+    };
+    return {
+      turn,
+      leave,
+      worksForMember: () => worksFor(subjectId),
+      worksForOwner: () => worksFor(owner),
+    };
+  }
+
+  for (const how of [
+    "was removed from the workspace",
+    "was suspended",
+    "was offboarded",
+    "was offboarded and their own things were deleted",
+  ] as const)
+    test(`a person who ${how} holds nothing`, async () => {
+      const { turn, leave, worksForMember, worksForOwner } = await chatAndMember();
+      const list = await turn.list();
+      await worksForMember();
+      expect((await turn.call("goal_set", goal)).isError).toBe(false);
+      expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
+      // Leaving ends the turns that work for them right then; a goal can still
+      // start one later.
+      await worksForOwner();
+      await leave[how]();
+      await worksForMember();
+      expect((await turn.call("scheduled_tasks_list")).text).toBe(refusal("manage schedules"));
+      expect((await turn.send("GET", "sessions")).status).toBe(403);
+      // The chat can still stop cleanly, and was shown the same tools.
+      expect(await turn.call("goal_pause", { rationale: "Nobody to work for" })).toMatchObject({
+        isError: false,
+      });
+      expect(await turn.list()).toBe(list);
+    });
+
+  test("an external person who is not in the workspace holds nothing", async () => {
+    const place = await hostWorkspace(crypto.randomUUID());
+    const identity = await ensureExternalIdentity(client.db, {
+      accountId: place.accountId,
+      source: "example:instance",
+      externalId: crypto.randomUUID(),
+    });
+    const initiator = { kind: "subject" as const, subjectId: identity.subjectId };
+    const turn = await turnFor({ initiator, place, permissions: MEMBER });
+    expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
+    await shared.admin`
+      delete from workspace_memberships where subject_id = ${identity.subjectId}`;
+    expect((await turn.call("scheduled_tasks_list")).text).toBe(refusal("manage schedules"));
+  });
+
+  test("an external person in their own Personal workspace has no row and keeps their access", async () => {
+    const { accountId } = await hostWorkspace(crypto.randomUUID());
+    const identity = await ensureExternalIdentity(client.db, {
+      accountId,
+      source: "example:instance",
+      externalId: crypto.randomUUID(),
+    });
+    const place = { accountId, workspaceId: identity.personalWorkspaceId };
+    const initiator = { kind: "subject" as const, subjectId: identity.subjectId };
+    const turn = await turnFor({ initiator, place });
+    expect(
+      await shared.admin`select 1 from workspace_memberships where workspace_id = ${place.workspaceId}`,
+    ).toHaveLength(0);
+    expect((await turn.call("goal_set", goal)).isError).toBe(false);
+    expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
+  });
+
+  test("a person only the host's own token names keeps what the chat may do", async () => {
+    const turn = await turnFor({
+      initiator: { kind: "subject", subjectId: `user:${crypto.randomUUID()}` },
+    });
+    expect((await turn.call("goal_set", goal)).isError).toBe(false);
+    expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
+  });
+
+  // Whoever the organization has no record of is taken for such a person, so
+  // the record must outlive the person: only deleting the whole organization
+  // removes it, together with every chat that could name them.
+  test("nothing deletes an organization's record of a person", async () => {
+    const [right] = await shared.admin<{ held: boolean }[]>`
+      select has_table_privilege('opengeni_app', 'organization_memberships', 'DELETE') as held`;
+    expect(right!.held).toBe(false);
+    const routines = await shared.admin<{ name: string }[]>`
+      select proname as name from pg_proc
+      where prosrc ~* 'delete\s+from\s+(only\s+)?([a-z_]+\.)?organization_memberships'`;
+    expect([...routines]).toEqual([]);
+    const cascades = await shared.admin<{ parent: string }[]>`
+      select confrelid::regclass::text as parent from pg_constraint
+      where conrelid = 'organization_memberships'::regclass and contype = 'f'
+        and confdeltype = 'c'`;
+    expect(cascades.map(({ parent }) => parent)).toEqual(["managed_accounts"]);
   });
 });
 

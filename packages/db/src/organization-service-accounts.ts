@@ -1,4 +1,7 @@
-import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
+import {
+  permissionSetCovers,
+  withoutIncludedPermissions,
+} from "@opengeni/contracts/personal-integration-setup";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   Permission,
@@ -268,8 +271,10 @@ export async function updateOrganizationServiceAccount(
         await tx
           .update(schema.apiKeys)
           .set({
-            permissions: effective.filter((permission) =>
-              serviceAccountAllowsPermission("member", permission),
+            permissions: withoutIncludedPermissions(
+              effective.filter((permission) =>
+                serviceAccountAllowsPermission("member", permission),
+              ),
             ),
             permissionMode: "explicit",
             updatedAt: now,

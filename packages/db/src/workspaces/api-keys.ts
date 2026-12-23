@@ -3,7 +3,7 @@ import {
   type OrganizationAccessPolicy,
   type Permission,
   type UpdateOrganizationApiKeyRequest,
-  normalizeOrganizationAccessPolicy,
+  organizationAccessPolicyToStore,
 } from "@opengeni/contracts";
 import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
@@ -102,7 +102,7 @@ export async function createOrganizationApiKey(
     db,
     { accountId: input.accountId, workspaceId: null },
     async (scopedDb) => {
-      const policy = input.policy ? normalizeOrganizationAccessPolicy(input.policy) : undefined;
+      const policy = input.policy ? organizationAccessPolicyToStore(input.policy) : undefined;
       const storedPermissions = policy?.permissions ?? input.permissions;
       const effective = effectiveKeyPermissions({
         permissions: storedPermissions,
@@ -298,7 +298,7 @@ export async function updateOrganizationApiKey(
       isNull(schema.apiKeys.workspaceId),
       eq(schema.apiKeys.credentialKind, "organization"),
     );
-    const policy = input.policy ? normalizeOrganizationAccessPolicy(input.policy) : undefined;
+    const policy = input.policy ? organizationAccessPolicyToStore(input.policy) : undefined;
     // The holder first, then the key: the order service account changes lock
     // them in. A key's holder never changes.
     const [held] = await tx
@@ -496,14 +496,14 @@ export async function findActiveApiKeyByHash(
         await tx.execute(sql`select set_config('opengeni.account_id', ${row.accountId}, true)`);
       }
       const scopes = await readOrganizationApiKeyWorkspaceScopes(tx, [row]);
+      const owned =
+        row.credentialKind === "personal" ? personalApiKeyAccess(row, scopes.get(row.id)) : null;
       return {
         ...mapApiKey(row, scopes.get(row.id)),
-        ...(row.credentialKind === "personal"
-          ? { workspaceScope: personalApiKeyAccess(row, scopes.get(row.id)).workspaceScope }
-          : {}),
+        ...(owned ? { workspaceScope: owned.workspaceScope } : {}),
         credentialKind: row.credentialKind,
         ownerSubjectId: row.ownerSubjectId,
-        ownerPermissions: row.ownerPermissions,
+        ownerPermissions: owned ? owned.permissions : null,
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },

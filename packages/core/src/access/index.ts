@@ -86,5 +86,9 @@ export {
   hasPermission,
   withheldFromTurnPerson,
 } from "./permission-checks";
-export { limitGrantToTurnPerson, toolPermissionWithheldFromTurnPerson } from "./turn-person";
+export {
+  limitGrantToTurnPerson,
+  permissionsToHandOn,
+  toolPermissionWithheldFromTurnPerson,
+} from "./turn-person";
 export * from "./workspace-settings";

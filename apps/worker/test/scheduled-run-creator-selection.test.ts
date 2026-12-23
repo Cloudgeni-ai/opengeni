@@ -381,3 +381,33 @@ test("a schedule follows what its person may do when it runs", async () => {
   const forService = await agentOf(await run(serviceTask.id));
   expect(await forService("goal_set", goal)).toMatchObject({ isError: false });
 }, 240_000);
+
+test("a schedule an agent makes follows its person, both ways", async () => {
+  const { create, run, agentOf, asUser, identity } = await host();
+  const goal = { text: "Check the open orders" };
+  const setPermissions = (held: string[]) =>
+    shared.admin`update workspace_memberships set permissions = ${shared.admin.json(held)}
+      where subject_id = ${identity.subjectId}`;
+  const own = (await (await create(asUser)).json()) as { id: string };
+  const agent = await agentOf(await run(own.id));
+
+  await setPermissions(memberPermissions.filter((held) => held !== "goals:manage"));
+  const made = await agent("scheduled_tasks_create", {
+    name: "Evening check",
+    runMode: "new_session_per_run",
+    schedule: { type: "interval", everySeconds: 3600 },
+    agentConfig: { prompt: "Check the open orders" },
+  });
+  expect(made.isError).toBe(false);
+  const [task] = await shared.admin`select id from scheduled_tasks where name = 'Evening check'`;
+  // It keeps what its agent was given, not today's limit, and has the person.
+  const stored = await storedTask(task!.id);
+  expect(stored.creator_first_party_mcp_permissions).toContain("goals:manage");
+  expect(stored.owner_subject_id).toBe(identity.subjectId);
+  const limited = await agentOf(await run(task!.id));
+  expect((await limited("goal_set", goal)).text).toContain("permission to manage goals");
+
+  await setPermissions(memberPermissions);
+  const again = await agentOf(await run(task!.id));
+  expect(await again("goal_set", goal)).toMatchObject({ isError: false });
+}, 240_000);

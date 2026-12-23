@@ -71,6 +71,16 @@ export function limitGrantToTurnPerson(grant: AccessGrant, person: TurnPerson | 
   grant.permissions = limited;
 }
 
+/**
+ * What a child chat or a schedule may inherit from the agent that makes it: the
+ * agent's own permissions, before the limit of the person its turn works for.
+ * That limit is applied again at each call the child or the run makes, so
+ * storing it would keep a person's narrowed access after they got it back.
+ */
+export function permissionsToHandOn(grant: AccessGrant): Permission[] {
+  return turnPersonLimits.get(grant)?.own ?? grant.permissions;
+}
+
 /** Apply the limit a request's grant carries to a fresh copy of that grant. */
 export function carryTurnPersonLimit(from: AccessGrant | undefined, to: AccessGrant): void {
   const limited = from && turnPersonLimits.get(from);

@@ -13,6 +13,7 @@ import { externalLinkWorkSnapshotIsLive } from "../external-link-work";
 import type { SlackInteraction } from "../slack/installations";
 import { initiatorFromStorage } from "../turn-initiator";
 import { normalizeWorkspaceMembershipPermissions } from "../workspace-membership-permissions";
+import { namedSubjectLeftWorkspace } from "../workspaces/authority";
 
 /** The stored audience of a chat this request can already see, or null. */
 export async function getVisibleSessionTenancyVisibility(
@@ -215,8 +216,9 @@ export type SessionAuthorizationCallerFacts = {
     initiatingHumanSubjectId: string | null;
     /**
      * The person this turn works for, with what their membership of the
-     * workspace lets them do now. Null when the turn works for no person, or
-     * for one without a membership of their own here.
+     * workspace lets them do now: nothing once they have left it. Null when the
+     * turn works for no person, or for one who never had a membership here
+     * (their own Personal workspace, or a person only a host's token names).
      */
     person: { subjectId: string; permissions: Permission[] } | null;
   } | null;
@@ -234,6 +236,24 @@ export type SessionAuthorizationFacts = {
   /** Present only when a caller attempt was named. */
   caller: SessionAuthorizationCallerFacts | null;
 };
+
+/**
+ * The person a turn works for once they have left the workspace: removed from
+ * it, or suspended or offboarded by the organization, they hold nothing here.
+ * Null for someone without a membership row who hasn't left: an external
+ * person in their own Personal workspace, and a person only a host's signed
+ * token names, whose access that host decides.
+ */
+async function turnPersonWhoLeft(
+  scopedDb: Database,
+  input: { accountId: string; workspaceId: string; subjectId: string | null },
+): Promise<{ subjectId: string; permissions: Permission[] } | null> {
+  const { subjectId } = input;
+  if (!subjectId || !/^(user|external_user):/.test(subjectId)) return null;
+  return (await namedSubjectLeftWorkspace(scopedDb, { ...input, subjectId }))
+    ? { subjectId, permissions: [] }
+    : null;
+}
 
 /**
  * Everything session authorization reads, in one scoped statement: the target
@@ -392,6 +412,8 @@ export async function getSessionAuthorizationFactsBatch(
       `,
     );
     const results = new Map<string, SessionAuthorizationFacts>();
+    // Every row names the same caller, so this is asked at most once.
+    let personWhoLeft: ReturnType<typeof turnPersonWhoLeft> | undefined;
     // Linked-identity checks may create savepoints on this same scoped handle.
     // Never overlap them, and keep each check live rather than caching it.
     for (const row of rows) {
@@ -471,7 +493,13 @@ export async function getSessionAuthorizationFactsBatch(
                 subjectId: row.person_subject_id,
                 permissions: normalizeWorkspaceMembershipPermissions(row.person_permissions),
               }
-            : null,
+            : await (personWhoLeft ??= turnPersonWhoLeft(scopedDb, {
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                subjectId:
+                  row.turn_initiating_human_subject_id ??
+                  (row.turn_initiator_kind === "subject" ? row.turn_initiator_subject_id : null),
+              })),
         };
       }
       results.set(requestedSessionId, { target, caller: { session, turn } });
