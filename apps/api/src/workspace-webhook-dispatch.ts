@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 import {
   OPENGENI_DELIVERY_ID_HEADER,
   OPENGENI_EVENT_ID_HEADER,

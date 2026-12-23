@@ -5,7 +5,11 @@
  * The prepared answers go to `acceptSessionHumanInputResponse`, which writes
  * them in the accept transaction; nothing here is stored or logged.
  */
-import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 import {
   generatePassword,
   VAULT_LIMITS,

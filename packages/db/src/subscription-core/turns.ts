@@ -14,7 +14,11 @@ import { subscriptionModelListNames, subscriptionTurnCatalogEntries } from "./kn
 import { recordSubscriptionUsageReading, withSubscriptionUsageReading } from "./usage-reading";
 import type { SubscriptionCoreOperationLeaseRef } from "./operations";
 
-import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 
 import {
   readTurnExecutionPolicyV1,

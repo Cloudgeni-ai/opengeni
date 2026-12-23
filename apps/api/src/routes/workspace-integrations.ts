@@ -1,5 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, sandboxImageAllowlist } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  sandboxImageAllowlist,
+} from "@opengeni/config";
 import {
   CreateWorkspaceWebhookRequest,
   CreateWorkspaceWebhookResponse,

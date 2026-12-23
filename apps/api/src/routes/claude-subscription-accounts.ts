@@ -222,7 +222,10 @@ export function registerClaudeSubscriptionAccountRoutes(app: Hono, deps: ApiRout
             ),
           ),
           providerAccountId:
-            "setup:" + createHmac("sha256", currentEncryptionKey(encryptionKey)).update(parsed.data.token).digest("hex"),
+            "setup:" +
+            createHmac("sha256", currentEncryptionKey(encryptionKey))
+              .update(parsed.data.token)
+              .digest("hex"),
           accountEmail: null,
           planType: null,
           label: target?.label ?? parsed.data.label ?? "Claude subscription",

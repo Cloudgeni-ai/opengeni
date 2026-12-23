@@ -1,5 +1,9 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 import {
   currentWebhookAdapter,
   type ParsedCreateEventSourceRequest,
@@ -324,7 +328,11 @@ export async function createEventSourceForViewer(
   };
 }
 
-function storedSecretIs(key: EnvironmentsEncryptionKey, stored: string | null, secret: string): boolean {
+function storedSecretIs(
+  key: EnvironmentsEncryptionKey,
+  stored: string | null,
+  secret: string,
+): boolean {
   if (stored === null) return false;
   const current = Buffer.from(decryptEnvironmentValue(key, stored));
   const given = Buffer.from(secret);

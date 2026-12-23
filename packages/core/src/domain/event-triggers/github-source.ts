@@ -1,4 +1,9 @@
-import { type EnvironmentsEncryptionKeyring, type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKeyring,
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 import type { EventTypeDescriptor } from "@opengeni/contracts";
 import {
   areGitHubRepositoriesAllowedForWorkspace,

@@ -168,7 +168,10 @@ export function toVaultSummary(
   };
 }
 
-function decryptOrNull(key: EnvironmentsEncryptionKey | null, stored: string | null): string | null {
+function decryptOrNull(
+  key: EnvironmentsEncryptionKey | null,
+  stored: string | null,
+): string | null {
   if (stored === null || key === null) return null;
   try {
     return decryptEnvironmentValue(key, stored);
@@ -220,7 +223,10 @@ function usernameOf(row: VaultItemRow, key: EnvironmentsEncryptionKey | null): s
     : null;
 }
 
-export function toVaultItemSummary(row: VaultItemRow, key: EnvironmentsEncryptionKey | null): VaultItemSummary {
+export function toVaultItemSummary(
+  row: VaultItemRow,
+  key: EnvironmentsEncryptionKey | null,
+): VaultItemSummary {
   return {
     id: row.id,
     vaultId: row.vaultId,

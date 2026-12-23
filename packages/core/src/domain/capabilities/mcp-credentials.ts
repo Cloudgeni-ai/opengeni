@@ -1,4 +1,8 @@
-import { type EnvironmentsEncryptionKey, type Settings, environmentsEncryptionKeyring } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  type Settings,
+  environmentsEncryptionKeyring,
+} from "@opengeni/config";
 import type {
   AccessGrant,
   CapabilityCatalogItem,

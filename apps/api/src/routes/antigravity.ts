@@ -1,5 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { type EnvironmentsEncryptionKey, currentEncryptionKey,
+import {
+  type EnvironmentsEncryptionKey,
+  currentEncryptionKey,
   antigravityAllowedSlugs,
   antigravityModelFamilies,
   antigravitySubscriptionOffersModel,

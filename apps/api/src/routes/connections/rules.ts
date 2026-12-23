@@ -1,4 +1,6 @@
-import { currentEncryptionKey, type EnvironmentsEncryptionKey,
+import {
+  currentEncryptionKey,
+  type EnvironmentsEncryptionKey,
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
   VERCEL_AI_GATEWAY_CONNECTION_ROLE,
   WORKSPACE_ELEVENLABS_CONNECTION_DOMAIN,
@@ -328,5 +330,7 @@ export function workspaceProviderCredentialRequestDigest(
   key: EnvironmentsEncryptionKey,
   value: unknown,
 ): string {
-  return createHmac("sha256", currentEncryptionKey(key)).update(stableJson(value), "utf8").digest("hex");
+  return createHmac("sha256", currentEncryptionKey(key))
+    .update(stableJson(value), "utf8")
+    .digest("hex");
 }

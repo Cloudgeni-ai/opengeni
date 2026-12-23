@@ -355,7 +355,10 @@ export async function passGitHubRoutes(
             addRow(partial.lost, row.id);
           }
         }
-        return { last: rows.length === options.batchSize ? rows[rows.length - 1]!.id : null, partial };
+        return {
+          last: rows.length === options.batchSize ? rows[rows.length - 1]!.id : null,
+          partial,
+        };
       },
     );
     report.values += batch.partial.values;

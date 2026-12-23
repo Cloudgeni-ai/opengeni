@@ -1,6 +1,10 @@
 import { createHmac } from "node:crypto";
 import { requireEnvironmentEncryption } from "@opengeni/core";
-import { currentEncryptionKey, ClaudeSubscriptionCredential, type Settings } from "@opengeni/config";
+import {
+  currentEncryptionKey,
+  ClaudeSubscriptionCredential,
+  type Settings,
+} from "@opengeni/config";
 import { HTTPException } from "hono/http-exception";
 
 const ANTHROPIC_API_KEY_EMPTY_MESSAGE = "Enter an Anthropic API key.";

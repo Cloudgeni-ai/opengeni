@@ -14,7 +14,10 @@ export type VideoGenerationProviderCredential =
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** One frozen, provider-neutral credential envelope for every video funding route. */
-export function encryptVideoGenerationApiKey(key: EnvironmentsEncryptionKey, apiKey: string): string {
+export function encryptVideoGenerationApiKey(
+  key: EnvironmentsEncryptionKey,
+  apiKey: string,
+): string {
   if (!apiKey.trim()) throw new Error("Video provider credential is empty");
   return encryptEnvironmentValue(key, JSON.stringify({ kind: "api-key", apiKey }));
 }
@@ -86,7 +89,10 @@ export function decryptVideoGenerationCredential(
   throw new Error("Video provider credential lease is malformed");
 }
 
-export function decryptVideoGenerationApiKey(key: EnvironmentsEncryptionKey, stored: string): string {
+export function decryptVideoGenerationApiKey(
+  key: EnvironmentsEncryptionKey,
+  stored: string,
+): string {
   const credential = decryptVideoGenerationCredential(key, stored);
   if (credential.kind !== "api-key") {
     throw new Error("Video provider credential is not an API key");

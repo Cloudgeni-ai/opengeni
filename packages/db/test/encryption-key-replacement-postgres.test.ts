@@ -7,7 +7,15 @@
  * are filled in by column type with triggers and references off; the command
  * then writes them with every trigger on. Every value here is fake.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  test,
+} from "bun:test";
 import postgres from "postgres";
 import type { EnvironmentsEncryptionKeyring } from "@opengeni/config";
 import { parseSecretReference, type ResolvedSecretValue } from "@opengeni/contracts";
@@ -158,8 +166,9 @@ describe.skipIf(!realDb)("replacing the encryption key", () => {
     });
     const generation = async () =>
       Number(
-        (await admin`select refresh_generation as at from subscription_connections where id = ${id}`)[0]!
-          .at,
+        (
+          await admin`select refresh_generation as at from subscription_connections where id = ${id}`
+        )[0]!.at,
       );
     const write = (sql: postgres.Sql, set: string, marked = true) =>
       sql.begin(async (tx) => {
@@ -482,7 +491,8 @@ describe.skipIf(!realDb)("replacing the encryption key", () => {
     const accept = ["sessions.metadata", "sessions.title"];
     expect((await run(admin, BOTH, { mode: "check", accept })).previousKeyCanBeRemoved).toBe(true);
     expect(
-      (await run(admin, BOTH, { mode: "check", accept, fromTable: "vault_items" })).previousKeyCanBeRemoved,
+      (await run(admin, BOTH, { mode: "check", accept, fromTable: "vault_items" }))
+        .previousKeyCanBeRemoved,
     ).toBe(false);
 
     // Under a key nobody configured: the previous key doesn't open it either.
@@ -501,7 +511,8 @@ describe.skipIf(!realDb)("replacing the encryption key", () => {
     const applied = await run(owner, BOTH, { mode: "apply" });
     expect(applied.unreadable).toBe(1);
     expect(
-      applied.columns.find((each) => each.column === "connections.credential_encrypted")!.unreadable,
+      applied.columns.find((each) => each.column === "connections.credential_encrypted")!
+        .unreadable,
     ).toEqual({ count: 1, rows: [lost] });
     expect((await run(admin, BOTH, { mode: "check" })).previousKeyCanBeRemoved).toBe(false);
     const accept = ["connections.credential_encrypted"];

@@ -1,4 +1,8 @@
-import { type EnvironmentsEncryptionKey, acceptedEncryptionKeys, currentEncryptionKey } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  acceptedEncryptionKeys,
+  currentEncryptionKey,
+} from "@opengeni/config";
 import sharp from "sharp";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {

@@ -1,4 +1,5 @@
-import { type EnvironmentsEncryptionKeyring,
+import {
+  type EnvironmentsEncryptionKeyring,
   environmentsEncryptionKeyring,
   resolveFirstPartyDelegationSecret,
   sandboxComputePolicy,

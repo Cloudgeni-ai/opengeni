@@ -17,7 +17,7 @@
 // waiter re-reads after taking that lock and skips refresh when the version moved.
 // The existing (id,version) CAS remains the final stale-family write fence.
 
-import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
+import { type EnvironmentsEncryptionKey, type Settings } from "@opengeni/config";
 import {
   accessTokenExpiry,
   CODEX_REFRESH_FALLBACK_MS,

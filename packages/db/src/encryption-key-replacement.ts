@@ -169,7 +169,9 @@ export async function replaceEncryptionKey(
   if (left > 0) blockers.push(`${left} known values still need the previous key: run --apply`);
   for (const each of columns)
     if (each.unreadable.count > 0 && !accepted.has(each.column))
-      blockers.push(`${each.unreadable.count} values in ${each.column} are under no configured key`);
+      blockers.push(
+        `${each.unreadable.count} values in ${each.column} are under no configured key`,
+      );
 
   let search: EncryptionKeyReplacementReport["search"] = null;
   if (options.mode === "check") {
@@ -269,13 +271,14 @@ export async function runEncryptionKeyReplacementCli(
     console.log(JSON.stringify(report, null, 2));
     if (report.blockers.length > 0) process.exitCode = 1;
   } catch (error) {
-    // A database error's detail can quote the row it refused.
     const { code, table_name, message } = error as {
       code?: string;
       table_name?: string;
       message?: string;
     };
     if (!code) throw error;
+    // Without its cause: a database error's detail can quote the row it refused.
+    // eslint-disable-next-line preserve-caught-error
     throw new Error(
       `The database refused a step (${code}${table_name ? `, ${table_name}` : ""}): ${message}`,
     );

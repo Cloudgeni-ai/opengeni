@@ -18,7 +18,8 @@
  * records `session.tool_server.unavailable`. Secrets never reach logs,
  * events or the model.
  */
-import { type EnvironmentsEncryptionKey,
+import {
+  type EnvironmentsEncryptionKey,
   environmentsEncryptionKeyring,
   orgAgentsEnabledForAccount,
   type Settings,

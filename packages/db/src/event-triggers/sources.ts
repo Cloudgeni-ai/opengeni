@@ -413,7 +413,9 @@ export async function syncGitHubEventRoutes(
         .where(eq(schema.githubInstallations.workspaceId, workspaceId))
     : [];
   const wanted = new Set(
-    installations.map((row) => githubInstallationRouteKey(currentEncryptionKey(routeSecret!), row.installationId)),
+    installations.map((row) =>
+      githubInstallationRouteKey(currentEncryptionKey(routeSecret!), row.installationId),
+    ),
   );
   for (const source of sources) {
     const routes = await scoped

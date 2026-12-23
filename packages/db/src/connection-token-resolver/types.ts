@@ -1,8 +1,4 @@
-import type { EnvironmentsEncryptionKey,
-  McpServerConnectionRef,
-  Settings,
-  environmentsEncryptionKeyring,
-} from "@opengeni/config";
+import type { EnvironmentsEncryptionKey, McpServerConnectionRef, Settings } from "@opengeni/config";
 import type {
   ConnectionCredentialPlacement,
   ConnectionKind,

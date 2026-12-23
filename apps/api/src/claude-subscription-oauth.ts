@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { currentEncryptionKey,
+import {
+  currentEncryptionKey,
   CLAUDE_OAUTH_CLIENT_ID,
   CLAUDE_OAUTH_REDIRECT_URL,
   CLAUDE_OAUTH_TOKEN_URL,
@@ -302,7 +303,9 @@ export async function completeClaudeSubscriptionOAuth(
     oauth: { refreshToken: tokens.refresh_token, expiresAt: expiresAt.toISOString(), scopes },
   });
   const providerAccountId =
-    accountUuid || "oauth:" + createHmac("sha256", currentEncryptionKey(key)).update(tokens.access_token).digest("hex");
+    accountUuid ||
+    "oauth:" +
+      createHmac("sha256", currentEncryptionKey(key)).update(tokens.access_token).digest("hex");
 
   const personal = attempt.poolScope === "user";
   const saved = await withRlsContext(deps.db, scope, async (tx) => {

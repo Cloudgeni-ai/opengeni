@@ -19,7 +19,8 @@ import {
   decryptEnvironmentValue,
   type XaiSubscriptionAccountMetadata,
 } from "@opengeni/db";
-import { type EnvironmentsEncryptionKey,
+import {
+  type EnvironmentsEncryptionKey,
   configuredModels,
   environmentsEncryptionKeyring,
   withXaiSubscriptionCatalogProvider,

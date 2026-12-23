@@ -628,11 +628,13 @@ workspace's vault connections: unsealed, the short hashes of a short value
 could be solved from a dump. Without the key a reader still sees the
 labels, how many rows each value has (a rough length band) and whether two
 chats or items of the workspace used the same value. Each row names its key
-(`key_id`), so rows from before a key rotation are skipped rather than
-misread: after rotating `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY`, values an
-old chat resolved before the rotation are hidden again only once it
-resolves them again. A failed write of the rows never fails the use; it
-logs a warning that names no value, and that value is then hidden only by
+(`key_id`). When the encryption key is
+[replaced](deployment.md#replacing-the-encryption-key), the derived key of the
+old one is kept in `retired_secret_redaction_keys`, encrypted with the new one,
+so values an old chat resolved before stay hidden. Rows of a key that is
+neither configured nor kept are skipped rather than misread. A failed write
+of the rows never fails the use; it logs a warning that names no value, and
+that value is then hidden only by
 the process that resolved it. Rows are never changed; the runtime role may only read and add
 them, and a private chat's rows are visible only to those who can see the
 chat. An attempt starts reading them

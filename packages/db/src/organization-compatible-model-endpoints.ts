@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 import {
   COMPATIBLE_MODEL_NO_API_KEY,
   type CompatibleModelAuthHeader,

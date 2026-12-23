@@ -1950,7 +1950,7 @@ running agents keep working. The effects that remain are listed below.
 
 Unset, nothing changes. New values are always signed, sealed or encrypted
 with the current secret. While any `_PREVIOUS` value is set, the API logs "a
-retired signing secret is still accepted" at startup. The API refuses to start
+retired secret is still accepted" at startup. The API refuses to start
 when:
 
 - a `_PREVIOUS` value has no current value or equals it;
@@ -2071,6 +2071,90 @@ again.
 Update every source the runtime secrets are rebuilt from (for example CI
 environment secrets used by bootstrap jobs), or a later bootstrap restores
 the old values.
+
+### Replacing the encryption key
+
+`OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` encrypts what the database stores for
+people and connections: vault values, connection and subscription credentials,
+webhook secrets and the like. `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY_PREVIOUS`
+lets a deployment change it without losing any of them. New values are always
+written with the current key, and stored ones are read with either. The API
+logs "a retired secret is still accepted" at startup while it is set, and the
+process refuses to start when it equals the current key, isn't 32 bytes or has
+no current key beside it.
+
+Take a database backup first. Then, waiting for every API and worker pod to
+run each rollout before the next step:
+
+1. **Accept the new key.** Keep the old key current and set `_PREVIOUS` to the
+   new one, on a release that has migration 2160. To go back, unset it.
+2. **Write with the new key.** Make the new key current and set `_PREVIOUS` to
+   the old one. From here every step goes forward: a release without
+   `_PREVIOUS`, or settings with the old key alone, can't read what is written
+   now. Going back to step 1's settings still works.
+3. **Write the stored values again.** Run the command below with `--apply`,
+   then with `--check` until it reports `"previousKeyCanBeRemoved": true`.
+4. **Remove the old key.** Unset `_PREVIOUS`. Do this only after a complete
+   check. A value still under the old key can't be read afterwards, until the
+   key is put back.
+
+```sh
+export OPENGENI_MIGRATIONS_DATABASE_URL=...     # the migration owner's
+bun run db:replace-encryption-key               # counts only
+bun run db:replace-encryption-key -- --apply    # writes the old key's values again
+bun run db:replace-encryption-key -- --check    # before step 4
+```
+
+Run it with step 2's settings, for example in an API pod. It prints counts and
+row IDs, never a value, and exits with 1 while anything stands in the way of
+step 4.
+
+- `--apply` works in short transactions of `--batch-size` rows (100) with a
+  pause of `--pause-ms` (100) in between. It can be stopped at any time and
+  continues with what is left when it runs again. Each write happens only if
+  the row still holds the value that was read, so a token refreshed meanwhile
+  is kept.
+- `--check` counts the known columns and then searches every text and JSON
+  column of every table for values that still need the old key. It reads in
+  steps of about half a second and rests as long as it worked. On a large
+  database it takes a while; `--from-table=<table>` continues a stopped search,
+  but only a complete one allows step 4.
+- Give `--check` a database role with `BYPASSRLS`. The migration owner can't
+  see the rows of tables with FORCE row-level security. With
+  `--brief-table-locks` it can, by locking each of those tables for up to about
+  half a second at a time, which running requests wait for. `--apply` always
+  takes that short lock when its role has no `BYPASSRLS`.
+- Values under neither key are reported as unreadable. They were lost before
+  the replacement. Look at the rows, then pass the column to
+  `--accept=table.column` to let the check pass.
+
+What people can notice:
+
+- Subscription and other sign-ins finishing while the command writes may have
+  to be repeated once.
+- A request that is repeated with the same idempotency key across step 2 can be
+  refused as a conflict once: sending, changing or deleting a Slack message,
+  connecting an account, changing a session's MCP credentials and creating a
+  provider key.
+- Adding a Claude setup token that is already connected creates a second
+  account, because the two can no longer be recognised as the same.
+- Without `OPENGENI_INTEGRATIONS_STATE_SECRET` and the other signing secrets,
+  signed browser state is derived from this key, so sign-ins and connections in
+  progress at step 2 are started again.
+
+Secrets delivered to a chat before the replacement stay hidden in its tool
+output. Their fingerprints can't be computed again, so `--apply` keeps the key
+they were made with, which is derived from the old encryption key and opens
+nothing else ([Secrets](secrets.md)).
+
+The old key is needed for as long as a backup from before step 3 may be
+restored: such a database needs the old key as `_PREVIOUS` and the command
+again. Keep it where the backups' other keys are kept. If the old key leaked,
+replacing it protects the database from now on, but not copies somebody already
+has. Replace the credentials themselves too.
+
+Update every source the runtime secrets are rebuilt from, or a later bootstrap
+restores the old key.
 
 ### Pre-registration invitation cutover (0314)
 

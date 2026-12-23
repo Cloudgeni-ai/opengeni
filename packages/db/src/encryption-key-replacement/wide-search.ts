@@ -87,7 +87,7 @@ export async function searchEveryColumn(
     const values = searched.map((_, at) => `(${at}, t.c${at})`).join(", ");
     let range = FIRST_PAGES;
     let lastProgress = Date.now();
-    for (let page = 0; page < pages; ) {
+    for (let page = 0; page < pages;) {
       const until = Math.min(pages, page + range);
       const started = Date.now();
       const hits = await inTableBatch(

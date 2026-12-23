@@ -26,7 +26,11 @@
 import { sql } from "drizzle-orm";
 import { recordSubscriptionUsageReading, withSubscriptionUsageReading } from "./usage-reading";
 
-import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 
 import {
   applyQuotaObservation,

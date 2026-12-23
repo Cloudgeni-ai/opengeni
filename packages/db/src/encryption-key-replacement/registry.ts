@@ -38,11 +38,7 @@ export const ENCRYPTED_COLUMNS: readonly EncryptedColumn[] = [
   // `headersEncrypted` by header name, and `placementsEncrypted[].valueEncrypted`.
   ...json("organization_connectors", "config"),
   ...value("organization_credential_providers", "secret_encrypted"),
-  ...value(
-    "organization_identity_issuers",
-    "private_key_encrypted",
-    "next_private_key_encrypted",
-  ),
+  ...value("organization_identity_issuers", "private_key_encrypted", "next_private_key_encrypted"),
   ...value("organization_model_provider_connections", "credential_encrypted"),
   ...json("organization_model_provider_connections", "api_key_members"),
   ...value("organization_tool_servers", "shared_headers_encrypted"),

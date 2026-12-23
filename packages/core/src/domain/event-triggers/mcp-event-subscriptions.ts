@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type McpServerConfig } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type McpServerConfig,
+} from "@opengeni/config";
 import type { EventDelivery } from "@opengeni/contracts";
 import {
   claimMcpEventSubscription,

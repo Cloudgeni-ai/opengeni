@@ -76,7 +76,10 @@ export function requireKey(key: EnvironmentsEncryptionKey | null): EnvironmentsE
   return key;
 }
 
-function encryptHeaders(key: EnvironmentsEncryptionKey | null, headers: Record<string, string>): string {
+function encryptHeaders(
+  key: EnvironmentsEncryptionKey | null,
+  headers: Record<string, string>,
+): string {
   return encryptEnvironmentValue(requireKey(key), JSON.stringify(headers));
 }
 
@@ -421,7 +424,11 @@ export function decodeOrgToolServerSecrets(
 
 export async function readOrgToolServersWithSecrets(
   tx: Database,
-  input: { accountId: string; keys: readonly string[]; encryptionKey: EnvironmentsEncryptionKey | null },
+  input: {
+    accountId: string;
+    keys: readonly string[];
+    encryptionKey: EnvironmentsEncryptionKey | null;
+  },
 ): Promise<OrgToolServerWithSecrets[]> {
   if (input.keys.length === 0) return [];
   const rows = await rawRows<ToolServerRow>(

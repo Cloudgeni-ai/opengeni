@@ -13,7 +13,11 @@
  * serialize refresh on the same per-connection key as chat refresh.
  */
 import { sql } from "drizzle-orm";
-import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 import {
   accessTokenExpiry,
   CODEX_CLIENT_VERSION,

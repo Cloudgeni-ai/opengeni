@@ -36,9 +36,7 @@ export async function readRights(sql: postgres.Sql, dataSchema: string): Promise
 
 /** Ordinary tables (and partitions) of the data schema and `opengeni_private`. */
 export async function readRelations(sql: postgres.Sql, dataSchema: string): Promise<Relation[]> {
-  const rows = await sql<
-    { schema: string; name: string; forced: boolean; owned: boolean }[]
-  >`
+  const rows = await sql<{ schema: string; name: string; forced: boolean; owned: boolean }[]>`
     select n.nspname as schema, c.relname as name,
       c.relforcerowsecurity as forced,
       pg_has_role(session_user, c.relowner, 'MEMBER')

@@ -1,4 +1,8 @@
-import { type EnvironmentsEncryptionKey, environmentsEncryptionKeyring, type Settings } from "@opengeni/config";
+import {
+  type EnvironmentsEncryptionKey,
+  environmentsEncryptionKeyring,
+  type Settings,
+} from "@opengeni/config";
 import {
   ID_JAG_GRANT_PROFILE,
   ID_JAG_JWT_TYPE,
