@@ -366,11 +366,12 @@ jobs:
             fi
             selected_fetch="+$EXPECTED_SELECTED_PULL_REF:refs/remotes/origin/selected-pull"
           fi
-          # A fetch occasionally stalls on GitHub's side; a normal one takes
-          # about a minute. Bound each attempt and try again a few times.
+          # Every commit and tree; old file contents arrive when read
+          # (scripts/ci/git-blobs.ts). A fetch occasionally stalls on GitHub's
+          # side. Bound each attempt and try again a few times.
           fetched=false
           for attempt in 1 2 3; do
-            fetch_args=()
+            fetch_args=(--filter=blob:none)
             if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
               fetch_args+=(--unshallow)
             fi
@@ -602,11 +603,12 @@ jobs:
             fi
             selected_fetch="+$EXPECTED_SELECTED_PULL_REF:refs/remotes/origin/selected-pull"
           fi
-          # A fetch occasionally stalls on GitHub's side; a normal one takes
-          # about a minute. Bound each attempt and try again a few times.
+          # Every commit and tree; old file contents arrive when read
+          # (scripts/ci/git-blobs.ts). A fetch occasionally stalls on GitHub's
+          # side. Bound each attempt and try again a few times.
           fetched=false
           for attempt in 1 2 3; do
-            fetch_args=()
+            fetch_args=(--filter=blob:none)
             if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
               fetch_args+=(--unshallow)
             fi
@@ -834,11 +836,12 @@ jobs:
             fi
             selected_fetch="+$EXPECTED_SELECTED_PULL_REF:refs/remotes/origin/selected-pull"
           fi
-          # A fetch occasionally stalls on GitHub's side; a normal one takes
-          # about a minute. Bound each attempt and try again a few times.
+          # Every commit and tree; old file contents arrive when read
+          # (scripts/ci/git-blobs.ts). A fetch occasionally stalls on GitHub's
+          # side. Bound each attempt and try again a few times.
           fetched=false
           for attempt in 1 2 3; do
-            fetch_args=()
+            fetch_args=(--filter=blob:none)
             if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
               fetch_args+=(--unshallow)
             fi
@@ -1095,11 +1098,12 @@ jobs:
             fi
             selected_fetch="+$EXPECTED_SELECTED_PULL_REF:refs/remotes/origin/selected-pull"
           fi
-          # A fetch occasionally stalls on GitHub's side; a normal one takes
-          # about a minute. Bound each attempt and try again a few times.
+          # Every commit and tree; old file contents arrive when read
+          # (scripts/ci/git-blobs.ts). A fetch occasionally stalls on GitHub's
+          # side. Bound each attempt and try again a few times.
           fetched=false
           for attempt in 1 2 3; do
-            fetch_args=()
+            fetch_args=(--filter=blob:none)
             if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
               fetch_args+=(--unshallow)
             fi
@@ -1229,11 +1233,12 @@ jobs:
             fi
             selected_fetch="+$EXPECTED_SELECTED_PULL_REF:refs/remotes/origin/selected-pull"
           fi
-          # A fetch occasionally stalls on GitHub's side; a normal one takes
-          # about a minute. Bound each attempt and try again a few times.
+          # Every commit and tree; old file contents arrive when read
+          # (scripts/ci/git-blobs.ts). A fetch occasionally stalls on GitHub's
+          # side. Bound each attempt and try again a few times.
           fetched=false
           for attempt in 1 2 3; do
-            fetch_args=()
+            fetch_args=(--filter=blob:none)
             if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
               fetch_args+=(--unshallow)
             fi

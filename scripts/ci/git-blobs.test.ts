@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parse } from "yaml";
 import {
   ensureBlobs,
   ensureCommitBlobs,
@@ -130,5 +131,25 @@ test("a plan fails, rather than selecting fewer tests, when the diff cannot be f
     expect(() => prSelectionSignals(plan, undefined, context)).toThrow(MissingBlobsError);
   } finally {
     process.chdir(previous);
+  }
+});
+
+test("batch and main CI restore every commit without old file contents", () => {
+  const job = (file: string, name: string) =>
+    (parse(readFileSync(join(".github/workflows", file), "utf8")) as any).jobs[name];
+  for (const [file, name] of [
+    ["ci.yml", "plan"],
+    ["ci.yml", "source-contracts"],
+    ["ci.yml", "unit-shards"],
+    ["ci.yml", "test-suite"],
+    ["ci.yml", "package-contracts"],
+    ["ci-browser-acceptance.yml", "browser-acceptance"],
+  ] as const) {
+    const history = job(file, name).steps.find(
+      (step: any) => step.name === "Restore complete checkout history without listing refs",
+    );
+    expect(history.run).toContain("fetch_args=(--filter=blob:none)");
+    expect(history.run).toContain("fetch_args+=(--unshallow)");
+    expect(history.run).toContain('is-shallow-repository 2>/dev/null)" != false');
   }
 });
