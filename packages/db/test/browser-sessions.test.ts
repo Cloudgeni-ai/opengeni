@@ -35,6 +35,7 @@ import {
   continueExpiredBrowserSessionResume,
   getExpiredBrowserSessionResume,
   listBrowserCapacitySuspendCandidates,
+  listFinishedMachineBrowserSessions,
   listBrowserSessions,
   LIGHTPANDA_BROWSER_SESSION_CAPABILITIES,
   MANAGED_BROWSER_SESSION_CAPABILITIES,
@@ -407,6 +408,61 @@ describe("durable BrowserSession lifecycle", () => {
         placement: { kind: "connected_machine", sandboxId: crypto.randomUUID() },
       }),
     ).toEqual([]);
+  });
+
+  test("names only a machine's browsers that can never be used again as finished", async () => {
+    if (!available) return;
+    const scope = await fixture();
+    const connectedSandboxId = crypto.randomUUID();
+    const states = {
+      ended: ["ended", null, null],
+      failed: ["failed", "create_failed", null],
+      movedAway: ["lost", "source_placement_changed", null],
+      // Its controller may still run on the machine its chat left.
+      movedStillBound: ["lost", "source_placement_changed", crypto.randomUUID()],
+      // May be continued from its files.
+      resumable: ["lost", "controller_transition_expired", null],
+      active: ["active", null, crypto.randomUUID()],
+      suspended: ["suspended", null, null],
+    } as const;
+    const ids: Record<string, string> = {};
+    const place = async (id: string, sandboxId: string, state: readonly (string | null)[]) => {
+      await shared!.admin.begin(async (tx) => {
+        // Only the record matters here, not an enrolled machine.
+        await tx`set local session_replication_role = replica`;
+        await tx`
+          update browser_sessions
+          set placement_kind = 'connected_machine', connected_sandbox_id = ${sandboxId},
+            sandbox_group_id = null, controller_host_sandbox_group_id = null,
+            lifecycle = ${state[0]!}, failure_code = ${state[1]!},
+            controller_generation = ${state[2]!},
+            controller_id = ${state[2] ? "opengeni-browserd" : null},
+            placement_instance_id = ${state[2] ? "placement:test" : null},
+            controller_heartbeat_at = ${state[2] ? new Date() : null}
+          where id = ${id}`;
+      });
+    };
+    for (const [name, state] of Object.entries(states)) {
+      ids[name] = (await activeBrowser(scope)).session.id;
+      await place(ids[name]!, connectedSandboxId, state);
+    }
+    const elsewhere = (await activeBrowser(scope)).session.id;
+    await place(elsewhere, crypto.randomUUID(), states.ended);
+    const finished = async (browserSessionIds: string[]) =>
+      (
+        await listFinishedMachineBrowserSessions(client.db, {
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          connectedSandboxId,
+          browserSessionIds,
+        })
+      ).sort();
+    // An id with no record is never named.
+    expect(await finished([...Object.values(ids), elsewhere, crypto.randomUUID()])).toEqual(
+      [ids.ended!, ids.failed!, ids.movedAway!].sort(),
+    );
+    expect(await finished([ids.failed!])).toEqual([ids.failed!]);
+    expect(await finished([])).toEqual([]);
   });
 
   test("a capacity save claims a browser only while it is still idle on the same controller", async () => {

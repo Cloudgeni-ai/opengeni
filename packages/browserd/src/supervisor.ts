@@ -1,14 +1,17 @@
 import type { BrowserObservation } from "@opengeni/contracts";
 import { InteractionControllerError } from "@opengeni/interaction";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { readAttachedTabLedger, removeAttachedTabLedger } from "./attached-tab-ledger";
 import type { BrowserRuntimeSnapshot } from "./cdp-driver/types";
 import { EphemeralChromiumContextPool } from "./chromium-context-pool";
 import { removeDetachedBrowserRecord } from "./detached-browsers";
 import { ManagedBrowserRunner } from "./runner";
-import { reapManagedBrowserProcesses } from "./runner/managed-processes";
+import {
+  managedProfileUseInventory,
+  reapManagedBrowserProcesses,
+} from "./runner/managed-processes";
 import { reapOrphanedAgentBrowserDaemons } from "./runner/agent-browser-daemons";
 import { captureEncryptedBrowserProfile } from "./state-artifact";
 import {
@@ -456,6 +459,64 @@ export class BrowserSupervisor extends SupervisorWorkingCopies {
         this.ending.delete(reference.browserSessionId);
       }
     }
+  }
+
+  /** Browser sessions whose directory is on this machine while no browser of
+   * theirs is held here: finished ones, and ones a later request continues.
+   * Only the control plane knows which are which. */
+  async storedSessions(): Promise<string[]> {
+    this.assertOpen();
+    const entries = await readdir(join(this.rootDirectory, "sessions"), {
+      withFileTypes: true,
+    }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    return entries
+      .filter((entry) => entry.isDirectory() && isUuid(entry.name))
+      .map((entry) => entry.name)
+      .filter((id) => !this.detachedUnsettled(id));
+  }
+
+  /** Which private profiles any process names now, for `removeStoredSession`. */
+  async profileUse(): Promise<((profileDirectory: string) => boolean) | null> {
+    return await managedProfileUseInventory();
+  }
+
+  /** Remove everything a finished browser session left on this machine. The
+   * control plane names only sessions that can never be used again. One this
+   * controller holds, is starting, ending or adopting is left alone; a
+   * browser still running the private profile is stopped by verified identity
+   * first. `usesProfile` is one process inventory shared by a batch, because
+   * reading every process per session takes seconds on a busy machine; null
+   * where there is none. Returns whether the session's files are gone. */
+  async removeStoredSession(
+    browserSessionId: string,
+    usesProfile: ((profileDirectory: string) => boolean) | null,
+  ): Promise<boolean> {
+    this.assertOpen();
+    if (!isUuid(browserSessionId)) throw new Error("browserSessionId must be a UUID");
+    if (this.detachedUnsettled(browserSessionId)) return false;
+    const sessionDirectory = join(this.rootDirectory, "sessions", browserSessionId);
+    await this.endReleasedAttachedSession(sessionDirectory);
+    // Tabs left in the person's own browser still need this record to close.
+    if (readAttachedTabLedger(sessionDirectory)) return false;
+    let removed = false;
+    await this.whileNoAdoption(browserSessionId, async () => {
+      if (this.sessions.has(browserSessionId) || this.creating.has(browserSessionId)) return;
+      const profileDirectory = join(sessionDirectory, "profile");
+      if (usesProfile?.(profileDirectory) !== false)
+        await this.stopEndedProcess(profileDirectory, null);
+      await rm(sessionDirectory, { recursive: true, force: true });
+      await rm(join(this.rootDirectory, "set-aside", browserSessionId), {
+        recursive: true,
+        force: true,
+      });
+      await this.discardStoppedBrowserCaches(sessionDirectory);
+      this.detachedWaitHolds.delete(browserSessionId);
+      removed = true;
+    });
+    return removed;
   }
 
   /** The end of an attached session no runtime holds (it was released): settle
