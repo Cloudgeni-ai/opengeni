@@ -1235,6 +1235,23 @@ describe("restoring an archived chat from long-term storage", () => {
     expect(await updateRecord()).toEqual([legacy]);
   }, 180_000);
 
+  test("a stored chat whose text holds Unicode line separators comes back unchanged", async () => {
+    const activities = inMemoryArchive(new Map<string, Uint8Array>());
+    const scope = await idleSession();
+    await shared.admin`update session_history_items
+      set item = ${shared.admin.json({ type: "message", role: "assistant", content: "One\u2028two\u2029three" })}
+      where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId} and position = 1`;
+    const before = await restorableRows(scope);
+    expect(JSON.stringify(before.session_history_items)).toContain("One\u2028two\u2029three");
+    await activities.archiveIdleSessions();
+    expect((await contentState(scope.sessionId)).content_archive_state).toBe("archived");
+
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    expect((await contentState(scope.sessionId)).content_archive_state).toBeNull();
+    expect(await restorableRows(scope)).toEqual(before);
+  }, 180_000);
+
   test("a stored chat and its sub-chat come back with every row they had, and stay live", async () => {
     const objects = new Map<string, Uint8Array>();
     const activities = inMemoryArchive(objects);
