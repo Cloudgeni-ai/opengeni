@@ -604,8 +604,8 @@ the new version, save the Secrets (see [Back up](#back-up)), and delete
    deployments back to 1 afterwards.
 4. Run the [check](#check-that-it-works).
 
-If the upgrade fails, Opengeni may be stopped or already running the new
-version; `kubectl -n opengeni get pods` shows which. Fix the cause and run the
+If the upgrade fails, Opengeni may be stopped, or running the old or the new
+version; `kubectl -n opengeni get pods` shows what runs. Fix the cause and run the
 command again, or [restore the backup](#restore-the-backup).
 
 An upgrade that changes the bundled PostgreSQL, as the one that adds its
@@ -659,7 +659,17 @@ kubectl -n opengeni exec -i opengeni-postgres-0 -c postgres -- \
   pg_restore -f /dev/null < "$backup"
 ```
 
-Replace the database with it:
+Make sure no `helm` command is still running, and remove the upgrade's database
+job. It keeps running and retrying after `helm` stops, and would change the
+restored database:
+
+```bash
+kubectl -n opengeni delete job opengeni-migrate --ignore-not-found
+kubectl -n opengeni wait --for=delete pod --timeout=5m \
+  -l app.kubernetes.io/component=migration
+```
+
+Then replace the database with the backup:
 
 ```bash
 kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \

@@ -195,7 +195,13 @@ stop Opengeni or back up its database first, and after an interrupted upgrade
 it rolls back to the old version before trying again. So before you apply a
 commit that skips releases, stop Opengeni and back up the database yourself
 (steps 1 and 2 of `docs/self-hosting.md#upgrade-and-roll-back`; here the
-names start with `og-opengeni-` instead of `opengeni-`). `terraform
+Helm release is `og`, and names start with `og-opengeni-` instead of
+`opengeni-`). If an upgrade fails or is interrupted, the machine retries it
+about every 5 minutes, so before you recover or restore anything, run
+`sudo systemctl stop opengeni-sync.timer` and wait until
+`systemctl is-active opengeni-sync.service` says `inactive` or `failed`. Start
+the timer again only once the applied settings name the version you want.
+`terraform
 destroy` removes everything a root created. Chart upgrades, backups and
 troubleshooting: `docs/self-hosting.md#upgrade-and-roll-back`,
 `#back-up` and `#troubleshooting`.
