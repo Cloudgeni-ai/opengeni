@@ -10,15 +10,7 @@ import type {
 import type { ChatClient } from "@opengeni/sdk";
 import { type OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import type { SessionEventsConnectionState } from "../hooks/use-session-events/types";
-import {
-  createContext,
-  type Dispatch,
-  type SetStateAction,
-  useCallback,
-  useContext,
-  useInsertionEffect,
-  useRef,
-} from "react";
+import { createContext, type Dispatch, type SetStateAction, useContext } from "react";
 import { type ManagedSelfContext } from "./lib/managed-self-context";
 import type { PageHost } from "./lib/navigation";
 import type { SessionChannelProjectionAuthority } from "./lib/session-pins";
@@ -347,18 +339,7 @@ export function createSessionEventFeedStore(): SessionEventFeedStore {
 
 export const AppContext = createContext<AppContextValue | null>(null);
 
-/** Stable event identity that dispatches only to the latest committed body. */
-export function useLatestCallback<Args extends unknown[], Result>(
-  callback: (...args: Args) => Result,
-): (...args: Args) => Result {
-  const callbackRef = useRef(callback);
-  // Insertion effects run at commit before descendant layout effects can invoke
-  // an event. A suspended/abandoned render therefore cannot leak its body.
-  useInsertionEffect(() => {
-    callbackRef.current = callback;
-  }, [callback]);
-  return useCallback((...args: Args) => callbackRef.current(...args), []);
-}
+export { useLatestCallback } from "./lib/use-latest-callback";
 
 /** The app context where one exists; null in hosts that render a piece of the app alone. */
 export function useOptionalAppContext(): AppContextValue | null {

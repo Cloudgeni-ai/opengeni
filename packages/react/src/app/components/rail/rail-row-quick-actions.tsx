@@ -2,7 +2,7 @@ import { ArchiveIcon, PinIcon } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { Button } from "../../../ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../ui/tooltip";
-import { useLatestCallback } from "../../app-context";
+import { useLatestCallback } from "../../lib/use-latest-callback";
 
 /**
  * Where a sidebar row's quick actions sit: over the row's last metadata slots
