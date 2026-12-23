@@ -8,8 +8,13 @@
 -- rejected before this function is reached.
 --
 -- Replaces one function with the same signature and result: no table is locked,
--- rewritten or scanned. The previous release calls it unchanged; for it, too, a
--- turn it could not claim before starts without that person's documents.
+-- rewritten or scanned. The previous release calls it unchanged, and a turn it
+-- could not claim before starts there too, without that person's documents.
+--
+-- Release order: a worker from before "whose private things a turn may read"
+-- (packages/db/src/private-subject.ts) can still read that person's private
+-- Skills and files in such a turn. Nothing here enforces it, so that release
+-- must run on every worker before this migration is applied.
 CREATE OR REPLACE FUNCTION prepare_session_attempt_personal_document_reads(p_account_id uuid, p_workspace_id uuid, p_session_id uuid, p_attempt_id uuid)
  RETURNS integer
  LANGUAGE plpgsql

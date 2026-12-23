@@ -777,7 +777,7 @@ describe("work that is left after the person lost access", () => {
   });
 
   test("a file they attached is sent the same after a compaction as while they had access", async () => {
-    const compacted = async (leaves: boolean) => {
+    const compacted = async (leaving: Leaving | null) => {
       const o = await organization();
       const c = await chat(o, "a colleague's", [
         {
@@ -787,7 +787,7 @@ describe("work that is left after the person lost access", () => {
         },
         { output: [assistantMessage("third done")] },
       ]);
-      if (leaves) await o.change("suspend");
+      if (leaving) await o.change(leaving);
       await requestSessionCompaction(client.db, o.workspaceId, c.sessionId);
       await c.run();
       await c.leftover("child result");
@@ -806,9 +806,10 @@ describe("work that is left after the person lost access", () => {
         )
         .filter((item) => item.includes("attached line") || item.includes("attached.txt"));
     };
-    const kept = await compacted(false);
+    const kept = await compacted(null);
     expect(kept.join()).toContain(attachedText);
-    expect(await compacted(true)).toEqual(kept);
+    expect(await compacted("suspend")).toEqual(kept);
+    expect(await compacted("remove")).toEqual(kept);
   });
 });
 

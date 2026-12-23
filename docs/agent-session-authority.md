@@ -242,7 +242,9 @@ Only work that is left goes on this way: a goal, a child's result or a
 compaction. New direction in their name does not. After a removal from only the
 workspace, a message of theirs that still waits is refused at the claim
 (`initiator_membership_required`) and runs once they are added again. An
-agent's message for them and their scheduled runs are refused for good.
+agent's message for them and their scheduled runs are refused for good. A chat
+that uses that person's own rig is still refused after such a removal, also for
+work that is left (`admit_session_attempt_personal_resources`).
 
 One rule decides this, in `packages/db/src/private-subject.ts`. It answers with
 the person whose private things may be read, or null, inside the statement that
