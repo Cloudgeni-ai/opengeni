@@ -384,6 +384,25 @@ describe("a read and an answer at the same time", () => {
     return { wait, release };
   };
 
+  test("a read asked for just as another ends isn't lost", async () => {
+    // A screen that reacts to the stack does so within a few microtasks of its arrival.
+    for (let later = 0; later < 8; later += 1) {
+      const api = server([card("a")]);
+      const store = new DecisionStackStore({ client: api.client, subjectId: "me" });
+      stores.push(store);
+      const leave = store.subscribe(() => {
+        leave();
+        void (async () => {
+          for (let turn = 0; turn < later; turn += 1) await Promise.resolve();
+          await store.refresh();
+        })();
+      });
+      await store.start();
+      await settle();
+      expect([later, api.reads]).toEqual([later, 2]);
+    }
+  });
+
   test("an older read doesn't bring an answered card back, and a new card isn't lost", async () => {
     const api = server([card("a"), card("b")]);
     const store = await open(api);
