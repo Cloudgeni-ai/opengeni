@@ -87,6 +87,7 @@ export {
 import { desktopCapability } from "@opengeni/react/app/lib/desktop";
 import { passkeysNeedBrowser } from "@/lib/passkeys";
 import { AppearanceAccountSync } from "@/lib/appearance-account-sync";
+import { KeyboardShortcutsAccount } from "@/lib/keyboard-shortcuts-account";
 
 const AnalyticsManager = lazy(() =>
   import("@/components/analytics-consent").then((module) => ({
@@ -638,9 +639,15 @@ export function RootRouteComponent() {
     </Suspense>
   ) : (
     <AppContext.Provider value={appContext}>
-      <SiteToolConsentProvider>
-        <Outlet />
-      </SiteToolConsentProvider>
+      {/* A person's own keyboard shortcuts follow them too. */}
+      <KeyboardShortcutsAccount
+        client={client}
+        accountId={managedAuthRequired && authSession ? authSession.user.id : null}
+      >
+        <SiteToolConsentProvider>
+          <Outlet />
+        </SiteToolConsentProvider>
+      </KeyboardShortcutsAccount>
       {/* A signed-in person's appearance follows them to every device. */}
       {managedAuthRequired && authSession ? (
         <AppearanceAccountSync

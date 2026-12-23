@@ -1395,6 +1395,12 @@
 :where(.og-root).-mr-2,:where(.og-root) .-mr-2 {
     margin-right: calc(var(--spacing) * -2);
   }
+:where(.og-root).-mr-\[5px\],:where(.og-root) .-mr-\[5px\] {
+    margin-right: calc(5px * -1);
+  }
+:where(.og-root).-mr-\[9px\],:where(.og-root) .-mr-\[9px\] {
+    margin-right: calc(9px * -1);
+  }
 :where(.og-root).mr-0\.5,:where(.og-root) .mr-0\.5 {
     margin-right: calc(var(--spacing) * 0.5);
   }
@@ -1970,6 +1976,9 @@
   }
 :where(.og-root).min-h-4,:where(.og-root) .min-h-4 {
     min-height: calc(var(--spacing) * 4);
+  }
+:where(.og-root).min-h-5,:where(.og-root) .min-h-5 {
+    min-height: calc(var(--spacing) * 5);
   }
 :where(.og-root).min-h-6,:where(.og-root) .min-h-6 {
     min-height: calc(var(--spacing) * 6);
@@ -2910,9 +2919,6 @@
   }
 :where(.og-root).appearance-none,:where(.og-root) .appearance-none {
     appearance: none;
-  }
-:where(.og-root).break-inside-avoid,:where(.og-root) .break-inside-avoid {
-    break-inside: avoid;
   }
 :where(.og-root).auto-cols-fr,:where(.og-root) .auto-cols-fr {
     grid-auto-columns: minmax(0, 1fr);
@@ -10525,11 +10531,6 @@
     @media (width >= 40rem) {
       --tw-translate-y: calc(calc(1 / 2 * 100%) * -1);
       translate: var(--tw-translate-x) var(--tw-translate-y);
-    }
-  }
-:where(.og-root).sm\:columns-2,:where(.og-root) .sm\:columns-2 {
-    @media (width >= 40rem) {
-      columns: 2;
     }
   }
 :where(.og-root).sm\:grid-cols-2,:where(.og-root) .sm\:grid-cols-2 {
