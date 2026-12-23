@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
 import {
   readWorkspaceFilesystemContext,
@@ -141,7 +142,10 @@ describe("compaction pairs a retained request only with its own turn's reply", (
         content: [{ type: "output_text", text: "We kept one key per session." }],
       };
       expect(history[1]).toEqual({ ...reply, [RETAINED_REPLY_TURN_FIELD]: T1 });
-      const wire = sanitizeHistoryItemsForModel(history);
+      const wire = sanitizeHistoryItemsForModel(
+        history,
+        DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+      );
       expect(wire[1]).toEqual(reply);
       expect(JSON.stringify(wire)).not.toContain(RETAINED_REPLY_TURN_FIELD);
     });

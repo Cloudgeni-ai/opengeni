@@ -1654,7 +1654,7 @@
       "id": 39,
       "type": "timeseries",
       "title": "Bytes moved by step",
-      "description": "Bytes each kind of step moves, by why it ran: uploaded to and copied within object storage, fetched from it, and disk space given back. Scheduled checkpoints here are the disk backups of running sandboxes.",
+      "description": "Bytes each kind of step moves, by why it ran: uploaded to and copied within object storage, fetched from it, and disk space given back; of the disks fetches bring back, also what was written on the host and what stayed shared with the image there. Scheduled checkpoints here are the disk backups of running sandboxes.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2012,6 +2012,13 @@
           "refId": "B",
           "expr": "sum (increase(compute_memory_processes_ended_total{host_name=~\"$host\"}[$__rate_interval]))",
           "legendFormat": "programs ended",
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (compute_ended_by, compute_commands) (increase(compute_memory_vms_ended_total{host_name=~\"$host\"}[$__rate_interval]))",
+          "legendFormat": "VMs ended by {{compute_ended_by}}, commands {{compute_commands}}",
           "editorMode": "code",
           "range": true
         }

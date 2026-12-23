@@ -27,7 +27,9 @@ import {
   KNOWLEDGE_READ_MAX_CHARS,
   retainKnowledgeMessage,
   searchKnowledgeEntries,
-  requireLiveAgentAttemptAuthorization,
+  agentKnowledgeContext,
+  KnowledgePersonLeftError,
+  type LiveAgentAttempt,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
@@ -221,35 +223,33 @@ export function registerKnowledgeEntryTools(
 ) {
   if (grant.principalKind !== "agent_attempt") return;
   async function run(
-    fn: (
-      context: KnowledgeContext,
-      attempt: { initiatingHumanSubjectId: string | null },
-    ) => Promise<unknown>,
+    fn: (context: KnowledgeContext, attempt: LiveAgentAttempt) => Promise<unknown>,
     surface: "knowledge" | "instruction" = "knowledge",
     mode: "read" | "write" = "read",
   ) {
     try {
-      const attempt = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
-      const context: KnowledgeContext = {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId,
-        actor: {
-          kind: "agent",
-          sessionId: attempt.callerSessionId,
-          turnId: attempt.turnId,
-          attemptId: attempt.attemptId,
-          executionGeneration: attempt.executionGeneration,
-        },
-      };
+      const { context, attempt } = await agentKnowledgeContext(deps.db, grant, sessionId, surface);
       const result = await withSessionRlsActorContext(
         {
-          subjectId: attempt.subjectId,
-          initiatingHumanSubjectId: attempt.initiatingHumanSubjectId,
+          subjectId: attempt.actor.subjectId,
+          initiatingHumanSubjectId: attempt.actor.initiatingHumanSubjectId,
         },
-        () => fn(context, { initiatingHumanSubjectId: attempt.initiatingHumanSubjectId ?? null }),
+        () => fn(context, attempt),
       );
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
+      if (error instanceof KnowledgePersonLeftError)
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                error: { code: "knowledge_unavailable", message: error.message },
+              }),
+            },
+          ],
+        };
       if (error instanceof PersonalInstructionToolError) {
         const result = {
           isError: true,
@@ -632,7 +632,8 @@ export function registerKnowledgeEntryTools(
         const person = {
           accountId: context.accountId,
           workspaceId: context.workspaceId,
-          subjectId: attempt.initiatingHumanSubjectId,
+          subjectId: attempt.privateSubject,
+          left: attempt.personLeft,
         };
         return (await personalTargetIsWorkspacePolicy(deps.db, person))
           ? getAgentInstruction(deps.db, context, PERSONAL_WORKSPACE_POLICY_TARGET)
@@ -653,7 +654,8 @@ export function registerKnowledgeEntryTools(
           const person = {
             accountId: context.accountId,
             workspaceId: context.workspaceId,
-            subjectId: attempt.initiatingHumanSubjectId,
+            subjectId: attempt.privateSubject,
+            left: attempt.personLeft,
           };
           return (await personalTargetIsWorkspacePolicy(deps.db, person))
             ? saveAgentInstruction(deps.db, context, {
