@@ -236,6 +236,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/scheduled-tasks/session-targets.ts",
   "packages/db/src/scheduled-tasks/tasks.ts",
   "packages/db/src/scheduled-tasks/temporal-cleanups.ts",
+  "packages/db/src/scheduled-tasks/waiting-runs.ts",
   "packages/db/src/schema/accounts.ts",
   "packages/db/src/schema/agent-calls.ts",
   "packages/db/src/schema/api-keys.ts",
