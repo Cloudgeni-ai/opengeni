@@ -24,14 +24,11 @@
 -- version stored where the choice read an older one was written by another
 -- transaction. Neither part would do alone: a place can be given again once
 -- its row is pruned, and a frozen row keeps its old transaction id, which a
--- transaction 2^32 ids later gets once more. They are compared before anything
--- else is checked on a row, so a row the choice read costs its index entry and
--- header. An unrelated open transaction writes no row of the session, so it
--- adds nothing. Then delete_session_content_rows_v1 deletes the remaining
--- candidates by their stored rows, in one statement, checking workspace,
--- session, age and that the row still holds the digest chosen there. It may
--- only read by place, so it reads the candidates' rows and no others, whatever
--- the statistics say and whatever row security adds to the statement.
+-- transaction 2^32 ids later gets once more. An unrelated open transaction
+-- writes no row of the session, so it adds nothing. Then each remaining
+-- candidate is deleted by its stored row, checking workspace, session, age and
+-- that the row still holds the digest chosen there: about one row read per
+-- candidate, whatever the statistics say and whatever row security adds.
 --
 -- What is deleted does not change: the candidates are the same, a candidate is
 -- deleted only when its row still has the digest, session, workspace and age
@@ -149,40 +146,6 @@ BEGIN
     $body$
   $definition$, data_schema);
 
-  -- Every other way to read the table is off, so the planner can only read the
-  -- given rows by their places. Left to choose, it can read all the blobs of the
-  -- session, or through the row security policy of the workspace, when its
-  -- statistics are older than most of them.
-  EXECUTE pg_catalog.format($definition$
-    CREATE OR REPLACE FUNCTION opengeni_private.delete_session_content_rows_v1(
-      p_workspace_id uuid, p_session_id uuid, p_before timestamptz,
-      p_rows tid[], p_chosen jsonb)
-    RETURNS integer
-    LANGUAGE plpgsql
-    VOLATILE
-    SET search_path = pg_catalog, %1$I, pg_temp
-    SET enable_seqscan = off
-    SET enable_indexscan = off
-    SET enable_bitmapscan = off
-    SET enable_tidscan = on
-    AS $body$
-    DECLARE
-      v_deleted integer;
-    BEGIN
-      -- A row is deleted only while it is the blob chosen there: same digest,
-      -- session, workspace and age.
-      DELETE FROM session_content_blobs blob
-      WHERE blob.ctid = ANY(p_rows)
-        AND blob.workspace_id = p_workspace_id
-        AND blob.session_id = p_session_id
-        AND blob.created_at < p_before
-        AND p_chosen->>blob.digest = blob.ctid::text;
-      GET DIAGNOSTICS v_deleted = ROW_COUNT;
-      RETURN v_deleted;
-    END
-    $body$
-  $definition$, data_schema);
-
   EXECUTE pg_catalog.format($definition$
     CREATE OR REPLACE FUNCTION opengeni_private.delete_session_content_garbage_v3(
       p_workspace_id uuid, p_session_id uuid, p_before timestamptz,
@@ -195,8 +158,8 @@ BEGIN
     AS $body$
     DECLARE
       v_named jsonb;
-      v_rows tid[];
-      v_chosen jsonb;
+      v_candidate record;
+      v_deleted integer := 0;
     BEGIN
       IF cardinality(p_candidates) IS DISTINCT FROM cardinality(p_candidate_rows) THEN
         RAISE EXCEPTION 'each candidate needs its row';
@@ -243,17 +206,27 @@ BEGIN
       $named$ INTO v_named
       USING p_workspace_id, p_session_id, p_snapshot_rows, p_catalog_rows;
 
-      -- The candidates nothing names now, and the row each was chosen from.
-      SELECT coalesce(array_agg(candidate.row_id), '{}'),
-        coalesce(jsonb_object_agg(candidate.digest, candidate.row_id::text), '{}'::jsonb)
-      INTO v_rows, v_chosen
-      FROM unnest(p_candidates, p_candidate_rows) AS candidate(digest, row_id)
-      WHERE NOT v_named ? candidate.digest;
-      IF cardinality(v_rows) = 0 THEN
-        RETURN 0;
-      END IF;
-      RETURN opengeni_private.delete_session_content_rows_v1(
-        p_workspace_id, p_session_id, p_before, v_rows, v_chosen);
+      -- The candidates nothing names now, each from the row it was chosen from
+      -- while that row is still the blob chosen there. One statement each: it
+      -- finds at most one row by its place, and by the primary key too, so no
+      -- estimate makes reading more of the session's blobs look cheaper. For
+      -- all of them at once it can, when row security checks every row.
+      FOR v_candidate IN
+        SELECT candidate.digest, candidate.row_id
+        FROM unnest(p_candidates, p_candidate_rows) AS candidate(digest, row_id)
+        WHERE NOT v_named ? candidate.digest
+      LOOP
+        DELETE FROM session_content_blobs blob
+        WHERE blob.ctid = v_candidate.row_id
+          AND blob.workspace_id = p_workspace_id
+          AND blob.session_id = p_session_id
+          AND blob.digest = v_candidate.digest
+          AND blob.created_at < p_before;
+        IF FOUND THEN
+          v_deleted := v_deleted + 1;
+        END IF;
+      END LOOP;
+      RETURN v_deleted;
     END
     $body$
   $definition$, data_schema);
@@ -398,5 +371,3 @@ REVOKE ALL ON FUNCTION opengeni_private.session_content_garbage_since_v2(
   uuid, uuid, timestamptz, integer, timestamptz, bigint, bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_private.delete_session_content_garbage_v3(
   uuid, uuid, timestamptz, text[], tid[], text[], text[]) FROM PUBLIC;
-REVOKE ALL ON FUNCTION opengeni_private.delete_session_content_rows_v1(
-  uuid, uuid, timestamptz, tid[], jsonb) FROM PUBLIC;

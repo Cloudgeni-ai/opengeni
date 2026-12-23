@@ -1828,10 +1828,20 @@ describe("session content garbage under the content lock", () => {
     const scope = await fixture();
     await replacedThenPartlyReused(scope);
     await moreSnapshotRows(scope);
+    // No free place but the ones the replaced rows leave.
+    await shared.admin`vacuum full session_attempt_model_context_snapshots`;
     // Outside one statement nothing keeps the replaced rows, as on PostgreSQL 16
     // once a pass outlasts old_snapshot_threshold.
     const found = await choose(shared.admin, scope);
     const candidate = await churnThenName(scope);
+    // The rows alternate between the places they leave and others.
+    for (let i = 0; i < 10 && (await placesReused(scope, found.snapshotRows)) === 0; i += 1) {
+      await shared.admin`vacuum session_attempt_model_context_snapshots`;
+      await shared.admin`
+        update session_attempt_model_context_snapshots
+        set content_refs = content_refs || jsonb_build_object('round', ${i}::int)
+        where session_id = ${scope.sessionId}`;
+    }
     // All of the session's rows but those in reused places are gone, so only
     // the reused places name the candidate.
     await shared.admin`
