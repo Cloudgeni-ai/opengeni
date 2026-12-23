@@ -5,6 +5,7 @@ import {
   FIRST_PARTY_TOOL_IGNORED_ARGUMENTS_META_KEY,
   boundedIgnoredToolArguments,
 } from "@opengeni/contracts";
+import type { Observability } from "@opengeni/observability";
 import * as z4 from "zod/v4";
 
 import { toolRefusalResult } from "./tool-refusal";
@@ -51,8 +52,21 @@ type CallHandler = (
  * - other dropped names are listed in the result's `_meta`, never their
  *   values. The caller's side shows them (`ignoredToolArgumentsNote`), so the
  *   tool's own answer stays as it is.
+ *
+ * Both are counted per tool, without the names: a tool that keeps getting them
+ * has a schema or description that misleads.
  */
-export function accountForUndeclaredArguments(server: McpServer, workspaceId: string): void {
+export function accountForUndeclaredArguments(
+  server: McpServer,
+  workspaceId: string,
+  metrics?: Partial<Pick<Observability, "incrementCounter">>,
+): void {
+  const count = (tool: string, outcome: "ignored" | "refused") =>
+    metrics?.incrementCounter?.({
+      name: "opengeni_mcp_undeclared_argument_calls_total",
+      help: "First-party tool calls with arguments the tool does not have.",
+      labels: { tool, outcome },
+    });
   const sdk = server.server as unknown as {
     setRequestHandler(schema: unknown, handler: CallHandler): void;
   };
@@ -71,12 +85,14 @@ export function accountForUndeclaredArguments(server: McpServer, workspaceId: st
       const { workspaceId: named, ...rest } = args;
       const namesWorkspace =
         !names.has("workspaceId") && typeof named === "string" && named.trim() !== "";
-      if (namesWorkspace && named.trim().toLowerCase() !== workspaceId.toLowerCase())
+      if (namesWorkspace && named.trim().toLowerCase() !== workspaceId.toLowerCase()) {
+        count(name, "refused");
         return toolRefusalResult(
           new Error(
             `${name} works only in this workspace and has no workspaceId argument, so nothing was run.`,
           ),
         );
+      }
       const result = await handler(
         namesWorkspace ? { ...request, params: { ...request.params, arguments: rest } } : request,
         extra,
@@ -84,8 +100,10 @@ export function accountForUndeclaredArguments(server: McpServer, workspaceId: st
       const ignored = namesWorkspace
         ? unknown.filter((argument) => argument !== "workspaceId")
         : unknown;
+      if (ignored.length === 0) return result;
+      count(name, undeclared === "refused" ? "refused" : "ignored");
       // A tool that refuses unknown names says so itself.
-      if (undeclared === "refused" || ignored.length === 0) return result;
+      if (undeclared === "refused") return result;
       return {
         ...result,
         _meta: {

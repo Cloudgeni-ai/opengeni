@@ -29,6 +29,10 @@ import {
 } from "./tool-refusal";
 import { accountForUndeclaredArguments } from "./undeclared-arguments";
 
+/** Where a server logs failed calls and, when the host has metrics, counts undeclared arguments. */
+export type FirstPartyServerSink = Pick<Observability, "error"> &
+  Partial<Pick<Observability, "incrementCounter">>;
+
 type ToolFailure = { code: string; message: string; retryable: boolean; sqlState?: string };
 
 function toolFailureResult(failure: ToolFailure) {
@@ -225,12 +229,12 @@ export class FirstPartyMcpServer extends McpServer {
 
   constructor(
     serverInfo: Implementation,
-    private readonly failureLog: Pick<Observability, "error"> | undefined,
+    private readonly failureLog: FirstPartyServerSink | undefined,
     /** The workspace every tool here acts in. */
     workspaceId: string,
   ) {
     super(serverInfo);
-    accountForUndeclaredArguments(this, workspaceId);
+    accountForUndeclaredArguments(this, workspaceId, failureLog);
     const sdk = this as unknown as {
       createToolError(message: string): { _meta?: Record<string, unknown> };
       executeToolHandler(tool: unknown, args: unknown, extra: unknown): Promise<unknown>;

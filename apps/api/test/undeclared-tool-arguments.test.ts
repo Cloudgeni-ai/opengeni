@@ -9,6 +9,7 @@ import {
   FIRST_PARTY_TOOL_IGNORED_ARGUMENTS_META_KEY,
   ignoredToolArgumentsNote,
 } from "@opengeni/contracts";
+import type { Observability } from "@opengeni/observability";
 import * as z4 from "zod/v4";
 
 import { codemodeOperationResponse } from "../src/codemode";
@@ -130,6 +131,31 @@ for (const [name, build] of Object.entries(servers)) {
     });
   });
 }
+
+test("each such call is counted for its tool, without the names", async () => {
+  const counted: unknown[] = [];
+  const sink = {
+    error: () => undefined,
+    incrementCounter: (entry: { name: string; labels?: Record<string, string> }) => {
+      expect(entry.name).toBe("opengeni_mcp_undeclared_argument_calls_total");
+      counted.push(entry.labels);
+    },
+  };
+  const server = () =>
+    new PolicyMcpServer(grant, crypto.randomUUID(), null, null, sink as unknown as Observability);
+  const { call } = await connect(server(), { query });
+  await call({ query: "x" });
+  await call({ query: "x", workspaceId });
+  await call({ query: "x", workspaceId: elsewhere });
+  await call({ query: "x", limt: 1, size: 2 });
+  const strict = await connect(server(), contractToolInput(z4.object({ query })));
+  await strict.call({ limt: 1 });
+  expect(counted).toEqual([
+    { tool: "session_get", outcome: "refused" },
+    { tool: "session_get", outcome: "ignored" },
+    { tool: "session_get", outcome: "refused" },
+  ]);
+});
 
 describe("what a script client gets", () => {
   const operation = (serverId: string, _meta?: Record<string, unknown>) =>

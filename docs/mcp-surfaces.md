@@ -516,6 +516,8 @@ them instead (`apps/api/src/mcp/undeclared-arguments.ts`):
   the HTTP tool gateway) read `_meta`.
 - A tool whose schema refuses unknown names, such as `session_create`, still
   refuses them. A tool that accepts any argument gets them all.
+- `opengeni_mcp_undeclared_argument_calls_total{tool,outcome}` counts such
+  calls per tool, `ignored` or `refused`, never the argument names.
 
 Migrations `0692` and `0971` are rolling.
 
