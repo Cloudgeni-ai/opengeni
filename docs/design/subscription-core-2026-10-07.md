@@ -559,7 +559,8 @@ read, administered connection, Codex Apps) runs in three steps
 1. **Claim**, in one short transaction. The path's own begin routine takes
    the advisory key `subscription-refresh:<connection id>`, checks access
    exactly as described below, and turns it into a lease on the connection's
-   row: an owner, a generation that only grows, and an expiry 60 seconds away.
+   row: an owner, a generation that only grows, and an expiry 20 seconds away.
+   The holder renews it every 5 seconds until it is done.
 2. **Ask the provider** outside any transaction, for at most 30 seconds.
 3. **Store** the answer in a second transaction, which needs only the lease:
    `persist_subscription_core_refresh_with_plan` or
@@ -569,6 +570,10 @@ read, administered connection, Codex Apps) runs in three steps
 
 The rules:
 
+- A request whose access token still works never waits: it uses that token
+  while somebody else refreshes, during the pause after a failed attempt, and
+  when its own attempt fails. Only an expired token or a forced refresh waits.
+- A process that died is replaced within 20 seconds.
 - Only the holder of the current lease sends the refresh token. Others poll
   without holding a database connection, and fail along with an attempt that
   fails, so an outage never makes a queue ask one after another.
@@ -576,7 +581,7 @@ The rules:
   of the token, so the next use sends the same one again, after a pause of 1,
   2, 4 and then 8 seconds. Only the provider's refusal asks for a new sign-in.
 - A holder that lost its lease can store nothing. An answer whose storing
-  failed is stored again while the lease lasts.
+  failed is stored again for up to 55 seconds after the claim.
 - Any new credential clears the lease (the refresh-generation trigger).
 - A release that predates leases refreshes in one transaction under the
   advisory key. Its begin routines wait for a live lease; its organization

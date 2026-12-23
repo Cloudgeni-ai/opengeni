@@ -725,11 +725,33 @@ export async function releaseSubscriptionCoreRefresh(
   db: Database,
   input: { provider: ProviderId; accountId: string; workspaceId: string; connectionId: string },
 ): Promise<void> {
-  await db.execute(
+  await settleWithoutCredential(db, input);
+}
+
+/**
+ * Extend a refresh lease while its holder works, in a transaction whose
+ * `opengeni.subscription_refresh_settle` ends in `:renew`; false once the
+ * connection no longer carries that lease.
+ */
+export async function renewSubscriptionCoreRefresh(
+  db: Database,
+  input: Parameters<typeof releaseSubscriptionCoreRefresh>[1],
+): Promise<boolean> {
+  return await settleWithoutCredential(db, input);
+}
+
+async function settleWithoutCredential(
+  db: Database,
+  input: Parameters<typeof releaseSubscriptionCoreRefresh>[1],
+): Promise<boolean> {
+  const [row] = await rawRows<{ settled: boolean }>(
+    db,
     sql`select opengeni_private.persist_subscription_core_refresh_with_plan(${input.provider},
       ${input.accountId}::uuid, ${input.workspaceId}::uuid, null::uuid, null::uuid,
-      ${input.connectionId}::uuid, null::bigint, null, null::timestamptz, null::timestamptz, null)`,
+      ${input.connectionId}::uuid, null::bigint, null, null::timestamptz, null::timestamptz, null
+    ) as settled`,
   );
+  return row?.settled === true;
 }
 
 /** A plan the refresh writer accepts, or null (keep the recorded plan). */

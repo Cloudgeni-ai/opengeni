@@ -199,6 +199,7 @@ const REFRESH_SEAM_ROUTINES = [
   "opengeni_subscription_internal.claim_subscription_refresh_lease(text,text,uuid,uuid,uuid)",
   "opengeni_subscription_internal.resume_subscription_refresh_lease(text,uuid,uuid,uuid)",
   "opengeni_subscription_internal.release_subscription_refresh_lease(text,uuid,uuid,uuid)",
+  "opengeni_subscription_internal.renew_subscription_refresh_lease(text,uuid,uuid,uuid)",
 ] as const;
 
 async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise<T> {

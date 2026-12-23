@@ -164,6 +164,8 @@ export type { SubscriptionCoreCredentialRefreshAuthority };
 
 export type SubscriptionCoreConnectionRefreshDeps = {
   now?: () => Date;
+  /** False: fail at once instead of waiting for another refresh (refresh-lease.ts). */
+  wait?: boolean;
 };
 
 /** A connection's credential columns, as a credential read returns them. */
@@ -714,6 +716,7 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
       authority,
       observedRefreshGeneration,
       deps.now ?? (() => new Date()),
+      { wait: deps.wait },
     );
   }
 

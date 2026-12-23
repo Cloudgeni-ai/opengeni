@@ -398,7 +398,7 @@ function organizationCodexCredentialAccess(
     // administrator authority, its outcome is stored on the lease alone, even
     // if that authority ends during the provider call; the checks around every
     // usage request decide whether usage may still be fetched.
-    withRefreshLease: (targetDb, credential, work) =>
+    withRefreshLease: (targetDb, credential, work, options) =>
       withSubscriptionRefreshLease(
         targetDb,
         {
@@ -420,6 +420,7 @@ function organizationCodexCredentialAccess(
               exchanged,
             ),
         },
+        options,
       ),
   };
   /** The provider refused even a refreshed bearer of this generation. */

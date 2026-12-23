@@ -33,6 +33,7 @@ import {
 import { encryptEnvironmentValue } from "./environment-crypto";
 import type { CodexPlanEntitlementExclusion } from "./codex-plan-entitlement";
 import type { Database } from "./database";
+import { ConnectionRefreshNotAttemptedError } from "./refresh-lease";
 import type {
   RotatedSubscriptionCredential,
   SubscriptionRefreshSettlement,
@@ -265,6 +266,7 @@ export type CodexAuthDeps = {
       exchange: (signal: AbortSignal) => Promise<R>;
       record: (settle: SubscriptionRefreshSettlement, exchanged: R) => Promise<boolean>;
     },
+    options: { wait: boolean },
   ) => ReturnType<typeof withSubscriptionRefreshLease<R>>;
   recordUsage?: (
     db: Database,
@@ -317,25 +319,31 @@ export function buildCodexTokenResolver(
 
   const performRefresh = async (
     cred: CodexCredentialForRun,
+    wait: boolean,
   ): Promise<CodexCredentialTokenSnapshot> => {
     const key = deps.keyBytes(settings);
     if (!key) {
       throw new Error("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured");
     }
-    const result = await deps.withRefreshLease(db, cred, {
-      exchange: (signal) =>
-        exchangeCodexTokens(cred.tokens, signal, {
-          refresh: deps.refresh,
-          encrypt: (plaintext) => deps.encrypt(key, plaintext),
-        }),
-      // Both writes compare the loaded (id, version): a credential from a
-      // disconnect→reconnect mid-refresh is neither overwritten with our
-      // now-defunct tokens nor marked needs_relogin for the old family.
-      record: (settle, exchanged) =>
-        exchanged.kind === "rotated"
-          ? settle.persist(exchanged)
-          : settle.fail(exchanged.error.message),
-    });
+    const result = await deps.withRefreshLease(
+      db,
+      cred,
+      {
+        exchange: (signal) =>
+          exchangeCodexTokens(cred.tokens, signal, {
+            refresh: deps.refresh,
+            encrypt: (plaintext) => deps.encrypt(key, plaintext),
+          }),
+        // Both writes compare the loaded (id, version): a credential from a
+        // disconnect→reconnect mid-refresh is neither overwritten with our
+        // now-defunct tokens nor marked needs_relogin for the old family.
+        record: (settle, exchanged) =>
+          exchanged.kind === "rotated"
+            ? settle.persist(exchanged)
+            : settle.fail(exchanged.error.message),
+      },
+      { wait },
+    );
     if (result.status === "completed" && result.exchanged.kind === "relogin")
       throw result.exchanged.error;
     if (result.status === "refused" || !result.recorded || result.exchanged.kind !== "rotated") {
@@ -367,13 +375,20 @@ export function buildCodexTokenResolver(
 
   // ALL refreshes — whether proactive or a 401 retry — coalesce locally and then
   // serialize globally before any rotating refresh token reaches the provider.
-  const doRefresh = (cred: CodexCredentialForRun): Promise<CodexCredentialTokenSnapshot> => {
-    const key = `${deps.refreshKeyScope ?? "default"}:${cred.id}:${cred.version}`;
+  const doRefresh = (
+    cred: CodexCredentialForRun,
+    wait = true,
+  ): Promise<CodexCredentialTokenSnapshot> => {
+    const waiting = `${deps.refreshKeyScope ?? "default"}:${cred.id}:${cred.version}`;
+    // A refresh that must happen never joins one that gives up instead of waiting.
+    const key = wait ? waiting : `${waiting}:ahead`;
+    if (!wait && (inflight.has(waiting) || inflight.has(key)))
+      return Promise.reject(new ConnectionRefreshNotAttemptedError());
     const existing = inflight.get(key);
     if (existing) {
       return existing;
     }
-    const promise = performRefresh(cred).finally(() => {
+    const promise = performRefresh(cred, wait).finally(() => {
       if (inflight.get(key) === promise) {
         inflight.delete(key);
       }
@@ -395,7 +410,17 @@ export function buildCodexTokenResolver(
         : cred.lastRefreshAt
           ? cred.lastRefreshAt.getTime() < Date.now() - CODEX_REFRESH_FALLBACK_MS
           : true);
-    return stale ? doRefresh(cred) : snapshot(cred);
+    if (!stale) return snapshot(cred);
+    const works = () => !force && (exp?.getTime() ?? 0) > Date.now();
+    if (!works()) return await doRefresh(cred);
+    try {
+      return await doRefresh(cred, false);
+    } catch (error) {
+      // The stored token still works: no need for another request's refresh,
+      // the pause after a failed one, or a provider that doesn't answer.
+      if (error instanceof CodexReloginRequired || !works()) throw error;
+      return snapshot(cred);
+    }
   };
 
   return { getToken: () => resolve(false), refresh: () => resolve(true) };

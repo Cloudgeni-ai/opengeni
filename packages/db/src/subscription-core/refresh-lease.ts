@@ -7,6 +7,7 @@ import { REFRESH_LEASE_MS, type RefreshLeaseClaim, runRefreshLease } from "../re
 import {
   persistSubscriptionCoreRefreshWithPlan,
   releaseSubscriptionCoreRefresh,
+  renewSubscriptionCoreRefresh,
 } from "../subscription-core-repository";
 
 /** What a claim asks for: this owner, for the refresh generation the caller read. */
@@ -14,6 +15,8 @@ export type SubscriptionRefreshClaimRequest = {
   owner: string;
   observedRefreshGeneration: number;
   failuresBefore: number | undefined;
+  /** False: the caller's token still works, so it doesn't queue for the refresh lock either. */
+  wait: boolean;
 };
 
 /** The stored credential to rotate, as the caller's authority may read it. */
@@ -77,6 +80,8 @@ export async function withSubscriptionRefreshLease<R>(
     exchange: (credential: SubscriptionRefreshCredential, signal: AbortSignal) => Promise<R>;
     record: (settle: SubscriptionRefreshSettlement, exchanged: R) => Promise<boolean>;
   },
+  /** `wait: false` as in `runRefreshLease`. */
+  options: { wait?: boolean | undefined } = {},
 ): ReturnType<typeof runRefreshLease<SubscriptionRefreshLease, SubscriptionRefreshRefusal, R>> {
   if (isTransactionHandle(db)) {
     throw new Error("A subscription token refresh cannot run inside a transaction");
@@ -84,21 +89,29 @@ export async function withSubscriptionRefreshLease<R>(
   // The settling routines compare the context with their argument and store no
   // workspace; the organization route has none.
   const workspaceId = target.workspaceId ?? NO_WORKSPACE;
-  const settling = <T>(lease: SubscriptionRefreshLease, use: (tx: Database) => Promise<T>) =>
+  const wait = options.wait !== false;
+  const settling = <T>(
+    lease: SubscriptionRefreshLease,
+    use: (tx: Database) => Promise<T>,
+    suffix = "",
+  ) =>
     withRlsContext(db, { accountId: target.accountId, workspaceId }, async (tx) => {
       await tx.execute(
         sql`select set_config('opengeni.subscription_refresh_settle',
-          ${`${lease.owner}:${lease.generation}`}, true)`,
+          ${`${lease.owner}:${lease.generation}${suffix}`}, true)`,
       );
       return await use(tx);
     });
-  return await runRefreshLease({
+  const steps: Parameters<
+    typeof runRefreshLease<SubscriptionRefreshLease, SubscriptionRefreshRefusal, R>
+  >[0] = {
     claim: async (failuresBefore) => {
       try {
         return await claim({
           owner: crypto.randomUUID(),
           observedRefreshGeneration,
           failuresBefore,
+          wait,
         });
       } catch (error) {
         // The refresh lock is busy: a credential write, or the previous
@@ -108,6 +121,12 @@ export async function withSubscriptionRefreshLease<R>(
       }
     },
     exchange: (lease, signal) => beforeDeadline(work.exchange(lease, signal), signal),
+    renew: (lease) =>
+      settling(
+        lease,
+        (tx) => renewSubscriptionCoreRefresh(tx, { ...target, workspaceId }),
+        ":renew",
+      ),
     record: (lease, exchanged) =>
       settling(lease, (tx) =>
         work.record(
@@ -144,7 +163,8 @@ export async function withSubscriptionRefreshLease<R>(
     release: async (lease) => {
       await settling(lease, (tx) => releaseSubscriptionCoreRefresh(tx, { ...target, workspaceId }));
     },
-  });
+  };
+  return await runRefreshLease(steps, { wait });
 }
 
 const NO_WORKSPACE = "00000000-0000-0000-0000-000000000000";
@@ -165,7 +185,8 @@ async function beforeDeadline<R>(operation: Promise<R>, signal: AbortSignal): Pr
 }
 
 /** A claim waits this long for the refresh lock, then polls without a connection. */
-const CLAIM_LOCK_TIMEOUT = "2s";
+const claimLockTimeout = (request: SubscriptionRefreshClaimRequest) =>
+  request.wait ? "2s" : "100ms";
 
 /**
  * Claim inside the caller's transaction: `begin` calls one of the begin_*
@@ -177,7 +198,7 @@ export async function claimSubscriptionRefresh(
   begin: () => Promise<SubscriptionRefreshCredential | null>,
 ): Promise<SubscriptionRefreshClaimOutcome> {
   await tx.execute(
-    sql`select set_config('lock_timeout', ${CLAIM_LOCK_TIMEOUT}, true),
+    sql`select set_config('lock_timeout', ${claimLockTimeout(request)}, true),
       set_config('opengeni.subscription_refresh_claim_result', '', true),
       set_config('opengeni.subscription_refresh_claim',
         ${`${request.owner}:${request.observedRefreshGeneration}:${request.failuresBefore ?? ""}`}, true)`,
@@ -222,7 +243,7 @@ export async function claimSubscriptionRefreshAsAdministrator(
   condition: ReturnType<typeof sql>,
 ): Promise<SubscriptionRefreshClaimOutcome> {
   await tx.execute(
-    sql`select set_config('lock_timeout', ${CLAIM_LOCK_TIMEOUT}, true), ${knowsSubscriptionRefreshLeases}`,
+    sql`select set_config('lock_timeout', ${claimLockTimeout(request)}, true), ${knowsSubscriptionRefreshLeases}`,
   );
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended(${`subscription-refresh:${connectionId}`}, 0))`,

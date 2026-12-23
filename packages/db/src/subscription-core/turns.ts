@@ -440,6 +440,8 @@ export type SubscriptionCoreRefreshOutcome =
 
 export type SubscriptionCoreRefreshDeps = {
   now?: () => Date;
+  /** False: fail at once instead of waiting for another refresh (refresh-lease.ts). */
+  wait?: boolean;
   /**
    * Called after a persisted refresh whose id_token reports a plan different
    * from the recorded one. The database already cleared the connection's
@@ -1493,6 +1495,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
       },
       observedRefreshGeneration,
       now,
+      { wait: deps.wait },
     );
   }
 

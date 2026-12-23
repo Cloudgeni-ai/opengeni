@@ -2,7 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { CodexReloginRequired } from "@opengeni/codex";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
-import { createDb, refreshSubscriptionCoreCodexCredential, type DbClient } from "../src";
+import {
+  buildSubscriptionCoreCodexTokenResolver,
+  createDb,
+  refreshSubscriptionCoreCodexCredential,
+  type DbClient,
+} from "../src";
 import { rawRows, withRlsContext } from "../src/database";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "../src/environment-crypto";
 import { nestedPostgresSqlState } from "../src/persistence-errors";
@@ -12,6 +17,8 @@ import {
   claimSubscriptionRefreshAsAdministrator,
   withSubscriptionRefreshLease,
 } from "../src/subscription-core/refresh-lease";
+import { REFRESH_LEASE_MS } from "../src/refresh-lease";
+import { renewSubscriptionCoreRefresh } from "../src/subscription-core-repository";
 import { withSubscriptionCoreCodexRefreshLock } from "../src/subscription-core-codex-bindings";
 import { SUBSCRIPTION_CORE_CODEX } from "../src/subscription-core-codex-adapter";
 import { claimSubscriptionCoreTurnRefresh } from "../src/subscription-core-placement-world";
@@ -117,6 +124,43 @@ function heldRefresh(client: DbClient, state: Fixture, name: string) {
   void result.catch(claimed.reject);
   return { claimed: claimed.promise, answer: () => (answer.resolve(), result) };
 }
+
+/** A process that died right after its claim: nobody renews or settles it. */
+async function die(client: DbClient, state: Fixture) {
+  const claim = await claimSubscriptionCoreTurnRefresh(
+    client.db,
+    SUBSCRIPTION_CORE_CODEX,
+    { ...state.identity, ...state.lease },
+    {
+      owner: crypto.randomUUID(),
+      observedRefreshGeneration: 1,
+      failuresBefore: undefined,
+      wait: true,
+    },
+  );
+  expect(claim.status).toBe("claimed");
+}
+
+/** The turn's bearer in process `client`, as a model request asks for it. */
+const bearer = (client: DbClient, state: Fixture, provider: () => Promise<unknown>) =>
+  buildSubscriptionCoreCodexTokenResolver(
+    client.db,
+    ownerlessRefreshSettings,
+    state.identity,
+    state.lease,
+    { refresh: provider as never },
+  );
+
+/** Inside Codex's five-minute refresh window, but still accepted. */
+const worksFor = (state: Fixture, seconds: number) => shared.admin`update subscription_connections
+  set expires_at = clock_timestamp() + ${seconds} * interval '1 second'
+  where id = ${state.connectionId}::uuid`;
+
+const timed = async <T>(work: () => Promise<T>) => {
+  const startedAt = performance.now();
+  const value = await work();
+  return { value, ms: performance.now() - startedAt };
+};
 
 async function stored(state: Fixture) {
   const [row] = await shared.admin<
@@ -251,6 +295,108 @@ describe.skipIf(!real)("subscription refresh lease", () => {
     expect((await first).kind).toBe("error");
     expect((await second).kind).toBe("error");
     expect(sent).toBe(0);
+  });
+
+  test("a token that still works is used at once: dead holder, slow provider, provider down", async () => {
+    const never = async () => {
+      throw new Error("must not ask the provider");
+    };
+    const dead = await fixture();
+    await worksFor(dead, 240);
+    await die(one, dead);
+    const past = await timed(() => bearer(two, dead, never).getToken());
+    expect(past.value.accessToken).toBe("synthetic-access");
+    expect(past.ms).toBeLessThan(5_000);
+
+    const slow = await fixture();
+    await worksFor(slow, 240);
+    const holder = heldRefresh(one, slow, "2");
+    await holder.claimed;
+    // The holder answers only afterwards, so this one cannot have waited for it.
+    expect((await bearer(two, slow, never).getToken()).accessToken).toBe("synthetic-access");
+    await holder.answer();
+    expect((await bearer(two, slow, never).getToken()).accessToken).toBe("access-2");
+
+    const down = await fixture();
+    await worksFor(down, 240);
+    let asked = 0;
+    const unavailable = async () => {
+      asked += 1;
+      return await unanswered();
+    };
+    for (let call = 0; call < 4; call += 1) {
+      const answered = await timed(() => bearer(two, down, unavailable).getToken());
+      expect(answered.value.accessToken).toBe("synthetic-access");
+    }
+    // At least one call fell into the pause and went on without asking.
+    expect(asked).toBeGreaterThan(0);
+    expect((await stored(down)).status).toBe("active");
+    // A request whose token was refused must refresh, so it does fail.
+    await expect(bearer(two, down, unavailable).refresh()).rejects.toThrow("timed out");
+  });
+
+  test("a dead holder is replaced within the short lease when the token has run out", async () => {
+    const state = await fixture();
+    await die(one, state);
+    const taken = await timed(() => bearer(two, state, async () => tokens("2")).getToken());
+    expect(taken.value.accessToken).toBe("access-2");
+    expect(taken.ms).toBeGreaterThan(REFRESH_LEASE_MS - 5_000);
+    expect(taken.ms).toBeLessThan(REFRESH_LEASE_MS + 8_000);
+  }, 60_000);
+
+  test("a holder slower than one lease keeps it, and nobody else asks the provider", async () => {
+    const state = await fixture();
+    const first = heldRefresh(one, state, "2");
+    await first.claimed;
+    const answered = Bun.sleep(REFRESH_LEASE_MS + 4_000).then(first.answer);
+    let sent = 0;
+    const second = await refresh(two, state, async () => (sent++, tokens("other")));
+    expect(await answered).toMatchObject({ status: "completed", recorded: true });
+    expect(second.kind).toBe("superseded");
+    expect(sent).toBe(0);
+    expect((await stored(state)).refreshToken).toBe("refresh-2");
+  }, 60_000);
+
+  test("the previous release waits through a dead holder and then refreshes", async () => {
+    const state = await fixture();
+    await die(one, state);
+    const waited = await timed(() =>
+      withSubscriptionCoreCodexRefreshLock(
+        two.db,
+        { ...state.identity, ...state.lease },
+        async (_tx, credential) => credential.refreshGeneration,
+      ),
+    );
+    expect(waited.value).toEqual({ status: "completed", value: 1 });
+    expect(waited.ms).toBeLessThan(REFRESH_LEASE_MS + 8_000);
+  }, 60_000);
+
+  test("a lost lease is not renewed", async () => {
+    const state = await fixture();
+    const holder = heldRefresh(one, state, "2");
+    await holder.claimed;
+    const renew = (lease: string) =>
+      withRlsContext(
+        two.db,
+        { accountId: state.accountId, workspaceId: state.workspaceId },
+        async (tx) => {
+          await tx.execute(
+            sql`select set_config('opengeni.subscription_refresh_settle', ${lease}, true)`,
+          );
+          return await renewSubscriptionCoreRefresh(tx, target(state));
+        },
+      );
+    const { owner } = await stored(state);
+    await expire(state);
+    expect(await renew(`${crypto.randomUUID()}:1:renew`)).toBe(false);
+    expect(await renew(`${owner}:2:renew`)).toBe(false);
+    expect((await stored(state)).pause!).toBeLessThan(0);
+    expect(await renew(`${owner}:1:renew`)).toBe(true);
+    const renewed = await stored(state);
+    expect(renewed.pause!).toBeGreaterThan(10);
+    expect(renewed.failures).toBe(0);
+    await holder.answer();
+    expect(await renew(`${owner}:1:renew`)).toBe(false);
   });
 
   test("a holder that died is taken over, and its late answer stores nothing, before or after the new one", async () => {

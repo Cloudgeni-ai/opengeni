@@ -76,6 +76,8 @@ export async function rotateSubscriptionCoreCredential(
   authority: SubscriptionCoreCredentialRefreshAuthority,
   observedRefreshGeneration: number,
   now: () => Date,
+  /** `wait: false`: fail at once instead of waiting for another refresh (refresh-lease.ts). */
+  options: { wait?: boolean | undefined } = {},
 ): Promise<SubscriptionCoreCredentialRotationOutcome> {
   type Exchanged =
     | ({ kind: "rotated"; credential: unknown } & RotatedSubscriptionCredential)
@@ -122,6 +124,7 @@ export async function rotateSubscriptionCoreCredential(
         record: (settle, exchanged) =>
           exchanged.kind === "rotated" ? settle.persist(exchanged) : settle.fail(exchanged.stored),
       },
+      options,
     );
   } catch (error) {
     return { kind: "error", error };

@@ -27,8 +27,13 @@
 --     returned only when claimed.
 --   opengeni.subscription_refresh_settle = '<owner>:<lease generation>'
 --     persist stores, fail ends the sign-in, and persist without a credential
---     gives the lease back after a failed attempt. A holder on the organization
---     route has no workspace and passes any one id as both setting and argument.
+--     gives the lease back after a failed attempt. With ':renew' appended,
+--     persist without a credential extends the lease instead and returns
+--     whether the row still carries it. A holder on the organization route has
+--     no workspace and passes any one id as both setting and argument.
+--
+-- A lease lasts 20 seconds and its holder renews it while it works, so a
+-- process that died is replaced within 20 seconds.
 --
 -- Rolling: the previous release sets neither, so its refreshes run as before,
 -- in one transaction under the refresh lock; a claim takes the same lock and
@@ -36,8 +41,9 @@
 -- lease, as it waited for the lock, and then reads the new credential. An
 -- organization administrator's usage read is the one refresh that reads the
 -- row directly: the restrictive policy refuses it with lock_not_available
--- while a lease is live. After a rollback, a lease nobody settled ends within
--- a minute.
+-- while a lease is live. begin_* waits up to 30 seconds, longer than a dead
+-- holder's lease. After a rollback, a lease nobody settled ends within 20
+-- seconds.
 --
 -- Nullable or constant-default columns: no rewrite and no backfill. ALTER
 -- TABLE and CREATE POLICY hold ACCESS EXCLUSIVE for an instant; the runner
@@ -162,7 +168,7 @@ CREATE OR REPLACE FUNCTION opengeni_subscription_internal.claim_subscription_ref
         UPDATE subscription_connections connection
         SET refresh_lease_owner = pg_catalog.split_part(claim, ':', 1)::uuid,
             refresh_lease_generation = connection.refresh_lease_generation + 1,
-            refresh_lease_expires_at = pg_catalog.clock_timestamp() + interval '60 seconds'
+            refresh_lease_expires_at = pg_catalog.clock_timestamp() + interval '20 seconds'
         WHERE connection.account_id = p_account_id AND connection.id = p_connection_id
           AND connection.provider = p_provider
         RETURNING 'claimed:' || connection.refresh_lease_generation INTO result;
@@ -238,6 +244,34 @@ CREATE OR REPLACE FUNCTION opengeni_subscription_internal.release_subscription_r
         AND connection.refresh_lease_generation = pg_catalog.split_part(lease, ':', 2)::bigint;
       PERFORM opengeni_subscription_internal.set_subscription_refresh_row_access(
         p_provider, p_account_id, p_workspace_id, p_connection_id, false);
+    END
+    $body$
+  $create$, data_schema);
+
+  -- The holder is still at work. Takes the row alone, never the refresh lock:
+  -- a previous release waiting for this lease holds that lock.
+  EXECUTE pg_catalog.format($create$
+CREATE OR REPLACE FUNCTION opengeni_subscription_internal.renew_subscription_refresh_lease(p_provider text, p_account_id uuid, p_workspace_id uuid, p_connection_id uuid) RETURNS boolean
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
+    AS $body$
+    DECLARE
+      lease text := nullif(current_setting('opengeni.subscription_refresh_settle', true), '');
+      renewed boolean;
+    BEGIN
+      IF lease IS NULL THEN RETURN false; END IF;
+      PERFORM opengeni_subscription_internal.set_subscription_refresh_row_access(
+        p_provider, p_account_id, p_workspace_id, p_connection_id, true);
+      UPDATE subscription_connections connection
+      SET refresh_lease_expires_at = pg_catalog.clock_timestamp() + interval '20 seconds'
+      WHERE connection.account_id = p_account_id AND connection.id = p_connection_id
+        AND connection.provider = p_provider
+        AND connection.refresh_lease_owner = pg_catalog.split_part(lease, ':', 1)::uuid
+        AND connection.refresh_lease_generation = pg_catalog.split_part(lease, ':', 2)::bigint;
+      renewed := FOUND;
+      PERFORM opengeni_subscription_internal.set_subscription_refresh_row_access(
+        p_provider, p_account_id, p_workspace_id, p_connection_id, false);
+      RETURN renewed;
     END
     $body$
   $create$, data_schema);
@@ -595,8 +629,15 @@ CREATE OR REPLACE FUNCTION opengeni_private.persist_subscription_core_refresh_wi
       refresh_persisted boolean := false;
       plan_value text := nullif(btrim(coalesce(p_plan_type, '')), '');
     BEGIN
-      -- A lease holder without a credential to store gives the lease back.
+      -- A lease holder without a credential to store renews the lease or
+      -- gives it back.
       IF p_credential_encrypted IS NULL THEN
+        IF pg_catalog.split_part(
+          current_setting('opengeni.subscription_refresh_settle', true), ':', 3) = 'renew'
+        THEN
+          RETURN opengeni_subscription_internal.renew_subscription_refresh_lease(
+            p_provider, p_account_id, p_workspace_id, p_connection_id);
+        END IF;
         PERFORM opengeni_subscription_internal.release_subscription_refresh_lease(
           p_provider, p_account_id, p_workspace_id, p_connection_id);
         RETURN false;
@@ -833,6 +874,7 @@ REVOKE ALL ON FUNCTION opengeni_subscription_internal.await_subscription_refresh
 REVOKE ALL ON FUNCTION opengeni_subscription_internal.claim_subscription_refresh_lease(text, text, uuid, uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_subscription_internal.resume_subscription_refresh_lease(text, uuid, uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_subscription_internal.release_subscription_refresh_lease(text, uuid, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_subscription_internal.renew_subscription_refresh_lease(text, uuid, uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_private.subscription_refresh_lease_readable(uuid) FROM PUBLIC;
 
 -- Every configured application role reads the table through the policy.

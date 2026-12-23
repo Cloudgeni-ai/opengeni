@@ -82,6 +82,7 @@ export const SUBSCRIPTION_CORE_NEUTRAL_OWNER_ROUTINES = [
   "claim_subscription_refresh_lease(text, text, uuid, uuid, uuid)",
   "resume_subscription_refresh_lease(text, uuid, uuid, uuid)",
   "release_subscription_refresh_lease(text, uuid, uuid, uuid)",
+  "renew_subscription_refresh_lease(text, uuid, uuid, uuid)",
 ] as const;
 
 /**

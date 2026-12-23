@@ -650,7 +650,7 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
           );
         },
         embeddedExpiry: (loaded) => provider.adapter.credential.expiry(loaded.credential),
-        refresh: (loaded) =>
+        refresh: (loaded, wait) =>
           operations().rotateSubscriptionCoreConnectionCredential(
             db,
             settings,
@@ -667,7 +667,7 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
                 },
             },
             loaded.refreshGeneration,
-            deps.refresh,
+            { ...deps.refresh, wait },
           ),
         snapshot: (loaded) => snapshot(loaded),
         refreshedSnapshot: (outcome, loaded) =>

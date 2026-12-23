@@ -42,6 +42,82 @@ function credential(expiresAt: Date | null, lastRefreshAt: Date | null = null): 
 }
 
 describe("shared credential resolver refresh policy", () => {
+  test("a working credential never waits for a refresh, nor fails with one; an expired or refused one does", async () => {
+    const waits: boolean[] = [];
+    const flight = Promise.withResolvers<void>();
+    const connectionId = crypto.randomUUID();
+    const build = (loaded: Loaded, gate: Promise<void> = Promise.resolve()) =>
+      buildSubscriptionCoreCredentialResolver({
+        flightNamespace: "never-waits",
+        connectionId,
+        holderKey: "holder",
+        policy: () => ({ windowMs: 300_000, fallbackMs: 3_600_000 }),
+        load: async () => ({ kind: "loaded", credential: loaded }),
+        embeddedExpiry: () => null,
+        refresh: async (_loaded, wait) => {
+          waits.push(wait);
+          await gate;
+          return { kind: "error", error: new Error("provider down") };
+        },
+        snapshot: (current: Loaded) => current.token,
+        refreshedSnapshot: () => "rotated",
+        errors: {
+          relogin: () => new Relogin(),
+          leaseLost: () => new Error("lease lost"),
+          accessLost: () => new Error("access lost"),
+        },
+      });
+    const works = credential(new Date(Date.now() + 240_000));
+    const expired = credential(new Date(Date.now() - 1_000));
+    // Its own failed attempt.
+    expect(await build(works).getToken()).toBe("current");
+    // Somebody's refresh in this process is under way.
+    const refused = build(works, flight.promise).refresh();
+    void refused.catch(() => undefined);
+    await Bun.sleep(1);
+    expect(await build(works).getToken()).toBe("current");
+    expect(waits).toEqual([false, true]);
+    flight.resolve();
+    await expect(refused).rejects.toThrow("provider down");
+    await expect(build(expired).getToken()).rejects.toThrow("provider down");
+    // An unknown expiry is no proof that the credential still works.
+    await expect(build(credential(null)).getToken()).rejects.toThrow("provider down");
+    expect(waits).toEqual([false, true, true, true]);
+  });
+
+  test("a refresh that must happen doesn't join one that gives up instead of waiting", async () => {
+    const waits: boolean[] = [];
+    const ahead = Promise.withResolvers<void>();
+    const loaded = credential(new Date(Date.now() + 240_000));
+    const resolver = buildSubscriptionCoreCredentialResolver({
+      flightNamespace: "separate-flights",
+      connectionId: crypto.randomUUID(),
+      holderKey: "holder",
+      policy: () => ({ windowMs: 300_000, fallbackMs: 3_600_000 }),
+      load: async () => ({ kind: "loaded", credential: loaded }),
+      embeddedExpiry: () => null,
+      refresh: async (_loaded, wait) => {
+        waits.push(wait);
+        if (wait) return { kind: "refreshed", refreshGeneration: 2 };
+        await ahead.promise;
+        return { kind: "error", error: new Error("gave up") };
+      },
+      snapshot: (current: Loaded) => current.token,
+      refreshedSnapshot: () => "rotated",
+      errors: {
+        relogin: () => new Relogin(),
+        leaseLost: () => new Error("lease lost"),
+        accessLost: () => new Error("access lost"),
+      },
+    });
+    const early = resolver.getToken();
+    await Bun.sleep(1);
+    expect(await resolver.refresh()).toBe("rotated");
+    ahead.resolve();
+    expect(await early).toBe("current");
+    expect(waits).toEqual([false, true]);
+  });
+
   test("fresh-only reads share the normal expiry policy without renewing or degrading credentials", async () => {
     const policy = { windowMs: 60_000, fallbackMs: 3_600_000 };
     for (const [loaded, expected] of [

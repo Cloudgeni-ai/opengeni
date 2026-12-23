@@ -165,6 +165,57 @@ describe("buildCodexTokenResolver refresh single-flight", () => {
   });
 });
 
+describe("buildCodexTokenResolver with a token that still works", () => {
+  const settings = {} as Settings;
+  const build = (expiresInMs: number, overrides: Partial<CodexAuthDeps>, id: string) =>
+    buildCodexTokenResolver(
+      {} as Database,
+      settings,
+      "workspace-shared",
+      id,
+      fakeAuthDeps({
+        loadCredential: async () => ({
+          ...staleCredential(),
+          id,
+          expiresAt: new Date(Date.now() + expiresInMs),
+        }),
+        ...overrides,
+      }),
+    );
+
+  test("uses it when the lease is taken or the refresh fails; an expired or refused one fails", async () => {
+    const waits: boolean[] = [];
+    const failing: Partial<CodexAuthDeps> = {
+      withRefreshLease: async (_db, _credential, _work, { wait }) => {
+        waits.push(wait);
+        throw new Error("not refreshed");
+      },
+    };
+    expect((await build(240_000, failing, "works").getToken()).accessToken).toBe("old-access");
+    await expect(build(-1_000, failing, "expired").getToken()).rejects.toThrow("not refreshed");
+    await expect(build(240_000, failing, "works").refresh()).rejects.toThrow("not refreshed");
+    expect(waits).toEqual([false, true, true]);
+  });
+
+  test("doesn't wait for a refresh this process already has under way", async () => {
+    const gate = deferred<void>();
+    let calls = 0;
+    const slow: Partial<CodexAuthDeps> = {
+      withRefreshLease: async () => {
+        calls += 1;
+        await gate.promise;
+        return { status: "refused", reason: "changed" };
+      },
+    };
+    const forced = build(240_000, slow, "busy").refresh();
+    await flushMicrotasks();
+    expect((await build(240_000, slow, "busy").getToken()).accessToken).toBe("old-access");
+    expect(calls).toBe(1);
+    gate.resolve();
+    await forced;
+  });
+});
+
 describe("withCodexTokenDeadline", () => {
   test("deadline-first consumes a late provider rejection", async () => {
     await expectNoUnhandledRejection(async () => {

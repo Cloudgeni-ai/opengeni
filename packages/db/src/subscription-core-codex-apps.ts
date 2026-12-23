@@ -421,6 +421,7 @@ async function refreshAppsCredential(
   target: AppsTarget,
   observedRefreshGeneration: number,
   deps: SubscriptionCoreCodexAppsDeps,
+  wait: boolean,
 ): Promise<AppsRefreshOutcome> {
   try {
     const result = await withSubscriptionRefreshLease(
@@ -460,6 +461,7 @@ async function refreshAppsCredential(
             ? settle.persist(exchanged)
             : settle.fail(exchanged.error.message),
       },
+      { wait },
     );
     if (result.status === "refused")
       return { kind: result.reason === "changed" ? "superseded" : "unavailable" };
@@ -478,7 +480,8 @@ const appsRefreshFlights = new Map<string, Promise<AppsRefreshOutcome>>();
 /**
  * Bearer for the designated core connection: the stored token while fresh,
  * otherwise one refresh per connection and generation in this process (the
- * refresh lease serializes other replicas).
+ * refresh lease serializes other replicas). A token that still works is used
+ * at once when another request is refreshing it or the refresh fails.
  */
 export function buildSubscriptionCoreCodexAppsTokenResolver(
   db: Database,
@@ -495,21 +498,31 @@ export function buildSubscriptionCoreCodexAppsTokenResolver(
       : credential.lastRefreshAt
         ? credential.lastRefreshAt.getTime() < Date.now() - CODEX_REFRESH_FALLBACK_MS
         : true;
-    if (!stale) {
-      return {
-        accessToken: credential.tokens.accessToken,
-        chatgptAccountId: credential.chatgptAccountId,
-      };
-    }
+    const current = {
+      accessToken: credential.tokens.accessToken,
+      chatgptAccountId: credential.chatgptAccountId,
+    };
+    if (!stale) return current;
+    const works = () => (expiry?.getTime() ?? 0) > Date.now();
+    const wait = !works();
     // Per workspace as well: an organization-scoped connection can be
     // designated by several workspaces, and one workspace's `unavailable`
     // (its designation ended) must never be shared with another's request.
-    const flightKey = `${target.workspaceId}:${target.connectionId}:${credential.refreshGeneration}`;
+    const waiting = `${target.workspaceId}:${target.connectionId}:${credential.refreshGeneration}`;
+    // A refresh that must happen never joins one that gives up instead of waiting.
+    const flightKey = wait ? waiting : `${waiting}:ahead`;
+    if (!wait && (appsRefreshFlights.has(waiting) || appsRefreshFlights.has(flightKey)))
+      return current;
     let flight = appsRefreshFlights.get(flightKey);
     if (!flight) {
-      flight = refreshAppsCredential(db, key, target, credential.refreshGeneration, deps).finally(
-        () => appsRefreshFlights.delete(flightKey),
-      );
+      flight = refreshAppsCredential(
+        db,
+        key,
+        target,
+        credential.refreshGeneration,
+        deps,
+        wait,
+      ).finally(() => appsRefreshFlights.delete(flightKey));
       appsRefreshFlights.set(flightKey, flight);
     }
     const outcome = await flight;
@@ -528,6 +541,7 @@ export function buildSubscriptionCoreCodexAppsTokenResolver(
       case "unavailable":
         throw new SubscriptionCoreCodexAppsUnavailableError();
       default:
+        if (works()) return current;
         throw outcome.error;
     }
   };
