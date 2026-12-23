@@ -255,10 +255,9 @@ async function open(scenario?: Parameters<typeof createDecisionCardsFixture>[0][
   fixture = createDecisionCardsFixture({ scenario, pictures: { "usage-a": "a", "usage-b": "b" } });
   const environment = adapters(storage);
   mounted = await renderComponent(
-    createElement(OpenGeniReactNativeProvider, {
-      adapters: environment,
-      children: createElement(Deck),
-    }),
+    <OpenGeniReactNativeProvider adapters={environment}>
+      <Deck />
+    </OpenGeniReactNativeProvider>,
   );
   await flush(600);
 }
@@ -387,7 +386,9 @@ describe("the stack of decision cards on a phone", () => {
     await actRun(() => typed!("Merge it, but tell support first"));
     // A swipe must not send a plain yes over the words.
     expect(await drag(120)).toBe(false);
+    expect(text()).not.toContain("Swipe right");
     await tap("Close");
+    expect(text()).toContain("Swipe right");
     await tap("Say what you want");
     expect(field().value).toBe("Merge it, but tell support first");
     await tap("Send");

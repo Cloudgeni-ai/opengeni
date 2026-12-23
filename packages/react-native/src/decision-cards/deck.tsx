@@ -467,7 +467,8 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
           })}
         </View>
         <View style={{ height: hint && !swiped ? 40 : 18, justifyContent: "flex-end" }}>
-          {hint && !swiped ? (
+          {/* A card doesn't swipe while you write, speak or pick a date. */}
+          {hint && !swiped && panel === "none" ? (
             <Text
               numberOfLines={1}
               maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}

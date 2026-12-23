@@ -209,7 +209,7 @@ function samples(): DecisionCard[] {
       title: "I turned off the long nightly test run",
       body: "In 60 nights it found nothing that the short run had missed, and it cost $11 a night. The short run still checks every change.",
       yesLabel: "Got it",
-      noLabel: "Turn it back on",
+      noLabel: null,
     }),
     sample({
       id: "search",
