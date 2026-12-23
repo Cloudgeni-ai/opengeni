@@ -35,6 +35,7 @@ function facts(
   overrides: {
     task?: Partial<ScheduledTaskBlockerFacts["task"]>;
     review?: ScheduledTaskBlockerFacts["review"];
+    held?: Partial<NonNullable<ScheduledTaskBlockerFacts["held"]>>;
   } = {},
 ): ScheduledTaskBlockerFacts {
   return {
@@ -53,6 +54,7 @@ function facts(
       ...overrides.task,
     },
     review: overrides.review ?? null,
+    held: { retrying: 0, waiting: 0, untold: 0, reason: null, undecided: 0, ...overrides.held },
     // Newest first, like the database read.
     runs: [...runs].reverse(),
   };
@@ -599,5 +601,133 @@ describe("decideScheduledTaskBlocker", () => {
         facts([blocked], { task: { runMode: "new_session_per_run", reusableSessionId: null } }),
       ),
     ).toMatchObject({ kind: "block", state: "paused", notice: null });
+  });
+});
+
+describe("events that came back from their run", () => {
+  const events = { once: false, completed: false };
+  const listening = { schedule: { type: "manual" }, events, runMode: "new_session_per_run" };
+  const gaveBack = (error: string, overrides: Partial<ScheduledTaskBlockerRun> = {}) =>
+    run("failed", { error, event: true, gaveBack: true, ...overrides });
+  const refusedModel = () =>
+    gaveBack("scheduled_model_unavailable", {
+      admissionRefusal: { reason: "scheduled_model_unavailable", retryable: false },
+    });
+  const told = (reason: string, runId: string) => ({ ...review("notified", runId), reason });
+  const block = (decision: ReturnType<typeof decideScheduledTaskBlocker>) => {
+    if (decision.kind !== "block") throw new Error(`expected a block, got ${decision.kind}`);
+    return decision;
+  };
+
+  test("a cause that needs a person is told at once, once, and nothing pauses while events are tried", () => {
+    const first = refusedModel();
+    const decision = block(
+      decideScheduledTaskBlocker(facts([first], { task: listening, held: { retrying: 1 } })),
+    );
+    expect(decision).toMatchObject({ state: "notified", reviewedRunId: first.id });
+    expect(decision.message).toContain("choose another model.");
+    expect(decision.message).toContain("tried again for up to 24 hours");
+    expect(decision.message).not.toContain("resume the schedule");
+    expect(decision.message).not.toContain("isn't tried again");
+    const again = refusedModel();
+    expect(
+      decideScheduledTaskBlocker(
+        facts([first, again], {
+          task: listening,
+          held: { retrying: 2 },
+          review: told("scheduled_model_unavailable", first.id),
+        }),
+      ),
+    ).toEqual({ kind: "none", reviewedRunId: again.id });
+    // Another cause is told too.
+    expect(
+      decideScheduledTaskBlocker(
+        facts([first, gaveBack("scheduled_agent_unavailable")], {
+          task: listening,
+          held: { retrying: 2 },
+          review: told("scheduled_model_unavailable", first.id),
+        }),
+      ),
+    ).toMatchObject({ kind: "block", reason: "scheduled_agent_unavailable" });
+  });
+
+  test("a cause that may pass is told only when the events' 24 hours are over", () => {
+    const skipped = run("skipped", {
+      error: "scheduled_workspace_paused",
+      event: true,
+      gaveBack: true,
+    });
+    expect(
+      decideScheduledTaskBlocker(facts([skipped], { task: listening, held: { retrying: 1 } })),
+    ).toEqual({ kind: "none", reviewedRunId: skipped.id });
+    const over = block(
+      decideScheduledTaskBlocker(
+        facts([skipped], {
+          task: listening,
+          held: { waiting: 2, untold: 2, reason: "scheduled_workspace_paused" },
+          review: review("clear", skipped.id),
+        }),
+      ),
+    );
+    expect(over).toMatchObject({ state: "notified", eventsTold: true, requireInboxNotice: true });
+    expect(over.message).toBe(
+      "The last attempt was skipped because the workspace's agent activity was paused. 2 events weren't handled within 24 hours and aren't tried again by themselves. Open the automation to run or dismiss them.",
+    );
+  });
+
+  test("more waiting events change the count without telling the owner again", () => {
+    const latest = refusedModel();
+    const decision = block(
+      decideScheduledTaskBlocker(
+        facts([latest], {
+          task: listening,
+          held: { retrying: 1, waiting: 3, untold: 1, reason: "scheduled_model_unavailable" },
+          review: told("scheduled_model_unavailable", latest.id),
+        }),
+      ),
+    );
+    expect(decision).toMatchObject({ notice: null, eventsTold: true, reviewedRunId: null });
+    expect(decision.message).toContain("3 events weren't handled");
+  });
+
+  test("it pauses itself only when nothing is tried any more and the same cause is still there", () => {
+    const over = { waiting: 1, untold: 1, reason: "scheduled_model_unavailable" };
+    const latest = refusedModel();
+    const paused = block(
+      decideScheduledTaskBlocker(facts([latest], { task: listening, held: over })),
+    );
+    expect(paused).toMatchObject({ state: "paused", reviewedRunId: latest.id });
+    expect(paused.message).toContain("Once the automation is on again, you can run or dismiss it");
+    for (const other of [
+      facts([latest], { task: listening, held: { ...over, retrying: 1 } }),
+      facts([refusedModel(), run("succeeded")], { task: listening, held: over }),
+      facts([refusedModel()], { task: { ...listening, updatedAt: new Date() }, held: over }),
+    ]) {
+      expect(block(decideScheduledTaskBlocker(other)).state).toBe("notified");
+    }
+  });
+
+  test("a success keeps the notice while events wait for a person", () => {
+    const failed = refusedModel();
+    const succeeded = run("succeeded", { event: true });
+    const after = (waiting: number) =>
+      decideScheduledTaskBlocker(
+        facts([failed, succeeded], {
+          task: listening,
+          held: { waiting },
+          review: told("scheduled_model_unavailable", failed.id),
+        }),
+      );
+    expect(after(1)).toEqual({ kind: "none", reviewedRunId: succeeded.id });
+    expect(after(0)).toEqual({ kind: "clear", reviewedRunId: succeeded.id });
+  });
+
+  test("events whose chat can't be checked are told as maybe not handled", () => {
+    const succeeded = run("succeeded", { event: true });
+    const decision = block(
+      decideScheduledTaskBlocker(facts([succeeded], { task: listening, held: { undecided: 1 } })),
+    );
+    expect(decision).toMatchObject({ state: "notified", eventsTold: true });
+    expect(decision.message).toStartWith("1 event may not have been handled");
   });
 });

@@ -391,7 +391,7 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
       settings: { codexSubscriptionEnabled: true },
     },
   ])(
-    "SUB-ELIG-05: refuses to turn on a schedule whose $provider model only a personal account it may not use serves",
+    "SUB-ELIG-05: refuses to turn on or run a schedule whose $provider model only a personal account it may not use serves",
     async ({ provider, model, providerState, settings }) => {
       if (!available) return;
       const suffix = crypto.randomUUID();
@@ -450,6 +450,15 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
         ${encryptEnvironmentValue(Buffer.alloc(32, 41), "scheduled-personal-credential")},
         ${label}, ${label}, ${label}, 'active',
         ${shared!.admin.json(providerState as never)})`;
+      const dispatch = (taskId: string) =>
+        activities(settings).dispatchScheduledTaskRun({
+          workspaceId: grant.workspaceId!,
+          taskId,
+          triggerType: "scheduled",
+          producerKey: `scheduled-personal-${crypto.randomUUID()}`,
+        });
+      const latestRun = async (taskId: string) =>
+        (await listScheduledTaskRuns(client.db, grant.workspaceId!, taskId, 10))[0]!;
       const turnOn = async () =>
         await validatedScheduledTaskUpdate({
           settings: testSettings({
@@ -502,12 +511,17 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
             revisionAuthorizerSubjectId: grant.subjectId,
           }),
         ).toMatchObject({ personal });
-        const fired = await activities(settings).dispatchScheduledTaskRun({
-          workspaceId: grant.workspaceId!,
-          taskId: task.id,
-          triggerType: "scheduled",
-          producerKey: `scheduled-personal-${crypto.randomUUID()}`,
-        });
+        const fired = await dispatch(task.id);
+        if (!usable) {
+          // Refused before a chat exists, so its owner is told once.
+          expect(await latestRun(task.id)).toMatchObject({
+            status: "failed",
+            sessionId: null,
+            error: "scheduled_model_unavailable",
+            admissionRefusal: { reason: "scheduled_model_unavailable", retryable: false },
+          });
+          continue;
+        }
         if (fired.action !== "start") throw new Error(`run did not start: ${fired.action}`);
         const [carried] = await shared!.admin`select subscription_authority as authority
           from session_system_updates where session_id = ${fired.sessionId}`;
@@ -516,7 +530,7 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
       if (provider === "antigravity") return; // Its accounts are always personal.
 
       // A shared account that may serve the model but can't right now is a
-      // passing fault: the schedule still saves.
+      // passing fault: the schedule still saves, and nothing pauses it.
       const [sharedConnection] = await shared!.admin<Array<{ id: string }>>`
       insert into subscription_connections
         (account_id, provider, kind, ownership, scope_kind, credential_encrypted,
@@ -534,6 +548,11 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
         set status = ${status}, allocator_enabled = ${allocatorEnabled}
         where id = ${sharedConnection!.id}`;
         expect(await turnOn()).toMatchObject({ status: "active" });
+        // Only a refusal that isn't retryable pauses a schedule.
+        await dispatch(before.id);
+        const refusal = (await latestRun(before.id)).admissionRefusal;
+        expect(refusal?.reason).not.toBe("scheduled_model_unavailable");
+        expect(refusal?.retryable ?? true).toBe(true);
       }
       // One that may not serve the model doesn't count.
       await shared!.admin.begin(async (tx) => {
