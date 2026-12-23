@@ -1,5 +1,6 @@
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import type { Database } from "./database";
+import { newestStartPolicyQuery } from "./newest-start-policy";
 import { anyOf } from "./sql-arrays";
 import * as schema from "./schema";
 
@@ -233,7 +234,7 @@ export async function withEffectiveSessionPolicy<T extends PolicyRow>(
   rows: readonly T[],
 ): Promise<T[]> {
   if (rows.length === 0) return [];
-  const policies = await effectiveSessionPolicyQuery(db, workspaceId, [
+  const policies = await readEffectiveSessionPolicies(db, workspaceId, [
     ...new Set(rows.map((row) => row.id)),
   ]);
   const byId = new Map(policies.map((policy) => [policy.id, policy]));
@@ -250,7 +251,25 @@ export async function withEffectiveSessionPolicy<T extends PolicyRow>(
   });
 }
 
-/** The statement behind {@link withEffectiveSessionPolicy}: one bounded
+/** The effective policy of each session: from its newest start when that
+ * decides it, otherwise from the full rule. Either way one session's answer
+ * comes from one statement. Call inside the caller's RLS boundary. */
+export async function readEffectiveSessionPolicies(
+  db: Database,
+  workspaceId: string,
+  sessionIds: readonly string[],
+) {
+  if (sessionIds.length === 0) return [];
+  const newest = await newestStartPolicyQuery(db, workspaceId, sessionIds);
+  const open = newest.filter((policy) => !policy.settled).map((policy) => policy.id);
+  const full = open.length > 0 ? await effectiveSessionPolicyQuery(db, workspaceId, open) : [];
+  return [
+    ...newest.filter((policy) => policy.settled).map(({ settled: _settled, ...policy }) => policy),
+    ...full,
+  ];
+}
+
+/** The full rule behind {@link readEffectiveSessionPolicies}: one bounded
  * lateral lookup per listed session. Call inside the caller's RLS boundary. */
 export function effectiveSessionPolicyQuery(
   db: Database,

@@ -25,7 +25,7 @@ import {
   checkWorkspaceAllowance,
   deleteSessionQueueItemInTransaction,
   editQueuedTurnInTransaction,
-  effectiveSessionPolicyQuery,
+  readEffectiveSessionPolicies,
   getComposerDraftInTransaction,
   getSession,
   requireSessionArchivePersonalWorkspaceOwner,
@@ -1428,7 +1428,7 @@ export async function getHumanComposerDraft(
       if (mapped) return mapped;
       // No stored draft: only the effective composer policy is needed, not
       // the full session, MCP metadata, cursor and control-tree projection.
-      const [policy] = await effectiveSessionPolicyQuery(scoped, context.workspaceId, [
+      const [policy] = await readEffectiveSessionPolicies(scoped, context.workspaceId, [
         context.sessionId,
       ]);
       if (!policy) throw new Error(`Session not found: ${context.sessionId}`);
