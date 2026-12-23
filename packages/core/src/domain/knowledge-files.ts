@@ -37,7 +37,11 @@ function parserRefusal(error: unknown): KnowledgeFileRefusedError | null {
     return new KnowledgeFileRefusedError("knowledge_file_no_text", { cause: error });
   if (message === "PDF error: password required")
     return new KnowledgeFileRefusedError("knowledge_file_password", { cause: error });
-  if (/unsupported file format|invalid PDF format|LibreOffice is not installed/u.test(message))
+  if (
+    /unsupported file format|invalid PDF format|LibreOffice is not installed|^image error:/u.test(
+      message,
+    )
+  )
     return new KnowledgeFileRefusedError("knowledge_file_unreadable", { cause: error });
   return null;
 }

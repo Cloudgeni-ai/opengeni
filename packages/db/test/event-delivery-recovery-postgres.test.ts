@@ -10,6 +10,7 @@ import {
   listDueEventTriggerTasks,
   listEventDeliveries,
   listInboundEvents,
+  rearmScheduledTaskEvents,
   recordEventDelivery,
   setEventStreamTriggerStatus,
   setScheduledTaskEvents,
@@ -192,6 +193,30 @@ describe("a source that works again", () => {
     );
     await deliver(space, source.id, [event("message.received")]);
     expect(await inboxStatuses(space, task.id)).toEqual([]);
+  });
+
+  test("only automations that were listening when it happened hear a missed event", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const resumedLater = await automation(space, source.id);
+    const alwaysOn = await automation(space, source.id);
+    const missed = event("message.received", { occurredAt: new Date() });
+    await Bun.sleep(20);
+    // Paused when the event happened, and resumed before the source recovered.
+    await rearmScheduledTaskEvents(client.db, space.workspaceId, resumedLater.id);
+    const createdLater = await automation(space, source.id);
+    const stream = { sourceId: source.id, streamKey: "" };
+    await setEventStreamTriggerStatus(client.db, space.workspaceId, stream, "blocked", {
+      text: "Reconnect it",
+      code: "reconnect",
+    });
+    await deliver(space, source.id, [missed]);
+    expect(await inboxStatuses(space, resumedLater.id)).toEqual([]);
+    expect(await inboxStatuses(space, alwaysOn.id)).toEqual(["pending"]);
+    expect(await inboxStatuses(space, createdLater.id)).toEqual([]);
+    await deliver(space, source.id, [event("message.received")]);
+    expect(await inboxStatuses(space, resumedLater.id)).toEqual(["pending"]);
+    expect(await inboxStatuses(space, createdLater.id)).toEqual(["pending"]);
   });
 });
 

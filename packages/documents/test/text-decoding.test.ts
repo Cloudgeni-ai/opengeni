@@ -21,6 +21,11 @@ describe("text file encodings", () => {
     expect(await parse(utf16le("blåbær"), "a.txt", "text/plain; charset=utf-16le")).toBe("blåbær");
   });
 
+  test("reads UTF-16 without a byte order mark", async () => {
+    expect(await parse(utf16le("blåbær på fjellet"))).toBe("blåbær på fjellet");
+    expect(await parse(utf16be("blåbær på fjellet"))).toBe("blåbær på fjellet");
+  });
+
   test("reads Windows-1252 and declared legacy encodings", async () => {
     expect(await parse(latin1("blåbær på fjellet"))).toBe("blåbær på fjellet");
     expect(await parse(new Uint8Array([0x80, 0x20, 0x35]))).toBe("€ 5");

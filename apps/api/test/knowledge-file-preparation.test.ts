@@ -299,6 +299,7 @@ test("a file that can't be read says why instead of asking for a retry", async (
       ["Parsed document is empty: Acme.pdf", "knowledge_file_no_text"],
       ["PDF error: password required", "knowledge_file_password"],
       ["PDF error: invalid PDF format", "knowledge_file_unreadable"],
+      ["image error: Format error decoding Png", "knowledge_file_unreadable"],
       ["conversion error: LibreOffice is not installed.", "knowledge_file_unreadable"],
     ] as const) {
       f.failParser(true, message);

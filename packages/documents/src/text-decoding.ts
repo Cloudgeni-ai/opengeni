@@ -14,6 +14,8 @@ export function decodeDocumentText(bytes: Uint8Array, contentType: string): stri
   // These encodings can also be valid UTF-8 bytes, so only the label tells them apart.
   if (declared && (UTF16_LABELS.has(declared) || declared === "iso-2022-jp"))
     return decode(bytes, declared);
+  const unmarked = unmarkedUtf16(bytes);
+  if (unmarked) return decode(bytes, unmarked);
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
@@ -38,6 +40,25 @@ function declaredEncoding(contentType: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * UTF-16 without a byte order mark is also valid UTF-8, with a NUL beside
+ * every Latin letter. Text has those only on one side of each pair.
+ */
+function unmarkedUtf16(bytes: Uint8Array): string | null {
+  if (bytes.length < 2 || bytes.length % 2 !== 0) return null;
+  const end = Math.min(bytes.length, 4096);
+  let first = 0;
+  let second = 0;
+  for (let index = 0; index < end; index += 2) {
+    if (bytes[index] === 0) first += 1;
+    if (bytes[index + 1] === 0) second += 1;
+  }
+  const most = end / 4;
+  if (first === 0 && second > most) return "utf-16le";
+  if (second === 0 && first > most) return "utf-16be";
+  return null;
 }
 
 function mostlyUtf8(lossy: string): boolean {

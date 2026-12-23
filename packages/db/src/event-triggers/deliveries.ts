@@ -470,6 +470,8 @@ async function deliveryEvents(
  * for a while, and an event that arrives shows it works again. The feed that
  * reads the missed events marks the trigger active only after storing them,
  * so leaving blocked triggers out would drop exactly those events.
+ * It only hears what happened while its automation was listening: an
+ * automation created or resumed during the outage doesn't start on older events.
  *
  * One event starts at most one run per agent and owner: when several
  * automations of the same agent (`agentConfig.agentId`) and owner match an
@@ -490,6 +492,8 @@ async function queueMatchingEvents(
   const triggers = await rawRows<{
     id: string;
     task_id: string;
+    status: string;
+    listening_since: Date | string;
     event_types: string[];
     conditions: unknown;
     include_own_events: boolean;
@@ -506,6 +510,7 @@ async function queueMatchingEvents(
   }>(
     tx,
     sql`select trigger.id, trigger.task_id, trigger.event_types, trigger.conditions,
+        trigger.status, greatest(trigger.created_at, settings.armed_at) as listening_since,
         trigger.include_own_events, trigger.stream_key,
         nullif(task.agent_config ->> 'agentId', '') as agent_id,
         task.created_at as task_created_at, task.account_id as task_account_id,
@@ -546,9 +551,12 @@ async function queueMatchingEvents(
       trigger.source_kind,
       trigger.agent_repositories,
     );
+    const missedBefore =
+      trigger.status === "blocked" ? asDate(trigger.listening_since).getTime() : null;
     for (const { id, event } of events) {
       if (
         trigger.stream_key !== event.streamKey ||
+        (missedBefore !== null && event.occurredAt.getTime() < missedBefore) ||
         (repositoryIds !== null && !eventInRepositories(event.data, repositoryIds)) ||
         eventAboutRepositories(event.data, repositoriesOff) ||
         !input.match(event, {
