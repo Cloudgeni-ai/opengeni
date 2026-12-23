@@ -36,6 +36,7 @@ import {
 import { claimAnsweredAgentCallForRealtimeInTransaction } from "./agent-calls";
 import { endSessionRealtimePreparationsInTransaction } from "./session-realtime-preparation";
 import * as schema from "./schema";
+import type { TurnAppActionGrant } from "./session-admin-access";
 
 export { sessionRealtimeIsActiveInTransaction } from "./session-realtime-state";
 
@@ -158,6 +159,8 @@ export type EndSessionRealtimeInput = Omit<RenewSessionRealtimeInput, "leaseMs" 
   reason: Extract<SessionRealtimeEndReason, "user_stop" | "browser_unload">;
   /** The ending person's own label (their email), so the flushed tail names its sender. */
   ownerSubjectLabel?: string | null | undefined;
+  /** What the ending person's request may do through app actions, for the flushed tail's turn. */
+  appActionGrant?: TurnAppActionGrant | null | undefined;
 };
 
 export type AssertSessionRealtimeOwnerInput = Omit<
@@ -334,7 +337,7 @@ async function endWithEvent(
   row: RealtimeRow,
   reason: SessionRealtimeEndReason,
   now: Date,
-  ownerSubjectLabel?: string | null,
+  owner: Pick<EndSessionRealtimeInput, "ownerSubjectLabel" | "appActionGrant"> = {},
 ): Promise<{
   mode: SessionRealtimeMode;
   eventId: string;
@@ -371,7 +374,9 @@ async function endWithEvent(
     sessionId: session.id,
     realtimeId: ended.id,
     ownerSubjectId: ended.ownerSubjectId,
-    ownerSubjectLabel,
+    ownerSubjectLabel: owner.ownerSubjectLabel,
+    appActionGrant: owner.appActionGrant,
+    inheritAppActionGrant: reason !== "authority_revoked",
     now,
   });
   const workflowWakeRevision = await registerNormalModeWake(db, session, `realtime_${reason}`);
@@ -984,7 +989,7 @@ export async function endSessionRealtimeInTransaction(
       workflowWakeRevision: null,
     };
   }
-  const ended = await endWithEvent(db, session, row, reason, now, input.ownerSubjectLabel);
+  const ended = await endWithEvent(db, session, row, reason, now, input);
   return {
     mode: ended.mode,
     replay: false,

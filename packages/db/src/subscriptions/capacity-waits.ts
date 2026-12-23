@@ -1391,7 +1391,9 @@ export async function reconcileSubscriptionCoreCapacityWait(
                     ? { waitAccount: waitEvaluation.waitAccount }
                     : {}),
                 }),
-                // Same key: the open notification is updated in place, silently.
+                // Same key: an open notification is updated in place, silently.
+                // One the person dismissed comes back, with its alert, only
+                // when more than the reset changed (migration 2144).
                 replaced: openNotice !== null,
               })
             : null;

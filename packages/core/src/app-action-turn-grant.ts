@@ -1,6 +1,11 @@
 import { Permission, type AccessGrant } from "@opengeni/contracts";
 import type { TurnAppActionGrant } from "@opengeni/db";
-import { hasLiteralPermission, hasPermission, type AccessGrantAuthorization } from "./access";
+import {
+  hasLiteralPermission,
+  hasPermission,
+  workspaceSettingsAuthorized,
+  type AccessGrantAuthorization,
+} from "./access";
 import { authorizationContexts } from "./access/access-context";
 import {
   delegatedHumanAccessSetting,
@@ -10,6 +15,7 @@ import {
   authorizationWorkspaceLimit,
   delegatedHumanWorkspaceLimit,
 } from "./access/workspace-limit";
+import type { ApiRouteDeps } from "./dependencies";
 
 /** The person's personal key or connected agent, limited to selected workspaces. */
 function sentWithLimitedCredential(authorization: AccessGrantAuthorization): boolean {
@@ -86,4 +92,23 @@ export function turnAppActionGrant(input: {
           (permission === "workspace:admin" && input.workspaceSettings)),
     ),
   };
+}
+
+/** {@link turnAppActionGrant} for one accepted request, typed or spoken in a live voice call. */
+export async function resolveTurnAppActionGrant(
+  deps: Pick<ApiRouteDeps, "db" | "settings">,
+  input: {
+    grant: AccessGrant;
+    authorization?: AccessGrantAuthorization | null | undefined;
+    workspaceId: string;
+  },
+): Promise<TurnAppActionGrant | null> {
+  const { grant, authorization, workspaceId } = input;
+  return turnAppActionGrant({
+    grant,
+    authorization,
+    delegatedSignInChangesEnabled: deps.settings.delegatedSignInAppActionChangesEnabled === true,
+    workspaceSettings:
+      !!authorization && (await workspaceSettingsAuthorized(deps, authorization, workspaceId)),
+  });
 }

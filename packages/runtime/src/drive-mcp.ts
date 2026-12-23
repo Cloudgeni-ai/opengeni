@@ -19,6 +19,7 @@ import {
   connectorAttachmentFileName,
   type ConnectorFileMaterializationRequest,
 } from "./connector-attachments";
+import { mcpErrorFields } from "./mcp/setup-errors";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 import {
   NANGO_DRIVE_MAX_DOWNLOAD_BYTES,
@@ -188,6 +189,7 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
   readonly name: string;
   /** Absent when Drive is routed through Nango: reads then come from Drive REST. */
   private readonly remote: MCPServer | null;
+  private loggedOverlap = false;
   constructor(
     private readonly config: DriveMcpBridgeConfig,
     private readonly context: DriveMcpBridgeContext,
@@ -208,7 +210,23 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
   }
   async listTools() {
     if (!this.remote) return nangoDriveTools();
-    return mergeDriveMcpTools(await this.remote.listTools());
+    const remote = await this.remote.listTools();
+    this.logUnreviewedOverlap(remote);
+    return mergeDriveMcpTools(remote);
+  }
+  /** Google added a tool we also define: say so once, so someone compares the two. */
+  private logUnreviewedOverlap(remote: readonly { name: string }[]): void {
+    if (this.loggedOverlap) return;
+    const names = remote
+      .map((tool) => tool.name)
+      .filter((name) => Object.hasOwn(definitions, name) && !REVIEWED_OVERLAPS.has(name));
+    if (names.length === 0) return;
+    this.loggedOverlap = true;
+    console.warn("[mcp] Google Drive now lists a tool Opengeni also defines; keeping Opengeni's", {
+      ...mcpErrorFields(undefined, "mcp_tool_name_overlap"),
+      // Opengeni's own tool names, never remote text.
+      toolNames: [...new Set(names)].sort(),
+    });
   }
   /** Through Nango every tool is Opengeni's; otherwise only the extensions are. */
   definesTool(name: string): boolean {
@@ -620,14 +638,23 @@ export function isNangoDriveConfig(config: DriveMcpBridgeConfig): boolean {
   );
 }
 
+/**
+ * Google's tools of these names were compared with ours on 2026-12-23. Its
+ * `update_file` takes `title` instead of `name` and can also move a file and
+ * change its sharing controls, so a saved approval for ours must not reach it.
+ */
+const REVIEWED_OVERLAPS: ReadonlySet<string> = new Set(["trash_file", "update_file"]);
+
+/**
+ * Google's tools, then Opengeni's. A name in both lists is always Opengeni's:
+ * calls to it already run our code (`callToolResult`), and people's saved
+ * permissions were given for our tool's arguments and effects.
+ */
 export function mergeDriveMcpTools<T extends { name: string }>(remote: T[]) {
-  // Never shadow a future official tool with different arguments/semantics.
-  const collisions = remote.filter((tool) => Object.hasOwn(definitions, tool.name));
-  if (collisions.length)
-    throw new Error(
-      `Drive tool extension collision: ${collisions.map((tool) => tool.name).join(", ")}`,
-    );
-  return [...remote, ...structuredClone(DRIVE_EXTRA_TOOLS)];
+  return [
+    ...remote.filter((tool) => !Object.hasOwn(definitions, tool.name)),
+    ...structuredClone(DRIVE_EXTRA_TOOLS),
+  ];
 }
 
 /** Every tool Drive offers through Nango: the REST reads plus the extensions. */

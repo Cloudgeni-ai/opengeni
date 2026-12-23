@@ -97,6 +97,10 @@ import {
 import { deleteNangoConnectionFor } from "../integrations/nango-connect";
 import { withAccountIdentityState } from "../integrations/oauth-account-identity";
 import { prepareOAuthGrantDisconnect } from "../integrations/oauth-grant-revocation";
+import {
+  oauthBrowserBindingForStart,
+  oauthCallbackBrowser,
+} from "../integrations/oauth-browser-binding";
 import { disconnectPersonalGitHub } from "../integrations/personal-github";
 import { canonicalProviderDomain } from "../integrations/provider-domain";
 import { storedConnectionIntegrationKey } from "../integrations/stored-connection-integration-key";
@@ -284,6 +288,9 @@ function registerConnectorSetupRoutes(
           personalOwnershipAllowed: isPersonalConnectionOwnerPrincipal(access),
           requestUrl: c.req.url,
           payload,
+          browserBinding: oauthBrowserBindingForStart(c, settings, access, {
+            externalContinuation: externalActorContinuationForAuthorization(access),
+          }),
         }),
       ),
     );
@@ -295,6 +302,7 @@ function registerConnectorSetupRoutes(
       ...(c.req.query("code") ? { code: c.req.query("code") } : {}),
       ...(c.req.query("state") ? { state: c.req.query("state") } : {}),
       ...(c.req.query("error") ? { error: c.req.query("error") } : {}),
+      browser: await oauthCallbackBrowser(c, deps),
       requestUrl: c.req.url,
     });
     if (result.exactReturn)

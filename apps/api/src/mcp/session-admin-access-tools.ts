@@ -22,6 +22,7 @@ import type { PresentedAppActionPage } from "@opengeni/contracts/session-history
 import {
   findWorkspaceByExternalIdentity,
   listConfirmedAppActionChanges,
+  resolveSessionAdminAuthority,
   resolveSessionAppActionAuthority,
   withAccountRls,
   type Database,
@@ -237,6 +238,12 @@ export type SessionAdminReach = {
    * right now (turned off, expired, or that person lost the workspace).
    */
   fullAccessPerson(): Promise<OrganizationActionContext | null>;
+  /**
+   * Whether the session itself has full access right now. When it does and
+   * `fullAccessPerson` is null, only this turn can't use it: the person who
+   * gave it didn't send its message.
+   */
+  sessionHasFullAccess(): Promise<boolean>;
 };
 
 export function createSessionAdminReach(input: {
@@ -313,6 +320,15 @@ export function createSessionAdminReach(input: {
     async fullAccessPerson() {
       const current = await authority();
       return current.kind === "full_access" ? actAs(current) : null;
+    },
+    async sessionHasFullAccess() {
+      return (
+        (await resolveSessionAdminAuthority(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          sessionId,
+        })) !== null
+      );
     },
   };
 }
