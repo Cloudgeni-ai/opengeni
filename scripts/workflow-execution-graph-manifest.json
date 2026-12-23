@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "4a310010d91dde57401ccdbdce6a3e7146a3a6c5f7b5fa7bac06a70922e5b10d"
+      "sha256": "6f5e249b667d74b8444d829086ea770e9b85e8c99f430c19da75e3955f75dcc6"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -54,7 +54,7 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "f22047244443d9d3685b0652b912cd26f7181d220e56b9e8123952a9e3ed0ddb"
+      "sha256": "d6e679d99481bc5d9ddfaa1030b0b4df50a36c7a85918e9a6ee733ea44876669"
     },
     {
       "path": ".github/workflows/compute-release.yml",
@@ -118,7 +118,7 @@
     },
     {
       "path": ".github/workflows/publish-canary-chart.yml",
-      "sha256": "42fbdafcf799237f43d5178a1c94c00dc2ef2a0c74cc5a7a4602f5c3c2b99b83"
+      "sha256": "46bb4fbc95ddb5cd74d5db6ba9a99436d0e7e28025e0c2d68ee468fffa01fa7f"
     },
     {
       "path": ".github/workflows/publish-canary.yml",
@@ -130,7 +130,7 @@
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
-      "sha256": "b6ba0bc81d2080460ea22173995f6d826b815d1e2fb5e82940d6c0416bfb3d26"
+      "sha256": "06e931f88c4457d351c0f4446b62bee19d59974834e139cd860082d54f2e718e"
     },
     {
       "path": ".github/workflows/publish-packages.yml",
@@ -162,11 +162,11 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "10d5b93f9d0c2c5a18bda22ae5ed2582b8e5af88efaff6ff89597427ba569e40"
+      "sha256": "c7d2ac8bbd9da09b22a3e326eaa675db5f72f838e0faac07a261d0342d8b154d"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "e4914ce20f2e6fc119b29416334cd06421a2eab07ff54404e389b7c5d09a4acd"
+      "sha256": "971be75da1de21bfb79bf13a602d28577d5c538dc6b5ce4acb6fce798f527867"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -178,7 +178,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "5ef04fd68194eb8a99871de1af3adeb60b3399c9288afafe66771b25a3416843"
+      "sha256": "7a3ffb570001d25c7d740f01f0d1fe87cde9368ec97d040aa9d841dc571c4c5e"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
