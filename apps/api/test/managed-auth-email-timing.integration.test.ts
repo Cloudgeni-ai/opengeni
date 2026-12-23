@@ -572,4 +572,27 @@ describe("email sign-up", () => {
       expect({ kind, status: refused.status }).toEqual({ kind, status: 429 });
     }
   }, 180_000);
+
+  test("two sign-ups for one new address at once each send their own link", async () => {
+    if (!shared) return;
+    const { signUpRequest } = harness();
+    answer = SENT;
+    const address = freshAddress("together");
+    const before = attempts.length;
+    // Both replays may miss the lookup and race to create the account; the
+    // one that loses goes again as a repeated sign-up.
+    const answers = await Promise.all([
+      signUpRequest(address, "first-long-unique-pass-1"),
+      signUpRequest(address, "second-long-unique-pass-2"),
+    ]);
+    expect(answers.map((response) => response.status)).toEqual([200, 200]);
+    await settleDeferredManagedAuthEmails();
+    expect(attempts.slice(before).map((message) => message.to.toLowerCase())).toEqual([
+      address.toLowerCase(),
+      address.toLowerCase(),
+    ]);
+    const created = await shared.admin<{ email: string }[]>`
+      select email from auth_users where lower(email) = lower(${address})`;
+    expect(created).toHaveLength(1);
+  }, 60_000);
 });

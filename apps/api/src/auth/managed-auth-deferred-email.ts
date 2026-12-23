@@ -220,6 +220,9 @@ export async function deferSignedOutManagedAuthEmail(
     scope.busy = path;
     throw new ManagedAuthDeferredEmailBusyError();
   }
+  // Take the place now, so requests answered meanwhile can't pass the limit;
+  // handleManagedAuthRequest gives it back unless the replay starts.
+  inFlightByPath.set(path, (inFlightByPath.get(path) ?? 0) + 1);
   const headers = new Headers(ctx.headers);
   headers.delete("cookie");
   headers.delete("authorization");
@@ -251,9 +254,16 @@ export async function handleManagedAuthRequest(
   observability?: ManagedAuthDeferredEmailObservability,
 ): Promise<Response> {
   const scope: DeferredEmailScope = { kind: "request", deferred: null, busy: null };
-  const response = await scopes.run(scope, () => handler(request));
+  let response: Response;
+  try {
+    response = await scopes.run(scope, () => handler(request));
+  } catch (error) {
+    if (scope.deferred) releaseInFlightPlace(scope.deferred.path);
+    throw error;
+  }
   if (scope.busy) recordDeferredEmail(observability, scope.busy, "refused");
-  if (scope.deferred && response.status === 200) {
+  if (scope.deferred && response.status !== 200) releaseInFlightPlace(scope.deferred.path);
+  else if (scope.deferred) {
     scope.deferred.url = request.url;
     // A sign-up is replayed with a request at this URL, as its endpoint and
     // links read the request; the others with headers only.
@@ -344,10 +354,14 @@ function startDeferredManagedAuthEmail(
     )
     .finally(() => {
       inFlight.delete(task);
-      inFlightByPath.set(deferred.path, (inFlightByPath.get(deferred.path) ?? 1) - 1);
+      releaseInFlightPlace(deferred.path);
     });
   inFlight.add(task);
-  inFlightByPath.set(deferred.path, (inFlightByPath.get(deferred.path) ?? 0) + 1);
+}
+
+/** Gives back the place a deferred request took when it was deferred. */
+function releaseInFlightPlace(path: ManagedAuthDeferredEmailPath): void {
+  inFlightByPath.set(path, Math.max(0, (inFlightByPath.get(path) ?? 0) - 1));
 }
 
 function replayErrorClass(error: unknown): string {

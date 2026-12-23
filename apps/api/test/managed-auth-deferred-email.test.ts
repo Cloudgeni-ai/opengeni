@@ -331,6 +331,58 @@ describe("deferring a signed-out email request", () => {
     expect((await send("a@b.co")).status).toBe(200);
   });
 
+  test("a request takes its place when deferred, so a burst answered at once can't pass the limit", async () => {
+    let releaseReplays: () => void = () => undefined;
+    const replaysHeld = new Promise<void>((resolve) => {
+      releaseReplays = resolve;
+    });
+    let releaseAnswers: () => void = () => undefined;
+    const answersHeld = new Promise<void>((resolve) => {
+      releaseAnswers = resolve;
+    });
+    const send = (email: string, holdAnswer: boolean) => {
+      const { handler } = handlerDeferring("/request-password-reset", { email });
+      return handleManagedAuthRequest(
+        new Request("http://opengeni.test/v1/auth/request-password-reset", { method: "POST" }),
+        async () => {
+          const response = await handler();
+          // Better Auth still works on the request after the hook (the
+          // stand-in's lookup and, for sign-up, its hash).
+          if (holdAnswer) await answersHeld;
+          return response;
+        },
+        async () => {
+          await replaysHeld;
+        },
+      );
+    };
+    for (let index = 0; index < MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT - 1; index += 1) {
+      expect((await send("a@b.co", false)).status).toBe(200);
+    }
+    const burst = Promise.all([send("a@b.co", true), send("nobody@b.co", true)]);
+    await new Promise((resolve) => setImmediate(resolve));
+    releaseAnswers();
+    expect((await burst).map((response) => response.status).sort()).toEqual([200, 503]);
+    expect(deferredManagedAuthEmailsInFlight()).toBe(MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT);
+    releaseReplays();
+    await settleDeferredManagedAuthEmails();
+    // A deferred request that isn't answered 200 gives its place back.
+    const refusedAfterDeferral = handlerDeferring(
+      "/request-password-reset",
+      { email: "a@b.co" },
+      403,
+    );
+    for (let index = 0; index < MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT + 1; index += 1) {
+      await handleManagedAuthRequest(
+        new Request("http://opengeni.test/v1/auth/request-password-reset", { method: "POST" }),
+        refusedAfterDeferral.handler,
+        async () => undefined,
+      );
+    }
+    expect((await send("a@b.co", false)).status).toBe(200);
+    await settleDeferredManagedAuthEmails();
+  });
+
   test("settling waits for replays, including ones started meanwhile, up to its deadline", async () => {
     let releaseFirst: () => void = () => undefined;
     const first = new Promise<void>((resolve) => {

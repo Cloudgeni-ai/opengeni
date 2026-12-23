@@ -1488,20 +1488,37 @@ export function createManagedAuth(
           const headers = new Headers(deferred.headers);
           headers.set("content-type", "application/json");
           const body = deferred.body as { name: string; email: string; password: string };
-          return await auth.api.signUpEmail({
-            body,
-            headers,
-            ...(deferred.url
-              ? {
-                  request: new Request(deferred.url, {
-                    method: "POST",
-                    headers,
-                    body: JSON.stringify(body),
-                  }),
-                }
-              : {}),
-            asResponse: false,
-          });
+          const signUp = () =>
+            auth.api.signUpEmail({
+              body,
+              headers,
+              ...(deferred.url
+                ? {
+                    request: new Request(deferred.url, {
+                      method: "POST",
+                      headers,
+                      body: JSON.stringify(body),
+                    }),
+                  }
+                : {}),
+              asResponse: false,
+            });
+          try {
+            return await signUp();
+          } catch (error) {
+            // Two sign-ups for one new address at once: the one whose account
+            // creation lost the race goes again as a repeated sign-up, so the
+            // newest password and link still win, as when it was told to retry.
+            if (
+              error instanceof APIError &&
+              error.statusCode === 422 &&
+              (error.body as { code?: unknown } | undefined)?.code ===
+                BASE_ERROR_CODES.FAILED_TO_CREATE_USER.code
+            ) {
+              return await signUp();
+            }
+            throw error;
+          }
         }
         if (deferred.path === "/request-password-reset") {
           return await auth.api.requestPasswordReset({
