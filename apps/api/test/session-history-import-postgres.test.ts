@@ -108,6 +108,18 @@ describe("archived import API with durable PostgreSQL history", () => {
     });
   }, 60_000);
 
+  test("a null character in the import is an invalid request, not a server error", async () => {
+    if (!shared) return;
+    const f = await fixture(["sessions:create"]);
+    const refused = await post(f.app, f.base, f.headers, {
+      importId: "null\u0000character",
+      title: "Imported history",
+      createdAt,
+    });
+    expect(refused.status, await refused.clone().text()).toBe(422);
+    expect(await refused.json()).toMatchObject({ code: "INVALID_SESSION_IMPORT_REQUEST" });
+  }, 60_000);
+
   test("native/external retries share one import and append receipt; normal event GET retains source facts", async () => {
     if (!shared) return;
     const f = await fixture();

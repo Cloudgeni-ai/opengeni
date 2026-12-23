@@ -1096,6 +1096,11 @@ describe("interaction contracts", () => {
         origins: ["https://example.com"],
       }).success,
     ).toBe(false);
+    const malformed = CreateSiteAuthConnectionRequest.safeParse({
+      ...auth,
+      loginUrl: "not an absolute URL",
+    });
+    expect(malformed.error?.issues.every((issue) => issue.path[0] === "loginUrl")).toBe(true);
     expect(
       CreateSiteAuthConnectionRequest.safeParse({
         ...auth,

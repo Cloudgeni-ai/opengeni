@@ -74,7 +74,7 @@ managers. The Site must be shared with the workspace, not "Only me".
 | `GET` | 200 `SitePublication` | 404 `site_not_published` |
 | `PUT` (`UpsertSitePublicationRequest`) | 201 when it first publishes, otherwise 200 | 403 `site_manager_required`, `site_admin_required` (limit profile or new `agent.tools`), `site_public_disabled`; 402 `site_platform_quota_exhausted` and 503 `site_platform_brake_engaged` (a new publication, see published-sites.md "Platform usage"); 409 `site_not_shared`, `site_archived`, `site_suspended` (status or label change while taken down), `site_taken`, `site_held`, `site_reserved`; 400 `site_model_not_allowed`, `site_tool_invalid`, `site_invalid_request` |
 | `DELETE` (unpublish) | 200 | 409 `site_suspended` |
-| `POST /takedown` (`SiteTakedownRequest`) | 200 | 403 `site_owner_or_admin_required` |
+| `POST /takedown` (`SiteTakedownRequest`) | 200 | 403 `site_manager_required` |
 | `POST /restore` | 200 | 403 `site_forbidden` when an admin (owner restoring) or the platform took the Site down |
 | `GET /reports?status=` | 200 list | |
 | `POST /fixes` (`SitePublishWarningFix`) | 200 `SitePublication` with fresh `warnings` | 404 `site_not_published`, `site_fix_target_missing`; the Site Data or Site SQL error of the change |
