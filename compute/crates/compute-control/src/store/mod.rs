@@ -130,6 +130,9 @@ pub struct HostRow {
     pub seq: u64,
     /// What it last said it can take on.
     pub capacity: Capacity,
+    /// Only a new, capacity-bearing renewal is evidence for scale-down.
+    /// Lease-only renewals keep the stored capacity, not its freshness.
+    pub renewed_capacity: bool,
     /// The latest run of its agent it told of ([`Capacity::run`]), in a
     /// registration, a renewal or a report; `None` until a host that tells
     /// it does. An earlier run heard late never replaces it.
@@ -454,6 +457,19 @@ pub(crate) fn rule(
 pub trait Store: SlotClaims + PlacementStore + Send + Sync + 'static {
     /// Held while this replica leads.
     type Lead: Send;
+
+    /// Claim the last checkpoint once on leadership change. Without a
+    /// subsequent successful save a successor must start cold.
+    fn take_window(
+        &self,
+        lead: &mut Self::Lead,
+    ) -> impl Future<Output = Result<Option<String>>> + Send;
+    /// Replace the single bounded checkpoint on the leadership connection.
+    fn save_window(
+        &self,
+        lead: &mut Self::Lead,
+        history: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
 
     /// Registers a host, in one transaction: answers another copy of the
     /// attempt it last answered with the same answer, refuses while the

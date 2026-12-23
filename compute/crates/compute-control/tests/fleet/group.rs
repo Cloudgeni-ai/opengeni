@@ -2047,6 +2047,7 @@ fn other_credential_files_are_refused() {
 
 /// Shrinking quickly enough for a test.
 const SHRINKING: Shrinking = Shrinking {
+    windowed: false,
     after: Duration::from_secs(1),
     drain_every: Duration::from_millis(300),
     drain_within: Duration::from_secs(60),
@@ -2370,6 +2371,46 @@ async fn an_instance_listed_under_another_id_is_read_again_at_once() {
 /// with its programs before handing it off (an idle hand-off alone would
 /// keep only its files), and removes its instance from the group once it
 /// owns nothing. Before, the leader only logged that a host could go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn windowed_leader_waits_then_removes_one_empty_host() {
+    let (fleet, compute) = fleet_shrinking(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        Shrinking {
+            windowed: true,
+            after: Duration::from_secs(2),
+            ..SHRINKING
+        },
+    )
+    .await;
+    let hosts = [
+        fleet.host("hosts-a1b2").await,
+        fleet.host("hosts-c3d4").await,
+        fleet.host("hosts-e5f6").await,
+    ];
+    // The host keeps renewing its lease while recovering, but the old
+    // capacity must not let the leader remove even a different host.
+    hosts[0].starting(true);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(!compute.asked().iter().any(|a| a.starts_with("remove")));
+    hosts[0].starting(false);
+    until(Duration::from_secs(20), "windowed removal", async || {
+        compute.asked().iter().any(|a| a.starts_with("remove"))
+    })
+    .await;
+    assert_eq!(
+        compute
+            .asked()
+            .iter()
+            .filter(|a| a.starts_with("remove"))
+            .count(),
+        1
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_group_with_plenty_drains_and_removes_a_host_keeping_programs() {
     let (fleet, compute) = fleet_shrinking(

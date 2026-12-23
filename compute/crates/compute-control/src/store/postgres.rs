@@ -53,6 +53,7 @@ const SANDBOX_READ: &str = "id, team, spec, metadata, owner, epoch, taken, \
 /// ([`HostRow::leader_drained_ms`]), and when it took it back as too slow
 /// to drain ([`HostRow::taken_back_ms`]; `drains.rs` writes it).
 const HOST_COLUMNS: &str = "id, info, epoch, state, renewals, seq, capacity, run, restarts, \
+     (capacity->'_renewal' = to_jsonb(renewals)) is true as renewed_capacity, \
      changed, case when state = 'draining' and drained_by = 'leader' then drained_at end \
      as leader_drained, case when drained_by = 'taken_back' then drained_at end as taken_back";
 
@@ -212,6 +213,7 @@ fn host_row(row: &Row) -> Result<HostRow> {
         state: state_of(row.try_get("state").map_err(corrupt)?)?,
         renewals: small(row.try_get("renewals").map_err(corrupt)?)?,
         seq: small(row.try_get("seq").map_err(corrupt)?)?,
+        renewed_capacity: row.try_get("renewed_capacity").map_err(corrupt)?,
         capacity,
         run: optional(row, "run")?,
         restarts: small(row.try_get("restarts").map_err(corrupt)?)?,
@@ -592,6 +594,14 @@ impl PostgresStore {
 
 impl Store for PostgresStore {
     type Lead = PostgresLead;
+
+    async fn take_window(&self, lead: &mut PostgresLead) -> Result<Option<String>> {
+        lead.take_window().await
+    }
+
+    async fn save_window(&self, lead: &mut PostgresLead, history: &str) -> Result<()> {
+        lead.save_window(history).await
+    }
 
     async fn register(&self, register: &Register) -> Result<Admission> {
         let mut client = self.client().await?;
@@ -1168,15 +1178,4 @@ impl Store for PostgresStore {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn every_attempt_round_trips_through_a_bigint() {
-        for attempt in [0, 1, u64::MAX / 2, u64::MAX / 2 + 1, u64::MAX] {
-            assert_eq!(super::nonce_of(super::nonce(attempt)), attempt);
-        }
-        assert!(
-            super::nonce(u64::MAX) < 0,
-            "the upper half is stored, not refused"
-        );
-    }
-}
+mod tests;
