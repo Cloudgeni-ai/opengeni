@@ -16,7 +16,9 @@ import {
   getSession,
   getSessionTurn,
   getSessionTurnSurfaces,
+  initializeSessionStartAtomically,
   markSessionAttemptQuiesced,
+  materializeGoalContinuation,
   settleSessionAttemptInterruptions,
   steerAgentSessionInTransaction,
   stopSessionWorkstreamInTransaction,
@@ -49,6 +51,13 @@ afterAll(async () => {
 type Transaction = Parameters<typeof submitHumanPromptInTransaction>[0];
 type Scope = { accountId: string; workspaceId: string; subjectId: string };
 type GitHub = McpPersonalConnectionDelegation;
+type Agent = {
+  type: "agent_attempt";
+  sessionId: string;
+  turnId: string;
+  attemptId: string;
+  executionGeneration: number;
+};
 
 const repository = {
   kind: "repository",
@@ -77,7 +86,8 @@ async function newWorkspace(): Promise<Scope> {
   return { accountId: grant.accountId, workspaceId: grant.workspaceId!, subjectId };
 }
 
-async function openChat(beside?: Scope) {
+/** A chat of the person, or one `createdBy` an agent of theirs, which starts with its first message. */
+async function openChat(beside?: Scope, createdBy?: { agent: Agent; github: GitHub | null }) {
   const { accountId, workspaceId, subjectId } = beside ?? (await newWorkspace());
   const { id: sessionId } = await createSession(client.db, {
     accountId,
@@ -90,7 +100,26 @@ async function openChat(beside?: Scope) {
     reasoningEffort: "medium",
     latencyMode: "standard",
     sandboxBackend: "none",
+    ...(createdBy
+      ? {
+          parentSessionId: createdBy.agent.sessionId,
+          createdByActor: createdBy.agent,
+          personalConnectionDelegations: createdBy.github ? [createdBy.github] : [],
+        }
+      : {}),
   });
+  if (createdBy) {
+    await initializeSessionStartAtomically(client.db, {
+      accountId,
+      workspaceId,
+      sessionId,
+      clientEventId: `initial:${sessionId}`,
+      reasoningEffortFallback: "medium",
+      createdEventPayload: {},
+      surface: "agent",
+      goal: { text: "Keep the repository healthy", mutationPolicy: "preserve_intent" },
+    });
+  }
   const inSession = { accountId, workspaceId, sessionId };
   const transaction = async <T>(run: (tx: Transaction) => Promise<T>): Promise<T> =>
     await withWorkspaceSubjectSessionActivityRls(client.db, workspaceId, subjectId, (db) =>
@@ -100,6 +129,7 @@ async function openChat(beside?: Scope) {
     github: GitHub | null,
     options: {
       from?: string;
+      as?: Agent;
       delivery?: "send" | "steer";
       source?: "user" | "api";
       surface?: SessionTurnSurface;
@@ -107,12 +137,12 @@ async function openChat(beside?: Scope) {
       expectedDraftRevision?: number;
     } = {},
   ): Promise<string> => {
-    const { from = subjectId, delivery = "send", source = "user", ...rest } = options;
+    const { from = subjectId, as, delivery = "send", source = "user", ...rest } = options;
     const accepted = await transaction((tx) =>
       submitHumanPromptInTransaction(tx, {
         ...inSession,
         subjectId: from,
-        actor: { type: "human", subjectId: from },
+        actor: as ?? { type: "human", subjectId: from },
         personalConnectionDelegations: github ? [github] : [],
         operationKey: crypto.randomUUID(),
         delivery,
@@ -208,24 +238,30 @@ async function openChat(beside?: Scope) {
 }
 type Chat = Awaited<ReturnType<typeof openChat>>;
 
-/** Another chat's running agent, started by the same person, which Steers `chat`. */
-async function callerAgent(chat: Chat) {
-  const caller = await openChat(chat);
+/** Another chat's running agent, started by the same person. */
+async function runningAgent(scope: Scope): Promise<Agent> {
+  const caller = await openChat(scope);
   await caller.send(null);
   const { turn, attemptId } = await caller.claim();
+  return {
+    type: "agent_attempt",
+    sessionId: caller.sessionId,
+    turnId: turn.id,
+    attemptId,
+    executionGeneration: turn.executionGeneration,
+  };
+}
+
+/** Such an agent, which Steers `chat`. */
+async function callerAgent(chat: Chat) {
+  const agent = await runningAgent(chat);
   return async () => {
     await chat.transaction((tx) =>
       steerAgentSessionInTransaction(tx, {
         accountId: chat.accountId,
         workspaceId: chat.workspaceId,
         targetSessionId: chat.sessionId,
-        actor: {
-          type: "agent_attempt",
-          sessionId: caller.sessionId,
-          turnId: turn.id,
-          attemptId,
-          executionGeneration: turn.executionGeneration,
-        },
+        actor: agent,
         operationKey: crypto.randomUUID(),
         instruction: "Check the repository again",
       }),
@@ -289,9 +325,29 @@ async function connectGitHub(chat: Scope, ownerSubjectId: string): Promise<GitHu
 async function repositoryChat() {
   const chat = await openChat();
   await addMember(chat, chat.subjectId);
+  const github = await connectGitHub(chat, chat.subjectId);
+  return { github, ...(await withRepository(chat)) };
+}
+
+/** A chat an agent created for the person, given `access` with its first message, which ran. */
+async function agentCreatedChat(access: "with" | "without") {
+  const scope = await newWorkspace();
+  await addMember(scope, scope.subjectId);
+  const github = await connectGitHub(scope, scope.subjectId);
+  const agent = await runningAgent(scope);
+  const chat = await openChat(scope, { agent, github: access === "with" ? github : null });
+  const made = await withRepository(chat);
+  const first = await chat.run();
+  expect(first).toMatchObject({
+    initiator: { kind: "subject", subjectId: chat.subjectId },
+    personalConnectionDelegations: access === "with" ? [github] : [],
+  });
+  return { github, ...made };
+}
+
+async function withRepository(chat: Chat) {
   await shared.admin`update sessions set resources = ${shared.admin.json([repository])}
     where id = ${chat.sessionId}`;
-  const github = await connectGitHub(chat, chat.subjectId);
   const steer = await callerAgent(chat);
   /** What a machine turn for the chat's own person runs with. */
   const machineTurn = async () => {
@@ -305,7 +361,31 @@ async function repositoryChat() {
     expect((await chat.run()).id).toBe(turnId);
     return turnId;
   };
-  return { chat, github, machineTurn, message };
+  /** What the goal's own next turn runs with. */
+  const goalTurn = async () => {
+    const { accountId, workspaceId, sessionId } = chat;
+    expect(
+      await materializeGoalContinuation(client.db, {
+        accountId,
+        workspaceId,
+        sessionId,
+        workflowId: `session-${sessionId}`,
+        budgetBlocked: null,
+        policy: {
+          model: "default-model",
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          tools: [],
+          sandboxBackend: "none",
+        },
+        prompt: () => "Continue",
+      }),
+    ).toMatchObject({ action: "continue" });
+    const turn = await chat.run();
+    expect(turn.initiatingHumanSubjectId).toBe(chat.subjectId);
+    return turn.personalConnectionDelegations;
+  };
+  return { chat, machineTurn, goalTurn, message };
 }
 
 const callEnd = {
@@ -340,16 +420,6 @@ describe("a machine turn's Your GitHub follows the person's latest message", () 
     expect(await machineTurn()).toEqual([]);
     for (const sent of [github, null, github]) await message(sent);
     expect(await machineTurn()).toEqual([github]);
-  });
-
-  test("two messages of the same moment have one fixed order", async () => {
-    const { chat, github, machineTurn, message } = await repositoryChat();
-    const ids = [await message(null), await message(github)].sort();
-    await shared.admin`update session_turns set created_at = now()
-      where session_id = ${chat.sessionId}`;
-    const [last] = await shared.admin`select personal_connection_delegations as given
-      from session_turns where id = ${ids[1]!}`;
-    expect(await machineTurn()).toEqual(last!.given);
   });
 
   test("one still waiting in the queue counts", async () => {
@@ -393,9 +463,25 @@ describe("a machine turn's Your GitHub follows the person's latest message", () 
   });
 
   test("one an agent passed on does not count", async () => {
-    const { github, machineTurn, message } = await repositoryChat();
+    const { chat, github, machineTurn, message } = await repositoryChat();
     await message(null);
-    await message(github, { source: "api", surface: "agent" });
+    // Sent from a Site page it is still the agent's, whatever its surface says.
+    for (const surface of ["agent", "site"] as const) {
+      await message(github, { as: await runningAgent(chat), surface });
+      expect(await machineTurn()).toEqual([]);
+    }
+    await message(github);
+    await message(null, { as: await runningAgent(chat), surface: "site" });
+    expect(await machineTurn()).toEqual([github]);
+  });
+
+  test("the order is the chat's own, not the servers' clocks", async () => {
+    const { chat, github, machineTurn, message } = await repositoryChat();
+    const early = await message(github);
+    await message(null);
+    // The server that took the first message had a clock an hour ahead.
+    await shared.admin`update session_turns set created_at = now() + interval '1 hour'
+      where id = ${early} and session_id = ${chat.sessionId}`;
     expect(await machineTurn()).toEqual([]);
   });
 
@@ -434,6 +520,38 @@ describe("a machine turn's Your GitHub follows the person's latest message", () 
       temporalWorkflowRunId: stopped.workflowRunId,
       temporalActivityId: stopped.dispatchId,
     });
+    expect(await machineTurn()).toEqual([github]);
+  });
+});
+
+describe("a chat an agent created", () => {
+  test("keeps what its first message was given while the person has not written", async () => {
+    const { github, machineTurn, goalTurn } = await agentCreatedChat("with");
+    expect(await machineTurn()).toEqual([github]);
+    expect(await goalTurn()).toEqual([github]);
+    expect(await machineTurn()).toEqual([github]);
+  });
+
+  test("gives nothing when its first message had none", async () => {
+    const { chat, github, machineTurn, goalTurn, message } = await agentCreatedChat("without");
+    await message(github, { as: await runningAgent(chat), surface: "agent" });
+    expect(await machineTurn()).toEqual([]);
+    expect(await goalTurn()).toEqual([]);
+  });
+
+  test("follows the person's own message once they write", async () => {
+    const { github, machineTurn, goalTurn, message } = await agentCreatedChat("with");
+    await message(null);
+    expect(await machineTurn()).toEqual([]);
+    expect(await goalTurn()).toEqual([]);
+    await message(github);
+    expect(await machineTurn()).toEqual([github]);
+  });
+
+  test("another person's message there changes nothing", async () => {
+    const { chat, github, machineTurn, message } = await agentCreatedChat("with");
+    const other = await addMember(chat);
+    await message(null, { from: other });
     expect(await machineTurn()).toEqual([github]);
   });
 });
@@ -482,6 +600,15 @@ describe("a message that never ran", () => {
     },
   );
 
+  test("an agent's message the person took over and sent is theirs", async () => {
+    const { chat, github, machineTurn, message } = await repositoryChat();
+    await message(github);
+    const agents = await chat.send(null, { as: await runningAgent(chat), surface: "agent" });
+    const revision = await chat.edit(agents);
+    await message(null, { surface: "web", expectedDraftRevision: revision });
+    expect(await machineTurn()).toEqual([]);
+  });
+
   test("gives nothing after a Stop took it back", async () => {
     const { chat, github, machineTurn, message } = await repositoryChat();
     await message(null);
@@ -495,6 +622,12 @@ describe("what a voice call leaves when it ends", () => {
   test("keeps the access the message before it gave", async () => {
     const { github, machineTurn, message } = await repositoryChat();
     await message(github);
+    await message(github, callEnd);
+    expect(await machineTurn()).toEqual([github]);
+  });
+
+  test("gives its access where only an agent has written", async () => {
+    const { github, machineTurn, message } = await agentCreatedChat("without");
     await message(github, callEnd);
     expect(await machineTurn()).toEqual([github]);
   });

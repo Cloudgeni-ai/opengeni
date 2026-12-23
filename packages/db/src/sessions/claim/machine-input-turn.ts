@@ -21,7 +21,7 @@ import {
   sessionTurnSurfaceOrNull,
   stableJson,
 } from "@opengeni/contracts";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { type SQL, and, asc, desc, eq, inArray, not, or, sql } from "drizzle-orm";
 import { subscriptionExecutionAuthorityFromTurn } from "../../accepted-subscription-authority";
 import {
   captureScheduledExternalLinkTurnAuthority,
@@ -62,7 +62,6 @@ import {
 } from "../earlier-messages";
 import { durableUserHistoryItem } from "../history";
 import { sessionInputWaitStateTx } from "../input-wait-state";
-import { sessionTurnHumanPromptSql } from "../list-filters";
 import { sessionMcpServerMetadataForSessions } from "../mcp-servers";
 import { mapSessionWithoutSkills } from "../session-rows";
 import {
@@ -567,13 +566,18 @@ async function resolveCausalHuman({
  * of one, or an empty list when it gives none. Only that message counts: if
  * they sent it without Your GitHub, nothing older is brought back.
  *
- * "Latest" is by when it was sent. `position` is a place in the queue, so a
- * message sent after a machine turn can have a lower one. A message the person
- * deleted before it ran does not count. One that ended without running for any
- * other reason (withdrawn for an edit or by a Stop, sender without access)
- * still counts as the latest, but gives nothing. The text a voice call leaves
- * when it ends is written by the server with the access from the call's start,
- * so it keeps that access only when the message before it gave it as well.
+ * Theirs is what they submitted, also when they took over and sent an agent's
+ * waiting message. What an agent submits for them is not, whatever surface it
+ * came through. Until they write here themselves, the chat's first message
+ * counts with what it was given for them: an agent can create the chat.
+ *
+ * "Latest" is the order the chat accepted messages in. `position` is a place
+ * in the queue, and `created_at` is each API server's own clock. A message the
+ * person deleted before it ran does not count. One that ended without running
+ * for any other reason (withdrawn for an edit or by a Stop, sender without
+ * access) still counts as the latest, but gives nothing. The text a voice call
+ * leaves when it ends is written by the server with the access from the call's
+ * start, so it keeps that access only when their message before it gave it too.
  */
 async function latestOwnMessageDelegations({
   tx,
@@ -587,31 +591,58 @@ async function latestOwnMessageDelegations({
   subjectId: string;
 }): Promise<McpPersonalConnectionDelegation[][]> {
   const turns = schema.sessionTurns;
+  const events = schema.sessionEvents;
   const callEnd = sql<boolean>`(${turns.metadata} ? 'realtimeTailFlush')`;
-  // At most two rows: the newest message and the newest call end. Reads only
-  // this person's messages here, by session_turns_human_prompt_subject_idx.
-  const newest = await tx
-    .selectDistinctOn([callEnd], {
-      id: turns.id,
-      callEnd,
-      status: turns.status,
-      startedAt: turns.startedAt,
-      createdAt: turns.createdAt,
-      delegations: turns.personalConnectionDelegations,
-    })
-    .from(turns)
-    .where(
-      and(
-        eq(turns.workspaceId, workspaceId),
-        eq(turns.sessionId, sessionId),
-        sessionTurnHumanPromptSql(sql`${turns}`),
-        eq(turns.initiatorSubjectId, subjectId),
-        sql`(${turns.status} = 'cancelled' and ${turns.cancelReason} = 'human_delete'
-          and ${turns.cancelledBy} = ${subjectId} and ${turns.startedAt} is null) is not true`,
-      ),
-    )
-    .orderBy(callEnd, desc(turns.createdAt), desc(turns.id));
-  const given = (row: (typeof newest)[number]): McpPersonalConnectionDelegation[] => {
+  const accepted = and(
+    eq(events.workspaceId, workspaceId),
+    eq(events.sessionId, sessionId),
+    eq(events.type, "turn.queued"),
+  );
+  // A chat's first message can lack `actor`; an agent's then names the agent.
+  const own = and(
+    eq(turns.initiatorKind, "subject"),
+    eq(turns.initiatorSubjectId, subjectId),
+    inArray(turns.source, ["user", "api"]),
+    sql`coalesce(${turns.lineage}->>'actor',
+      case when ${turns.initiatorContext} ? 'via' then 'agent_attempt' else 'human' end
+    ) <> 'agent_attempt'`,
+  );
+  const first = tx
+    .select({ sequence: events.sequence })
+    .from(events)
+    .where(accepted)
+    .orderBy(asc(events.sequence))
+    .limit(1);
+  // Walks the chat's messages back from the newest and stops at the first match.
+  const newest = async (match: SQL | undefined) =>
+    (
+      await tx
+        .select({
+          id: turns.id,
+          callEnd,
+          status: turns.status,
+          startedAt: turns.startedAt,
+          delegations: turns.personalConnectionDelegations,
+        })
+        .from(events)
+        .innerJoin(turns, and(eq(turns.workspaceId, workspaceId), eq(turns.id, events.turnId)))
+        .where(
+          and(
+            accepted,
+            eq(turns.sessionId, sessionId),
+            match,
+            sql`(${turns.status} = 'cancelled' and ${turns.cancelReason} = 'human_delete'
+              and ${turns.cancelledBy} = ${subjectId} and ${turns.startedAt} is null) is not true`,
+          ),
+        )
+        .orderBy(desc(events.sequence))
+        .limit(1)
+    )[0];
+  const latest = await newest(
+    or(own, and(eq(events.sequence, first), eq(turns.initiatingHumanSubjectId, subjectId))),
+  );
+  if (!latest) return [];
+  const given = (row: typeof latest): McpPersonalConnectionDelegation[] => {
     if (!row.startedAt && ["cancelled", "withdrawn_for_edit"].includes(row.status)) return [];
     // One unreadable old snapshot must not stop this turn starting.
     try {
@@ -624,18 +655,15 @@ async function latestOwnMessageDelegations({
       return [];
     }
   };
-  const message = newest.find((row) => !row.callEnd);
-  const call = newest.find((row) => row.callEnd);
-  if (!call || (message && message.createdAt >= call.createdAt)) {
-    return message ? [given(message)] : [];
-  }
+  if (!latest.callEnd) return [given(latest)];
+  const message = await newest(and(own, not(callEnd)));
   const messageGaveGitHub =
     !message ||
     given(message).some(
       (delegation) =>
         delegation.connectionType === "github_personal" && delegation.ownerSubjectId === subjectId,
     );
-  return messageGaveGitHub ? [given(call)] : [];
+  return messageGaveGitHub ? [given(latest)] : [];
 }
 
 /** Keeps the access to this chat's repositories that the same person gave in their latest message. */
