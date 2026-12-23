@@ -2,8 +2,8 @@
 // when the provider reorders fields that share a name, deletes one of them or
 // adds another (migration 2133): names follow the provider's field ids.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { parseSecretReference, type SecretPrincipal } from "@opengeni/contracts";
-import { createSecretResolver, syncLinkedProviderVault } from "@opengeni/core";
+import { parseSecretReference, SecretSaveInput, type SecretPrincipal } from "@opengeni/contracts";
+import { createSecretResolver, createVaultService, syncLinkedProviderVault } from "@opengeni/core";
 import {
   createDb,
   ensureManagedAccessForUser,
@@ -94,7 +94,7 @@ test("a saved field reference keeps its field when same-named fields are reorder
     name: "Company",
     source: "host",
     providerVaultRef: VAULT,
-    mode: "read_only",
+    mode: "read_write",
   });
   const resolver = createSecretResolver({ db, encryptionKey: null, providers }, principal, {
     capabilityEnabled: true,
@@ -156,6 +156,35 @@ test("a saved field reference keeps its field when same-named fields are reorder
   await expect(read("Door/pin")).rejects.toMatchObject({ failures: [{ code: "not_found" }] });
   expect(await read("Door/pin (2)")).toBe("value-of-fb");
   expect(await read("Door/pin (3)")).toBe("value-of-fc");
+
+  // Saving to the retired name does not overwrite the field listed as "pin".
+  const service = createVaultService({ db, encryptionKey: null, providers });
+  const save = (name: string, value: string) =>
+    service.saveForAgent(
+      principal,
+      SecretSaveInput.parse({
+        item: "Door",
+        vault: "Company",
+        mode: "update",
+        fields: [{ name, value }],
+      }),
+    );
+  const valuesAre = () =>
+    fake.vaults
+      .get(VAULT)!
+      .items.get(ITEM)!
+      .fields.map(({ id, value }) => [id, value]);
+  await expect(save("pin", "overwritten")).rejects.toThrow('already has a field named "pin"');
+  expect(valuesAre()).toEqual([
+    ["fc", "value-of-fc"],
+    ["fb", "value-of-fb"],
+  ]);
+  await save("pin (2)", "changed");
+  expect(valuesAre()).toEqual([
+    ["fc", "value-of-fc"],
+    ["fb", "changed"],
+  ]);
+  expect(await read("Door/pin (2)")).toBe("changed");
 
   // Another new one, listed first, takes neither the retired nor a used name.
   await fieldsAre([pin("fd"), pin("fc"), pin("fb")]);

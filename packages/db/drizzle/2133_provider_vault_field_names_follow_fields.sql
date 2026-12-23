@@ -11,22 +11,27 @@
 --
 -- Fields are now matched by their provider field id (provider_field_ref),
 -- as items already are by provider_item_ref:
---   * A listed field that is already mirrored keeps its stored name while the
---     listed name is in the same family ("pin", "pin (2)", "pin (2) (2)" share
---     the family "pin"). A field renamed into another family is named like a
---     new field.
---   * A new field takes its listed name unless that name is taken or its family
---     already has a mirrored field; then it takes one above the highest number
---     in use in the family ("pin (3)" next to "pin" and "pin (2)").
+--   * A listed field that is already mirrored keeps its stored name while its
+--     listed name differs only in trailing numbers ("pin", "pin (2)",
+--     "pin (2) (2)"). Any other rename names it like a new field.
+--   * A new field takes its listed name unless that name is taken or it is
+--     listed as one of several that share a name of which one is mirrored
+--     already; then it takes one above the highest number in use there
+--     ("pin (3)" next to "pin" and "pin (2)"). A title that itself ends in a
+--     number ("Tax (2022)") is no such duplicate and keeps it, as far as the
+--     listing can tell: it lists no "Tax" and "Tax (2)" ... "Tax (2021)".
 --   * A deleted field's row goes, and no remaining field takes its name, so a
---     reference to it fails with "not found". A later new field of the same
---     family takes a number above the remaining ones, so the name is not
---     handed on while a higher-numbered field of the family remains. Nothing
---     remembers names beyond the fields that exist: once the deleted field
---     was the highest-numbered (or the only) one, a new field can take its
---     name again.
+--     reference to it fails with "not found". Nothing remembers names beyond
+--     the fields that exist: once the deleted field was the highest-numbered
+--     (or the only) one, a new field can take its name again.
 --   * A field listed without an id, or with an id an earlier field of the item
---     already used, keeps the earlier by-name behaviour.
+--     already used, keeps the row that has its name, or else the first unused
+--     one that differs only in trailing numbers.
+--   * Names over 112 characters are cut before the number, not through it, so
+--     long duplicates are told apart (and mirrored) too.
+--   * The item's own value (a reference without a field) and its one-time
+--     code stay on their field when same-named fields are reordered. When
+--     that field is deleted they follow the item's next one.
 -- Stored names do not change: on the first sync after this migration, a field
 -- whose listing is unchanged keeps exactly its name and row. Field rows now
 -- follow provider fields, so a mirrored field keeps its row id.
@@ -73,11 +78,24 @@ DECLARE
   -- Per listed field: the mirrored row it keeps, and its final name.
   bound_ids uuid[];
   final_names text[];
-  -- Name keys given out so far, and the families of names that were kept.
+  -- Per listed field: the name without the number a duplicate got, and the
+  -- key of that; and the keys without any trailing numbers, to match rows.
+  in_bases text[];
+  in_families text[];
+  in_stems text[];
+  ex_stems text[];
+  -- Name keys given out so far, and the families that had a
+  -- mirrored field.
   claimed text[];
   kept_families text[];
-  field_family text;
-  family_name text;
+  family_key text;
+  raw_name text;
+  number_text text;
+  previous_primary uuid;
+  previous_totp uuid;
+  picked_primary uuid;
+  first_totp uuid;
+  default_field text;
   field_count integer;
   matched integer;
   next_number integer;
@@ -191,19 +209,32 @@ BEGIN
     END IF;
     -- Fields follow their provider field id, so a saved reference keeps
     -- reading the same field (see the header of this migration).
+    previous_primary := item_row.primary_field_id;
     in_names := '{}';
     in_keys := '{}';
     in_refs := '{}';
     in_raw_refs := '{}';
     in_kinds := '{}';
     FOR field_input IN SELECT element FROM pg_catalog.jsonb_array_elements(coalesce(item_input -> 'fields', '[]'::jsonb)) element LOOP
-      field_name := opengeni_private.vault_sanitize_legacy_name(field_input ->> 'name');
+      raw_name := field_input ->> 'name';
+      field_name := opengeni_private.vault_sanitize_legacy_name(raw_name);
+      -- Sanitizing cuts at 112 characters; a duplicate's number stays whole.
+      IF pg_catalog.length(raw_name) > 112 AND raw_name ~ ' \([0-9]{1,5}\)$' THEN
+        number_text := pg_catalog.substring(raw_name, ' \([0-9]{1,5}\)$');
+        field_name := opengeni_private.vault_sanitize_legacy_name(
+          pg_catalog.left(raw_name, -pg_catalog.length(number_text))) || number_text;
+      END IF;
       IF vault_name_key(field_name) = 'otp' THEN
         field_name := 'otp code';
       END IF;
-      CONTINUE WHEN vault_name_key(field_name) = ANY (in_keys);
-      in_names := in_names || field_name;
-      in_keys := in_keys || vault_name_key(field_name);
+      candidate := field_name;
+      suffix := 1;
+      WHILE vault_name_key(candidate) = ANY (in_keys) LOOP
+        suffix := suffix + 1;
+        candidate := pg_catalog.left(field_name, 112) || ' (' || suffix || ')';
+      END LOOP;
+      in_names := in_names || candidate;
+      in_keys := in_keys || vault_name_key(candidate);
       in_refs := in_refs || CASE WHEN nullif(field_input ->> 'providerFieldRef', '') IS NOT NULL
           AND pg_catalog.array_position(in_refs, field_input ->> 'providerFieldRef') IS NULL
         THEN field_input ->> 'providerFieldRef' END;
@@ -218,13 +249,40 @@ BEGIN
       coalesce(pg_catalog.array_agg(field.provider_field_ref ORDER BY field.position, field.id), '{}')
     INTO ex_ids, ex_names, ex_keys, ex_refs
     FROM vault_item_fields field WHERE field.item_id = item_row.id;
+    previous_totp := (SELECT field.id FROM vault_item_fields field
+      WHERE field.item_id = item_row.id AND field.kind = 'totp'
+      ORDER BY field.position, field.name_key LIMIT 1);
+    in_bases := in_names;
+    in_families := in_keys;
+    in_stems := '{}';
+    FOR i IN 1 .. field_count LOOP
+      in_stems := in_stems || pg_catalog.regexp_replace(in_keys[i], '( \([0-9]+\))+$', '');
+      -- "pin (3)" is a duplicate's number when "pin" and "pin (2)" are listed
+      -- too, and otherwise part of the title.
+      LOOP
+        number_text := pg_catalog.substring(in_families[i], ' \(([1-9][0-9]{0,4})\)$');
+        EXIT WHEN number_text IS NULL OR number_text::integer < 2 OR number_text::integer > field_count;
+        family_key := pg_catalog.left(in_families[i], -(pg_catalog.length(number_text) + 3));
+        EXIT WHEN NOT (family_key = ANY (in_keys)) OR EXISTS (
+          SELECT 1 FROM pg_catalog.generate_series(2, number_text::integer - 1) AS lower_number
+          WHERE NOT (family_key || ' (' || lower_number || ')' = ANY (in_keys)));
+        in_families[i] := family_key;
+        in_bases[i] := pg_catalog.left(in_bases[i], -(pg_catalog.length(number_text) + 3));
+      END LOOP;
+    END LOOP;
+    -- Earlier syncs could cut a 112-character name through its number.
+    ex_stems := ARRAY(SELECT CASE WHEN pg_catalog.length(existing.key) = 112
+          AND existing.key !~ ' \([0-9]+\)$'
+        THEN pg_catalog.regexp_replace(existing.key, '( \([0-9]+\))* \([0-9]*$', '')
+        ELSE pg_catalog.regexp_replace(existing.key, '( \([0-9]+\))+$', '') END
+      FROM pg_catalog.unnest(ex_keys) WITH ORDINALITY AS existing(key, ordinal) ORDER BY existing.ordinal);
     ex_taken := pg_catalog.array_fill(false, ARRAY[pg_catalog.cardinality(ex_ids)]);
     bound_ids := pg_catalog.array_fill(NULL::uuid, ARRAY[field_count]);
     final_names := pg_catalog.array_fill(NULL::text, ARRAY[field_count]);
     claimed := '{}';
     kept_families := '{}';
-    -- 1. A mirrored field keeps its row by field id, and its name while the
-    --    listed name stays in the same family.
+    -- 1. A mirrored field keeps its row by field id, and its name unless it
+    --    was renamed (beyond a trailing number).
     FOR i IN 1 .. field_count LOOP
       CONTINUE WHEN in_refs[i] IS NULL;
       matched := NULL;
@@ -237,57 +295,66 @@ BEGIN
       CONTINUE WHEN matched IS NULL;
       ex_taken[matched] := true;
       bound_ids[i] := ex_ids[matched];
-      field_family := pg_catalog.regexp_replace(in_keys[i], '( \([0-9]+\))+$', '');
       IF ex_keys[matched] = in_keys[i] THEN
         final_names[i] := in_names[i];
-      ELSIF pg_catalog.regexp_replace(ex_keys[matched], '( \([0-9]+\))+$', '') = field_family THEN
+      ELSIF ex_stems[matched] = in_stems[i] THEN
         final_names[i] := ex_names[matched];
       END IF;
       IF final_names[i] IS NOT NULL THEN
         claimed := claimed || ex_keys[matched];
-        kept_families := kept_families || field_family;
+        kept_families := kept_families || in_families[i];
       END IF;
     END LOOP;
     -- 2. A field without a usable id, or one mirrored before field ids were,
-    --    keeps the row that has its name.
-    FOR i IN 1 .. field_count LOOP
-      CONTINUE WHEN bound_ids[i] IS NOT NULL OR in_keys[i] = ANY (claimed);
-      FOR j IN 1 .. pg_catalog.cardinality(ex_ids) LOOP
-        IF NOT ex_taken[j] AND ex_keys[j] = in_keys[i] AND (in_refs[i] IS NULL OR ex_refs[j] IS NULL) THEN
-          ex_taken[j] := true;
-          bound_ids[i] := ex_ids[j];
-          final_names[i] := in_names[i];
-          claimed := claimed || in_keys[i];
-          kept_families := kept_families || pg_catalog.regexp_replace(in_keys[i], '( \([0-9]+\))+$', '');
-          EXIT;
-        END IF;
+    --    keeps the row that has its name, or else (without a usable id) the
+    --    first one left that differs only in trailing numbers.
+    FOR pass IN 1 .. 2 LOOP
+      FOR i IN 1 .. field_count LOOP
+        CONTINUE WHEN bound_ids[i] IS NOT NULL OR (pass = 2 AND in_refs[i] IS NOT NULL);
+        FOR j IN 1 .. pg_catalog.cardinality(ex_ids) LOOP
+          IF NOT ex_taken[j] AND NOT (ex_keys[j] = ANY (claimed)) AND (CASE pass
+              WHEN 1 THEN ex_keys[j] = in_keys[i] AND (in_refs[i] IS NULL OR ex_refs[j] IS NULL)
+              ELSE ex_stems[j] = in_stems[i] AND (ex_refs[j] IS NULL OR ex_refs[j] = in_raw_refs[i]) END) THEN
+            ex_taken[j] := true;
+            bound_ids[i] := ex_ids[j];
+            final_names[i] := CASE pass WHEN 1 THEN in_names[i] ELSE ex_names[j] END;
+            claimed := claimed || ex_keys[j];
+            kept_families := kept_families || in_families[i];
+            EXIT;
+          END IF;
+        END LOOP;
       END LOOP;
     END LOOP;
-    -- 3. Every other field takes its listed name, or one above the highest
-    --    number in use in its family when the name is taken or the family
-    --    already had a mirrored field (a deleted field's name is not handed on).
-    FOR i IN 1 .. field_count LOOP
-      CONTINUE WHEN final_names[i] IS NOT NULL;
-      field_family := pg_catalog.regexp_replace(in_keys[i], '( \([0-9]+\))+$', '');
-      IF field_family = ANY (kept_families) OR in_keys[i] = ANY (claimed) THEN
-        family_name := pg_catalog.regexp_replace(in_names[i], '( \([0-9]+\))+$', '');
-        SELECT coalesce(pg_catalog.max(CASE WHEN taken.key = field_family THEN 1
-            ELSE pg_catalog.substring(pg_catalog.substr(taken.key, pg_catalog.length(field_family) + 1),
-              '^ \(([0-9]{1,6})\)')::integer END), 1)
-        INTO next_number
-        FROM pg_catalog.unnest(claimed) AS taken(key)
-        WHERE pg_catalog.regexp_replace(taken.key, '( \([0-9]+\))+$', '') = field_family;
-        LOOP
-          next_number := next_number + 1;
-          candidate := pg_catalog.left(family_name, 120 - pg_catalog.length(' (' || next_number || ')'))
-            || ' (' || next_number || ')';
-          EXIT WHEN NOT (vault_name_key(candidate) = ANY (claimed));
-        END LOOP;
-        final_names[i] := candidate;
-      ELSE
-        final_names[i] := in_names[i];
-      END IF;
-      claimed := claimed || vault_name_key(final_names[i]);
+    -- 3. Every other field takes its listed name: first titles that are no
+    --    duplicate's, then the rest. When the name is taken, or others that
+    --    share it were mirrored (a deleted field's name is not handed on), it
+    --    takes one above the highest number in use among them.
+    FOR pass IN 1 .. 2 LOOP
+      FOR i IN 1 .. field_count LOOP
+        CONTINUE WHEN final_names[i] IS NOT NULL OR (pass = 1 AND (in_families[i] <> in_keys[i]
+          OR in_families[i] = ANY (kept_families) OR in_keys[i] = ANY (claimed)));
+        IF in_families[i] = ANY (kept_families) OR in_keys[i] = ANY (claimed) THEN
+          next_number := 1;
+          FOR j IN 1 .. field_count LOOP
+            IF final_names[j] IS NOT NULL AND in_families[j] = in_families[i] THEN
+              number_text := pg_catalog.substring(vault_name_key(final_names[j]), ' \(([0-9]{1,5})\)$');
+              IF number_text IS NOT NULL AND vault_name_key(final_names[j]) <> in_families[j] THEN
+                next_number := greatest(next_number, number_text::integer);
+              END IF;
+            END IF;
+          END LOOP;
+          LOOP
+            next_number := next_number + 1;
+            candidate := pg_catalog.left(in_bases[i], 120 - pg_catalog.length(' (' || next_number || ')'))
+              || ' (' || next_number || ')';
+            EXIT WHEN NOT (vault_name_key(candidate) = ANY (claimed));
+          END LOOP;
+          final_names[i] := candidate;
+        ELSE
+          final_names[i] := in_names[i];
+        END IF;
+        claimed := claimed || vault_name_key(final_names[i]);
+      END LOOP;
     END LOOP;
     -- Rows of fields the provider no longer lists go first, and renamed rows
     -- step aside under a name no listed field can have (control characters
@@ -308,15 +375,43 @@ BEGIN
         VALUES (item_row.account_id, item_row.id, final_names[i], in_kinds[i], i - 1, NULL, in_raw_refs[i]);
       END IF;
     END LOOP;
-    UPDATE vault_items SET primary_field_id = (
-      SELECT field.id FROM vault_item_fields field WHERE field.item_id = item_row.id
+    default_field := CASE item_type WHEN 'login' THEN 'password' WHEN 'api_key' THEN 'value'
+      WHEN 'note' THEN 'note' WHEN 'card' THEN 'number' WHEN 'ssh_key' THEN 'private key'
+      WHEN 'identity' THEN NULL ELSE 'file' END;
+    picked_primary := (SELECT field.id FROM vault_item_fields field WHERE field.item_id = item_row.id
       ORDER BY (field.provider_field_ref = item_input ->> 'primaryFieldRef') DESC NULLS LAST,
-        (field.name_key = CASE item_type WHEN 'login' THEN 'password' WHEN 'api_key' THEN 'value'
-          WHEN 'note' THEN 'note' WHEN 'card' THEN 'number' WHEN 'ssh_key' THEN 'private key'
-          WHEN 'identity' THEN NULL ELSE 'file' END) DESC NULLS LAST,
+        (field.name_key = default_field) DESC NULLS LAST,
         (field.kind <> 'text') DESC, field.position
-      LIMIT 1)
-    WHERE id = item_row.id;
+      LIMIT 1);
+    -- The current primary field stays while it is as good a pick: it shares
+    -- the picked field's name, or neither was picked for its name.
+    IF previous_primary IS DISTINCT FROM picked_primary AND EXISTS (
+      SELECT 1 FROM vault_item_fields current_field, vault_item_fields picked,
+        LATERAL (SELECT pg_catalog.regexp_replace(current_field.name_key, '( \([0-9]+\))+$', '') AS current_stem,
+          pg_catalog.regexp_replace(picked.name_key, '( \([0-9]+\))+$', '') AS picked_stem) stems
+      WHERE current_field.id = previous_primary AND current_field.item_id = item_row.id
+        AND picked.id = picked_primary
+        AND (current_field.kind = 'totp') = (picked.kind = 'totp')
+        AND (stems.current_stem = stems.picked_stem
+          OR (current_field.kind = picked.kind AND NOT coalesce(stems.picked_stem = ANY (
+            ARRAY['password', 'value', 'credential', 'note', default_field]), false)))) THEN
+      picked_primary := previous_primary;
+    END IF;
+    UPDATE vault_items SET primary_field_id = picked_primary WHERE id = item_row.id;
+    -- The one-time code is the item's first TOTP field by position, so the
+    -- one that was first stays ahead of the others.
+    first_totp := (SELECT field.id FROM vault_item_fields field
+      WHERE field.item_id = item_row.id AND field.kind = 'totp'
+      ORDER BY field.position, field.name_key LIMIT 1);
+    IF previous_totp <> first_totp THEN
+      UPDATE vault_item_fields field SET position = other.position
+      FROM vault_item_fields other
+      WHERE field.item_id = item_row.id AND field.kind = 'totp' AND other.kind = 'totp'
+        AND ((field.id = previous_totp AND other.id = first_totp)
+          OR (field.id = first_totp AND other.id = previous_totp))
+        AND EXISTS (SELECT 1 FROM vault_item_fields kept
+          WHERE kept.id = previous_totp AND kept.item_id = item_row.id AND kept.kind = 'totp');
+    END IF;
   END LOOP;
   UPDATE vaults SET provider_content_version = p_content_version, last_synced_at = pg_catalog.now(),
     provider_cache_epoch = provider_cache_epoch + 1,

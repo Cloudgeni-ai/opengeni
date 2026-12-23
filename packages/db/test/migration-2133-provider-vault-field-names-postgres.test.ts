@@ -110,7 +110,19 @@ async function linkedVault() {
         rows.map(([name, ref]) => [name, ref]),
       ]),
     );
-  return { sync, mirrored, names };
+  const refOf = async (kind: "primary" | "totp") => {
+    const rows = await owned!.admin<{ ref: string }[]>`
+      select field.provider_field_ref as ref
+      from vault_item_fields field join vault_items item on item.id = field.item_id
+      where item.vault_id = ${vault.id}
+        and case ${kind} when 'primary' then field.id = item.primary_field_id
+          else field.kind = 'totp' end
+      order by field.position, field.name_key limit 1`;
+    return rows[0]?.ref;
+  };
+  const primary = () => refOf("primary");
+  const oneTimeCode = () => refOf("totp");
+  return { sync, mirrored, names, primary, oneTimeCode };
 }
 
 const routinePosture = async () =>
@@ -295,4 +307,182 @@ test("fields without a usable id keep the earlier by-name behaviour", async () =
     ["b", "same"],
     ["c", ""],
   ]);
+});
+
+test("a title that ends in a number is not a duplicate's number", async () => {
+  if (!client) return;
+  const { sync, names } = await linkedVault();
+  await sync([item("tax", "Tax", [field("y23", "Tax (2023)")])]);
+  await sync([item("tax", "Tax", [field("y22", "Tax (2022)"), field("y23", "Tax (2023)")])]);
+  await sync([
+    item("tax", "Tax", [
+      field("y24", "Tax (2024)"),
+      field("y22", "Tax (2022)"),
+      field("y23", "Tax (2023)"),
+    ]),
+  ]);
+  expect((await names()).tax).toEqual([
+    ["Tax (2024)", "y24"],
+    ["Tax (2022)", "y22"],
+    ["Tax (2023)", "y23"],
+  ]);
+  // Limit: a mirrored field whose title changes in such a number only keeps its
+  // name, as that looks the same as same-named fields being renumbered.
+  await sync([item("tax", "Tax", [field("y22", "Tax (2023)"), field("y23", "Tax (2022)")])]);
+  expect((await names()).tax).toEqual([
+    ["Tax (2022)", "y22"],
+    ["Tax (2023)", "y23"],
+  ]);
+});
+
+test("same-named fields with names around and over the length limit follow their fields too", async () => {
+  if (!client) return;
+  for (const length of [107, 108, 109, 110, 111, 112, 113, 118, 120]) {
+    const { sync, names } = await linkedVault();
+    const label = "x".repeat(length);
+    // The adapters cut a name at 120 characters, before the number they add.
+    const second = `${label.slice(0, 116)} (2)`;
+    await sync([item("door", "Door", [field("fa", label), field("fb", second)])]);
+    const before = Object.fromEntries((await names()).door!.map(([name, ref]) => [ref, name]));
+    expect(Object.keys(before).sort()).toEqual(["fa", "fb"]);
+    expect(before.fa).not.toBe(before.fb);
+    await sync([item("door", "Door", [field("fb", label), field("fa", second)])]);
+    const after = Object.fromEntries((await names()).door!.map(([name, ref]) => [ref, name]));
+    expect(after).toEqual(before);
+    await sync([item("door", "Door", [field("fb", label)])]);
+    expect((await names()).door).toEqual([[before.fb!, "fb"]]);
+  }
+});
+
+test("the item's own value and its one-time code stay on their field after a reorder", async () => {
+  if (!client) return;
+  const { sync, primary, oneTimeCode } = await linkedVault();
+  const listing = (fields: Field[], primaryFieldRef: string) => [
+    { ...item("door", "Door", fields), primaryFieldRef },
+  ];
+  await sync(
+    listing(
+      [
+        field("p1", "password"),
+        field("p2", "password (2)"),
+        field("t1", "code", "totp"),
+        field("t2", "code (2)", "totp"),
+      ],
+      "p1",
+    ),
+  );
+  expect([await primary(), await oneTimeCode()]).toEqual(["p1", "t1"]);
+  await sync(
+    listing(
+      [
+        field("p2", "password"),
+        field("p1", "password (2)"),
+        field("t2", "code", "totp"),
+        field("t1", "code (2)", "totp"),
+      ],
+      "p2",
+    ),
+  );
+  expect([await primary(), await oneTimeCode()]).toEqual(["p1", "t1"]);
+  // Both name the item rather than a field, so they go to its next one.
+  await sync(listing([field("p2", "password"), field("t2", "code", "totp")], "p2"));
+  expect([await primary(), await oneTimeCode()]).toEqual(["p2", "t2"]);
+});
+
+test("a better pick for the item's own value still replaces the current one", async () => {
+  if (!client) return;
+  const { sync, primary } = await linkedVault();
+  await sync([{ ...item("door", "Door", [field("a", "alpha")]), primaryFieldRef: "a" }]);
+  expect(await primary()).toBe("a");
+  await sync([
+    {
+      ...item("door", "Door", [field("a", "alpha"), field("p", "password")]),
+      primaryFieldRef: "p",
+    },
+  ]);
+  expect(await primary()).toBe("p");
+});
+
+test("random edits: a field keeps its name and row until it is deleted or renamed", async () => {
+  if (!client) return;
+  const { sync, mirrored } = await linkedVault();
+  let seed = 20261223;
+  const random = (below: number) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return Math.floor((seed / 0x80000000) * below);
+  };
+  const long = "y".repeat(118);
+  const titles = ["pin", "PIN", "pin (2)", "pin (3)", "pin (2) (2)", "Tax (2023)", "note", long];
+  // As the adapters number the titles of an item, in listing order.
+  const listed = (fields: { ref: string; title: string }[]) => {
+    const taken = new Set<string>();
+    return fields.map(({ ref, title }) => {
+      let name = title;
+      for (let n = 2; taken.has(name.toLowerCase()); n += 1)
+        name = `${title.slice(0, 120 - ` (${n})`.length)} (${n})`;
+      taken.add(name.toLowerCase());
+      return field(ref, name);
+    });
+  };
+  let next = 0;
+  const items = Array.from({ length: 25 }, (_, index) => ({
+    ref: `item-${index}`,
+    fields: [] as { ref: string; title: string }[],
+  }));
+  let before: Record<string, string[][]> = {};
+  for (let round = 0; round < 30; round += 1) {
+    const renamed = new Set<string>();
+    for (const { fields } of items) {
+      for (let edits = random(4); edits > 0; edits -= 1) {
+        const at = random(Math.max(fields.length, 1));
+        const action = random(5);
+        if (action <= 1 || fields.length === 0) {
+          fields.splice(at, 0, { ref: `f${(next += 1)}`, title: titles[random(titles.length)]! });
+        } else if (action === 2) fields.splice(at, 1);
+        else if (action === 3) fields.splice(random(fields.length), 0, ...fields.splice(at, 1));
+        else {
+          fields[at]!.title = titles[random(titles.length)]!;
+          renamed.add(fields[at]!.ref);
+        }
+      }
+    }
+    const listing = items.map(({ ref, fields }) => item(ref, ref, listed(fields)));
+    await sync(listing);
+    const after = await mirrored();
+    for (const { ref, fields } of items) {
+      const rows = after[ref] ?? [];
+      expect(rows.map(([, id]) => id)).toEqual(fields.map((each) => each.ref));
+      expect(new Set(rows.map(([name]) => name!.toLowerCase())).size).toBe(rows.length);
+      for (const [name, id, row] of before[ref] ?? []) {
+        const now = rows.find((each) => each[1] === id);
+        if (!now) continue;
+        expect(now[2]).toBe(row!);
+        // References ignore case, so a name may follow its title's case.
+        if (!renamed.has(id!)) expect(now[0]!.toLowerCase()).toBe(name!.toLowerCase());
+      }
+    }
+    await sync(listing);
+    expect(await mirrored()).toEqual(after);
+    before = after;
+  }
+});
+
+test("fields without a usable id keep their names and rows while the listing is unchanged", async () => {
+  if (!client) return;
+  const { sync, mirrored } = await linkedVault();
+  await sync([
+    item("door", "Door", [field("fa", "pin"), field("fb", "pin (5)"), field("", "pin (2)")]),
+  ]);
+  const listing = [
+    item("door", "Door", [
+      field("fb", "pin"),
+      field("", "pin (2)"),
+      field("same", "pin (3)"),
+      field("same", "pin (4)"),
+    ]),
+  ];
+  await sync(listing);
+  const first = await mirrored();
+  await sync(listing);
+  expect(await mirrored()).toEqual(first);
 });

@@ -320,17 +320,33 @@ Neither is retried by Opengeni.
 
 When two items of a vault, or two fields of an item, share a name, the later
 one is numbered: `pin`, `pin (2)`. Once mirrored, an item or field keeps its
-name for as long as the provider lists it, matched by the provider's id
-(`upsert_provider_vault_items`). Reordering, deleting or adding same-named
-fields in the provider therefore never moves a reference to another field. A
-new field whose name is taken, or whose name family already has a mirrored
-field, takes the number above the highest one in use, so a deleted field's
-name is not given to a remaining field and a reference to it fails as not
-found. Only existing fields are remembered: once the highest-numbered or only
-field of a family is gone, a new field can take its name again. 1Password
-field ids are stable. Keeper, Proton Pass and Bitwarden have no ids for custom
-fields, so their adapters derive one from the label and its occurrence, and
-fields that share a label there are still told apart by their order.
+name for as long as the provider lists it and it is not renamed there, matched
+by the provider's id (`upsert_provider_vault_items`). Reordering, deleting or
+adding same-named fields in the provider therefore does not move a reference
+to another field:
+
+- A new field whose name is taken, or that shares its name with mirrored
+  fields, takes the number above the highest one in use.
+- A deleted field's name is not given to a remaining field; a reference to it
+  fails as not found. Only existing fields are remembered: once the
+  highest-numbered or only field of a name is gone, a new field can take that
+  name again.
+- A field whose title changes only in a number at the end, such as `Key (1)`
+  to `Key (2)`, keeps its mirrored name.
+- A reference to an item without a field, and its one-time code
+  (`Item/otp`), stay on their field after a reorder. When that field is
+  deleted, they follow the item's next one.
+
+This is as good as the provider's field ids:
+
+- Keeper, Proton Pass and Bitwarden have no ids for custom fields. Their
+  adapters derive one from the label and its occurrence, so fields that share
+  a label there are still told apart by their order.
+- 1Password fields have ids. In the rare item where two fields have the same
+  id, their section is added to tell them apart, so when one of them is
+  deleted or gets another id, the other one can be mirrored as a new field.
+- Replacing a file can give it a new id in the provider. Among files that
+  share a name, it can then get a new number.
 
 ## Switching providers
 
@@ -520,6 +536,12 @@ Provide three pieces:
   with optional `refresh`, `writeItem` and `archiveItem`. Return bounded pages
   and explicit capabilities. Use `ExternalVaultReceiverError` for safe,
   structured refusals; raw backend errors are not sent to Opengeni.
+
+`writeItem` names each field it changes by `externalFieldId`. On an update, a
+field without one is new: add it, or refuse with `provider_conflict` when the
+item already has a field of that name. Do not change the field that has the
+name. Compare a changed field's name without the numbers at its end, because
+Opengeni can know a field you list as `pin` as `pin (2)`.
 
 For a multi-page inventory, return the same non-null snapshot token on every
 page and keep the traversal consistent with that snapshot. A single page may

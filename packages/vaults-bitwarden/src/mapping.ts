@@ -175,6 +175,11 @@ function nameKey(name: string): string {
   return name.normalize("NFC").trim().toLowerCase();
 }
 
+/** The name without the numbers that tell same-named fields apart. */
+function nameStem(name: string): string {
+  return nameKey(name).replace(/(?: \(\d+\))+$/, "");
+}
+
 // Mirrors Opengeni's secret-name rule: no / { } # \ or control characters,
 // 1..120 characters, not "id:..."; field names may not be "otp".
 // oxlint-disable-next-line no-control-regex
@@ -897,7 +902,9 @@ export function updateRequest(
       continue;
     }
     const entry = fields[existing.index]!;
-    if (nameKey(field.name) !== nameKey(target.name)) {
+    // A mirrored name keeps its number when same-named fields come and go, so
+    // a name that differs only there is no rename.
+    if (nameStem(field.name) !== nameStem(target.name)) {
       if (names.has(nameKey(field.name))) {
         throw new WriteRefused(
           "provider_conflict",
