@@ -54,6 +54,11 @@ export const AGENT_AUTHORED_PREFERENCE_CONTENT_TOO_LONG_MESSAGE =
   "trigger and outcome plainly, include only the necessary procedure, checks, and exceptions, and remove " +
   "background, repeated guidance, and decorative examples.";
 
+/** @deprecated Use the destination-specific instruction or Skill style. */
+export const AGENT_AUTHORED_DURABLE_TEXT_STYLE =
+  "Write the shortest complete imperative rule in 1-3 sentences, with no numbered procedure, examples, " +
+  "rationale, or restated defaults. Split unrelated rules, and move conditional procedure into a Skill.";
+
 /**
  * Actionable over-budget message including the text the caller actually sent,
  * so the model can see how far over it is instead of guessing.

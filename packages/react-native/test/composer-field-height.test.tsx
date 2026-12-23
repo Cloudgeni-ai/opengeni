@@ -36,6 +36,8 @@ let animatedHeight = 0;
 /** Reanimated's keyboard state; 0 (UNKNOWN) until its first keyboard event. */
 let animatedState = 2;
 let dockBottom = 844;
+/** What a view reports when measured before the first paint. */
+let unpaintedHeight = 0;
 let edgeToEdge = true;
 let reactNativeMinor = 86;
 let windowHeight = 844;
@@ -65,10 +67,12 @@ function HostView(props: {
   onLayout?: (event: LayoutEvent) => void;
   children?: ReactNode;
   ref?: Ref<{
+    measure: (callback: (x: number, y: number, w: number, h: number) => void) => void;
     measureInWindow: (callback: (x: number, y: number, w: number, h: number) => void) => void;
   }>;
 }) {
   useImperativeHandle(props.ref, () => ({
+    measure: (callback) => callback(0, 0, 390, unpaintedHeight),
     measureInWindow: (callback) => callback(0, dockBottom - 60, 390, 60),
   }));
   if (props.style && !Array.isArray(props.style)) viewStyles.push(props.style);
@@ -836,6 +840,30 @@ test("an `above` that renders nothing takes no room: the dock starts at the surf
     expect(dockStyle().paddingTop).toBe(6);
   } finally {
     await home.unmount();
+  }
+});
+
+test("a chat opened on a waiting approval has the dock's room before its first paint", async () => {
+  // `onLayout` comes after a paint: the card would show, then move.
+  platform = "ios";
+  layoutViews.length = 0;
+  unpaintedHeight = 180;
+  const view = await renderComponent(
+    createElement(SessionComposer, {
+      value: "",
+      onChangeText: () => {},
+      onSend: () => {},
+      canSend: false,
+      floating: true,
+      above: createElement("div"),
+    }),
+  );
+  try {
+    const { style } = layoutViews.findLast((entry) => entry.style.paddingHorizontal === 12)!;
+    expect([style.paddingTop, style.gap]).toEqual([6, 8]);
+  } finally {
+    unpaintedHeight = 0;
+    await view.unmount();
   }
 });
 
