@@ -80,6 +80,7 @@ let managedActorRevision = 0;
 type ManagedActorRequest = {
   abortActor: (reason: DOMException) => void;
   mutation: boolean;
+  outlivesPage: boolean;
 };
 const managedActorRequests = new Set<ManagedActorRequest>();
 let managedActorForegroundRequestCount = 0;
@@ -94,9 +95,12 @@ const MANAGED_ACTOR_STATE_HEADER = "x-opengeni-actor-state";
 // How long an answered no-content response may hold its stream open.
 const NO_CONTENT_BODY_GRACE_MS = 1_000;
 
-function abortManagedActorRequests(reason: DOMException): void {
+function abortManagedActorRequests(
+  reason: DOMException,
+  aborts: (sent: ManagedActorRequest) => boolean = () => true,
+): void {
   for (const managedRequest of [...managedActorRequests]) {
-    managedRequest.abortActor(reason);
+    if (aborts(managedRequest)) managedRequest.abortActor(reason);
   }
 }
 
@@ -136,7 +140,11 @@ async function waitForManagedActorForegroundIdle(signal: AbortSignal): Promise<v
 
 export function handleManagedActorPageHide(persisted: boolean): void {
   if (persisted) return;
-  abortManagedActorRequests(new DOMException("The document was replaced", "AbortError"));
+  abortManagedActorRequests(
+    new DOMException("The document was replaced", "AbortError"),
+    // Sent to finish after its page is gone, such as saving what was just typed.
+    (sent) => !sent.outlivesPage,
+  );
 }
 
 if (typeof window !== "undefined") {
@@ -328,6 +336,7 @@ export async function managedActorFetch(
   const actorRequest: ManagedActorRequest = {
     abortActor: (reason) => abortTarget(reason),
     mutation: !new Set(["GET", "HEAD", "OPTIONS"]).has(requestMethod(input, init)),
+    outlivesPage: init.keepalive === true,
   };
   managedActorRequests.add(actorRequest);
   const tracksMutation = acceptedEpoch !== null && actorRequest.mutation;

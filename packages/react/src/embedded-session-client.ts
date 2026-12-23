@@ -96,8 +96,8 @@ export function createEmbeddedSessionClient(
     });
 
   const saveComposerDraft = client.saveComposerDraft;
-  client.saveComposerDraft = async (workspaceId, sessionId, request) =>
-    mapDraft(await saveComposerDraft(workspaceId, sessionId, request), {
+  client.saveComposerDraft = async (workspaceId, sessionId, request, requestOptions) =>
+    mapDraft(await saveComposerDraft(workspaceId, sessionId, request, requestOptions), {
       operation: "save",
       workspaceId,
       sessionId,
