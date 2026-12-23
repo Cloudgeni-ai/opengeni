@@ -131,6 +131,10 @@ async function authorizeOrganizationWorkspaceDeletion(
       ${input.subjectId}
     )
   `);
+  // The person is set for this check alone. While one is, row security hides
+  // other people's private chats and the turns, processes and schedules that
+  // belong to them, and the deletion has to see every one of those.
+  await tx.execute(sql`select set_config('opengeni.subject_id', '', true)`);
 }
 
 /**
@@ -674,6 +678,11 @@ export async function deleteWorkspaceIfQuiescent(
           await tx.execute(sql`select opengeni_private.defer_workspace_cascade_foreign_keys()`);
           if (closureCascade) {
             await input.beforeClosureCascade?.(tx);
+          }
+          // Nothing is looked for any more, and the record of a connection that
+          // goes with the workspace names who removed it.
+          if (input.organizationAdministratorSubjectId) {
+            await setSubjectRlsContext(tx, input.organizationAdministratorSubjectId);
           }
           const deleted = await tx
             .delete(schema.workspaces)

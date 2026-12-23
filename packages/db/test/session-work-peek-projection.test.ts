@@ -84,7 +84,6 @@ test("idle and owned observations never load unused session/turn/attempt payload
     "account_id",
     "status",
     "active_turn_id",
-    "last_sequence",
     "admission_block",
     "compact_requested",
     "input_wait_turn_id",

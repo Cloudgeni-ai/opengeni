@@ -94,6 +94,19 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+const callUserInput = {
+  reason: z.string().trim().min(1).max(AGENT_CALL_REASON_MAX_CHARS),
+  recipient: z
+    .string()
+    .trim()
+    .min(1)
+    .max(320)
+    .optional()
+    .describe(
+      "Another workspace member to call, by person id, email or name. Omit to call the person you work for.",
+    ),
+};
+
 export function registerAgentCallTools(input: RegisterAgentCallToolsInput): void {
   const { server, deps, grant, sessionId, authorize, attempt, json } = input;
   const pollMs = input.pollMs ?? POLL_MS;
@@ -108,18 +121,7 @@ export function registerAgentCallTools(input: RegisterAgentCallToolsInput): void
         "It rings for up to 40 seconds and returns answered, declined or missed. Answered means they are on the line: end your turn, and the call carries on in this chat. A missed call leaves them a missed-call notice with your reason. Every call interrupts them, so before calling again weigh how urgent it is and whether they asked you to call.",
         "It only rings phones where the person turned agent calls on; otherwise you get placed: false with why. recipient (optional): call another member of this workspace instead, by person id, email or name, which works only if they let teammates' agents call them.",
       ].join(" "),
-      inputSchema: {
-        reason: z.string().trim().min(1).max(AGENT_CALL_REASON_MAX_CHARS),
-        recipient: z
-          .string()
-          .trim()
-          .min(1)
-          .max(320)
-          .optional()
-          .describe(
-            "Another workspace member to call, by person id, email or name. Omit to call the person you work for.",
-          ),
-      },
+      inputSchema: callUserInput,
     },
     async ({ reason, recipient }, extra) => {
       await authorize();

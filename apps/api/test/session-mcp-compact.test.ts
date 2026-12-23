@@ -109,6 +109,19 @@ describe("compact-by-default MCP allowlists and byte regressions", () => {
       preview: "claimed prompt",
       previewTruncated: false,
     });
+
+    // A preview the database cut without knowing the full length still says so.
+    queued.latestMessage = {
+      type: "user.message",
+      preview: "cut prompt",
+      previewOriginalChars: null,
+      previewTruncated: true,
+    };
+    const cut = { type: "user.message", preview: "cut prompt", previewTruncated: true };
+    expect(
+      capSessionDiscoveryCompactPage(source, { includeLastMessage: true }).sessions[0],
+    ).toHaveProperty("latestMessage", cut);
+    expect(capSessionDiscoveryPage(source, true).sessions[0]!.latestMessage).toEqual(cut);
   });
 
   test("ordinary list pages contain only actionable fields, at 1/20/100 rows", () => {

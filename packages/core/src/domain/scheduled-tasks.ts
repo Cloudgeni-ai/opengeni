@@ -5,6 +5,7 @@ export {
   validateIncidentTelemetryPreflightSelection,
 } from "./scheduled-tasks/agent";
 export * from "./scheduled-tasks/create";
+export { scheduledModelNeedsPersonalAccount } from "./scheduled-tasks/personal-model";
 export {
   automationRunsHaveRepository,
   automationRepositorySourceChanges,

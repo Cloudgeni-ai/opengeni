@@ -12,6 +12,7 @@ import {
   SESSION_ARCHIVE_PURGE_TABLES,
   SessionArchivedError,
   abandonSessionArchive,
+  abandonSessionArchiveAttempt,
   applySessionTurnSettlement,
   beginSessionArchive,
   bootstrapWorkspace,
@@ -323,8 +324,8 @@ describe("idle-session archive lifecycle", () => {
         where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}
         order by sequence`
     ).map((row) => Number(row.sequence));
-    const [lastSequence] = await shared.admin`select last_sequence from sessions
-      where id = ${scope.sessionId}`;
+    const [lastSequence] = await shared.admin`select last_sequence from session_event_cursors
+      where session_id = ${scope.sessionId}`;
     for (const [index, sequence] of kept.entries()) {
       const next = kept[index + 1];
       expect(
@@ -411,7 +412,8 @@ describe("idle-session archive lifecycle", () => {
       await sql`set local session_replication_role = replica`;
       await sql`update session_events set created_at = now()
         where session_id = ${noted.scope.sessionId}
-          and sequence = (select last_sequence from sessions where id = ${noted.scope.sessionId})`;
+          and sequence = (select last_sequence from session_event_cursors
+            where session_id = ${noted.scope.sessionId})`;
     });
     const spoke = await idleSession();
     await shared.admin.begin(async (sql) => {
@@ -451,6 +453,48 @@ describe("idle-session archive lifecycle", () => {
       limit: 1000,
     });
     expect(claims.map((claim) => claim.objectKey)).toContain(keys[0]!);
+  }, 120_000);
+
+  test("an archive attempt that was replaced can neither complete nor abandon the newer one", async () => {
+    const { scope } = await idleSession();
+    const keys = (attempt: string) => [
+      `archive/${scope.sessionId}/${attempt}/bundle`,
+      `archive/${scope.sessionId}/${attempt}/transcript`,
+    ];
+    const begin = async (attempt: string) =>
+      await beginSessionArchive(client.db, scope, {
+        idleSeconds: IDLE_SECONDS,
+        objectKeys: keys(attempt),
+      });
+    expect(await begin("stalled")).toBe(true);
+    // Recovery gives up on the stalled attempt and a second one starts.
+    expect(await abandonSessionArchive(client.db, scope)).toBe(true);
+    expect(await begin("current")).toBe(true);
+
+    expect(await completeSessionArchive(client.db, scope, manifest(keys("stalled")))).toBe(false);
+    expect(await abandonSessionArchiveAttempt(client.db, scope, keys("stalled"))).toBe(false);
+    const queued = (
+      await claimSessionArchiveObjectDeletions(client.db, { claimTimeoutSeconds: 600, limit: 1000 })
+    ).map((claim) => claim.objectKey);
+    expect(queued).toEqual(expect.arrayContaining(keys("stalled")));
+    for (const key of keys("current")) expect(queued).not.toContain(key);
+
+    expect(await completeSessionArchive(client.db, scope, manifest(keys("current")))).toBe(true);
+    // Finished: not even its own attempt can abandon it any more.
+    expect(await abandonSessionArchiveAttempt(client.db, scope, keys("current"))).toBe(false);
+    const session = await getSession(client.db, scope.workspaceId, scope.sessionId);
+    expect(session?.retention?.archive?.state).toBe("archived");
+  }, 120_000);
+
+  test("an archive attempt abandons its own unfinished work", async () => {
+    const { scope } = await idleSession();
+    const keys = [`archive/${scope.sessionId}/own`];
+    expect(
+      await beginSessionArchive(client.db, scope, { idleSeconds: IDLE_SECONDS, objectKeys: keys }),
+    ).toBe(true);
+    expect(await abandonSessionArchiveAttempt(client.db, scope, keys)).toBe(true);
+    const session = await getSession(client.db, scope.workspaceId, scope.sessionId);
+    expect(session?.retention?.archive).toBeNull();
   }, 120_000);
 
   test("purge completes around retained evidence and settles leftover pending tool output", async () => {

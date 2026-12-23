@@ -765,6 +765,11 @@ export function ToolActionReviewCard({
       </button>
     ) : null;
   const reason = review.reason.trim();
+  const declineOnly = actionable && !canApprove;
+  // `approvedBy` names the account owner. A coded policy reason says why the
+  // action asks first, not why it can't be approved. A host's own plain reason
+  // is the explanation itself.
+  const reasonExplains = review.approvedBy !== "account_owner" && !review.reasonCode && !!reason;
   return (
     <ToolReviewFrame
       tone={tone}
@@ -799,9 +804,16 @@ export function ToolActionReviewCard({
                   ) : null}
                   {detailsLink}
                   {reason ? (
-                    // Beside Decline this may be the review's only explanation,
-                    // so it reads as body text, not a quiet aside.
-                    <span className="min-w-0 text-og-xs leading-relaxed text-og-fg-muted">
+                    // Beside a lone Decline a plain reason is what the person
+                    // reads, so it is the card's body text, not a quiet aside.
+                    <span
+                      className={cn(
+                        "min-w-0 leading-relaxed",
+                        declineOnly && reasonExplains
+                          ? "text-og-sm text-og-fg"
+                          : "text-og-xs text-og-fg-muted",
+                      )}
+                    >
                       {reason}
                     </span>
                   ) : null}
@@ -837,14 +849,10 @@ export function ToolActionReviewCard({
       }
     >
       {/* Why only Decline is offered, from what the review states. Offering
-          just Decline says nothing about the action's age. `approvedBy` names
-          the account owner; a host's own plain reason (no `reasonCode`, shown
-          beside Decline) stands alone. A coded policy reason says why the
-          action asks first, not why it can't be approved, so it gets the
+          just Decline says nothing about the action's age. A host's own plain
+          reason, shown beside Decline, stands alone; a coded one gets the
           neutral line, as does a review with no reason. */}
-      {actionable &&
-      !canApprove &&
-      (review.approvedBy === "account_owner" || review.reasonCode || !reason) ? (
+      {declineOnly && !reasonExplains ? (
         <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
           {review.approvedBy === "account_owner"
             ? ACCOUNT_OWNER_TEXT(t, review.accountOwnerLabel)
