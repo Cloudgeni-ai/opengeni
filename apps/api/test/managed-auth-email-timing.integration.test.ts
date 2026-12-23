@@ -15,11 +15,12 @@ import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferr
 import { MANAGED_AUTH_EMAIL_THROTTLES } from "../src/auth/managed-auth-rate-limits";
 import { apiRequestBindingsForTransportPeer } from "../src/http/request-source";
 
-// Signed-out password reset and verification resend must not reveal whether
-// an account exists. Their answer used to wait for the account's token and
-// the email provider, so its timing did: these tests hold the provider (an
-// infinitely slow provider) and require the same answer, without waiting, for
-// an unverified account, a verified one and an address without an account.
+// Signed-out password reset, verification resend and email sign-up must not
+// reveal whether an account exists. Their answer used to wait for the
+// account's token and the email provider, so its timing did: these tests hold
+// the provider (an infinitely slow provider) and require the same answer,
+// without waiting, for an unverified account, a verified one and an address
+// without an account.
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -116,16 +117,18 @@ function harness(options: { allowedHosts?: string } = {}) {
     bus: new MemoryEventBus(),
     workflowClient: {} as never,
   });
-  const signUp = async (email: string) => {
-    const response = await app.request(
+  const signUpRequest = (email: string, password = "a-long-unique-pass-1234") =>
+    app.request(
       "/v1/auth/sign-up/email",
       {
         method: "POST",
         headers: requestHeaders(),
-        body: JSON.stringify({ name: "Person", email, password: "a-long-unique-pass-1234" }),
+        body: JSON.stringify({ name: "Person", email, password, callbackURL: "/welcome" }),
       },
       fromNewClient(),
     );
+  const signUp = async (email: string) => {
+    const response = await signUpRequest(email);
     expect(response.status).toBe(200);
   };
   /** An unverified account, a verified one and an address without one. */
@@ -134,6 +137,8 @@ function harness(options: { allowedHosts?: string } = {}) {
     const verified = freshAddress("verified");
     await signUp(unverified);
     await signUp(verified);
+    // Sign-up creates the account after its answer.
+    await settleDeferredManagedAuthEmails();
     await shared!.admin`
       update auth_users set email_verified = true where lower(email) = lower(${verified})`;
     return { unverified, verified, missing: freshAddress("no-account") };
@@ -150,7 +155,7 @@ function harness(options: { allowedHosts?: string } = {}) {
     );
     return { response, body: await response.text() };
   };
-  return { auth, accounts, post };
+  return { auth, accounts, post, signUpRequest };
 }
 
 const ESCAPE_MS = 10_000;
@@ -381,10 +386,31 @@ test("links in the background emails keep the request's host, scheme and callbac
       "/v1/auth/send-verification-email",
       { email: addresses.unverified, callbackURL: "/after-verify" },
     ],
+    // A repeated sign-up builds its link from the request's headers (here no
+    // Host header, so the public base URL, as before); a new one from Better
+    // Auth's base URL for the request.
+    [
+      "/v1/auth/sign-up/email",
+      {
+        name: "Person",
+        email: addresses.unverified,
+        password: "a-new-long-unique-pass-5678",
+        callbackURL: "/after-repeat",
+      },
+    ],
+    [
+      "/v1/auth/sign-up/email",
+      {
+        name: "Person",
+        email: addresses.missing,
+        password: "a-new-long-unique-pass-5678",
+        callbackURL: "/after-sign-up",
+      },
+    ],
   ] as const) {
     expect((await post(`${origin}${endpoint}`, body)).response.status).toBe(200);
+    await settleDeferredManagedAuthEmails();
   }
-  await settleDeferredManagedAuthEmails();
   const links = attempts.slice(before).map((message) => {
     const link = new URL(message.text.match(/https?:\/\/\S+/u)![0]);
     return {
@@ -410,5 +436,133 @@ test("links in the background emails keep the request's host, scheme and callbac
       path: "/v1/auth/<token>",
       callbackURL: "/after-verify",
     },
+    {
+      kind: "email_verification",
+      to: addresses.unverified,
+      origin: "http://opengeni.test",
+      path: "/v1/auth/<token>",
+      callbackURL: "/after-repeat",
+    },
+    {
+      kind: "email_verification",
+      to: addresses.missing,
+      origin,
+      path: "/v1/auth/<token>",
+      callbackURL: "/after-sign-up",
+    },
   ]);
 }, 60_000);
+
+describe("email sign-up", () => {
+  const PASSWORD = "another-long-unique-pass-5678";
+
+  /** The answer's body with what differs per request (id, times) set aside. */
+  function normalized(body: string) {
+    const parsed = JSON.parse(body) as {
+      token: unknown;
+      user: Record<string, unknown>;
+    };
+    const { id, createdAt, updatedAt, ...user } = parsed.user;
+    expect(String(id)).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(Number.isNaN(Date.parse(String(createdAt)))).toBe(false);
+    expect(Number.isNaN(Date.parse(String(updatedAt)))).toBe(false);
+    return { token: parsed.token, keys: Object.keys(parsed.user), user };
+  }
+
+  test("answers alike without creating the account or waiting for its email", async () => {
+    if (!shared) return;
+    const { accounts, signUpRequest } = harness();
+    const addresses = await accounts();
+    answer = SENT;
+    holdProvider();
+    const before = attempts.length;
+    const answers: Record<string, { response: Response; body: string } | "waited"> = {};
+    for (const kind of ["unverified", "verified", "missing"] as const) {
+      answers[kind] = await answeredWhileProviderHeld(
+        signUpRequest(addresses[kind], PASSWORD).then(async (response) => ({
+          response,
+          body: await response.text(),
+        })),
+      );
+    }
+    expect(
+      Object.fromEntries(
+        Object.entries(answers).map(([kind, value]) => [
+          kind,
+          value === "waited" ? "waited" : "answered",
+        ]),
+      ),
+    ).toEqual({ unverified: "answered", verified: "answered", missing: "answered" });
+    const missing = answers.missing as { response: Response; body: string };
+    expect(missing.response.status).toBe(200);
+    for (const kind of ["unverified", "verified", "missing"] as const) {
+      const answered = answers[kind] as { response: Response; body: string };
+      const { user, ...rest } = normalized(answered.body);
+      // Every answer names the address it was for, as before.
+      expect(user.email).toBe(addresses[kind].toLowerCase());
+      expect({ kind, ...rest, user: { ...user, email: "<address>" } }).toEqual({
+        kind,
+        ...normalized(missing.body),
+        user: { ...normalized(missing.body).user, email: "<address>" },
+      });
+      expect(answered.response.status).toBe(missing.response.status);
+      expect([...answered.response.headers.keys()].sort()).toEqual(
+        [...missing.response.headers.keys()].sort(),
+      );
+      expect(answered.response.headers.getSetCookie()).toEqual(
+        missing.response.headers.getSetCookie(),
+      );
+    }
+
+    // The account and the emails follow the answer: a new account with its
+    // link, a new link for the unverified one, nothing for the verified one.
+    openProvider();
+    await settleDeferredManagedAuthEmails();
+    expect(
+      attempts
+        .slice(before)
+        .map((message) => message.to)
+        .sort(),
+    ).toEqual([addresses.unverified, addresses.missing].sort());
+    const created = await shared.admin<{ email: string }[]>`
+      select email from auth_users where lower(email) = lower(${addresses.missing})`;
+    expect(created).toHaveLength(1);
+    // The stand-in never becomes an account.
+    const standIns = await shared.admin<{ count: string }[]>`
+      select count(*)::text as count from auth_users where email like '%@account-lookup.invalid'`;
+    expect(standIns[0]!.count).toBe("0");
+  }, 60_000);
+
+  test("an invalid address or password is refused in the request as before", async () => {
+    if (!shared) return;
+    const { signUpRequest } = harness();
+    const before = attempts.length;
+    const invalidAddress = await signUpRequest("not-an-email", PASSWORD);
+    expect(invalidAddress.status).toBe(400);
+    expect(((await invalidAddress.json()) as { code?: string }).code).toBe("VALIDATION_ERROR");
+    const shortPassword = await signUpRequest(freshAddress("short"), "short");
+    expect(shortPassword.status).toBe(400);
+    expect(((await shortPassword.json()) as { code?: string }).code).toBe("PASSWORD_TOO_SHORT");
+    await settleDeferredManagedAuthEmails();
+    expect(attempts.length).toBe(before);
+  }, 60_000);
+
+  test("the per-email throttle counts each sign-up once, account or not", async () => {
+    if (!shared) return;
+    const { accounts, signUpRequest } = harness();
+    const addresses = await accounts();
+    const throttle = MANAGED_AUTH_EMAIL_THROTTLES["/sign-up/email"];
+    for (const kind of ["unverified", "missing"] as const) {
+      // Each request comes from a new client address, so only the shared
+      // per-email window counts; the unverified account's own sign-up is one.
+      const earlier = kind === "unverified" ? 1 : 0;
+      for (let attempt = earlier; attempt < throttle.perEmailMax; attempt += 1) {
+        const admitted = await signUpRequest(addresses[kind], PASSWORD);
+        expect({ kind, attempt, status: admitted.status }).toEqual({ kind, attempt, status: 200 });
+        await settleDeferredManagedAuthEmails();
+      }
+      const refused = await signUpRequest(addresses[kind], PASSWORD);
+      expect({ kind, status: refused.status }).toEqual({ kind, status: 429 });
+    }
+  }, 180_000);
+});

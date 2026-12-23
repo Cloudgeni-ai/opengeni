@@ -6,6 +6,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { sql } from "drizzle-orm";
 import { createApp } from "../src/app";
 import { createManagedAuth, findManagedAuthOAuthState } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 // Heedeo signup scoring (docs/signup-abuse-protection.md, "Heedeo shadow
 // scoring") through the real auth routes: the browser's token reaches the
@@ -97,13 +98,17 @@ test("signups carry the browser's Heedeo token into one evaluation; only enforce
   };
   const post = (path: string, body: unknown) =>
     app.request(path, { method: "POST", headers, body: JSON.stringify(body) });
-  const signUp = (email: string, heedeoToken?: string) =>
-    post("/v1/auth/sign-up/email", {
+  // The account, and its Heedeo evaluation, follow the sign-up's answer.
+  const signUp = async (email: string, heedeoToken?: string) => {
+    const response = await post("/v1/auth/sign-up/email", {
       name: "Human",
       email,
       password: "long-password-123",
       ...(heedeoToken ? { heedeoToken } : {}),
     });
+    await settleDeferredManagedAuthEmails();
+    return response;
+  };
   const id = crypto.randomUUID();
 
   // Off: no call, no row, no script for the browser.
@@ -225,7 +230,9 @@ test("signups carry the browser's Heedeo token into one evaluation; only enforce
   answer = () => Response.json({ flagged: true, no_token: true, score: 200, suggested: "block" });
   const refusedEmail = `refused-${id}@example.test`;
   const refused = await signUp(refusedEmail);
-  expect(refused.status).toBeLessThan(500);
+  // Answered like every sign-up, before the address is looked up; the
+  // refusal comes after the answer, and no email is sent.
+  expect(refused.status).toBe(200);
   expect(await userId(refusedEmail)).toBeNull();
   expect(evaluations.at(-1)).not.toHaveProperty("token");
   expect((await verdicts(null)).at(-1)).toMatchObject({

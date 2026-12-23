@@ -6,8 +6,17 @@ import {
   managedAuthPasswordBreached,
   type PasswordBreachLookup,
 } from "./password-breach";
-import { heedeoSignupAdmission, recordHeedeoSignupAfterCreate } from "./heedeo-signup";
-import { requireSignupChallenge } from "./signup-challenge";
+import {
+  currentHeedeoSignupRequest,
+  heedeoSignupAdmission,
+  recordHeedeoSignupAfterCreate,
+  runWithHeedeoSignup,
+} from "./heedeo-signup";
+import {
+  currentSignupChallengeVerified,
+  requireSignupChallenge,
+  runWithSignupChallenge,
+} from "./signup-challenge";
 import {
   createDatabaseFirstAccountSetupGate,
   firstAccountSetupCodeMatches,
@@ -83,7 +92,9 @@ import {
 import {
   deferSignedOutManagedAuthEmail,
   handleManagedAuthRequest,
+  MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN,
   managedAuthDeferredEmailStandInActive,
+  managedAuthDeferredSignUpEmail,
 } from "./managed-auth-deferred-email";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
 import { managedAuthSecretOptions } from "./managed-auth-secret-rotation";
@@ -440,6 +451,20 @@ type ManagedAuthObservability = Pick<Observability, "warn" | "incrementCounter" 
 
 /** Better Auth 1.7's warning when a password reset names no account. */
 export const BETTER_AUTH_RESET_USER_NOT_FOUND = "Reset Password: User not found";
+
+/**
+ * Re-enters the email sign-up's own contexts (its signup challenge proof and
+ * Heedeo request), which the user-create hook reads, for a replay that runs
+ * outside the request.
+ */
+function managedSignUpContexts(): <T>(operation: () => Promise<T>) => Promise<T> {
+  const challenge = currentSignupChallengeVerified();
+  const heedeo = currentHeedeoSignupRequest();
+  return <T>(operation: () => Promise<T>): Promise<T> => {
+    const withHeedeo = heedeo ? () => runWithHeedeoSignup(heedeo, operation) : operation;
+    return challenge === undefined ? withHeedeo() : runWithSignupChallenge(challenge, withHeedeo);
+  };
+}
 
 /**
  * Better Auth's console output with every argument projected through
@@ -801,6 +826,16 @@ export function createManagedAuth(
           if (refusal === "microsoft_only") throw new ManagedAuthSignupMicrosoftOnlyError();
           if (refusal === "email_not_allowed") throw new ManagedAuthSignupEmailNotAllowedError();
           if (!(await newSignupsGate.signupsOpen())) throw new ManagedAuthNewSignupsPausedError();
+          // Every refusal above is decided before the address is looked up.
+          // What follows differs by account (managed-auth-deferred-email.ts),
+          // so it runs after the answer. Without required verification a
+          // sign-up signs the person in, and an existing address is refused
+          // openly, so nothing is hidden there.
+          if (requireEmailVerification) {
+            return await deferSignedOutManagedAuthEmail(ctx, {
+              runIn: managedSignUpContexts(),
+            });
+          }
         },
       ),
     },
@@ -1002,6 +1037,12 @@ export function createManagedAuth(
       // Non-local deployments require verification unless explicitly overridden.
       requireEmailVerification,
       revokeSessionsOnPasswordReset: true,
+      // A deferred sign-up is answered for the stand-in address; its answer
+      // names the address the person signed up with, like every sign-up's.
+      customSyntheticUser: ({ coreFields, additionalFields, id }) => {
+        const email = managedAuthDeferredSignUpEmail();
+        return { ...coreFields, ...(email ? { email } : {}), ...additionalFields, id };
+      },
       onExistingUserSignUp: async ({ user }, request) => {
         if (requireEmailVerification && !user.emailVerified) {
           // The newest sign-up for an unverified address replaces its
@@ -1314,6 +1355,15 @@ export function createManagedAuth(
       user: {
         create: {
           before: async (user, context) => {
+            // The stand-in of a deferred sign-up (managed-auth-deferred-email.ts)
+            // never becomes an account: Better Auth answers this refusal
+            // with its generic sign-up success, before any other check.
+            if (
+              user.email === MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN &&
+              managedAuthDeferredEmailStandInActive()
+            ) {
+              throw new APIError("FORBIDDEN", { code: "DEFERRED_SIGN_UP" });
+            }
             try {
               const providerId = currentManagedAuthProviderId();
               const firstAccountSetup = await firstAccountSetupGate.required();
@@ -1401,6 +1451,27 @@ export function createManagedAuth(
       request,
       handleRequest,
       async (deferred) => {
+        if (deferred.path === "/sign-up/email") {
+          // The endpoint reads the request (the password and callback of a
+          // repeated sign-up, the links' host); keep it as it arrived, as JSON.
+          const headers = new Headers(deferred.headers);
+          headers.set("content-type", "application/json");
+          const body = deferred.body as { name: string; email: string; password: string };
+          return await auth.api.signUpEmail({
+            body,
+            headers,
+            ...(deferred.url
+              ? {
+                  request: new Request(deferred.url, {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify(body),
+                  }),
+                }
+              : {}),
+            asResponse: false,
+          });
+        }
         if (deferred.path === "/request-password-reset") {
           return await auth.api.requestPasswordReset({
             body: deferred.body as { email: string; redirectTo?: string },

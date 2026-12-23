@@ -33,6 +33,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
 import { createApp } from "../src/app";
 import { signCodexRedemptionConfirmation } from "../src/codex-redemption-security";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 let shared: SharedTestDatabase | null = null;
 let admin: postgres.Sql;
@@ -852,6 +853,7 @@ describe("Codex quota managed-cookie-only reset redemption API", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Real Codex quota Owner", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(signup.status).toBeGreaterThanOrEqual(200);
     expect(signup.status).toBeLessThan(300);
     await admin`update auth_users set email_verified = true where email = ${email}`;

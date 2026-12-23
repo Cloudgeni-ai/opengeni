@@ -2467,6 +2467,19 @@ With 1,000 such sends already running in one API process, a new request gets
 lookup. A signed-in verification resend still sends before answering and gets
 the coded delivery errors.
 
+Email sign-up works the same way when email verification is required (every
+managed deployment except local, unless `OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION`
+turns it off). After the refusals that don't depend on the address (allowed
+addresses, paused sign-ups, the signup challenge, the setup code, a breached
+password, an invalid address or password), every sign-up gets Better Auth's
+"check your email" answer for the address it names, before the address is
+looked up. Creating the account (with its Heedeo scoring), replacing an
+unverified account's password, and sending the verification email then run in
+the API process after the answer, under the same restart behaviour and
+1,000-send limit. So the account exists a moment after the answer rather than
+at it, and in Heedeo `enforce` mode a refused sign-up gets the same answer and
+no email, where it used to get the generic refusal.
+
 ### Durable invited-user email delivery (0351)
 
 Migration 0351 is rolling and additive. Before inviting users, configure

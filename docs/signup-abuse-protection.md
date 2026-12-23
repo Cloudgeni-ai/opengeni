@@ -672,7 +672,11 @@ default:
 - `enforce`: as shadow, and a signup in Heedeo's top band, `block` (its
   `suggested`; a person pressed Trust on is `allow`), is refused with the
   existing generic refusal and no account is created. A flagged signup in a
-  lower band (`review`) is stored and let through. Heedeo answers `block` only
+  lower band (`review`) is stored and let through. Where email verification is
+  required, email sign-up is scored after its answer (so the answer can't show
+  whether the address has an account; docs/deployment.md), so a refused email
+  sign-up gets the usual "check your email" answer, and no account or email.
+  Heedeo answers `block` only
   once its workspace has a Block threshold (Settings, thresholds; none by
   default), so without one enforce refuses no one.
 

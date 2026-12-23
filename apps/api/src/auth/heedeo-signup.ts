@@ -93,6 +93,11 @@ export function runWithHeedeoSignup<T>(request: HeedeoSignupRequest, operation: 
   return storage.run({ request, pending: null }, operation);
 }
 
+/** The current signup attempt's Heedeo request, to start it again elsewhere. */
+export function currentHeedeoSignupRequest(): HeedeoSignupRequest | undefined {
+  return storage.getStore()?.request;
+}
+
 /** The Heedeo token a Google or GitHub start keeps in server-owned OAuth state. */
 export function heedeoOAuthState(
   provider: string,
