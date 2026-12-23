@@ -935,7 +935,10 @@ mod tests {
                     "a renewal is not a message"
                 );
             }
-            match relay.recv().await.expect("relay side") {
+            let renewal = tokio::time::timeout(Duration::from_secs(5), relay.recv())
+                .await
+                .expect("the replaced credential is presented");
+            match renewal.expect("relay side") {
                 Some(RelayMessage::Open(open)) => {
                     assert_eq!(open.token, token);
                     assert_eq!(open.role, StreamRole::Agent as i32);
