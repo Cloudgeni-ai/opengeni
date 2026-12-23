@@ -92,7 +92,11 @@ export function useGoal(
   const [error, setError] = useState<Error | null>(null);
   // The latest read (or a delete) established that this conversation has no goal.
   const [readAbsent, setReadAbsent] = useState(false);
-  const { run, mutating, mutationError, clearMutationError } = useMutationRunner();
+  // A pause, resume or clear belongs to the conversation it was sent for: its
+  // result must not land on another one opened meanwhile.
+  const { run, mutating, mutationError, clearMutationError } = useMutationRunner(
+    `${workspaceId}\u0000${sessionId ?? ""}`,
+  );
   const generation = useRef(0);
   const targetKeyRef = useRef<string | null>(null);
   // True after the server answered that no goal exists. Only a goal event can

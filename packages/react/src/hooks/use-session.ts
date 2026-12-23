@@ -122,7 +122,10 @@ export function useSession(
   // one started ahead of the open.
   const openedSessionRef = useRef<string | null>(null);
   const beginRead = options.beginRead;
-  const { run, mutating, mutationError, clearMutationError } = useMutationRunner();
+  // A rename's progress and error belong to the conversation it was sent for.
+  const { run, mutating, mutationError, clearMutationError } = useMutationRunner(
+    `${workspaceId}\u0000${sessionId ?? ""}`,
+  );
   const load = useCallback(
     async (signal?: AbortSignal) => {
       if (!sessionId) {

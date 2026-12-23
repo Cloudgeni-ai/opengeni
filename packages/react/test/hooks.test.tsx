@@ -2039,6 +2039,50 @@ describe("useGoal", () => {
     expect(hook.result.current.goal).toBeNull();
     await hook.unmount();
   });
+
+  for (const action of ["pause", "clearGoal"] as const)
+    test(`a ${action} that finishes after the session changes leaves the new session's goal alone`, async () => {
+      const otherSessionId = "33333333-3333-4333-8333-333333333333";
+      let finish: () => void = () => undefined;
+      const answered = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const client = fakeClient({
+        getGoal: async (_workspaceId, sessionId) =>
+          fakeGoal({ text: sessionId === SESSION_ID ? "first goal" : "second goal" }),
+        updateGoal: async () => {
+          await answered;
+          return fakeGoal({ text: "first goal", status: "paused" });
+        },
+        deleteGoal: async () => {
+          await answered;
+        },
+      });
+      const hook = await renderHook(
+        (sessionId: string) =>
+          useGoal(sessionId, { client, workspaceId: WORKSPACE_ID, events: noEvents }),
+        SESSION_ID as string,
+      );
+      await flush();
+      let pending: Promise<unknown> = Promise.resolve();
+      await flushing(() => {
+        pending = hook.result.current[action]();
+      });
+      expect(hook.result.current.updating).toBe(true);
+
+      await hook.rerender(otherSessionId);
+      await flush();
+      expect(hook.result.current.goal?.text).toBe("second goal");
+      expect(hook.result.current.updating).toBe(false);
+
+      await flushing(async () => {
+        finish();
+        await pending;
+      });
+      expect(hook.result.current.goal?.text).toBe("second goal");
+      expect(hook.result.current.isActive).toBe(true);
+      await hook.unmount();
+    });
 });
 
 describe("useSessionMcpApprovalPolicy", () => {

@@ -84,6 +84,32 @@ describe("useSession", () => {
     await hook.unmount();
   });
 
+  test("a failed rename does not show its error on the next conversation", async () => {
+    const otherSessionId = "33333333-3333-4333-8333-333333333333";
+    const client = fakeClient({
+      getSession: async (_workspaceId, sessionId) => ({ ...serverSession, id: sessionId }),
+      updateSession: async () => {
+        throw new Error("rename refused");
+      },
+    });
+    const hook = await renderHook(
+      (sessionId: string) =>
+        useSession(sessionId, { client, workspaceId: WORKSPACE_ID, events: [] }),
+      SESSION_ID as string,
+    );
+    await flush();
+    await actRun(async () => {
+      await hook.result.current.updateTitle("New name");
+    });
+    expect(hook.result.current.mutationError?.message).toBe("rename refused");
+
+    await hook.rerender(otherSessionId);
+    await flush();
+    expect(hook.result.current.session?.id).toBe(otherSessionId);
+    expect(hook.result.current.mutationError).toBeNull();
+    await hook.unmount();
+  });
+
   test("cancels its session detail read when the hook unmounts", async () => {
     let requestSignal: AbortSignal | undefined;
     const client = fakeClient({
