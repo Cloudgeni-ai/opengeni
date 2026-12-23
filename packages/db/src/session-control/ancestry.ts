@@ -51,6 +51,12 @@ export const HIDDEN_ANCESTOR_DISPLAY_NAME = "An ancestor session";
 /**
  * Re-run a read outside the active viewer's session visibility, then restore
  * it. Null when no viewer is set: a gap is then a genuine invariant failure.
+ *
+ * Other reads may be in flight on the same transaction (`readsTogether`), and
+ * none of them may run while the visibility is lifted. So the three statements
+ * are started in one go: they reach PostgreSQL back to back, with no point at
+ * which another read could be sent between them. `read` must therefore start
+ * exactly one statement, right when it is called.
  */
 export async function readOutsideViewerVisibility<T>(
   db: Database,
@@ -61,17 +67,20 @@ export async function readOutsideViewerVisibility<T>(
   );
   const viewer = row?.subjectId ?? null;
   if (!viewer) return null;
-  const restore = () => db.execute(sql`select set_config('opengeni.subject_id', ${viewer}, true)`);
-  await db.execute(sql`select set_config('opengeni.subject_id', '', true)`);
-  let value: T;
-  try {
-    value = await read();
-  } catch (error) {
-    await restore().catch(() => undefined);
-    throw error;
-  }
-  await restore();
-  return value;
+  // Awaited like the statement inside `read`, so all three take the same steps
+  // before they are sent and keep this order.
+  const setViewer = async (subjectId: string) =>
+    await db.execute(sql`select set_config('opengeni.subject_id', ${subjectId}, true)`);
+  const [lifted, value, restored] = await Promise.allSettled([
+    setViewer(""),
+    // A read that throws before it starts must not leave the visibility lifted.
+    (async () => await read())(),
+    setViewer(viewer),
+  ]);
+  if (lifted.status === "rejected") throw lifted.reason;
+  if (value.status === "rejected") throw value.reason;
+  if (restored.status === "rejected") throw restored.reason;
+  return value.value;
 }
 
 export async function sessionsHiddenFromViewer(
