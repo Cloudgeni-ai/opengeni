@@ -22,7 +22,7 @@ const line = (max: number) => z.string().trim().min(1).max(max);
 
 /** A picture on a card: a file of the workspace, and what it shows. */
 export const DecisionCardPicture = /* @__PURE__ */ defineSchema(() =>
-  z.object({ fileId: primitives.uuid, shows: line(200) }),
+  z.object({ fileId: primitives.uuid, shows: line(200).describe("What to see in it.") }),
 );
 
 export type DecisionCardPicture = z.infer<typeof DecisionCardPicture>;
@@ -53,10 +53,16 @@ export type DecisionCardKind = z.infer<typeof DecisionCardKind>;
 /** What a card says, apart from its title. Text renders as Markdown only where noted. */
 export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
   z.object({
-    /** What the person must know to decide (short Markdown). */
-    body: z.string().trim().max(DECISION_CARD_BODY_MAX_CHARS).default(""),
-    /** What happens, and when, if nobody answers. Every decision has one. */
-    ifYouWait: line(DECISION_CARD_IF_YOU_WAIT_MAX_CHARS).nullable().default(null),
+    body: z
+      .string()
+      .trim()
+      .max(DECISION_CARD_BODY_MAX_CHARS)
+      .default("")
+      .describe("What they must know to decide, as short Markdown."),
+    ifYouWait: line(DECISION_CARD_IF_YOU_WAIT_MAX_CHARS)
+      .nullable()
+      .default(null)
+      .describe("What happens, and when, if nobody answers. Every decision needs it."),
     /** What the agent would pick, and what it costs. */
     suggestion: z
       .object({ pick: line(200), downside: line(300).optional() })
@@ -66,7 +72,6 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
       .array(z.object({ label: line(40), value: line(120) }))
       .max(DECISION_CARD_FACTS_MAX)
       .default([]),
-    /** The exact text that goes out on a yes, such as an email. */
     draft: z
       .object({
         to: line(200).optional(),
@@ -74,11 +79,14 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
         text: z.string().trim().min(1).max(8_000),
       })
       .nullable()
-      .default(null),
+      .default(null)
+      .describe("The exact text that goes out on a yes, such as an email."),
     pictures: z.array(DecisionCardPicture).max(DECISION_CARD_PICTURES_MAX).default([]),
     choices: z.array(DecisionCardChoice).max(DECISION_CARD_CHOICES_MAX).default([]),
-    /** The choice the agent would pick; it starts selected. */
-    suggestedChoiceId: line(40).nullable().default(null),
+    suggestedChoiceId: line(40)
+      .nullable()
+      .default(null)
+      .describe("The choice you would pick; it starts selected."),
     link: z
       .object({
         url: z
@@ -92,8 +100,10 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
       .default(null),
     yesLabel: line(DECISION_CARD_BUTTON_MAX_CHARS).default("Yes"),
     noLabel: line(DECISION_CARD_BUTTON_MAX_CHARS).nullable().default(null),
-    /** What changed since the person's last answer, on a card that came back. */
-    changed: line(400).nullable().default(null),
+    changed: line(400)
+      .nullable()
+      .default(null)
+      .describe("On a card that comes back: what is different since their last answer."),
   }),
 );
 
@@ -104,8 +114,12 @@ export const DecisionCardDraft = /* @__PURE__ */ defineSchema(() =>
   DecisionCardContent.extend({
     kind: DecisionCardKind.default("decision"),
     title: line(DECISION_CARD_TITLE_MAX_CHARS),
-    /** After this, an answer comes too late. */
-    decideBy: z.string().datetime({ offset: true }).nullable().default(null),
+    decideBy: z
+      .string()
+      .datetime({ offset: true })
+      .nullable()
+      .default(null)
+      .describe("When an answer comes too late, with its UTC offset."),
   }).superRefine((card, context) => {
     const problem = (path: string, message: string) =>
       context.addIssue({ code: "custom", path: [path], message });
