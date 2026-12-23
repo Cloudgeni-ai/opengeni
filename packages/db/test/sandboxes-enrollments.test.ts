@@ -14,11 +14,9 @@ import {
   getSandboxForAttempt,
   getSession,
   ingestMachineMetricsSample,
-  insertMachineMetricsSeries,
   listEnrollments,
   listSandboxes,
   readActiveSandbox,
-  readMachineMetricsLatest,
   readMachineMetricsLatestForWorkspace,
   readMachineMetricsSeries,
   releaseEnrollmentConnection,
@@ -31,7 +29,6 @@ import {
   recordEnrollmentExpiredCredentials,
   touchEnrollmentLastSeen,
   updateEnrollmentOperationPolicy,
-  upsertMachineMetricsLatest,
   type Database,
   type DbClient,
 } from "../src/index";
@@ -916,62 +913,6 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
     expect((await getSession(db, workspaceId, session.id))?.workingDir).toBeNull();
   }, 60_000);
 
-  test("metrics: last-sample upsert (one row per enrollment) + append-only series", async () => {
-    if (!available) return;
-    const { accountId, workspaceId } = await freshWorkspace();
-    const enrollment = await createEnrollment(db, {
-      accountId,
-      workspaceId,
-      pubkey: "ed25519:CCCC",
-    });
-
-    await upsertMachineMetricsLatest(db, {
-      accountId,
-      workspaceId,
-      enrollmentId: enrollment.id,
-      sample: {
-        cpuPercent: 12.5,
-        load1: 0.5,
-        memUsedBytes: 1024,
-        memTotalBytes: 4096,
-        sampledAt: new Date(),
-      },
-    });
-    const latest1 = await admin<{ cpu_percent: string; mem_used_bytes: string }[]>`
-      select cpu_percent, mem_used_bytes from machine_metrics_latest where enrollment_id = ${enrollment.id}`;
-    expect(latest1.length).toBe(1);
-    expect(Number(latest1[0]!.cpu_percent)).toBe(12.5);
-
-    // Second upsert overwrites the SAME row (one row per enrollment).
-    await upsertMachineMetricsLatest(db, {
-      accountId,
-      workspaceId,
-      enrollmentId: enrollment.id,
-      sample: { cpuPercent: 88, contention: 3, sampledAt: new Date() },
-    });
-    const latest2 = await admin<{ cpu_percent: string }[]>`
-      select cpu_percent from machine_metrics_latest where enrollment_id = ${enrollment.id}`;
-    expect(latest2.length).toBe(1);
-    expect(Number(latest2[0]!.cpu_percent)).toBe(88);
-
-    // Series is append-only.
-    await insertMachineMetricsSeries(db, {
-      accountId,
-      workspaceId,
-      enrollmentId: enrollment.id,
-      sample: { cpuPercent: 10, sampledAt: new Date(Date.now() - 60_000) },
-    });
-    await insertMachineMetricsSeries(db, {
-      accountId,
-      workspaceId,
-      enrollmentId: enrollment.id,
-      sample: { cpuPercent: 20, sampledAt: new Date() },
-    });
-    const series = await admin<{ n: string }[]>`
-      select count(*)::int as n from machine_metrics_series where enrollment_id = ${enrollment.id}`;
-    expect(Number(series[0]!.n)).toBe(2);
-  }, 60_000);
-
   test("M10 ingestMachineMetricsSample: latest upsert always + series downsampled to ~1/min", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await freshWorkspace();
@@ -1018,15 +959,16 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
       select count(*)::int as n from machine_metrics_series where enrollment_id = ${enrollment.id}`;
     expect(Number(seriesCount[0]!.n)).toBe(2);
 
-    const latest = await readMachineMetricsLatest(db, workspaceId, enrollment.id);
-    expect(latest).not.toBeNull();
-    expect(latest!.cpuPercent).toBe(40);
-    expect(latest!.memUsedBytes).toBe(100);
-    expect(latest!.memTotalBytes).toBe(200);
-
+    const latestCount = await admin<{ n: string }[]>`
+      select count(*)::int as n from machine_metrics_latest where enrollment_id = ${enrollment.id}`;
+    expect(Number(latestCount[0]!.n)).toBe(1);
     // The read DAOs surface the data the API joins onto the fleet.
     const byWs = await readMachineMetricsLatestForWorkspace(db, workspaceId);
-    expect(byWs.get(enrollment.id)?.cpuPercent).toBe(40);
+    expect(byWs.get(enrollment.id)).toMatchObject({
+      cpuPercent: 40,
+      memUsedBytes: 100,
+      memTotalBytes: 200,
+    });
 
     const window = await readMachineMetricsSeries(db, {
       workspaceId,
@@ -1048,7 +990,7 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
     expect(recent[0]!.cpuPercent).toBe(40);
   }, 60_000);
 
-  test("M10 readMachineMetricsLatest: GPU + null-when-absent round-trips through the DAO", async () => {
+  test("M10 readMachineMetricsLatestForWorkspace: GPU + null-when-absent round-trips through the DAO", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await freshWorkspace();
     const enrollment = await createEnrollment(db, {
@@ -1070,7 +1012,9 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
         sampledAt: new Date(),
       },
     });
-    const withGpu = await readMachineMetricsLatest(db, workspaceId, enrollment.id);
+    const withGpu = (await readMachineMetricsLatestForWorkspace(db, workspaceId)).get(
+      enrollment.id,
+    );
     expect(withGpu!.gpuUtilPercent).toBe(73);
     expect(withGpu!.gpuMemUsedBytes).toBe(4096);
 
@@ -1082,13 +1026,15 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
       enrollmentId: enrollment.id,
       sample: { cpuPercent: 51, sampledAt: new Date() },
     });
-    const noGpu = await readMachineMetricsLatest(db, workspaceId, enrollment.id);
+    const noGpu = (await readMachineMetricsLatestForWorkspace(db, workspaceId)).get(enrollment.id);
     expect(noGpu!.gpuUtilPercent).toBeNull();
     expect(noGpu!.gpuMemUsedBytes).toBeNull();
 
-    // An enrollment with no sample → null (offline before a first heartbeat).
+    // An enrollment with no sample has no row (offline before a first heartbeat).
     const fresh = await createEnrollment(db, { accountId, workspaceId, pubkey: "ed25519:NONE" });
-    expect(await readMachineMetricsLatest(db, workspaceId, fresh.id)).toBeNull();
+    expect(
+      (await readMachineMetricsLatestForWorkspace(db, workspaceId)).get(fresh.id),
+    ).toBeUndefined();
   }, 60_000);
 
   test("RLS isolation: workspace B's scoped connection cannot see workspace A's enrollment/sandbox/metrics", async () => {
