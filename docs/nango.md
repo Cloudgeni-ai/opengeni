@@ -285,6 +285,8 @@ signature).
   their bytes. `download_file_content` saves the file to the agent's files
   when the chat has them; otherwise it returns base64 only up to 1 MiB.
   `create_file` and `copy_file` are not offered under Nango.
+  `get_file_permissions` reads up to 20 pages; a longer list starts with
+  `incomplete: true` and a note.
 - Config-only integrations (LinkedIn, X, future ones): the in-process Nango
   tools bridge lists the integration's deployed Nango actions (name,
   description, input schema), filtered by `definition.tools.allow`, and runs
