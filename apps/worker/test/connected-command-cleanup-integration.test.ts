@@ -1164,17 +1164,15 @@ test("a loss reason the counter does not know is counted as other", async () => 
 
 test("every loss reason the database records when it claims commands is counted by name", async () => {
   // The migrated function, so a later migration that adds a reason fails here
-  // until the reason is added to CONNECTED_COMMAND_LOSS_REASONS.
+  // until the reason is added to CONNECTED_COMMAND_LOSS_REASONS. Every `op_`
+  // literal is read, wherever the function sets it.
   const overloads = await shared.admin<
     { definition: string }[]
   >`select pg_get_functiondef(p.oid) as definition
     from pg_proc p join pg_namespace n on n.oid=p.pronamespace
     where n.nspname='opengeni_private' and p.proname='claim_connected_machine_background_commands'`;
-  const recorded = overloads.flatMap(({ definition }) => [
-    ...definition.matchAll(/CASE\b((?:(?!\bCASE\b)[\s\S])*?)END\s+AS\s+retirement_reason/gi),
-  ]);
-  const reasons = recorded.flatMap((match) =>
-    [...match[1]!.matchAll(/THEN\s+'([^']+)'/gi)].map((reason) => reason[1]!),
+  const reasons = overloads.flatMap(({ definition }) =>
+    [...definition.matchAll(/'(op_[a-z0-9_]+)'/g)].map((literal) => literal[1]!),
   );
   expect(reasons.length).toBeGreaterThan(0);
   for (const reason of reasons) expect(CONNECTED_COMMAND_LOSS_REASONS).toContain(reason);
