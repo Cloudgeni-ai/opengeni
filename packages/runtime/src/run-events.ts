@@ -495,10 +495,12 @@ function hostedWebSearchToolCallFromResponsesEvent(raw: unknown): NormalizedRunt
     };
   };
   const eventType = typeof event.type === "string" ? event.type : "";
-  if (!(
-    (eventType === "response.output_item.added" || eventType === "response.output_item.done") &&
-    event.item?.type === "web_search_call"
-  )) {
+  if (
+    !(
+      (eventType === "response.output_item.added" || eventType === "response.output_item.done") &&
+      event.item?.type === "web_search_call"
+    )
+  ) {
     // Progress-only `response.web_search_call.*` events lack the action
     // payload; added/done are enough for a live, query-bearing card.
     return null;
