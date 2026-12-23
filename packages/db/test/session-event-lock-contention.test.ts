@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { sql as drizzleSql } from "drizzle-orm";
 import postgres from "postgres";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
@@ -367,28 +368,66 @@ test("parallel worker and API appends, admission churn and output custody keep o
   await controlWorkspace(grant, "resume");
 });
 
+function errorCode(error: unknown): string | undefined {
+  let current = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string") return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
 // A custody write killed at any point leaves its row exactly as before, and its
-// retry takes effect exactly once.
+// retry takes effect exactly once. Only the write's own backend is killed: it
+// is identified before the write by pid, start time and a unique
+// application_name, and terminated only once it waits at the intended point.
 async function crashOnce(
   identity: CustodyIdentity,
   point: "lock_wait" | "after_write",
   write: (db: ReturnType<typeof createDb>["db"]) => Promise<unknown>,
 ): Promise<void> {
-  const victim = createDb(shared.appUrl, { max: 1 });
   const marker = `crash-${crypto.randomUUID()}`;
+  // One connection that never idles out or recycles, so the backend identified
+  // below is the one that runs the write.
+  const victim = createDb(shared.appUrl, {
+    max: 1,
+    serviceName: marker,
+    idleTimeoutSeconds: 0,
+    maxLifetimeSeconds: 0,
+  });
   let releaseHolder = () => {};
   let holder: Promise<unknown> = Promise.resolve();
   try {
+    const [self] = (await victim.db.execute(
+      drizzleSql`select pg_backend_pid() as pid, current_setting('application_name') as application_name`,
+    )) as unknown as { pid: number; application_name: string }[];
+    if (!self?.application_name.startsWith(marker)) {
+      throw new Error(
+        `crash victim connection is not uniquely named (${self?.application_name}); unset PGAPPNAME`,
+      );
+    }
+    const named = await admin<{ pid: number; backend_start: string }[]>`
+      select pid, backend_start::text from pg_stat_activity
+      where application_name = ${self.application_name}`;
+    if (named.length !== 1 || named[0]!.pid !== self.pid) {
+      throw new Error(`crash victim backend is ambiguous: ${JSON.stringify(named)}`);
+    }
+    const backendStart = named[0]!.backend_start;
+    let holderPid: number | null = null;
     if (point === "lock_wait") {
       let held!: () => void;
       const holding = new Promise<void>((done) => (held = done));
       const released = new Promise<void>((done) => (releaseHolder = done));
       holder = admin.begin(async (sql) => {
+        const [own] = await sql<{ pid: number }[]>`select pg_backend_pid() as pid`;
+        holderPid = own!.pid;
         await sql`select id from session_background_commands where id = ${identity.commandId} for update`;
         held();
         await released;
       });
       await holding;
+      if (holderPid === null) throw new Error("crash lock holder pid unknown");
     } else {
       // Sleep inside the write, after the row change and before commit.
       await admin.unsafe(`
@@ -402,23 +441,33 @@ async function crashOnce(
       `);
     }
     const pending = write(victim.db).then(
-      () => "completed" as const,
-      () => "failed" as const,
+      () => ({ outcome: "completed" as const }),
+      (error: unknown) => ({ outcome: "failed" as const, code: errorCode(error) ?? "no code" }),
     );
-    const waitEvent = point === "lock_wait" ? "Lock" : "Timeout";
-    let pid: number | null = null;
-    for (let tries = 0; tries < 400 && pid === null; tries += 1) {
-      const [row] = await admin<{ pid: number }[]>`
-        select pid from pg_stat_activity
-        where datname = current_database() and wait_event_type = ${waitEvent}
-          and query ilike '%session_background_commands%' and pid <> pg_backend_pid()
-        limit 1`;
-      pid = row?.pid ?? null;
-      if (pid === null) await new Promise((done) => setTimeout(done, 25));
+    // Blocked by this crash's holder, or sleeping in this crash's trigger after
+    // the row change (a transaction id proves the write happened).
+    const stage =
+      point === "lock_wait"
+        ? admin`wait_event_type = 'Lock' and ${holderPid}::int = any(pg_blocking_pids(pid))`
+        : admin`wait_event_type = 'Timeout' and wait_event = 'PgSleep' and backend_xid is not null`;
+    let terminated: boolean[] = [];
+    for (let tries = 0; tries < 400 && terminated.length === 0; tries += 1) {
+      const rows = await admin<{ terminated: boolean }[]>`
+        select pg_terminate_backend(pid) as terminated from pg_stat_activity
+        where pid = ${self.pid} and backend_start::text = ${backendStart}
+          and application_name = ${self.application_name}
+          and backend_type = 'client backend' and state = 'active'
+          and datname = current_database() and ${stage}`;
+      terminated = rows.map((row) => row.terminated);
+      if (terminated.length === 0) await new Promise((done) => setTimeout(done, 25));
     }
-    expect(pid).not.toBeNull();
-    await admin`select pg_terminate_backend(${pid})`;
-    expect(await pending).toBe("failed");
+    expect(terminated).toEqual([true]);
+    // The write failed because its connection was terminated, not otherwise.
+    const settled = await pending;
+    expect(settled.outcome).toBe("failed");
+    expect(["57P01", "CONNECTION_CLOSED"]).toContain(
+      settled.outcome === "failed" ? settled.code : "completed",
+    );
   } finally {
     releaseHolder();
     await holder;
@@ -543,5 +592,78 @@ test("custody writes crashed while waiting or after writing leave the row unchan
 
     // Custody never touched the session's event stream.
     expect((await sessionEvents(run.sessionId)).length).toBe(sequenceBefore);
+  }
+});
+
+// The crash kills only its own write's backend: unrelated connections waiting
+// on the same table at the same kind of wait survive it.
+test("a custody crash terminates only its own write, never another connection waiting alike", async () => {
+  const grant = await workspace();
+  const run = await runningSession(grant);
+  const decoyName = `decoy-${crypto.randomUUID()}`;
+  // One connection per decoy, so each waits on its own backend.
+  const connect = () =>
+    postgres(shared.adminUrl, {
+      max: 1,
+      prepare: false,
+      onnotice: () => {},
+      connection: { application_name: decoyName },
+    });
+  const decoyBackends = () =>
+    admin<{ pid: number; backend_start: string; wait_event_type: string | null }[]>`
+      select pid, backend_start::text, wait_event_type from pg_stat_activity
+      where application_name = ${decoyName} and wait_event_type in ('Lock', 'Timeout')
+      order by wait_event_type`;
+  for (const point of ["lock_wait", "after_write"] as const) {
+    const identity = await exitedCommand(grant, run.sessionId);
+    const holderSql = connect();
+    const lockSql = connect();
+    const sleepSql = connect();
+    // Advisory locks take no table lock, so the crash's own trigger DDL never
+    // waits behind a decoy.
+    const key = Math.floor(Math.random() * 2 ** 31);
+    try {
+      // One decoy blocked on a lock and one sleeping, both naming the table.
+      await holderSql`select pg_advisory_lock(${key})`;
+      const lockDecoy =
+        lockSql`select pg_advisory_lock(${key}) as session_background_commands`.then(
+          () => "completed",
+          (error: unknown) => errorCode(error),
+        );
+      const sleepDecoy = sleepSql`select pg_sleep(60) as session_background_commands`.then(
+        () => "completed",
+        (error: unknown) => errorCode(error),
+      );
+      let waiting = await decoyBackends();
+      for (let tries = 0; tries < 400 && waiting.length < 2; tries += 1) {
+        await new Promise((done) => setTimeout(done, 25));
+        waiting = await decoyBackends();
+      }
+      expect(waiting.map((row) => row.wait_event_type)).toEqual(["Lock", "Timeout"]);
+
+      const initial = await custodyRow(identity.commandId);
+      const claimId = crypto.randomUUID();
+      await crashOnce(identity, point, (db) =>
+        claimConnectedCommandOutputCollection(db, { ...identity, claimId }),
+      );
+      expect(await custodyRow(identity.commandId)).toEqual(initial);
+
+      // Both decoys are the same backends, still waiting, and finish normally.
+      expect(await decoyBackends()).toEqual(waiting);
+      await holderSql`select pg_advisory_unlock(${key})`;
+      expect(await lockDecoy).toBe("completed");
+      await admin`select pg_cancel_backend(pid) from pg_stat_activity
+        where application_name = ${decoyName} and wait_event = 'PgSleep'`;
+      expect(await sleepDecoy).toBe("57014");
+      expect([...(await sleepSql`select 1 as ok`)]).toEqual([{ ok: 1 }]);
+    } finally {
+      // A waiting backend does not notice its client closing, so end the
+      // decoys (and only them) here too.
+      await admin`select pg_terminate_backend(pid) from pg_stat_activity
+        where application_name = ${decoyName}`;
+      await Promise.all(
+        [holderSql, lockSql, sleepSql].map((connection) => connection.end({ timeout: 0 })),
+      );
+    }
   }
 });

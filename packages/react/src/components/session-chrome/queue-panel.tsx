@@ -111,7 +111,7 @@ export function QueuePanel({
             key={turn.id}
             data-queue-turn-id={turn.id}
             tabIndex={-1}
-            className="group flex flex-col gap-1 rounded-og-sm px-1.5 py-1 transition-colors hover:bg-[var(--_og-session-chrome-row-hover)]"
+            className="group flex flex-col gap-1 rounded-og-sm px-1.5 py-1 transition-colors hover:bg-[var(--_og-session-chrome-row-hover)] hover:og-raised"
           >
             <div className="flex items-start gap-1.5">
               {voice ? (

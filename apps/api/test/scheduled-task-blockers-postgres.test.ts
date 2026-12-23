@@ -3,12 +3,15 @@ import {
   bootstrapWorkspace,
   createDb,
   createScheduledTask,
+  appendScheduledTaskBlockerNotice,
   createSession,
+  getPendingScheduledTaskBlockerNotice,
   getScheduledTask,
   getScheduledTaskBlockers,
   listScheduledTaskBlockerReviews,
   listSessionEvents,
   recordScheduledTaskAdmissionRefusal,
+  reviewScheduledTaskBlockers,
   updateScheduledTask,
   type DbClient,
   type ScheduledTaskAdmissionRefusalReason,
@@ -18,7 +21,11 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { reconcileExhaustedScheduledTasks } from "../src/scheduled-task-lifecycle";
-import { scheduledTaskBlockerNoticeKey } from "../src/scheduled-task-blockers";
+import {
+  decideScheduledTaskBlocker,
+  deliverScheduledTaskBlockerNotice,
+  scheduledTaskBlockerNoticeKey,
+} from "../src/scheduled-task-blockers";
 
 setDefaultTimeout(60_000);
 
@@ -343,4 +350,70 @@ test("schedules whose newest run is no blocker never keep a blocked schedule's o
     (await listScheduledTaskBlockerReviews(client.db, 100)).map((row) => row.id),
   );
   expect(crowd.filter((crowded) => listed.has(crowded.id))).toEqual([]);
+});
+
+test("API processes that deliver at the same moment post and withdraw a notice once", async () => {
+  const { task, sessionId } = await scheduleInChat();
+  await refuse(task, "insufficient_credits", true);
+  const reviewOnly = () =>
+    reviewScheduledTaskBlockers(
+      client.db,
+      workspace.workspaceId,
+      task.id,
+      decideScheduledTaskBlocker,
+    );
+  await reviewOnly();
+  // Both read the pending notice before either writes it.
+  const read = () =>
+    getPendingScheduledTaskBlockerNotice(client.db, workspace.workspaceId, task.id);
+  const [first, second] = await Promise.all([read(), read()]);
+  const append = (notice: NonNullable<typeof first>) =>
+    appendScheduledTaskBlockerNotice(client.db, workspace.workspaceId, task.id, notice, [
+      { type: "session.notification.posted", payload: notice.payload },
+    ]);
+  const appended = await Promise.all([append(first!), append(second!)]);
+  expect(appended.map((events) => events.length).sort()).toEqual([0, 1]);
+  expect(await notices(sessionId)).toHaveLength(1);
+  expect(await read()).toBeNull();
+
+  await updateScheduledTask(client.db, workspace.workspaceId, task.id, { status: "paused" });
+  await reviewOnly();
+  await Promise.all(
+    Array.from({ length: 4 }, () =>
+      deliverScheduledTaskBlockerNotice({ db: client.db, bus }, workspace.workspaceId, task.id),
+    ),
+  );
+  expect((await notices(sessionId)).map((event) => event.type)).toEqual([
+    "session.notification.posted",
+    "session.notification.withdrawn",
+  ]);
+});
+
+test("a notice whose text changed before it was written is left for its own delivery", async () => {
+  const { task, sessionId } = await scheduleInChat();
+  const reviewOnly = () =>
+    reviewScheduledTaskBlockers(
+      client.db,
+      workspace.workspaceId,
+      task.id,
+      decideScheduledTaskBlocker,
+    );
+  await refuse(task, "insufficient_credits", true);
+  await reviewOnly();
+  const stale = await getPendingScheduledTaskBlockerNotice(
+    client.db,
+    workspace.workspaceId,
+    task.id,
+  );
+  await refuse(task, "machine_target_unavailable", false);
+  await reviewOnly();
+  expect(
+    await appendScheduledTaskBlockerNotice(client.db, workspace.workspaceId, task.id, stale!, [
+      { type: "session.notification.posted", payload: stale!.payload },
+    ]),
+  ).toEqual([]);
+  await deliverScheduledTaskBlockerNotice({ db: client.db, bus }, workspace.workspaceId, task.id);
+  expect((await notices(sessionId)).map((event) => event.payload.title)).toEqual([
+    "Schedule paused itself",
+  ]);
 });
