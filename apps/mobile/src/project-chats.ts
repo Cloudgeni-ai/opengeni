@@ -461,6 +461,63 @@ export function serialReads(read: () => Promise<boolean>): () => Promise<void> {
 }
 
 /**
+ * Reads the menu's lists, one read at a time per workspace, so a burst of pins
+ * or refreshes costs one extra read, not one each. Another workspace reads at
+ * once, without waiting for this one. `setReading` says whether the workspace
+ * on screen is being read, coming back to one whose read still runs included.
+ */
+export function workspaceReads(menu: {
+  current: () => string | null | undefined;
+  read: () => Promise<boolean>;
+  setReading: (reading: boolean) => void;
+}): () => Promise<void> {
+  const loaders = new Map<string, () => Promise<void>>();
+  return () => {
+    const workspace = menu.current();
+    if (!workspace) return Promise.resolve();
+    let loader = loaders.get(workspace);
+    if (!loader) {
+      loader = serialReads(async () => {
+        if (menu.current() !== workspace) return true;
+        menu.setReading(true);
+        let done = true;
+        try {
+          done = await menu.read();
+          return done;
+        } finally {
+          if (done && menu.current() === workspace) menu.setReading(false);
+        }
+      });
+      loaders.set(workspace, loader);
+    }
+    menu.setReading(true);
+    return loader();
+  };
+}
+
+/**
+ * Keeps what Show more read. Its position is saved before its rows: another
+ * menu that hears of the rows takes the position with them, or its next
+ * refresh would fold the project again. A project read to its end is saved as
+ * needing a recheck from now until one succeeds.
+ */
+export function applyShowMore(
+  key: string,
+  more: { sessions: Session[]; cursor: string | null; read: number; recheck: boolean },
+  menu: {
+    rechecking: Set<string>;
+    settle: (page: ProjectPage) => void;
+    changeLists: (
+      update: (current: PinnedSessionLists<Session>) => PinnedSessionLists<Session>,
+    ) => void;
+  },
+): void {
+  if (more.recheck) menu.rechecking.add(key);
+  menu.settle({ cursor: more.cursor, read: more.read, loading: false, failed: false });
+  menu.changeLists((current) => withProjectChats(current, more.sessions));
+}
+
+/**
  * Adds chats read from a project to the lists. A chat already listed keeps
  * whichever row is newer; a pinned one stays in Pinned. An automation's row
  * keeps the most runs any read counted for it: a project's own read counts

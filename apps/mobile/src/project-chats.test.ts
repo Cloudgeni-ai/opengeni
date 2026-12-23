@@ -3,6 +3,7 @@ import type { ChatSession as Session, SessionListTotals } from "@opengeni/sdk";
 import {
   PROJECT_PREVIEW,
   PROJECT_CHATS_STEP,
+  applyShowMore,
   expandedProjects,
   newestPageFacts,
   pagesToSave,
@@ -20,7 +21,10 @@ import {
   serialReads,
   withProjectChats,
   withSavedPages,
+  workspaceReads,
+  type ProjectPage,
 } from "./project-chats";
+import { createSessionListCache } from "./session-list-cache";
 
 const row = (id: string, patch: Partial<Session> = {}) =>
   ({
@@ -887,4 +891,62 @@ test("a folded newest page counts by the folded count, and never says it holds e
   expect(
     newestPageFacts({ sessions: [row("a")], nextCursor: null, scheduledRuns: "group" }),
   ).toEqual({ counts: null, complete: true });
+});
+
+test("coming back to a workspace whose read still runs says it is being read, not failed", async () => {
+  let workspace = "a";
+  let reading = true;
+  const finish: Array<() => void> = [];
+  const load = workspaceReads({
+    current: () => workspace,
+    read: () => new Promise<boolean>((resolve) => finish.push(() => resolve(true))),
+    setReading: (next) => {
+      reading = next;
+    },
+  });
+  const first = load();
+  workspace = "b";
+  const other = load();
+  finish[1]!();
+  await other;
+  expect(reading).toBe(false);
+  // Its first read hasn't landed, so its empty lists are still on their way.
+  workspace = "a";
+  const back = load();
+  expect(reading).toBe(true);
+  finish[0]!();
+  await Promise.resolve();
+  await Promise.resolve();
+  finish[2]!();
+  await Promise.all([first, back]);
+  expect(reading).toBe(false);
+});
+
+test("another menu hears of Show more's rows together with how far they were read", () => {
+  for (const recheck of [false, true]) {
+    const cache = createSessionListCache();
+    cache.rememberLists("work", { sessions: { pinned: [], sessions: [row("one")] } });
+    // The other mounted menu takes the saved pages when the rows change.
+    let theirs: ReadonlyMap<string, ProjectPage> = new Map();
+    cache.subscribeLists("work", () => {
+      theirs = withSavedPages(theirs, cache.cachedProjectPages("work"));
+    });
+    const rechecking = new Set<string>();
+    applyShowMore(
+      "default",
+      { sessions: [row("two")], cursor: recheck ? null : "next", read: 2, recheck },
+      {
+        rechecking,
+        settle: (page) =>
+          cache.rememberProjectPages("work", pagesToSave(new Map([["default", page]]), rechecking)),
+        changeLists: (update) => cache.updateSessions("work", update),
+      },
+    );
+    expect(cache.cachedLists("work").sessions?.sessions.map((each) => each.id)).toEqual([
+      "one",
+      "two",
+    ]);
+    expect(expandedProjects(theirs)).toEqual(["default"]);
+    expect(theirs.get("default")).toMatchObject({ read: 2, failed: recheck });
+  }
 });

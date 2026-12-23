@@ -36,6 +36,7 @@ import { SessionRowPlaceholders } from "@/session-row-placeholders";
 import { ShowMoreRow } from "@/show-more-row";
 import { useChatParentTitles } from "@/use-chat-parent-titles";
 import {
+  applyShowMore,
   MENU_ROWS,
   newestPageFacts,
   PROJECT_PREVIEW,
@@ -46,7 +47,7 @@ import {
   projectsToPreview,
   projectWindow,
   readProjectWindow,
-  serialReads,
+  workspaceReads,
   withProjectChats,
   readShowMore,
   withSavedPages,
@@ -333,33 +334,17 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
   }, [client, recheckingIn, updatePages, workspaceId, cachedLists, rememberLists]);
   const loadOnceRef = useRef(loadOnce);
   loadOnceRef.current = loadOnce;
-  // One load at a time per workspace: calls while one runs read once more
-  // after it, so a burst of pins or refreshes costs one extra read, not one
-  // each. Another workspace reads at once, without waiting for this one.
-  const loaders = useRef(new Map<string, () => Promise<void>>());
+  const [readLists] = useState(() =>
+    workspaceReads({
+      current: () => workspaceRef.current,
+      read: () => loadOnceRef.current(),
+      setReading,
+    }),
+  );
   const load = useCallback(() => {
-    const workspace = workspaceRef.current;
-    if (!workspace) {
-      setLoaded(true);
-      return Promise.resolve();
-    }
-    let loader = loaders.current.get(workspace);
-    if (!loader) {
-      loader = serialReads(async () => {
-        if (workspaceRef.current !== workspace) return true;
-        setReading(true);
-        let done = true;
-        try {
-          done = await loadOnceRef.current();
-          return done;
-        } finally {
-          if (done && workspaceRef.current === workspace) setReading(false);
-        }
-      });
-      loaders.current.set(workspace, loader);
-    }
-    return loader();
-  }, []);
+    if (!workspaceRef.current) setLoaded(true);
+    return readLists();
+  }, [readLists]);
 
   // Show more: the next chats of one project, through that project's own page.
   const showMore = useCallback(
@@ -385,10 +370,11 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
             // A menu closed meanwhile keeps neither these rows nor their
             // cursor, so the cached cursor still follows the cached rows.
             if (!mounted.current || workspaceRef.current !== workspaceId) return;
-            changeLists((previous) => withProjectChats(previous, more.sessions));
-            // Saved as needing a recheck from now until one succeeds.
-            if (more.recheck) recheckingIn(workspaceId).add(section.key);
-            settle({ cursor: more.cursor, read: more.read, loading: false, failed: false });
+            applyShowMore(section.key, more, {
+              rechecking: recheckingIn(workspaceId),
+              settle,
+              changeLists,
+            });
             if (more.recheck)
               void load().catch(() => {
                 if (mounted.current)

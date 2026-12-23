@@ -1,6 +1,6 @@
 import { useNativeTimelineTheme } from "@opengeni/react-native/timeline";
 import { useEffect } from "react";
-import { View } from "react-native";
+import { useWindowDimensions, View } from "react-native";
 import Animated, {
   cancelAnimation,
   useAnimatedStyle,
@@ -19,6 +19,8 @@ const TITLE_WIDTHS = ["62%", "78%", "54%", "70%"] as const;
 export function SessionRowPlaceholders(props: { count: number; label: string }) {
   const theme = useNativeTimelineTheme();
   const fill = theme.colors["surface-3"];
+  // A plain row's padding, then its two lines, which grow with the system text size.
+  const height = 18 + 36 * useWindowDimensions().fontScale;
   const reduceMotion = useReducedMotion();
   const opacity = useSharedValue(1);
   useEffect(() => {
@@ -38,7 +40,7 @@ export function SessionRowPlaceholders(props: { count: number; label: string }) 
         <View
           key={index}
           style={{
-            height: 54,
+            height,
             flexDirection: "row",
             alignItems: "center",
             gap: 12,
