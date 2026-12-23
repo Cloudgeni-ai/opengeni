@@ -130,8 +130,7 @@ automatically composed into a system prompt.
 
 ## Eligibility is an ACL intersection
 
-`listEligibleKnowledgeClaims` and `getEligibleKnowledgeClaim` use the same SQL
-predicate. A claim is returned only when it is effective, unexpired, and its
+`getEligibleKnowledgeClaim` reads one claim through an SQL predicate. A claim is returned only when it is effective, unexpired, and its
 latest review is approved; it has at least one supporting evidence row; and
 **every** supporting path remains valid.
 

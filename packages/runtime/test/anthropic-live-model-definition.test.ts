@@ -8,7 +8,8 @@ import {
   type Settings,
 } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
-import { AnthropicMessagesModel, buildAnthropicRequest } from "../src/anthropic-messages";
+import { AnthropicMessagesModel } from "../src/anthropic-messages";
+import { buildAnthropicRequest } from "../src/anthropic-messages/request";
 import { createAnthropicCompactionSizer } from "../src/anthropic-compaction";
 import { resolveTurnModel } from "../src/model-provider-routing";
 

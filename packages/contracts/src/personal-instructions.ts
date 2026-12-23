@@ -9,8 +9,6 @@ import { z } from "zod";
  * after the workspace's own instructions, which win on conflict.
  */
 export const PERSONAL_INSTRUCTIONS_MAX_CHARS = 8_000;
-export const PERSONAL_INSTRUCTIONS_REASON_MAX_CHARS = 1_024;
-
 export const PersonalInstructionRevisionSource = /* @__PURE__ */ defineSchema(() =>
   z.enum(["human", "agent", "undo"]),
 );

@@ -6,11 +6,8 @@ import type { ResolvedModelProvider } from "@opengeni/config";
 import { firstDivergentHistoryCheckpoint } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
 import { AnthropicMessagesModel } from "../src/anthropic-messages";
-import {
-  buildCompactionPromptInput,
-  CompactionNeededError,
-  findCompactionNeededError,
-} from "../src/context-compaction";
+import { buildCompactionPromptInput } from "../src/compaction/prompt-input";
+import { CompactionNeededError, findCompactionNeededError } from "../src/compaction/errors";
 import {
   agentPromptResourcesFor,
   buildOpenGeniAgent,

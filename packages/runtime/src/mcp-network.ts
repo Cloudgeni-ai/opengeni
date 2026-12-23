@@ -3,7 +3,6 @@ import { CODEMODE_ARGUMENTS_MAX_BYTES, MCP_MAX_CATALOG_TOOL_ENTRIES } from "@ope
 import {
   DestinationPolicyError,
   INTERNAL_DESTINATION_DNS_RETRY_DELAYS_MS,
-  isNonPublicAddress,
   pinnedFetch,
   resolvePinnedDestination,
   type DnsLookup,
@@ -1201,17 +1200,3 @@ export async function boundedMcpRequest(
   }
   return new Request(request, { body, headers: request.headers });
 }
-
-export async function assertMcpDestinationAllowed(
-  rawUrl: string,
-  settings: OutboundNetworkSettings,
-  options: { dnsLookup?: DnsLookup } = {},
-): Promise<void> {
-  await resolvePinnedDestination(rawUrl, settings, {
-    ...(options.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
-    label: "MCP endpoint",
-    requireHttpsOutsideLocalTest: true,
-  });
-}
-
-export const isNonPublicMcpAddress = isNonPublicAddress;

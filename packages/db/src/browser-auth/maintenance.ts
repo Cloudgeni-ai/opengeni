@@ -166,17 +166,6 @@ export async function confirmSiteAuthMaintenanceSessionInTransaction(
   return true;
 }
 
-/** Standalone wrapper retained for exact DB callers and tests. Session creation
- * uses the in-transaction form so a changed claim cannot leave an empty shell. */
-export async function confirmSiteAuthMaintenanceSession(
-  db: Database,
-  input: Parameters<typeof confirmSiteAuthMaintenanceSessionInTransaction>[1],
-): Promise<boolean> {
-  return await withRlsContext(db, input, async (scopedDb) =>
-    confirmSiteAuthMaintenanceSessionInTransaction(scopedDb, input),
-  );
-}
-
 /** Release an exact claim that failed before a maintenance session started. */
 export async function deferSiteAuthMaintenance(
   db: Database,

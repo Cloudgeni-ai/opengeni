@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { ComputerFrameEvidenceMismatchError } from "../src/sandbox/browser-control-client/errors";
+import { validateComputerControlFrameEvidence } from "../src/sandbox/browser-control-client/frames";
 import {
-  ComputerFrameEvidenceMismatchError,
-  validateComputerControlFrameEvidence,
   type ComputerControlFrameMetadata,
   type ExpectedComputerFrameEvidence,
-} from "../src/sandbox/browser-control-client";
+} from "../src/sandbox/browser-control-client/types";
 
 const expected: ExpectedComputerFrameEvidence = {
   computerSessionId: "00000000-0000-4000-8000-000000000001",

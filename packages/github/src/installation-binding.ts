@@ -7,35 +7,13 @@ import { createGitHubAppJwt } from "./app-auth";
 import { GitHubAppApiError, GitHubInstallationAuthorityError } from "./errors";
 import { asInt, githubGet } from "./http";
 import { createInstallationToken } from "./installation-tokens";
-import {
-  type GitHubAppInstallationSummary,
-  installationSummaryFromPayload,
-  listInstallations,
-} from "./installations";
+import { installationSummaryFromPayload, listInstallations } from "./installations";
 import { listInstallationRepositories } from "./repositories";
 import {
   exchangeGitHubOAuthCodeForUserToken,
   getAuthenticatedGitHubUser,
   listUserAccessibleInstallations,
 } from "./user-access";
-
-export async function verifyGitHubInstallationAccessForUser(
-  settings: Settings,
-  input: {
-    code: string;
-    installationId: number;
-  },
-): Promise<GitHubAppInstallationSummary> {
-  const token = await exchangeGitHubOAuthCodeForUserToken(settings, input.code);
-  const installations = await listUserAccessibleInstallations(token);
-  const installation = installations.find(
-    (candidate) => candidate.installationId === input.installationId,
-  );
-  if (!installation) {
-    throw new GitHubAppApiError("GitHub installation is not accessible to the installing user");
-  }
-  return installation;
-}
 
 /**
  * Prove current GitHub installation authority without treating repository

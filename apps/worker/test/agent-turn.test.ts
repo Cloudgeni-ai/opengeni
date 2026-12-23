@@ -5,7 +5,7 @@ import { ModalCommandStartPreDispatchUnavailableError } from "../../../packages/
 import {
   RoutingMutationOutcomeUnknownError,
   RoutingWorkspaceRootChangedError,
-} from "../../../packages/runtime/src/sandbox/routing/routing-session";
+} from "../../../packages/runtime/src/sandbox/routing/routing-session/errors";
 import { APIConnectionError, APIConnectionTimeoutError } from "openai";
 import { ModelItem } from "@openai/agents-core/types";
 import {

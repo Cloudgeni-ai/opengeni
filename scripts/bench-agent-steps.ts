@@ -49,6 +49,7 @@ export async function measureAgentSteps(steps = 30, runs = 3) {
     queryTimes: number[];
     requests: string[];
     lifecycle: string[];
+    cpuMs: number;
   }> = [];
   let sample: (typeof samples)[number] | null = null;
   const mark = (kind: Mark["kind"]) =>
@@ -198,7 +199,16 @@ export async function measureAgentSteps(steps = 30, runs = 3) {
             source: "user",
           }),
       );
-      sample = { marks: [], phases: {}, queries: [], queryTimes: [], requests: [], lifecycle: [] };
+      sample = {
+        marks: [],
+        phases: {},
+        queries: [],
+        queryTimes: [],
+        requests: [],
+        lifecycle: [],
+        cpuMs: 0,
+      };
+      const cpu = process.cpuUsage();
       const result = await activities.runAgentTurn({
         attemptId: crypto.randomUUID(),
         accountId: grant.accountId,
@@ -210,6 +220,8 @@ export async function measureAgentSteps(steps = 30, runs = 3) {
       });
       const completed = sample;
       sample = null;
+      const used = process.cpuUsage(cpu);
+      completed.cpuMs = (used.user + used.system) / 1000;
       const events = await listSessionEvents(client.db, grant.workspaceId, session.id, 0, 10_000);
       completed.lifecycle = events
         .filter((event) => event.type === "agent.model.request")
@@ -258,6 +270,8 @@ export async function measureAgentSteps(steps = 30, runs = 3) {
       toolToModelMs: distribution(gaps("tool_done", "dispatch", "at")),
       modelToToolStatements: distribution(gaps("model_done", "tool_start", "queries")),
       toolToModelStatements: distribution(gaps("tool_done", "dispatch", "queries")),
+      // This whole process: the worker's work plus the scripted model and MCP server.
+      processCpuPerStepMs: distribution(samples.map((s) => s.cpuMs / steps)),
       phases: Object.fromEntries(
         [...new Set(samples.flatMap((s) => Object.keys(s.phases)))]
           .sort()

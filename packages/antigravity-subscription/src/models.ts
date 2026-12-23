@@ -85,13 +85,6 @@ export function antigravityWireSlug(family: AntigravityModelFamily, effort: unkn
   return `${family.family}-${level}`;
 }
 
-/** The CLI slugs one family runs, lowest level first. */
-export function antigravityFamilySlugs(family: AntigravityModelFamily): string[] {
-  return family.levels.length
-    ? family.levels.map((level) => `${family.family}-${level}`)
-    : [family.family];
-}
-
 /**
  * The configured slugs a list of model ids admits. A per-level id
  * (`antigravity/gemini-4-neon-high`, what sign-in verified for the account)

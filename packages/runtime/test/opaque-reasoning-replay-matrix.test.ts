@@ -4,13 +4,13 @@ import type { ModelRequest } from "@openai/agents";
 import { getOrCreateTrace } from "@openai/agents-core";
 import { canonicalizePersistedHistoryItem } from "@opengeni/codex";
 import type { ResolvedModelProvider } from "@opengeni/config";
+import { AnthropicMessagesModel } from "../src/anthropic-messages";
 import {
-  AnthropicMessagesModel,
   CLAUDE_REASONING_REPLAY_REJECTED,
   claudeReplayScope,
-} from "../src/anthropic-messages";
+} from "../src/anthropic-messages/thinking-replay";
 import { AnthropicRequestError } from "../src/anthropic-request-error";
-import { COMPACTION_SUMMARY_MARKER } from "../src/context-compaction";
+import { COMPACTION_SUMMARY_MARKER } from "@opengeni/contracts";
 import { sanitizeHistoryItemsForModel } from "../src/history-sanitizer";
 import { modelRequestPolicyForProvider } from "../src/model-provider-request-policy";
 import { OpenGeniResponsesModel } from "../src/model-provider-routing";

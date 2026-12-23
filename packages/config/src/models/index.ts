@@ -8,7 +8,6 @@ export {
 export { bedrockModelPricing } from "./bedrock-provider";
 export {
   productLabelForModelId,
-  productShortLabelForModelId,
   isDirectOpenAiApiBaseUrl,
   builtinProviderId,
 } from "./builtin-models";

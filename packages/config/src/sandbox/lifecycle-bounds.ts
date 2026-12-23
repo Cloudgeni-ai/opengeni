@@ -52,5 +52,3 @@ export const SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_FLOOR_MS = 24 * 60 * 60_000;
 export const SANDBOX_ARCHIVE_RETIREMENT_DEFAULT_QUARANTINE_MS = 7 * 24 * 60 * 60_000;
 
 export const sandboxArchiveRetirementModes = ["off", "preview", "enforce"] as const;
-
-export type SandboxArchiveRetirementMode = (typeof sandboxArchiveRetirementModes)[number];

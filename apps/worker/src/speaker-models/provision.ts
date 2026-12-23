@@ -23,11 +23,6 @@ let fetchedModelsDir: string | null = null;
 /** Settles true once this process's fetch put the models in place, false when it stopped first. */
 let pendingFetch: Promise<boolean> | null = null;
 
-/** A fetched, verified copy for this process, or null. */
-export function fetchedSpeakerModelsDir(): string | null {
-  return fetchedModelsDir;
-}
-
 /** Test seam and the provisioner's publish step. */
 export function setFetchedSpeakerModelsDir(dir: string | null): void {
   fetchedModelsDir = dir;

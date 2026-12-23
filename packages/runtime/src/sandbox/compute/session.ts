@@ -67,11 +67,11 @@ import {
   type UnresponsiveAgentRecovery,
 } from "../selfhosted/control-rpc";
 import { SELFHOSTED_FILE_CHUNK_BYTES } from "../selfhosted/file-transfer";
+import { SelfhostedSession } from "../selfhosted/session";
 import {
-  SelfhostedSession,
   type SelfhostedRelayConfig,
   type SelfhostedSessionDeps,
-} from "../selfhosted/session";
+} from "../selfhosted/session/types";
 import {
   ComputeControlError,
   ComputeControlClient,

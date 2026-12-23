@@ -57,10 +57,6 @@ export async function forgetVoiceCommands(accountId: string): Promise<void> {
   await AsyncStorage.removeItem(`${KEY}${accountId}`).catch(() => undefined);
 }
 
-export function getVoiceCommands(): readonly VoiceCommand[] {
-  return state.commands;
-}
-
 export function createVoiceCommand(input: {
   workspaceId: string;
   sessionId: string;

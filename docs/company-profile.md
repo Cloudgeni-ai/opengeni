@@ -44,9 +44,7 @@ Canonical implementation:
   `packages/core/src/domain/company-profile-durable-learning-adapter.ts`;
 - policy-governed owner agent administration:
   `packages/db/src/company-profile-agent-admin.ts`,
-  `packages/db/src/company-profile-agent-policy.ts`,
-  `packages/core/src/domain/company-profile-agent-admin.ts`, the removed
-  agent tool registration, and migration
+  `packages/db/src/company-profile-agent-policy.ts`, and migration
   `0324_human_confirmed_company_profile_agent_admin.sql` plus
   `0380_autonomous_company_profile_agent_policy.sql`;
 - the only prompt composer: `packages/runtime/src/workspace-governance.ts`,

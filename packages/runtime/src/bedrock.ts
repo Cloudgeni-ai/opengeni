@@ -31,7 +31,7 @@ import {
   type ResolvedModelProvider,
   type Settings,
 } from "@opengeni/config";
-import { BEDROCK_INJECTED_CACHE_HEADER } from "./model-provider-request-policy";
+import { BEDROCK_INJECTED_CACHE_HEADER } from "./bedrock-injected-cache";
 
 type CredentialProvider = AwsCredentialProvider;
 
