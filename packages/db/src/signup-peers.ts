@@ -2,7 +2,7 @@
  * Stored signups grouped the way the rules (signup-rules.ts) read them. The
  * service and the replay share this.
  */
-import type { SignupNetworkVelocitySettings } from "./signup-network";
+import { PROMOTION_DETECTOR_ACTOR, type SignupNetworkVelocitySettings } from "./signup-network";
 import type { SignupDecision, SignupPeers, SignupRecord, SignupRuleSettings } from "./signup-rules";
 
 export type SignupHistoryEntry = SignupDecision & {
@@ -43,6 +43,12 @@ export function signupRuleSettings(settings: SignupNetworkVelocitySettings): Sig
   };
 }
 
+/** An open automatic card request counts like the hold it stands for (migration 2161). */
+export const countedDecision = (entry: SignupHistoryEntry): string =>
+  entry.decision === "verification_required" && entry.actor === PROMOTION_DETECTOR_ACTOR
+    ? "held"
+    : entry.decision;
+
 export const setUpAt = (record: SignupRecord) =>
   record.network?.setUpAt ?? record.ownerSetUpAt ?? record.mail?.setUpAt ?? null;
 
@@ -80,7 +86,7 @@ export function signupPeersAt(
     }
     return low;
   };
-  return (at, decisionOf = (entry) => entry.decision) => {
+  return (at, decisionOf = countedDecision) => {
     const known = (records: readonly SignupRecord[] | undefined) =>
       (records ?? []).filter((record) => (setUpAt(record) ?? at) <= at);
     return {

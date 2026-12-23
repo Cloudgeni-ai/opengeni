@@ -184,7 +184,10 @@ CREATE FUNCTION opengeni_private.signup_rule_record(
         'firstAdmittedAt', (extract(epoch FROM m.first_admitted_at) * 1000000)::bigint)
       FROM opengeni_private.signup_owner_email_domains m
       WHERE m.data_schema = p_data_schema AND m.account_id = p_account_id),
-    'decision', (SELECT jsonb_build_object('decision', d.decision, 'policyVersion', h.policy_version)
+    -- An open automatic card request counts like the hold it stands for (2161).
+    'decision', (SELECT jsonb_build_object('decision',
+        CASE WHEN d.decision = 'verification_required' AND d.actor = 'service:promotion-detector'
+          THEN 'held' ELSE d.decision END, 'policyVersion', h.policy_version)
       FROM promotion_decisions d JOIN opengeni_private.promotion_decision_history h
         ON h.data_schema = p_data_schema AND h.account_id = d.account_id AND h.revision = d.revision
       WHERE d.account_id = p_account_id))
@@ -291,7 +294,8 @@ BEGIN
           WHERE denied_on AND a.data_schema = target AND a.address_hash = ANY (signs_in)
             AND a.first_seen_at <= setup_time AND a.last_seen_at >= setup_time - interval '90 days'
       ) flagged
-      JOIN promotion_decisions d ON d.account_id = flagged.account_id AND d.decision IN ('denied', 'held')
+      JOIN promotion_decisions d ON d.account_id = flagged.account_id AND (d.decision IN ('denied', 'held')
+        OR (d.decision = 'verification_required' AND d.actor = 'service:promotion-detector'))
       WHERE flagged.account_id <> p_account_id
         AND (d.decision = 'denied' OR NOT EXISTS (SELECT 1 FROM opengeni_private.promotion_decision_history h
           WHERE h.data_schema = target AND h.account_id = d.account_id AND h.revision = d.revision

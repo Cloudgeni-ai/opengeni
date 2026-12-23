@@ -1125,8 +1125,10 @@ shared-machine rule are not replayed.
 - `comparedWithStored`: the replay against the first hold these rules placed.
   Differences come from changed settings (`underOtherSettings`), records that
   expired since, and later sign-ins.
-- `withCardClearing`: how many of them stay held once automatic holds ask for a
-  card and an unanswered request no longer counts against others.
+- `withCardClearing`: how many of them stay held if a card had cleared every
+  automatic hold it can clear, so that those no longer count against others on
+  their network. An unanswered request still counts, so this is the most that
+  asking for a card frees this way.
 
 ## Free credit signup cutoff
 

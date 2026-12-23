@@ -14,7 +14,7 @@ import {
 } from "../src";
 import { grantSignupRules } from "./fixtures/signup-rule-grant";
 import * as domains from "../src/signup-mail-domains";
-import { signupPeersAt } from "../src/signup-peers";
+import { countedDecision, signupPeersAt } from "../src/signup-peers";
 import { readSignupReplaySnapshot } from "../src/signup-replay";
 import { signupRuleMatches } from "../src/signup-rules";
 
@@ -159,7 +159,7 @@ async function expectSameAsDatabase(accountIds: string[]) {
     }
     // An operator's decision stands; otherwise the hold is the same.
     if (!history.some((entry) => entry.actor.startsWith("operator:"))) {
-      const held = history.some((entry) => entry.decision === "held");
+      const held = history.some((entry) => countedDecision(entry) === "held");
       expect({ id: record.accountId, held }).toEqual({
         id: record.accountId,
         held: found.some((match) => match.hold),
@@ -329,6 +329,23 @@ const SETTINGS: { name: string; seed: number; changes: SignupNetworkVelocityChan
       slowDomainMode: "off",
     },
   },
+  {
+    name: "automatic holds ask for a card",
+    seed: 5,
+    changes: {
+      mode: "enforce",
+      signInNetworkMode: "enforce",
+      deniedNetworkMode: "enforce",
+      windowHours: 24,
+      exactHoldThreshold: 3,
+      prefixHoldThreshold: null,
+      emailDomainMode: "enforce",
+      burstMode: "enforce",
+      deniedDomainMode: "enforce",
+      slowDomainMode: "enforce",
+      cardClearsHoldsMode: "enforce",
+    },
+  },
 ];
 
 for (const { name, seed, changes } of SETTINGS) {
@@ -377,7 +394,11 @@ for (const { name, seed, changes } of SETTINGS) {
       );
     }
     for (const accountId of accountIds) {
-      if (chance(0.15)) await decide(accountId, pick(["denied", "denied", "held", "eligible"]));
+      if (chance(0.15))
+        await decide(
+          accountId,
+          pick(["denied", "denied", "held", "eligible", "verification_required"]),
+        );
     }
     const { matches, holds, rules } = await expectSameAsDatabase(accountIds);
     expect(matches).toBeGreaterThan(40);
@@ -390,7 +411,12 @@ for (const { name, seed, changes } of SETTINGS) {
 test("a group larger than the read bound is counted like the database counts it", async () => {
   if (!shared) return;
   await reset();
-  await configure({ mode: "observe", signInNetworkMode: "observe", burstMode: "observe" });
+  await configure({
+    mode: "observe",
+    signInNetworkMode: "observe",
+    burstMode: "observe",
+    cardClearsHoldsMode: "off",
+  });
   const start = Date.now() - 2 * HOUR;
   const accountId = await signup({
     setUpAt: new Date(start),
@@ -491,7 +517,7 @@ test("the replay counts wrong holds, compares with what was stored and changes n
     storedOnly: 0,
     underOtherSettings: 0,
   });
-  // The held organization at the café asks for a card then, so the later one is free.
+  // Once a card clears the held organization at the café, the later one is free.
   expect(report.withCardClearing).toEqual({ held: 6, noLongerHeld: 1 });
   // Counts only.
   const text = JSON.stringify(report);

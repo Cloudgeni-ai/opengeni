@@ -266,6 +266,23 @@ for (const service of [false, true]) {
     expect(await decision(later)).toBe("held denied-network-exact-v1");
   }, 180_000);
 
+  test(`an open automatic card request counts like a hold, an operator's doesn't: ${who}`, async () => {
+    if (!shared) return;
+    await grantSignupRules(shared.admin, service);
+    for (const actor of ["service:promotion-detector", "operator:test"]) {
+      const source = network();
+      const earlier = await owner(source);
+      const later = await owner(source);
+      await freeCredit(later);
+      expect(await admit(later)).toBeGreaterThan(0);
+      await shared.admin`select opengeni_private.set_promotion_decision(${earlier.accountId}::uuid,
+        'verification_required', 'email-cluster-v1', 'email-slow-domain-v1', '{}'::jsonb, ${actor}, 0)`;
+      const automatic = actor === "service:promotion-detector";
+      expect((await admit(later)) === 0).toBe(automatic);
+      expect(await decision(later)).toBe(automatic ? "held denied-network-exact-v1" : null);
+    }
+  }, 180_000);
+
   test(`a slow domain hold ends when a colleague works: ${who}`, async () => {
     if (!shared) return;
     await grantSignupRules(shared.admin, service);

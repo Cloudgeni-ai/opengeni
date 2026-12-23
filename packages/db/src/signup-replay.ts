@@ -9,8 +9,13 @@ import { sql } from "drizzle-orm";
 import type { Database } from "./database";
 import { rawRows } from "./database";
 import { signupMailDomainKind, type SignupMailDomainKind } from "./signup-mail-domains";
-import { readSignupNetworkVelocitySettings } from "./signup-network";
 import {
+  CARD_NEVER_CLEARS_POLICY_VERSIONS,
+  PROMOTION_DETECTOR_ACTOR,
+  readSignupNetworkVelocitySettings,
+} from "./signup-network";
+import {
+  countedDecision,
   recordAt,
   setUpAt,
   signupPeersAt,
@@ -28,14 +33,12 @@ import {
   type SignupRuleSettings,
 } from "./signup-rules";
 
-const DETECTOR = "service:promotion-detector";
 const SIGNUP_POLICIES: readonly string[] = [
   "ip-velocity-v1",
   "denied-network-v1",
   "email-cluster-v1",
 ];
-/** Automatic holds a verified card never clears (migration 2161). */
-const CARD_NEVER_CLEARS: readonly string[] = ["farm-signals-v1", "linked-owner-v1"];
+const CARD_NEVER_CLEARS: readonly string[] = CARD_NEVER_CLEARS_POLICY_VERSIONS;
 
 export type SignupReplaySubject = StoredSignup & {
   /** False when the organization is gone: it still counts as a peer. */
@@ -98,8 +101,10 @@ export type SignupReplayReport = {
     underOtherSettings: number;
   };
   /**
-   * With "a verified card clears an automatic hold" switched on: an
-   * unanswered card request no longer counts against others on its network.
+   * If a card had cleared every automatic hold it can clear: such a hold then
+   * no longer counts against others on its network. The most that switching
+   * "a verified card clears an automatic hold" on can free this way; an
+   * unanswered request still counts.
    */
   withCardClearing: { held: number; noLongerHeld: number };
   /** Mail domains whose stored class differs from this release's lists. */
@@ -177,12 +182,14 @@ export function replaySignups(snapshot: SignupReplaySnapshot): SignupReplayRepor
   const { settings, now, subjects } = snapshot;
   const replayed = subjects.filter((subject) => subject.exists && setUpAt(subject.record) !== null);
   const peersAt = signupPeersAt(subjects);
-  const asCardRequest = (entry: SignupHistoryEntry) =>
-    entry.decision === "held" &&
-    entry.actor === DETECTOR &&
-    !CARD_NEVER_CLEARS.includes(entry.policyVersion)
-      ? "verification_required"
-      : entry.decision;
+  const ifCleared = (entry: SignupHistoryEntry) => {
+    const decision = countedDecision(entry);
+    return decision === "held" &&
+      entry.actor === PROMOTION_DETECTOR_ACTOR &&
+      !CARD_NEVER_CLEARS.includes(entry.policyVersion)
+      ? "eligible"
+      : decision;
+  };
   const times = replayed.map((subject) => setUpAt(subject.record)!);
   const oldest = times.reduce((least, time) => Math.min(least, time), Infinity);
   const report: SignupReplayReport = {
@@ -227,13 +234,13 @@ export function replaySignups(snapshot: SignupReplaySnapshot): SignupReplayRepor
     const holds = matches.filter((match) => match.hold);
     if (holds.length > 0) {
       count(report.held, subject);
-      const still = replayOne(settings, record, (at) => peersAt(at, asCardRequest), now);
+      const still = replayOne(settings, record, (at) => peersAt(at, ifCleared), now);
       report.withCardClearing[still.some((match) => match.hold) ? "held" : "noLongerHeld"] += 1;
     }
     const stored = history.find(
       (entry) =>
-        entry.actor === DETECTOR &&
-        (entry.decision === "held" || entry.decision === "verification_required") &&
+        entry.actor === PROMOTION_DETECTOR_ACTOR &&
+        countedDecision(entry) === "held" &&
         SIGNUP_POLICIES.includes(entry.policyVersion),
     );
     if (!stored) {
