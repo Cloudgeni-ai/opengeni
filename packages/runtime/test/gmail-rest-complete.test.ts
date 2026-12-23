@@ -330,12 +330,12 @@ describe("Gmail complete mailbox operations", () => {
               ],
             },
           });
-        raw = Buffer.from(JSON.parse(String(init?.body)).message.raw, "base64url").toString();
+        sent = Buffer.from(JSON.parse(String(init?.body)).message.raw, "base64url").toString();
         return Response.json({ id: "d", message: { id: "m" } });
       });
       await value(server, "create_draft", { replyToMessageId: "last", body: "ok" });
-      expect(Math.max(...raw.split("\r\n").map((line) => line.length))).toBeLessThanOrEqual(998);
-      return { ids, references: (await PostalMime.parse(raw)).references!.split(/\s+/) };
+      expect(Math.max(...sent.split("\r\n").map((line) => line.length))).toBeLessThanOrEqual(998);
+      return { ids, references: (await PostalMime.parse(sent)).references!.split(/\s+/) };
     };
     const thread = await replyTo(30);
     expect(thread.references).toEqual(thread.ids);
