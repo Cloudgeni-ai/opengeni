@@ -436,37 +436,38 @@ export class DecisionStackStore {
       this.readAgain = true;
       return await this.reading;
     }
-    const run = async () => {
-      do {
-        this.readAgain = false;
-        const read = ++this.reads;
-        try {
-          const { enabled, cards } = await this.options.client.listDecisionCards();
-          if (this.outdated(read)) continue;
-          const shown = this.getSnapshot().current;
-          this.loaded = { enabled: enabled === true, cards: Array.isArray(cards) ? cards : [] };
-          this.remember(this.loaded.enabled);
-          this.error = null;
-          this.forgetOldDrafts();
-          if (shown) this.tellWhatBecameOf(shown);
-          this.showAsked(read);
-        } catch (error) {
-          if (this.outdated(read)) continue;
-          // A server from before decision cards has none.
-          if (error instanceof OpenGeniApiError && error.status === 404) {
-            this.loaded = { enabled: false, cards: [] };
-            this.remember(false);
-            this.error = null;
-          } else this.error = error;
-        }
-        this.changed();
-      } while (this.readAgain);
-    };
-    this.reading = run().finally(() => {
+    // One asked for while this one ran, also at its very end, comes after it.
+    this.reading = this.read().finally(() => {
       this.reading = null;
+      return this.readAgain ? this.refresh() : undefined;
     });
     return await this.reading;
   };
+
+  private async read(): Promise<void> {
+    this.readAgain = false;
+    const read = ++this.reads;
+    try {
+      const { enabled, cards } = await this.options.client.listDecisionCards();
+      if (this.outdated(read)) return;
+      const shown = this.getSnapshot().current;
+      this.loaded = { enabled: enabled === true, cards: Array.isArray(cards) ? cards : [] };
+      this.remember(this.loaded.enabled);
+      this.error = null;
+      this.forgetOldDrafts();
+      if (shown) this.tellWhatBecameOf(shown);
+      this.showAsked(read);
+    } catch (error) {
+      if (this.outdated(read)) return;
+      // A server from before decision cards has none.
+      if (error instanceof OpenGeniApiError && error.status === 404) {
+        this.loaded = { enabled: false, cards: [] };
+        this.remember(false);
+        this.error = null;
+      } else this.error = error;
+    }
+    this.changed();
+  }
 
   /** An answer that landed while a read was on its way is newer than it: read again. */
   private outdated(read: number): boolean {
