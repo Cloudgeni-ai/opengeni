@@ -20,7 +20,7 @@ import { parseComputerConnectLink } from "@opengeni/sdk/app-links";
 import type { DesktopAppConfig } from "./config";
 import { LOCAL_ORIGIN, localPageUrl } from "./local-pages";
 import { routeNewWindow, routePopupNavigation } from "./popup-routing";
-import { MainFrameLoad } from "./reachability";
+import { CrashReloads, MainFrameLoad } from "./reachability";
 import { systemAudioUsable } from "./system-audio";
 import { grantsPermissionCheck, grantsPermissionRequest } from "./web-permissions";
 import { MAC_TRAFFIC_LIGHT_POSITION, WINDOW_BAR_HEIGHT } from "./window-bar";
@@ -38,8 +38,6 @@ export interface WindowEvents {
   connectComputer(url: string): void;
   /** An in-window navigation, for remembering where each account was. */
   navigated(accountId: string, url: string): void;
-  /** The view's renderer went away; the shell decides whether to reload. */
-  crashed(accountId: string): void;
   /** The account's server couldn't be reached, or answered with a server error. */
   loadFailed(accountId: string, url: string): void;
   /** The account's web app loaded. */
@@ -144,10 +142,12 @@ export class MainWindow {
           : { autoHideMenuBar: true, icon: config.appIconPath }),
     });
     if (windows) {
-      nativeTheme.on("updated", () => {
+      const recolor = () => {
         if (this.window.isDestroyed()) return;
         this.window.setTitleBarOverlay(captionButtons(nativeTheme.shouldUseDarkColors));
-      });
+      };
+      nativeTheme.on("updated", recolor);
+      this.window.once("closed", () => nativeTheme.removeListener("updated", recolor));
     }
     this.window.on("resize", () => {
       this.scheduleSave();
@@ -304,6 +304,7 @@ export class MainWindow {
       });
       this.welcome.setBackgroundColor("#00000000");
       this.guardNavigation(this.welcome.webContents, null);
+      this.reloadAfterCrash(this.welcome.webContents);
       void this.welcome.webContents.loadURL(localPageUrl(basename(this.config.welcomePagePath)));
     }
     this.present(this.welcome);
@@ -380,9 +381,7 @@ export class MainWindow {
     contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
       if (isMainFrame) this.events.navigated(target.id, url);
     });
-    contents.on("render-process-gone", (_event, details) => {
-      if (details.reason !== "clean-exit") this.events.crashed(target.id);
-    });
+    this.reloadAfterCrash(contents);
     contents.on("context-menu", (_event, params) => this.contextMenu(contents, params));
     contents.session.setPermissionRequestHandler((requester, permission, callback, details) => {
       const trusted = sameOrigin(details.requestingUrl, target.baseUrl) && requester === contents;
@@ -408,6 +407,23 @@ export class MainWindow {
       callback("");
     });
     return view;
+  }
+
+  /** A page whose process crashed, or was ended by the system, loads again by itself. */
+  private reloadAfterCrash(contents: WebContents): void {
+    const reloads = new CrashReloads();
+    contents.on("render-process-gone", (_event, details) => {
+      if (details.reason === "clean-exit") return;
+      const delay = reloads.delayMs(Date.now());
+      if (delay === 0) {
+        contents.reload();
+        return;
+      }
+      setTimeout(() => {
+        // Closed or loaded again in the meantime: nothing to do.
+        if (!contents.isDestroyed() && contents.isCrashed()) contents.reload();
+      }, delay).unref();
+    });
   }
 
   /** Dispatch only this account server's validated connect links, never arbitrary OS protocols. */
