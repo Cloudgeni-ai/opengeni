@@ -572,12 +572,6 @@ export const SESSION_APP_ACTION_TOOL_NAME_SET: ReadonlySet<string> = new Set<str
   SESSION_APP_ACTION_TOOL_NAMES,
 );
 
-/** @deprecated Renamed to SESSION_APP_ACTION_TOOL_NAMES; these tools no longer need full access. */
-export const SESSION_ADMIN_ACCESS_TOOL_NAMES = SESSION_APP_ACTION_TOOL_NAMES;
-
-/** @deprecated Renamed to SESSION_APP_ACTION_TOOL_NAME_SET. */
-export const SESSION_ADMIN_ACCESS_TOOL_NAME_SET = SESSION_APP_ACTION_TOOL_NAME_SET;
-
 /**
  * Connector-wide tools are explicit-only except prepared bot sending and the
  * channel and people lists it needs to choose a destination. Ordinary chats may

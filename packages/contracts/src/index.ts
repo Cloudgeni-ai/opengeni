@@ -629,7 +629,6 @@ export {
   type RetainedSessionMediaKind,
   type RetainedRecordingExcerptInput,
   type RetainedArtifactUnavailable,
-  type RetainedOutputAvailableEvidence,
   type RetainedOutputEvidence,
   type RetainedOutputRangeResolution,
   type RetainedOutputResolvedRange,

@@ -134,9 +134,6 @@ export type SessionCredentialProfileResponse = z.infer<typeof SessionCredentialP
 // hands them references as written and never resolves them.
 // ---------------------------------------------------------------------------
 
-export const CREDENTIAL_PROFILE_TOOL_NAMES = ["secret_profile_get", "secret_profile_set"] as const;
-export type CredentialProfileToolName = (typeof CREDENTIAL_PROFILE_TOOL_NAMES)[number];
-
 export const SecretProfileGetInput = /* @__PURE__ */ defineSchema(() =>
   z
     .object({

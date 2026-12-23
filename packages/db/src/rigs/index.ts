@@ -48,6 +48,5 @@ export {
   materializeRigVersionForAttempt,
   getRigVersionHealth,
   getRigVersionById,
-  getRigName,
   activateRigVersion,
 } from "./versions";

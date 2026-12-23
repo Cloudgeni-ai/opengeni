@@ -285,9 +285,6 @@ export const RetainedOutputEvidenceSchema = /* @__PURE__ */ defineSchema(() =>
 );
 export type RetainedOutputEvidence = z.infer<typeof RetainedOutputEvidenceSchema>;
 export type RetainedArtifactReference = z.infer<typeof RetainedArtifactReferenceSchema>;
-/** @deprecated use RetainedArtifactReference. */
-export type RetainedOutputAvailableEvidence = RetainedArtifactReference;
-
 export const RetainedArtifactUnavailableSchema = /* @__PURE__ */ defineSchema(() =>
   z
     .object({

@@ -292,6 +292,3 @@ export function compactSessionMcpDetail(
     updatedAt: session.updatedAt,
   };
 }
-
-export type SessionMcpCompactListRow = ReturnType<typeof compactSessionMcpListRow>;
-export type SessionMcpCompactDetail = ReturnType<typeof compactSessionMcpDetail>;

@@ -279,7 +279,3 @@ export function isProviderSandboxGoneDuringRoutedOperation(
   if (signals.codes.includes("SANDBOX_NOT_FOUND")) return true;
   return backendId === "modal" && hasModalTerminalSandboxMessage(signals);
 }
-
-export function isProviderSandboxTransientError(backendId: string, error: unknown): boolean {
-  return classifyProviderSandboxFailure(backendId, error).kind === "transient_transport";
-}

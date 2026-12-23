@@ -537,25 +537,3 @@ export async function claimRecordingTranscriptVersion(
     };
   });
 }
-
-/** Give a leased version back to the queue after a retryable failure. */
-export async function releaseRecordingTranscriptVersion(
-  db: Database,
-  input: RecordingActor & { versionId: string; processingOwner: string },
-): Promise<boolean> {
-  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const released = await tx
-      .update(schema.recordingTranscriptVersions)
-      .set({ state: "queued", processingOwner: null, processingStartedAt: null })
-      .where(
-        and(
-          eq(schema.recordingTranscriptVersions.workspaceId, input.workspaceId),
-          eq(schema.recordingTranscriptVersions.id, input.versionId),
-          eq(schema.recordingTranscriptVersions.state, "processing"),
-          eq(schema.recordingTranscriptVersions.processingOwner, input.processingOwner),
-        ),
-      )
-      .returning({ id: schema.recordingTranscriptVersions.id });
-    return released.length > 0;
-  });
-}

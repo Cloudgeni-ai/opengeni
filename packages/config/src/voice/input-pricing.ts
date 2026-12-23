@@ -115,19 +115,10 @@ export function parseVoiceInputPricingJson(
   return result.data;
 }
 
-/** Explicit provider pricing JSON wins; otherwise the built-in list price for the model. */
-export function resolveVoiceInputPricing(
-  raw: string | undefined,
-  model: string,
-): VoiceInputPricing | null {
-  return (
-    parseVoiceInputPricingJson(raw) ??
-    defaultVoiceInputPricing[canonicalVoiceInputModel(model)] ??
-    null
-  );
-}
-
-/** Non-throwing {@link resolveVoiceInputPricing} for registry resolution. */
+/**
+ * Explicit provider pricing JSON wins; otherwise the built-in list price for
+ * the model. Malformed pricing is returned as an error, not thrown.
+ */
 export function safeResolveVoiceInputPricing(
   raw: string | undefined,
   model: string,

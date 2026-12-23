@@ -163,31 +163,6 @@ export async function withWorkspaceProviderCustomModelReadLock<T>(
   });
 }
 
-/** Compatibility wrapper for existing Vercel AI Gateway admission callers. */
-export async function withWorkspaceGatewayCustomModelReadLock<T>(
-  db: Database,
-  input: { accountId: string; workspaceId: string },
-  fn: (db: Database) => Promise<T>,
-): Promise<T> {
-  return await withWorkspaceProviderCustomModelReadLock(
-    db,
-    { ...input, providerKind: "vercel_gateway" },
-    fn,
-  );
-}
-
-export async function withWorkspaceOpenRouterCustomModelReadLock<T>(
-  db: Database,
-  input: { accountId: string; workspaceId: string },
-  fn: (db: Database) => Promise<T>,
-): Promise<T> {
-  return await withWorkspaceProviderCustomModelReadLock(
-    db,
-    { ...input, providerKind: "openrouter" },
-    fn,
-  );
-}
-
 async function withWorkspaceProviderCustomModelWriteLock<T>(
   db: Database,
   input: {
@@ -488,17 +463,6 @@ export async function lockActiveWorkspaceGatewayCustomModelForAdmission(
     providerKind: "vercel_gateway",
   });
   return model ? asGatewayCustomModel(model) : null;
-}
-
-export async function lockActiveWorkspaceOpenRouterCustomModelForAdmission(
-  db: Database,
-  input: { accountId: string; workspaceId: string; upstreamModelId: string },
-): Promise<WorkspaceOpenRouterCustomModel | null> {
-  const model = await lockActiveWorkspaceProviderCustomModelForAdmission(db, {
-    ...input,
-    providerKind: "openrouter",
-  });
-  return model ? asOpenRouterCustomModel(model) : null;
 }
 
 type ReplayWorkspaceProviderCustomModelCreateResult =

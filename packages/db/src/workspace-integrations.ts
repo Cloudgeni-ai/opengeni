@@ -1,3 +1,4 @@
+import { ORGANIZATION_WEBHOOK_LIMIT_PER_ORGANIZATION } from "@opengeni/contracts";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { rawRows, type Database, withAccountRls, withRlsContext } from "./database";
 import {
@@ -383,7 +384,7 @@ export async function rotateOrganizationWebhookSecret(
   });
 }
 
-export const ORGANIZATION_WEBHOOK_LIMIT = 10;
+export const ORGANIZATION_WEBHOOK_LIMIT = ORGANIZATION_WEBHOOK_LIMIT_PER_ORGANIZATION;
 export class OrganizationWebhookLimitError extends Error {
   constructor() {
     super(`an organization may have at most ${ORGANIZATION_WEBHOOK_LIMIT} webhooks`);

@@ -93,20 +93,6 @@ function canonicalJson(value: unknown): unknown {
 }
 
 /**
- * Two parameter schemas have the same shape when they are equal without
- * their annotations (descriptions, titles, examples and comments, removed
- * only where a schema sits, never inside literal values such as `const`,
- * `enum` or `default`). Annotations are guidance; everything else decides
- * what a call may contain.
- */
-export function samePromptEpochSchemaShape(left: unknown, right: unknown): boolean {
-  return (
-    JSON.stringify(canonicalJson(executableToolSchema(left))) ===
-    JSON.stringify(canonicalJson(executableToolSchema(right)))
-  );
-}
-
-/**
  * The keywords whose subschemas may widen: positions where a subschema that
  * accepts more makes the whole schema accept more (or the same), never less.
  * Each maps names to schemas, lists schemas, or holds one schema. Every other

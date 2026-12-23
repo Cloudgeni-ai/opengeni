@@ -60,21 +60,6 @@ export function connectionModelAllowed(
   return allowedModels == null || modelIdListIncludes(allowedModels, modelId);
 }
 
-/**
- * Replace a default only when it is outside the assigned pool. An assigned
- * paused/unhealthy default remains explicit intent: rotation-off must wait,
- * not silently change the billed subscription. Allocation checks health later.
- */
-export function assignedConnectionDefault(
-  preferred: string | null,
-  accounts: readonly { id: string; status: string; allocatorEnabled: boolean }[],
-): string | null {
-  return accounts.some((account) => account.id === preferred)
-    ? preferred
-    : (accounts.find((account) => account.status === "active" && account.allocatorEnabled)?.id ??
-        null);
-}
-
 function relation(target: ModelConnectionTarget): { table: SQLWrapper; condition: SQL } {
   if (subscriptionCoreProviderOfKind(target.kind))
     throw new Error("Subscription access policies use the shared core");

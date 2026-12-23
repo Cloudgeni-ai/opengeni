@@ -109,12 +109,6 @@ export type RecordingCreateTitleSource = z.infer<typeof RecordingCreateTitleSour
 /** How long a dictation is kept after it is transcribed, for the client to take its text. */
 export const DICTATION_RETENTION_MILLISECONDS = 24 * 60 * 60 * 1_000;
 
-/**
- * How long a call recording is kept after its call started. Excerpts the
- * chat's agent fetched from it are separate files kept with the chat.
- */
-export const CALL_RECORDING_RETENTION_MILLISECONDS = 24 * 60 * 60 * 1_000;
-
 /** A call recording's tracks: the caller's microphone, and the frames they shared. */
 export const CALL_RECORDING_AUDIO_TRACK = 0;
 export const CALL_RECORDING_FRAMES_TRACK = 1;
@@ -337,22 +331,6 @@ export const RecordingRetention = /* @__PURE__ */ defineSchema(() =>
 );
 export type RecordingRetention = z.infer<typeof RecordingRetention>;
 
-const DAY_MILLISECONDS = 86_400_000;
-
-/**
- * When retention deletes a meeting's audio and the meeting itself, counted
- * from when it was recorded. Null where nothing is set. The sweep runs every
- * few minutes, so deletion follows shortly after.
- */
-export function recordingRetentionDates(
-  retention: RecordingRetention | undefined,
-  recordedAt: Date,
-): { audio: Date | null; meeting: Date | null } {
-  const at = (days: number | undefined) =>
-    days === undefined ? null : new Date(recordedAt.getTime() + days * DAY_MILLISECONDS);
-  return { audio: at(retention?.audioDays), meeting: at(retention?.transcriptDays) };
-}
-
 /**
  * A workspace's recording defaults. New recordings are Only me unless the
  * workspace says otherwise; products may always set visibility explicitly.
@@ -442,9 +420,6 @@ export const RecordingCalendarEventRef = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type RecordingCalendarEventRef = z.infer<typeof RecordingCalendarEventRef>;
-/** The calendar a meeting's event is on. */
-export type RecordingCalendarProvider = RecordingCalendarEventRef["provider"];
-
 export const CreateRecordingRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -1718,8 +1693,6 @@ export type SaveRecordingNoteRequest = z.infer<typeof SaveRecordingNoteRequest>;
  * deletion.
  */
 export const RECORDING_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
-/** The most images one meeting can hold. */
-export const RECORDING_IMAGES_MAX = 500;
 /** Images are kept as JPEG, PNG or WebP, which every app and browser shows. */
 export const RECORDING_IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
 export const RecordingImageMimeType = /* @__PURE__ */ defineSchema(() =>

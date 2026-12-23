@@ -187,16 +187,6 @@ export type KnowledgeDocumentVersionRecord = {
   createdAt: string;
 };
 
-export type KnowledgeEntityRecord = {
-  id: string;
-  accountId: string;
-  scope: ScopedKnowledgeScope;
-  entityType: string;
-  normalizedKey: string;
-  displayName: string;
-  createdAt: string;
-};
-
 export type KnowledgeFactRecord = {
   id: string;
   accountId: string;

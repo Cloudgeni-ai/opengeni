@@ -49,18 +49,6 @@ export function allowlistUnion(connections: readonly SubscriptionCoreServingConn
     : [...new Set(allowlists.flatMap((allowed) => allowed ?? []))].sort();
 }
 
-/** Not ready: what maintenance answers (deeply frozen; shared by every answer). */
-export const SUBSCRIPTION_CORE_CLAUDE_NOT_READY: SubscriptionCoreClaudeCatalogReadiness =
-  Object.freeze({
-    workspace: false,
-    organization: false,
-    restrictions: Object.freeze({
-      "claude/": Object.freeze([] as string[]),
-      "organization-claude-subscription/": Object.freeze([] as string[]),
-      "workspace-claude-subscription/": Object.freeze([] as string[]),
-    }),
-  });
-
 /**
  * Claude readiness for new work of `subjectId` in this workspace on the core:
  * the core eligibility projection (shared connections reaching the

@@ -343,8 +343,6 @@ export const APP_SERVER_HOST_OPERATIONS = [
   "data.write",
   "fetch",
 ] as const;
-export type AppServerHostOperation = (typeof APP_SERVER_HOST_OPERATIONS)[number];
-
 export const AppServerHostRequest = z
   .object({
     op: z.enum(APP_SERVER_HOST_OPERATIONS),

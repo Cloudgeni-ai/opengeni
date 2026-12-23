@@ -17,7 +17,6 @@ export {
   resolveInteractionInterventionInTransaction,
   resolveInteractionIntervention,
   cancelTurnInteractionInterventionsInTransaction,
-  cancelOpenInteractionInterventions,
 } from "./browser-auth/interventions";
 export * from "./browser-auth/maintenance";
 export * from "./browser-auth/maintenance-settlement";
