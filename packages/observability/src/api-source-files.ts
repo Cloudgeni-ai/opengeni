@@ -23,6 +23,7 @@ export const API_SOURCE_FILES = [
   "apps/api/src/http/metrics-listener.ts",
   "apps/api/src/http/native-purchase-presentation.ts",
   "apps/api/src/http/nosniff.ts",
+  "apps/api/src/http/null-character.ts",
   "apps/api/src/http/oauth-paths.ts",
   "apps/api/src/http/organization-compute-reach.ts",
   "apps/api/src/http/organization-owner-protection.ts",

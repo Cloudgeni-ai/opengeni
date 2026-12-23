@@ -64,6 +64,21 @@ export function createSessionListCache(storage?: NativePersistenceAdapter) {
     for (const listener of [...(listeners.get(workspaceId) ?? [])]) listener(next);
   }
 
+  /**
+   * Change the chats menu's rows where they are now, for everyone following
+   * them. A menu changes its rows only here or with a whole read, never by
+   * copying what it last drew: that could be older than a read that just landed.
+   */
+  function updateSessions(
+    workspaceId: string,
+    update: (current: PinnedSessionLists<Session>) => PinnedSessionLists<Session>,
+  ): void {
+    const current = lists.get(workspaceId)?.sessions;
+    if (!current) return;
+    const sessions = update(current);
+    if (sessions !== current) rememberLists(workspaceId, { sessions });
+  }
+
   /** Follow a workspace's cached lists as they change; returns the unsubscribe. */
   function subscribeLists(workspaceId: string, listener: (next: Lists) => void): () => void {
     const set = listeners.get(workspaceId) ?? new Set();
@@ -100,6 +115,7 @@ export function createSessionListCache(storage?: NativePersistenceAdapter) {
     },
     cachedLists,
     rememberLists,
+    updateSessions,
     subscribeLists,
     cachedProjectPages,
     rememberProjectPages,

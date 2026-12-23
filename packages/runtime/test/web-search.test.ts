@@ -392,6 +392,35 @@ describe("provider HTTP failures", () => {
     );
   });
 
+  test("a response body that stalls or drops is retryable, so the next provider is tried", async () => {
+    const started = new TextEncoder().encode('{"results":[');
+    const answering = (pull: (stream: ReadableStreamDefaultController) => void) =>
+      createWebSearchProvider({
+        endpoint: endpoint("brave"),
+        fetch: (async (_: unknown, init?: RequestInit) =>
+          new Response(
+            new ReadableStream({
+              start(stream) {
+                stream.enqueue(started);
+                init?.signal?.addEventListener("abort", () => stream.error(init.signal!.reason));
+                pull(stream);
+              },
+            }),
+          )) as unknown as typeof fetch,
+        timeoutMs: 20,
+      });
+    for (const provider of [
+      answering(() => {}),
+      answering((stream) => setTimeout(() => stream.error(new Error("ECONNRESET")), 1)),
+    ]) {
+      const error = await provider
+        .search({ query: "q", maxResults: 1 })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(WebSearchProviderError);
+      expect((error as WebSearchProviderError).retryable).toBe(true);
+    }
+  });
+
   test("oversized responses are refused", async () => {
     const big = createWebSearchProvider({
       endpoint: endpoint("tinyfish"),
