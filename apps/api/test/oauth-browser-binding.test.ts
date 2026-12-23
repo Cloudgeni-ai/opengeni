@@ -21,6 +21,7 @@ import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-h
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
+import { answerPublicDns } from "@opengeni/testing/public-dns";
 import { testSettings } from "@opengeni/testing/settings";
 import type { Hono } from "hono";
 
@@ -29,6 +30,8 @@ import {
   OAUTH_BROWSER_BINDING_COOKIE,
   OAUTH_BROWSER_BINDING_SECURE_COOKIE,
 } from "../src/integrations/oauth-browser-binding";
+
+answerPublicDns("graph.microsoft.com", "login.microsoftonline.com");
 
 // CASA 3.2.2: an integration OAuth state is bound to the browser, or the
 // signed-in person, that started it. These cases start from a real managed
