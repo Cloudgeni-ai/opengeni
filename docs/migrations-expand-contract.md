@@ -387,6 +387,14 @@ activity_scopes.retry_after and activity_dirty_hours before judging latency.
 The worker seeds existing workspaces by primary key after DDL commits. A
 failed replacement rolls back before the worker records a per-workspace
 cooldown; all affected intervals still use source data.
+The Knowledge search window prune routine,
+`opengeni_private.prune_knowledge_search_windows_v1(integer)`, is registered and
+deferred the same way before anything creates it, and the control worker's sweep
+ships with it, dormant: it checks the grant on every tick, because a migration
+grants it, and a rolled-back provisioner revokes it, under a running worker. A
+later migration creates the window table and the routine and grants it, once
+production and the pin contain the registration; another release after that
+writes windows.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
 2036 created the six workspace archive retirement definers withheld and 2081

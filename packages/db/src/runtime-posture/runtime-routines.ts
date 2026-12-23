@@ -82,7 +82,9 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * shared values no session names any more (1991), and the sandbox reaper's
  * workspace archive retirement: recording a listing page's unreferenced
  * archives in the quarantine ledger, the workspaces with rows due, claiming
- * and settling a deletion, pruning tombstones and the ledger summary (2036).
+ * and settling a deletion, pruning tombstones and the ledger summary (2036),
+ * and the control worker's sweep of expired Knowledge search windows, named
+ * here before a migration creates it so no older provisioner can grant it.
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -153,6 +155,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
   "prune_sandbox_archive_retirements_v1(bigint, integer)",
   "sandbox_archive_retirement_summary_v1(bigint, integer)",
+  "prune_knowledge_search_windows_v1(integer)",
 ] as const;
 
 /**
@@ -224,6 +227,10 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * them (retirement itself stays off by default).
  * 2111 withholds the check of which subscription pools may run out and the
  * notice about one; until both are granted, nobody is told.
+ * The Knowledge search window sweep is withheld before it exists: a later
+ * migration creates it with opengeni_private.knowledge_search_windows, and
+ * until a later one grants it, the control worker's sweep reports itself
+ * unavailable and deletes nothing.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -241,6 +248,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+  "prune_knowledge_search_windows_v1(integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -529,4 +537,5 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "sandbox_archive_retirement_summary_v1(bigint, integer)": [
     "opengeni_private.sandbox_archive_retirements",
   ],
+  "prune_knowledge_search_windows_v1(integer)": ["opengeni_private.knowledge_search_windows"],
 };
