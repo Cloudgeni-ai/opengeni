@@ -408,7 +408,8 @@ function ChoiceRow(props: {
       style={({ pressed }) => ({
         minHeight: 48,
         flexDirection: "row",
-        alignItems: "center",
+        // Side by side under their pictures, the names stay on one line.
+        alignItems: boxed ? "center" : "flex-start",
         gap: 10,
         ...(boxed
           ? {
