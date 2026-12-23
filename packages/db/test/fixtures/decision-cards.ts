@@ -33,7 +33,9 @@ export async function decisionCardFixture(
     insert into managed_accounts (name) values ('Cards') returning id`;
   const workspace = async (name: string) => {
     const [row] = await admin<{ id: string }[]>`
-      insert into workspaces (account_id, name) values (${account!.id}, ${name}) returning id`;
+      insert into workspaces (account_id, name, settings)
+      values (${account!.id}, ${name}, ${admin.json({ decisionCardsEnabled: true })})
+      returning id`;
     await admin`
       insert into workspace_inference_controls (workspace_id, account_id)
       values (${row!.id}, ${account!.id})`;

@@ -131,7 +131,8 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat();
-    const { cardId } = await post(session.id, "Ship 2.4 now?");
+    const { cardId, alerted } = await post(session.id, "Ship 2.4 now?");
+    expect(alerted).toEqual([]);
     expect(await pushes(cardId)).toEqual([]);
     await owned!.admin.unsafe(`grant execute on function ${SYNC} to opengeni_app`);
   });
@@ -162,6 +163,52 @@ describe("the phone alert", () => {
         collapseKey: `card:${cardId}`,
       }),
     ]);
+    expect(await pushes(cardId)).toEqual([]);
+  });
+
+  test("is told of only when a phone of theirs has it coming", async () => {
+    const ada = await signedInOnPhone();
+    const { scope, bea, chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
+    const session = await chat();
+    const asksBoth = await post(session.id, "both", { deciders: [ada, bea] });
+    // Bea has no phone set up.
+    expect(asksBoth).toMatchObject({ alerted: [ada] });
+    expect(new Set(asksBoth.first)).toEqual(new Set([ada, bea]));
+    // Below the first card it alerts nobody.
+    expect((await post(session.id, "below")).alerted).toEqual([]);
+    // One that returns later isn't on its way now.
+    await updateDecisionCardPlace(app.db, {
+      ...scope,
+      cardId: asksBoth.cardId,
+      subjectId: ada,
+      awayUntil: new Date(Date.now() + 3_600_000),
+    });
+    const again = await post(session.id, "both", {
+      cardId: asksBoth.cardId,
+      replaces: asksBoth.revision,
+      deciders: [ada, bea],
+    });
+    expect(again.alerted).toEqual([]);
+  });
+
+  test("says what the card says now when it was corrected before it left", async () => {
+    const ada = await signedInOnPhone();
+    const { chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
+    const session = await chat();
+    const { cardId, revision } = await post(session.id, "Ship 2.3 now?");
+    const corrected = await post(session.id, "Ship 2.3 now?", {
+      cardId,
+      replaces: revision,
+      draft: decisionCardDraft("Ship 2.4 now?"),
+    });
+    expect(corrected.alerted).toEqual([ada]);
+    expect((await pushes(cardId)).map((payload) => payload.title)).toEqual(["Ship 2.4 now?"]);
+    // Once it left, a later correction stays quiet.
+    await post(session.id, "Ship 2.3 now?", {
+      cardId,
+      replaces: revision + 1,
+      draft: decisionCardDraft("Ship 2.5 now?"),
+    });
     expect(await pushes(cardId)).toEqual([]);
   });
 

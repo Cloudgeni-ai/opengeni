@@ -1,4 +1,5 @@
 export {
+  DecisionCardAnswerIdError,
   DecisionCardConflictError,
   DecisionCardNotFoundError,
   DecisionCardPlaceError,
@@ -9,13 +10,17 @@ export {
   type DecisionCardKeeper,
   type DecisionCardPlaceRow,
   type DecisionCardRow,
+  type DecisionStackEntry,
   type PlacedDecisionCardRow,
+  decisionCardAlertStands,
   decisionCardChatAudience,
   getDecisionCard,
   getDecisionCardKeeper,
+  getSessionDecisionCard,
   listDecisionCardPlaces,
   listSessionDecisionCards,
   listWorkspacesWithDecisionCards,
+  readDecisionStack,
   readPlacedDecisionCards,
   setDecisionCardKeeper,
 } from "./read";
@@ -29,4 +34,5 @@ export {
   updateDecisionCardPlace,
   updateDecisionCardPlaceInTransaction,
   withdrawDecisionCardInTransaction,
+  writeDecisionCardForAttempt,
 } from "./write";

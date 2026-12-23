@@ -265,6 +265,21 @@ describe("app actions in an ordinary chat end to end", () => {
       await shared.admin`
         select id from organization_membership_invitations where account_id = ${organizationId}`;
 
+    // Their decision cards are neither read nor answered this way.
+    for (const id of [
+      "listDecisionCards",
+      "answerDecisionCard",
+      "GET /v1/decision-cards",
+      "POST /v1/workspaces/:workspaceId/decision-cards/:cardId/answers",
+    ]) {
+      const cards = await call({
+        id,
+        pathParameters: { workspaceId, cardId: crypto.randomUUID() },
+        body: { answerId: crypto.randomUUID(), revision: 1, answer: "yes" },
+      });
+      expect([id, cards.isError]).toEqual([id, true]);
+    }
+
     // A change nobody confirmed never runs, even when called directly.
     const unconfirmed = await call(invite);
     expect(unconfirmed.isError).toBe(true);

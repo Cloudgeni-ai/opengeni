@@ -16,11 +16,15 @@ import {
   decisionCardLabels,
   presentDecisionCard,
   requireAccessContext,
+  SessionAuthorizationDeniedError,
+  SessionAuthorizationUnavailableError,
   requireAccessGrant,
   requireAccessGrantAuthorization,
+  requireSessionAuthorization,
   requireSessionAuthorizations,
 } from "@opengeni/core";
 import {
+  DecisionCardAnswerIdError,
   DecisionCardConflictError,
   DecisionCardNotFoundError,
   DecisionCardPlaceError,
@@ -38,7 +42,7 @@ import { HTTPException } from "hono/http-exception";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
 import { parseRequestBody } from "../http/request-body";
 import { personAccounts, readableWorkspaces, requirePerson } from "./person-scope";
-import { commandConflictResponse } from "./sessions/http-responses";
+import { commandConflictResponse, sessionAuthorizationHttpError } from "./sessions/http-responses";
 
 /** Only the cards whose chat the person may open, asking a host that decides that too. */
 async function openableCards(
@@ -64,6 +68,29 @@ async function openableCards(
     });
   }
   return cards.filter((card) => openable.has(card.sessionId));
+}
+
+/**
+ * The card's chat must be open to the person, asking a host that decides that
+ * too, before anything of the card is changed or shown. Otherwise the card is
+ * not found.
+ */
+async function requireOpenCard(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+  card: { workspaceId: string; cardId: string; subjectId: string },
+  /** What the person does in the chat, besides reading it. */
+  operation?: "session.append",
+): Promise<void> {
+  const found = await getDecisionCard(deps.db, card);
+  if (!found) throw new DecisionCardNotFoundError();
+  for (const each of ["session.read" as const, ...(operation ? [operation] : [])]) {
+    await requireSessionAuthorization(deps, grant, {
+      sessionId: found.sessionId,
+      operation: each,
+      surface: "http",
+    });
+  }
 }
 
 async function presentOne(deps: ApiRouteDeps, card: PlacedDecisionCardRow): Promise<DecisionCard> {
@@ -114,6 +141,7 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
     await requireAiProcessingConsent(c, deps);
     const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
     const workspaceId = c.req.param("workspaceId");
+    const cardId = c.req.param("cardId");
     const authorization = await requireAccessGrantAuthorization(
       c,
       deps,
@@ -126,9 +154,15 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
       { status: 422, message: "Invalid answer" },
     );
     try {
+      await requireOpenCard(
+        deps,
+        authorization.grant,
+        { workspaceId, cardId, subjectId },
+        "session.append",
+      );
       const card = await answerDecisionCard(deps, authorization, {
         workspaceId,
-        cardId: c.req.param("cardId"),
+        cardId,
         request,
       });
       return c.json(await presentOne(deps, card));
@@ -153,6 +187,7 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
       throw new HTTPException(422, { message: "Choose a time in the future" });
     }
     try {
+      await requireOpenCard(deps, grant, { workspaceId, cardId, subjectId });
       await updateDecisionCardPlace(deps.db, {
         accountId: grant.accountId,
         workspaceId,
@@ -214,8 +249,17 @@ async function cardErrorResponse(
   error: unknown,
   person: { workspaceId: string; subjectId: string },
 ): Promise<Response> {
-  if (error instanceof DecisionCardNotFoundError) {
-    throw new HTTPException(404, { message: error.message });
+  if (
+    error instanceof DecisionCardNotFoundError ||
+    error instanceof SessionAuthorizationDeniedError
+  ) {
+    throw new HTTPException(404, { message: new DecisionCardNotFoundError().message });
+  }
+  if (error instanceof SessionAuthorizationUnavailableError) {
+    throw sessionAuthorizationHttpError(error);
+  }
+  if (error instanceof DecisionCardAnswerIdError) {
+    return c.json({ code: "DECISION_CARD_ANSWER_ID_USED", message: error.message }, 409);
   }
   if (error instanceof DecisionCardPlaceError) {
     throw new HTTPException(422, { message: error.message });
