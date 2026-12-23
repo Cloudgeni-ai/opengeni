@@ -360,6 +360,105 @@ async function insertKnowledge(
     })}, '{}')`;
 }
 
+/** Two entries that point at each other, so neither can go first. */
+async function insertLinkedKnowledge(
+  tx: postgres.TransactionSql,
+  on: Fixture,
+  owner: { workspace: string } | { subject: string },
+): Promise<Record<string, Row>> {
+  const [entry, linked, revision, back, batch] = [uuid(), uuid(), uuid(), uuid(), uuid()];
+  const subject = "subject" in owner ? owner.subject : null;
+  const workspace = "workspace" in owner ? owner.workspace : null;
+  await tx`insert into knowledge_review_batches (id, account_id, origin_workspace_id, owner_key)
+    values (${batch}, ${on.account}, ${on.shared},
+      ${subject ? `personal:${subject}` : `workspace:${workspace}`})`;
+  for (const id of [entry, linked])
+    await tx`insert into knowledge_entries (id, account_id, origin_workspace_id, scope,
+        scope_workspace_id, scope_subject_id)
+      values (${id}, ${on.account}, ${on.shared}, ${subject ? "personal" : "workspace"},
+        ${workspace}, ${subject})`;
+  await tx`insert into knowledge_entry_revisions (id, account_id, entry_id, number, body, actor,
+      review_batch_id)
+    values (${revision}, ${on.account}, ${entry}, 1, '{"kind":"note"}', '{}', ${batch}),
+      (${back}, ${on.account}, ${linked}, 1, '{"kind":"group"}', '{}', null)`;
+  await tx`insert into knowledge_entry_revisions (account_id, entry_id, number, body, actor,
+      previous_revision_id)
+    values (${on.account}, ${linked}, 2, '{"kind":"group"}', '{}', ${back})`;
+  await tx`update knowledge_entries set version = 1, published_revision_id = ${revision},
+      latest_revision_id = ${revision} where id = ${entry}`;
+  await tx`insert into knowledge_entry_links (account_id, entry_id, revision_id, ordinal,
+      target_entry_id, target_revision_id, relation)
+    values (${on.account}, ${entry}, ${revision}, 0, ${linked}, ${back}, 'evidence'),
+      (${on.account}, ${linked}, ${back}, 0, ${entry}, null, 'related_to')`;
+  await tx`insert into knowledge_entry_operations (account_id, origin_workspace_id, operation_id,
+      entry_id, actor, request_hash, receipt)
+    values (${on.account}, ${on.shared}, ${uuid()}, ${entry}, '{}', 'hash', '{}')`;
+  return {
+    "Knowledge entry": ["knowledge_entries", entry],
+    "Knowledge entry another one links to": ["knowledge_entries", linked],
+    "Knowledge revision": ["knowledge_entry_revisions", revision],
+    ...(subject ? { "Knowledge review batch": ["knowledge_review_batches", batch] } : {}),
+  };
+}
+
+/** What only this person can read, with the instructions they have in each workspace. */
+async function insertOwn(
+  tx: postgres.TransactionSql,
+  on: Fixture,
+  subject: string,
+  workspaces: string[] = [on.shared],
+): Promise<Record<string, Row>> {
+  const knowledge = await insertLinkedKnowledge(tx, on, { subject });
+  const [skill, text, facet, installation] = [uuid(), uuid(), uuid(), uuid()];
+  await tx`insert into preference_registry_preferences (id, account_id, stable_key, scope,
+      scope_subject_id, status, activation_version, active_revision_id, active_revision,
+      active_content_hash, created_by_subject_id)
+    values (${skill}, ${on.account}, ${`skill-${skill}`}, 'user', ${subject}, 'active', 1, ${text},
+      1, encode(sha256('Mine'), 'hex'), ${subject})`;
+  await tx`insert into preference_registry_revisions (id, account_id, preference_id, revision, title,
+      description, content, content_hash, conflict_strategy, provenance_source, trust,
+      created_by_subject_id)
+    values (${text}, ${on.account}, ${skill}, 1, 'Mine', 'Mine', 'Mine',
+      encode(sha256('Mine'), 'hex'), 'override', 'human', 'personal', ${subject})`;
+  await tx`insert into preference_registry_events (account_id, preference_id, type, version,
+      new_revision_id, actor_subject_id, reason)
+    values (${on.account}, ${skill}, 'activated', 1, ${text}, ${subject}, 'Saved')`;
+  await tx`insert into skill_source_bindings (account_id, workspace_id, plugin_id, facet_key,
+      preference_id, skill_facet_id)
+    values (${on.account}, ${on.shared}, ${uuid()}, 'skill', ${skill}, ${facet})`;
+  await tx`insert into capability_facet_installations (id, account_id, workspace_id,
+      plugin_installation_id, facet_id)
+    values (${installation}, ${on.account}, ${on.shared}, ${uuid()}, ${facet})`;
+  await tx`insert into capability_component_owners (account_id, workspace_id,
+      facet_installation_id, owner_kind, owner_id)
+    values (${on.account}, ${on.shared}, ${installation}, 'direct', 'person')`;
+
+  const settings = uuid();
+  await tx`insert into agent_learning_revisions (id, account_id, origin_workspace_id, owner_key,
+      subject_id, context_key, version, settings, operation_id, request_hash, actor_subject_id)
+    values (${settings}, ${on.account}, ${on.shared}, ${`personal:${subject}`}, ${subject},
+      'chat', ${workspaces.length + 1}, '{}',
+      ${uuid()}, 'hash', ${subject})`;
+  const rows: Record<string, Row> = {
+    ...knowledge,
+    Skill: ["preference_registry_preferences", skill],
+    "Skill text": ["preference_registry_revisions", text],
+    "Skill installation": ["capability_facet_installations", installation],
+    "learning settings": ["agent_learning_revisions", settings],
+  };
+  for (const [index, workspace] of workspaces.entries()) {
+    const id = uuid();
+    await tx`insert into personal_instruction_revisions (id, account_id, workspace_id, subject_id,
+        content, source, status)
+      values (${id}, ${on.account}, ${workspace}, ${subject}, 'Be brief', 'human', 'applied')`;
+    await tx`insert into personal_instruction_heads (account_id, workspace_id, subject_id,
+        revision_id, version)
+      values (${on.account}, ${workspace}, ${subject}, ${id}, 1)`;
+    rows[`instructions ${index}`] = ["personal_instruction_revisions", id];
+  }
+  return rows;
+}
+
 const attachment = (file: string) => [{ kind: "file", fileId: file }];
 const avatar = (file: string) => ({ kind: "image", artifactId: file });
 
@@ -823,6 +922,31 @@ for (const posture of ownerPostures)
               ${tx.json(attachment(own.id))})`;
           await insertKnowledge(tx, on, on.member, own.id);
 
+          // What only one person can read, and the same of others.
+          Object.assign(gone, await insertLinkedKnowledge(tx, on, { workspace: on.personal }));
+          const label = (whose: string, rows: Record<string, Row>) =>
+            Object.fromEntries(
+              Object.entries(rows).map(([name, row]) => [`${whose} ${name}`, row]),
+            );
+          const mine = await insertOwn(tx, on, on.member, [on.personal, on.shared, second.shared]);
+          Object.assign(gone, label("the member's", mine));
+          Object.assign(
+            kept,
+            label("a colleague's", await insertOwn(tx, on, on.colleague, [on.shared])),
+            label(
+              "the member's, in another organization,",
+              await insertOwn(tx, { ...on, account: uuid(), shared: uuid() }, on.member),
+            ),
+          );
+          // A Skill of the member's own whose source the workspace has as part of a plugin.
+          const plugin = await insertOwn(tx, on, on.member, []);
+          const { "Skill installation": shared, ...rest } = plugin;
+          Object.assign(gone, label("the member's second", rest));
+          kept["installation a plugin has too"] = shared!;
+          await tx`insert into capability_component_owners (account_id, workspace_id,
+              facet_installation_id, owner_kind, owner_id)
+            values (${on.account}, ${on.shared}, ${shared![1]}, 'plugin', 'plugin')`;
+
           // What the member connected or set up.
           connection = await insertConnection(tx, on, "member");
           await insertTurnWithConnection(tx, on, sharedChat, connection);
@@ -864,10 +988,14 @@ for (const posture of ownerPostures)
           rigs: 1,
           connectedMachinesTombstoned: 1,
           subscriptionConnections: 2,
+          knowledge: 5,
+          skills: 2,
+          instructions: 3,
+          learningSettings: 2,
           files: 9,
           personalWorkspaces: 1,
         });
-        expect(shown!.resourceCount).toBe(39 + 2 + 2 + 1 + 1 + 2);
+        expect(shown!.resourceCount).toBe(39 + 2 + 2 + 1 + 1 + 2 + 12);
         expect([
           shown!.objectCount,
           result.claimed.objectCount,
@@ -922,13 +1050,27 @@ for (const posture of ownerPostures)
           ])
           .filter(([, rows]) => rows !== 0);
         expect(Object.fromEntries(outside)).toEqual({
+          agent_learning_revisions: 2,
+          capability_component_owners: 1,
+          capability_facet_installations: 1,
           connections: 2,
           documents: 37,
           enrollments: 1,
           files: 3,
+          knowledge_entries: 5,
+          knowledge_entry_links: 6,
+          knowledge_entry_operations: 3,
+          knowledge_entry_revisions: 10,
+          knowledge_review_batches: 2,
           "opengeni_private.usage_allowance_membership_changes": 1,
           organization_user_resource_authorities: 43,
+          personal_instruction_heads: 2,
+          personal_instruction_revisions: 2,
+          preference_registry_events: 2,
+          preference_registry_preferences: 2,
+          preference_registry_revisions: 2,
           rigs: 1,
+          skill_source_bindings: 2,
           subscription_connections: 2,
           turn_connection_authority_snapshots: 1,
           vaults: 2,
@@ -940,6 +1082,8 @@ for (const posture of ownerPostures)
         expect(naming.sort()).toEqual([
           // The colleague's private file, seeded above.
           "files",
+          // Which changes were proposed together: ids only.
+          "knowledge_review_batches",
           "opengeni_private.insights_usage_attr_changes",
           "opengeni_private.session_archive_object_deletions",
           "organization_membership_operation_receipts",
@@ -955,12 +1099,20 @@ for (const posture of ownerPostures)
         await seed(async (tx) => {
           await insertRig(tx, on, true);
           await insertFile(tx, on, on.personal);
+          await insertOwn(tx, on, on.member);
         });
         expect(await documentedLeftovers(on)).toEqual([
           {
             ...documented,
             personal_workspace_id: on.personal,
-            left_behind: { files: 1, rigs: 1 },
+            left_behind: {
+              files: 1,
+              rigs: 1,
+              knowledge: 2,
+              skills: 1,
+              instructions: 1,
+              learningSettings: 1,
+            },
           },
         ] as never);
         // The access the routines opened is closed again.
@@ -1119,28 +1271,88 @@ for (const posture of ownerPostures)
             ["files", shared.id],
             ["documents", await insertDocument(tx, on, on.shared, shared.id, "member")],
             ["connections", (await insertConnection(tx, on, "member")).id],
+            ...Object.values(await insertOwn(tx, on, on.member)),
           );
         });
         const error = await failure(completeOrganizationRetentionDeletion(client.db, first.scope));
         expect(error?.message).toBe(
-          'retention deletion left: {"files": 2, "documents": 1, "connections": 1}',
+          'retention deletion left: {"files": 2, "skills": 1, "documents": 1, "knowledge": 2, "connections": 1, "instructions": 1, "learningSettings": 1}',
         );
         expect(error?.constraint_name).toBe("retention_deletion_incomplete");
         await failOrganizationRetentionDeletion(client.db, {
           ...first.scope,
           reasonCode: "retention_deletion_incomplete",
         });
-        expect(await preview(on)).toMatchObject({ resourceCount: 2, objectCount: 2 });
+        expect(await preview(on)).toMatchObject({ resourceCount: 7, objectCount: 2 });
         const { claimed, finalized, erased, completed } = await deleteAll(on);
         expect(claimed).toMatchObject({ objectCount: 3, deletedObjectCount: 1 });
         expect(erased.sort()).toEqual([left.key, shared.key].sort());
         // Both runs together.
         expect(finalized).toMatchObject({
           objectCount: 3,
-          deletedResources: { files: 3, documents: 1, connections: 1, personalWorkspaces: 1 },
+          deletedResources: {
+            files: 3,
+            documents: 1,
+            connections: 1,
+            personalWorkspaces: 1,
+            knowledge: 2,
+            skills: 1,
+            instructions: 1,
+            learningSettings: 1,
+          },
         });
         expect(completed.outcome).toBe("completed");
         for (const row of rows) expect([row, await exists(row)]).toEqual([row, false]);
+      });
+    }, 180_000);
+
+    test("keeps every other history of learning settings closed", async () => {
+      await underOwnerPosture(database, posture, async (client) => {
+        const on = await provision(client);
+        let mine: Row = ["agent_learning_revisions", ""];
+        await seed(async (tx) => {
+          mine = (await insertOwn(tx, on, on.member))["learning settings"]!;
+        });
+        // As whom, for which person and in which organization.
+        const refusal = async (role: string, subject: string, account = on.account) =>
+          (
+            await failure(
+              database.admin.begin(async (tx) => {
+                await tx.unsafe(`set local role "${role}"`);
+                await tx`select set_config('opengeni.account_id', ${account}, true),
+                  set_config('opengeni.retention_delete_subject', ${subject}, true)`;
+                const gone = await tx`delete from agent_learning_revisions
+                  where id = ${mine[1]} returning id`;
+                throw new Error(`deleted ${gone.length}`);
+              }),
+            )
+          )?.message;
+        const closed = "Knowledge history is immutable";
+        expect(await refusal(database.ownerRole, on.member)).toBe("deleted 1");
+        expect(await refusal(database.ownerRole, "")).toBe(closed);
+        expect(await refusal(database.ownerRole, on.colleague)).toBe(closed);
+        expect(await refusal(database.ownerRole, on.member, uuid())).toBe(
+          posture === "bypassrls" ? closed : "deleted 0",
+        );
+        // Another role that may delete the row is not the table's owner.
+        const [other] = await database.admin<{ name: string }[]>`select session_user as name`;
+        expect(await refusal(other!.name, on.member)).toBe(closed);
+        expect(await refusal(new URL(database.appUrl).username, on.member)).not.toStartWith(
+          "deleted 1",
+        );
+        expect(await exists(mine)).toBe(true);
+
+        // The deletion opens both, and closes them before it returns.
+        await offboard(on);
+        const { scope } = await claim(on);
+        const open = await client.db.transaction(async (tx) => {
+          await finalizeOrganizationRetentionDeletion(tx as unknown as typeof client.db, scope);
+          return await tx.execute(sql`select
+            coalesce(current_setting('opengeni.retention_delete_subject', true), '') as subject,
+            coalesce(current_setting('opengeni.skill_remove_head', true), '') as skill`);
+        });
+        expect([...open]).toEqual([{ subject: "", skill: "" }]);
+        expect(await exists(mine)).toBe(false);
       });
     }, 180_000);
 

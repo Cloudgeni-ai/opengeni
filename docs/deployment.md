@@ -137,11 +137,11 @@ No rows means there is nothing to do. Otherwise, by `status`:
 - `revoked`: no command reaches these chats. Don't give the owner `BYPASSRLS`;
   report the result to the maintainers.
 
-## Deletion after the retention period (2124, 2125)
+## Deletion after the retention period (2124, 2125, 2171)
 
-Both migrations are rolling and need no configuration. `2124` builds an index
-concurrently; `2125` replaces the retention routines. The previous release can
-run the sweep on the new schema.
+The migrations are rolling and need no configuration. `2124` builds an index
+concurrently; `2125` and `2171` replace the retention routines. The previous
+release can run the sweep on the new schema.
 
 Before 2125, `bun run db:sweep-organization-retention` could report a deletion
 as completed and leave rows and stored files behind, mainly when the database
@@ -182,7 +182,9 @@ where deletion.state = 'completed';
 rollback;
 ```
 
-`left_behind` is empty when no rows are left. For stored files, list these
+`left_behind` is empty when no rows are left. A deletion completed before 2171
+left `knowledge`, `skills`, `instructions` and `learningSettings`: what only the
+member could read, which nobody else can open. For stored files, list these
 prefixes in the configured bucket for each `personal_workspace_id`; all of them
 should be empty:
 
