@@ -19,6 +19,14 @@ import { Icon, type NativeIconName } from "../timeline/icon";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "../timeline/theme";
 import type { NativeVoiceInput } from "../voice-input";
 
+/** A filled control's edge: in the dark theme its fill alone barely shows on a card. */
+function tileEdge(theme: ReturnType<typeof useNativeTimelineTheme>): ViewStyle {
+  return {
+    borderWidth: 1,
+    borderColor: theme.scheme === "dark" ? theme.colors.border : "transparent",
+  };
+}
+
 export type DecisionCardPanel = "none" | "write" | "speak" | "later";
 
 /** A 48 pt button of the card. Two share a line; long labels wrap inside. */
@@ -219,6 +227,7 @@ function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterP
             paddingRight: 6,
             borderRadius: 24,
             backgroundColor: c["surface-2"],
+            ...tileEdge(theme),
           }}
         >
           {/* Beside the microphone, not around it: a screen reader reaches both. */}
@@ -309,6 +318,7 @@ function LaterPanel({ card, onMove, onPanel }: DecisionCardFooterProps) {
               paddingVertical: 8,
               borderRadius: 12,
               backgroundColor: pressed ? c["surface-3"] : c["surface-2"],
+              ...tileEdge(theme),
             })}
           >
             <Text style={{ ...fontStyle(theme, 500), fontSize: 15, lineHeight: 20, color: c.fg }}>
@@ -334,6 +344,7 @@ function LaterPanel({ card, onMove, onPanel }: DecisionCardFooterProps) {
           paddingHorizontal: 14,
           borderRadius: 12,
           backgroundColor: pressed ? c["surface-3"] : c["surface-2"],
+          ...tileEdge(theme),
         })}
       >
         <Text

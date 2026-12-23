@@ -724,6 +724,12 @@ export function decisionCardWay(move: DecisionCardMove): DecisionCardWay {
 
 /** How far a card is dragged before letting go answers it. */
 export const DECISION_CARD_SWIPE_ANSWERS = 96;
+/**
+ * While a card is dragged, who asks fades out by the first distance and the
+ * answer comes in from there to the second, so the two never overlap.
+ */
+export const DECISION_CARD_SWIPE_NAME_GONE = 22;
+export const DECISION_CARD_SWIPE_ANSWER_SHOWN = 52;
 /** A quick flick answers earlier: this far, and this fast (points per ms). */
 const FLICK_DISTANCE = 36;
 const FLICK_SPEED = 0.55;
