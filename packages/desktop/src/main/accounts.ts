@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import { normalizeServerUrl, type AppLinkAccount } from "@opengeni/sdk/app-links";
@@ -89,18 +98,40 @@ const TOKENS_DIR = "credentials";
 
 /**
  * `flush` waits until the data is on disk, so losing power can't leave an empty
- * file. `beforeReplace` runs once the new data is safely written.
+ * file. With `keepOld`, the file it replaces stays as a copy with that name.
  */
-function writeAtomic(
-  path: string,
-  data: string | Buffer,
-  flush: boolean,
-  beforeReplace?: () => void,
-): void {
+function writeAtomic(path: string, data: string | Buffer, flush: boolean, keepOld?: string): void {
   const temporary = `${path}.${process.pid}.tmp`;
   writeFileSync(temporary, data, { mode: 0o600, flush });
-  beforeReplace?.();
-  renameSync(temporary, path);
+  const kept = keepOld !== undefined && setAside(path, keepOld);
+  try {
+    renameSync(temporary, path);
+  } catch (caught) {
+    if (kept) {
+      // Nothing was replaced, so the old file goes back to having only its own name.
+      if (existsSync(path)) rmSync(keepOld, { force: true });
+      else renameSync(keepOld, path);
+    }
+    throw caught;
+  }
+}
+
+/** Keep the file under another name too; false when it is gone. Throws when it can't be kept. */
+function setAside(path: string, copy: string): boolean {
+  try {
+    // A second name for the same file: a crash before it is replaced loses nothing.
+    linkSync(path, copy);
+    return true;
+  } catch {
+    // Not every disk has links.
+  }
+  try {
+    renameSync(path, copy);
+    return true;
+  } catch (caught) {
+    if ((caught as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw caught;
+  }
 }
 
 function isStoredAccount(value: unknown): value is StoredAccount {
@@ -124,6 +155,10 @@ export class AccountStore {
   private state: AccountsState;
   /** Files that exist but couldn't be read (in full): set aside, never overwritten. */
   private readonly unread = new Set<string>();
+  /** Whether `accounts.json` was read in full or saved since the app started. */
+  private listed: boolean;
+  /** Accounts removed since the app started, which no file may bring back. */
+  private readonly removed = new Set<string>();
 
   constructor(
     private readonly directory: string,
@@ -132,10 +167,11 @@ export class AccountStore {
     mkdirSync(join(directory, TOKENS_DIR), { recursive: true, mode: 0o700 });
     const saved = this.read(INDEX_FILE);
     const backup = this.read(BACKUP_FILE);
+    this.listed = saved !== null && !this.unread.has(INDEX_FILE);
     this.state = this.complete(saved, backup) ?? { accounts: [], activeId: null };
     // The first launch of a version that keeps the backup, or one after an older version ran.
     // Never from a list that was only partly understood: the backup may know more.
-    if (saved && !this.unread.has(INDEX_FILE) && signIns(saved) !== signIns(backup)) this.backUp();
+    if (this.listed && signIns(saved) !== signIns(backup)) this.backUp();
   }
 
   snapshot(): AccountsState {
@@ -158,7 +194,8 @@ export class AccountStore {
     if (id !== null && !this.get(id)) return;
     if (id === this.state.activeId) return;
     this.state.activeId = id;
-    this.write();
+    // The backup too, so the app reopens with this account when the list can't be read.
+    this.writeSignIns();
   }
 
   /**
@@ -210,6 +247,7 @@ export class AccountStore {
   remove(id: string): void {
     this.readAgain();
     rmSync(this.tokenPath(id), { force: true });
+    this.removed.add(id);
     this.state.accounts = this.state.accounts.filter((account) => account.id !== id);
     if (this.state.activeId === id) this.state.activeId = this.state.accounts[0]?.id ?? null;
     this.writeSignIns();
@@ -262,8 +300,8 @@ export class AccountStore {
 
   /**
    * The list, or the backup when it can't be read. A list that was only partly
-   * understood gets the accounts it lacks from the backup, except those that
-   * signed out since: their credential is gone.
+   * understood gets the accounts it lacks from the backup. An account whose
+   * credential is gone signed out after the backup was made and stays out.
    */
   private complete(
     saved: AccountsState | null,
@@ -271,12 +309,11 @@ export class AccountStore {
   ): AccountsState | null {
     const known = saved ?? backup;
     if (!known) return null;
-    const accounts = [...known.accounts];
-    if (saved && backup && this.unread.has(INDEX_FILE)) {
+    const accounts = (saved?.accounts ?? []).filter(({ id }) => !this.removed.has(id));
+    if (backup && (!saved || this.unread.has(INDEX_FILE))) {
       for (const account of backup.accounts) {
-        if (!accounts.some(({ id }) => id === account.id) && this.hasToken(account.id)) {
-          accounts.push(account);
-        }
+        if (accounts.some(({ id }) => id === account.id) || this.removed.has(account.id)) continue;
+        if (this.hasToken(account.id)) accounts.push(account);
       }
     }
     const activeId = accounts.some(({ id }) => id === known.activeId)
@@ -285,26 +322,39 @@ export class AccountStore {
     return { accounts, activeId };
   }
 
+  /** False only when the credential is certainly gone, not when it can't be read right now. */
   private hasToken(id: string): boolean {
     try {
-      return existsSync(this.tokenPath(id));
-    } catch {
-      return false;
+      statSync(this.tokenPath(id));
+      return true;
+    } catch (caught) {
+      const { code } = caught as NodeJS.ErrnoException;
+      return code !== undefined && code !== "ENOENT";
     }
   }
 
-  /** Before a change: files that were only locked while the app started can be read by now. */
+  /**
+   * Before a change: files that were only locked while the app started can be
+   * read by now. The account on screen stays the active one.
+   */
   private readAgain(): void {
-    if (!this.unread.has(INDEX_FILE)) return;
+    if (this.listed) return;
     const backupUnread = this.unread.has(BACKUP_FILE);
     const saved = this.read(INDEX_FILE);
     if (!saved && !backupUnread) return;
-    this.state = this.complete(saved, this.read(BACKUP_FILE)) ?? this.state;
+    const found = this.complete(saved, this.read(BACKUP_FILE));
+    if (!found) return;
+    const shown = found.accounts.find(({ id }) => id === this.state.activeId);
+    this.state = shown ? { ...found, activeId: shown.id } : found;
   }
 
-  /** Written on every page change, which shouldn't wait for the disk. */
+  /**
+   * Written on every page change, which shouldn't wait for the disk, except the
+   * first time after the list couldn't be read.
+   */
   private write(): void {
-    this.save(INDEX_FILE, false);
+    if (this.listed) this.save(INDEX_FILE, false);
+    else this.writeSignIns();
   }
 
   /**
@@ -313,6 +363,7 @@ export class AccountStore {
    */
   private writeSignIns(): void {
     this.save(INDEX_FILE, true);
+    this.listed = true;
     this.backUp();
   }
 
@@ -333,16 +384,11 @@ export class AccountStore {
 
   private save(file: string, flush: boolean): void {
     const path = join(this.directory, file);
-    writeAtomic(path, `${JSON.stringify(this.state, null, 2)}\n`, flush, () => {
-      if (!this.unread.has(file)) return;
-      try {
-        renameSync(path, path.replace(/\.json$/u, `.damaged-${Date.now()}.json`));
-      } catch (caught) {
-        // Removed since it was read: there is nothing to keep.
-        if ((caught as NodeJS.ErrnoException).code !== "ENOENT") throw caught;
-      }
-      this.unread.delete(file);
-    });
+    const keepOld = this.unread.has(file)
+      ? path.replace(/\.json$/u, `.damaged-${Date.now()}.json`)
+      : undefined;
+    writeAtomic(path, `${JSON.stringify(this.state, null, 2)}\n`, flush, keepOld);
+    this.unread.delete(file);
   }
 }
 

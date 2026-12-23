@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   mkdirSync,
@@ -242,6 +243,84 @@ describe("an account list that can't be read", () => {
     expect(ids(open())).toEqual([ann.id, bob.id]);
     expect(setAside()).toEqual(["damaged"]);
   });
+
+  test("a missing list with a backup that was only locked keeps everyone", () => {
+    const ann = signIn(open(), "ann");
+    rmSync(index());
+    renameSync(backup(), `${backup()}.held`);
+    mkdirSync(backup());
+    const again = open();
+    rmSync(backup(), { recursive: true });
+    renameSync(`${backup()}.held`, backup());
+
+    const bob = signIn(again, "bob");
+    expect(ids(open())).toEqual([ann.id, bob.id]);
+  });
+
+  test("reading a locked list again keeps the account on screen active", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    // An older version switched accounts, so the backup doesn't know.
+    const list = JSON.parse(readFileSync(index(), "utf8"));
+    writeFileSync(index(), JSON.stringify({ ...list, activeId: ann.id }));
+    renameSync(index(), `${index()}.held`);
+    mkdirSync(index());
+    const again = open();
+    expect(again.active()?.id).toBe(bob.id);
+    rmSync(index(), { recursive: true });
+    renameSync(`${index()}.held`, index());
+
+    again.update(bob.id, { lastPath: "/workspaces/w1" });
+    expect(again.active()?.id).toBe(bob.id);
+  });
+
+  test("someone who signed out while the list was locked stays signed out", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    renameSync(index(), `${index()}.held`);
+    mkdirSync(index());
+    const now = spyOn(Date, "now").mockReturnValue(1);
+    mkdirSync(join(directory, "accounts.damaged-1.json", "in-the-way"), { recursive: true });
+    const again = open();
+    expect(() => again.remove(bob.id)).toThrow();
+    now.mockRestore();
+    rmSync(index(), { recursive: true });
+    renameSync(`${index()}.held`, index());
+
+    again.update(ann.id, { lastPath: "/workspaces/w1" });
+    expect(ids(open())).toEqual([ann.id]);
+  });
+
+  test("the first save after a damaged list also makes a backup", () => {
+    const ann = signIn(open(), "ann");
+    rmSync(backup());
+    writeFileSync(index(), JSON.stringify({ accounts: [ann, null], activeId: ann.id }));
+    open().update(ann.id, { lastPath: "/workspaces/w1" });
+    writeFileSync(index(), "");
+    expect(ids(open())).toEqual([ann.id]);
+  });
+
+  test("a damaged list that can't be replaced stays in place, without extra copies", () => {
+    const ann = signIn(open(), "ann");
+    writeFileSync(index(), "damaged");
+    const again = open();
+    const rename = spyOn(fs, "renameSync").mockImplementation(() => {
+      throw Object.assign(new Error("locked"), { code: "EPERM" });
+    });
+    try {
+      expect(() => again.update(ann.id, { lastPath: "/a" })).toThrow();
+      expect(() => again.update(ann.id, { lastPath: "/b" })).toThrow();
+    } finally {
+      rename.mockRestore();
+    }
+    expect(readFileSync(index(), "utf8")).toBe("damaged");
+    expect(setAside()).toEqual([]);
+    again.update(ann.id, { lastPath: "/c" });
+    expect(setAside()).toEqual(["damaged"]);
+    expect(open().get(ann.id)?.lastPath).toBe("/c");
+  });
 });
 
 describe("the backup of the account list", () => {
@@ -262,6 +341,24 @@ describe("the backup of the account list", () => {
     store.remove(ann.id);
     writeFileSync(index(), "");
     expect(ids(open())).toEqual([bob.id]);
+  });
+
+  test("nor does one that signed out in an older version", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    rmSync(join(directory, "credentials", `${bob.id}.bin`));
+    writeFileSync(index(), "");
+    expect(ids(open())).toEqual([ann.id]);
+  });
+
+  test("it knows the account used last", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    signIn(store, "bob");
+    store.setActive(ann.id);
+    writeFileSync(index(), "");
+    expect(open().active()?.id).toBe(ann.id);
   });
 
   test("an account the server signed out doesn't come back signed in", () => {
