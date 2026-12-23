@@ -1,6 +1,5 @@
 import type {
   DocumentAuthorityKind,
-  DocumentSearchMode,
   KnowledgeSourceKind,
   ReclassifyDocumentAuthorityRequest,
   RunDocumentDefaultCollectionBackfillRequest,
@@ -96,21 +95,6 @@ export type DocumentCurator = {
 export type DocumentAccessFilter = {
   /** Grant subject id of the human viewer; null/undefined hides private docs. */
   viewerSubjectId?: string | null | undefined;
-  /**
-   * Agent retrieval surface: only agent-enabled documents. Workspace-visible
-   * documents are available to every agent; private documents are available
-   * only when the agent carries the creating subject as its viewer subject.
-   */
-  agentOnly?: boolean | undefined;
-  /** Exact attempt whose grant snapshot must be revalidated in the content query. */
-  authorizedPersonalAttempt?:
-    | {
-        accountId: string;
-        workspaceId: string;
-        sessionId: string;
-        attemptId: string;
-      }
-    | undefined;
 };
 
 export type DocumentAuthority = {
@@ -150,17 +134,4 @@ export type DocumentMigrationAuditInput = {
   accountAdminAuthorization: DocumentAccountAdminAuthorization;
   limit?: number | undefined;
   cursor?: string | undefined;
-};
-
-export type DocumentSearchInput = {
-  accountId: string;
-  workspaceId: string;
-  query: string;
-  baseIds?: string[] | undefined;
-  limit?: number | undefined;
-  mode?: DocumentSearchMode | undefined;
-  sourceKinds?: KnowledgeSourceKind[] | undefined;
-  authorityKinds?: DocumentAuthorityKind[] | undefined;
-  aclTags?: string[] | undefined;
-  access?: DocumentAccessFilter | undefined;
 };

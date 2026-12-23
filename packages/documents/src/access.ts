@@ -8,7 +8,7 @@ import {
   withWorkspaceRls,
   withWorkspaceSubjectRls,
 } from "@opengeni/db";
-import { type SQL, and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { type SQL, and, eq, isNull, or, sql } from "drizzle-orm";
 import { DOCUMENT_AUTHORITY_SUBJECT_MAX_BYTES } from "./limits";
 import type { DocumentAccessFilter, DocumentAuthority } from "./types";
 import { cleanString } from "./values";
@@ -63,7 +63,10 @@ export async function withDocumentAccountRls<T>(
   access: DocumentAccessFilter | undefined,
   fn: (db: Database) => Promise<T>,
 ): Promise<T> {
-  const context = await assertDocumentAccountWorkspace(db, accountId, workspaceId);
+  const context = await rlsContextForWorkspace(db, workspaceId);
+  if (context.accountId !== accountId) {
+    throw new Error("document account/workspace authority mismatch");
+  }
   const subjectId = cleanString(access?.viewerSubjectId ?? null);
   return await withRlsContext(db, context, async (scopedDb) => {
     if (subjectId) await setSubjectRlsContext(scopedDb, subjectId);
@@ -71,20 +74,8 @@ export async function withDocumentAccountRls<T>(
   });
 }
 
-export async function assertDocumentAccountWorkspace(
-  db: Database,
-  accountId: string,
-  workspaceId: string,
-) {
-  const context = await rlsContextForWorkspace(db, workspaceId);
-  if (context.accountId !== accountId) {
-    throw new Error("document account/workspace authority mismatch");
-  }
-  return context;
-}
-
 /**
- * Visibility/agent scoping shared by every document read path. Fail-closed:
+ * Visibility scoping shared by every document read path. Fail-closed:
  * with no filter supplied, private documents are invisible.
  */
 export function documentAccessConditions(
@@ -97,33 +88,14 @@ export function documentAccessConditions(
     eq(schema.documents.authorityWorkspaceId, workspaceId),
   );
   const viewer = cleanString(access?.viewerSubjectId ?? null);
-  const personalAttempt = access?.authorizedPersonalAttempt;
-  const authorizedPersonal = personalAttempt
-    ? sql`${schema.documents.id} IN (
-        SELECT resolve_session_attempt_personal_document_reads(
-          ${personalAttempt.accountId}::uuid,
-          ${personalAttempt.workspaceId}::uuid,
-          ${personalAttempt.sessionId}::uuid,
-          ${personalAttempt.attemptId}::uuid
-        )
-      )`
-    : sql`false`;
   const personal = viewer
     ? and(
         eq(schema.documents.authorityKind, "personal"),
         eq(schema.documents.authoritySubjectId, viewer),
-        access?.agentOnly
-          ? (or(
-              and(
-                isNull(schema.documents.authorityId),
-                eq(schema.documents.authorityWorkspaceId, workspaceId),
-              ),
-              and(isNotNull(schema.documents.authorityId), authorizedPersonal),
-            ) ?? authorizedPersonal)
-          : (or(
-              eq(schema.documents.authorityWorkspaceId, workspaceId),
-              isNull(schema.documents.authorityWorkspaceId),
-            ) ?? eq(schema.documents.authorityWorkspaceId, workspaceId)),
+        or(
+          eq(schema.documents.authorityWorkspaceId, workspaceId),
+          isNull(schema.documents.authorityWorkspaceId),
+        ) ?? eq(schema.documents.authorityWorkspaceId, workspaceId),
       )
     : undefined;
   const authority = viewer
@@ -136,33 +108,7 @@ export function documentAccessConditions(
     ${viewerSql},
     ${schema.documents.fileId}
   )`;
-  if (access?.agentOnly) {
-    return [eq(schema.documents.agentAccess, true), authority, providerAuthorization];
-  }
   return [authority, providerAuthorization];
-}
-
-export function documentMatchesAccess(
-  document: Pick<
-    DocumentAccessRecord,
-    | "id"
-    | "authorityId"
-    | "authorityKind"
-    | "authorityWorkspaceId"
-    | "authoritySubjectId"
-    | "agentAccess"
-  >,
-  workspaceId: string,
-  access: DocumentAccessFilter | undefined,
-): boolean {
-  if (access?.agentOnly) {
-    return (
-      document.agentAccess &&
-      (document.authorityKind !== "personal" || document.authorityId === null) &&
-      canViewDocument(document, access.viewerSubjectId, workspaceId)
-    );
-  }
-  return canViewDocument(document, access?.viewerSubjectId, workspaceId);
 }
 
 function canonicalDocumentAuthoritySubject(value: unknown): string | undefined {
@@ -216,10 +162,6 @@ export function canViewDocument(
 }
 
 type DocumentAccessRecord = {
-  id: string;
-  authorityId: string | null;
   authorityKind: string;
-  authorityWorkspaceId: string | null;
   authoritySubjectId: string | null;
-  agentAccess: boolean;
 };

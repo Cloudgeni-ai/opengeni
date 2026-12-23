@@ -28,6 +28,8 @@ import {
   updateFileReach,
   withSessionRlsActorContext,
   withRlsContext,
+  claimKnowledgeDocumentPreparation,
+  completeKnowledgeDocumentPreparation,
   KnowledgeEntryIdRequiredError,
   KnowledgeEntryIdTakenError,
   knowledgeEntryIdForOperation,
@@ -1391,6 +1393,46 @@ describe("unified Knowledge storage", () => {
     expect(await getKnowledgeOriginalFile(client.db, other.agent, entryId)).toBeNull();
   });
 
+  test("a document closed to agents leaves their Knowledge at once and stays with its people", async () => {
+    const f = await fixture();
+    const { agent } = await attempt(f);
+    const [fileId, baseId, documentId] = [0, 1, 2].map(() => crypto.randomUUID());
+    await shared!
+      .admin`INSERT INTO files(id,account_id,workspace_id,status,filename,safe_filename,content_type,size_bytes,bucket,object_key)
+      VALUES(${fileId!},${f.accountId},${f.workspaceId},'ready','Acme.txt','Acme.txt','text/plain',100,'test',${fileId!})`;
+    await shared!
+      .admin`INSERT INTO document_bases(id,account_id,workspace_id,name) VALUES(${baseId!},${f.accountId},${f.workspaceId},'Contracts')`;
+    await shared!
+      .admin`INSERT INTO documents(id,account_id,workspace_id,origin_workspace_id,base_id,file_id,status,title,
+      authority_kind,authority_workspace_id,created_by) VALUES(${documentId!},${f.accountId},${f.workspaceId},${f.workspaceId},
+      ${baseId!},${fileId!},'indexing','Acme contract','workspace',${f.workspaceId},${f.subjectId})`;
+    const identity = {
+      accountId: f.accountId,
+      workspaceId: f.workspaceId,
+      documentId: documentId!,
+      fileId: fileId!,
+    };
+    const claim = await claimKnowledgeDocumentPreparation(client.db, identity);
+    if (claim.status !== "prepare") throw new Error("Expected preparation");
+    await completeKnowledgeDocumentPreparation(client.db, {
+      ...identity,
+      leaseId: claim.leaseId,
+      title: "Acme contract",
+      content: "revokemarker renewal terms",
+      sourceVersion: "a".repeat(64),
+    });
+    const found = async (context: KnowledgeContext) => {
+      const { entries } = await listKnowledgeEntries(client.db, context, { query: "revokemarker" });
+      const opened = await getKnowledgeEntry(client.db, context, claim.entryId);
+      return { listed: entries.map((entry) => entry.id), opened: opened?.id ?? null };
+    };
+    const visible = { listed: [claim.entryId], opened: claim.entryId };
+    expect(await found(agent)).toEqual(visible);
+    expect(await found(f.human)).toEqual(visible);
+    await shared!.admin`UPDATE documents SET agent_access=false WHERE id=${documentId!}`;
+    expect(await found(agent)).toEqual({ listed: [], opened: null });
+    expect(await found(f.human)).toEqual(visible);
+  });
   test("tree roots page independently of nested members and preserve scope and archive visibility", async () => {
     const f = await fixture();
     const create = (

@@ -75,7 +75,7 @@ export function mapDocument(row: typeof schema.documents.$inferSelect): Document
   };
 }
 
-export function normalizeDocumentAuthorityKind(value: string): DocumentAuthorityKind {
+function normalizeDocumentAuthorityKind(value: string): DocumentAuthorityKind {
   switch (value) {
     case "organization":
     case "personal":

@@ -27,7 +27,6 @@ export {
 export { getDocumentForIndexing, indexDocumentNow } from "./indexing";
 export * from "./limits";
 export * from "./parsing";
-export { searchDocuments } from "./search";
 export * from "./services";
 export type {
   ParsedDocument,
@@ -44,5 +43,4 @@ export type {
   ReclassifyDocumentAuthorityInput,
   RunDocumentDefaultCollectionBackfillInput,
   DocumentMigrationAuditInput,
-  DocumentSearchInput,
 } from "./types";

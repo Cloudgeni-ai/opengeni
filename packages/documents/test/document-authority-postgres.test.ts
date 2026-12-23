@@ -11,13 +11,12 @@ import {
   moveDocumentToBase,
   queueDocumentForReindex,
   reclassifyDocumentAuthority,
-  searchDocuments,
 } from "../src";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 
 // opengeni:test-shared-postgres-exclusive
-// This broad FORCE-RLS/pgvector suite owns multiple pools and long authority
+// This broad FORCE-RLS suite owns multiple pools and long authority
 // transitions. Running it after parallel shared-container users settle avoids
 // a cross-process PostgreSQL acquisition stall while preserving real DB proof.
 
@@ -29,7 +28,6 @@ let scoped: ReturnType<typeof createDb>;
 type Workspace = { accountId: string; workspaceId: string };
 type StoredDocument = {
   documentId: string;
-  chunkId: string;
   workspaceId: string;
   baseId: string;
   fileId: string;
@@ -69,8 +67,6 @@ async function createReadyDocument(
     label: string;
     kind: "organization" | "workspace" | "personal";
     subjectId?: string;
-    text?: string;
-    sourceUpdatedAt?: Date;
   },
 ): Promise<StoredDocument> {
   const [file] = await shared!.admin<{ id: string }[]>`
@@ -89,28 +85,15 @@ async function createReadyDocument(
   const [document] = await shared!.admin<{ id: string }[]>`
     insert into documents (
       account_id, workspace_id, base_id, file_id, status, title, created_by,
-      authority_kind, authority_workspace_id, authority_subject_id, visibility,
-      source_updated_at
+      authority_kind, authority_workspace_id, authority_subject_id, visibility
     ) values (
       ${workspace.accountId}, ${workspace.workspaceId}, ${base!.id}, ${file!.id},
       'ready', ${input.label}, ${input.subjectId ?? "user:alice"}, ${input.kind},
       ${input.kind === "organization" ? null : workspace.workspaceId}, ${subjectId},
-      ${input.kind === "personal" ? "private" : "workspace"},
-      ${input.sourceUpdatedAt ?? null}
-    ) returning id`;
-  const zeroVector = `[${Array.from({ length: 3072 }, () => "0").join(",")}]`;
-  const [chunk] = await shared!.admin<{ id: string }[]>`
-    insert into document_chunks (
-      account_id, workspace_id, document_id, base_id, file_id, chunk_index,
-      text, metadata, embedding, embedding_model
-    ) values (
-      ${workspace.accountId}, ${workspace.workspaceId}, ${document!.id}, ${base!.id},
-      ${file!.id}, 0, ${input.text ?? `authoritycommon ${input.label}`}, '{}'::jsonb,
-      ${zeroVector}::vector, 'authority-test'
+      ${input.kind === "personal" ? "private" : "workspace"}
     ) returning id`;
   return {
     documentId: document!.id,
-    chunkId: chunk!.id,
     workspaceId: workspace.workspaceId,
     baseId: base!.id,
     fileId: file!.id,
@@ -141,7 +124,7 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 
-describe("document retrieval authority (real PostgreSQL + pgvector)", () => {
+describe("document reading authority (real PostgreSQL)", () => {
   test("owner manages an activated personal document after losing origin workspace access", async () => {
     if (!available) return;
     const subjectId = `human:${crypto.randomUUID()}`;
@@ -285,7 +268,7 @@ describe("document retrieval authority (real PostgreSQL + pgvector)", () => {
   // NOTE: `acquireSharedTestDatabase` hands out the container SUPERUSER, for whom
   // `FORCE ROW LEVEL SECURITY` never engages. This file therefore covers the
   // domain contract, not the production FORCE-RLS boundary.
-  test("reclassification preserves portable personal get, search, and list isolation", async () => {
+  test("reclassification preserves portable personal get and list isolation", async () => {
     if (!available) return;
     const subjectId = `human:${crypto.randomUUID()}`;
     const otherSubjectId = `human:${crypto.randomUUID()}`;
@@ -306,7 +289,6 @@ describe("document retrieval authority (real PostgreSQL + pgvector)", () => {
       label: `transition-${crypto.randomUUID()}`,
       kind: "workspace",
       subjectId,
-      text: "transitionprobe exact personal authority evidence",
     });
     const promoted = await reclassifyDocumentAuthority(forced.db, {
       accountId: origin.accountId,
@@ -341,27 +323,18 @@ describe("document retrieval authority (real PostgreSQL + pgvector)", () => {
     await expect(
       getDocument(forced.db, sibling.workspaceId, stored.documentId, ownerAccess),
     ).resolves.toMatchObject({ id: stored.documentId, workspaceId: origin.workspaceId });
-    const search = await searchDocuments(forced.db, {
-      accountId: origin.accountId,
-      workspaceId: sibling.workspaceId,
-      query: "transitionprobe",
-      mode: "keyword",
-      limit: 10,
-      access: { viewerSubjectId: subjectId },
-    });
-    expect(search.map((result) => result.chunkId)).toContain(stored.chunkId);
     const listed = await listAccessibleDocuments(forced.db, sibling.workspaceId, ownerAccess);
     expect(listed.map((document) => document.id)).toContain(stored.documentId);
 
-    const deniedSearch = await searchDocuments(forced.db, {
-      accountId: origin.accountId,
-      workspaceId: sibling.workspaceId,
-      query: "transitionprobe",
-      mode: "keyword",
-      limit: 10,
-      access: { viewerSubjectId: otherSubjectId },
+    await expect(
+      getDocument(forced.db, sibling.workspaceId, stored.documentId, {
+        viewerSubjectId: otherSubjectId,
+      }),
+    ).resolves.toBeNull();
+    const deniedList = await listAccessibleDocuments(forced.db, sibling.workspaceId, {
+      viewerSubjectId: otherSubjectId,
     });
-    expect(deniedSearch.map((result) => result.chunkId)).not.toContain(stored.chunkId);
+    expect(deniedList.map((document) => document.id)).not.toContain(stored.documentId);
     await expect(
       getDocument(forced.db, otherOrganization.workspaceId, stored.documentId, ownerAccess),
     ).resolves.toBeNull();
@@ -462,15 +435,6 @@ describe("document retrieval authority (real PostgreSQL + pgvector)", () => {
     await expect(
       getDocument(forced.db, sibling.workspaceId, stored.documentId, ownerAccess),
     ).resolves.toBeNull();
-    const isolatedSearch = await searchDocuments(forced.db, {
-      accountId: origin.accountId,
-      workspaceId: sibling.workspaceId,
-      query: "transitionprobe",
-      mode: "keyword",
-      limit: 10,
-      access: { viewerSubjectId: subjectId },
-    });
-    expect(isolatedSearch.map((result) => result.chunkId)).not.toContain(stored.chunkId);
     const isolatedList = await listAccessibleDocuments(forced.db, sibling.workspaceId, ownerAccess);
     expect(isolatedList.map((document) => document.id)).not.toContain(stored.documentId);
     await expect(
@@ -516,7 +480,7 @@ describe("document retrieval authority (real PostgreSQL + pgvector)", () => {
     ).rejects.toThrow("invalid document authority receipt cursor");
   });
 
-  test("searches by account plus immutable authority before ranking", async () => {
+  test("lists and opens documents by account plus immutable authority", async () => {
     if (!available) return;
     const origin = await freshWorkspace("origin");
     const sibling = await freshWorkspace("sibling", origin.accountId);
@@ -538,37 +502,12 @@ describe("document retrieval authority (real PostgreSQL + pgvector)", () => {
       label: "legacy-private-bob",
       kind: "personal",
       subjectId: "user:bob",
-      text: "authoritycommon authoritycommon authoritycommon legacy private bob",
     });
     const otherOrganization = await createReadyDocument(other, {
       label: "other-organization",
       kind: "organization",
     });
-
-    let mismatchedEmbedderCalled = false;
-    await expect(
-      searchDocuments(
-        scoped.db,
-        {
-          accountId: other.accountId,
-          workspaceId: origin.workspaceId,
-          query: "authoritycommon",
-          mode: "vector",
-        },
-        {
-          embedder: {
-            model: "authority-test",
-            dimensions: 3,
-            embedMany: async () => [],
-            embedQuery: async () => {
-              mismatchedEmbedderCalled = true;
-              return [0, 0, 0];
-            },
-          },
-        },
-      ),
-    ).rejects.toThrow("document account/workspace authority mismatch");
-    expect(mismatchedEmbedderCalled).toBe(false);
+    const everyDocument = [organization, workspace, personal, otherPersonal, otherOrganization];
 
     await expect(
       addDocumentToBase(forced.db, {
@@ -607,131 +546,45 @@ describe("document retrieval authority (real PostgreSQL + pgvector)", () => {
     ).rejects.toThrow("organization document mutations require exact account authority");
 
     for (const client of [forced, scoped]) {
-      const subjectlessOrganizationResults = await searchDocuments(client.db, {
-        accountId: origin.accountId,
-        workspaceId: origin.workspaceId,
-        query: "organization",
-        mode: "keyword",
-        limit: 50,
-      });
-      expect(subjectlessOrganizationResults.map((result) => result.documentId)).toContain(
-        organization.documentId,
+      const visible = async (workspaceId: string, viewerSubjectId?: string) => {
+        const access = { viewerSubjectId };
+        const listed = (await listAccessibleDocuments(client.db, workspaceId, access))
+          .map((document) => document.id)
+          .sort();
+        const opened: string[] = [];
+        for (const { documentId } of everyDocument) {
+          if (await getDocument(client.db, workspaceId, documentId, access)) {
+            opened.push(documentId);
+          }
+        }
+        // Opening by id follows the same rule as listing.
+        expect(opened.sort()).toEqual(listed);
+        return listed;
+      };
+      const ids = (...documents: StoredDocument[]) =>
+        documents.map((document) => document.documentId).sort();
+
+      expect(await visible(origin.workspaceId)).toEqual(ids(organization, workspace));
+      expect(await visible(origin.workspaceId, "user:alice")).toEqual(
+        ids(organization, workspace, personal),
       );
-
-      const originResults = await searchDocuments(client.db, {
-        accountId: origin.accountId,
-        workspaceId: origin.workspaceId,
-        query: "authoritycommon",
-        mode: "keyword",
-        limit: 50,
-        access: { viewerSubjectId: "user:alice" },
-      });
-      expect(originResults.map((result) => result.documentId).sort()).toEqual(
-        [organization.documentId, workspace.documentId, personal.documentId].sort(),
+      expect(await visible(origin.workspaceId, "user:bob")).toEqual(
+        ids(organization, workspace, otherPersonal),
       );
-
-      const organizationOnly = await searchDocuments(client.db, {
-        accountId: origin.accountId,
-        workspaceId: origin.workspaceId,
-        query: "authoritycommon",
-        mode: "keyword",
-        limit: 1,
-        authorityKinds: ["organization"],
-        access: { viewerSubjectId: "user:alice" },
-      });
-      expect(organizationOnly).toHaveLength(1);
-      expect(organizationOnly[0]).toMatchObject({
-        documentId: organization.documentId,
-        authorityKind: "organization",
-      });
-      const wrongSubject = await searchDocuments(client.db, {
-        accountId: origin.accountId,
-        workspaceId: origin.workspaceId,
-        query: "personal",
-        mode: "keyword",
-        limit: 50,
-        access: { viewerSubjectId: "user:bob" },
-      });
-      expect(wrongSubject.map((result) => result.documentId)).not.toContain(personal.documentId);
-
-      const siblingResults = await searchDocuments(client.db, {
-        accountId: sibling.accountId,
-        workspaceId: sibling.workspaceId,
-        query: "authoritycommon",
-        mode: "keyword",
-        limit: 50,
-        access: { viewerSubjectId: "user:alice" },
-      });
-      expect(siblingResults).toHaveLength(1);
-      expect(siblingResults[0]).toMatchObject({
-        documentId: organization.documentId,
+      expect(await visible(sibling.workspaceId, "user:alice")).toEqual(ids(organization));
+      expect(await visible(sibling.workspaceId, "user:bob")).toEqual(ids(organization));
+      expect(await visible(other.workspaceId, "user:alice")).toEqual(ids(otherOrganization));
+      await expect(
+        getDocument(client.db, sibling.workspaceId, organization.documentId, {
+          viewerSubjectId: "user:alice",
+        }),
+      ).resolves.toMatchObject({
+        id: organization.documentId,
         workspaceId: origin.workspaceId,
         authorityKind: "organization",
         authorityWorkspaceId: null,
         authoritySubjectId: null,
       });
-      const siblingPrivate = await searchDocuments(client.db, {
-        accountId: sibling.accountId,
-        workspaceId: sibling.workspaceId,
-        query: "legacy private bob",
-        mode: "keyword",
-        limit: 50,
-        access: { viewerSubjectId: "user:bob" },
-      });
-      expect(siblingPrivate.map((result) => result.documentId)).not.toContain(
-        otherPersonal.documentId,
-      );
-
-      const otherResults = await searchDocuments(client.db, {
-        accountId: other.accountId,
-        workspaceId: other.workspaceId,
-        query: "authoritycommon",
-        mode: "keyword",
-        limit: 50,
-        access: { viewerSubjectId: "user:alice" },
-      });
-      expect(otherResults.map((result) => result.documentId)).toEqual([
-        otherOrganization.documentId,
-      ]);
     }
-  });
-
-  test("agent search leaves out revoked documents and breaks rank ties by chunk", async () => {
-    if (!available) return;
-    const workspace = await freshWorkspace("knowledge-selection");
-    const revoked = await createReadyDocument(workspace, {
-      label: "private-revoked",
-      kind: "personal",
-      subjectId: "user:alice",
-      text: "revokemarker evidence",
-    });
-    const access = { agentOnly: true, viewerSubjectId: "user:alice" };
-    const searchFor = async (query: string) =>
-      (
-        await searchDocuments(forced.db, {
-          accountId: workspace.accountId,
-          workspaceId: workspace.workspaceId,
-          query,
-          mode: "keyword",
-          limit: 10,
-          access,
-        })
-      ).map((result) => result.chunkId);
-    expect(await searchFor("revokemarker")).toEqual([revoked.chunkId]);
-    await shared!.admin`
-      update documents set agent_access = false where id = ${revoked.documentId}`;
-    expect(await searchFor("revokemarker")).toEqual([]);
-
-    const twinA = await createReadyDocument(workspace, {
-      label: "twin-a",
-      kind: "workspace",
-      text: "twinmarker identical sourced fact",
-    });
-    const twinB = await createReadyDocument(workspace, {
-      label: "twin-b",
-      kind: "workspace",
-      text: "twinmarker identical sourced fact",
-    });
-    expect(await searchFor("twinmarker")).toEqual([twinA.chunkId, twinB.chunkId].sort());
   });
 });
