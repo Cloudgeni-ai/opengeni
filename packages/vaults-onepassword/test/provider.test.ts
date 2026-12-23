@@ -134,6 +134,8 @@ describe("1Password adapter", () => {
                 },
               ] as never,
             },
+            { id: "item1", title: " \u0080b/c ", category: "Login", fields: [] },
+            { id: "item2", title: "", category: "Login", fields: [] },
           ],
         },
       ],
@@ -144,10 +146,15 @@ describe("1Password adapter", () => {
       sdk: fake.sdk,
       clientCache: new OnePasswordClientCache(),
     });
-    const [item] = await provider.listItems(
+    const items = await provider.listItems(
       { connectionId: crypto.randomUUID(), budget: createAttemptProviderBudget() },
       RW,
     );
+    const item = items.find((candidate) => candidate.name === "Door");
+    expect(items.map(({ externalItemId, name }) => [externalItemId, name]).slice(1)).toEqual([
+      ["item1", "\u0080b-c"],
+      ["item2", "item2"],
+    ]);
     expect(item?.fields.map(({ externalFieldId, name }) => [externalFieldId, name])).toEqual([
       ["fa", "\u009f"],
       ["fb", "\u0085"],

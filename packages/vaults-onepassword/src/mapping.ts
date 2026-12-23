@@ -5,7 +5,6 @@ import {
   isItemTypeMarkerName,
   nameKey,
   providerUsernameHint,
-  safeSecretName,
   uniqueName,
   VAULT_TYPE_MARKER_FIELD,
 } from "@opengeni/vaults";
@@ -167,23 +166,29 @@ function fieldExternalId(field: SdkItemField, duplicateIds: Set<string>): string
     : field.id;
 }
 
-// Saved references select a field by name (`vault/item/field`), and every sync
-// recomputes the mirror's names from this listing and binds each name to the
-// field listed under it. Field names therefore stay exactly what earlier
-// versions listed: de-duplicated while U+0080-U+009F are still in them, which
-// the mirror then turns into "-" and de-duplicates again. Replacing them here
-// first, as `safeFieldName` does, renumbers such fields, so a saved reference
-// could read a different field after a sync, or after a deploy or rollback
-// between versions.
+// Saved references select an item and a field by name (`vault/item/field`).
+// Every sync recomputes the mirror's field names from this listing and binds
+// each name to the field listed under it, and the mirror orders items by these
+// names before it numbers new items. Names therefore stay exactly what earlier
+// versions listed: U+0080-U+009F are kept here, and the mirror turns them into
+// "-" and de-duplicates afterwards. Replacing them here first, as the shared
+// `safeSecretName` and `safeFieldName` do, renumbers such fields and reorders
+// such items, so a saved reference could read a different field or item after
+// a sync, or after a deploy or rollback between versions.
 // oxlint-disable-next-line no-control-regex
-const FIELD_NAME_FORBIDDEN_CHARS = /[/{}#\\\u0000-\u001f\u007f]/g;
+const LISTED_NAME_FORBIDDEN_CHARS = /[/{}#\\\u0000-\u001f\u007f]/g;
+
+function listedName(raw: string, fallback: string): string {
+  const max = VAULT_LIMITS.nameMaxChars;
+  let name = raw.replace(LISTED_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max).trim();
+  if (!name)
+    name = fallback.replace(LISTED_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max) || "item";
+  if (/^id:/i.test(name)) name = `id-${name.slice(3)}`;
+  return name;
+}
 
 function listedFieldName(raw: string, fallback: string): string {
-  const max = VAULT_LIMITS.nameMaxChars;
-  let name = raw.replace(FIELD_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max).trim();
-  if (!name)
-    name = fallback.replace(FIELD_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max) || "item";
-  if (/^id:/i.test(name)) name = `id-${name.slice(3)}`;
+  const name = listedName(raw, fallback);
   return nameKey(name) === "otp" ? "otp-code" : name;
 }
 
@@ -270,7 +275,7 @@ export function toProviderItemMeta(item: SdkItem, archived = false): ProviderIte
   const typed = marker && marker.type === itemKind.type ? marker : itemKind;
   return {
     externalItemId: item.id,
-    name: safeSecretName(item.title, item.id),
+    name: listedName(item.title, item.id),
     type: typed.type,
     ...(typed.category ? { category: typed.category } : {}),
     username: providerUsernameHint(
