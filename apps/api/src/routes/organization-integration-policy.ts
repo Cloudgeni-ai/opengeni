@@ -146,10 +146,12 @@ export function registerOrganizationIntegrationPolicyRoutes(app: Hono, deps: Api
           );
           // The policy decides which integrations every workspace may use, so
           // an organization key's workspace administration has to cover them all.
-          const key = accountScopedApiKeyWorkspaceAuthority(
-            await requireAccessContext(context, deps),
+          const access = await requireAccessContext(context, deps);
+          const key = accountScopedApiKeyWorkspaceAuthority(access);
+          const administersOrganization = access.accountGrants.some(
+            (grant) => grant.accountId === accountId && grant.permissions.includes("account:admin"),
           );
-          if (key && !key.permissions.includes("account:admin"))
+          if (key && !administersOrganization)
             requireReachWithinLimit(key.workspaceScope, null, "The integration policy");
           return actor;
         }),

@@ -504,9 +504,10 @@
   {
     "ids": [
       "semantic:organization-routes:credential-workspace-limit-applies",
-      "semantic:PATCH /v1/workspaces/{workspaceId}/connections/{connectionId}:moving-token-endpoint-needs-new-credential"
+      "semantic:PATCH /v1/workspaces/{workspaceId}/connections/{connectionId}:moving-token-endpoint-needs-new-credential",
+      "semantic:DELETE /v1/workspaces/{workspaceId}/api-keys/{apiKeyId}:unknown-key-answers-404"
     ],
     "securityException": true,
-    "reason": "Authorization fix (PR9396): a credential limited to selected workspaces (an organization key, a personal key or a connected agent) is now limited to them on organization routes too, and answers 403 beyond them. Changing where a shared connection sends its stored credential needs a new credential. Credentials for every workspace, signed-in people and what a person confirms in their own chat are unchanged. Recorded in docs/design/api-compatibility-policy.md."
+    "reason": "Authorization fix (PR9396): a credential limited to selected workspaces (an organization key, a personal key or a connected agent) is now limited to them on organization routes too, and answers 403 beyond them. Changing where a shared connection sends its stored credential needs a new credential. Revoking a workspace API key that doesn't exist answers 404. App actions that only read, in a chat whose sender isn't signed in to the app, stay in that chat's workspace. Credentials for every workspace, signed-in people and what a person confirms in their own chat are unchanged. Recorded in docs/design/api-compatibility-policy.md."
   }
 ]

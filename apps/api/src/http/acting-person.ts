@@ -3,6 +3,7 @@ import { organizationAccessPresetPermissions, type Permission } from "@opengeni/
 import {
   delegatedHumanWorkspaceLimit,
   MissingPermissionRefusal,
+  requireReachWithinLimit,
   requireWorkspaceWithinLimit,
   verifiedDelegatedHumanAuthorizationForRequest,
 } from "@opengeni/core";
@@ -77,6 +78,15 @@ export function requireAgentWorkspace(c: Context, workspaceId: string): void {
   requireWorkspaceWithinLimit(
     delegatedHumanWorkspaceLimit(verifiedDelegatedHumanAuthorizationForRequest(c.req.raw)),
     workspaceId,
+  );
+}
+
+/** Refuse the same agent or key on something that reaches the whole organization. */
+export function requireAgentEveryWorkspace(c: Context, what: string): void {
+  requireReachWithinLimit(
+    delegatedHumanWorkspaceLimit(verifiedDelegatedHumanAuthorizationForRequest(c.req.raw)),
+    null,
+    what,
   );
 }
 

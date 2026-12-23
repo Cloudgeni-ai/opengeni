@@ -17,7 +17,10 @@ import {
   type AccessGrant,
 } from "@opengeni/contracts";
 import {
+  credentialWorkspaceLimit,
+  requireAccessContext,
   requireAccessGrant,
+  requireReachWithinLimit,
   resolveWorkspaceCatalogSettings,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -391,6 +394,30 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
         });
       if (!core && policy.allowedPeople != null)
         throw new HTTPException(422, { message: "This account cannot be limited to people" });
+      // A key or agent limited to selected workspaces only changes access that
+      // stays in them, before and after. People are the whole organization's.
+      const limit = credentialWorkspaceLimit(await requireAccessContext(c, deps));
+      if (limit.kind !== "all") {
+        const stored = core
+          ? (await readSubscriptionCoreProviderModelConnectionAccess(deps.db, connection))?.policy
+          : await getModelConnectionAccess(deps.db, connection);
+        for (const access of [stored, policy]) {
+          if (!access) continue;
+          // A workspace's own connection without a list serves only that workspace.
+          const ownOnly = connection.workspaceId !== null && access.allowedWorkspaces === null;
+          requireReachWithinLimit(
+            limit,
+            access.allowPersonalWorkspaces ||
+              access.allowedPeople != null ||
+              (access === policy && policy.sharePersonal)
+              ? null
+              : ownOnly
+                ? [connection.workspaceId!]
+                : access.allowedWorkspaces,
+            "This model connection",
+          );
+        }
+      }
       let updated;
       try {
         updated = core

@@ -7,7 +7,13 @@ import {
   WORKSPACE_ADMIN_ROLE_PERMISSIONS,
 } from "@opengeni/contracts";
 import { stampDelegatedHumanAuthorization } from "@opengeni/core";
-import { createDb, createManagedOrganization, createWorkspace, type DbClient } from "@opengeni/db";
+import {
+  createDb,
+  createManagedOrganization,
+  createWorkspace,
+  installTeamsBot,
+  type DbClient,
+} from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -72,6 +78,8 @@ beforeAll(async () => {
     db: client.db,
     bus: new MemoryEventBus(),
     workflowClient: {} as never,
+    objectStorage: { bucket: "documents", putObject: async () => undefined } as never,
+    documentIndexer: { indexDocument: async () => null } as never,
   });
   const email = `limited-${crypto.randomUUID()}@example.test`;
   const password = "password1234";
@@ -185,6 +193,8 @@ function agent(
       organizations: "organizationId",
       workspaces: "workspaceId",
       webhooks: "webhookId",
+      members: "membershipId",
+      "api-keys": "apiKeyId",
     };
     const pathParameters: Record<string, string> = {};
     const pattern = path
@@ -374,8 +384,9 @@ describe("credentials limited to selected workspaces", () => {
         expectedUpdatedAt: (await read(id)).updatedAt,
         operationId: crypto.randomUUID(),
       });
-    const invite = (caller: Caller, initialWorkspaceIds: string[]) =>
+    const invite = (caller: Caller, initialWorkspaceIds: string[], role = "member") =>
       caller("POST", `${base()}/invitations`, {
+        role,
         email: `new-${crypto.randomUUID()}@example.test`,
         initialWorkspaceIds,
         expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
@@ -403,6 +414,10 @@ describe("credentials limited to selected workspaces", () => {
     expect((await rename(limited, inside, "Inside too")).status).toBe(200);
     expect((await limited("GET", `/v1/workspaces/${inside}/allowance`)).status).toBe(200);
     expect((await invite(limited, [inside])).status).toBe(201);
+    // Owners and admins administer every workspace, whatever they start in.
+    for (const role of ["admin", "owner"])
+      for (const workspaceIds of [[], [inside]])
+        expect(outcome(await invite(limited, workspaceIds, role))).toEqual(LIMITED);
     for (const unlimited of [
       signedIn,
       agent({ kind: "all" }),
@@ -411,6 +426,7 @@ describe("credentials limited to selected workspaces", () => {
       expect((await rename(unlimited, outside, `Outside ${crypto.randomUUID()}`)).status).toBe(200);
       expect((await unlimited("GET", `/v1/workspaces/${outside}/allowance`)).status).toBe(200);
       expect((await invite(unlimited, [outside])).status).toBe(201);
+      expect((await invite(unlimited, [], "admin")).status).toBe(201);
     }
   }, 60_000);
 
@@ -430,6 +446,7 @@ describe("credentials limited to selected workspaces", () => {
     ];
     for (const limited of [agent(selected(inside)), await personalKey(selected(inside))]) {
       expect(outcome(await limited("GET", console_))).toEqual(LIMITED);
+      expect((await limited("GET", `${base()}/console/access`)).body.access).toBe("none");
       expect(outcome(await limited("POST", `${base()}/agents/tool-servers`, toolServer()))).toEqual(
         LIMITED,
       );
@@ -438,6 +455,7 @@ describe("credentials limited to selected workspaces", () => {
     }
     for (const unlimited of everywhere) {
       expect((await unlimited("GET", console_)).status).toBe(200);
+      expect((await unlimited("GET", `${base()}/console/access`)).body.access).not.toBe("none");
       expect((await unlimited("POST", `${base()}/agents/tool-servers`, toolServer())).status).toBe(
         201,
       );
@@ -456,6 +474,12 @@ describe("credentials limited to selected workspaces", () => {
     expect(outcome(await change(limitedKey))).toEqual(LIMITED);
     expect((await limitedKey("GET", policy)).status).toBe(200);
     expect((await change(await organizationKey(administers, { kind: "all" }))).status).toBe(200);
+    // Organization administration covers the policy whatever the workspaces are.
+    const administrator = await organizationKey(
+      [...administers, "account:admin"],
+      selected(inside),
+    );
+    expect((await change(administrator)).status).toBe(200);
   }, 120_000);
 
   test("revoking a workspace key that isn't there answers 404", async () => {
@@ -472,4 +496,285 @@ describe("credentials limited to selected workspaces", () => {
       (await signedIn("DELETE", `/v1/workspaces/${inside}/api-keys/${made.body.apiKey.id}`)).status,
     ).toBe(200);
   });
+
+  test("organization keys and service accounts change only within the caller's workspaces", async () => {
+    const path = `${base()}/api-keys`;
+    const make = async (scope: OrganizationWorkspaceScope, serviceAccountId?: string) =>
+      (
+        await signedIn("POST", path, {
+          ...keyPolicy(["workspace:read"], scope),
+          ...(serviceAccountId ? { serviceAccountId } : {}),
+        })
+      ).body.apiKey.id as string;
+    const account = async () =>
+      (
+        await signedIn("POST", `${base()}/service-accounts`, {
+          name: `Robot ${crypto.randomUUID().slice(0, 8)}`,
+        })
+      ).body.id as string;
+    const everywhere = await make({ kind: "all" });
+    const elsewhere = await make(selected(outside));
+    for (const limited of [
+      await personalKey(selected(inside)),
+      await organizationKey(FULL, selected(inside)),
+      agent(selected(inside)),
+    ]) {
+      for (const id of [everywhere, elsewhere]) {
+        for (const body of [
+          { name: "Renamed" },
+          { policy: keyPolicy(["workspace:read"], selected(inside)).policy },
+        ])
+          expect(outcome(await limited("PATCH", `${path}/${id}`, body))).toEqual(LIMITED);
+        expect(outcome(await limited("DELETE", `${path}/${id}`))).toEqual(LIMITED);
+      }
+      const own = await make(selected(inside));
+      expect((await limited("PATCH", `${path}/${own}`, { name: "Renamed" })).status).toBe(200);
+      expect((await limited("DELETE", `${path}/${own}`)).status).toBe(200);
+      expect((await limited("DELETE", `${path}/${crypto.randomUUID()}`)).status).toBe(404);
+    }
+    const limited = await personalKey(selected(inside));
+    const accounts = `${base()}/service-accounts`;
+    const robot = await account();
+    await make(selected(inside), robot);
+    expect((await limited("PATCH", `${accounts}/${robot}`, { name: "Renamed" })).status).toBe(200);
+    await make(selected(outside), robot);
+    expect(outcome(await limited("PATCH", `${accounts}/${robot}`, { name: "Again" }))).toEqual(
+      LIMITED,
+    );
+    expect(outcome(await limited("DELETE", `${accounts}/${robot}`))).toEqual(LIMITED);
+    expect((await limited("DELETE", `${accounts}/${await account()}`)).status).toBeLessThan(300);
+
+    // Everyone without a limit still can.
+    expect((await signedIn("PATCH", `${path}/${everywhere}`, { name: "Renamed" })).status).toBe(
+      200,
+    );
+    expect((await signedIn("DELETE", `${accounts}/${robot}`)).status).toBeLessThan(300);
+    const unlimited = await organizationKey(FULL, { kind: "all" });
+    expect((await unlimited("DELETE", `${path}/${elsewhere}`)).status).toBe(200);
+  }, 120_000);
+
+  test("a limited organization key may rename and revoke itself", async () => {
+    const made = await signedIn(
+      "POST",
+      `${base()}/api-keys`,
+      keyPolicy(["workspace:read", "account:admin"], selected(inside)),
+    );
+    const itself = http({ authorization: `Bearer ${made.body.token}` });
+    const path = `${base()}/api-keys/${made.body.apiKey.id}`;
+    expect((await itself("PATCH", path, { name: `Me ${crypto.randomUUID()}` })).status).toBe(200);
+    expect((await itself("DELETE", path)).status).toBe(200);
+  }, 60_000);
+
+  test("organization membership needs every workspace", async () => {
+    const [row] = await shared.admin<{ id: string; revision: number }[]>`
+      select id, authorization_revision::int as revision from organization_memberships
+      where account_id = ${organizationId} and subject_id = ${owner.subjectId}`;
+    const suspend = (caller: Caller) =>
+      caller("PATCH", `${base()}/members/${row!.id}`, {
+        kind: "suspend",
+        expectedAuthorizationRevision: row!.revision,
+        operationId: crypto.randomUUID(),
+      });
+    for (const limited of [agent(selected(inside)), await personalKey(selected(inside))])
+      expect(outcome(await suspend(limited))).toEqual(LIMITED);
+    // Others reach the rule that an organization keeps an active owner.
+    for (const unlimited of [signedIn, agent({ kind: "all" })]) {
+      const answer = outcome(await suspend(unlimited));
+      expect(answer).not.toEqual(LIMITED);
+      expect(answer[0]).not.toBe(200);
+    }
+  }, 60_000);
+
+  test("a workspace outside a limited key's scope answers the same whether or not it exists", async () => {
+    const limited = await organizationKey(["workspace:admin", "account:read"], selected(inside));
+    const [real, unknown] = [
+      await limited("DELETE", `${base()}/workspaces/${outside}`),
+      await limited("DELETE", `${base()}/workspaces/${crypto.randomUUID()}`),
+    ];
+    expect(outcome(real)).toEqual([403, "workspace is outside organization key scope"]);
+    expect(outcome(unknown)).toEqual(outcome(real));
+  });
+
+  test("connectors, vaults, the Teams bot and organization Skills stay in its workspaces", async () => {
+    const limited = await personalKey(selected(inside));
+    const everywhereKey = await personalKey({ kind: "all" });
+    const within = { allowedWorkspaceIds: [inside], allowPersonalWorkspaces: false };
+    const tooFar = [
+      { allowedWorkspaceIds: null, allowPersonalWorkspaces: false },
+      { allowedWorkspaceIds: [inside, outside], allowPersonalWorkspaces: false },
+      { allowedWorkspaceIds: [inside], allowPersonalWorkspaces: true },
+    ];
+
+    const connectors = `${base()}/connectors`;
+    const connector = (availability: object) => {
+      const name = `CRM ${crypto.randomUUID().slice(0, 8)}`;
+      return {
+        custom: {
+          name,
+          endpointUrl: `https://${name.replace(" ", "-").toLowerCase()}.example/mcp`,
+        },
+        login: "each_person",
+        availability,
+      };
+    };
+    for (const availability of tooFar)
+      expect(outcome(await limited("POST", connectors, connector(availability)))).toEqual(LIMITED);
+    const ownConnector = await limited("POST", connectors, connector(within));
+    expect(ownConnector.status, JSON.stringify(ownConnector.body)).toBe(201);
+    const ownPath = `${connectors}/${ownConnector.body.id}`;
+    const generation = ownConnector.body.generation as number;
+    expect(
+      outcome(
+        await limited("PATCH", ownPath, {
+          expectedGeneration: generation,
+          availability: tooFar[0],
+        }),
+      ),
+    ).toEqual(LIMITED);
+    expect(
+      (await limited("PATCH", ownPath, { expectedGeneration: generation, status: "disabled" }))
+        .status,
+    ).toBe(200);
+    expect((await limited("DELETE", ownPath)).status).toBe(204);
+    const wideConnector = await everywhereKey("POST", connectors, connector(tooFar[0]!));
+    expect(wideConnector.status, JSON.stringify(wideConnector.body)).toBe(201);
+    const widePath = `${connectors}/${wideConnector.body.id}`;
+    expect(
+      outcome(
+        await limited("PATCH", widePath, {
+          expectedGeneration: wideConnector.body.generation,
+          availability: within,
+        }),
+      ),
+    ).toEqual(LIMITED);
+    expect(outcome(await limited("DELETE", widePath))).toEqual(LIMITED);
+    expect((await signedIn("DELETE", widePath)).status).toBe(204);
+
+    const vaults = `/v1/workspaces/${inside}/vaults`;
+    const vault = (availability?: object) => ({
+      name: `Vault ${crypto.randomUUID().slice(0, 8)}`,
+      ownerKind: "organization",
+      ...(availability ? { availability } : {}),
+    });
+    for (const availability of [undefined, ...tooFar])
+      expect(outcome(await limited("POST", vaults, vault(availability)))).toEqual(LIMITED);
+    const own = await limited("POST", vaults, vault(within));
+    expect(own.status, JSON.stringify(own.body)).toBe(201);
+    expect(
+      outcome(
+        await limited("PATCH", `${vaults}/${own.body.id}`, {
+          expectedGeneration: own.body.generation,
+          availability: tooFar[0],
+        }),
+      ),
+    ).toEqual(LIMITED);
+    const wide = await signedIn("POST", vaults, vault());
+    const hidden = await signedIn(
+      "POST",
+      vaults,
+      vault({ allowedWorkspaceIds: [outside], allowPersonalWorkspaces: false }),
+    );
+    expect([wide.status, hidden.status]).toEqual([201, 201]);
+    for (const made of [wide, hidden]) {
+      const path = `${vaults}/${made.body.id}`;
+      expect(
+        outcome(
+          await limited("PATCH", path, {
+            expectedGeneration: made.body.generation,
+            description: "Changed",
+          }),
+        ),
+      ).toEqual(LIMITED);
+      expect(outcome(await limited("DELETE", path, { confirmName: made.body.name }))).toEqual(
+        LIMITED,
+      );
+    }
+    const listed = async (caller: Caller) =>
+      (await caller("GET", `/v1/workspaces/${inside}/organization-vaults`)).body.vaults.map(
+        ({ id }: { id: string }) => id,
+      ) as string[];
+    expect(await listed(limited)).toEqual(expect.arrayContaining([own.body.id, wide.body.id]));
+    expect(await listed(limited)).not.toContain(hidden.body.id);
+    expect(await listed(signedIn)).toContain(hidden.body.id);
+    expect(
+      (await limited("DELETE", `${vaults}/${own.body.id}`, { confirmName: own.body.name })).status,
+    ).toBe(204);
+
+    await installTeamsBot(client.db, {
+      actorId: crypto.randomUUID(),
+      accountId: organizationId,
+      workspaceId: inside,
+      tenantId: crypto.randomUUID(),
+      subjectId: owner.subjectId,
+      nonce: crypto.randomUUID(),
+    });
+    const teams = `/v1/workspaces/${inside}/integrations/teams/reach`;
+    const limitedKey = await organizationKey(FULL, selected(inside));
+    const reach = (workspaceIds: string[] | null, personalWorkspaces = false) => ({
+      workspaceIds,
+      personalWorkspaces,
+    });
+    const teamsOutcome = async (caller: Caller, body: unknown) =>
+      outcome(await caller("PUT", teams, body));
+    expect((await teamsOutcome(signedIn, reach([inside])))[0]).toBe(200);
+    for (const caller of [limited, limitedKey]) {
+      for (const body of [reach(null), reach([outside]), reach([inside], true)])
+        expect(await teamsOutcome(caller, body)).toEqual(LIMITED);
+      expect((await teamsOutcome(caller, reach([inside])))[0]).toBe(200);
+    }
+    expect((await teamsOutcome(signedIn, reach(null)))[0]).toBe(200);
+    expect(await teamsOutcome(limited, reach([inside]))).toEqual(LIMITED);
+
+    const skill = (scope: string) => ({
+      operationId: crypto.randomUUID(),
+      skillId: crypto.randomUUID(),
+      expectedRevisionId: null,
+      expectedScopeVersion: 1,
+      scope,
+      stableKey: `skill-${crypto.randomUUID().slice(0, 8)}`,
+      files: [
+        { path: "SKILL.md", content: "---\nname: tone\ndescription: How we write\n---\nPlainly." },
+      ],
+      reason: "Added",
+    });
+    const skills = `/v1/workspaces/${inside}/skills/content/save`;
+    expect(outcome(await limited("POST", skills, skill("organization")))).toEqual(LIMITED);
+    for (const [caller, scope] of [
+      [limited, "workspace"],
+      [everywhereKey, "organization"],
+      [signedIn, "organization"],
+    ] as const) {
+      const saved = await caller("POST", skills, skill(scope));
+      expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    }
+
+    const drops = `/v1/workspaces/${inside}/knowledge/drops`;
+    const drop = (authorityKind: string) => ({ text: "We ship weekly.", authorityKind });
+    expect((await limited("POST", drops, drop("organization"))).status).toBe(403);
+    for (const [caller, authorityKind] of [
+      [limited, "workspace"],
+      [everywhereKey, "organization"],
+      [signedIn, "organization"],
+    ] as const) {
+      const saved = await caller("POST", drops, drop(authorityKind));
+      expect(saved.status, JSON.stringify(saved.body)).toBeLessThan(300);
+      const reclassify = (by: Caller, targetAuthorityKind: string) =>
+        by(
+          "POST",
+          `/v1/workspaces/${inside}/documents/${saved.body.id}/authority-reclassifications`,
+          {
+            operationId: crypto.randomUUID(),
+            expectedAuthority: {
+              kind: saved.body.authorityKind,
+              authorityId: saved.body.authorityId ?? null,
+              workspaceId: saved.body.authorityWorkspaceId,
+              subjectId: saved.body.authoritySubjectId,
+            },
+            targetAuthorityKind,
+          },
+        );
+      const target = authorityKind === "workspace" ? "organization" : "workspace";
+      expect((await reclassify(limited, target)).status).toBe(403);
+    }
+  }, 120_000);
 });

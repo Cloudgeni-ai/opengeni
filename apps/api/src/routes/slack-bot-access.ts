@@ -7,11 +7,13 @@ import {
 } from "@opengeni/contracts";
 import { slackAppManifestSetupOpen, slackAppMissingSettings } from "@opengeni/config";
 import {
+  credentialWorkspaceLimit,
   hasPermission,
   holdsOrganizationAdministration,
   isOpenGeniSlackBotConnection,
   requireAccessContext,
   requireAccessGrant,
+  requireReachWithinLimit,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import { requireWorkspaceIntegrationAdministration } from "./connections/rules";
@@ -148,6 +150,22 @@ export function registerSlackBotAccessRoutes(app: Hono, deps: ApiRouteDeps): voi
       });
     context.header("cache-control", "private, no-store");
     try {
+      // A key or agent limited to selected workspaces only changes sharing
+      // that stays in them, before and after.
+      const limit = credentialWorkspaceLimit(await requireAccessContext(context, deps));
+      if (limit.kind !== "all") {
+        const stored = await readOrganizationSlackBotAccess(deps.db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          connectionId: connectionId.data,
+        });
+        for (const sharing of [stored, request.data])
+          requireReachWithinLimit(
+            limit,
+            sharing.enabled ? (sharing.workspaceIds ?? null) : [],
+            "This Slack bot",
+          );
+      }
       const result = await setOrganizationSlackBotAccess(
         deps.db,
         {

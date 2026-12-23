@@ -37,6 +37,7 @@ import {
   ONEPASSWORD_CREDENTIAL_ROLE,
   WORKSPACE_SETTINGS_REFUSAL,
   authorizationHoldsOrganizationAdministration,
+  authorizationWorkspaceLimit,
   externalActorContinuationForAuthorization,
   hasPermission,
   hasReservedFikenMetadata,
@@ -485,7 +486,10 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
             const destinationSelection = destination.data;
             if (
               destinationSelection.authorityKind === "organization" &&
-              !authorizationHoldsOrganizationAdministration(authorization)
+              !(
+                authorizationHoldsOrganizationAdministration(authorization) &&
+                authorizationWorkspaceLimit(authorization).kind === "all"
+              )
             ) {
               throw new MissingPermissionRefusal("account:admin");
             }

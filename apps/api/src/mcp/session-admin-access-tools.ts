@@ -287,7 +287,8 @@ export function createSessionAdminReach(input: {
               workspaceScope: { kind: "selected", workspaceIds: [grant.workspaceId] },
             }),
     },
-    ...(acting.kind === "full_access" ? {} : { personInChat: true }),
+    // Only a change the person confirms here may be about another workspace.
+    ...(acting.kind === "confirm" ? { personInChat: true } : {}),
     // The agent of this exact session turn acts for the person.
     auditProvenance: {
       source: "agent",

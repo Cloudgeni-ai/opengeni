@@ -1,6 +1,23 @@
 import { Permission, type AccessGrant } from "@opengeni/contracts";
 import type { TurnAppActionGrant } from "@opengeni/db";
 import { hasLiteralPermission, hasPermission, type AccessGrantAuthorization } from "./access";
+import { authorizationContexts } from "./access/access-context";
+import {
+  delegatedHumanAccessSetting,
+  workspaceExternalPersonProofs,
+} from "./access/delegated-human";
+import { delegatedHumanWorkspaceLimit } from "./access/workspace-limit";
+
+/** The person's personal key or connected agent, limited to selected workspaces. */
+function sentWithLimitedCredential(authorization: AccessGrantAuthorization): boolean {
+  const context = authorizationContexts.get(authorization);
+  const setting = context ? delegatedHumanAccessSetting(context) : null;
+  return (
+    setting !== null &&
+    !workspaceExternalPersonProofs.has(setting) &&
+    delegatedHumanWorkspaceLimit(setting).kind === "selected"
+  );
+}
 
 /**
  * What a message's turn may do through app actions, frozen when the message
@@ -14,6 +31,8 @@ import { hasLiteralPermission, hasPermission, type AccessGrantAuthorization } fr
  *   another integration's person token): someone else vouches for who the
  *   person is, so changes stay off unless the deployment turned on
  *   delegated-sign-in changes, which covers all of them; reads still work.
+ *   The person's own key or agent limited to selected workspaces never turns
+ *   changes on: they could reach further than it may.
  * - It never carries more than the request itself could do: the workspace
  *   grant and, for organization-level actions, the account grant it was
  *   resolved with, plus `workspace:admin` exactly when that request could
@@ -47,7 +66,10 @@ export function turnAppActionGrant(input: {
   const account = authorization.accountGrant;
   return {
     subjectId: grant.subjectId,
-    changes: signedIn || input.delegatedSignInChangesEnabled ? "confirm" : "none",
+    changes:
+      signedIn || (input.delegatedSignInChangesEnabled && !sentWithLimitedCredential(authorization))
+        ? "confirm"
+        : "none",
     permissions: Permission.options.filter(
       (permission) =>
         hasPermission(grant.permissions, permission, grant.permissionMode) ||

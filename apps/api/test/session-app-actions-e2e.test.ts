@@ -350,6 +350,28 @@ describe("app actions in an ordinary chat end to end", () => {
     await embedded.allow("call-embed-invite", ownerInvite);
     const embeddedInvite = await embedded.call(ownerInvite);
     expect(textOf(embeddedInvite)).toStartWith("Nothing was run: this chat was opened through");
+    // A message sent with a key or token reads only this chat's workspace, so
+    // organization-wide Console data stays closed to it, whatever it may do.
+    const console_ = {
+      id: "listConsoleSessions",
+      pathParameters: { organizationId },
+      query: {},
+    };
+    const administrator = { ...embedToken, permissions: ["workspace:admin"] } as AccessGrant;
+    const throughToken = await chatTurn(
+      turnAppActionGrant({
+        grant: administrator,
+        authorization: {
+          ...embedAuthorization,
+          grant: administrator,
+          accountGrant: { ...embedAuthorization.accountGrant, permissions: ["account:admin"] },
+        },
+        delegatedSignInChangesEnabled: false,
+        workspaceSettings: false,
+      }),
+    );
+    expect(JSON.parse(textOf(await throughToken.call(console_)))).toMatchObject({ status: 403 });
+    expect(JSON.parse(textOf(await call(console_)))).toMatchObject({ status: 200 });
     expect(await invitations()).toHaveLength(1);
 
     // A deployment that opted its embeds in shows the card, but a confirmed

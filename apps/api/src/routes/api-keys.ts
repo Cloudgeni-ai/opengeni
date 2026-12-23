@@ -47,6 +47,7 @@ import type { ApiRouteDeps } from "@opengeni/core";
 import {
   accountScopedApiKeyWorkspaceAuthority,
   credentialWorkspaceLimit,
+  requireReachWithinLimit,
   delegatedHumanAccessSetting,
   organizationApiKeyAccess,
   hasPermission,
@@ -264,7 +265,8 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
       // A policy change is checked against the key's access as read here; the
       // write refuses it if that access changed in between.
       let checked: ApiKey | undefined;
-      if (control === "member_level" || body.policy) {
+      const limited = changesKeyWithinLimit(context, c.req.param("apiKeyId"));
+      if (control === "member_level" || body.policy || limited) {
         const existing = await getOrganizationApiKey(
           deps.db,
           organizationId,
@@ -272,6 +274,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
         );
         if (!existing) throw new HTTPException(404, { message: "API key not found" });
         requireMemberLevelKey(control, existing);
+        if (limited) requireKeyWithinLimit(context, existing);
         if (
           control === "member_level" &&
           body.policy &&
@@ -321,7 +324,8 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
     const organizationId = c.req.param("organizationId");
     const context = await requireAccessContext(c, deps);
     const control = requireOrganizationApiKeyControlPermission(context, organizationId);
-    if (control === "member_level") {
+    const limited = changesKeyWithinLimit(context, c.req.param("apiKeyId"));
+    if (control === "member_level" || limited) {
       const existing = await getOrganizationApiKey(
         deps.db,
         organizationId,
@@ -329,6 +333,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
       );
       if (!existing) throw new HTTPException(404, { message: "API key not found" });
       requireMemberLevelKey(control, existing);
+      if (limited) requireKeyWithinLimit(context, existing);
     }
     const apiKey = await revokeOrganizationApiKey(deps.db, organizationId, c.req.param("apiKeyId"));
     if (!apiKey) {
@@ -426,6 +431,23 @@ function keyAccess(apiKey: ApiKey): OrganizationKeyAccess {
     permissionMode: apiKey.permissionMode ?? "legacy",
     workspaceScope: apiKey.workspaceScope ?? { kind: "all" },
   };
+}
+
+/** True when this caller is limited to selected workspaces and this isn't its own key. */
+function changesKeyWithinLimit(context: AccessContext, apiKeyId: string): boolean {
+  return (
+    credentialWorkspaceLimit(context).kind !== "all" && authenticatedApiKeyId(context) !== apiKeyId
+  );
+}
+
+/** A credential limited to selected workspaces only changes keys that stay in them. */
+export function requireKeyWithinLimit(context: AccessContext, apiKey: ApiKey): void {
+  const { workspaceScope } = keyAccess(apiKey);
+  requireReachWithinLimit(
+    credentialWorkspaceLimit(context),
+    workspaceScope.kind === "all" ? null : workspaceScope.workspaceIds,
+    "This API key",
+  );
 }
 
 /** How a key's workspaces are named: every shared workspace, or selected ones. */

@@ -72,8 +72,10 @@ export {
   organizationPermissionRefusal,
 } from "./organization-permissions";
 export {
+  authorizationWorkspaceLimit,
   credentialWorkspaceLimit,
   delegatedHumanWorkspaceLimit,
+  requireAvailabilityWithinLimit,
   requireReachWithinLimit,
   requireWorkspaceWithinLimit,
 } from "./workspace-limit";

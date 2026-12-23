@@ -25,6 +25,7 @@ import {
   type VaultProviderCredentials,
   type VaultProviderConnectionSummary,
   type ConnectionMetadata,
+  type VaultAvailability,
 } from "@opengeni/contracts";
 import {
   ONEPASSWORD_CREDENTIAL_ROLE,
@@ -64,6 +65,8 @@ import {
   pendingVaultCredentialBundle,
   MissingPermissionRefusal,
   authorizationHoldsOrganizationAdministration,
+  authorizationWorkspaceLimit,
+  requireAvailabilityWithinLimit,
 } from "@opengeni/core";
 import {
   createConnection,
@@ -250,6 +253,21 @@ function vaultContextFor(
     workspaceId,
     subjectId: authorization.grant.subjectId,
   };
+}
+
+/**
+ * A key or agent limited to selected workspaces only links an organization
+ * vault that stays in them. Without availability the vault works everywhere.
+ */
+function requireOrganizationVaultWithinLimit(
+  authorization: AccessGrantAuthorization,
+  availability?: VaultAvailability | null,
+): void {
+  requireAvailabilityWithinLimit(
+    authorizationWorkspaceLimit(authorization),
+    [availability ?? { allowedWorkspaceIds: null, allowPersonalWorkspaces: true }],
+    "This vault",
+  );
 }
 
 /** Organization vaults and connections: the organization's owner or an admin. */
@@ -533,6 +551,8 @@ export function registerVaultProviderRoutes(
     if (payload.ownerKind === "organization" && !isAccountAdmin(authorization)) {
       throw new MissingPermissionRefusal("account:admin");
     }
+    if (payload.ownerKind === "organization")
+      requireOrganizationVaultWithinLimit(authorization, payload.availability);
     const context = vaultContextFor(authorization, workspaceId);
     try {
       let provider: VaultProvider;
@@ -643,6 +663,7 @@ export function registerVaultProviderRoutes(
     if (payload.ownerKind === "organization" && !isAccountAdmin(authorization)) {
       throw new MissingPermissionRefusal("account:admin");
     }
+    if (payload.ownerKind === "organization") requireOrganizationVaultWithinLimit(authorization);
     const context = vaultContextFor(authorization, workspaceId);
     let created: ProviderVault | undefined;
     let linked: VaultRow | undefined;
