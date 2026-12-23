@@ -49211,7 +49211,8 @@
       "MENU_META_CLASS": "value",
       "MENU_NOTE_CLASS": "value",
       "MENU_SEPARATOR_CLASS": "value",
-      "MENU_SURFACE_CLASS": "value"
+      "MENU_SURFACE_CLASS": "value",
+      "SUBMENU_FIT_CLASS": "value"
     },
     "@opengeni/react/ui/meta-chip": {
       "MetaChip": "value",
