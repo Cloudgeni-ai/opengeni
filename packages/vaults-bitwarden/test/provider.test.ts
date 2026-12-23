@@ -780,7 +780,7 @@ describe("Bitwarden adapter beyond the contract", () => {
       [undefined, "password (2)"],
     ] as const) {
       const id = fake.addCipher({
-        ...fake.login("Door", { password }),
+        ...fake.login("Door", password ? { password } : {}),
         fields: [custom("password", "old")],
       });
       const listed = (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
