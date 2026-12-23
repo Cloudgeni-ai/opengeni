@@ -157,6 +157,14 @@ config:
   # a particular host matters more than resident memory.
   MIMALLOC_PURGE_DELAY: "0"
   MIMALLOC_PURGE_DECOMMITS: "1"
+  # Native libraries (image decoding, the Temporal client) use the C library's
+  # allocator, which keeps one memory area per thread. By default it raises both
+  # limits below to tens of megabytes after the first large buffer is freed, so
+  # every thread keeps its peak for good. Setting them turns that off: buffers
+  # from 512 KiB go straight back to Linux when freed, and an area gives back its
+  # unused end once that reaches 1 MiB. Set both to null for the library default.
+  MALLOC_MMAP_THRESHOLD_: "524288"
+  MALLOC_TRIM_THRESHOLD_: "1048576"
   OPENGENI_SERVICE_NAME: opengeni
   OPENGENI_ENVIRONMENT: production
   # Comma-separated exact hosts, optionally host:port, allowed to resolve privately.
