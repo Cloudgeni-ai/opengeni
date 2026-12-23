@@ -396,7 +396,7 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
     try {
       return context.json(
         InteractionInterventionListResponse.parse({
-          interventions: await readableInteractions(
+          interventions: await readableInterventions(
             deps,
             grant,
             (
@@ -408,7 +408,6 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
                 includeSettled: context.req.query("includeSettled") === "true",
               })
             ).interventions,
-            interventionResource,
           ),
         }),
       );
@@ -458,10 +457,7 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
             interventionId: uuidParam(context, "interventionId"),
           }),
         );
-        if (
-          (await readableInteractions(deps, grant, [intervention], interventionResource)).length ===
-          0
-        )
+        if ((await readableInterventions(deps, grant, [intervention])).length === 0)
           throw new InteractionResourceNotFoundError("Interaction intervention not found");
         return context.json(intervention);
       } catch (error) {
@@ -486,13 +482,12 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
           await authorizeSession(deps, grant, approvalTarget.sessionId, "session.approval.write");
         }
         if (!approvalTarget) {
-          const resource = interventionResource(
-            await getInteractionIntervention(deps.db, {
-              accountId: grant.accountId,
-              workspaceId,
-              interventionId,
-            }),
-          );
+          const intervention = await getInteractionIntervention(deps.db, {
+            accountId: grant.accountId,
+            workspaceId,
+            interventionId,
+          });
+          const resource = interventionResource(intervention);
           const sourceOf = await interactionSourceSessions(
             deps.db,
             { accountId: grant.accountId, workspaceId },
@@ -501,7 +496,8 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
           const sourceSessionId = sourceOf(resource);
           if (!sourceSessionId)
             throw new InteractionResourceNotFoundError("Interaction intervention not found");
-          await authorizeSession(deps, grant, sourceSessionId, "session.control");
+          for (const sessionId of new Set([sourceSessionId, intervention.originatingSessionId]))
+            await authorizeSession(deps, grant, sessionId, "session.control");
           const response = InteractionInterventionMutationResponse.parse(
             await resolveInteractionIntervention(deps.db, {
               accountId: grant.accountId,
@@ -630,12 +626,36 @@ async function readableInteractions<T>(
     { accountId: grant.accountId, workspaceId: grant.workspaceId },
     items.map(resourceOf),
   );
+  return await itemsOfReadableChats(deps, grant, items, (item) => sourceOf(resourceOf(item)));
+}
+
+/**
+ * The help requests this caller may read. A chat can ask for help in a browser
+ * another chat created, so both chats must be readable.
+ */
+async function readableInterventions<
+  T extends InteractionResourceRef & { originatingSessionId: string },
+>(deps: ApiRouteDeps, grant: AccessGrant, interventions: readonly T[]): Promise<T[]> {
+  return await itemsOfReadableChats(
+    deps,
+    grant,
+    await readableInteractions(deps, grant, interventions, interventionResource),
+    (intervention) => intervention.originatingSessionId,
+  );
+}
+
+async function itemsOfReadableChats<T>(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+  items: readonly T[],
+  chatOf: (item: T) => string | null | undefined,
+): Promise<T[]> {
   try {
     const readable = await filterInteractionSessionsForGrant(
       deps,
       grant,
       items.map((item) => {
-        const sessionId = sourceOf(resourceOf(item));
+        const sessionId = chatOf(item);
         return { item, associations: sessionId ? [{ sessionId, relationship: "created" }] : [] };
       }),
     );

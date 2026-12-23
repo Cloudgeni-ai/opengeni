@@ -62,24 +62,35 @@ export async function slackChannelChatIsPrivate(
   return audience?.visibility !== "workspace_shared";
 }
 
-/** Tell the owner, once per chat, why their channel thread stays quiet. */
+/**
+ * Tell the owner, once per chat, why their channel thread stays quiet. What
+ * they sent is already saved, so a notice Slack refuses never fails it.
+ */
 export async function noticeSlackChannelChatIsPrivate(
   deps: ApiRouteDeps,
   interaction: SlackInteraction,
   entry: SlackInteractionInboxEntry,
 ): Promise<void> {
-  if (!interaction.sessionId || !(await slackChannelChatIsPrivate(deps, interaction))) return;
-  const client = await createOpenGeniSlackBotInteractionClient(deps, {
-    accountId: entry.accountId,
-    workspaceId: entry.workspaceId,
-    connectionId: entry.connectionId,
-    subjectId: SLACK_INTERACTION_BOT_SUBJECT_ID,
-  });
-  const link = slackSessionUrl(deps, interaction.workspaceId, interaction.sessionId);
-  await client.postMessage({
-    operationId: deterministicUuid(`slack-only-me-chat:${interaction.id}`),
-    channelId: interaction.slackChannelId,
-    threadTimestamp: interaction.slackThreadTs,
-    text: `This chat is Only me, so its replies stay in Opengeni.${link ? ` <${link}|Open chat>` : ""}`,
-  });
+  if (!interaction.sessionId) return;
+  try {
+    if (!(await slackChannelChatIsPrivate(deps, interaction))) return;
+    const client = await createOpenGeniSlackBotInteractionClient(deps, {
+      accountId: entry.accountId,
+      workspaceId: entry.workspaceId,
+      connectionId: entry.connectionId,
+      subjectId: SLACK_INTERACTION_BOT_SUBJECT_ID,
+    });
+    const link = slackSessionUrl(deps, interaction.workspaceId, interaction.sessionId);
+    await client.postMessage({
+      operationId: deterministicUuid(`slack-only-me-chat:${interaction.id}`),
+      channelId: interaction.slackChannelId,
+      threadTimestamp: interaction.slackThreadTs,
+      text: `This chat is Only me, so its replies stay in Opengeni.${link ? ` <${link}|Open chat>` : ""}`,
+    });
+  } catch (error) {
+    console.warn("[slack-interactions] Only me notice not posted", {
+      interactionId: interaction.id,
+      error: error instanceof Error ? error.name : "unknown",
+    });
+  }
 }

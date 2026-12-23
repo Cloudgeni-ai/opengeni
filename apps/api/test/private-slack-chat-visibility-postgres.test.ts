@@ -19,6 +19,7 @@ import {
   createSandbox,
   createSession,
   createWorkspace,
+  getSessionTitles,
   markWorkspaceManagedByApiKey,
   recordModelCallFact,
   setActiveSandbox,
@@ -42,6 +43,7 @@ let workspaceId: string;
 /** The organization's owner, signed in; and the person who wrote to the bot. */
 let admin: Caller;
 let writer: Caller;
+let adminSubjectId: string;
 let writerSubjectId: string;
 let slackChat: string;
 let teamChat: string;
@@ -129,7 +131,7 @@ beforeAll(async () => {
   const [user] = await shared.admin<
     { id: string }[]
   >`select id from auth_users where email = ${email}`;
-  const adminSubjectId = `user:${user!.id}`;
+  adminSubjectId = `user:${user!.id}`;
   await createManagedOrganization(client.db, {
     subjectId: adminSubjectId,
     subjectLabel: email,
@@ -184,6 +186,17 @@ describe("somebody's private Slack chat", () => {
     expect((await writer("GET", session(slackChat))).status).toBe(200);
     expect((await admin("GET", session(slackChat))).status).toBe(404);
     expect((await admin("GET", session(teamChat))).status).toBe(200);
+  });
+
+  test("tells its title to its owner only", async () => {
+    const titles = async (viewer: string) => [
+      ...(await getSessionTitles(client.db, workspaceId, [slackChat, teamChat], viewer)).values(),
+    ];
+    expect(await titles(adminSubjectId)).toEqual(["Release checklist"]);
+    expect((await titles(writerSubjectId)).sort()).toEqual([
+      "My salary question",
+      "Release checklist",
+    ]);
   });
 
   test("is not listed or opened in Console", async () => {
@@ -253,7 +266,7 @@ describe("somebody's private Slack chat", () => {
   });
 
   test("shares its browser sign-ins and requests for help with its owner only", async () => {
-    const add = async (sourceSessionId: string) => {
+    const add = async (sourceSessionId: string, askedBy = sourceSessionId) => {
       const browser = crypto.randomUUID();
       const run = crypto.randomUUID();
       const intervention = crypto.randomUUID();
@@ -288,7 +301,7 @@ describe("somebody's private Slack chat", () => {
             operation_id, expires_at
           ) values (${intervention}, ${accountId}, ${workspaceId}, 'browser_session', ${browser},
             'target', 'generation', 'target-generation', 'manual_login', 'Sign in to the bank',
-            ${sourceSessionId}, ${crypto.randomUUID()}, ${expires})`;
+            ${askedBy}, ${crypto.randomUUID()}, ${expires})`;
       });
       return { run, intervention };
     };
@@ -328,6 +341,14 @@ describe("somebody's private Slack chat", () => {
     expect(own.status, JSON.stringify(own.body)).toBe(200);
     const everyones = await resolve(admin, team);
     expect(everyones.status, JSON.stringify(everyones.body)).toBe(200);
+
+    // Asked from the private chat about a browser a shared chat created.
+    const borrowed = await add(teamChat, slackChat);
+    expect((await listed(admin)).interventions).not.toContain(borrowed.intervention);
+    expect((await listed(writer)).interventions).toContain(borrowed.intervention);
+    expect(await statuses(admin, borrowed)).toEqual([200, 404]);
+    expect((await resolve(admin, borrowed)).status).toBe(404);
+    expect((await resolve(writer, borrowed)).status).toBe(200);
   });
 
   test("lends its sandbox to nobody else's new chat", async () => {

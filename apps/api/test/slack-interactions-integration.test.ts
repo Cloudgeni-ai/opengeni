@@ -5979,6 +5979,23 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     expect(await chat.delivery()).toBe("completed");
   }, 60_000);
 
+  test("a refused Only me notice does not fail what the owner sent", async () => {
+    if (!available) return;
+    const chat = await channelChat();
+    const { value } = chat;
+    await chat.answer("Shared answer");
+    await chat.share("user_private");
+    const messages = await chat.userMessages();
+    value.slack.failuresByText.set("This chat is Only me", { error: "is_archived" });
+    await chat.mention(value.ownerSlackUserId, "Anything else?");
+    expect(await chat.userMessages()).toBe(messages + 1);
+    const inbox = await shared!.admin<{ status: string; last_error_code: string | null }[]>`
+      select status, last_error_code from slack_interaction_inbox
+      where workspace_id = ${value.owner.workspaceId} order by created_at desc limit 1`;
+    expect(inbox[0]).toEqual({ status: "processed", last_error_code: null });
+    expect(chat.texts()).not.toContain("could not");
+  }, 60_000);
+
   test("only a member who may continue the chat answers its question from the thread", async () => {
     if (!available) return;
     const chat = await channelChat();
