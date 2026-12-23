@@ -4,6 +4,7 @@ import type { Database } from "./database";
 import { rawRows, withAccountRls } from "./database";
 import { getBillingBalance } from "./credit-balances";
 import { nestedPostgresSqlState } from "./persistence-errors";
+import { evaluateSignupRules } from "./signup-decisions";
 
 /**
  * Signup network velocity (migration 1354) and the denied network rule
@@ -86,6 +87,7 @@ export async function evaluateSignupNetworkAccounts(
   for (const accountId of new Set(accountIds)) {
     try {
       await withAccountRls(db, accountId, async (tx) => {
+        await evaluateSignupRules(tx, accountId);
         await rawRows(tx, sql`select free_plan_credit_eligible(${accountId}::uuid) as eligible`);
       });
       evaluated += 1;

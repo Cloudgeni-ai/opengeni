@@ -154,6 +154,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
   "prune_sandbox_archive_retirements_v1(bigint, integer)",
   "sandbox_archive_retirement_summary_v1(bigint, integer)",
+  "signup_rule_facts_v1(uuid, boolean)",
+  "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
 ] as const;
 
 /**
@@ -227,6 +229,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * notice about one; until both are granted, nobody is told.
  * 2127 withholds the due list that also names automations with a held event;
  * until it is granted, the dispatcher uses the first version.
+ * 2163 withholds the facts the signup rules read and the record of what they
+ * found; until both are granted, the SQL rules decide as before.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -245,6 +249,8 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "list_due_event_trigger_tasks_v2(integer)",
+  "signup_rule_facts_v1(uuid, boolean)",
+  "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -426,6 +432,16 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_day_rollup_scopes",
     "opengeni_private.insights_usage_dims",
     "opengeni_private.insights_usage_chat_dims",
+  ],
+  // Both also read or write the promotion decisions.
+  "signup_rule_facts_v1(uuid, boolean)": [
+    "opengeni_private.signup_rule_evaluations",
+    "opengeni_private.signup_rule_changes",
+    "opengeni_private.signup_owner_email_domains",
+  ],
+  "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)": [
+    "opengeni_private.signup_rule_evaluations",
+    "opengeni_private.signup_rule_changes",
   ],
   "maintain_activity_hours_v1()": [
     "opengeni_private.activity_seed",

@@ -4501,6 +4501,9 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "activity_seed",
     "subscription_pool_notices",
     "subscription_pool_notice_sweep",
+    "signup_rule_evaluations",
+    "signup_rule_changes",
+    "signup_owner_email_domains",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4651,6 +4654,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
+      "signup_rule_facts_v1(uuid, boolean)",
+      "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4669,6 +4674,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "list_due_event_trigger_tasks_v2(integer)",
+      "signup_rule_facts_v1(uuid, boolean)",
+      "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

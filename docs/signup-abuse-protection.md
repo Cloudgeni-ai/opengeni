@@ -1037,6 +1037,46 @@ organization while enforcement is off. Only an operator denies: the automatic
 rules only hold, so a paid, Enterprise or embedded organization is affected only
 when an operator denies it explicitly. An unreadable decision admits (fail open).
 
+## Where the rules run
+
+Network velocity, denied network and email clusters run in the service:
+`packages/db/src/signup-rules.ts` holds the rules as pure functions,
+`signup-mail-domains.ts` the mail domain lists and `signup-decisions.ts` applies
+them (`2163_signup_rules_in_the_service.sql`). The database keeps the facts, the
+settings and the decisions. The shared-machine rule, additional-organization
+holds and farm signals stay in SQL.
+
+Before each model call and each Free issuance the service asks
+`signup_rule_facts_v1` whether there is something to decide. The answer is the
+facts, or nothing. It hands the matches to `record_signup_rule_matches_v1`, which
+stores the observations, places a hold unless another decision stands, and keeps
+the evaluation (`opengeni_private.signup_rule_evaluations`).
+
+A kept evaluation stands for at most 6 hours, and ends at once when something it
+depends on changes:
+
+- a signup, a newly recorded sign-in, a denial or a hold with the same network,
+  network prefix, mail domain or relay;
+- the first model call of an organization with the same mail domain;
+- the owner's own newer sign-in, or a changed setting.
+
+So a signup that pushes its network or domain over a limit stops the others at
+their next model call, as before. Changes are appended to
+`signup_rule_changes` with their transaction, and an evaluation remembers the
+snapshot it read: a change it could not have seen ends it, in whichever order the
+two commit. No organization's row is written on behalf of another, so signups
+and model calls never wait for each other here. Only the count of unrelated
+signups in the same seconds, which holds nobody, can be up to 6 hours old in
+evidence.
+
+`free_plan_credit_eligible` skips the SQL rules while an evaluation stands and
+runs them otherwise. They decide when the service couldn't store its result, for
+callers inside the database, for a previous release during a rolling update, and
+as long as the two routines are withheld from the runtime role, which they are
+until a later release grants them. `signup-rules-postgres.test.ts` runs both on
+the same signups and requires the same evidence and holds, so change a rule or a
+threshold in both places until the SQL rules are removed.
+
 ## Replaying the rules
 
 Before a rule or its settings change, replay the rules on the stored signups to
@@ -1051,8 +1091,7 @@ in one owner transaction that is rolled back, so nothing changes. It uses the
 settings in force now and covers what is still stored: signup networks for 90 days,
 mail domains for 45 days. The rules are `packages/db/src/signup-rules.ts` (network
 velocity, denied network and email clusters) with the mail domain lists in
-`signup-mail-domains.ts`. The database routines still decide for the service; a
-test requires both to give the same evidence and holds. Additional-organization
+`signup-mail-domains.ts`. Additional-organization
 holds, farm signals and the shared-machine rule are not replayed.
 
 - `held` and `heldByRule`: organizations an enforced rule holds. `realCustomers`

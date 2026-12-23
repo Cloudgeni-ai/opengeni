@@ -12,12 +12,15 @@ import {
   type DbClient,
   type SignupNetworkVelocityChanges,
 } from "../src";
+import { grantSignupRules } from "./fixtures/signup-rule-grant";
 import * as domains from "../src/signup-mail-domains";
-import { readSignupReplaySnapshot, signupPeersAt } from "../src/signup-replay";
+import { signupPeersAt } from "../src/signup-peers";
+import { readSignupReplaySnapshot } from "../src/signup-replay";
 import { signupRuleMatches } from "../src/signup-rules";
 
-// The signup rules in TypeScript against the database routines that still
-// decide: the same signups must give the same evidence and the same holds.
+// The signup rules in TypeScript against the database routines: the same signups
+// must give the same evidence and the same holds, compared once rule by rule
+// and once through the service path that stores them (migration 2163).
 // Synthetic organizations, networks and domains only.
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -165,7 +168,57 @@ async function expectSameAsDatabase(accountIds: string[]) {
     }
   }
   expect([...stored.keys()]).toEqual([]);
+  await expectServiceDecidesTheSame(accountIds);
   return { matches, holds, rules };
+}
+
+const DETECTOR = "service:promotion-detector";
+async function outcome() {
+  const observations = await shared!.admin`
+    select account_id::text as account_id, policy_version, evidence
+    from opengeni_private.promotion_detector_observations order by 1, 2`;
+  const decisions = await shared!.admin`
+    select d.account_id::text as account_id, d.decision, d.actor, h.policy_version, h.rule_id
+    from promotion_decisions d join opengeni_private.promotion_decision_history h
+      on h.account_id = d.account_id and h.revision = d.revision order by 1`;
+  return { observations: [...observations], decisions: [...decisions] };
+}
+
+/** Undoes the automatic decisions and lets the service make them again. */
+async function expectServiceDecidesTheSame(accountIds: string[]) {
+  const { admin, schema } = shared!;
+  const before = await outcome();
+  await admin`delete from promotion_decisions where actor = ${DETECTOR}
+    and account_id in (select account_id from opengeni_private.promotion_decision_history
+      group by account_id having bool_and(actor = ${DETECTOR}))`;
+  await admin`delete from opengeni_private.promotion_decision_history h
+    where not exists (select 1 from promotion_decisions d where d.account_id = h.account_id)`;
+  await admin`truncate opengeni_private.promotion_detector_observations,
+    opengeni_private.signup_rule_evaluations, opengeni_private.signup_rule_changes`;
+  await grantSignupRules(admin, true);
+  try {
+    // The holds of the first pass end the evaluations they matter to, so the
+    // second pass repeats exactly those and the third none.
+    const passes: number[] = [];
+    const failures: unknown[] = [];
+    for (let pass = 0; pass < 3; pass += 1) {
+      const [mark] = await admin`select clock_timestamp()::text as at`;
+      await evaluateSignupNetworkAccounts(client!.db, accountIds, (_id, error) =>
+        failures.push(error),
+      );
+      const [kept] = await admin`select count(*)::int as count
+        from opengeni_private.signup_rule_evaluations
+        where data_schema = ${schema} and evaluated_at >= ${mark!.at}::timestamptz`;
+      passes.push(Number(kept!.count));
+    }
+    expect(failures).toEqual([]);
+    expect(await outcome()).toEqual(before);
+    expect(passes[0]).toBeGreaterThan(0);
+    expect(passes[1]).toBeLessThanOrEqual(passes[0]!);
+    expect(passes[2]).toBe(0);
+  } finally {
+    await grantSignupRules(admin, false);
+  }
 }
 
 async function reset() {

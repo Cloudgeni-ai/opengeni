@@ -578,6 +578,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
           deps.settings.verifiedSignupTrialCreditsEnabled,
         signupNetwork: requestSignupNetworkSource(context, deps.settings),
         signupMailSignal: await signupMailSignal,
+        ownerEmail: session.user.email,
       });
     } catch (error) {
       if (nestedPostgresSqlState(error) === SIGNUP_NETWORK_RATE_LIMIT_SQLSTATE) {
@@ -613,6 +614,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         ...payload,
         signupNetwork: requestSignupNetworkSource(context, deps.settings),
         signupMailSignal: await signupMailSignal,
+        ownerEmail: session.user.email,
       });
     } catch (error) {
       if (nestedPostgresSqlState(error) === SIGNUP_NETWORK_RATE_LIMIT_SQLSTATE) {
