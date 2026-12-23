@@ -127,29 +127,29 @@ export function registerViewerRoutes(
     // absence as `cold` makes the client suppress the very viewer attach that
     // would mint its relay terminal/desktop cells. Resolve the active target once
     // and use the selfhosted liveness probe when it is a connected machine.
-    const activeSandbox = session.activeSandboxId
-      ? await getSandbox(
-          db,
-          { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
-          session.activeSandboxId,
-        )
-      : null;
-    const selfhostedActive = activeSandbox?.kind === "selfhosted";
-    const lease = await readGroupLease(
-      { db, settings },
-      { workspaceId, sandboxGroupId: session.sandboxGroupId },
-    );
-    const { shared, sharedSessionIds } = await resolveSharedExposure(workspaceId, session);
-    const visibleSharedSessionIds = relatedSessionAccessFor(c) === "root" ? sharedSessionIds : [];
+    //
     // Per-principal acknowledgment: A acknowledging does not consent for B. The
     // Surface consent state so the UI can decide whether an explicit desktop
     // grant may be requested. This descriptor read never mints a credential; the
     // POST /viewers grant below re-checks both consent bits and stream:view.
-    const ack = await getStreamAcknowledgment(db, {
-      workspaceId,
-      sandboxGroupId: session.sandboxGroupId,
-      subjectId: grant.subjectId,
-    });
+    const [activeSandbox, lease, { shared, sharedSessionIds }, ack] = await Promise.all([
+      session.activeSandboxId
+        ? getSandbox(
+            db,
+            { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
+            session.activeSandboxId,
+          )
+        : null,
+      readGroupLease({ db, settings }, { workspaceId, sandboxGroupId: session.sandboxGroupId }),
+      resolveSharedExposure(workspaceId, session),
+      getStreamAcknowledgment(db, {
+        workspaceId,
+        sandboxGroupId: session.sandboxGroupId,
+        subjectId: grant.subjectId,
+      }),
+    ]);
+    const selfhostedActive = activeSandbox?.kind === "selfhosted";
+    const visibleSharedSessionIds = relatedSessionAccessFor(c) === "root" ? sharedSessionIds : [];
     const acknowledged = ack
       ? ack.acknowledgedUnredacted && (!shared || ack.acknowledgedShared)
       : false;
