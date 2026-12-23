@@ -40,7 +40,7 @@ BEGIN
     OR pg_catalog.array_length(pg_catalog.string_to_array(definition, body), 1)
       IS DISTINCT FROM 2
   THEN
-    RAISE EXCEPTION '% is not the SQL function 2181 expects', routine;
+    RAISE EXCEPTION '% is not the SQL function 2184 expects', routine;
   END IF;
 
   definition := pg_catalog.replace(
