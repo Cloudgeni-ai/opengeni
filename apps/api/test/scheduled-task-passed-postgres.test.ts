@@ -15,7 +15,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 
-// A schedule whose time has passed is saved, but the scheduler never starts it.
+// A schedule with no run left is saved, but the scheduler never starts it.
 // The agent tools used to answer like for any other schedule; they now say so
 // (real PostgreSQL). Nothing is refused.
 
@@ -124,11 +124,11 @@ function toolText(result: unknown): string {
   return content.map((item) => item.text ?? "").join("\n");
 }
 
-const PASSED = "This schedule's time has already passed";
+const PASSED = "This schedule has no run left";
 const past = new Date(Date.now() - 3_600_000).toISOString();
 const future = new Date(Date.now() + 86_400_000).toISOString();
 
-test("the agent tools say when a schedule's time has already passed, and still save it", async () => {
+test("the agent tools say when a schedule has no run left, and still save it", async () => {
   const f = await fixture();
   const connected = await f.tools();
   const call = async (name: string, args: Record<string, unknown>) => {
@@ -158,6 +158,32 @@ test("the agent tools say when a schedule's time has already passed, and still s
     const repeating = await create("Repeating", { type: "interval", everySeconds: 600 });
     expect(repeating.text).not.toContain(PASSED);
 
+    // The schedulers count whole seconds: a run in the second its interval ends
+    // still happens, although its start's milliseconds put it past that end.
+    const nextMinute = Math.ceil(Date.now() / 60_000) * 60_000 + 3_600_000;
+    const wholeSeconds = await create("Whole seconds", {
+      type: "interval",
+      everySeconds: 86_400,
+      startAt: new Date(nextMinute - 86_400_000 + 900).toISOString(),
+      endAt: new Date(nextMinute + 100).toISOString(),
+    });
+    expect(wholeSeconds.text).not.toContain(PASSED);
+    // Not passed yet, but it ends before its next run.
+    const tooShort = await create("Ends first", {
+      type: "interval",
+      everySeconds: 86_400,
+      startAt: new Date(nextMinute - 7_200_000).toISOString(),
+      endAt: new Date(nextMinute).toISOString(),
+    });
+    expect(tooShort.text).toContain(PASSED);
+    // No scheduler starts anything after the year 2100.
+    const tooLate = await create("After 2100", {
+      type: "once",
+      runAt: "2150-01-01T00:00:00.000Z",
+      timeZone: "UTC",
+    });
+    expect(tooLate.text).toContain(PASSED);
+
     // An edit that leaves the schedule alone doesn't repeat it.
     expect(await call("scheduled_tasks_update", { id: passed.id, name: "Renamed" })).not.toContain(
       PASSED,
@@ -177,5 +203,5 @@ test("the agent tools say when a schedule's time has already passed, and still s
   } finally {
     await connected.close();
   }
-  expect(await f.storedTasks()).toHaveLength(4);
+  expect(await f.storedTasks()).toHaveLength(7);
 }, 120_000);

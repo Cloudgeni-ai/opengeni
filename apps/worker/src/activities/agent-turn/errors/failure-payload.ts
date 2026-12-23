@@ -80,7 +80,7 @@ import {
   MandatoryHistoryPersistenceError,
   type MandatoryHistoryPersistenceStage,
 } from "../quiescence";
-import { findRetainedAttachmentUnavailableError } from "./attachments";
+import { MessageFileUnavailableError, findRetainedAttachmentUnavailableError } from "./attachments";
 import {
   findInCauseChain,
   findPostgresDriverError,
@@ -95,6 +95,7 @@ import {
   isUnansweredCompactionProviderFailure,
 } from "./compaction";
 import {
+  FILE_UNAVAILABLE_CODE,
   POST_COMPACTION_CONTINUATION_EMPTY_CODE,
   RETAINED_ATTACHMENT_UNAVAILABLE_CODE,
   RETAINED_ATTACHMENT_UNREADABLE_CODE,
@@ -474,6 +475,9 @@ export function baseAgentRunFailurePayload(
   }
   if (error instanceof RetainedAttachmentTransportLimitError) {
     return { error: error.message, code: "retained_attachment_transport_limit", retryable: false };
+  }
+  if (error instanceof MessageFileUnavailableError) {
+    return { error: error.message, code: FILE_UNAVAILABLE_CODE, retryable: false };
   }
   if (findInCauseChain(error, RetainedAttachmentUnreadableError)) {
     // Missing, changed or refused bytes: waiting can't help, and the history

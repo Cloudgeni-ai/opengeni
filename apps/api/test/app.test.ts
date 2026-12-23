@@ -1193,6 +1193,17 @@ describe("API helpers", () => {
       unavailable: new ScheduledTaskSyncError(cause, true, "scheduler_unavailable"),
       rejected: new ScheduledTaskSyncError(cause, true, "scheduler_error"),
       unsettled: new ScheduledTaskSyncError(cause, false, "scheduler_error"),
+      // The scheduler refused the write for a reason that isn't the schedule.
+      refusedWrite: new ScheduledTaskSyncError(
+        new ScheduledTaskScheduleRejectedError(cause),
+        true,
+        "scheduler_error",
+      ),
+      unusableYear: new ScheduledTaskSyncError(
+        new ScheduledTaskScheduleRejectedError(cause, { runYearOutOfRange: true }),
+        true,
+        "scheduler_error",
+      ),
       unusable: new ScheduledTaskSyncError(
         new ScheduledTaskScheduleRejectedError(cause, { scheduleUnbuildable: true }),
         true,
@@ -1238,12 +1249,24 @@ describe("API helpers", () => {
       message: "The schedule could not be registered, so the change was not saved.",
       details: { code: "scheduled_task_scheduler_error" },
     });
-    // A schedule the scheduler can't take as written is the caller's to change.
+    expect(await answer("refusedWrite")).toMatchObject({
+      status: 500,
+      code: "internal_error",
+      message: "The schedule could not be registered, so the change was not saved.",
+    });
+    // A schedule that can't be built as written is the caller's to change.
+    expect(await answer("unusableYear")).toMatchObject({
+      status: 422,
+      code: "validation_failed",
+      message:
+        "The schedule could not be registered, so the change was not saved. A one-time run must fall in the years 2000 to 2100.",
+      retryable: false,
+    });
     expect(await answer("unusable")).toMatchObject({
       status: 422,
       code: "validation_failed",
       message:
-        "The schedule could not be registered, so the change was not saved. Check its dates, times and time zone; a one-time run must fall in the years 2000 to 2100.",
+        "The schedule could not be registered, so the change was not saved. Check its dates, times and time zone.",
       retryable: false,
       details: { code: "scheduled_task_scheduler_error" },
     });

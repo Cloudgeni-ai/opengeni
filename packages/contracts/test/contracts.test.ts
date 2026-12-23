@@ -695,6 +695,13 @@ describe("contracts", () => {
       recovery: "retry later",
     });
 
+    // Failure codes are an open set: a worker may record one this reader
+    // doesn't know yet, and the event keeps both the code and its text.
+    const newerCode = { error: "What to do next", code: "code_from_a_newer_worker" };
+    const newerFailure = sessionEventFixture("turn.failed", newerCode);
+    expect(SessionEvent.parse(newerFailure).payload).toEqual(newerCode);
+    expect(compactSessionEventResult(newerFailure, "failure").failure).toMatchObject(newerCode);
+
     const checkpoint = compactSessionEventResult(
       sessionEventFixture("session.context.compacted", {
         revision: 9,

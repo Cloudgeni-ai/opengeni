@@ -73,7 +73,7 @@ import {
 import {
   scheduleTimeZoneReceiptFacts,
   scheduledTaskCreateToolInput,
-  scheduledTaskPassedWarnings,
+  scheduledTaskNoRunLeftWarnings,
   scheduledTaskReceipt,
   scheduledTaskUpdateChangesState,
   scheduledTaskUpdateToolInput,
@@ -449,7 +449,7 @@ export function registerScheduledTaskTools(
               "The scheduler did not answer; the schedule is registered automatically once it does. Don't create the task again.",
             ]
           : []),
-        ...scheduledTaskPassedWarnings(task),
+        ...(await scheduledTaskNoRunLeftWarnings(task)),
       ];
       return json(
         scheduledTaskReceipt("scheduled_tasks_create", task, "created", true, {
@@ -551,7 +551,7 @@ export function registerScheduledTaskTools(
             ...patchWarnings(task),
             ...sync.warnings,
             ...(payload.schedule !== undefined || payload.status !== undefined
-              ? scheduledTaskPassedWarnings(task)
+              ? await scheduledTaskNoRunLeftWarnings(task)
               : []),
           ],
           ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
@@ -624,7 +624,7 @@ export function registerScheduledTaskTools(
         const task = await resumeScheduledTaskAsAdmin(deps.db, grant, existing, deps.settings);
         const sync = await syncScheduledTaskChange(previous, task);
         if ("failure" in sync) return sync.failure;
-        const warnings = [...sync.warnings, ...scheduledTaskPassedWarnings(task)];
+        const warnings = [...sync.warnings, ...(await scheduledTaskNoRunLeftWarnings(task))];
         return json(
           scheduledTaskReceipt(
             "scheduled_tasks_resume",
@@ -649,7 +649,7 @@ export function registerScheduledTaskTools(
       const task = await updateScheduledTaskForApi(deps.db, grant, id, update);
       const sync = await syncScheduledTaskChange(previous, task);
       if ("failure" in sync) return sync.failure;
-      const warnings = [...sync.warnings, ...scheduledTaskPassedWarnings(task)];
+      const warnings = [...sync.warnings, ...(await scheduledTaskNoRunLeftWarnings(task))];
       return json(
         scheduledTaskReceipt(
           "scheduled_tasks_resume",

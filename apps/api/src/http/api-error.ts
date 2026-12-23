@@ -196,9 +196,9 @@ export function scheduledTaskTargetAccessHttpError(error: unknown): ApiHttpError
  * Says plainly whether the change was saved: undone (nothing to reconcile;
  * retry), or not undone (outcome unknown; the saved task is reconciled).
  * A refusal for a limit or an unreachable scheduler is a retryable 503. An
- * undone schedule the scheduler can't take as written is the caller's to
- * change: a 422. Any other scheduler error is a 500; neither is retryable,
- * since repeating the same write fails the same way. `details.code` is
+ * undone schedule that can't be built as written is the caller's to change:
+ * a 422. Any other scheduler error, including its refusal of a write for
+ * another reason, is a 500. Neither is retryable, since repeating the same write fails the same way. `details.code` is
  * `scheduled_task_<reason>`. Lock or commit failures keep their own mapping.
  *
  * `existingTask` words an undone edit, pause or resume of a task that already
@@ -210,11 +210,17 @@ export function scheduledTaskSyncHttpError(
 ): ApiHttpError | null {
   if (!(error instanceof ScheduledTaskSyncError) || error.reason === "storage_error") return null;
   const busy = error.reason === "scheduler_refused" || error.reason === "scheduler_unavailable";
-  const rejected =
-    error.persistenceRestored && error.cause instanceof ScheduledTaskScheduleRejectedError;
-  const fix = rejected
-    ? " Check its dates, times and time zone; a one-time run must fall in the years 2000 to 2100."
-    : "";
+  const unbuildable =
+    error.persistenceRestored &&
+    error.cause instanceof ScheduledTaskScheduleRejectedError &&
+    error.cause.scheduleUnbuildable
+      ? error.cause
+      : null;
+  const fix = !unbuildable
+    ? ""
+    : unbuildable.runYearOutOfRange
+      ? " A one-time run must fall in the years 2000 to 2100."
+      : " Check its dates, times and time zone.";
   const message = !error.persistenceRestored
     ? "The schedule could not be registered, and the change may still be saved. Check the scheduled task before retrying."
     : options.existingTask
@@ -224,8 +230,8 @@ export function scheduledTaskSyncHttpError(
       : busy
         ? "The scheduler can't take this schedule right now, so the change was not saved. Try again later."
         : `The schedule could not be registered, so the change was not saved.${fix}`;
-  return new ApiHttpError(busy ? 503 : rejected ? 422 : 500, {
-    code: busy ? "upstream_unavailable" : rejected ? "validation_failed" : "internal_error",
+  return new ApiHttpError(busy ? 503 : unbuildable ? 422 : 500, {
+    code: busy ? "upstream_unavailable" : unbuildable ? "validation_failed" : "internal_error",
     message,
     retryable: busy,
     outcomeUnknown: !error.persistenceRestored,

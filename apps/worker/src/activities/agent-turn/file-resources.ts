@@ -6,6 +6,7 @@ import {
 import { type SandboxFileDownload, type SandboxFileDownloadFailure } from "@opengeni/runtime";
 import { type Settings } from "@opengeni/config";
 import { mergeResourceRefs } from "../common";
+import { MessageFileUnavailableError } from "./errors/attachments";
 import {
   gitHubTokenAuthorizationSelections,
   type GitHubTokenMintAuthorization,
@@ -81,10 +82,7 @@ export async function assertFileResourcesRemainAuthorized(
     fileIds,
   });
   if (authorized.length !== new Set(fileIds).size) {
-    // Shown to everyone in the chat: never name a file or say why it is missing.
-    throw new Error(
-      'A file in this message is no longer available to this chat. If it is set to "Only me", share it with the workspace and send the message again.',
-    );
+    throw new MessageFileUnavailableError();
   }
 }
 

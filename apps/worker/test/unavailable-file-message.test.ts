@@ -37,18 +37,14 @@ describe("a message whose file the chat can no longer read", () => {
     const error = await check([READABLE, UNAVAILABLE]);
     const failure = agentRunFailurePayload(error);
 
-    expect(failure.error).toBe(
-      'A file in this message is no longer available to this chat. If it is set to "Only me", share it with the workspace and send the message again.',
-    );
-    expect(JSON.stringify(failure)).not.toContain(UNAVAILABLE);
-    expect(JSON.stringify(failure)).not.toContain("readable.txt");
-
-    // Only the words changed: the failure is classified as it was before.
-    const { error: _text, ...shape } = failure;
-    const { error: _before, ...before } = agentRunFailurePayload(
-      new Error("One or more file resources are unavailable or no longer authorized"),
-    );
-    expect(shape).toEqual(before);
+    // The code lets the web chat lead with this text instead of "stopped
+    // unexpectedly"; the exact shape also proves nothing names the file.
+    expect(failure).toEqual({
+      error:
+        'A file in this message is no longer available to this chat. If it is set to "Only me", share it with the workspace and send the message again.',
+      code: "file_unavailable",
+      retryable: false,
+    });
   });
 
   test("files the chat can read pass", async () => {
