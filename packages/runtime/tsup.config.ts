@@ -1,9 +1,10 @@
 import { defineConfig } from "tsup";
 
-// @opengeni/runtime has fourteen public entry points:
+// @opengeni/runtime has fifteen public entry points:
 //   .             -> the full agent loop
 //   ./sandbox     -> the API-safe sandbox leaf
 //   ./skill-library -> immutable bundled skill metadata
+//   ./mcp-list-repair -> drops a malformed tool instead of its server's whole list
 //   ./mcp-network -> the credential-bearing MCP network leaf
 //   ./calling-workspace -> the EU-only calling-workspace header leaf
 //   ./model-call  -> stateless single model calls (no tools, no agent loop)
@@ -23,6 +24,7 @@ export default defineConfig({
     index: "src/index.ts",
     "sandbox/index": "src/sandbox/index.ts",
     "skill-library": "src/skill-library.ts",
+    "mcp-list-repair": "src/mcp-list-repair.ts",
     "mcp-network": "src/mcp-network.ts",
     "calling-workspace": "src/calling-workspace.ts",
     "model-call": "src/model-call.ts",

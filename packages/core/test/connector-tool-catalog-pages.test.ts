@@ -45,12 +45,8 @@ test("permissions discovery admits one provider's catalog over 4 MiB", async () 
   expect(result).toHaveLength(1_850);
 });
 
-test("permissions discovery still rejects overflow, duplicate names and repeated cursors", async () => {
-  for (const page of [
-    { tools: tools(4097) },
-    { tools: [...tools(1), ...tools(1)] },
-    { tools: [], nextCursor: "repeat" },
-  ]) {
+test("permissions discovery still rejects overflow and repeated cursors", async () => {
+  for (const page of [{ tools: tools(4097) }, { tools: [], nextCursor: "repeat" }]) {
     await expect(
       collectConnectorToolPages(
         {
@@ -62,4 +58,20 @@ test("permissions discovery still rejects overflow, duplicate names and repeated
       ),
     ).rejects.toThrow();
   }
+});
+
+test("permissions discovery keeps the first of a repeated name instead of losing the list", async () => {
+  const [first, second] = tools(2);
+  const result = await collectConnectorToolPages(
+    {
+      async listTools(params) {
+        const repeated = { ...first!, description: "a later copy" };
+        return params?.cursor
+          ? { tools: [repeated, second!] }
+          : { tools: [first!, repeated], nextCursor: "page2" };
+      },
+    },
+    new AbortController().signal,
+  );
+  expect(result).toEqual([first!, second!]);
 });
