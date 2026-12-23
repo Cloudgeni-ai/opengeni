@@ -2460,9 +2460,12 @@ A signed-out password reset or verification email request gets its answer
 before the account is looked up, the same answer and in the same time whether
 or not the account exists and however long the provider takes. The lookup and
 the send then run in the API process after the answer. A rolling restart waits
-for them within the HTTP drain deadline; a crash loses the ones running at that
-moment, and the person asks again. A signed-in verification resend still sends
-before answering and gets the coded delivery errors.
+for them with what is left of its HTTP drain budget; a crash, or sends still
+running when that budget ends, lose those emails, and the person asks again.
+With 1,000 such sends already running in one API process, a new request gets
+503 `EMAIL_REQUESTS_BUSY` with `Retry-After: 5` instead, decided before the
+lookup. A signed-in verification resend still sends before answering and gets
+the coded delivery errors.
 
 ### Durable invited-user email delivery (0351)
 

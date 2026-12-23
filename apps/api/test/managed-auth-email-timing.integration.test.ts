@@ -97,7 +97,7 @@ function freshAddress(label: string): string {
 
 type Endpoint = "/v1/auth/request-password-reset" | "/v1/auth/send-verification-email";
 
-function harness() {
+function harness(options: { allowedHosts?: string } = {}) {
   const settings = testSettings({
     databaseUrl: shared!.appUrl,
     productAccessMode: "managed",
@@ -105,6 +105,7 @@ function harness() {
     betterAuthSecret: SECRET,
     managedAuthRequireEmailVerification: true,
     managedAuthSessionSetMode: "legacy",
+    ...(options.allowedHosts ? { betterAuthAllowedHosts: options.allowedHosts } : {}),
   });
   const auth = createManagedAuth(settings, client!.db, transport)!;
   const app = createApp({
@@ -138,7 +139,7 @@ function harness() {
     return { unverified, verified, missing: freshAddress("no-account") };
   };
   const post = async (
-    endpoint: Endpoint,
+    endpoint: Endpoint | `http://${string}`,
     body: Record<string, unknown>,
     bindings = fromNewClient(),
   ) => {
@@ -364,4 +365,50 @@ test("a signed-out resend reaches Better Auth in the background only for an unve
   } finally {
     replayed.mockRestore();
   }
+}, 60_000);
+
+test("links in the background emails keep the request's host, scheme and callback", async () => {
+  if (!shared) return;
+  // An allowed host over plain HTTP with no proxy headers: Better Auth takes
+  // the link's host and scheme from the request, which the replay no longer has.
+  const { accounts, post } = harness({ allowedHosts: "console.lan:8080" });
+  const addresses = await accounts();
+  const before = attempts.length;
+  const origin = "http://console.lan:8080";
+  for (const [endpoint, body] of [
+    ["/v1/auth/request-password-reset", { email: addresses.verified, redirectTo: "/after-reset" }],
+    [
+      "/v1/auth/send-verification-email",
+      { email: addresses.unverified, callbackURL: "/after-verify" },
+    ],
+  ] as const) {
+    expect((await post(`${origin}${endpoint}`, body)).response.status).toBe(200);
+  }
+  await settleDeferredManagedAuthEmails();
+  const links = attempts.slice(before).map((message) => {
+    const link = new URL(message.text.match(/https?:\/\/\S+/u)![0]);
+    return {
+      kind: message.kind,
+      to: message.to,
+      origin: link.origin,
+      path: link.pathname.replace(/[^/]+$/u, "<token>"),
+      callbackURL: link.searchParams.get("callbackURL"),
+    };
+  });
+  expect(links).toEqual([
+    {
+      kind: "password_reset",
+      to: addresses.verified,
+      origin,
+      path: "/v1/auth/reset-password/<token>",
+      callbackURL: "/after-reset",
+    },
+    {
+      kind: "email_verification",
+      to: addresses.unverified,
+      origin,
+      path: "/v1/auth/<token>",
+      callbackURL: "/after-verify",
+    },
+  ]);
 }, 60_000);

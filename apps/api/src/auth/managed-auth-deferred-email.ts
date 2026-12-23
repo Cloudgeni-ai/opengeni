@@ -1,6 +1,11 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { getSessionFromCtx, requestPasswordReset, sendVerificationEmail } from "better-auth/api";
+import {
+  APIError,
+  getSessionFromCtx,
+  requestPasswordReset,
+  sendVerificationEmail,
+} from "better-auth/api";
 
 /**
  * Signed-out password reset and verification resend answer without touching
@@ -45,7 +50,12 @@ export type ManagedAuthDeferredEmailRequest = {
 };
 
 type DeferredEmailScope =
-  | { kind: "request"; deferred: ManagedAuthDeferredEmailRequest | null }
+  | {
+      kind: "request";
+      deferred: ManagedAuthDeferredEmailRequest | null;
+      /** Refused because too many replays are in flight. */
+      busy: ManagedAuthDeferredEmailPath | null;
+    }
   | { kind: "replay" };
 
 const scopes = new AsyncLocalStorage<DeferredEmailScope>();
@@ -56,12 +66,33 @@ const scopes = new AsyncLocalStorage<DeferredEmailScope>();
  */
 export const MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN = `deferred-${randomUUID()}@account-lookup.invalid`;
 
-/** Replays running at once in one process; more are dropped and counted. */
+/**
+ * Replays running at once in one process. Past it, a signed-out request is
+ * refused with a retryable 503 before any lookup, so the refusal says nothing
+ * about the account and no email is lost after a success.
+ */
 export const MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT = 1_000;
+
+/** Seconds a refused caller is asked to wait before trying again. */
+export const MANAGED_AUTH_DEFERRED_EMAIL_BUSY_RETRY_AFTER_SECONDS = 5;
+
+/** The 503 a signed-out request gets while too many replays are in flight. */
+export class ManagedAuthDeferredEmailBusyError extends APIError {
+  constructor() {
+    super(
+      "SERVICE_UNAVAILABLE",
+      {
+        code: "EMAIL_REQUESTS_BUSY",
+        message: "Too many email requests are in progress. Please try again shortly.",
+      },
+      { "Retry-After": String(MANAGED_AUTH_DEFERRED_EMAIL_BUSY_RETRY_AFTER_SECONDS) },
+    );
+  }
+}
 
 export const MANAGED_AUTH_DEFERRED_EMAILS_METRIC = {
   name: "opengeni_managed_auth_deferred_email_requests_total",
-  help: "Signed-out password reset and verification email requests replayed after the answer, by outcome.",
+  help: "Signed-out password reset and verification email requests sent after the answer, or refused while too many were in flight, by outcome.",
 } as const;
 
 export type ManagedAuthDeferredEmailObservability = {
@@ -123,6 +154,10 @@ export async function deferSignedOutManagedAuthEmail(ctx: {
   ) {
     return undefined;
   }
+  if (inFlight.size >= MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT) {
+    scope.busy = path;
+    throw new ManagedAuthDeferredEmailBusyError();
+  }
   const headers = new Headers(ctx.headers);
   headers.delete("cookie");
   headers.delete("authorization");
@@ -152,8 +187,9 @@ export async function handleManagedAuthRequest(
   replay: (deferred: ManagedAuthDeferredEmailRequest) => Promise<unknown>,
   observability?: ManagedAuthDeferredEmailObservability,
 ): Promise<Response> {
-  const scope: DeferredEmailScope = { kind: "request", deferred: null };
+  const scope: DeferredEmailScope = { kind: "request", deferred: null, busy: null };
   const response = await scopes.run(scope, () => handler(request));
+  if (scope.busy) recordDeferredEmail(observability, scope.busy, "refused");
   if (scope.deferred && response.status === 200) {
     startDeferredManagedAuthEmail(
       withRequestOrigin(scope.deferred, request),
@@ -189,37 +225,39 @@ function withRequestOrigin(
   return deferred;
 }
 
+function recordDeferredEmail(
+  observability: ManagedAuthDeferredEmailObservability | undefined,
+  path: ManagedAuthDeferredEmailPath,
+  outcome: "completed" | "failed" | "refused",
+  errorClass?: string,
+): void {
+  const endpoint =
+    path === "/request-password-reset" ? "request_password_reset" : "send_verification_email";
+  try {
+    observability?.incrementCounter({
+      ...MANAGED_AUTH_DEFERRED_EMAILS_METRIC,
+      labels: { endpoint, outcome },
+    });
+    if (outcome === "completed") return;
+    const message =
+      outcome === "refused"
+        ? "Deferred managed auth email request refused: too many in flight"
+        : "Deferred managed auth email request failed";
+    const attributes = { endpoint, ...(errorClass ? { errorClass } : {}) };
+    if (observability) observability.warn(message, attributes);
+    else console.warn(message, attributes);
+  } catch {
+    // Recording never fails a request or a replay.
+  }
+}
+
 function startDeferredManagedAuthEmail(
   deferred: ManagedAuthDeferredEmailRequest,
   replay: (deferred: ManagedAuthDeferredEmailRequest) => Promise<unknown>,
   observability: ManagedAuthDeferredEmailObservability | undefined,
 ): void {
-  const endpoint =
-    deferred.path === "/request-password-reset"
-      ? "request_password_reset"
-      : "send_verification_email";
-  const record = (outcome: "completed" | "failed" | "dropped", errorClass?: string) => {
-    try {
-      observability?.incrementCounter({
-        ...MANAGED_AUTH_DEFERRED_EMAILS_METRIC,
-        labels: { endpoint, outcome },
-      });
-      if (outcome === "completed") return;
-      const message =
-        outcome === "dropped"
-          ? "Deferred managed auth email request dropped: too many in flight"
-          : "Deferred managed auth email request failed";
-      const attributes = { endpoint, ...(errorClass ? { errorClass } : {}) };
-      if (observability) observability.warn(message, attributes);
-      else console.warn(message, attributes);
-    } catch {
-      // Recording never fails a replay.
-    }
-  };
-  if (inFlight.size >= MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT) {
-    record("dropped");
-    return;
-  }
+  const record = (outcome: "completed" | "failed", errorClass?: string) =>
+    recordDeferredEmail(observability, deferred.path, outcome, errorClass);
   // Starts on the next turn of the event loop, after the answer is handed
   // back, and outside the request's async context.
   const task: Promise<void> = new Promise<void>((resolve) => setImmediate(resolve))

@@ -6,6 +6,7 @@ import {
   deferredManagedAuthEmailsInFlight,
   handleManagedAuthRequest,
   inManagedAuthDeferredEmailReplay,
+  ManagedAuthDeferredEmailBusyError,
   MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT,
   MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN,
   MANAGED_AUTH_DEFERRED_EMAILS_METRIC,
@@ -50,13 +51,22 @@ function handlerDeferring(
   return {
     seen,
     handler: async () => {
-      seen.push(
-        await deferSignedOutManagedAuthEmail({
-          path,
-          body,
-          headers: new Headers(headers),
-        }),
-      );
+      try {
+        seen.push(
+          await deferSignedOutManagedAuthEmail({
+            path,
+            body,
+            headers: new Headers(headers),
+          }),
+        );
+      } catch (error) {
+        // Better Auth answers a hook's APIError with its status and headers.
+        if (!(error instanceof ManagedAuthDeferredEmailBusyError)) throw error;
+        return new Response(JSON.stringify(error.body), {
+          status: error.statusCode,
+          headers: error.headers as Record<string, string>,
+        });
+      }
       seen.push(managedAuthDeferredEmailStandInActive());
       return new Response(JSON.stringify({ status: true }), { status });
     },
@@ -247,18 +257,18 @@ describe("deferring a signed-out email request", () => {
     expect(JSON.stringify(warnings)).not.toContain("a@b.co");
   });
 
-  test("past the in-flight limit a request is answered but its email dropped and counted", async () => {
+  test("past the in-flight limit a request is refused with a retryable 503, for any address", async () => {
     let releaseAll: () => void = () => undefined;
     const blocked = new Promise<void>((resolve) => {
       releaseAll = resolve;
     });
     const { observability, counters, warnings } = recorder();
     let replays = 0;
-    for (let index = 0; index <= MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT; index += 1) {
+    const send = async (email: string) => {
       const { handler } = handlerDeferring("/request-password-reset", {
-        email: "a@b.co",
+        email,
       });
-      const response = await handleManagedAuthRequest(
+      return await handleManagedAuthRequest(
         new Request("http://opengeni.test/v1/auth/request-password-reset", {
           method: "POST",
         }),
@@ -269,13 +279,32 @@ describe("deferring a signed-out email request", () => {
         },
         observability,
       );
-      expect(response.status).toBe(200);
+    };
+    for (let index = 0; index < MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT; index += 1) {
+      expect((await send("a@b.co")).status).toBe(200);
     }
     expect(deferredManagedAuthEmailsInFlight()).toBe(MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT);
-    expect(counters).toEqual([{ endpoint: "request_password_reset", outcome: "dropped" }]);
+    // Refused before any lookup: the same answer whatever the address.
+    const refused = await Promise.all(["a@b.co", "nobody@b.co"].map(send));
+    for (const response of refused) {
+      expect(response.status).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("5");
+      expect(await response.json()).toEqual({
+        code: "EMAIL_REQUESTS_BUSY",
+        message: "Too many email requests are in progress. Please try again shortly.",
+      });
+    }
+    expect(counters).toEqual([
+      { endpoint: "request_password_reset", outcome: "refused" },
+      { endpoint: "request_password_reset", outcome: "refused" },
+    ]);
     expect(warnings).toEqual([
       {
-        message: "Deferred managed auth email request dropped: too many in flight",
+        message: "Deferred managed auth email request refused: too many in flight",
+        attributes: { endpoint: "request_password_reset" },
+      },
+      {
+        message: "Deferred managed auth email request refused: too many in flight",
         attributes: { endpoint: "request_password_reset" },
       },
     ]);
@@ -283,6 +312,8 @@ describe("deferring a signed-out email request", () => {
     await settleDeferredManagedAuthEmails();
     expect(replays).toBe(MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT);
     expect(deferredManagedAuthEmailsInFlight()).toBe(0);
+    // Room again: the next request is accepted.
+    expect((await send("a@b.co")).status).toBe(200);
   });
 
   test("settling waits for replays, including ones started meanwhile, up to its deadline", async () => {

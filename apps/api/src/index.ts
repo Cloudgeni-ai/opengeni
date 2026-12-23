@@ -847,6 +847,7 @@ export async function startApi(options: StartApiOptions = {}) {
       // Requests keep the database, bus and workflow client until they finish,
       // so those close only after the drain.
       const httpDrainDeadline = apiHttpDrainDeadlineMs(settings.apiShutdownGraceMs);
+      const httpDrainStartedAt = Date.now();
       const httpDrained = Promise.allSettled([
         httpDrain.stop(server, httpDrainDeadline),
         ...(metricsServer ? [httpDrain.stop(metricsServer, httpDrainDeadline)] : []),
@@ -883,8 +884,10 @@ export async function startApi(options: StartApiOptions = {}) {
         settleSlackEventRecordings(httpDrainDeadline),
         githubWebhookIntake?.settle(httpDrainDeadline),
         // Signed-out reset and verification emails answered during the drain
-        // send after their answer; they need the database pools below.
-        settleDeferredManagedAuthEmails(httpDrainDeadline),
+        // send after their answer; they need the database pools below. They
+        // get what is left of the drain budget, so the process still exits
+        // within its shutdown grace.
+        settleDeferredManagedAuthEmails(httpDrainDeadline - (Date.now() - httpDrainStartedAt)),
       ]);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);
