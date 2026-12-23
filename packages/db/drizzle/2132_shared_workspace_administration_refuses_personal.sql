@@ -13,9 +13,12 @@
 -- actor is read FOR SHARE, which row security allows only while the lifecycle
 -- is open, so the check refuses if it isn't.
 --
--- Same signature, owner, grants and errors, so the previous release uses it
--- unchanged.
+-- Same signature, owner, grants, search path and errors, so the previous release
+-- uses it unchanged. The search path names the installation's own schema.
 
+DO $migration$
+BEGIN
+  EXECUTE pg_catalog.format($definition$
 CREATE OR REPLACE FUNCTION opengeni_private.assert_organization_shared_workspace_administrator(
   p_account_id uuid,
   p_workspace_id uuid,
@@ -23,7 +26,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.assert_organization_shared_workspace
 )
 RETURNS void
 LANGUAGE plpgsql
-SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
 AS $function$
 DECLARE
   previous_lifecycle text := pg_catalog.current_setting(
@@ -33,7 +36,7 @@ BEGIN
   IF p_account_id IS NULL
     OR p_workspace_id IS NULL
     OR p_actor_subject_id IS NULL
-    OR p_actor_subject_id NOT LIKE 'user:%'
+    OR p_actor_subject_id NOT LIKE 'user:%%'
     OR p_actor_subject_id IS DISTINCT FROM opengeni_private.current_subject_id()
     OR p_account_id IS DISTINCT FROM opengeni_private.current_account_id()
   THEN
@@ -88,3 +91,6 @@ BEGIN
   );
 END
 $function$;
+$definition$, pg_catalog.current_schema());
+END
+$migration$;
