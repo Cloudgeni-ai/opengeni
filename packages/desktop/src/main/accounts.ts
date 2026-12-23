@@ -242,7 +242,14 @@ export class AccountStore {
     } catch (caught) {
       // The person is told it failed, so nothing may look signed in.
       this.state = before;
-      if (!existing) rmSync(this.tokenPath(account.id), { force: true });
+      // An account that was still signed in keeps the new credential, which works as well.
+      if (!existing || existing.signedOut) {
+        try {
+          rmSync(this.tokenPath(account.id), { force: true });
+        } catch {
+          // Nothing uses it: the account isn't listed as signed in.
+        }
+      }
       throw caught;
     }
     return account;

@@ -1260,11 +1260,14 @@ export class DesktopShell {
   }
 
   private async signOut(accountId: string): Promise<void> {
+    const credential = this.store.token(accountId);
     const client = await this.client(accountId).catch(() => null);
     // Signing out here doesn't wait for a server that doesn't answer.
     if (client) {
       await within(SIGN_OUT_WAIT_MS, client.signOutNativeApp()).catch(() => undefined);
     }
+    // Signed in again while this waited: that sign-in stays.
+    if (this.store.token(accountId) !== credential) return;
     this.inbox.forget(accountId);
     this.clients.delete(accountId);
     this.failedLoads.delete(accountId);

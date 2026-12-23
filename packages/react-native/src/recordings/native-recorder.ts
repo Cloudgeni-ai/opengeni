@@ -171,12 +171,15 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       .catch((error: unknown) => captureFailed(message(error)));
   };
 
-  const release = () => {
-    native.setLivePcm?.(false);
+  const stopListening = () => {
     for (const subscription of subscriptions) subscription.remove();
     subscriptions = [];
     if (ticker) clearInterval(ticker);
     ticker = null;
+  };
+  const release = () => {
+    native.setLivePcm?.(false);
+    stopListening();
   };
 
   /**
@@ -189,7 +192,10 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
     if (!capturing) return;
     capturing = false;
     const recordingId = snapshot.recordingId;
-    const transcriber = live;
+    // At once: by the time the last chunk is saved, the feed may be the next recording's.
+    native.setLivePcm?.(false);
+    // It waits on the server, so discarding or starting again doesn't wait on it.
+    void live?.close().catch(() => undefined);
     ending = (async () => {
       try {
         const last = await native.stop();
@@ -198,8 +204,7 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
         // What was written is kept; recovery saves a chunk the stop could not finish.
       }
       await writes;
-      release();
-      await transcriber?.close().catch(() => undefined);
+      stopListening();
     })();
   };
 

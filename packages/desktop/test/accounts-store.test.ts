@@ -402,6 +402,18 @@ describe("an account list that can't be saved", () => {
     expect(store.active()?.id).toBe(ann.id);
     expect(readdirSync(join(directory, "credentials"))).toEqual(credentials);
   });
+
+  test("signing in again that fails leaves the account signed out, without a credential", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    store.update(ann.id, { signedOut: true });
+    const blocked = `${index()}.${process.pid}.tmp`;
+    mkdirSync(blocked);
+    expect(() => signIn(store, "ann")).toThrow();
+    rmSync(blocked, { recursive: true });
+    expect(store.get(ann.id)?.signedOut).toBe(true);
+    expect(store.token(ann.id)).toBeNull();
+  });
 });
 
 describe("the backup of the account list", () => {
