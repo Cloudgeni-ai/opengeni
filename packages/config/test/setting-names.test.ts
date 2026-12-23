@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { getSettings, settingNamesInError } from "../src/index";
+import { SettingsSchema } from "../src/settings/schema";
+import { settingFieldVariables } from "../src/settings/setting-names";
 
 function namesFor(environment: Record<string, string>): string[] {
   try {
@@ -15,6 +18,47 @@ describe("settings named by a start-up error", () => {
     expect(namesFor({ OPENGENI_NATS_CLUSTER_SIZE: "three" })).toContain(
       "OPENGENI_NATS_CLUSTER_SIZE",
     );
+  });
+
+  test("names the variable to edit where the field is called something else", () => {
+    for (const [name, value] of [
+      ["OPENGENI_ALLOWED_USER_EMAILS", "not an address"],
+      ["OPENGENI_MCP_URL", "not a url"],
+      ["OPENGENI_WORKSPACE_CAPTURE", "perhaps"],
+      ["OPENGENI_OTEL_EXPORTER_OTLP_ENDPOINT", "not a url"],
+      ["OTEL_EXPORTER_OTLP_ENDPOINT", "not a url"],
+    ] as const) {
+      expect(namesFor({ [name]: value })).toEqual([name]);
+    }
+  });
+
+  test("names a retired variable that must be removed, not only its replacement", () => {
+    expect(
+      namesFor({
+        OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS: "1",
+        OPENGENI_API_TRUSTED_PROXY_HOPS: "1",
+      }),
+    ).toEqual(["OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS", "OPENGENI_API_TRUSTED_PROXY_HOPS"]);
+  });
+
+  test("knows the variables the loader reads for every field", () => {
+    const loader = readFileSync(new URL("../src/settings/load.ts", import.meta.url), "utf8");
+    const start = loader.indexOf("  const raw = {\n");
+    const raw = loader.slice(start, loader.indexOf("\n  };", start));
+    const fields = [...raw.matchAll(/^ {4}(\w+):([\s\S]*?)(?=^ {4}(?:\w|\/\/)|(?![\s\S]))/gm)];
+    expect(fields.length).toBeGreaterThan(500);
+    const wrong = fields.flatMap(([, field, expression]) => {
+      const read = [...expression!.matchAll(/optional\(\s*"([A-Z0-9_]+)"/g)].map(
+        ([, name]) => name!,
+      );
+      // The address list also looks at the domain list to read an empty value.
+      if (read.length === 0 || field === "allowedUserEmails") return [];
+      if (!Object.hasOwn(SettingsSchema.shape, field!)) return [];
+      return Bun.deepEquals([...settingFieldVariables(field!)], read)
+        ? []
+        : [`${field}: reads ${read.join(", ")}`];
+    });
+    expect(wrong).toEqual([]);
   });
 
   test("names a variable from the message of an error or its cause", () => {

@@ -600,6 +600,12 @@ kubectl -n opengeni scale deployment --replicas=1 \
   opengeni-api opengeni-worker-control opengeni-worker-turns
 ```
 
+This restores the database only. Files are not rolled back: a file deleted
+since the backup stays missing even though the restored database still lists
+it, and data you deleted since then comes back. If you use archived chats, read
+[what a database backup doesn't cover](backups.md#coverage-limits) and make its
+checks before the last command starts Opengeni again.
+
 ## Back up
 
 Three things hold your data:
