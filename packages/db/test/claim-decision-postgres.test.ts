@@ -391,7 +391,9 @@ test("a claim that ends an abandoned voice call numbers its events after the cal
     "turn.superseded",
   ]);
   const [session] = await shared.admin`
-    select status, active_turn_id, last_sequence::int from sessions where id = ${chat.sessionId}`;
+    select session.status, session.active_turn_id, cursor.last_sequence::int
+    from sessions session join session_event_cursors cursor on cursor.session_id = session.id
+    where session.id = ${chat.sessionId}`;
   expect(session).toEqual({
     status: "running",
     active_turn_id: newest,

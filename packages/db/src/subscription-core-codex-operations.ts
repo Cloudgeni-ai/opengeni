@@ -80,8 +80,6 @@ export const renewSubscriptionCoreCodexOperationLease = core.renewSubscriptionCo
 export const releaseSubscriptionCoreCodexOperationLease =
   core.releaseSubscriptionCoreOperationLease;
 export const recordSubscriptionCoreCodexModelCatalog = core.recordSubscriptionCoreModelCatalog;
-export const recordSubscriptionCoreCodexUsageObservation =
-  core.recordSubscriptionCoreUsageObservation;
 export const resolveSubscriptionCoreCodexConnectionId = core.resolveSubscriptionCoreConnectionId;
 
 export type SubscriptionCoreCodexConnectionCredential = {

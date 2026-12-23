@@ -40,6 +40,7 @@ import {
 } from "playwright";
 
 import { createApp } from "../../apps/api/src/app";
+import { settleDeferredManagedAuthEmails } from "../../apps/api/src/auth/managed-auth-deferred-email";
 import { withAccountMenuAxeDiagnostics } from "./browser-account-axe-diagnostics";
 import { createAccountReadDiagnostics } from "./browser-account-read-diagnostics";
 import {
@@ -844,6 +845,8 @@ async function createActualUser(input: {
     }),
   });
   expect(signUp.status).toBeLessThan(300);
+  // The account is created just after the answer.
+  await settleDeferredManagedAuthEmails();
   await owned.admin`update auth_users set email_verified = true where email = ${input.email}`;
   return {
     displayName: input.displayName,

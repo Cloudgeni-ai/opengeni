@@ -48,6 +48,28 @@ function verificationAttempt(change: {
     : crypto.randomUUID();
 }
 
+const rigGetInput = {
+  rigId: z4.string().uuid(),
+  versionLimit: z4.number().int().positive().optional(),
+  changeLimit: z4.number().int().positive().optional(),
+};
+
+const rigProposeChangeInput = {
+  rigId: z4.string().uuid(),
+  command: z4.string().min(1).max(8192),
+  note: z4.string().max(2000).optional(),
+};
+
+const rigVerifyInput = {
+  rigId: z4.string().uuid(),
+  changeId: z4.string().uuid().optional(),
+};
+
+const rigPromoteInput = {
+  rigId: z4.string().uuid(),
+  changeId: z4.string().uuid(),
+};
+
 export function registerRigTools(
   server: McpServer,
   deps: ApiRouteDeps,
@@ -87,11 +109,7 @@ export function registerRigTools(
       {
         description:
           "Get one sandbox environment's bounded active definition plus compact historical version/change summaries. Historical setup scripts, checks, payloads, and verification logs are represented by counts/byte facts rather than copied into model context; use the access-controlled REST detail endpoints for exact retained definitions.",
-        inputSchema: {
-          rigId: z4.string().uuid(),
-          versionLimit: z4.number().int().positive().optional(),
-          changeLimit: z4.number().int().positive().optional(),
-        },
+        inputSchema: rigGetInput,
       },
       async ({ rigId, versionLimit, changeLimit }) => {
         const rig = await requireRigForApi(deps.db, await resourceGrant(), rigId);
@@ -118,11 +136,7 @@ export function registerRigTools(
       {
         description:
           "Propose an additive sandbox environment setup command for clean verification. Use the exact command that already worked in this sandbox.",
-        inputSchema: {
-          rigId: z4.string().uuid(),
-          command: z4.string().min(1).max(8192),
-          note: z4.string().max(2000).optional(),
-        },
+        inputSchema: rigProposeChangeInput,
       },
       async ({ rigId, command, note }) => {
         const rig = await requireMutableRig(rigId);
@@ -200,10 +214,7 @@ export function registerRigTools(
       {
         description:
           "Trigger sandbox environment verification. Pass changeId for a proposed change, or omit it to re-verify the active version's checks.",
-        inputSchema: {
-          rigId: z4.string().uuid(),
-          changeId: z4.string().uuid().optional(),
-        },
+        inputSchema: rigVerifyInput,
       },
       async ({ rigId, changeId }) => {
         const rig = await requireMutableRig(rigId);
@@ -303,10 +314,7 @@ export function registerRigTools(
       {
         description:
           "Promote a verified definition_edit sandbox environment change to a new active immutable version. Requires rigs:manage.",
-        inputSchema: {
-          rigId: z4.string().uuid(),
-          changeId: z4.string().uuid(),
-        },
+        inputSchema: rigPromoteInput,
       },
       async ({ rigId, changeId }) => {
         const rig = await requireMutableRig(rigId);

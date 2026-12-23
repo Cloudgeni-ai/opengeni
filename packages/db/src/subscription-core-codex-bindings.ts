@@ -1,30 +1,12 @@
-import type { PlacementInput } from "@opengeni/subscriptions";
 import type { Database } from "./database";
 import { subscriptionAuthorityV2ForAcceptanceInTransaction } from "./subscription-core-acceptance-authority";
 import { SUBSCRIPTION_CORE_CODEX } from "./subscription-core-codex-adapter";
 import { SUBSCRIPTION_CORE_CODEX_PROVIDER } from "./subscription-core-codex-provider";
 import {
-  withSubscriptionCoreProviderPlacementWorld,
   withSubscriptionCoreRefreshLock,
-  type SubscriptionCorePlacementWorldRequest,
-  type SubscriptionCorePlacementWorldResult,
   type SubscriptionCoreRefreshResult,
 } from "./subscription-core-placement-world";
 import { persistSubscriptionCoreRefresh } from "./subscription-core-repository";
-
-/** The Codex placement world of one exact accepted turn. */
-export function withSubscriptionCorePlacementWorld<T>(
-  db: Database,
-  request: SubscriptionCorePlacementWorldRequest,
-  operation: (tx: Database, input: PlacementInput) => Promise<T>,
-): Promise<SubscriptionCorePlacementWorldResult<T>> {
-  return withSubscriptionCoreProviderPlacementWorld(
-    db,
-    SUBSCRIPTION_CORE_CODEX,
-    request,
-    operation,
-  );
-}
 
 /** The single per-connection refresh lock, for a Codex connection. */
 export function withSubscriptionCoreCodexRefreshLock<T>(
