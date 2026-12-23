@@ -984,21 +984,29 @@ for (const posture of ownerPostures)
         const chat = await chatOf(on, on.colleague, on.shared, "workspace_shared");
         const files: StoredFile[] = [];
         await seed(async (tx) => {
-          for (let index = 0; index < 3; index++) {
+          for (let index = 0; index < 4; index++) {
             const file = await insertFile(tx, on, on.shared, { owner: on.member });
             await insertDocument(tx, on, on.shared, file.id, "member");
             files.push(file);
           }
         });
-        const [sent, known, unused] = files as [StoredFile, StoredFile, StoredFile];
+        const [sent, known, dropped, unused] = files as [
+          StoredFile,
+          StoredFile,
+          StoredFile,
+          StoredFile,
+        ];
+        await seed((tx) => fileNames["as a colleague's chat avatar"]!(tx, on, chat, dropped.id));
         await offboard(on);
         const { scope } = await claim(on);
         let finalizing!: ReturnType<typeof finalizeOrganizationRetentionDeletion>;
         await seed(async (tx) => {
           // The lock a foreign key takes; no triggers run here.
-          await tx`select 1 from files where id = ${sent.id} for key share`;
+          await tx`select 1 from files where id in (${sent.id}, ${dropped.id}) for key share`;
           await fileUses["sent to a colleague's private Slack thread"]!(tx, on, chat, sent.id);
           await fileUses["a workspace Knowledge entry"]!(tx, on, chat, known.id);
+          // Its last use ends meanwhile. It was not on the list, so it stays.
+          await tx`update sessions set avatar = null where id = ${chat}`;
           finalizing = finalizeOrganizationRetentionDeletion(client.db, scope);
           for (let waiting = 0; waiting === 0;) {
             const blocked = await tx`select 1 from pg_locks waiting
@@ -1006,7 +1014,7 @@ for (const posture of ownerPostures)
             waiting = blocked.length;
           }
         });
-        expect((await finalizing).deletedResources).toMatchObject({ documents: 3, files: 1 });
+        expect((await finalizing).deletedResources).toMatchObject({ documents: 4, files: 1 });
         expect(await eraseObjects(on, scope)).toEqual([unused.key]);
         expect((await completeOrganizationRetentionDeletion(client.db, scope)).outcome).toBe(
           "completed",
@@ -1014,6 +1022,7 @@ for (const posture of ownerPostures)
         for (const [file, there] of [
           [sent, true],
           [known, true],
+          [dropped, true],
           [unused, false],
         ] as const)
           expect(await exists(["files", file.id])).toBe(there);
