@@ -31,13 +31,17 @@ const MAX_SCANNED_BYTES = 1024 * 1024 * 1024;
 const MIN_SCANNED_OBJECT_BYTES = 4096;
 /** Most commit text the pack scan rebuilds, and so holds, in all. */
 const MAX_COMMIT_BYTES = 256 * 1024 * 1024;
+/** What remembering one parent counts for, so commits with many are not cheap. */
+const PARENT_LINK_BYTES = 256;
 /** What each byte of a delta counts for: one instruction can cost more than it writes. */
 const DELTA_BYTE_COST = 8;
+/** How much of a commit is read for its parents. */
+const MAX_COMMIT_HEADER_BYTES = 64 * 1024;
 /** How long the pack scan works before it lets other requests run. */
 const SCAN_SLICE_MS = 10;
 
 /** Returns to the event loop once the caller has worked for a slice. */
-export function eventLoopYielder(): () => Promise<void> | undefined {
+function eventLoopYielder(): () => Promise<void> | undefined {
   let sliceStart = performance.now();
   return () => {
     if (performance.now() - sliceStart < SCAN_SLICE_MS) return undefined;
@@ -268,7 +272,8 @@ export async function readPackCommits(
   let scannedBytes = 0;
   const yieldIfDue = eventLoopYielder();
   for (let index = 0; index < count && scannedBytes < MAX_SCANNED_BYTES; index += 1) {
-    await yieldIfDue();
+    const pause = yieldIfDue();
+    if (pause) await pause;
     try {
       const start = cursor;
       let byte = data[cursor++]!;
@@ -339,7 +344,8 @@ export async function readPackCommits(
   let unresolvedDeltas = 0;
   let commitBytes = 0;
   for (const entry of entries) {
-    await yieldIfDue();
+    const pause = yieldIfDue();
+    if (pause) await pause;
     let body: Buffer | null = null;
     if (entry.type === 1) {
       body = inflate(entry);
@@ -375,7 +381,11 @@ export async function readPackCommits(
     commitByOid.set(oid, body);
     const parents = commitParents(body);
     // A commit Git would reject is left out, so the walk stops there.
-    if (parents) commits.set(oid, parents);
+    if (parents) {
+      commits.set(oid, parents);
+      commitBytes += parents.length * PARENT_LINK_BYTES;
+      if (commitBytes > MAX_COMMIT_BYTES) break;
+    }
   }
   return { commits, unresolvedDeltas };
 }
@@ -388,16 +398,25 @@ export async function readPackCommits(
  * header Git would reject.
  */
 function commitParents(body: Buffer): string[] | null {
-  const text = body.toString("latin1", 0, Math.min(body.length, 64 * 1024));
-  const lines = text.split("\n");
-  if (!/^tree [0-9a-f]{40}$/.test(lines[0] ?? "")) return null;
+  const end = Math.min(body.length, MAX_COMMIT_HEADER_BYTES);
+  // Each id is its own small string; a slice of the header would keep all of it.
+  const oidLine = (start: number, label: string): string | null => {
+    const oidStart = start + label.length;
+    const oidEnd = oidStart + ZERO_OID.length;
+    if (oidEnd >= end || body[oidEnd] !== 0x0a) return null;
+    if (body.toString("latin1", start, oidStart) !== label) return null;
+    const oid = body.toString("latin1", oidStart, oidEnd);
+    return OID_PATTERN.test(oid) ? oid : null;
+  };
+  if (oidLine(0, "tree ") === null) return null;
   const parents: string[] = [];
-  for (const line of lines.slice(1)) {
-    const match = /^parent ([0-9a-f]{40})$/.exec(line);
-    if (!match) break;
-    parents.push(match[1]!);
+  let cursor = "tree ".length + ZERO_OID.length + 1;
+  for (;;) {
+    const parent = oidLine(cursor, "parent ");
+    if (parent === null) return parents;
+    parents.push(parent);
+    cursor += "parent ".length + ZERO_OID.length + 1;
   }
-  return parents;
 }
 
 function readVarint(delta: Buffer, start: number): { value: number; next: number } {
@@ -461,28 +480,35 @@ export function applyDelta(base: Buffer, delta: Buffer): Buffer | null {
 /**
  * Commits reachable from `newOid` inside the pack that end the walk: parents
  * that are not in the pack (they already exist on the server). `reachedOld`
- * is true when the walk met `oldOid` itself; `visited` counts the commits read.
+ * is true when the walk met `oldOid` itself. The walk ends after `maxCommits`
+ * commits or `maxWork` work, where a commit costs one, or one per parent when
+ * it has several; `work` is what it used. Other requests run while it works.
  */
-export function packBoundary(
+export async function packBoundary(
   commits: Map<string, string[]>,
   newOid: string,
   oldOid: string,
-  limit = 100_000,
-): { reachedOld: boolean; boundary: string[]; visited: number } {
+  { maxCommits = 100_000, maxWork = Number.POSITIVE_INFINITY } = {},
+): Promise<{ reachedOld: boolean; boundary: string[]; work: number }> {
   const boundary = new Set<string>();
   const seen = new Set<string>();
   const queue = [newOid];
-  while (queue.length > 0 && seen.size < limit) {
+  const yieldIfDue = eventLoopYielder();
+  let work = 0;
+  while (queue.length > 0 && seen.size < maxCommits && work < maxWork) {
+    const pause = yieldIfDue();
+    if (pause) await pause;
     const oid = queue.pop()!;
     if (seen.has(oid)) continue;
     seen.add(oid);
-    if (oid === oldOid) return { reachedOld: true, boundary: [], visited: seen.size };
     const parents = commits.get(oid);
+    work += Math.max(1, parents?.length ?? 0);
+    if (oid === oldOid) return { reachedOld: true, boundary: [], work };
     if (!parents) {
       boundary.add(oid);
       continue;
     }
-    queue.push(...parents);
+    for (const parent of parents) if (!seen.has(parent)) queue.push(parent);
   }
-  return { reachedOld: false, boundary: [...boundary], visited: seen.size };
+  return { reachedOld: false, boundary: [...boundary], work };
 }

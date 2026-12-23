@@ -147,7 +147,9 @@ describe("receive-pack reading", () => {
     expect(request.capabilities).toContain("report-status");
     const pack = (await readPackCommits(body.subarray(request.packOffset)))!;
     expect(pack.commits.get(commits.feature!)).toEqual([commits.main!]);
-    expect(packBoundary(pack.commits, commits.feature!, commits.main!).reachedOld).toBe(true);
+    expect((await packBoundary(pack.commits, commits.feature!, commits.main!)).reachedOld).toBe(
+      true,
+    );
   });
 
   test("is not a receive-pack request", () => {
@@ -191,7 +193,7 @@ describe("receive-pack reading", () => {
     const request = parseReceivePackRequest(body)!;
     const pack = (await readPackCommits(body.subarray(request.packOffset)))!;
     expect(pack.commits.get(crafted)).toEqual([commits.rewritten!]);
-    expect(packBoundary(pack.commits, crafted, commits.main!).reachedOld).toBe(false);
+    expect((await packBoundary(pack.commits, crafted, commits.main!)).reachedOld).toBe(false);
   });
 });
 
@@ -1068,6 +1070,78 @@ describe("pushes the gateway cannot read", () => {
     expect(asked.map((update) => update.ref)).toEqual(
       ["b16", "b17", "b18", "b19"].map((name) => `refs/heads/${name}`),
     );
+  }, 60_000);
+
+  test("every parent of a commit counts toward the total", async () => {
+    const withParents = (index: number) =>
+      Buffer.from(
+        `tree ${"a".repeat(40)}\n${`parent ${"b".repeat(40)}\n`.repeat(1_300)}\n${index}`,
+      );
+    const many = Array.from({ length: 800 }, (_value, index) => withParents(index));
+    const read = (await readPackCommits(
+      packOf(many.length + 1, [...many.map(commitObject), commitObject(lastCommit)]),
+    ))!;
+    expect(read.commits.get(commitOid(many[0]!))).toHaveLength(1_300);
+    expect(read.commits.has(commitOid(lastCommit))).toBe(false);
+  }, 60_000);
+
+  test("a history with many parents is walked to a limit while other work goes on", async () => {
+    const names = Array.from({ length: 1_000 }, (_value, index) => `commit-${index}`);
+    const history = new Map(names.map((name) => [name, [...names, `outside-${name}`]]));
+    let turns = 0;
+    const timer = setInterval(() => {
+      turns += 1;
+    }, 1);
+    try {
+      const whole = await packBoundary(history, names[0]!, "old");
+      expect(whole.reachedOld).toBe(false);
+      expect(whole.boundary).toHaveLength(1_000);
+      expect(turns).toBeGreaterThan(0);
+    } finally {
+      clearInterval(timer);
+    }
+    const limited = await packBoundary(history, names[0]!, "old", { maxWork: 50_000 });
+    expect(limited.work).toBeGreaterThanOrEqual(50_000);
+    expect(limited.work).toBeLessThan(52_000);
+  }, 60_000);
+
+  test("pushes are read one at a time, people taking turns", async () => {
+    const start = "b".repeat(40);
+    const checked: string[] = [];
+    const push = async (name: string, ownerSubjectId: string, blobs: number) => {
+      const body = Buffer.from(`tree ${"a".repeat(40)}\nparent ${"c".repeat(40)}\n\n${name}`);
+      const blob = Buffer.concat([
+        Buffer.from([0x30]),
+        deflateSync(Buffer.alloc(32 * 1024 * 1024)),
+      ]);
+      const line = `${start} ${commitOid(body)} refs/heads/${name}\0report-status\n`;
+      await inspectPersonalGitHubPush({
+        body: stream(
+          Buffer.concat([
+            pkt(line),
+            Buffer.from("0000"),
+            packOf(blobs + 1, [commitObject(body), ...Array.from({ length: blobs }, () => blob)]),
+          ]),
+        ),
+        gzip: false,
+        repositoryFullName: "acme/widgets",
+        isAncestor: async () => {
+          checked.push(name);
+          return true;
+        },
+        identity: {
+          ...identity,
+          claims: { ...identity.claims, ownerSubjectId } as PersonalGitHubGitBrokerClaims,
+        },
+        decide: recordingDecider({ kind: "allow" }).decide,
+      });
+    };
+    await Promise.all([
+      push("large", "user:one", 12),
+      push("small", "user:one", 0),
+      push("other", "user:two", 0),
+    ]);
+    expect(checked).toEqual(["large", "other", "small"]);
   }, 60_000);
 });
 

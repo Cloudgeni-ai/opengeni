@@ -87,11 +87,21 @@ test("an email whose HTML part says something else shows both parts", () => {
     ["Message", "Send 1 0 items"],
     ["HTML message", "Send 10 items"],
   ]);
+  // Side-by-side cells and divided words don't run together.
+  for (const html of [
+    "<table><tr><td>Pay 10</td><td>0</td></tr></table>",
+    "<dl><dt>Pay 10</dt><dd>0</dd></dl>",
+    "Pay 10<hr>0",
+  ])
+    expect(email("Pay 100", html)[1]?.[1]).toMatch(/^Pay 10\s0$/);
+  expect(email("Pay 10 0", "<table><tr><td>Pay 10</td><td>0</td></tr></table>")).toHaveLength(1);
   // Markup that only lays the words out adds nothing to read.
   for (const html of [
     '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><div dir="ltr">Do <b>not</b> pay</div></body></html>',
     '<div class="gmail_default" style="font-family:arial,sans-serif;margin:0 0 8px">Do not<br>pay</div>',
     "<table cellpadding=0><tr><td>Do not</td></tr><tr><td>pay</td></tr></table>",
+    `<p style="font-family:'Segoe UI',&quot;Helvetica Neue&quot;,Arial;margin:0 auto 0.8ex;padding-left:1.5em">Do not pay</p>`,
+    '<font face="Arial, Helvetica, sans-serif">Do not pay</font>',
   ])
     expect(email("Do not pay", html)).toEqual([["Message", "Do not pay"]]);
   // The same words can still look different: the row says so.
@@ -100,6 +110,13 @@ test("an email whose HTML part says something else shows both parts", () => {
     'Do <span style="display&#58;none">not</span> pay',
     'Do <span style="font-size:0">not</span> pay',
     'Do <span style="margin-left:-999px">not</span> pay',
+    'Do <span style="margin-left:900em">not</span> pay',
+    'Do <span style="margin-left:999vw">not</span> pay',
+    'Do <span style="padding-left:1e5px">not</span> pay',
+    'Do <span style="vertical-align:99px">not</span> pay',
+    "<table cellpadding=9999><tr><td>Do not pay</td></tr></table>",
+    'Do <font face="Wingdings">not</font> pay',
+    `Do <span style="font-family:Arial,'Webdings'">not</span> pay`,
     "Do <span hidden>not</span> pay",
     "Do <del>not</del> pay",
     'Do <font color="white">not</font> pay',
