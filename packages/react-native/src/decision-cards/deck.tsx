@@ -8,7 +8,7 @@ import {
   type DecisionCardMove,
   type DecisionStackStore,
 } from "@opengeni/react/decision-cards-model";
-import { useOpenGeniText } from "@opengeni/react/messages";
+import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard, DecisionCardPicture } from "@opengeni/sdk";
 import {
   useCallback,
@@ -91,6 +91,18 @@ const wayOf = (move: DecisionCardMove): CardWay =>
         : "right";
 
 const nothing = () => undefined;
+
+/** What fits on the one line under the cards. */
+const HINT_FITS = 52;
+
+/** Told until the first swipe: what each way does on this card. */
+function swipeHint(card: DecisionCard, choiceId: string | null, t: OpenGeniText): string {
+  const yes = decisionCardYes(card, choiceId, t).label;
+  const no = decisionCardNo(card);
+  if (!no) return t("decisionCards.swipeHintYes", { yes });
+  const hint = t("decisionCards.swipeHint", { yes, no: no.label });
+  return hint.length > HINT_FITS ? t("decisionCards.swipeHintShort") : hint;
+}
 
 export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const { client, onFeedback, onOpenChat, markdownFor, store, subjectId } = props;
@@ -272,14 +284,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
       .map((each) => ({ card: each.card, mode: "leaving" as const, way: each.way, from: each })),
   ];
   const under = waiting.length - 1;
-  const hint = current
-    ? current.kind === "fyi"
-      ? t("decisionCards.swipeHintYes", { yes: decisionCardYes(current, null, t).label })
-      : t(decisionCardNo(current) ? "decisionCards.swipeHint" : "decisionCards.swipeHintYes", {
-          yes: decisionCardYes(current, picks[current.id] ?? null, t).label,
-          no: decisionCardNo(current)?.label ?? "",
-        })
-    : null;
+  const hint = current && swipeHint(current, picks[current.id] ?? current.suggestedChoiceId, t);
 
   const undoCard =
     undoable &&

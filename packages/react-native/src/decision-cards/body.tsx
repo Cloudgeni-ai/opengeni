@@ -199,6 +199,10 @@ function Again({ card }: { card: DecisionCard }) {
   );
 }
 
+/** "today at 14:30" on a line of its own. */
+const capital = (text: string, locale: string): string =>
+  text.charAt(0).toLocaleUpperCase(locale) + text.slice(1);
+
 /** Labels in one column, what they say beside them. */
 function Rows({ rows, border }: { rows: [label: string, value: string][]; border?: boolean }) {
   const theme = useNativeTimelineTheme();
@@ -299,6 +303,7 @@ function Picture(props: {
   const c = theme.colors;
   const { client } = useDecisionCardHost();
   const [aspect, setAspect] = useState<number | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const preview = useStoredFilePreview(
     { client, workspaceId: card.workspaceId },
     { id: picture.fileId, contentType: "image/*" },
@@ -319,7 +324,7 @@ function Picture(props: {
         padding: 2,
         borderRadius: 16,
         borderWidth: 2,
-        borderColor: props.selected ? c.primary : "transparent",
+        borderColor: props.selected ? c.accent : "transparent",
         opacity: pressed ? 0.85 : 1,
       })}
     >
@@ -342,8 +347,11 @@ function Picture(props: {
             source={{ uri: url }}
             resizeMode="contain"
             accessibilityIgnoresInvertColors
-            onLoad={({ nativeEvent: { source } }) => {
-              if (source.width > 0 && source.height > 0) setAspect(source.width / source.height);
+            onLoad={({ nativeEvent }) => {
+              setLoaded(true);
+              // Not every platform says how large the picture is.
+              const source = nativeEvent.source as typeof nativeEvent.source | undefined;
+              if (source?.width && source.height) setAspect(source.width / source.height);
             }}
             onError={preview.onError}
             style={{ width: "100%", height: "100%" }}
@@ -362,7 +370,7 @@ function Picture(props: {
           >
             {t("decisionCards.couldnTOpenPicture")}
           </Text>
-        ) : aspect === null ? (
+        ) : !loaded ? (
           <View style={{ position: "absolute" }}>
             <ActivityIndicator size="small" color={c["fg-muted"]} />
           </View>
@@ -382,7 +390,7 @@ function Radio({ on }: { on: boolean }) {
         height: 20,
         borderRadius: 10,
         borderWidth: on ? 6 : 1.5,
-        borderColor: on ? c.primary : c["border-strong"],
+        borderColor: on ? c.accent : c["border-strong"],
         backgroundColor: c["surface-1"],
       }}
     />
@@ -416,7 +424,7 @@ function ChoiceRow(props: {
               paddingHorizontal: on ? 13 : 14,
               paddingVertical: on ? 9 : 10,
               borderRadius: 12,
-              borderColor: on ? c.primary : c.border,
+              borderColor: on ? c.accent : c.border,
               backgroundColor: pressed ? c["surface-2"] : "transparent",
             }
           : { opacity: pressed ? 0.6 : 1 }),
@@ -489,10 +497,12 @@ export function DecisionCardBody(props: {
         ] as [string, string][])
       : []),
     ...(card.decideBy
-      ? ([[t("decisionCards.answerBy"), decisionCardWhen(new Date(card.decideBy), t)]] as [
-          string,
-          string,
-        ][])
+      ? ([
+          [
+            t("decisionCards.answerBy"),
+            capital(decisionCardWhen(new Date(card.decideBy), t), t.locale),
+          ],
+        ] as [string, string][])
       : []),
     ...(card.ifYouWait
       ? ([[t("decisionCards.ifYouWait"), card.ifYouWait]] as [string, string][])

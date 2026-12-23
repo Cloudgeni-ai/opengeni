@@ -61,6 +61,26 @@ export function swipeAnswer(dx: number, speed: number): "right" | "left" | null 
   return dx > 0 ? "right" : "left";
 }
 
+/**
+ * Whether a moving finger starts to swipe the card: sideways rather than
+ * scrolling, and not from the screen's edge. React Native fills in `x0` only
+ * once the gesture is claimed, so where it began is counted back from `moveX`.
+ */
+export function startsSwipe(gesture: {
+  dx: number;
+  dy: number;
+  moveX: number;
+  numberActiveTouches: number;
+}): boolean {
+  const { dx, dy, moveX, numberActiveTouches } = gesture;
+  return (
+    numberActiveTouches === 1 &&
+    moveX - dx >= SCREEN_EDGE &&
+    Math.abs(dx) > 10 &&
+    Math.abs(dx) > Math.abs(dy) * 1.2
+  );
+}
+
 /** What a swipe that way does; null when it does nothing. */
 export type SwipeSide = { label: string; icon: NativeIconName; onAnswer: () => void } | null;
 
@@ -69,23 +89,23 @@ function Flag(props: { side: "right" | "left"; swipe: SwipeSide; ready: boolean 
   const c = theme.colors;
   const { ready, side, swipe } = props;
   if (!swipe) return null;
-  const color = ready ? c["primary-fg"] : c.fg;
+  const color = ready ? c["accent-fg"] : c.fg;
   return (
     <View
       style={{
-        minHeight: 44,
+        minHeight: 36,
         maxWidth: "80%",
         flexDirection: "row",
         alignItems: "center",
         gap: 8,
         paddingLeft: 14,
         paddingRight: 18,
-        paddingVertical: 8,
-        borderRadius: 22,
+        paddingVertical: 6,
+        borderRadius: 18,
         borderWidth: 1,
         alignSelf: side === "right" ? "flex-start" : "flex-end",
-        borderColor: ready ? c.primary : c["border-strong"],
-        backgroundColor: ready ? c.primary : c["surface-1"],
+        borderColor: ready ? c.accent : c["border-strong"],
+        backgroundColor: ready ? c.accent : c["surface-1"],
       }}
     >
       <Icon name={swipe.icon} size={18} color={color} />
@@ -214,12 +234,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     };
     return PanResponder.create({
       onMoveShouldSetPanResponderCapture: (_event, gesture) =>
-        latest.current.mode === "current" &&
-        latest.current.swipes &&
-        gesture.numberActiveTouches === 1 &&
-        gesture.x0 >= SCREEN_EDGE &&
-        Math.abs(gesture.dx) > 10 &&
-        Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.2,
+        latest.current.mode === "current" && latest.current.swipes && startsSwipe(gesture),
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: () => setDragging(true),
       onPanResponderMove: (_event, gesture) => follow(gesture.dx),
@@ -331,7 +346,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
             style={[
-              { position: "absolute", top: 14, left: 14, right: 14 },
+              { position: "absolute", top: 12, left: 14, right: 14 },
               side === "right" ? yesFlag : noFlag,
             ]}
           >

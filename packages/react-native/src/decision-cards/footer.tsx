@@ -178,13 +178,18 @@ export function DecisionCardFooter(props: DecisionCardFooterProps) {
   }
 }
 
+/** Characters of a label that fit on one line of a half-width button. */
+const HALF_FITS = 16;
+
 function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterProps) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const yes = decisionCardYes(card, choiceId, t);
   const no = decisionCardNo(card);
-  const half: ViewStyle = { flexGrow: 1, flexBasis: "45%" };
+  // Halves while both labels fit in one; a longer one takes the room it needs.
+  const long = Math.max(yes.label.length, no?.label.length ?? 0) > HALF_FITS;
+  const half: ViewStyle = { flexGrow: 1, flexBasis: long ? "auto" : "45%" };
   return (
     <View style={{ gap: 10 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
@@ -205,35 +210,42 @@ function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterP
           label={t("decisionCards.later")}
           onPress={() => onPanel("later")}
         />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("decisionCards.sayWhatYouWant")}
-          onPress={() => onPanel("write")}
-          style={({ pressed }) => ({
+        <View
+          style={{
             flexGrow: 1,
             flexBasis: 172,
-            minHeight: 48,
             flexDirection: "row",
             alignItems: "center",
-            gap: 8,
-            paddingLeft: 18,
             paddingRight: 6,
             borderRadius: 24,
-            backgroundColor: pressed ? c["surface-3"] : c["surface-2"],
-          })}
+            backgroundColor: c["surface-2"],
+          }}
         >
-          <Text
-            style={{
-              ...fontStyle(theme),
+          {/* Beside the microphone, not around it: a screen reader reaches both. */}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => onPanel("write")}
+            style={({ pressed }) => ({
               flex: 1,
-              paddingVertical: 6,
-              fontSize: 15,
-              lineHeight: 20,
-              color: c["fg-muted"],
-            }}
+              minHeight: 48,
+              justifyContent: "center",
+              paddingLeft: 18,
+              paddingRight: 8,
+              opacity: pressed ? 0.6 : 1,
+            })}
           >
-            {t("decisionCards.sayWhatYouWant")}
-          </Text>
+            <Text
+              style={{
+                ...fontStyle(theme),
+                paddingVertical: 6,
+                fontSize: 15,
+                lineHeight: 20,
+                color: c["fg-muted"],
+              }}
+            >
+              {t("decisionCards.sayWhatYouWant")}
+            </Text>
+          </Pressable>
           {voice?.available ? (
             <RoundButton
               icon="mic"
@@ -244,7 +256,7 @@ function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterP
               }}
             />
           ) : null}
-        </Pressable>
+        </View>
       </View>
     </View>
   );
@@ -412,7 +424,8 @@ function Calendar({ from, onPick }: { from: Date; onPick: (day: Date) => void })
             const past = day <= today;
             return (
               <Pressable
-                key={day.getDate()}
+                // oxlint-disable-next-line react/no-array-index-key
+                key={column}
                 accessibilityRole="button"
                 accessibilityLabel={long.format(day)}
                 accessibilityState={{ disabled: past }}
