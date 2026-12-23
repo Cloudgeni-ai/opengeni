@@ -1,0 +1,55 @@
+# Presses the buttons of the desktop app's floating windows (the meeting cards,
+# the dictation pill) with the system's mouse on real Windows, when they or the
+# Electron they run on change. Windows once dropped every press on them from
+# the second show on, which no test in a page or on another system can see.
+name: Desktop Windows cards
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/desktop-windows-cards.yml"
+      - "apps/desktop/package.json"
+      - "packages/desktop/src/main/dictation/hud*.ts"
+      - "packages/desktop/src/main/floating-window.ts"
+      - "packages/desktop/src/main/meeting-detection/card*.ts"
+      - "packages/desktop/test/electron/windows-card-clicks.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-cards-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  presses:
+    name: Windows card presses
+    # Hosted Windows runners have an unlocked interactive desktop.
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      # The floating windows need Electron and nothing else from the workspace.
+      - name: Install Electron
+        run: |
+          version=$(jq -er '.devDependencies.electron' apps/desktop/package.json)
+          mkdir -p "$RUNNER_TEMP/clicks"
+          cd "$RUNNER_TEMP/clicks"
+          echo '{"private":true}' > package.json
+          bun add --exact --ignore-scripts "electron@$version"
+          node node_modules/electron/install.js
+      - name: Press every button, show after show
+        working-directory: packages/desktop
+        run: |
+          bun build test/electron/windows-card-clicks.ts --target=node --format=cjs --external electron --outfile "$RUNNER_TEMP/clicks/clicks.cjs"
+          "$RUNNER_TEMP/clicks/node_modules/electron/dist/electron.exe" "$RUNNER_TEMP/clicks/clicks.cjs"

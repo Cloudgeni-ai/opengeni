@@ -14,6 +14,7 @@ import { DICTATION_HUD_HTML } from "./hud-page";
 import { ENGLISH_DICTATION_WORDS, type DictationWords } from "./words";
 import {
   FLOATING_PAGE_ANSWER_MS,
+  floatingPageThrottled,
   pageAnswer,
   showOrRebuild,
   warnFloatingWindow,
@@ -151,7 +152,7 @@ export class DictationHud implements DictationHudView {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
-        backgroundThrottling: false,
+        backgroundThrottling: floatingPageThrottled(this.platform),
         spellcheck: false,
       },
     });

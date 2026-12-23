@@ -1485,6 +1485,21 @@ describe("dictation platforms", () => {
   });
 });
 
+describe("the dictation pill's window", () => {
+  test("lets its hidden page be throttled on Windows only, where it otherwise takes no press when shown again", () => {
+    for (const platform of ["win32", "darwin", "linux"] as const) {
+      FakeBrowserWindow.made = [];
+      const hud = new DictationHud(platform);
+      hud.show({ kind: "transcribing", label: null });
+      expect(FakeBrowserWindow.made[0]!.options).toMatchObject({
+        focusable: false,
+        webPreferences: { backgroundThrottling: platform === "win32" },
+      });
+      hud.destroy();
+    }
+  });
+});
+
 describe("the dictation pill outlives its page", () => {
   const recording: DictationHudState = {
     kind: "recording",
