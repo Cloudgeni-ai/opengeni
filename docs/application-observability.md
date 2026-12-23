@@ -714,6 +714,24 @@ Look for `tool_catalog_degraded` in worker logs; strict discovery can reject
 the entire list in the API instead. Recheck missing tools with the original
 permissions. A name collision or invalid definition is not a capacity hit.
 
+### Lost tool lists
+
+`opengeni_mcp_tool_list_failures_total{reason,origin}` counts MCP servers that
+connected but whose whole tool list was unavailable, at most once per server and
+turn attempt, required servers included. `reason` is one of `auth_needed`,
+`destination_blocked`, `too_large`, `timeout`, `unreachable`, `invalid_result`,
+`server_error` or `other`; `origin` is `platform` or `customer`. A failure to connect
+is `mcp_connect_failed`, not a lost list.
+
+Each count has one `mcp tool list unavailable` log line with `reason`,
+`mcpServerOrigin` and `turnKey`. `turnKey` is a one-way hash that is the same for
+every attempt of one turn, so distinct `turnKey` values are the affected turns. It is
+never a metric label, and neither signal names the server, connection or person.
+
+Two related warnings do not mean a lost list: `mcp_tools_list_malformed_tools`
+(some entries were left out; counts only) and error code `mcp_tool_name_overlap`
+(Google Drive now lists a name Opengeni also defines, and Opengeni's was kept).
+
 ### Our tool servers versus customers'
 
 `opengeni_mcp_lifecycle_operations_total`,

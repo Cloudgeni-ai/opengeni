@@ -126,6 +126,7 @@ import {
   onlyReadsFromAnnotations,
 } from "./tool-annotations";
 import type { McpToolListCacheBinding } from "./tool-list-cache-binding";
+import { type McpToolListFailure, mcpToolListFailureReason } from "./tool-list-failure";
 import {
   MCP_TOOL_OUTCOME_UNCERTAIN_ERROR,
   boundedMcpToolResult,
@@ -189,6 +190,9 @@ export class PrefixedMcpServer implements MCPServer {
   // doesn't spam the log when the SDK re-lists across model turns.
   private readonly bestEffort: boolean;
   private loggedListToolsFailure = false;
+  /** Told once per attempt when this server's whole tool list is unavailable. */
+  onToolListFailure: ((failure: McpToolListFailure) => void) | undefined;
+  private reportedListFailure = false;
   /** Where this server records that some or all of its tools are unavailable this attempt. */
   unavailableSink: Map<string, string> | undefined;
   /** Where this server records that it could not be reached this attempt (see `unreachableMcpServers`). */
@@ -985,6 +989,7 @@ export class PrefixedMcpServer implements MCPServer {
       const tooLarge = isMcpPayloadTooLargeError(error) || this.listSizeRefusal?.refused === true;
       if (tooLarge) recordToolCatalogLimit("response_byte_limit", "rejected");
       await this.reportDestinationPolicyFailure();
+      this.reportToolListFailure(error, tooLarge);
       // A REQUIRED server's tools/list failure is fatal (fail-loud default): the
       // caller explicitly requested it, so its absence must fail the turn.
       if (!this.bestEffort && !tooLarge) {
@@ -1044,6 +1049,27 @@ export class PrefixedMcpServer implements MCPServer {
         this.unreachableSink?.add(this.registryId);
       this.releaseAggregateBudget();
       return [];
+    }
+  }
+
+  /**
+   * Counts a lost list once per server and attempt, required or best effort.
+   * A list the owner stopped waiting for did not fail.
+   */
+  private reportToolListFailure(error: unknown, tooLarge: boolean): void {
+    if (this.reportedListFailure || this.setupCancelled?.() === true) return;
+    this.reportedListFailure = true;
+    try {
+      this.onToolListFailure?.({
+        reason: mcpToolListFailureReason(error, {
+          tooLarge,
+          authNeeded: this.setupAuthNeededReasons?.has(this.registryId) === true,
+          destinationBlocked: this.destinationPolicyFailure?.reason !== undefined,
+        }),
+        origin: this.serverOrigin,
+      });
+    } catch {
+      // Telemetry must never change what the turn does with the failure.
     }
   }
 

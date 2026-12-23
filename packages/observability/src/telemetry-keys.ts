@@ -35,3 +35,18 @@ export function turnExecutionTelemetryKey(
     .digest("hex")
     .slice(0, 32)}`;
 }
+
+/** Content-free key for one logical turn. Unlike the execution key above it is
+ * the same for every attempt, so distinct affected turns can be counted across
+ * retries and worker restarts. Logs only, never a metric label. */
+export function turnTelemetryKey(workspaceId: string, sessionId: string, turnId: string): string {
+  return `ltk_${createHash("sha256")
+    .update("opengeni:logical-turn-telemetry:v1\0")
+    .update(workspaceId)
+    .update("\0")
+    .update(sessionId)
+    .update("\0")
+    .update(turnId)
+    .digest("hex")
+    .slice(0, 32)}`;
+}

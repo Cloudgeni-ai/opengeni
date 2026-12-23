@@ -96,6 +96,7 @@ import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { buildGitHubRestMcpForTurn } from "../../../github-rest-mcp";
 import {
   recordMcpToolListCacheLookup,
+  recordMcpToolListFailure,
   recordToolPreparationPhase,
 } from "../../../observability-metrics/tool-preparation";
 import { recordSkillCheckout, recordSkillRead } from "../../../observability-metrics/skills";
@@ -1649,6 +1650,12 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         // Remote servers' tool lists are kept across this worker's turns.
         mcpToolListCache: processMcpToolListCache,
         onMcpToolListCacheLookup: (outcome) => recordMcpToolListCacheLookup(observability, outcome),
+        onMcpToolListFailure: (failure) =>
+          recordMcpToolListFailure(
+            observability,
+            { workspaceId: input.workspaceId, sessionId: input.sessionId, turnId: turn.id },
+            failure,
+          ),
         onAttemptToolCatalog: async (catalog) => {
           await persistAttemptToolCatalog(db, catalog);
         },
