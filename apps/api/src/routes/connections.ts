@@ -41,6 +41,7 @@ import {
   externalActorContinuationForAuthorization,
   hasPermission,
   hasReservedFikenMetadata,
+  isOnePasswordConnection,
   isOpenGeniSlackBotConnection,
   listOwnConnectionAccountsForGrant,
   nangoBackendsFor,
@@ -125,6 +126,7 @@ import {
 } from "./connections/rules";
 import { registerSlackInstallRoutes } from "./connections/slack-install";
 import { listPriceSettings } from "./organization-model-providers";
+import { requireOnePasswordDisconnectAuthority } from "./vault-providers";
 
 function registerConnectionListRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings } = deps;
@@ -862,6 +864,13 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
         isOpenGeniSlackBotConnection(existing))
     )
       requireWorkspaceIntegrationAdministration(grant);
+    if (existing.status !== "revoked" && isOnePasswordConnection(existing))
+      await requireOnePasswordDisconnectAuthority(
+        deps,
+        await requireAccessGrantAuthorization(c, deps, workspaceId),
+        workspaceId,
+        existing,
+      );
     const expectedVersion = c.req.query("expectedVersion");
     if (expectedVersion !== undefined) {
       if (!/^[1-9]\d*$/.test(expectedVersion) || !Number.isSafeInteger(Number(expectedVersion))) {

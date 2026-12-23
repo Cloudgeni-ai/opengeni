@@ -505,9 +505,10 @@
     "ids": [
       "semantic:organization-routes:credential-workspace-limit-applies",
       "semantic:PATCH /v1/workspaces/{workspaceId}/connections/{connectionId}:moving-token-endpoint-needs-new-credential",
+      "semantic:DELETE /v1/workspaces/{workspaceId}/connections/{connectionId}:organization-onepassword-needs-organization-administration",
       "semantic:DELETE /v1/workspaces/{workspaceId}/api-keys/{apiKeyId}:unknown-key-answers-404"
     ],
     "securityException": true,
-    "reason": "Authorization fix (PR9396): a credential limited to selected workspaces (an organization key, a personal key or a connected agent) is now limited to them on organization routes too, and answers 403 beyond them. Changing where a shared connection sends its stored credential needs a new credential. Revoking a workspace API key that doesn't exist answers 404. A chat message sent with a limited credential gets no organization administration in app actions. Credentials for every workspace, signed-in people and what a person confirms in their own chat are unchanged. Recorded in docs/design/api-compatibility-policy.md."
+    "reason": "Authorization fix (PR9396): a credential limited to selected workspaces (an organization key, a personal key or a connected agent) is now limited to them on organization routes too, and answers 403 beyond them. Changing where a shared connection sends its stored credential needs a new credential. Removing an organization's 1Password connection through the general connection route needs organization administration, as its own route does. Revoking a workspace API key that doesn't exist answers 404. A chat message sent with a limited credential gets no organization administration in app actions. It never turns on app-action changes, and a limited organization key can't change an external user's membership. Credentials for every workspace, signed-in people and what a person confirms in their own chat are unchanged. Recorded in docs/design/api-compatibility-policy.md."
   }
 ]

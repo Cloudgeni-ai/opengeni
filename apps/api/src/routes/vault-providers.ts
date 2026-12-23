@@ -347,6 +347,45 @@ function requireManageOnePasswordConnection(
   }
 }
 
+/**
+ * Replacing or removing a connection's credential changes every organization
+ * vault linked through it, including the ones that don't reach this
+ * workspace, so a limited key or agent needs them all within its workspaces.
+ * Takes the stored connection id: a path can spell the same UUID differently.
+ */
+async function requireLinkedVaultsWithinLimit(
+  db: ApiRouteDeps["db"],
+  authorization: AccessGrantAuthorization,
+  workspaceId: string,
+  connectionId: string,
+): Promise<void> {
+  if (authorizationWorkspaceLimit(authorization).kind === "all" || !isAccountAdmin(authorization))
+    return;
+  const rows = await listOrganizationVaults(db, vaultContextFor(authorization, workspaceId), {
+    workspaceId,
+  });
+  for (const row of rows)
+    if (row.providerConnectionId === connectionId)
+      requireOrganizationVaultWithinLimit(authorization, row.availability);
+}
+
+/**
+ * Who may disconnect a stored 1Password connection, whichever route does it:
+ * an organization's one needs organization administration, for every workspace
+ * its vaults reach. Personal and workspace ones keep each route's own rule.
+ */
+export async function requireOnePasswordDisconnectAuthority(
+  deps: ApiRouteDeps,
+  authorization: AccessGrantAuthorization,
+  workspaceId: string,
+  connection: OnePasswordConnectionRow,
+): Promise<void> {
+  const metadata = onePasswordConnectionMetadata(connection.metadata);
+  if (metadata?.ownership !== "organization") return;
+  requireManageOnePasswordConnection(authorization, connection, metadata);
+  await requireLinkedVaultsWithinLimit(deps.db, authorization, workspaceId, connection.id);
+}
+
 async function vaultSummaryFor(
   deps: ApiRouteDeps,
   authorization: AccessGrantAuthorization,
@@ -804,7 +843,7 @@ export function registerVaultProviderRoutes(
   // vault linked through it keeps its links and syncs again.
   app.put("/v1/workspaces/:workspaceId/connections/:connectionId/1password/token", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const connectionId = c.req.param("connectionId");
+    const requestedConnectionId = c.req.param("connectionId");
     const authorization = await requireAccessGrantAuthorization(
       c,
       deps,
@@ -816,10 +855,11 @@ export function registerVaultProviderRoutes(
       deps,
       authorization,
       workspaceId,
-      connectionId,
+      requestedConnectionId,
     );
+    const connectionId = connection.id;
     requireManageOnePasswordConnection(authorization, connection, metadata);
-    await requireLinkedVaultsWithinLimit(authorization, workspaceId, connectionId);
+    await requireLinkedVaultsWithinLimit(db, authorization, workspaceId, connectionId);
     if (connection.subjectId !== null && !isPersonalConnectionOwnerPrincipal(authorization)) {
       throw new HTTPException(403, {
         message: "Only a signed-in person can change a personal 1Password connection",
@@ -924,7 +964,7 @@ export function registerVaultProviderRoutes(
   // retried.
   app.delete("/v1/workspaces/:workspaceId/connections/:connectionId/1password", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const connectionId = c.req.param("connectionId");
+    const requestedConnectionId = c.req.param("connectionId");
     const authorization = await requireAccessGrantAuthorization(
       c,
       deps,
@@ -936,10 +976,11 @@ export function registerVaultProviderRoutes(
       deps,
       authorization,
       workspaceId,
-      connectionId,
+      requestedConnectionId,
     );
+    const connectionId = connection.id;
     requireManageOnePasswordConnection(authorization, connection, metadata);
-    await requireLinkedVaultsWithinLimit(authorization, workspaceId, connectionId);
+    await requireLinkedVaultsWithinLimit(db, authorization, workspaceId, connectionId);
     const context = vaultContextFor(authorization, workspaceId);
     const unlinkedVaultIds: string[] = [];
     try {
@@ -1128,13 +1169,13 @@ export function registerVaultProviderRoutes(
     "/v1/workspaces/:workspaceId/vault-providers/connections/:connectionId/credentials",
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
-      const connectionId = c.req.param("connectionId");
+      const requestedConnectionId = c.req.param("connectionId");
       const authorization = await requireSetupAuthority(c, workspaceId);
       const { grant } = authorization;
       const connection = await getConnectionMetadata(
         db,
         workspaceId,
-        connectionId,
+        requestedConnectionId,
         grant.subjectId,
       );
       if (
@@ -1144,10 +1185,11 @@ export function registerVaultProviderRoutes(
       ) {
         throw new HTTPException(404, { message: "Vault connection not found" });
       }
+      const connectionId = connection.id;
       const details = externalVaultConnectionDetails(connection.metadata)!;
       if (!canManageExternal(authorization, connection, details))
         throw new HTTPException(403, { message: "You cannot change this vault connection" });
-      await requireLinkedVaultsWithinLimit(authorization, workspaceId, connectionId);
+      await requireLinkedVaultsWithinLimit(db, authorization, workspaceId, connectionId);
       requireOwnership(authorization, details.ownership);
       const payload = await parseRequestJson(c, ReplaceVaultProviderCredentialsRequest);
       if (payload.credentials.provider !== details.provider)
@@ -1180,16 +1222,17 @@ export function registerVaultProviderRoutes(
     "/v1/workspaces/:workspaceId/vault-providers/connections/:connectionId/verify",
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
-      const connectionId = c.req.param("connectionId");
+      const requestedConnectionId = c.req.param("connectionId");
       const authorization = await requireSetupAuthority(c, workspaceId);
       const connection = await getConnectionMetadata(
         db,
         workspaceId,
-        connectionId,
+        requestedConnectionId,
         authorization.grant.subjectId,
       );
       if (!connection || !isExternalVaultConnection(connection) || connection.status === "revoked")
         throw new HTTPException(404, { message: "Vault connection not found" });
+      const connectionId = connection.id;
       const details = externalVaultConnectionDetails(connection.metadata)!;
       if (!canManageExternal(authorization, connection, details))
         throw new HTTPException(403, { message: "You cannot verify this vault connection" });
@@ -1220,12 +1263,18 @@ export function registerVaultProviderRoutes(
 
   app.delete("/v1/workspaces/:workspaceId/vault-providers/connections/:connectionId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const connectionId = c.req.param("connectionId");
+    const requestedConnectionId = c.req.param("connectionId");
     const authorization = await requireSetupAuthority(c, workspaceId);
     const { grant } = authorization;
-    const connection = await getConnectionMetadata(db, workspaceId, connectionId, grant.subjectId);
+    const connection = await getConnectionMetadata(
+      db,
+      workspaceId,
+      requestedConnectionId,
+      grant.subjectId,
+    );
     if (!connection || connection.status === "revoked")
       throw new HTTPException(404, { message: "Vault connection not found" });
+    const connectionId = connection.id;
     if (isOnePasswordConnection(connection)) {
       requireManageOnePasswordConnection(
         authorization,
@@ -1239,7 +1288,7 @@ export function registerVaultProviderRoutes(
       if (!canManageExternal(authorization, connection, details))
         throw new HTTPException(403, { message: "You cannot disconnect this vault connection" });
     }
-    await requireLinkedVaultsWithinLimit(authorization, workspaceId, connectionId);
+    await requireLinkedVaultsWithinLimit(db, authorization, workspaceId, connectionId);
     try {
       // Local unlink and credential revocation commit together; no vendor mutation.
       const unlinkedVaultIds = await db.transaction(async (tx) => {
@@ -1595,26 +1644,6 @@ export function registerVaultProviderRoutes(
       accountName: validated.accountName,
       operations: providerOperations(prepared.provider.capabilities()),
     };
-  }
-
-  /**
-   * Replacing or removing a connection's credential changes every organization
-   * vault linked through it, including the ones that don't reach this
-   * workspace, so a limited key or agent needs them all within its workspaces.
-   */
-  async function requireLinkedVaultsWithinLimit(
-    authorization: AccessGrantAuthorization,
-    workspaceId: string,
-    connectionId: string,
-  ): Promise<void> {
-    if (authorizationWorkspaceLimit(authorization).kind === "all" || !isAccountAdmin(authorization))
-      return;
-    const rows = await listOrganizationVaults(db, vaultContextFor(authorization, workspaceId), {
-      workspaceId,
-    });
-    for (const row of rows)
-      if (row.providerConnectionId === connectionId.toLowerCase())
-        requireOrganizationVaultWithinLimit(authorization, row.availability);
   }
 
   async function linkedVaultRows(

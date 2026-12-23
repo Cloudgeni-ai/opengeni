@@ -6,7 +6,7 @@ import {
   type Permission,
   WORKSPACE_ADMIN_ROLE_PERMISSIONS,
 } from "@opengeni/contracts";
-import { stampDelegatedHumanAuthorization } from "@opengeni/core";
+import { externalVaultConnectionMetadata, stampDelegatedHumanAuthorization } from "@opengeni/core";
 import {
   createDb,
   createManagedOrganization,
@@ -17,6 +17,7 @@ import {
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { providerOperations } from "@opengeni/vaults";
 
 import { createApp } from "../src/app";
 import type { OrganizationActionContext } from "../src/organization-mcp/caller";
@@ -291,19 +292,115 @@ describe("credentials limited to selected workspaces", () => {
       shared.admin`update vaults set allow_personal_workspaces = false,
         allowed_workspace_ids = ${workspaceIds}::uuid[] where id = ${linked.body.id}`;
     const connection = `${at}/connections/${connectionId}/1password`;
-    const generic = `${at}/vault-providers/connections/${connectionId}`;
+    const refusedEverywhere = async () => {
+      // PostgreSQL reads each of these as the same connection.
+      for (const id of [
+        connectionId,
+        connectionId.toUpperCase(),
+        connectionId.replaceAll("-", ""),
+        encodeURIComponent(`{${connectionId}}`),
+      ])
+        for (const [method, path, body] of [
+          ["PUT", `/connections/${id}/1password/token`, { token }],
+          ["DELETE", `/connections/${id}/1password`, undefined],
+          ["DELETE", `/vault-providers/connections/${id}`, undefined],
+          ["DELETE", `/connections/${id}`, undefined],
+        ] as const)
+          expect(outcome(await limited(method, `${at}${path}`, body)), `${method} ${path}`).toEqual(
+            LIMITED,
+          );
+    };
     for (const reach of [null, [outside], [inside, outside]]) {
       await reachOf(reach);
-      expect(outcome(await limited("PUT", `${connection}/token`, { token }))).toEqual(LIMITED);
-      expect(outcome(await limited("DELETE", connection))).toEqual(LIMITED);
-      expect(outcome(await limited("DELETE", generic))).toEqual(LIMITED);
+      await refusedEverywhere();
     }
+    // Without organization administration, the general route refuses it too.
+    const manager = await organizationKey(
+      ["workspace:read", "connections:write", "secrets:write"],
+      { kind: "all" },
+    );
+    expect(outcome(await manager("DELETE", `${at}/connections/${connectionId}`))).toEqual([
+      403,
+      "Only an organization admin can change this 1Password connection",
+    ]);
     const [kept] = await shared.admin`select status from connections
       where id = ${connectionId}`;
     expect(kept!.status).toBe("active");
     await reachOf([inside]);
     expect((await limited("PUT", `${connection}/token`, { token })).status).toBe(200);
-    const gone = await limited("DELETE", connection);
+    // However the id is written, its vaults are unlinked with it.
+    const gone = await limited(
+      "DELETE",
+      connection.replace(connectionId, connectionId.toUpperCase()),
+    );
+    expect(gone.status, JSON.stringify(gone.body)).toBe(200);
+    expect(gone.body.unlinkedVaultIds).toEqual([linked.body.id]);
+
+    // The general route still disconnects for the owner.
+    const again = await signedIn("POST", `${at}/connections/1password/install`, {
+      token,
+      ownership: "organization",
+    });
+    expect(again.status, JSON.stringify(again.body)).toBeLessThan(300);
+    const removed = await signedIn("DELETE", `${at}/connections/${again.body.connectionId}`);
+    expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    expect(removed.body.connection.status).toBe("revoked");
+  }, 60_000);
+
+  test("another provider's vault connection follows the same rule", async () => {
+    const limited = await personalKey(selected(inside));
+    const at = `/v1/workspaces/${inside}`;
+    const token = ["ops", "fake", "healthy"].join("_");
+    const installed = await signedIn("POST", `${at}/connections/1password/install`, {
+      token,
+      ownership: "organization",
+    });
+    const linked = await signedIn("POST", `${at}/vaults/link`, {
+      provider: "onepassword",
+      connectionId: installed.body.connectionId,
+      externalVaultId: installed.body.vaults[0].externalVaultId,
+      ownerKind: "organization",
+      mode: "read_only",
+    });
+    expect(linked.status, JSON.stringify(linked.body)).toBe(201);
+    const { connectionId } = installed.body;
+    // The same stored rows as another provider's, which has no fake here.
+    const metadata = externalVaultConnectionMetadata({
+      version: 1,
+      provider: "external",
+      ownership: "organization",
+      label: "Vault service",
+      accountId: null,
+      accountName: "Vault service",
+      verificationStatus: "ready",
+      verifiedAt: new Date().toISOString(),
+      operations: providerOperations({
+        write: true,
+        createVault: true,
+        totp: true,
+        files: false,
+        groupGrants: false,
+        passkeys: false,
+      }),
+    });
+    await shared.admin`update connections set provider_domain = 'vault:external',
+      metadata = ${shared.admin.json(metadata as never)} where id = ${connectionId}`;
+    await shared.admin`update vaults set allow_personal_workspaces = false,
+      allowed_workspace_ids = null where id = ${linked.body.id}`;
+    for (const id of [connectionId, connectionId.replaceAll("-", "")])
+      for (const [method, suffix] of [
+        ["PUT", "/credentials"],
+        ["DELETE", ""],
+      ] as const)
+        expect(
+          outcome(
+            await limited(method, `${at}/vault-providers/connections/${id}${suffix}`, undefined),
+          ),
+        ).toEqual(LIMITED);
+    const gone = await signedIn(
+      "DELETE",
+      `${at}/vault-providers/connections/${connectionId.replaceAll("-", "")}`,
+    );
     expect(gone.status, JSON.stringify(gone.body)).toBe(200);
     expect(gone.body.unlinkedVaultIds).toEqual([linked.body.id]);
   }, 60_000);
