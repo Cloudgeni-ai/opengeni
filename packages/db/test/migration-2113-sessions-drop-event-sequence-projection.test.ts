@@ -104,8 +104,10 @@ describe.skipIf(!realDatabase)("2113 sessions drop event sequence projection", (
         order by c.session_id`;
     const viewShape = async () => {
       // Effective grants: an explicit owner-only ACL and the default are equal.
-      const [row] = await admin<Array<{ columns: string[]; acl: string[] }>>`
-        select
+      const [row] = await admin<
+        Array<{ columns: string[]; acl: string[]; options: string[] | null }>
+      >`
+        select c.reloptions as options,
           (select array_agg(a.attname::text order by a.attnum) from pg_attribute a
             where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped) as columns,
           (select coalesce(array_agg(entry order by entry), '{}')
@@ -116,8 +118,12 @@ describe.skipIf(!realDatabase)("2113 sessions drop event sequence projection", (
         where c.oid = 'insights_audience_sessions'::regclass`;
       return row!;
     };
+    // A deployment may have given another role the view; the rebuild keeps it.
+    await admin`grant select on insights_audience_sessions to pg_monitor with grant option`;
     const before = await cursors();
     const viewBefore = await viewShape();
+    expect(viewBefore.acl).toContain("pg_monitor:SELECT:true");
+    expect(viewBefore.options).toEqual(["security_barrier=true"]);
     expect(viewBefore.columns).toContain("last_sequence");
     for (const cursor of before) expect(cursor.last_sequence).toBe(cursor.max);
 
@@ -129,6 +135,7 @@ describe.skipIf(!realDatabase)("2113 sessions drop event sequence projection", (
       viewBefore.columns.filter((column) => column !== "last_sequence"),
     );
     expect(viewAfter.acl).toEqual(viewBefore.acl);
+    expect(viewAfter.options).toEqual(viewBefore.options);
     const [catalog] = await admin<
       Array<{ column: number; triggers: number; functions: number; cursorHint: number }>
     >`
