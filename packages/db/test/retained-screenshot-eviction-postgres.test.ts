@@ -85,6 +85,22 @@ const queued = async (ws: Workspace) =>
     ).map((row) => row.id),
   );
 
+// First in the file: images already queued are read every time, as before.
+test("making room for one image does not read all the others", async () => {
+  const ws = await workspaceWithImages(20_000);
+  const [row] = await asRuntime(ws, 1, "explain (analyze, buffers, format json)");
+  const plan = (row!["QUERY PLAN"] as { Plan: Record<string, number> }[])[0]!.Plan;
+  // The table alone is several hundred pages; the first call also reads the catalog.
+  const pages = plan["Shared Hit Blocks"]! + plan["Shared Read Blocks"]!;
+  const [table] = await admin<{ pages: number }[]>`
+    select (pg_relation_size('retained_screenshot_artifacts') / 8192)::int as pages`;
+  expect(table!.pages).toBeGreaterThan(400);
+  const [again] = await asRuntime(ws, 2_000, "explain (analyze, buffers, format json)");
+  const next = (again!["QUERY PLAN"] as { Plan: Record<string, number> }[])[0]!.Plan;
+  expect(next["Shared Hit Blocks"]! + next["Shared Read Blocks"]!).toBeLessThan(100);
+  expect(pages).toBeLessThan(table!.pages);
+});
+
 test("a full quota frees what leaves first, passes over locked images and stops at enough", async () => {
   const ws = await workspaceWithImages(2_000);
   const other = await workspaceWithImages(20);
@@ -128,19 +144,4 @@ test("a full quota frees what leaves first, passes over locked images and stops 
   expect(Number(all!.leaving)).toBe(total);
   expect((await queued(ws)).size).toBe(leaving.length);
   expect((await queued(other)).size).toBe(0);
-});
-
-test("making room for one image does not read all the others", async () => {
-  const ws = await workspaceWithImages(20_000);
-  const [row] = await asRuntime(ws, 1, "explain (analyze, buffers, format json)");
-  const plan = (row!["QUERY PLAN"] as { Plan: Record<string, number> }[])[0]!.Plan;
-  // The table alone is several hundred pages; the first call also reads the catalog.
-  const pages = plan["Shared Hit Blocks"]! + plan["Shared Read Blocks"]!;
-  const [table] = await admin<{ pages: number }[]>`
-    select (pg_relation_size('retained_screenshot_artifacts') / 8192)::int as pages`;
-  expect(table!.pages).toBeGreaterThan(400);
-  const [again] = await asRuntime(ws, 2_000, "explain (analyze, buffers, format json)");
-  const next = (again!["QUERY PLAN"] as { Plan: Record<string, number> }[])[0]!.Plan;
-  expect(next["Shared Hit Blocks"]! + next["Shared Read Blocks"]!).toBeLessThan(100);
-  expect(pages).toBeLessThan(table!.pages);
 });
