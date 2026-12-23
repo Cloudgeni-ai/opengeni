@@ -285,12 +285,13 @@ function widens(current: unknown, earlier: unknown): boolean {
  * Whether `current` only widens `earlier`: the same schema without its
  * annotations, except that an `enum` may list more values, a length, count or
  * numeric bound may be looser and an object may have new optional properties,
- * at the top or inside `properties`, the subschemas of `WIDENING_SCHEMA_MAPS`, `WIDENING_SCHEMA_LISTS`, `WIDENING_SCHEMAS`,
- * `items` and draft-7 `dependencies` (`then` and `else` only beside an equal
- * `if`). Every other keyword must be exactly equal, so every call `earlier`
- * allows is a call the current tool accepts. Anything else, such as a new
- * required property, a removed value, a changed type or a looser schema under `not`,
- * `oneOf`, `if`, `contains` or `$defs`, is a changed shape.
+ * at the top or inside `properties`, the subschemas of `WIDENING_SCHEMA_MAPS`,
+ * `WIDENING_SCHEMA_LISTS`, `WIDENING_SCHEMAS`, `items` and draft-7
+ * `dependencies` (`then` and `else` only beside an equal `if`). Every other
+ * keyword must be exactly equal, so every call `earlier` allows is a call the
+ * current tool accepts. Anything else, such as a new required property, a
+ * removed value, a changed type or a looser schema under `not`, `oneOf`, `if`,
+ * `contains` or `$defs`, is a changed shape.
  */
 export function widenedPromptEpochSchema(current: unknown, earlier: unknown): boolean {
   // Almost every request sends the schemas its epoch froze, so equality is
