@@ -326,9 +326,9 @@ adding same-named fields in the provider therefore does not move a reference
 to another field:
 
 - A new field whose name is taken, or that shares its name with mirrored
-  fields, takes the number above the highest one in use. A title that itself ends in a
-  number, such as `Key (3)`, keeps it unless a mirrored field has that number
-  or a higher one.
+  fields, takes the number above the highest one in use. A title that itself
+  ends in a number, such as `Key (3)`, keeps it unless a mirrored field of
+  that name has the same or a higher number.
 - A deleted field's name is not given to a remaining field; a reference to it
   fails as not found. Only existing fields are remembered: once the
   highest-numbered or only field of a name is gone, a new field can take that
