@@ -66,3 +66,9 @@ export {
   claimTemporalScheduleCleanups,
   settleTemporalScheduleCleanup,
 } from "./temporal-cleanups";
+export {
+  type ReplaceableWaitingScheduledRun,
+  SCHEDULED_RUN_REPLACED_BY_NEWER_RUN,
+  listReplaceableWaitingScheduledRuns,
+  skipReplacedWaitingRunInTransaction,
+} from "./waiting-runs";

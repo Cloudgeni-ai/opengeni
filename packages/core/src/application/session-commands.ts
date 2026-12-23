@@ -49,6 +49,8 @@ import {
   moveQueuedTurnInTransaction,
   mutateSessionControlInTransaction,
   stopSessionWorkstreamInTransaction,
+  listReplaceableWaitingScheduledRuns,
+  skipReplacedWaitingRunInTransaction,
   mutateWorkspaceControlInTransaction,
   setWorkspacePauseTimerInTransaction,
   projectEffectiveControlForRelatedAccess,
@@ -1274,6 +1276,56 @@ export async function stopArchivedSessionWork(
     scheduleHumanControlPostCommit(deps, input.workspaceId, result, "cancel");
   }
   return { pending: true };
+}
+
+/** How long replacing one waiting run may wait for the workspace control lock. */
+const REPLACE_WAITING_RUN_LOCK_TIMEOUT_MS = 2_000;
+
+/**
+ * A schedule keeps at most one run waiting for model or sandbox capacity: the
+ * newer occurrence replaces the older waiting ones. Each is recorded as
+ * skipped and its parked turn stopped in one transaction, so a run that starts
+ * meanwhile is left alone. A run that can't be replaced now keeps waiting, as
+ * it would without this; `onError` hears why. Returns the replaced run ids.
+ */
+export async function replaceWaitingScheduledRuns(
+  deps: Parameters<typeof stopArchivedSessionWork>[0],
+  input: { workspaceId: string; taskId: string; newerRunId: string },
+  onError: (runId: string, error: unknown) => void,
+): Promise<string[]> {
+  const replaced: string[] = [];
+  for (const waiting of await listReplaceableWaitingScheduledRuns(deps.db, input)) {
+    try {
+      const result = await runSessionCommandPersistenceTransaction(
+        deps,
+        { workspaceId: input.workspaceId },
+        {
+          stage: "session_commands.scheduled_run_replaced",
+          eventTypes: ["session.status.changed", "turn.cancelled"],
+          transaction: async (tx) =>
+            (await skipReplacedWaitingRunInTransaction(tx, {
+              ...waiting,
+              controlLockTimeoutMs: REPLACE_WAITING_RUN_LOCK_TIMEOUT_MS,
+            }))
+              ? await stopSessionWorkstreamInTransaction(tx, {
+                  accountId: waiting.accountId,
+                  workspaceId: waiting.workspaceId,
+                  sessionId: waiting.sessionId,
+                  actor: { type: "service", subjectId: "scheduler" },
+                  operationKey: `scheduled-run-replaced:${waiting.runId}`,
+                  expectOnlyReply: true,
+                })
+              : null,
+        },
+      );
+      if (!result) continue;
+      replaced.push(waiting.runId);
+      scheduleHumanControlPostCommit(deps, input.workspaceId, result, "stop");
+    } catch (error) {
+      onError(waiting.runId, error);
+    }
+  }
+  return replaced;
 }
 
 /**

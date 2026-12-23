@@ -105,6 +105,7 @@ import {
   incidentTelemetryPreflightDeclaration,
 } from "../incident-telemetry-preflight";
 import { retryScheduledTaskAdmission } from "../scheduled-task-admission";
+import { replaceSchedulesWaitingRuns } from "./waiting-runs";
 import type {
   ControlActivityServices,
   DispatchScheduledTaskRunInput,
@@ -960,17 +961,29 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // `skip` on a new chat per run: an occurrence that finds the
             // previous run's chat still working is skipped, like a busy chat;
             // one paused with its run unfinished says so, since only a person
-            // ends that.
-            const overlap =
+            // ends that. A previous run that only waits for capacity gives way
+            // to this one instead.
+            const newRunId = run.id;
+            const previousRunOverlap = async () =>
+              await scheduledTaskPreviousRunOverlap(dispatchDb, {
+                workspaceId: task.workspaceId,
+                taskId: task.id,
+                runId: newRunId,
+              });
+            let overlap =
               !run.sessionId &&
               task.runMode === "new_session_per_run" &&
               task.overlapPolicy === "skip"
-                ? await scheduledTaskPreviousRunOverlap(dispatchDb, {
-                    workspaceId: task.workspaceId,
-                    taskId: task.id,
-                    runId: run.id,
-                  })
+                ? await previousRunOverlap()
                 : null;
+            if (overlap === "busy" && input.triggerType === "scheduled" && !deferPublications) {
+              await replaceSchedulesWaitingRuns(baseService, {
+                workspaceId: task.workspaceId,
+                taskId: task.id,
+                newerRunId: run.id,
+              });
+              overlap = await previousRunOverlap();
+            }
             if (overlap) {
               const error = scheduledOverlapSkipError(overlap);
               await markScheduledTaskRunSkippedIfQueued(dispatchDb, {
@@ -1509,6 +1522,15 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // Slack routing remains bound to the reusable chat; execution
             // attachments come from its accepted target snapshot.
             assertReusableSessionBindingMatches(session, task);
+            // A run of this schedule still waiting for capacity here gives way
+            // before this one is delivered, so it never joins that older turn.
+            if (input.triggerType === "scheduled" && !deferPublications) {
+              await replaceSchedulesWaitingRuns(baseService, {
+                workspaceId: task.workspaceId,
+                taskId: task.id,
+                newerRunId: run.id,
+              });
+            }
             const bundled = await addSessionSystemUpdateWithSourceMutation(
               dispatchDb,
               {
@@ -1570,6 +1592,10 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
               {
                 requireIdleSession: task.overlapPolicy === "skip",
                 refusePaused: true,
+                replaceWaitingOccurrencesOf:
+                  input.triggerType === "scheduled"
+                    ? { taskId: task.id, runId: run.id }
+                    : undefined,
                 prepareSource: async (tx, sessionId) => {
                   const goalEvents =
                     task.runMode === "reusable_session" && goalSpec && run.status === "queued"
@@ -1735,6 +1761,15 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           sessionId: result.sessionId,
           workflowId: result.workflowId,
           wakeRevision: result.workflowWakeRevision,
+        });
+      }
+      // The new chat holds this run now, so older ones still waiting for
+      // capacity in their own chats give way to it.
+      if (input.triggerType === "scheduled" && task.runMode === "new_session_per_run") {
+        await replaceSchedulesWaitingRuns(baseService, {
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+          newerRunId: dispatchOutcome.run.id,
         });
       }
       return result;

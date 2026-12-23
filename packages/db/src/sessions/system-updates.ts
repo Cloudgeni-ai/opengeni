@@ -17,7 +17,13 @@ import {
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { sharedPoolSubscriptionAuthoritySnapshotsInTransaction } from "../accepted-subscription-authority";
-import { type Database, withSessionActivityRlsContext, withWorkspaceRls } from "../database";
+import {
+  type Database,
+  type SessionActivityDatabase,
+  withSessionActivityRlsContext,
+  withSessionActivitySavepoint,
+  withWorkspaceRls,
+} from "../database";
 import { sessionQueueIsEmptyInTransaction } from "../empty-session-queue";
 import {
   fromPostgresLosslessJson,
@@ -25,6 +31,7 @@ import {
   withLosslessContentWriteVersion,
 } from "../lossless-json";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
+import { supersedeWaitingScheduledOccurrencesInTransaction } from "../scheduled-tasks/waiting-runs";
 import { evaluateSessionControl } from "../session-control/effective-control";
 import {
   lockSessionEventWriteRows,
@@ -181,6 +188,12 @@ export async function addSessionSystemUpdateWithSourceMutation<
      * Pause could neither run nor settle until someone resumes.
      */
     refusePaused?: RequireIdleSession;
+    /**
+     * This input is a schedule's newest occurrence: while the chat waits for
+     * model or sandbox capacity, the same schedule's older undelivered
+     * occurrences are recorded as skipped and withdrawn.
+     */
+    replaceWaitingOccurrencesOf?: { taskId: string; runId: string } | undefined;
     /** Runs under the locked session/source transaction before any update/event insert. */
     prepareSource?: (
       tx: Database,
@@ -436,14 +449,18 @@ export async function addSessionSystemUpdateWithSourceMutation<
         // resolution supersedes the child_requires_action of the same exact
         // (child, turn, generation) because one accepted response advances that
         // blocked boundary (a re-freeze is a new generation and a new notice).
-        const supersededUpdateIds = await supersedeStaleChildLifecycleNoticesInTransaction(
-          tx as unknown as Database,
-          {
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            inserted,
-          },
-        );
+        const supersededUpdateIds = options.replaceWaitingOccurrencesOf
+          ? await replaceWaitingScheduledOccurrences(tx as unknown as SessionActivityDatabase, {
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              taskId: options.replaceWaitingOccurrencesOf.taskId,
+              newerRunId: options.replaceWaitingOccurrencesOf.runId,
+            })
+          : await supersedeStaleChildLifecycleNoticesInTransaction(tx as unknown as Database, {
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              inserted,
+            });
         const [supersededEvent] =
           supersededUpdateIds.length > 0
             ? await tx
@@ -459,7 +476,9 @@ export async function addSessionSystemUpdateWithSourceMutation<
                       payload: {
                         updateIds: supersededUpdateIds,
                         count: supersededUpdateIds.length,
-                        reason: childLifecycleSupersessionReason(input.kind),
+                        reason: options.replaceWaitingOccurrencesOf
+                          ? "superseded_by_newer_occurrence"
+                          : childLifecycleSupersessionReason(input.kind),
                         supersededByUpdateId: inserted.id,
                       },
                       occurredAt: now,
@@ -648,6 +667,26 @@ export async function addSessionSystemUpdateWithSourceMutation<
         };
       }),
   )) as AddSessionSystemUpdateResult<RequireIdleSession>;
+}
+
+/** Best effort: when it fails, the older occurrences keep waiting beside the new one. */
+async function replaceWaitingScheduledOccurrences(
+  tx: SessionActivityDatabase,
+  input: { workspaceId: string; sessionId: string; taskId: string; newerRunId: string },
+): Promise<string[]> {
+  try {
+    return await withSessionActivitySavepoint(
+      tx,
+      async (savepoint) =>
+        await supersedeWaitingScheduledOccurrencesInTransaction(savepoint, input),
+    );
+  } catch (error) {
+    console.warn("replacing a schedule's waiting occurrences failed; they keep waiting", {
+      ...input,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return [];
+  }
 }
 
 /**
