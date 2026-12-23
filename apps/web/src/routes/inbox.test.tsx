@@ -645,148 +645,79 @@ test("an answer that came after someone else's says so, keeps the text and claim
   }
 });
 
-/** Two questions; the first one's answer is on its way until `settleFirst`. */
-async function switchingAway(to: "second" | "closed") {
-  const questions = [1, 2].map((n) =>
-    item(n, {
-      kind: "question",
-      title: `Question ${n}`,
-      sourceKey: `30000000-0000-4000-8000-00000000000${n}`,
-      choices: [],
-    }),
-  );
-  const { context } = fixture(questions);
-  let settledFirst = false;
-  let finish!: { resolve: (event: { clientEventId: string }) => void; reject: (e: Error) => void };
-  Object.assign(context.client, {
-    getHumanInputRequest: async (_workspaceId: string, sessionId: string, id: string) => ({
-      id,
-      workspaceId,
-      sessionId,
-      status: settledFirst && id === questions[0]!.sourceKey ? "answered" : "pending",
-      allowSkip: true,
-      questions: [
-        {
-          id: "reason",
-          kind: "text",
-          prompt: `Prompt ${id.slice(-1)}`,
-          label: null,
-          helpText: null,
-          options: [],
-          required: true,
-        },
-      ],
-    }),
-    submitHumanInputResponse: () =>
-      new Promise((resolve, reject) => {
-        finish = { resolve, reject };
-      }),
+/** An answer still on its way when the person tries to leave the question. */
+async function sendingSlowly() {
+  let finish!: {
+    resolve: (event: { clientEventId: string }) => void;
+    reject: (error: Error) => void;
+  };
+  let sends = 0;
+  const open = await answering(() => {
+    sends += 1;
+    return new Promise((resolve, reject) => {
+      finish = { resolve, reject };
+    });
   });
-  const { toast } = await import("sonner");
-  const seen = new Set(toast.getHistory().map((each) => each.id));
-  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
-  await settle();
-  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
-  const click = async (button: Element | undefined) => {
-    await actRun(() => (button as HTMLButtonElement).click());
+  await open.send();
+  const act = async (run: () => void) => {
+    await actRun(run);
     await settle();
   };
-  const button = (root: Element, label: RegExp, at = 0) =>
-    [...root.querySelectorAll("button")].filter((each) =>
-      label.test(each.textContent?.trim() ?? ""),
-    )[at];
-  const type = async (text: string) => {
-    const field = dialog()!.querySelector("textarea")!;
-    const key = Object.keys(field).find((name) => name.startsWith("__reactProps$"))!;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
-    await actRun(() =>
-      (field as unknown as Record<string, { onChange: (event: unknown) => void }>)[key]!.onChange({
-        target: field,
-        currentTarget: field,
-      }),
+  const close = async () => {
+    await act(() =>
+      [...open.dialog()!.querySelectorAll("button")]
+        .find((button) => button.textContent?.trim() === "Close")!
+        .click(),
+    );
+    await act(() =>
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
     );
   };
-  const rowOf = (n: number) =>
-    rows(view.container, "Needs you").find((row) => row.textContent?.includes(`Question ${n}`))!;
-  const second = rowOf(2);
-  await click(button(rowOf(1), /^Answer$/));
-  await type("First text");
-  await click(button(dialog()!, /^(Send|Submit)/));
-  const close = () => click(button(dialog()!, /^Close$/));
-  await close();
-  expect(dialog()).toBeNull();
-  if (to === "second") {
-    await click(button(second, /^Answer$/));
-    await type("Second text");
-  }
   return {
-    view,
-    dialog,
-    button,
+    ...open,
     close,
-    settleFirst: async (how: "late" | "failed") => {
-      settledFirst = how !== "failed";
-      await actRun(() =>
-        how === "failed"
-          ? finish.reject(new Error("network"))
-          : finish.resolve({ clientEventId: "someone-else" }),
-      );
-      await settle();
-    },
-    toasts: () =>
-      toast
-        .getHistory()
-        .filter((each) => !seen.has(each.id))
-        .map((each) => each as { title?: unknown; action?: { label?: unknown } }),
+    sends: () => sends,
+    late: () => act(() => finish.resolve({ clientEventId: "someone-else" })),
+    fail: () => act(() => finish.reject(new Error("network"))),
   };
 }
 
-test("a late result never lands on the next question; it says so apart, with the text to copy", async () => {
-  const { view, dialog, button, close, settleFirst, toasts } = await switchingAway("second");
+test("the dialog stays until its answer is settled, so a late result can't land elsewhere", async () => {
+  const { view, dialog, close, late, sends } = await sendingSlowly();
   try {
-    // The first answer is still on its way, and the second can already be sent.
-    expect((button(dialog()!, /^(Send|Submit)/) as HTMLButtonElement).disabled).toBe(false);
-    await settleFirst("late");
-    expect(dialog()!.textContent).toContain("Prompt 2");
-    expect(dialog()!.textContent).not.toContain("wasn't sent");
-    expect(dialog()!.querySelector("textarea")!.value).toBe("Second text");
-    // Nothing covers the second question; the notice comes once it is closed.
-    expect(toasts()).toHaveLength(0);
     await close();
-    const [shown] = toasts();
-    expect(shown?.title).toBe("That question was already answered. Your answer wasn't sent.");
-    expect(shown?.action?.label).toBe("Copy answer");
-  } finally {
-    await view.unmount();
-  }
-});
-
-test("a failed send shows its error apart from the next question", async () => {
-  const { view, dialog, settleFirst, toasts } = await switchingAway("second");
-  try {
-    await settleFirst("failed");
-    expect(dialog()!.querySelector("textarea")!.value).toBe("Second text");
-    expect(dialog()!.querySelector('[role="alert"]')).toBeNull();
-    expect(toasts()).toHaveLength(0);
-    // Leaving the page doesn't lose it either.
-    await view.unmount();
-    expect(toasts()).toHaveLength(1);
-  } finally {
-    await view.unmount();
-  }
-});
-
-test("closing the dialog while sending still says the answer wasn't sent", async () => {
-  const { view, dialog, settleFirst, toasts } = await switchingAway("closed");
-  try {
-    await settleFirst("late");
+    expect(dialog()).not.toBeNull();
+    await late();
+    expect(dialog()!.textContent).toContain(
+      "This question was already answered. Your answer wasn't sent.",
+    );
+    expect(dialog()!.textContent).toContain("The disk was full");
+    expect(sends()).toBe(1);
+    await close();
     expect(dialog()).toBeNull();
-    expect(toasts().map((each) => each.title)).toEqual([
-      "That question was already answered. Your answer wasn't sent.",
-    ]);
   } finally {
     await view.unmount();
   }
+});
+
+test("after a failed send the dialog keeps the text and can be closed", async () => {
+  const { view, dialog, close, fail } = await sendingSlowly();
+  try {
+    await close();
+    await fail();
+    expect(dialog()!.querySelector("textarea")!.value).toBe("The disk was full");
+    await close();
+    expect(dialog()).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("leaving the page mid-send still says the answer wasn't sent", async () => {
+  const { view, late, toasts } = await sendingSlowly();
+  await view.unmount();
+  await late();
+  expect(toasts()).toContain("This question was already answered. Your answer wasn't sent.");
 });
 
 test("an answer to a question that closed says it is no longer open", async () => {
