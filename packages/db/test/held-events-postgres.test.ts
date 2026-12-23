@@ -1151,7 +1151,10 @@ test.each(["itself", "by a person"])(
     expect((await claimDue(grant, task.id)).start).toHaveLength(1);
     await newEvent(task.id);
     if (by === "itself") await pausesItself(grant, task.id);
-    else await updateScheduledTask(client.db, grant.workspaceId, task.id, { status: "paused" });
+    else {
+      await reviewedOnly(grant, task.id, "notified");
+      await updateScheduledTask(client.db, grant.workspaceId, task.id, { status: "paused" });
+    }
     expect((await claimDue(grant, task.id)).start).toEqual([]);
     const waits = ["held", "insufficient_credits", false];
     if (by === "by a person") {
