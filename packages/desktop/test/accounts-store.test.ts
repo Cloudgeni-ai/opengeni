@@ -284,7 +284,8 @@ describe("an account list that can't be read", () => {
     const now = spyOn(Date, "now").mockReturnValue(1);
     mkdirSync(join(directory, "accounts.damaged-1.json", "in-the-way"), { recursive: true });
     const again = open();
-    expect(() => again.remove(bob.id)).toThrow();
+    again.remove(bob.id);
+    expect(ids(again)).toEqual([ann.id]);
     now.mockRestore();
     rmSync(index(), { recursive: true });
     renameSync(`${index()}.held`, index());
@@ -310,8 +311,8 @@ describe("an account list that can't be read", () => {
       throw Object.assign(new Error("locked"), { code: "EPERM" });
     });
     try {
-      expect(() => again.update(ann.id, { lastPath: "/a" })).toThrow();
-      expect(() => again.update(ann.id, { lastPath: "/b" })).toThrow();
+      again.update(ann.id, { lastPath: "/a" });
+      again.update(ann.id, { lastPath: "/b" });
     } finally {
       rename.mockRestore();
     }
@@ -322,7 +323,7 @@ describe("an account list that can't be read", () => {
     expect(open().get(ann.id)?.lastPath).toBe("/c");
   });
 
-  test("a list another program holds gets one copy at most, and the first error is the one thrown", () => {
+  test("a list another program holds gets one copy at most, and the first error is the one logged", () => {
     const ann = signIn(open(), "ann");
     writeFileSync(index(), "damaged");
     const again = open();
@@ -334,8 +335,9 @@ describe("an account list that can't be read", () => {
     const rename = spyOn(fs, "renameSync").mockImplementation(refuse("EPERM"));
     const remove = spyOn(fs, "rmSync").mockImplementation(refuse("EBUSY"));
     try {
-      expect(() => again.update(ann.id, { lastPath: "/a" })).toThrow("EPERM");
-      expect(() => again.update(ann.id, { lastPath: "/b" })).toThrow("EPERM");
+      again.update(ann.id, { lastPath: "/a" });
+      again.update(ann.id, { lastPath: "/b" });
+      expect(warn).toHaveBeenLastCalledWith("accounts.json couldn't be saved (EPERM)");
     } finally {
       for (const mock of [remove, rename, now]) mock.mockRestore();
     }
@@ -344,6 +346,61 @@ describe("an account list that can't be read", () => {
     again.update(ann.id, { lastPath: "/c" });
     expect(setAside()).toEqual(["damaged"]);
     expect(open().get(ann.id)?.lastPath).toBe("/c");
+  });
+});
+
+describe("an account list that can't be saved", () => {
+  /** Runs with every replacement of a file failing, as on a full or locked disk. */
+  function whileFailing(change: () => void) {
+    const rename = spyOn(fs, "renameSync").mockImplementation(() => {
+      throw Object.assign(new Error("full"), { code: "ENOSPC" });
+    });
+    try {
+      change();
+    } finally {
+      rename.mockRestore();
+    }
+  }
+  const temporaryFiles = () =>
+    readdirSync(directory, { recursive: true }).filter((name) => String(name).endsWith(".tmp"));
+
+  test("navigation and switching go on, and the next save includes them", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    whileFailing(() => {
+      store.update(ann.id, { lastPath: "/workspaces/w1" });
+      store.setActive(ann.id);
+    });
+    expect(store.active()?.lastPath).toBe("/workspaces/w1");
+    expect(temporaryFiles()).toEqual([]);
+
+    store.update(bob.id, { lastPath: "/workspaces/w2" });
+    expect(open().active()).toMatchObject({ id: ann.id, lastPath: "/workspaces/w1" });
+  });
+
+  test("signing out finishes", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    whileFailing(() => store.remove(bob.id));
+    expect(ids(store)).toEqual([ann.id]);
+    expect(store.active()?.id).toBe(ann.id);
+    expect(store.token(bob.id)).toBeNull();
+  });
+
+  test("a sign-in that fails leaves the accounts as they were", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const credentials = readdirSync(join(directory, "credentials"));
+    // A folder where the temporary file goes: the credential is saved, the list isn't.
+    const blocked = `${index()}.${process.pid}.tmp`;
+    mkdirSync(blocked);
+    expect(() => signIn(store, "bob")).toThrow();
+    rmSync(blocked, { recursive: true });
+    expect(ids(store)).toEqual([ann.id]);
+    expect(store.active()?.id).toBe(ann.id);
+    expect(readdirSync(join(directory, "credentials"))).toEqual(credentials);
   });
 });
 

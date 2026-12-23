@@ -102,12 +102,18 @@ const TOKENS_DIR = "credentials";
  */
 function writeAtomic(path: string, data: string | Buffer, flush: boolean, keepOld?: string): void {
   const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, data, { mode: 0o600, flush });
-  const kept = keepOld !== undefined && setAside(path, keepOld);
+  let kept = false;
   try {
+    writeFileSync(temporary, data, { mode: 0o600, flush });
+    kept = keepOld !== undefined && setAside(path, keepOld);
     renameSync(temporary, path);
   } catch (caught) {
-    if (kept) {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // The next save writes over it.
+    }
+    if (kept && keepOld !== undefined) {
       // Nothing was replaced, so the old file goes back to having only its own name.
       try {
         if (existsSync(path)) rmSync(keepOld, { force: true });
@@ -201,7 +207,7 @@ export class AccountStore {
     if (id === this.state.activeId) return;
     this.state.activeId = id;
     // The backup too, so the app reopens with this account when the list can't be read.
-    this.writeSignIns();
+    this.quietly(() => this.writeSignIns());
   }
 
   /**
@@ -224,11 +230,21 @@ export class AccountStore {
     };
     delete account.signedOut;
     this.writeToken(account.id, token);
-    this.state.accounts = existing
-      ? this.state.accounts.map((candidate) => (candidate.id === account.id ? account : candidate))
-      : [...this.state.accounts, account];
-    this.state.activeId = account.id;
-    this.writeSignIns();
+    const before = this.state;
+    this.state = {
+      accounts: existing
+        ? before.accounts.map((candidate) => (candidate.id === account.id ? account : candidate))
+        : [...before.accounts, account],
+      activeId: account.id,
+    };
+    try {
+      this.writeSignIns();
+    } catch (caught) {
+      // The person is told it failed, so nothing may look signed in.
+      this.state = before;
+      if (!existing) rmSync(this.tokenPath(account.id), { force: true });
+      throw caught;
+    }
     return account;
   }
 
@@ -245,8 +261,10 @@ export class AccountStore {
     this.state.accounts = this.state.accounts.map((candidate) =>
       candidate.id === id ? next : candidate,
     );
-    if (next.signedOut === account.signedOut) this.write();
-    else this.writeSignIns();
+    this.quietly(() => {
+      if (next.signedOut === account.signedOut) this.write();
+      else this.writeSignIns();
+    });
   }
 
   /** Remove an account and its credential. The active account moves to the next one. */
@@ -256,7 +274,8 @@ export class AccountStore {
     this.removed.add(id);
     this.state.accounts = this.state.accounts.filter((account) => account.id !== id);
     if (this.state.activeId === id) this.state.activeId = this.state.accounts[0]?.id ?? null;
-    this.writeSignIns();
+    // The credential is gone, so the person is signed out whether or not this can be saved.
+    this.quietly(() => this.writeSignIns());
   }
 
   token(id: string): string | null {
@@ -352,6 +371,19 @@ export class AccountStore {
     if (!found) return;
     const shown = found.accounts.find(({ id }) => id === this.state.activeId);
     this.state = shown ? { ...found, activeId: shown.id } : found;
+  }
+
+  /**
+   * A full disk must not break navigation or signing out: the change then lasts
+   * until the app quits, and the next save that works includes it.
+   */
+  private quietly(save: () => void): void {
+    try {
+      save();
+    } catch (caught) {
+      const { code } = caught as NodeJS.ErrnoException;
+      console.warn(`${INDEX_FILE} couldn't be saved (${code ?? "unknown"})`);
+    }
   }
 
   /**
