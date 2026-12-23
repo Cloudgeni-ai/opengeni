@@ -293,11 +293,13 @@ export class AccountStore {
     }
   }
 
-  /** Before a change: a list that was only locked while the app started can be read by now. */
+  /** Before a change: files that were only locked while the app started can be read by now. */
   private readAgain(): void {
     if (!this.unread.has(INDEX_FILE)) return;
+    const backupUnread = this.unread.has(BACKUP_FILE);
     const saved = this.read(INDEX_FILE);
-    if (saved) this.state = this.complete(saved, this.read(BACKUP_FILE)) ?? this.state;
+    if (!saved && !backupUnread) return;
+    this.state = this.complete(saved, this.read(BACKUP_FILE)) ?? this.state;
   }
 
   /** Written on every page change, which shouldn't wait for the disk. */
@@ -333,7 +335,12 @@ export class AccountStore {
     const path = join(this.directory, file);
     writeAtomic(path, `${JSON.stringify(this.state, null, 2)}\n`, flush, () => {
       if (!this.unread.has(file)) return;
-      renameSync(path, path.replace(/\.json$/u, `.damaged-${Date.now()}.json`));
+      try {
+        renameSync(path, path.replace(/\.json$/u, `.damaged-${Date.now()}.json`));
+      } catch (caught) {
+        // Removed since it was read: there is nothing to keep.
+        if ((caught as NodeJS.ErrnoException).code !== "ENOENT") throw caught;
+      }
       this.unread.delete(file);
     });
   }

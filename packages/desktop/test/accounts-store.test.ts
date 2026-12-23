@@ -193,6 +193,55 @@ describe("an account list that can't be read", () => {
       now.mockRestore();
     }
   });
+
+  test("damaged files someone removes while the app runs don't stop saving", () => {
+    const ann = signIn(open(), "ann");
+    writeFileSync(index(), "damaged");
+    const again = open();
+    rmSync(index());
+    again.update(ann.id, { lastPath: "/workspaces/w1" });
+    expect(open().get(ann.id)?.lastPath).toBe("/workspaces/w1");
+
+    // The backup too: it is written again, so the next damaged list is covered.
+    writeFileSync(backup(), "damaged");
+    writeFileSync(index(), "damaged");
+    const empty = open();
+    rmSync(index());
+    rmSync(backup());
+    const bob = signIn(empty, "bob");
+    writeFileSync(index(), "damaged");
+    expect(ids(open())).toEqual([bob.id]);
+  });
+
+  test("a backup removed while the app runs is written again at the next sign-in", () => {
+    const ann = signIn(open(), "ann");
+    writeFileSync(backup(), "damaged");
+    const blocked = join(directory, "accounts.backup.damaged-1.json");
+    mkdirSync(join(blocked, "in-the-way"), { recursive: true });
+    const now = spyOn(Date, "now").mockReturnValue(1);
+    const again = open();
+    now.mockRestore();
+    expect(readFileSync(backup(), "utf8")).toBe("damaged");
+    rmSync(backup());
+    const bob = signIn(again, "bob");
+    writeFileSync(index(), "damaged");
+    expect(ids(open())).toEqual([ann.id, bob.id]);
+  });
+
+  test("a backup that was only locked still keeps everyone at the next sign-in", () => {
+    const ann = signIn(open(), "ann");
+    writeFileSync(index(), "damaged");
+    renameSync(backup(), `${backup()}.held`);
+    mkdirSync(backup());
+    const again = open();
+    expect(ids(again)).toEqual([]);
+    rmSync(backup(), { recursive: true });
+    renameSync(`${backup()}.held`, backup());
+
+    const bob = signIn(again, "bob");
+    expect(ids(open())).toEqual([ann.id, bob.id]);
+    expect(setAside()).toEqual(["damaged"]);
+  });
 });
 
 describe("the backup of the account list", () => {

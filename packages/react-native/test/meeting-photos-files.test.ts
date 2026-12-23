@@ -4,6 +4,11 @@
  */
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import {
+  createMemoryRecordingChunkStore,
+  RecordingUploader,
+  type RecordingTransport,
+} from "@opengeni/sdk/recordings";
+import {
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -24,6 +29,7 @@ let container = "";
 let updates = 0;
 /** Files that exist but can't be read now, by name. */
 const locked = new Set<string>();
+let closing = false;
 
 const pathOf = (part: string | { uri: string }) =>
   (typeof part === "string" ? part : part.uri).replace(/^file:\/\//u, "");
@@ -56,8 +62,20 @@ class File extends Entry {
   async bytes() {
     return new Uint8Array(this.content());
   }
+  create() {
+    writeFileSync(this.path, "", { flag: "wx" });
+  }
   write(text: string) {
+    if (closing) {
+      // The app is closed halfway through writing.
+      writeFileSync(this.path, text.slice(0, 10));
+      throw new Error("closed");
+    }
     writeFileSync(this.path, text);
+  }
+  moveSync(to: File, options?: { overwrite?: boolean }) {
+    if (to.exists && !options?.overwrite) throw new Error("already exists");
+    renameSync(this.path, to.path);
   }
   async copy(to: File) {
     copyFileSync(this.path, to.path);
@@ -83,18 +101,32 @@ mock.module("expo-file-system", () => ({
     },
   },
 }));
-mock.module("expo-crypto", () => ({}));
+mock.module("expo-crypto", () => ({
+  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+  digest: (algorithm: string, bytes: Uint8Array<ArrayBuffer>) =>
+    crypto.subtle.digest(algorithm, bytes),
+}));
 mock.module("expo-image-picker", () => ({}));
-mock.module("expo/fetch", () => ({ fetch: globalThis.fetch }));
+mock.module("expo/fetch", () => ({
+  fetch: async (url: string) => {
+    uploads.push(url);
+    return new Response(null, { status: storageAnswers.shift() ?? 200 });
+  },
+}));
+const uploads: string[] = [];
+/** What file storage answers to the next uploads; 200 after that. */
+const storageAnswers: number[] = [];
 
 let launches = 0;
 /** The app opening: the module starts without anything in memory. */
-async function launch() {
+async function openApp() {
   launches += 1;
-  const app = (await import(
+  return (await import(
     `../src/meetings/meeting-photos.ts?launch=${launches}`
   )) as typeof import("../src/meetings/meeting-photos");
-  return app.meetingPhotoQueue("account");
+}
+async function launch() {
+  return (await openApp()).meetingPhotoQueue("account");
 }
 
 /** An app update on iOS: the same documents, in a folder with another name. */
@@ -112,6 +144,9 @@ const kept = () =>
 beforeEach(() => {
   container = "";
   locked.clear();
+  closing = false;
+  uploads.length = 0;
+  storageAnswers.length = 0;
   updateApp();
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -129,7 +164,7 @@ function savedPhoto(imageId: string, content: string, mimeType = "image/jpeg") {
       workspaceId: "ws",
       recordingId: "rec",
       positionMilliseconds: 1_000,
-      capturedAt: `2026-12-08T09:00:00Z${imageId}`,
+      capturedAt: new Date(1_765_184_400_000 + imageId.charCodeAt(0)).toISOString(),
       mimeType,
       width: null,
       height: null,
@@ -212,5 +247,138 @@ test("details whose picture is gone are cleaned up", async () => {
   savedPhoto("a", "picture a");
   rmSync(join(container, "Documents", "opengeni-meeting-images", "account", "a.jpg"));
   expect((await launch()).photos()).toEqual([]);
+  expect(kept()).toEqual([]);
+});
+
+test("a photo saved again while the app is closed keeps its earlier details", async () => {
+  savedPhoto("a", "picture a");
+  const camera = join(container, "camera.jpg");
+  writeFileSync(camera, "picture a");
+  const queue = await launch();
+  const { uri: _uri, ...photo } = queue.photos()[0]!;
+  closing = true;
+  await queue.add(photo, `file://${camera}`).catch(() => undefined);
+  closing = false;
+  expect((await launch()).photos().map((each) => each.imageId)).toEqual(["a"]);
+  await (await launch()).add(photo, `file://${camera}`);
+  expect(kept()).toEqual(["a.jpg", "a.json"]);
+});
+
+/** A server that has only the meetings created on it, and answers 404 for the others. */
+function serverWithoutMeeting() {
+  const meetings = new Set<string>();
+  const images: string[] = [];
+  const needsMeeting = (recordingId: string) => {
+    if (!meetings.has(recordingId)) {
+      throw Object.assign(new Error("not found"), { status: 404, retryable: false });
+    }
+  };
+  const client = {
+    createRecording: async (_workspaceId: string, request: { recordingId: string }) => {
+      meetings.add(request.recordingId);
+      return { id: request.recordingId };
+    },
+    createRecordingImage: async (
+      _workspaceId: string,
+      recordingId: string,
+      request: { imageId: string },
+    ) => {
+      needsMeeting(recordingId);
+      return {
+        upload: {
+          uploaded: false,
+          url: `https://storage.test/${request.imageId}`,
+          method: "PUT",
+          headers: {},
+        },
+      };
+    },
+    completeRecordingImage: async (_workspaceId: string, recordingId: string, imageId: string) => {
+      needsMeeting(recordingId);
+      images.push(imageId);
+      return { id: imageId };
+    },
+  };
+  return { client, meetings, images };
+}
+
+test("a photo of a meeting recorded offline waits until the server has the meeting", async () => {
+  savedPhoto("a", "picture a");
+  const { client, meetings, images } = serverWithoutMeeting();
+  const store = createMemoryRecordingChunkStore();
+  let online = false;
+  const uploader = new RecordingUploader({
+    client: {
+      ...client,
+      createRecording: async (workspaceId: string, request: { recordingId: string }) => {
+        if (!online) throw new TypeError("Network request failed");
+        return await client.createRecording(workspaceId, request);
+      },
+    } as unknown as RecordingTransport,
+    store,
+    sleep: async () => void (await Bun.sleep(1)),
+    isCaptureActive: async () => true,
+  });
+  await uploader.begin({
+    workspaceId: "ws",
+    recordingId: "rec",
+    create: {
+      recordingId: "rec",
+      tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/aac" }],
+    },
+  });
+
+  const app = await openApp();
+  const queue = app.meetingPhotoQueue("account");
+  const send = app.meetingPhotoSender(client as never, () => store)!;
+  // The photo's turn comes first after the update: the meeting isn't there yet.
+  expect(await queue.send(send)).toBe(false);
+  expect(kept()).toEqual(["a.jpg", "a.json"]);
+  expect(images).toEqual([]);
+
+  online = true;
+  while (!(await store.getRecording("rec"))?.created) await Bun.sleep(1);
+  expect(meetings.has("rec")).toBe(true);
+  expect(await queue.send(send)).toBe(true);
+  expect(images).toEqual(["a"]);
+  expect(uploads).toEqual(["https://storage.test/a"]);
+  expect(kept()).toEqual([]);
+  uploader.dispose();
+});
+
+for (const status of [400, 403]) {
+  test(`storage refusing an upload (${status}) keeps the photo and goes on with the rest`, async () => {
+    savedPhoto("a", "picture a");
+    savedPhoto("b", "picture b");
+    const { client, meetings, images } = serverWithoutMeeting();
+    meetings.add("rec");
+    const app = await openApp();
+    const queue = app.meetingPhotoQueue("account");
+    const send = app.meetingPhotoSender(client as never, () => createMemoryRecordingChunkStore())!;
+    storageAnswers.push(status);
+    expect(await queue.send(send)).toBe(false);
+    expect(images).toEqual(["b"]);
+    expect(kept()).toEqual(["a.jpg", "a.json"]);
+    expect(await queue.send(send)).toBe(true);
+    expect(images).toEqual(["b", "a"]);
+    expect(kept()).toEqual([]);
+  });
+}
+
+test("a photo is let go once its meeting is gone, and kept while the phone can't tell", async () => {
+  savedPhoto("a", "picture a");
+  const { client } = serverWithoutMeeting();
+  const app = await openApp();
+  const queue = app.meetingPhotoQueue("account");
+  const unreadable = app.meetingPhotoSender(client as never, () => ({
+    getRecording: async () => {
+      throw new Error("can't be read now");
+    },
+  }))!;
+  expect(await queue.send(unreadable)).toBe(false);
+  expect(kept()).toEqual(["a.jpg", "a.json"]);
+
+  const deleted = app.meetingPhotoSender(client as never, () => createMemoryRecordingChunkStore())!;
+  expect(await queue.send(deleted)).toBe(true);
   expect(kept()).toEqual([]);
 });
