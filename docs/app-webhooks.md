@@ -125,7 +125,8 @@ bundled app-building Skill and the public docs don't mention it.
 - **Limits.** 30 sends per sender and app in 10 minutes, of which at most 3
   to `"workspace"`; then 429 `rate_limited`.
 - **`key`.** The same key updates the person's existing notification in
-  place (a dismissed one stays dismissed); omitted, every send is new.
+  place. One they dismissed opens and alerts again when its content changed;
+  an unchanged repeat stays dismissed. Omitted, every send is new.
 - **Delivery.** The API inserts one `app_notifications` row (FORCE RLS; the
   runtime role only inserts and reads). Its trigger calls the owner's
   SECURITY DEFINER `opengeni_private.deliver_app_notification_v1(id)`, which

@@ -6,6 +6,8 @@ import {
   failOrganizationRetentionDeletion,
   finalizeOrganizationRetentionDeletion,
   listOrganizationRetentionDeletionObjects,
+  nestedErrorRecords,
+  nestedPostgresMessage,
   previewOrganizationRetentionDeletions,
   recordOrganizationRetentionObjectDeleted,
   type DbClient,
@@ -70,6 +72,13 @@ export type OrganizationRetentionSweepPorts = Readonly<{
   newOperationId: () => string;
 }>;
 
+export type OrganizationRetentionSweepFailure = {
+  membershipId: string;
+  operationId: string;
+  reasonCode: string;
+  detail?: string;
+};
+
 export async function runOrganizationRetentionSweep(
   input: { organizationId: string; limit: number; dryRun: boolean; objectBucket?: string },
   ports: OrganizationRetentionSweepPorts,
@@ -79,7 +88,7 @@ export async function runOrganizationRetentionSweep(
       dryRun: false;
       organizationId: string;
       completed: OrganizationRetentionDeletionResult[];
-      failed: Array<{ membershipId: string; operationId: string; reasonCode: string }>;
+      failed: OrganizationRetentionSweepFailure[];
     }
 > {
   if (input.dryRun) {
@@ -96,7 +105,7 @@ export async function runOrganizationRetentionSweep(
     throw new Error("Object storage bucket is required for destructive retention");
   }
   const completed: OrganizationRetentionDeletionResult[] = [];
-  const failed: Array<{ membershipId: string; operationId: string; reasonCode: string }> = [];
+  const failed: OrganizationRetentionSweepFailure[] = [];
   const attemptedMembershipIds: string[] = [];
   for (let index = 0; index < input.limit; index += 1) {
     const operationId = ports.newOperationId();
@@ -159,7 +168,13 @@ export async function runOrganizationRetentionSweep(
           objectBucket: input.objectBucket,
         }),
       );
-    } catch {
+    } catch (error) {
+      // The database names what is left by kind and number only.
+      const incomplete = [...nestedErrorRecords(error)].some(
+        (record) => record.constraint_name === "retention_deletion_incomplete",
+      );
+      if (incomplete) reasonCode = "retention_deletion_incomplete";
+      const detail = incomplete ? nestedPostgresMessage(error) : null;
       await ports
         .fail({
           organizationId: input.organizationId,
@@ -168,7 +183,12 @@ export async function runOrganizationRetentionSweep(
           reasonCode,
         })
         .catch(() => false);
-      failed.push({ membershipId: claim.membershipId, operationId, reasonCode });
+      failed.push({
+        membershipId: claim.membershipId,
+        operationId,
+        reasonCode,
+        ...(detail ? { detail } : {}),
+      });
     }
   }
   return { dryRun: false, organizationId: input.organizationId, completed, failed };

@@ -52,9 +52,11 @@ Each run uses that chat's own model and tools and runs as the schedule owner. Up
 
 - `steer` (the default): if the busy turn is this task's own earlier run, the new run reaches it at its next model step, like a person's Steer. The tool calls of that step finish, and the agent then reads the new run together with the work so far, so a burst of events is handled as one conversation instead of a queue of separate replies. A turn anyone else started still finishes first, and the run follows it.
 - `buffer_one` (`allow_concurrent` is the same in a chat): the run waits and starts when the current turn finishes.
-- `skip`: the run is dropped, and the next one runs as normal.
+- `skip`: the run is dropped, and the next one runs as normal. If the earlier run has not started because it waits for model or sandbox capacity, the new run takes its place instead, except when the task starts new chats on a chosen Connected Machine.
 
-Runs in a new chat (`new_session_per_run`) never wait, so the choice only matters for tasks that continue a chat.
+Runs in a new chat (`new_session_per_run`) don't wait for each other, so the choice mostly matters for tasks that continue a chat.
+
+When no model account or sandbox is free, a schedule keeps at most one run waiting. A newer run takes the place of an older one that hasn't started, and the older one is recorded as `skipped` with the error `scheduled_replaced_by_newer_run`. Runs that already started, and runs from events or manual starts, are never replaced.
 
 ## From your product's events
 

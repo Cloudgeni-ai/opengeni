@@ -3826,6 +3826,37 @@ describe("session-level wait_for_input", () => {
     expect(replay.events).toEqual([]);
   });
 
+  test("a stored receipt never answers for a wait its turn no longer holds", async () => {
+    const ctx = await runningGoalFixture();
+    await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
+    const operationKey = crypto.randomUUID();
+    await wait(ctx, { timeoutSeconds: 600, operationKey });
+    await shared.admin`
+      update sessions set input_wait_turn_id = null, input_wait_until = null,
+        input_wait_reason = null, input_wait_set_at = null
+      where workspace_id = ${ctx.grant.workspaceId!} and id = ${ctx.session.id}`;
+    const again = await wait(ctx, { timeoutSeconds: 600, operationKey });
+    expect(again).toMatchObject({ replay: false, waitTurnId: ctx.turn.id });
+    expect(again.events.map((event) => event.type)).toEqual(["session.wait.started"]);
+    expect(await waitColumns(ctx)).toMatchObject({
+      input_wait_turn_id: ctx.turn.id,
+      input_wait_until: new Date(again.deadlineAt),
+    });
+    // The renewed wait's own retry replays its receipt.
+    expect(await wait(ctx, { timeoutSeconds: 600, operationKey })).toMatchObject({
+      replay: true,
+      deadlineAt: again.deadlineAt,
+    });
+    await settleIdle(ctx);
+    await shared.admin`
+      update sessions set input_wait_turn_id = null, input_wait_until = null,
+        input_wait_reason = null, input_wait_set_at = null
+      where workspace_id = ${ctx.grant.workspaceId!} and id = ${ctx.session.id}`;
+    // A finished turn cannot register one, so its late retry fails.
+    await expect(wait(ctx, { timeoutSeconds: 600, operationKey })).rejects.toThrow();
+    expect((await waitColumns(ctx)).input_wait_turn_id).toBeNull();
+  });
+
   test("a replacement attempt replays the original wait instead of moving its deadline", async () => {
     const ctx = await runningGoalFixture();
     await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
