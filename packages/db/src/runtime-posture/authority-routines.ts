@@ -241,6 +241,14 @@ export const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // Migration 0713: the provider-keyed auto-assignment apply path, run by
   // the two auto-assignment trigger functions as their owner.
   "apply_subscription_core_auto_assignments(text, uuid, uuid, boolean)",
+  // Migration 2162: the refresh lease helpers, run by the begin, persist and
+  // fail refresh writers as their owner.
+  "set_subscription_refresh_row_access(text, uuid, uuid, uuid, boolean)",
+  "await_subscription_refresh_lease(text, uuid, uuid, uuid)",
+  "claim_subscription_refresh_lease(text, text, uuid, uuid, uuid)",
+  "resume_subscription_refresh_lease(text, uuid, uuid, uuid)",
+  "release_subscription_refresh_lease(text, uuid, uuid, uuid)",
+  "renew_subscription_refresh_lease(text, uuid, uuid, uuid)",
   // Lifecycle fact writers (migrations 0532 and 0565): owner-run trigger
   // functions and the migration-owner backfill. Runtime roles may still hold
   // EXECUTE until a follow-up migration revokes it once no pre-0565 binary
