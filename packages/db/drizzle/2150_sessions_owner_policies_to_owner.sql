@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
--- The owner-only policies of sessions are declared TO the table owner.
--- Each is permissive and reads "CURRENT_USER is the owner AND ...", so for the
+-- Nine of the ten owner-only policies of sessions are declared TO the table
+-- owner. Each is permissive and reads "CURRENT_USER is the owner AND ...", so for the
 -- runtime role it is always false. Declared for PUBLIC it still counted as one
 -- of that role's policies: PostgreSQL copied it into every stored plan that
 -- reads sessions, including the visibility probe inlined into the plans of the
@@ -10,6 +10,13 @@
 -- change, so only the owner can ever satisfy one, and a permissive policy that
 -- is false adds nothing to the others. The policies already declared this way
 -- (zz_maintenance_claim_*, vault_authority_*) are the pattern.
+--
+-- session_ownership_capability_write stays declared for PUBLIC on purpose. While
+-- a second permissive policy covers every command, the row filter is an OR, so
+-- the account and the workspace that row security asks for can't become index
+-- conditions. Without it they do, in every read of sessions, and PostgreSQL
+-- then picks indexes on them that read all chats of a workspace where the
+-- query's own condition finds a few.
 --
 -- A policy is changed only when its whole expression, in USING and in WITH
 -- CHECK, is the owner condition or that condition AND something; anything else
@@ -50,7 +57,6 @@ BEGIN
       'scoped_compute_capability_insert',
       'scoped_compute_capability_read',
       'scoped_compute_capability_update',
-      'session_ownership_capability_write',
       'session_tenancy_fence_inventory_read',
       'session_tenancy_fenced_owner_read',
       'sessions_automatic_title_quarantine_v1'

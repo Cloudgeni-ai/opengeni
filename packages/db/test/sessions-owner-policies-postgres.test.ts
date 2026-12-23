@@ -8,7 +8,7 @@ import {
 import type postgres from "postgres";
 import { bootstrapWorkspace, createDb, createSession, type DbClient } from "../src";
 
-// sessions_owner_policies_to_owner declares ten owner-only policies of sessions
+// sessions_owner_policies_to_owner declares nine owner-only policies of sessions
 // TO the owner instead of PUBLIC. Every role must read and write exactly what
 // it did before, and the runtime role's plans must no longer carry them. The
 // owner here is NOSUPERUSER NOBYPASSRLS, so the policies bind it too.
@@ -25,11 +25,12 @@ const POLICIES = [
   "scoped_compute_capability_insert",
   "scoped_compute_capability_read",
   "scoped_compute_capability_update",
-  "session_ownership_capability_write",
   "session_tenancy_fence_inventory_read",
   "session_tenancy_fenced_owner_read",
   "sessions_automatic_title_quarantine_v1",
 ];
+// Declared for everyone on purpose: it keeps the row filter an OR (see the migration).
+const KEPT_FOR_EVERYONE = "session_ownership_capability_write";
 
 type Tx = postgres.TransactionSql;
 type Workspace = { accountId: string; workspaceId: string; subjectId: string };
@@ -273,7 +274,7 @@ test("the runtime role and the owner read and write the same rows as before", as
 
 test("the runtime role's plans no longer carry the owner's policies", async () => {
   const OWNER_ONLY =
-    /scoped_compute_policy_capability_active|session_ownership_capability_active|organization_tenancy_(?:inventory|parity)_capability_active|personal_document_authority_capability_active/g;
+    /scoped_compute_policy_capability_active|organization_tenancy_(?:inventory|parity)_capability_active|personal_document_authority_capability_active/g;
   const plans = (tx: Tx) =>
     tx.unsafe("set local role opengeni_app").then(async () => {
       const found: { statement: string; ownerOnly: number }[] = [];
@@ -288,15 +289,36 @@ test("the runtime role's plans no longer carry the owner's policies", async () =
     await asPublic(tx);
     return plans(tx);
   });
-  for (const plan of before) expect(plan.ownerOnly).toBeGreaterThan(4);
+  for (const plan of before) expect(plan.ownerOnly).toBeGreaterThan(3);
   for (const plan of await rolledBack(plans)) expect(plan.ownerOnly).toBe(0);
 });
 
-test("no owner-only policy of sessions is declared for everyone", async () => {
+test("row security of sessions gives the runtime role's reads no index condition", async () => {
+  // Otherwise a read may walk a whole workspace by it instead of using its own condition.
+  const conditions = (tx: Tx) =>
+    tx.unsafe("set local role opengeni_app; set local enable_seqscan = off").then(async () => {
+      const found: string[] = [];
+      for (const statement of ["select id from sessions", "update sessions set title = 'x'"]) {
+        const plan = await tx.unsafe<{ "QUERY PLAN": string }[]>(`explain ${statement}`);
+        found.push(
+          ...plan.map((line) => line["QUERY PLAN"]).filter((line) => /Index Cond/.test(line)),
+        );
+      }
+      return found.filter((line) => line.includes("current_setting"));
+    });
+  expect(await rolledBack(conditions)).toEqual([]);
+  const without = await rolledBack(async (tx) => {
+    await tx.unsafe(`alter policy "${KEPT_FOR_EVERYONE}" on sessions to "${shared.ownerRole}"`);
+    return conditions(tx);
+  });
+  expect(without).not.toEqual([]);
+});
+
+test("one owner-only policy of sessions is declared for everyone", async () => {
   const everyone = await shared.admin<{ name: string }[]>`
     select polname as name from pg_policy
     where polrelid = 'sessions'::regclass and polpermissive and polroles = '{0}'
       and coalesce(pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid))
         ~ '^[(]+CURRENT_USER([)]::text)? = '`;
-  expect(everyone.map((policy) => policy.name)).toEqual([]);
+  expect(everyone.map((policy) => policy.name)).toEqual([KEPT_FOR_EVERYONE]);
 });
