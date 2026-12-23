@@ -233,11 +233,12 @@ function ChoiceRow(props: {
   return (
     <label
       className={cn(
-        "flex cursor-pointer items-center gap-2.5 rounded-[12px]",
+        "flex cursor-pointer gap-2.5 rounded-[12px]",
         "has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-og-accent/70",
         boxed
-          ? "min-h-12 border border-og-border px-3.5 py-2.5 transition-colors duration-[120ms] hover:bg-og-hover"
-          : "min-h-11 py-1",
+          ? "min-h-12 items-center border border-og-border px-3.5 py-2.5 transition-colors duration-[120ms] hover:bg-og-hover"
+          : // Side by side under their pictures, the names stay on one line.
+            "min-h-11 items-start py-1",
         // A thicker edge without moving the text.
         boxed && on && "border-og-accent shadow-[inset_0_0_0_1px_var(--og-color-accent)]",
       )}
@@ -309,7 +310,7 @@ export function DecisionCardBody(props: {
       className={cn(
         wide ? "gap-4 px-7 py-6" : "gap-3.5 px-5 pt-[18px] pb-5",
         beside
-          ? "grid grid-cols-[336px_minmax(0,1fr)] content-start gap-x-7 *:min-w-0"
+          ? "grid grid-cols-[312px_minmax(0,1fr)] content-start gap-x-7 *:min-w-0"
           : "flex flex-col",
       )}
     >

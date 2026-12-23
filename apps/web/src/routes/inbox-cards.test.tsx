@@ -65,10 +65,17 @@ const question: InboxItem = {
 };
 
 function fixture(
-  options: { items?: InboxItem[]; enabled?: boolean; offline?: boolean; empty?: boolean } = {},
+  options: {
+    items?: InboxItem[];
+    enabled?: boolean;
+    offline?: boolean;
+    empty?: boolean;
+    choose?: boolean;
+  } = {},
 ) {
   const cards = createDecisionCardsFixture({
     ...(options.offline ? { scenario: "offline" as const } : {}),
+    ...(options.choose ? { scenario: "choose" as const } : {}),
     pictures: { "usage-a": "a.webp", "usage-b": "b.webp" },
   });
   const items = options.items ?? [];
@@ -307,6 +314,46 @@ test("the arrows look through the cards, and a digit picks a choice", async () =
     await leavePage();
     await until(() => view.answers.length === 1);
     expect(view.answers[0]).toMatchObject({ answer: "choice", choiceId: "b" });
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a card says which choice is suggested, and one that suggests none waits for a pick", async () => {
+  const choices = () =>
+    [
+      ...document.querySelectorAll<HTMLInputElement>(
+        '[data-decision-card][data-mode="current"] input[type="radio"]',
+      ),
+    ].map((radio) => [radio.closest("label")?.textContent, radio.checked]);
+  let view = await open();
+  try {
+    await key("ArrowDown");
+    expect(choices()).toEqual([
+      ["What's leftSuggested · One number", true],
+      ["Day by dayA chart", false],
+    ]);
+  } finally {
+    await view.unmount();
+  }
+  view = await open({ choose: true });
+  try {
+    expect(choices().length).toBeGreaterThan(1);
+    expect(choices().every(([label, on]) => !on && !String(label).includes("Suggested"))).toBe(
+      true,
+    );
+    expect(button("Pick one first")?.disabled).toBe(true);
+    // Neither the key for yes nor leaving the page sends an answer nobody picked.
+    await key("ArrowRight");
+    await leavePage();
+    await pass(50);
+    expect(view.answers).toHaveLength(0);
+    await key("1");
+    expect(button("Pick one first")).toBeUndefined();
+    await key("ArrowRight");
+    await leavePage();
+    await until(() => view.answers.length === 1);
+    expect(view.answers[0]).toMatchObject({ answer: "choice" });
   } finally {
     await view.unmount();
   }
