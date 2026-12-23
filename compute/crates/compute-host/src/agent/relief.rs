@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use compute_core::{CacheId, DiskSpace, Input, Level, Outcome, SandboxId, Step};
+use compute_core::{CacheId, DiskSpace, Input, Level, Outcome, SandboxId, SandboxView, Step};
 use compute_engine::Engine;
 use tokio::time::Instant;
 
@@ -395,15 +395,17 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     }
 
     /// The cached images nothing uses now: none a kept or building
-    /// template is of, or a create or fetch waits for. One a copy holds
-    /// is never removed (see [`crate::rootfs::Cache::remove`]).
+    /// template is of, a create or fetch waits for, or a sandbox's disk is
+    /// being fetched over. One a copy holds is never removed (see
+    /// [`crate::rootfs::Cache::remove`]).
     fn free_images(&self) -> HashSet<ImageId> {
         let keep = self
             .warm
             .as_ref()
             .map(|warm| warm.pool.images())
             .unwrap_or_default();
-        let (_, images) = self.waiting_uses();
+        let (_, mut images) = self.waiting_uses();
+        images.extend(self.images_of(|view| view.step == Some(Step::Fetch)));
         self.rootfs
             .images()
             .into_iter()
@@ -414,15 +416,16 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     /// The images the local disks of this host's sandboxes were copied
     /// from.
     fn copied_images(&self) -> HashSet<ImageId> {
+        self.images_of(|view| view.state.level != Level::Remote)
+            .collect()
+    }
+
+    /// The images of this host's sandboxes that are as `like` asks.
+    fn images_of(&self, like: impl Fn(&SandboxView) -> bool) -> impl Iterator<Item = ImageId> {
         self.slots
             .keys()
-            .filter(|id| {
-                self.core
-                    .sandbox(**id)
-                    .is_some_and(|view| view.state.level != Level::Remote)
-            })
+            .filter(move |id| self.core.sandbox(**id).is_some_and(|view| like(&view)))
             .filter_map(|id| self.records.get(Id(*id))?.config.image)
-            .collect()
     }
 
     /// The shapes and images of the creates and adopts that wait for a

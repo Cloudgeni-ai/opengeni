@@ -65,7 +65,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedRwLockReadGuard, RwLock};
 use crate::layout::{remove_if_present, sync_parent};
 use crate::protocol::ImageId;
 use crate::state::Ownership;
-use crate::store::Store;
+use crate::store::{NoSeed, Store};
 
 const SUFFIX: &str = ".ext4";
 const FETCHING: &str = ".ext4.fetching";
@@ -456,6 +456,25 @@ impl Cache {
             }
         }
         Some(self.used(image, self.path(image), lock).await)
+    }
+
+    /// The image `image` for a disk to be fetched over, marked used now, or
+    /// why the host cannot give it at once: waiting for an image to arrive
+    /// would hold up a wake. One not checked against its id yet will do,
+    /// since such a fetch checks what it takes of the file itself.
+    pub async fn hold_now(&self, image: ImageId) -> Result<Held, NoSeed> {
+        let locks = self.locks(image);
+        // Only a removal takes it alone.
+        let Ok(lock) = locks.file.try_read_owned() else {
+            return Err(NoSeed::Leaving);
+        };
+        if !self.has(image) && !self.unchecked(image) {
+            return Err(match locks.work.try_lock() {
+                Ok(_) => NoSeed::Missing,
+                Err(_) => NoSeed::Arriving,
+            });
+        }
+        Ok(self.used(image, self.path(image), lock).await)
     }
 
     /// Marks the image at `path` used now and holds it with `lock`.
