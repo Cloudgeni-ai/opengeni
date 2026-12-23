@@ -84,6 +84,11 @@ when a card the person put away returns. Answering, withdrawing or putting the
 card away drops an alert no phone has received. An FYI never alerts. Something
 that can't wait for the person to look needs a call.
 
+The database routine that queues these alerts is installed without permission to
+run it, because the release before it would not start next to one that can run.
+Phones are alerted once a later release grants it; until then cards wait in the
+stack without a phone alert.
+
 ## The agent's tool
 
 `decision_card` has five actions: `post`, `move`, `withdraw`, `list` and

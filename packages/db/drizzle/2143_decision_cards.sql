@@ -9,11 +9,15 @@
 -- 3. decision_card_places: where a card stands in each decider's stack. A
 --    stack spans the account's workspaces, so a place is readable in the
 --    whole account; it holds ids, times and a sort key, never a card's text.
--- 4. decision_card_alerts: one row per phone alert. Its trigger queues the
---    push, due when the row says, and drops an unsent one with the row.
+-- 4. decision_card_alerts: one row per phone alert.
 -- 5. decision_card_settings: the agent a person lets keep their whole stack.
 --
--- contract-step: the previous release is unaffected; every revoke below is on a table this file creates.
+-- sync_decision_card_pushes_v1 queues those alerts on the person's phones. Its
+-- EXECUTE is withheld: the running release's readiness check only accepts a new
+-- owner function that nobody can call. A later migration grants it, once a
+-- release that knows it runs everywhere; until then cards alert no phone.
+--
+-- contract-step: the previous release is unaffected; every revoke below is on an object this file creates.
 
 CREATE TABLE decision_cards (
   id uuid PRIMARY KEY,
@@ -140,7 +144,7 @@ CREATE TABLE decision_card_alerts (
   CONSTRAINT decision_card_alerts_card_fk FOREIGN KEY (workspace_id, card_id)
     REFERENCES decision_cards(workspace_id, id) ON DELETE CASCADE
 );
-COMMENT ON TABLE decision_card_alerts IS 'One row per phone alert about a decision card; its triggers queue and drop the push.';
+COMMENT ON TABLE decision_card_alerts IS 'One row per phone alert about a decision card, due when it says.';
 
 CREATE TABLE decision_card_settings (
   account_id uuid NOT NULL REFERENCES managed_accounts(id) ON DELETE CASCADE,
@@ -194,90 +198,81 @@ CREATE POLICY account_isolation ON decision_card_settings
   USING (account_id = opengeni_private.current_account_id())
   WITH CHECK (account_id = opengeni_private.current_account_id());
 
--- Queues an alert's push on the person's own phones, due when the alert is.
-CREATE FUNCTION opengeni_private.enqueue_decision_card_push_v1() RETURNS trigger
+-- Makes the phones' queue match a card's alerts: queues each new alert, due
+-- when it says, and drops one that is gone and that no phone has yet. The
+-- owner's rights add the phones and the queue. It works on one card of the
+-- caller's workspace, tells nothing back, and can only repeat what the card's
+-- alerts already say.
+CREATE FUNCTION opengeni_private.sync_decision_card_pushes_v1(p_card_id uuid) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path FROM CURRENT
-    AS $$BEGIN
-  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.
+    AS $$
+DECLARE
+  v_workspace_id uuid := opengeni_private.current_workspace_id();
+BEGIN
   IF NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_class relation
-    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID
-      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, 'USAGE')
+    SELECT 1 FROM decision_cards card
+    WHERE card.id = p_card_id AND card.workspace_id = v_workspace_id
+      AND card.account_id = opengeni_private.current_account_id()
   ) THEN
-    RAISE EXCEPTION 'trigger % runs only on tables whose owner holds its function''s rights', TG_NAME
-      USING ERRCODE = '42501';
+    RETURN;
   END IF;
+
+  DELETE FROM opengeni_private.native_push_deliveries delivery
+  USING opengeni_private.native_push_devices device, decision_card_places place
+  WHERE place.workspace_id = v_workspace_id AND place.card_id = p_card_id
+    AND device.subject_id = place.subject_id
+    AND delivery.auth_session_id = device.auth_session_id
+    AND starts_with(delivery.dedupe_key, 'card:' || p_card_id || ':')
+    AND delivery.delivered_at IS NULL
+    AND delivery.claim_id IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM decision_card_alerts alert
+      WHERE alert.workspace_id = v_workspace_id AND alert.card_id = p_card_id
+        AND alert.subject_id = place.subject_id
+        AND delivery.dedupe_key = 'card:' || p_card_id || ':' || alert.alert_key
+    );
 
   INSERT INTO opengeni_private.native_push_deliveries (
     auth_session_id, dedupe_key, rule, payload, next_attempt_at)
   SELECT device.auth_session_id,
-    'card:' || NEW.card_id || ':' || NEW.alert_key, 'needs_input',
+    'card:' || alert.card_id || ':' || alert.alert_key, 'needs_input',
     jsonb_strip_nulls(jsonb_build_object(
       'rule', 'needs_input',
       'eventType', 'session.card.posted',
-      'sessionId', NEW.session_id,
-      'workspaceId', NEW.workspace_id,
+      'sessionId', alert.session_id,
+      'workspaceId', alert.workspace_id,
       'subjectId', device.subject_id,
-      'cardId', NEW.card_id,
-      'title', NEW.title,
-      'body', nullif(NEW.body, ''),
-      'sequence', NEW.event_sequence,
-      'collapseKey', 'card:' || NEW.card_id,
+      'cardId', alert.card_id,
+      'title', alert.title,
+      'body', nullif(alert.body, ''),
+      'sequence', alert.event_sequence,
+      'collapseKey', 'card:' || alert.card_id,
       'urgency', CASE WHEN EXISTS (
         SELECT 1 FROM opengeni_private.inbox_settings settings
-        WHERE settings.account_id = NEW.account_id
-          AND settings.subject_id = NEW.subject_id
+        WHERE settings.account_id = alert.account_id
+          AND settings.subject_id = alert.subject_id
           AND settings.time_sensitive_needs_you
       ) THEN 'time_sensitive' END
     )),
-    NEW.due_at
-  FROM opengeni_private.native_push_devices device
+    alert.due_at
+  FROM decision_card_alerts alert
+  JOIN opengeni_private.native_push_devices device
+    ON device.subject_id = alert.subject_id AND 'needs_input' = ANY (device.rules)
   JOIN auth_sessions auth ON auth.id = device.auth_session_id AND auth.expires_at > now()
-  WHERE device.subject_id = NEW.subject_id AND 'needs_input' = ANY (device.rules)
+  WHERE alert.workspace_id = v_workspace_id AND alert.card_id = p_card_id
+    -- An alert that went out long ago never goes out again.
+    AND alert.due_at > now() - interval '5 minutes'
   ON CONFLICT (auth_session_id, dedupe_key) DO NOTHING;
-  RETURN NULL;
 END
 $$;
 
--- Drops an alert's push that no phone has yet: the card was answered,
--- withdrawn or brought back before it was due.
-CREATE FUNCTION opengeni_private.drop_decision_card_push_v1() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path FROM CURRENT
-    AS $$BEGIN
-  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_class relation
-    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID
-      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, 'USAGE')
-  ) THEN
-    RAISE EXCEPTION 'trigger % runs only on tables whose owner holds its function''s rights', TG_NAME
-      USING ERRCODE = '42501';
-  END IF;
-
-  DELETE FROM opengeni_private.native_push_deliveries delivery
-  USING opengeni_private.native_push_devices device
-  WHERE device.subject_id = OLD.subject_id
-    AND delivery.auth_session_id = device.auth_session_id
-    AND delivery.dedupe_key = 'card:' || OLD.card_id || ':' || OLD.alert_key
-    AND delivery.delivered_at IS NULL
-    AND delivery.claim_id IS NULL;
-  RETURN NULL;
-END
-$$;
-
-REVOKE ALL ON FUNCTION opengeni_private.enqueue_decision_card_push_v1() FROM PUBLIC;
-REVOKE ALL ON FUNCTION opengeni_private.drop_decision_card_push_v1() FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_private.sync_decision_card_pushes_v1(uuid) FROM PUBLIC;
 
 DO $pin$
 BEGIN
   EXECUTE format(
-    'ALTER FUNCTION opengeni_private.enqueue_decision_card_push_v1() SET search_path = pg_catalog, %I, pg_temp',
-    current_schema()
-  );
-  EXECUTE format(
-    'ALTER FUNCTION opengeni_private.drop_decision_card_push_v1() SET search_path = pg_catalog, %I, pg_temp',
+    'ALTER FUNCTION opengeni_private.sync_decision_card_pushes_v1(uuid) SET search_path = pg_catalog, %I, pg_temp',
     current_schema()
   );
 END
@@ -308,10 +303,6 @@ REVOKE ALL ON FUNCTION opengeni_private.decision_card_places_live_hint_v1() FROM
 
 CREATE TRIGGER decision_card_places_live_hint AFTER INSERT OR UPDATE OR DELETE ON decision_card_places
   FOR EACH ROW EXECUTE FUNCTION opengeni_private.decision_card_places_live_hint_v1();
-CREATE TRIGGER decision_card_alerts_enqueue_push AFTER INSERT ON decision_card_alerts
-  FOR EACH ROW EXECUTE FUNCTION opengeni_private.enqueue_decision_card_push_v1();
-CREATE TRIGGER decision_card_alerts_drop_push AFTER DELETE ON decision_card_alerts
-  FOR EACH ROW EXECUTE FUNCTION opengeni_private.drop_decision_card_push_v1();
 
 DO $grants$
 DECLARE

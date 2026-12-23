@@ -1,6 +1,6 @@
 import type { DecisionCardAnswerKind, DecisionCardDraft } from "@opengeni/contracts";
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
-import { type Database, withWorkspaceSubjectRls } from "../database";
+import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
 import {
   decisionCardAlerts,
   decisionCardAnswers,
@@ -38,7 +38,28 @@ const cardIs = (scope: DecisionCardScope, cardId: string) =>
 const placesOf = (scope: DecisionCardScope, cardId: string) =>
   and(eq(decisionCardPlaces.workspaceId, scope.workspaceId), eq(decisionCardPlaces.cardId, cardId));
 
-/** Forget the card's alerts; its trigger drops a push no phone has yet. */
+const SYNC_PUSHES_ROUTINE = "opengeni_private.sync_decision_card_pushes_v1(uuid)";
+
+/**
+ * Make the phones' queue match these cards' alerts, after changing them. Does
+ * nothing while the database still withholds the routine from the runtime
+ * (2143); cards then alert no phone.
+ */
+async function syncPushes(tx: Database, cardIds: readonly string[]): Promise<void> {
+  // A separate statement: EXECUTE is checked when a statement starts, so a
+  // guard inside the calling statement would not avoid the permission error.
+  const [routine] = await rawRows<{ granted: boolean | null }>(
+    tx,
+    sql`select has_function_privilege(to_regprocedure(${SYNC_PUSHES_ROUTINE})::oid, 'EXECUTE')
+      as granted`,
+  );
+  if (routine?.granted !== true) return;
+  for (const cardId of cardIds) {
+    await rawRows(tx, sql`select opengeni_private.sync_decision_card_pushes_v1(${cardId}::uuid)`);
+  }
+}
+
+/** Forget the card's alerts. */
 async function dropAlerts(
   tx: Database,
   scope: DecisionCardScope,
@@ -103,6 +124,9 @@ export async function postDecisionCardInTransaction(
       .update(decisionCards)
       .set({ ...values, revision, state: "waiting", answerId: null, settledAt: null })
       .where(cardIs(input, input.cardId));
+    // Before the places go: they lead to the phones of someone no longer asked.
+    await dropAlerts(tx, input, input.cardId);
+    await syncPushes(tx, [input.cardId]);
     await tx
       .delete(decisionCardPlaces)
       .where(
@@ -111,7 +135,6 @@ export async function postDecisionCardInTransaction(
           notInArray(decisionCardPlaces.subjectId, [...input.deciders]),
         ),
       );
-    await dropAlerts(tx, input, input.cardId);
   } else {
     await tx.insert(decisionCards).values({
       ...values,
@@ -187,6 +210,7 @@ export async function postDecisionCardInTransaction(
       })
       .onConflictDoNothing();
   }
+  await syncPushes(tx, [input.cardId]);
   return { revision, first };
 }
 
@@ -251,6 +275,7 @@ async function closePlaces(
     .set({ open: false, awayUntil: null, updatedAt: now })
     .where(placesOf(scope, cardId));
   await dropAlerts(tx, scope, cardId);
+  await syncPushes(tx, [cardId]);
 }
 
 export type SettleDecisionCardInput = DecisionCardScope & {
@@ -385,6 +410,7 @@ export async function updateDecisionCardPlaceInTransaction(
   if (awayUntil && awayUntil > now) {
     await alertReturn(tx, input, { ...card, cardId: card.id }, input.subjectId, awayUntil);
   }
+  await syncPushes(tx, [input.cardId]);
 }
 
 /** {@link updateDecisionCardPlaceInTransaction} as the person whose stack it is. */
@@ -434,6 +460,7 @@ export async function setDecisionCardsArchivedInTransaction(
       if (!card || !awayUntil || awayUntil <= new Date()) continue;
       await alertReturn(tx, card, { ...card, cardId }, subjectId, awayUntil);
     }
+    await syncPushes(tx, ids);
     return;
   }
   await tx
@@ -444,4 +471,5 @@ export async function setDecisionCardsArchivedInTransaction(
         inArray(decisionCardAlerts.cardId, ids),
       ),
     );
+  await syncPushes(tx, ids);
 }
