@@ -1,7 +1,7 @@
 -- deployment-mode: rolling
 -- Room for an automation's event whose run ended without working on it.
--- Nothing writes any of this yet: the next migration (2125) and its release
--- give such events back to the automation's inbox as `held` and try them again.
+-- Nothing writes any of this yet: 2128 and its release give such events back
+-- to the automation's inbox as `held` and try them again.
 --
 -- Inbox (scheduled_task_event_inbox)
 --   status 'held'        the event came back; occurrence_id is the attempt
@@ -23,12 +23,10 @@
 --
 -- list_due_event_trigger_tasks_v2 also names automations with a held event
 -- that is due. The runtime may not call it yet: the release before this one
--- doesn't know it, so 2125 grants it one release later. v1 stays as it is.
+-- doesn't know it, so 2128 grants it one release later. v1 stays as it is.
 --
--- Locks, bounded by lock_timeout: ADD COLUMN and ADD CONSTRAINT ... NOT VALID
--- change no row; validating and indexing read each table once.
-SET LOCAL lock_timeout = '5s';
-
+-- Every step only changes the catalog. 2125 validates the checks and 2126 and
+-- 2127 build the indexes, each in its own transaction, so writers go on.
 ALTER TABLE scheduled_task_event_inbox
   ADD COLUMN IF NOT EXISTS retry_at timestamptz,
   ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0,
@@ -40,14 +38,10 @@ ALTER TABLE scheduled_task_event_inbox
   ADD CONSTRAINT scheduled_task_event_inbox_status_check
   CHECK (status IN ('pending', 'batched', 'skipped', 'held')) NOT VALID;
 ALTER TABLE scheduled_task_event_inbox
-  VALIDATE CONSTRAINT scheduled_task_event_inbox_status_check;
-ALTER TABLE scheduled_task_event_inbox
   DROP CONSTRAINT IF EXISTS scheduled_task_event_inbox_held_check;
 ALTER TABLE scheduled_task_event_inbox
   ADD CONSTRAINT scheduled_task_event_inbox_held_check
   CHECK (retry_at IS NULL OR status = 'held') NOT VALID;
-ALTER TABLE scheduled_task_event_inbox
-  VALIDATE CONSTRAINT scheduled_task_event_inbox_held_check;
 
 ALTER TABLE scheduled_task_event_occurrences
   ADD COLUMN IF NOT EXISTS returned_at timestamptz,
@@ -59,13 +53,6 @@ ALTER TABLE scheduled_task_event_occurrences
 ALTER TABLE scheduled_task_event_occurrences
   ADD CONSTRAINT scheduled_task_event_occurrences_returned_check
   CHECK (after_sequence IS NULL OR (returned_at IS NOT NULL AND session_id IS NOT NULL)) NOT VALID;
-ALTER TABLE scheduled_task_event_occurrences
-  VALIDATE CONSTRAINT scheduled_task_event_occurrences_returned_check;
-
-CREATE INDEX IF NOT EXISTS scheduled_task_event_inbox_returned_idx
-  ON scheduled_task_event_inbox (task_id, created_at) WHERE attempts > 0;
-CREATE INDEX IF NOT EXISTS scheduled_task_event_inbox_retry_idx
-  ON scheduled_task_event_inbox (retry_at) WHERE retry_at IS NOT NULL;
 
 -- The due list and the earliest due time run as the tables' owner, who may
 -- not bypass row security; the settings table has the same policy for them.
