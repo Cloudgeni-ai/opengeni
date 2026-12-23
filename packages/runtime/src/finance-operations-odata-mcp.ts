@@ -1,8 +1,4 @@
-import {
-  MCP_TOOL_RECOMMENDED_PERMISSION_META_KEY,
-  type McpServerConnectionRef,
-  type ToolAuthNeededPayload,
-} from "@opengeni/contracts";
+import { type McpServerConnectionRef, type ToolAuthNeededPayload } from "@opengeni/contracts";
 import {
   FINANCE_OPERATIONS_DATA_PATH,
   FINANCE_OPERATIONS_METADATA_PATH,
@@ -19,6 +15,7 @@ import {
 import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
 import { encodeQueryPath } from "./dataverse-web-api-mcp";
+import { businessRecordTool, type BusinessRecordTool } from "./business-record-tool";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 import { recordList, stringOrEmpty, decodedUriComponent } from "@opengeni/contracts/values";
 import { withoutODataMetadata } from "./odata-rows";
@@ -42,11 +39,6 @@ const ENUM_LOOKUP_LIMIT = 40;
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u;
 const ENUM_TYPE = /^Microsoft\.Dynamics\.DataEntities\.([A-Za-z_][A-Za-z0-9_]{0,127})$/u;
 
-type FinanceOperationsTool = Awaited<ReturnType<MCPServer["listTools"]>>[number] & {
-  annotations: Record<string, boolean>;
-  _meta?: Record<string, unknown>;
-};
-
 const entitySet = {
   type: "string",
   description:
@@ -66,30 +58,8 @@ const recordShape = {
   additionalProperties: true,
 };
 
-function tool(
-  name: string,
-  description: string,
-  properties: Record<string, unknown>,
-  required: string[],
-  effect: "read" | "write" | "delete",
-): FinanceOperationsTool {
-  return {
-    name,
-    description,
-    inputSchema: { type: "object", properties, required, additionalProperties: false },
-    annotations: {
-      readOnlyHint: effect === "read",
-      destructiveHint: effect === "delete",
-      idempotentHint: effect !== "write",
-      openWorldHint: true,
-    },
-    // Changes to business records ask first unless the workspace chooses otherwise.
-    ...(effect === "read" ? {} : { _meta: { [MCP_TOOL_RECOMMENDED_PERMISSION_META_KEY]: "ask" } }),
-  } as FinanceOperationsTool;
-}
-
-export const FINANCE_OPERATIONS_ODATA_TOOLS: readonly FinanceOperationsTool[] = Object.freeze([
-  tool(
+export const FINANCE_OPERATIONS_ODATA_TOOLS: readonly BusinessRecordTool[] = Object.freeze([
+  businessRecordTool(
     "fno_list_entities",
     `Lists the public data entities of the connected Dynamics 365 Finance and Operations environment: entity name, entity set name (used in queries) and whether it is read-only. Filter with search; at most ${ENTITY_LIST_LIMIT} entities are returned.`,
     {
@@ -102,14 +72,14 @@ export const FINANCE_OPERATIONS_ODATA_TOOLS: readonly FinanceOperationsTool[] = 
     [],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "fno_describe_entity",
     "Describes one data entity: its key fields, and each field's type, whether it is required or read-only, and enum member names, plus navigation properties for $expand.",
     { entitySet },
     ["entitySet"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "fno_query",
     "Reads Finance and Operations data with an OData query relative to the data root, for example CustomersV3?$select=CustomerAccount,OrganizationName&$filter=CustomerGroupId eq '10'&$top=10, CustomersV3(dataAreaId='usmf',CustomerAccount='US-001'), CustomersV3/$count or LegalEntities for the companies. Rows come from the user's default company unless the query adds cross-company=true (then filter on dataAreaId). Filter enums as Microsoft.Dynamics.DataEntities.<Enum>'<Member>' and match text with a wildcard such as Name eq 'Contoso*'. $apply aggregation is not supported; count with $count. Pass a returned nextLink as path to read the next page.",
     {
@@ -129,21 +99,21 @@ export const FINANCE_OPERATIONS_ODATA_TOOLS: readonly FinanceOperationsTool[] = 
     ["path"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "fno_create_record",
     "Creates a record in a data entity and returns it.",
     { entitySet, record: recordShape },
     ["entitySet", "record"],
     "write",
   ),
-  tool(
+  businessRecordTool(
     "fno_update_record",
     "Updates fields of an existing record and returns it. Only the given fields change.",
     { entitySet, key: recordKey, record: recordShape },
     ["entitySet", "key", "record"],
     "write",
   ),
-  tool(
+  businessRecordTool(
     "fno_delete_record",
     "Deletes a record permanently.",
     { entitySet, key: recordKey },

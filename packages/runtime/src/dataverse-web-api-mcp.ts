@@ -1,8 +1,4 @@
-import {
-  MCP_TOOL_RECOMMENDED_PERMISSION_META_KEY,
-  type McpServerConnectionRef,
-  type ToolAuthNeededPayload,
-} from "@opengeni/contracts";
+import { type McpServerConnectionRef, type ToolAuthNeededPayload } from "@opengeni/contracts";
 import {
   DATAVERSE_WEB_API_PATH,
   dataverseWebApiBase,
@@ -17,6 +13,7 @@ import {
 } from "@opengeni/capabilities";
 import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
+import { businessRecordTool, type BusinessRecordTool } from "./business-record-tool";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 import { recordList, stringOrEmpty, decodedUriComponent } from "@opengeni/contracts/values";
 
@@ -47,11 +44,6 @@ const ANNOTATION_ALIASES: readonly [string, string][] = [
   ["@Microsoft.Dynamics.CRM.associatednavigationproperty", "@navigation"],
 ];
 
-type DataverseTool = Awaited<ReturnType<MCPServer["listTools"]>>[number] & {
-  annotations: Record<string, boolean>;
-  _meta?: Record<string, unknown>;
-};
-
 const recordShape = {
   type: "object",
   description:
@@ -71,30 +63,8 @@ const pageSize = {
   description: `Rows per page (default ${DEFAULT_PAGE_SIZE}, at most ${MAX_PAGE_SIZE}).`,
 };
 
-function tool(
-  name: string,
-  description: string,
-  properties: Record<string, unknown>,
-  required: string[],
-  effect: "read" | "write" | "delete",
-): DataverseTool {
-  return {
-    name,
-    description,
-    inputSchema: { type: "object", properties, required, additionalProperties: false },
-    annotations: {
-      readOnlyHint: effect === "read",
-      destructiveHint: effect === "delete",
-      idempotentHint: effect !== "write",
-      openWorldHint: true,
-    },
-    // Changes to business records ask first unless the workspace chooses otherwise.
-    ...(effect === "read" ? {} : { _meta: { [MCP_TOOL_RECOMMENDED_PERMISSION_META_KEY]: "ask" } }),
-  } as DataverseTool;
-}
-
-export const DATAVERSE_WEB_API_TOOLS: readonly DataverseTool[] = Object.freeze([
-  tool(
+export const DATAVERSE_WEB_API_TOOLS: readonly BusinessRecordTool[] = Object.freeze([
+  businessRecordTool(
     "dataverse_list_tables",
     `Lists tables in the connected Dynamics 365 / Dataverse environment: logical name, entity set name (used in queries) and display name. Filter with search; at most ${TABLE_LIST_LIMIT} tables are returned.`,
     {
@@ -107,7 +77,7 @@ export const DATAVERSE_WEB_API_TOOLS: readonly DataverseTool[] = Object.freeze([
     [],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_describe_table",
     "Describes one table: its entity set, primary id and name columns, and each column's type, label and requirement, with choice values and labels, and each lookup's target tables and navigation property for @odata.bind.",
     {
@@ -120,7 +90,7 @@ export const DATAVERSE_WEB_API_TOOLS: readonly DataverseTool[] = Object.freeze([
     ["table"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_query",
     "Reads Dataverse data with an OData query relative to the Web API root, for example accounts?$select=name,revenue&$filter=statecode eq 0&$orderby=revenue desc&$top=10, opportunities?$apply=groupby((stepname),aggregate(estimatedvalue_base with sum as total)), accounts(<id>)?$expand=contact_customer_accounts($select=fullname), or a function such as WhoAmI(). Choice and lookup values come with readable labels (<column>@label). Pass a returned nextLink as path to read the next page.",
     {
@@ -135,7 +105,7 @@ export const DATAVERSE_WEB_API_TOOLS: readonly DataverseTool[] = Object.freeze([
     ["path"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_fetchxml",
     "Runs a FetchXML query, including aggregates and grouping by date (dategrouping year, quarter, month, week or day) and linked tables. When a result has moreRecords, read the next page by setting the page attribute of <fetch> to nextPage and its paging-cookie attribute to pagingCookie (already escaped for the attribute); count sets the page size.",
     {
@@ -145,21 +115,21 @@ export const DATAVERSE_WEB_API_TOOLS: readonly DataverseTool[] = Object.freeze([
     ["table", "fetchXml"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_create_record",
     "Creates a record and returns it.",
     { table: entitySet, record: recordShape },
     ["table", "record"],
     "write",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_update_record",
     "Updates columns of an existing record and returns it. Only the given columns change.",
     { table: entitySet, id: recordId, record: recordShape },
     ["table", "id", "record"],
     "write",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_delete_record",
     "Deletes a record permanently.",
     { table: entitySet, id: recordId },
