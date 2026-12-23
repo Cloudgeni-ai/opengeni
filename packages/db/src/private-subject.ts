@@ -30,7 +30,7 @@ export function privateSubjectFromRow(value: string | null | undefined): Private
  * The one rule for whose private things a turn may use, as an SQL expression
  * for a statement that already runs: `subjectId` itself, or null once that
  * person provably left the workspace. The rule is the database function
- * `opengeni_private.private_subject` (migration 2132), which the check on
+ * `opengeni_private.private_subject` (migration 2126), which the check on
  * Only me documents calls too.
  *
  * It names a subject and so answers for ANY subject; it is not an

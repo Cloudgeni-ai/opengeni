@@ -246,7 +246,7 @@ changes, nothing is deleted, and everything applies again once the person is
 back.
 
 One rule decides this: the database function `opengeni_private.private_subject`
-(migration 2132), which `packages/db/src/private-subject.ts` puts in statements
+(migration 2126), which `packages/db/src/private-subject.ts` puts in statements
 and the check on Only me documents calls. It answers with
 the person whose private things may be read, or null, inside the statement that
 already proves the live attempt, so it costs no extra round trip and access lost
