@@ -28,6 +28,7 @@ import {
   AccessibilityInfo,
   ActivityIndicator,
   Keyboard,
+  Platform,
   Pressable,
   Text,
   View,
@@ -42,6 +43,7 @@ import Animated, {
 import { useOpenGeniReactNativeEnvironment } from "../environment";
 import { Icon } from "../timeline/icon";
 import { NativeImageViewer } from "../timeline/image-viewer";
+import { AndroidKeyboardColumn } from "../timeline/android-keyboard";
 import { KeyboardLiftColumn, useNativeKeyboardFrame } from "../timeline/keyboard-frame";
 import { BottomSheet, BottomSheetScrollView } from "../timeline/sheet";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "../timeline/theme";
@@ -74,6 +76,8 @@ export type NativeDecisionDeckProps = DecisionCardHost & {
   moreWaiting?: boolean | undefined;
   /** How far the deck's bottom is from the window's, for the keyboard. */
   keyboardBottomOffset?: number | undefined;
+  /** Whether this is the screen in front: only then Android's Back closes a panel. */
+  focused?: boolean | undefined;
   /** Haptics: a swipe is far enough to answer, a card was answered, or picked. */
   onFeedback?: ((event: "ready" | "answered" | "undone" | "picked") => void) | undefined;
 };
@@ -89,6 +93,32 @@ const SWIPED = "opengeni:decision-cards:swiped";
 
 const nothing = () => undefined;
 
+/** The title, the cards and their hint, above the keyboard while it is up. */
+function DeckColumn(props: { keyboardBottomOffset: number; children: ReactNode }) {
+  const frame = useNativeKeyboardFrame();
+  const { children, keyboardBottomOffset } = props;
+  const style = { flex: 1, paddingHorizontal: 12, paddingBottom: 4 };
+  // Hosts give Android no live frame; there the covered part is measured, as in the composer.
+  return Platform.OS === "android" && !frame ? (
+    <AndroidKeyboardColumn
+      restingBottom={style.paddingBottom}
+      keyboardBottomOffset={keyboardBottomOffset}
+      style={style}
+    >
+      {children}
+    </AndroidKeyboardColumn>
+  ) : (
+    <KeyboardLiftColumn
+      frame={frame}
+      restingBottom={0}
+      keyboardBottomOffset={keyboardBottomOffset}
+      style={style}
+    >
+      {children}
+    </KeyboardLiftColumn>
+  );
+}
+
 export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const { client, onFeedback, onOpenChat, markdownFor, store, subjectId } = props;
   const t = useOpenGeniText();
@@ -96,7 +126,6 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const c = theme.colors;
   const calm = useCalm();
   const { persistence } = useOpenGeniReactNativeEnvironment().adapters;
-  const keyboard = useNativeKeyboardFrame();
   const stack = useDecisionStack(store)!;
   const { current, next, undoable, waiting } = stack;
 
@@ -297,12 +326,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
 
   return (
     <DecisionCardHostProvider value={host}>
-      <KeyboardLiftColumn
-        frame={keyboard}
-        restingBottom={0}
-        keyboardBottomOffset={props.keyboardBottomOffset ?? 0}
-        style={{ flex: 1, paddingHorizontal: 12, paddingBottom: 4 }}
-      >
+      <DeckColumn keyboardBottomOffset={props.keyboardBottomOffset ?? 0}>
         <View style={{ height: 54, marginBottom: 8 }}>
           <Animated.View
             accessibilityElementsHidden={busy}
@@ -462,6 +486,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     choiceId={choiceId}
                     panel={live ? panel : (from?.panel ?? "none")}
                     onPanel={live ? setPanel : nothing}
+                    backCloses={live && (props.focused ?? true)}
                     onMove={live ? (move) => act.current(card, move) : nothing}
                     text={live ? text : (from?.text ?? "")}
                     onText={live ? setText : nothing}
@@ -497,7 +522,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             </Text>
           ) : null}
         </View>
-      </KeyboardLiftColumn>
+      </DeckColumn>
       <BottomSheet
         open={listOpen}
         onClose={() => setListOpen(false)}

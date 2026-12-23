@@ -13,8 +13,17 @@ import {
 } from "@opengeni/react/decision-cards-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard } from "@opengeni/sdk";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, Text, TextInput, View, type ViewStyle } from "react-native";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  ActivityIndicator,
+  BackHandler,
+  Platform,
+  Pressable,
+  Text,
+  TextInput,
+  View,
+  type ViewStyle,
+} from "react-native";
 import { Icon, type NativeIconName } from "../timeline/icon";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "../timeline/theme";
 import type { NativeVoiceInput } from "../voice-input";
@@ -117,9 +126,32 @@ function RoundButton(props: {
   );
 }
 
+const BackCloses = createContext(false);
+
+/** Android's Back closes what is open on the card before it leaves the screen. */
+function useBack(onBack: () => void) {
+  const closes = useContext(BackCloses);
+  const latest = useRef(onBack);
+  latest.current = onBack;
+  useEffect(() => {
+    if (!closes || Platform.OS !== "android") return;
+    const back = BackHandler.addEventListener("hardwareBackPress", () => {
+      latest.current();
+      return true;
+    });
+    return () => back.remove();
+  }, [closes]);
+}
+
+/** A recording that couldn't be written down comes up again, to try again or throw away. */
+function startSpeaking(voice: NativeVoiceInput) {
+  if (voice.status !== "error") voice.start();
+}
+
 function PanelHead({ title, onClose }: { title: string; onClose: () => void }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
+  useBack(onClose);
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
       <Text
@@ -159,6 +191,8 @@ export type DecisionCardFooterProps = {
   choiceId: string | null;
   panel: DecisionCardPanel;
   onPanel: (panel: DecisionCardPanel) => void;
+  /** Android's Back closes the open panel. */
+  backCloses?: boolean | undefined;
   onMove: (move: DecisionCardMove) => void;
   /** What is written on this card and not sent. */
   text: string;
@@ -170,6 +204,14 @@ export type DecisionCardFooterProps = {
 };
 
 export function DecisionCardFooter(props: DecisionCardFooterProps) {
+  return (
+    <BackCloses.Provider value={props.backCloses ?? false}>
+      <Panel {...props} />
+    </BackCloses.Provider>
+  );
+}
+
+function Panel(props: DecisionCardFooterProps) {
   switch (props.panel) {
     case "later":
       return <LaterPanel {...props} />;
@@ -261,7 +303,7 @@ function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterP
               label={t("decisionCards.speak")}
               onPress={() => {
                 onPanel("speak");
-                voice.start();
+                startSpeaking(voice);
               }}
             />
           ) : null}
@@ -538,7 +580,7 @@ function WritePanel({ onMove, onPanel, onText, text, voice }: DecisionCardFooter
               label={t("decisionCards.speak")}
               onPress={() => {
                 onPanel("speak");
-                voice.start();
+                startSpeaking(voice);
               }}
             />
           )}
@@ -617,6 +659,8 @@ function SpeakPanel({
     voice.cancel();
     onPanel("none");
   };
+  // A recording that couldn't be written down is only thrown away by its button.
+  useBack(failed ? () => onPanel("none") : discard);
   if (failed) {
     return (
       <View style={{ gap: 10 }}>
