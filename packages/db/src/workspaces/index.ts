@@ -21,6 +21,7 @@ export {
   turnCanChangeWorkspaceSettings,
   turnWorkspaceSettingsAccess,
   namedSubjectHasLiveWorkspaceAuthority,
+  namedSubjectLeftWorkspace,
   resolveSlackTargetAuthority,
 } from "./authority";
 export {

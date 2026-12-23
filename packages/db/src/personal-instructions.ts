@@ -8,6 +8,7 @@ import type {
 import type { Database } from "./database";
 import { withWorkspaceSubjectRls } from "./database";
 import * as schema from "./schema";
+import { namedSubjectLeftWorkspace } from "./workspaces/authority";
 
 /**
  * Personal instructions: one person's own standing instruction text in one
@@ -175,16 +176,20 @@ export async function getPersonalInstructions(
   });
 }
 
-/** The text a turn this person starts reads; null when they have none. */
+/**
+ * The text a turn this person starts reads; null when they have none, or no
+ * longer have access to the workspace (removed or suspended).
+ */
 export async function readPersonalInstructionsForPrompt(
   db: Database,
-  input: PersonKey,
+  input: PersonKey & { accountId: string },
 ): Promise<string | null> {
   const state = await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, (tx) =>
     readHead(tx, input, false),
   );
   const content = state?.content.trim();
-  return content ? content : null;
+  if (!content || (await namedSubjectLeftWorkspace(db, input))) return null;
+  return content;
 }
 
 export async function listPersonalInstructionHistory(
