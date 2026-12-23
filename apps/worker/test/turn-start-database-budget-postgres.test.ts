@@ -25,7 +25,7 @@ import { createActivityTestHarness } from "../src/activities";
 // Each statement costs CPU on both sides, each wait costs the person time. A
 // change that raises a number here needs a reason; one that lowers it should
 // lower the budget too.
-const STATEMENT_BUDGET = 400;
+const STATEMENT_BUDGET = 375;
 const SERIAL_WAIT_BUDGET = 275;
 /**
  * Longer than the worker's own work between two statements (see startPgWireProxy),
