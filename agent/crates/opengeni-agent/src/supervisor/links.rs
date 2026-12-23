@@ -6,6 +6,8 @@ use opengeni_agent_proto::v1;
 use opengeni_agent_stream::RelayCredential;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Instant;
+use tracing::info;
 
 use super::lanes::{BulkLane, ControlLane};
 use super::signals::ShutdownSignal;
@@ -177,6 +179,21 @@ impl<P: Platform> WorkspaceLink<P> {
             uploads: Arc::new(std::sync::Mutex::new(crate::uploads::Uploads::default())),
             replies: Arc::new(std::sync::Mutex::new(crate::rpc_replay::Registry::default())),
             desktop_status: std::sync::RwLock::new(None),
+        }
+    }
+
+    /// Lets go of uploads whose sender is gone. An upload being served holds the
+    /// registry through its filesystem work, so a busy registry waits for a later
+    /// call instead of holding up the connection.
+    pub(super) fn end_abandoned_uploads(&self, now: Instant) {
+        let Ok(mut uploads) = self.uploads.try_lock() else {
+            return;
+        };
+        let ended = uploads.end_abandoned(now);
+        drop(uploads);
+        if !ended.is_empty() {
+            info!(count = ended.len(), "ended uploads their sender abandoned");
+            tokio::task::spawn_blocking(move || drop(ended));
         }
     }
 

@@ -5,12 +5,13 @@ use futures::StreamExt as _;
 use opengeni_agent_platform::Platform;
 use opengeni_agent_proto::v1;
 use prost::Message as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
 use tracing::{debug, error, info, warn};
 
 use super::lanes::{follow_compute_relay, publish_bulk_lane, ServingControl, BULK_CHANNEL_DEPTH};
 use super::links::WorkspaceLink;
+use super::liveness::server_silent;
 use super::signals::{transport_loss_outcome, TransportLossKind, TransportLossSignal};
 use super::{ConnectionOutcome, Supervisor, SupervisorError, DEFAULT_HEARTBEAT};
 
@@ -18,6 +19,12 @@ use super::{ConnectionOutcome, Supervisor, SupervisorError, DEFAULT_HEARTBEAT};
 pub(super) const NATS_USER_INFO: &str = "$SYS.REQ.USER.INFO";
 
 pub(super) const NATS_ROTATION_MARGIN: Duration = Duration::from_secs(30);
+
+/// How long one dial may take, TLS and authentication included. The client
+/// bounds only opening the socket, so a network that drops during the rest, or a
+/// proxy that accepts and never forwards, would hold the machine offline until
+/// its agent is restarted. Generous, since a dial may try several addresses.
+pub(super) const DIAL_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Heuristically classify a NATS connect error as an AUTHENTICATION denial (the
 /// callout rejected the bearer) vs a generic transport disconnect. async-nats
@@ -179,6 +186,16 @@ pub(super) fn rpc_messages(
     .map(|message| message.expect("subscription termination was handled"))
 }
 
+/// Resolves once the link's server has stopped answering. A compute agent's
+/// server is its own host, over a link that does not roam or sleep apart from
+/// it, and that host says when to dial again.
+async fn link_silent(link: &WorkspaceLink<impl Platform>, client: &async_nats::Client) {
+    match link.compute {
+        Some(_) => std::future::pending().await,
+        None => server_silent(client).await,
+    }
+}
+
 impl<P: Platform + 'static> Supervisor<P> {
     /// Establishes one connection, sends the hello, then serves RPCs + heartbeats
     /// until the connection drops or shutdown is requested. Resets the backoff on
@@ -256,8 +273,9 @@ impl<P: Platform + 'static> Supervisor<P> {
         // Hello is also the controller's recovery notification. Send it only
         // after both lanes and all subscriptions exist: recovered requests must
         // reach this generation, not a gap before its subscription is installed.
-        let outcome = if let Err(e) = self.send_hello(link, &client).await {
-            ConnectionOutcome::Disconnected(format!("hello failed: {e}"))
+        let greeted = self.greet(link, &client, &control_transport_lost).await;
+        let outcome = if let Err(outcome) = greeted {
+            outcome
         } else {
             backoff.reset();
             self.engine
@@ -297,6 +315,21 @@ impl<P: Platform + 'static> Supervisor<P> {
             self.announce_going_offline(link, &client).await;
         }
         outcome
+    }
+
+    /// Sends the hello, unless the connection is lost first: a lost one may
+    /// never take it.
+    async fn greet(
+        &self,
+        link: &WorkspaceLink<P>,
+        client: &async_nats::Client,
+        lost: &TransportLossSignal,
+    ) -> Result<(), ConnectionOutcome> {
+        tokio::select! {
+            () = lost.notified() => Err(transport_loss_outcome("control", lost)),
+            sent = self.send_hello(link, client) => sent
+                .map_err(|e| ConnectionOutcome::Disconnected(format!("hello failed: {e}"))),
+        }
     }
 
     pub(super) async fn establish_generation(
@@ -462,6 +495,7 @@ impl<P: Platform + 'static> Supervisor<P> {
             rotation,
         } = ends;
         let mut rotation = Box::pin(self.prepare_rotation(link, client, rotation));
+        let mut silent = Box::pin(link_silent(link, client));
         let _serving = ServingControl::bind(&link.control, client);
         let mut heartbeat = tokio::time::interval(DEFAULT_HEARTBEAT);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -500,10 +534,16 @@ impl<P: Platform + 'static> Supervisor<P> {
                 prepared = &mut rotation => {
                     break ConnectionOutcome::RotateTo(prepared);
                 }
+                () = &mut silent => {
+                    break ConnectionOutcome::Disconnected(
+                        "the server stopped answering".to_string(),
+                    );
+                }
                 // Heartbeat is deliberately ahead of inbound work in this biased
                 // select. A ready subscription can never starve the liveness tick.
                 _ = heartbeat.tick() => {
                     link.replies.lock().expect("control receipts").collect();
+                    link.end_abandoned_uploads(Instant::now());
                     hb_seq = hb_seq.wrapping_add(1);
                     if let Err(reason) = self.beat(link, client, hb_seq).await {
                         break ConnectionOutcome::Disconnected(reason);
@@ -571,8 +611,9 @@ impl<P: Platform + 'static> Supervisor<P> {
 
     /// Dials one connection unless the link stops or a reconnect is asked
     /// for first. A server that accepts the socket but never sends `INFO`
-    /// holds a dial indefinitely, so neither waits behind one; a reconnect
-    /// abandons the dial and the link dials afresh at once.
+    /// holds a dial until [`DIAL_DEADLINE`], or indefinitely on a compute link,
+    /// whose host answers only once it can serve it. So neither waits behind
+    /// one; a reconnect abandons the dial and the link dials afresh at once.
     pub(super) async fn dial(
         &self,
         link: &WorkspaceLink<P>,
@@ -695,20 +736,28 @@ impl<P: Platform + 'static> Supervisor<P> {
                 }
             });
 
-        let client = async_nats::connect_with_options(link.creds.nats_urls.clone(), opts)
-            .await
-            .map_err(|e| {
-                // A compute host refuses a link it does not serve yet (a stale
-                // epoch, an invalid ticket, a sandbox it no longer holds) with
-                // the same authorization error. A compute link has no credential
-                // to renew, so that refusal is a disconnect: the link backs off
-                // and dials again at once when its host asks it to reconnect.
-                if link.compute.is_none() && is_authentication_error(&e) {
-                    SupervisorError::Authentication(e.to_string())
-                } else {
-                    SupervisorError::Connect(e.to_string())
-                }
-            })?;
+        let dial = async_nats::connect_with_options(link.creds.nats_urls.clone(), opts);
+        let dialed = if link.compute.is_some() {
+            dial.await
+        } else {
+            tokio::time::timeout(DIAL_DEADLINE, dial)
+                .await
+                .map_err(|_| {
+                    SupervisorError::Connect("the server did not answer the dial".to_string())
+                })?
+        };
+        let client = dialed.map_err(|e| {
+            // A compute host refuses a link it does not serve yet (a stale
+            // epoch, an invalid ticket, a sandbox it no longer holds) with
+            // the same authorization error. A compute link has no credential
+            // to renew, so that refusal is a disconnect: the link backs off
+            // and dials again at once when its host asks it to reconnect.
+            if link.compute.is_none() && is_authentication_error(&e) {
+                SupervisorError::Authentication(e.to_string())
+            } else {
+                SupervisorError::Connect(e.to_string())
+            }
+        })?;
         Ok(ConnectedNats {
             owner: NatsConnectionOwner(client.clone()),
             client,
