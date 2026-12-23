@@ -78,7 +78,7 @@ export function pathMayBeHiddenByDefault(path: string): boolean {
   return segments.slice(0, -1).some((segment) => TOOL_AND_CACHE_DIRS.has(segment));
 }
 
-function pathIsInsideDirectory(path: string, directory: string): boolean {
+export function pathIsInsideDirectory(path: string, directory: string): boolean {
   if (!path.startsWith(directory) || path === directory) return false;
   if (directory.endsWith("/") || directory.endsWith("\\")) return true;
   const boundary = path[directory.length];

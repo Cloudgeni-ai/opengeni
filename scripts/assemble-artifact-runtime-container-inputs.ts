@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
 
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { ArtifactRuntimeTarget } from "../packages/artifact-tool/src/runtime";
 import { assembleArtifactRuntimeInstallation } from "./assemble-artifact-runtime-installation";
+import { rejectSymlinkIfPresent } from "./lib/output-paths";
 
 export const ARTIFACT_RUNTIME_CONTAINER_TARGETS = Object.freeze({
   amd64: "linux-x64-gnu",
@@ -76,15 +77,6 @@ export async function assembleArtifactRuntimeContainerInputs(
   } catch (error) {
     await rm(stagingRoot, { recursive: true, force: true });
     throw error;
-  }
-}
-
-async function rejectSymlinkIfPresent(path: string): Promise<void> {
-  try {
-    if ((await lstat(path)).isSymbolicLink())
-      throw new TypeError("outputRoot must not be a symlink");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 }
 

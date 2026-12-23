@@ -103,7 +103,7 @@ import {
   RUNNING_LIMIT_RETRY_AFTER_SECONDS,
   sandboxComputeRefusalRetryAfterSeconds,
 } from "./compute-bounds";
-import { establishCachedChannelAHandle } from "./channel-a/handle-cache";
+import { establishCachedChannelAHandle, dropEstablishedHandle } from "./channel-a/handle-cache";
 import { errorMessage } from "@opengeni/contracts/values";
 
 /** The minimal services a viewer op needs: the DB + settings (lease cadence +
@@ -751,28 +751,6 @@ export function viewerHeartbeatIntervalMs(settings: Settings): number {
 // come back before re-attaching instead of re-warming the box at once.
 export function viewerIdleDrainMs(settings: Settings): number | null {
   return settings.sandboxViewerIdleDrainMs > 0 ? settings.sandboxViewerIdleDrainMs : null;
-}
-
-// Drop a transiently-established, NON-OWNED handle. The box is owned by the LEASE
-// (resumed by id), not by this in-process handle, so we MUST NOT terminate it on
-// drop — we only release the local reference and let GC reclaim the client's
-// transport. This mirrors the worker's resume-by-id path (sandbox-resume.ts),
-// which injects the session NON-OWNED and never closes it.
-//
-// CRITICAL (deployed-integration bug, prove-it D1/D2/D5): a provider session's
-// `close()` is NOT a neutral "free local resources" call. For Modal,
-// `ModalSandboxSession.close()` calls `sandbox.terminate()` — it KILLS THE BOX.
-// Calling it here terminated the very box the lease had just committed warm, so
-// every viewer attach / Channel-A op spawned a box and immediately destroyed it
-// (the lease showed warm while Modal showed the box gone; reads 404'd against a
-// fresh box). We therefore DO NOT call session.close()/shutdown()/delete() — the
-// reaper (provider stop at refcount 0) is the ONLY sanctioned box terminator.
-async function dropEstablishedHandle(
-  established: EstablishedSandboxSession | undefined,
-): Promise<void> {
-  // Intentionally a no-op beyond dropping the reference: terminating the box here
-  // is wrong (see above). The lease owns lifecycle; the reaper owns teardown.
-  void established;
 }
 
 /** A stream resolver is an attached observer, never a box creator. If its

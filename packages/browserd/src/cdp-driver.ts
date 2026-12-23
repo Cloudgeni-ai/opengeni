@@ -12,7 +12,6 @@ import {
   NavigationNotAnsweredError,
   TARGET_CLOSE_SETTLE_TIMEOUT_MS,
   assertOwnedCdpProcess,
-  delay,
   ownedCdpProcessId,
 } from "./cdp-driver/limits";
 import {
@@ -35,6 +34,7 @@ import {
   restoreHeadlessSessionCookies,
 } from "./headless-session-cookies";
 import type { OwnedManagedBrowserProcess } from "./runner/types";
+import { delay } from "@opengeni/contracts/values";
 
 const BROWSER_START_TIMEOUT_MS = 30_000;
 

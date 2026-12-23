@@ -128,6 +128,6 @@ export function digestWorkspaceToolGatewayCatalogEntry(entry: unknown): string {
   return digestCanonicalJson(entry);
 }
 
-function workspaceToolGatewayIdentityKey(identity: ToolGatewayIdentity): string {
+export function workspaceToolGatewayIdentityKey(identity: ToolGatewayIdentity): string {
   return JSON.stringify([identity.serverId, identity.toolName]);
 }

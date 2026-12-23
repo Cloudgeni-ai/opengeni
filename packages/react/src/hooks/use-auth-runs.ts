@@ -13,6 +13,7 @@ import {
   useEmbeddedBrowserInteraction,
 } from "../session-context";
 import { useInteractionInvalidation } from "./use-interaction-invalidation";
+import { asError } from "@opengeni/contracts/values";
 
 export type UseAuthRunsOptions = EmbeddedBrowserInteractionClientOverride<ChatClient> & {
   enabled?: boolean | undefined;
@@ -243,10 +244,6 @@ function sortRuns(runs: readonly AuthRun[]): AuthRun[] {
 
 function isSettled(run: AuthRun): boolean {
   return run.state === "verified" || run.state === "failed" || run.state === "cancelled";
-}
-
-function asError(cause: unknown): Error {
-  return cause instanceof Error ? cause : new Error(String(cause));
 }
 
 export type AuthRunsClient = EmbeddedBrowserInteractionClientLike<ChatClient>;

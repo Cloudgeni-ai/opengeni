@@ -324,14 +324,6 @@ export function createRuntimeBatcher<Mutation = never>(
   }
 }
 
-export function currentActivityContext(): Context | null {
-  try {
-    return Context.current();
-  } catch {
-    return null;
-  }
-}
-
 export async function nextStreamEvent<T>(
   iterator: AsyncIterator<T>,
   context: Context | null,

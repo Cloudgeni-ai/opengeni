@@ -8,6 +8,7 @@ import {
   connectorDomainIndex,
   normalizeConnectorDomain,
   type ConnectorLogoSource,
+  urlHost,
 } from "../../timeline/connector-logo-index";
 
 /** The catalog fields a connection's logo is found by. */
@@ -159,13 +160,4 @@ export function connectionLogos<T extends ConnectionLogoEntry = CapabilityCatalo
       return forDomain(domain);
     },
   };
-}
-
-function urlHost(url: string | null | undefined): string | null {
-  if (!url) return null;
-  try {
-    return new URL(url).hostname || null;
-  } catch {
-    return null;
-  }
 }

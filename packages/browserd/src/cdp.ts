@@ -547,7 +547,7 @@ function boundedTimeout(value: number | undefined, fallback: number): number {
   return timeout;
 }
 
-function eventKey(method: string, sessionId: string | null): string {
+export function eventKey(method: string, sessionId: string | null): string {
   return `${sessionId ?? ""}\0${method}`;
 }
 

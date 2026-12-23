@@ -1,19 +1,8 @@
 import { parseGitHubRepositoryReference } from "@opengeni/contracts";
 import type { ConnectorActionPolicyHooks, ConnectorActionToolCall } from "@opengeni/runtime";
+import { factValue } from "./slack-bot-send-approval";
 
 export const REPOSITORY_ATTACH_TOOL_NAME = "github_repository_attach";
-
-const FACT_VALUE_LIMIT = 256;
-
-function factValue(value: string): string {
-  if (value.length <= FACT_VALUE_LIMIT) return value;
-  let cut = "";
-  for (const point of value) {
-    if (cut.length + point.length > FACT_VALUE_LIMIT - 1) break;
-    cut += point;
-  }
-  return `${cut.trimEnd()}…`;
-}
 
 /** The repository and branch a call names, as the card shows them. */
 export function repositoryAttachRequest(

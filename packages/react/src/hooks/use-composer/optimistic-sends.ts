@@ -36,7 +36,7 @@ import { reconcileOptimisticSendFromEvents } from "./event-settlement";
 import type { ComposerFields } from "./fields";
 import { sendDraftBasis } from "./left-drafts";
 import type { OptimisticSendOperation } from "./operation-memory";
-import { asError, isOutcomeUnknownError, resolveSendExtras } from "./send-input";
+import { resolveSendExtras } from "./send-input";
 import {
   OFFLINE_QUEUE_CHECK_DEADLINE_MS,
   SERVICE_SEND_RETRY_MAX_DELAY_MS,
@@ -49,6 +49,8 @@ import {
   updatePendingComposerShadow,
 } from "./stored-operations";
 import type { UseComposerOptions } from "./types";
+import { normalizeError } from "../../lib/error-message";
+import { isOutcomeUnknownError } from "@opengeni/contracts/values";
 
 /** Sends shown at once and delivered in the background, with their retries. */
 export function useOptimisticSends({
@@ -378,7 +380,7 @@ export function useOptimisticSends({
           return false;
         }
         if (holdForService(cause, outcomeUnknown)) return true;
-        const problem = asError(cause);
+        const problem = normalizeError(cause);
         replaceOptimisticSends((current) =>
           current.map((candidate) =>
             candidate.clientEventId === operation.clientEventId
@@ -464,7 +466,7 @@ export function useOptimisticSends({
               // tell the person.
               notifyComposerObserver(
                 onDeliveryErrorRef.current,
-                asError(cause),
+                normalizeError(cause),
                 operation.input,
                 "send",
               );
@@ -686,7 +688,7 @@ export function useOptimisticSends({
           if (!revise || isOutcomeUnknownError(cause)) throw cause;
           let accounts: SendMessageInput["connectionAccounts"] | null = null;
           try {
-            accounts = await revise(asError(cause), wireInput);
+            accounts = await revise(normalizeError(cause), wireInput);
           } catch {
             accounts = null;
           }
@@ -757,7 +759,7 @@ export function useOptimisticSends({
         if (!current || (current.state === "queued" && current.outcomeUnknown === false)) {
           return;
         }
-        const problem = asError(cause);
+        const problem = normalizeError(cause);
         // Only an actual mutation replay can replace prior uncertainty with a
         // definitive response. Local preparation failures remain retry-only.
         const outcomeUnknown =

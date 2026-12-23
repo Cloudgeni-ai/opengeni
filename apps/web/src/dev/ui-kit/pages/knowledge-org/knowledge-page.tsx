@@ -72,7 +72,8 @@ import {
   type LibraryView,
 } from "./knowledge-library";
 import { ReviewTab } from "./knowledge-review";
-import { usePagePicks, wait, type PickedKey } from "./picks";
+import { usePagePicks, type PickedKey } from "./picks";
+import { delay } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Knowledge (brief section 10, "Agent Knowledge"): one rail page with the
@@ -218,7 +219,7 @@ export function KnowledgePagePreview() {
   };
 
   const saveEntry = async (entry: LibraryEntry, patch: EntryPatch) => {
-    await wait(600);
+    await delay(600);
     const now = new Date(KIT_NOW.getTime() - 30_000).toISOString();
     updateEntry(entry.id, (current) => ({
       ...current,
@@ -244,7 +245,7 @@ export function KnowledgePagePreview() {
   };
 
   const restoreEntryRevision = async (entry: LibraryEntry, revision: Revision) => {
-    await wait(500);
+    await delay(500);
     const before = entry;
     const now = new Date(KIT_NOW.getTime() - 20_000).toISOString();
     updateEntry(entry.id, (current) => ({
@@ -269,7 +270,7 @@ export function KnowledgePagePreview() {
   };
 
   const saveInstructions = async (content: string) => {
-    await wait(700);
+    await delay(700);
     setInstructions((current) => [
       {
         id: `rev-${current.length + 1}`,
@@ -283,7 +284,7 @@ export function KnowledgePagePreview() {
   };
 
   const restoreInstructions = async (revision: Revision) => {
-    await wait(500);
+    await delay(500);
     const before = instructions;
     setInstructions((current) => [
       {

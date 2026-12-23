@@ -9,17 +9,7 @@ import type {
 } from "@opengeni/sdk";
 
 import { sameConnectorProviderDomain } from "@opengeni/contracts/nango";
-
-function canonicalResource(value: string): string {
-  try {
-    const url = new URL(value);
-    url.hash = "";
-    url.pathname = url.pathname.replace(/\/+$/u, "") || "/";
-    return url.toString();
-  } catch {
-    return value.trim();
-  }
-}
+import { canonicalResourceUrl } from "@opengeni/contracts/values";
 
 /** Credential-free projection of the backend-authorized inventory, including inactive accounts. */
 export function matchingConnectionAccounts(
@@ -37,12 +27,12 @@ export function matchingConnectionAccounts(
       (ref.connectionId === undefined || entry.id === ref.connectionId) &&
       (!ref.resource ||
         (typeof entry.metadata?.resource === "string" &&
-          canonicalResource(entry.metadata.resource) === canonicalResource(ref.resource))) &&
+          canonicalResourceUrl(entry.metadata.resource) === canonicalResourceUrl(ref.resource))) &&
       // An OAuth audience can differ from the transport endpoint. Compare a
       // saved endpoint only to the catalog endpoint, not to its resource.
       (!endpoint ||
         typeof entry.metadata?.mcpUrl !== "string" ||
-        canonicalResource(entry.metadata.mcpUrl) === canonicalResource(endpoint)) &&
+        canonicalResourceUrl(entry.metadata.mcpUrl) === canonicalResourceUrl(endpoint)) &&
       // Either backend's account counts for its connector (native or Nango).
       sameConnectorProviderDomain(entry.providerDomain, ref.providerDomain),
   );

@@ -23,10 +23,10 @@ import {
   CreateComputerSessionRequest,
   type CreateComputerSessionRequest as CreateComputerSessionRequestValue,
   INTERACTION_PROTOCOL_VERSION,
-  InteractionActor,
   type InteractionPlacement,
   type Session,
   computerActionSecretTexts,
+  interactionPlacementsEqual,
 } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
@@ -68,7 +68,6 @@ import {
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { randomUUID } from "node:crypto";
-import type { z } from "zod";
 import { attachedBrowserViewer } from "../attached-browser-viewer";
 import {
   deriveBrowserControllerAdminToken,
@@ -87,10 +86,8 @@ import {
   retireFormerPlacementControllers,
   retireSourceFormerPlacements,
 } from "../former-placement-retirement";
-import { validateInteractionRequestOrigin } from "../http/cors";
 import { requireInteractionAttachmentAccess } from "../http/interaction-attachment";
 import { interactionControlApiError } from "../http/interaction-control-error";
-import { parseRequestBody } from "../http/request-body";
 import { withoutRequestIdleTimeout } from "../http/request-idle-timeout";
 import {
   filterInteractionSessionsForGrant,
@@ -122,7 +119,6 @@ import { computerCursorIdentity } from "./computer-cursor-identity";
 import {
   type ActiveComputerControllers,
   type ComputerPlacements,
-  controllerOnlySession,
   createActiveComputerControllers,
   createComputerPlacements,
 } from "./computer-sessions/controllers";
@@ -143,6 +139,15 @@ import {
   requireSourceSession,
   requireUuidParam,
 } from "./computer-sessions/requests";
+import {
+  parseJsonBody,
+  parseEmptyJsonBody,
+  isTerminalOperation,
+  requestOrigin,
+  interactionActorForGrant,
+} from "./browser-sessions/requests";
+import { isAbortError } from "@opengeni/contracts/values";
+import { controllerOnlySession } from "./browser-sessions/placements";
 
 function registerComputerCollectionRoutes(
   app: Hono,
@@ -335,11 +340,11 @@ function registerComputerCollectionRoutes(
             const outcomeUnknown =
               error instanceof BrowserControlProtocolError ||
               error instanceof BrowserControlTransportError ||
-              isAbort(error);
+              isAbortError(error);
             const rethrowAfterFailure =
               error instanceof BrowserControlTransportError ||
               retryableRequestFailure ||
-              isAbort(error);
+              isAbortError(error);
             const failed = await failComputerSessionOperation(deps.db, {
               accountId: grant.accountId,
               workspaceId,
@@ -1390,31 +1395,10 @@ function assertCreateReplay(
   request: CreateComputerSessionRequestValue,
   session: ComputerSessionValue,
 ): void {
-  if (request.placement && !sameInteractionPlacement(request.placement, session.placement)) {
+  if (request.placement && !interactionPlacementsEqual(request.placement, session.placement)) {
     throw new ComputerSessionOperationConflictError(
       "ComputerSession create operation is bound to another placement",
     );
-  }
-}
-
-function sameInteractionPlacement(
-  left: InteractionPlacement,
-  right: InteractionPlacement,
-): boolean {
-  if (left.kind !== right.kind) return false;
-  switch (left.kind) {
-    case "sandbox_group":
-      return right.kind === "sandbox_group" && left.sandboxGroupId === right.sandboxGroupId;
-    case "connected_machine":
-      return right.kind === "connected_machine" && left.sandboxId === right.sandboxId;
-    case "attached_device":
-      return right.kind === "attached_device" && left.deviceId === right.deviceId;
-    case "external_provider":
-      return (
-        right.kind === "external_provider" &&
-        left.providerId === right.providerId &&
-        left.placementId === right.placementId
-      );
   }
 }
 
@@ -1426,65 +1410,12 @@ function requireOperationGeneration(record: ComputerSessionControlRecord): strin
   return generation;
 }
 
-async function parseJsonBody<Schema extends z.ZodType>(
-  context: Context,
-  schema: Schema,
-): Promise<z.output<Schema>> {
-  return parseRequestBody(schema, await context.req.json().catch(() => undefined), {
-    status: 400,
-    message: "invalid request body",
-  });
-}
-
-async function parseEmptyJsonBody(context: Context): Promise<void> {
-  const text = await context.req.text();
-  if (!text.trim()) return;
-  try {
-    const value = JSON.parse(text) as unknown;
-    if (
-      typeof value !== "object" ||
-      value === null ||
-      Array.isArray(value) ||
-      Object.keys(value).length !== 0
-    ) {
-      throw new Error("not empty");
-    }
-  } catch {
-    throw new HTTPException(400, { message: "invalid request body" });
-  }
-}
-
 function requireOpaqueParam(context: Context, name: string): string {
   const value = context.req.param(name) ?? "";
   if (value.length < 1 || value.length > 512 || /[\u0000-\u001f\u007f]/u.test(value)) {
     throw new HTTPException(404, { message: "computer target not found" });
   }
   return value;
-}
-
-function requestOrigin(context: Context, settings: ApiRouteDeps["settings"]): string | null {
-  return validateInteractionRequestOrigin(context.req.header("origin"), settings);
-}
-
-function interactionActorForGrant(grant: AccessGrant): ReturnType<typeof InteractionActor.parse> {
-  if (grant.principalKind !== "agent_attempt") {
-    return InteractionActor.parse({
-      kind: grant.principalKind === "service" ? "system" : "human",
-      subjectId: grant.subjectId,
-    });
-  }
-  return InteractionActor.parse({
-    kind: "agent",
-    subjectId: grant.subjectId,
-    sessionId: grant.metadata?.["sessionId"],
-    turnId: grant.metadata?.["turnId"],
-    attemptId: grant.metadata?.["attemptId"],
-    executionGeneration: grant.metadata?.["executionGeneration"],
-  });
-}
-
-function isTerminalOperation(state: string): boolean {
-  return state === "completed" || state === "failed" || state === "outcome_unknown";
 }
 
 function interactionFailure(error: unknown) {
@@ -1514,8 +1445,4 @@ function interactionFailure(error: unknown) {
     message: error instanceof Error ? error.message : "computer controller failed",
     retryable: false,
   };
-}
-
-function isAbort(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
 }

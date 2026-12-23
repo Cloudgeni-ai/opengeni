@@ -22,11 +22,11 @@ import type {
 
 import {
   AddPeoplePage,
-  asRole,
   FLUSH_ACCESS_LIST,
   initialsOf,
   type AccessView,
 } from "./workspace-members-section";
+import { withArticle } from "../lib/with-article";
 
 type ManagedRole = "viewer" | "member" | "admin";
 
@@ -117,7 +117,7 @@ export function OrganizationManagedWorkspaceAccess({
       );
     }
     toast.success(added.length === 1 ? `Added ${added[0]}` : `Added ${added.length} people`, {
-      description: `As ${asRole(roleLabelOf(role))} in ${workspace.name}.`,
+      description: `As ${withArticle(roleLabelOf(role))} in ${workspace.name}.`,
     });
     await context.revalidatePrincipalAccess();
     refresh();
@@ -137,7 +137,9 @@ export function OrganizationManagedWorkspaceAccess({
           operationId: crypto.randomUUID(),
         },
       );
-      toast.success(`${managedWorkspaceMemberLabel(member)} is now ${asRole(roleLabelOf(role))}`);
+      toast.success(
+        `${managedWorkspaceMemberLabel(member)} is now ${withArticle(roleLabelOf(role))}`,
+      );
       await context.revalidatePrincipalAccess();
       refresh();
     } catch (error) {

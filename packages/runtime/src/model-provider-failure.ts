@@ -1,6 +1,7 @@
 import { HTTP2_CONNECTION_LOST_CODES } from "@opengeni/network";
 import { AnthropicRequestError } from "./anthropic-request-error";
 import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
+import { errorMessage } from "@opengeni/contracts/values";
 
 /**
  * The closed classes of a failed model request. The provider boundary that
@@ -105,10 +106,6 @@ const CONTEXT_OVERFLOW_WORDING = [
   /maximum\s+context\s+length/i,
   /context\s+window[^.]*exceed/i,
 ];
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /**
  * The provider-format fields of an error and the errors it wraps: message,
@@ -319,7 +316,7 @@ export function classifyModelProviderFailure(error: unknown): ModelProviderFailu
   }
   if (error instanceof ResponsesStreamingTerminalError) return fromStreamTerminal(error);
   if (statusClass) return statusClass;
-  const message = messageOf(error);
+  const message = errorMessage(error);
   const ownCode =
     typeof error === "object" && error !== null && "code" in error
       ? String((error as { code?: unknown }).code)

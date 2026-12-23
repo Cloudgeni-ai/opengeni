@@ -32,6 +32,7 @@ import {
   type SandboxLogicalProvisionStage,
 } from "../../observability-metrics/sandbox-provision";
 import { randomUUID } from "node:crypto";
+import { delay } from "@opengeni/contracts/values";
 
 export type TurnSandboxProvisioner<T> = {
   get(): Promise<T>;
@@ -215,10 +216,6 @@ export async function drainPhysicalSandboxResumes(
   } finally {
     if (timer) clearTimeout(timer);
   }
-}
-
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function sandboxProvisionErrorChain(error: unknown): unknown[] {
@@ -555,7 +552,7 @@ export function createTurnSandboxProvisioner<T>(
         if (!retrying) {
           throw error;
         }
-        await sleep(backoffMs * internalAttempts);
+        await delay(backoffMs * internalAttempts);
       }
     }
   };

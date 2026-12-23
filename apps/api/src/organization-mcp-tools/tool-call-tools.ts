@@ -1,7 +1,8 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ToolGatewayInvokeResponse } from "@opengeni/contracts";
-import { action, errorEnvelope, failure, inWorkspace, json, tool, webOrigin } from "./call-context";
+import { action, errorEnvelope, failure, inWorkspace, tool, webOrigin } from "./call-context";
 import { APPROVAL_LINK_MAX_BYTES, INVOKE_ACTION, ToolCallInput, ToolsSearchInput } from "./inputs";
+import { json } from "../organization-mcp/results";
 
 type CatalogEntry = {
   identity: { serverId: string; toolName: string };

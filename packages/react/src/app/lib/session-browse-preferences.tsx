@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SessionBrowseGroupBy, SessionBrowseSortBy } from "./sessions-group";
+import { browserStorage } from "../../lib/browser-storage";
 
 /** "needs-you" is the Active list narrowed to workstreams waiting on the person. */
 export type SessionBrowseStatus = "active" | "needs-you" | "archived" | "all";
@@ -196,13 +197,4 @@ export function useCollapsedSessionSections(
     });
   }, []);
   return [collapsed, update];
-}
-
-function browserStorage(): Storage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
 }

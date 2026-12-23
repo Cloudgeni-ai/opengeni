@@ -41,8 +41,8 @@ import {
   loadOperation,
   lockOperation,
   operationDigest,
-  postgresConstraint,
 } from "./operations";
+import { postgresConstraint } from "../browser-sessions/rows";
 
 type SiteAuthConnectionRow = typeof schema.siteAuthConnections.$inferSelect;
 

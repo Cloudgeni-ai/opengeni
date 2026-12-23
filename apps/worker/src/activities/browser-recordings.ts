@@ -1,4 +1,4 @@
-import { ApplicationFailure, Context } from "@temporalio/activity";
+import { ApplicationFailure } from "@temporalio/activity";
 import {
   browserRecordingActionLogObjectKey,
   browserRecordingVideoObjectKey,
@@ -12,6 +12,7 @@ import type { RecordingVisibility } from "@opengeni/contracts";
 import { createHash } from "node:crypto";
 import { BrowserRecordingVideoError, encodeBrowserRecording } from "./browser-recording-video";
 import type { ControlActivityServices } from "./types";
+import { currentActivityContext } from "./activity-context";
 
 /**
  * Making an agent's browser recording into a recording. The API starts this
@@ -35,26 +36,18 @@ export type BrowserRecordingVideoActivityOptions = {
   cancellationSignal?: () => AbortSignal | undefined;
 };
 
-function activityContext(): Context | null {
-  try {
-    return Context.current();
-  } catch {
-    return null;
-  }
-}
-
 export function createBrowserRecordingActivities(
   services: () => Promise<ControlActivityServices>,
   options: BrowserRecordingVideoActivityOptions = {},
 ) {
   const heartbeat = (details?: unknown) => {
     if (options.heartbeat) options.heartbeat(details);
-    else activityContext()?.heartbeat(details);
+    else currentActivityContext()?.heartbeat(details);
   };
   const cancellation = () =>
     options.cancellationSignal
       ? options.cancellationSignal()
-      : activityContext()?.cancellationSignal;
+      : currentActivityContext()?.cancellationSignal;
 
   /** The recording with its track and bundle chunk; repeating it changes nothing. */
   async function createBrowserRecordingFromBundle(

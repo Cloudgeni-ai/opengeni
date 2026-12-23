@@ -23,7 +23,8 @@ import {
   validateReviewMarkupForDocx,
 } from "./export-review";
 import { commentReferenceRun, toDocxChangedTextRun, toDocxTextRun } from "./export-text-runs";
-import { appendMap, normalizeHex, ptToTwip } from "./values";
+import { appendMap, ptToTwip } from "./values";
+import { normalizeHex } from "../document/validation";
 
 export function buildDocxStories(
   stories: DocumentSectionStories,

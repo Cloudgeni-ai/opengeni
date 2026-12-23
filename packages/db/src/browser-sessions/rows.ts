@@ -293,3 +293,28 @@ export function postgresConstraint(error: unknown): string | null {
 export function iso(value: Date): string {
   return value.toISOString();
 }
+
+export function placementToColumns(
+  placement: InteractionPlacement,
+  workspaceId: string,
+  attachedDeviceWorkspaceId: string | null | undefined,
+): {
+  placementKind: BrowserSessionRow["placementKind"];
+  sandboxGroupId: string | null;
+  connectedSandboxId: string | null;
+  deviceId: string | null;
+  deviceWorkspaceId: string | null;
+  externalProviderId: string | null;
+  externalPlacementId: string | null;
+} {
+  return {
+    placementKind: placement.kind,
+    sandboxGroupId: placement.kind === "sandbox_group" ? placement.sandboxGroupId : null,
+    connectedSandboxId: placement.kind === "connected_machine" ? placement.sandboxId : null,
+    deviceId: placement.kind === "attached_device" ? placement.deviceId : null,
+    deviceWorkspaceId:
+      placement.kind === "attached_device" ? (attachedDeviceWorkspaceId ?? workspaceId) : null,
+    externalProviderId: placement.kind === "external_provider" ? placement.providerId : null,
+    externalPlacementId: placement.kind === "external_provider" ? placement.placementId : null,
+  };
+}

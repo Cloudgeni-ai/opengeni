@@ -1,5 +1,3 @@
-import type { z } from "zod";
-import { parseRequestBody } from "../http/request-body";
 import { liveStreamSignal } from "../http/server-drain";
 import { approvalForbiddenHttpError } from "../http/api-error";
 import {
@@ -21,7 +19,6 @@ import {
   UpdateNetworkRouteRequest,
   UpdateSiteAuthConnectionRequest,
   type AccessGrant,
-  type SessionAuthorizationOperation,
 } from "@opengeni/contracts";
 import {
   BrowserSessionNotFoundError,
@@ -55,14 +52,11 @@ import {
   getManagedAuthRequestActorEpoch,
   hasPermission,
   siteViewerForGrant,
-  SessionAuthorizationDeniedError,
-  SessionAuthorizationUnavailableError,
   requireAccessGrant,
   requireAccessGrantAuthorization,
   hasVerifiedOwningUserAuthorization,
   requireFreshAccessGrant,
   requirePermission,
-  requireSessionAuthorization,
   requireSessionAuthorizationListScope,
   type ApiRouteDeps,
   workflowIdForSession,
@@ -77,6 +71,8 @@ import {
 } from "../http/sse";
 import { observeInterventionMutation } from "../interaction-metrics";
 import { workspaceControlEventVisibility } from "../workspace-control-visibility";
+import { parseJsonBody } from "./browser-sessions/requests";
+import { authorizeSourceSession } from "./computer-sessions/requests";
 
 export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/live-events/stream", async (context) => {
@@ -407,11 +403,11 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
     const request = await parseJsonBody(context, CreateInteractionInterventionRequest);
     try {
       const resourceSessionId = await resourceSourceSessionId(deps, grant, workspaceId, request);
-      await authorizeSession(deps, grant, resourceSessionId, "session.control");
+      await authorizeSourceSession(deps, grant, resourceSessionId, "session.control");
       const actor = interactionProvenance(grant);
       const actorSessionId = actor.sessionId ?? resourceSessionId;
       if (actorSessionId !== resourceSessionId) {
-        await authorizeSession(deps, grant, actorSessionId, "session.control");
+        await authorizeSourceSession(deps, grant, actorSessionId, "session.control");
       }
       const response = await createInteractionIntervention(deps.db, {
         accountId: grant.accountId,
@@ -464,7 +460,12 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
           interventionId,
         });
         if (approvalTarget) {
-          await authorizeSession(deps, grant, approvalTarget.sessionId, "session.approval.write");
+          await authorizeSourceSession(
+            deps,
+            grant,
+            approvalTarget.sessionId,
+            "session.approval.write",
+          );
         }
         if (!approvalTarget) {
           const response = InteractionInterventionMutationResponse.parse(
@@ -573,32 +574,6 @@ async function resourceSourceSessionId(
   ).sourceSessionId;
 }
 
-async function authorizeSession(
-  deps: ApiRouteDeps,
-  grant: AccessGrant,
-  sessionId: string,
-  operation: SessionAuthorizationOperation,
-): Promise<void> {
-  try {
-    await requireSessionAuthorization(deps, grant, {
-      sessionId,
-      operation,
-      surface: "http",
-    });
-  } catch (error) {
-    if (error instanceof SessionAuthorizationDeniedError) {
-      throw new HTTPException(404, { message: "session not found", cause: error });
-    }
-    if (error instanceof SessionAuthorizationUnavailableError) {
-      throw new HTTPException(503, {
-        message: "session authorization is unavailable",
-        cause: error,
-      });
-    }
-    throw error;
-  }
-}
-
 function interactionProvenance(grant: AccessGrant): {
   sessionId: string | null;
   turnId: string | null;
@@ -618,16 +593,6 @@ function interactionProvenance(grant: AccessGrant): {
     turnId,
     attemptId,
   };
-}
-
-async function parseJsonBody<Schema extends z.ZodType>(
-  context: Context,
-  schema: Schema,
-): Promise<z.output<Schema>> {
-  return parseRequestBody(schema, await context.req.json().catch(() => undefined), {
-    status: 400,
-    message: "invalid request body",
-  });
 }
 
 function optionalResourceKind(context: Context): "browser_session" | "computer_session" | null {

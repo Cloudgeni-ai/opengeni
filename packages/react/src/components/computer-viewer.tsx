@@ -18,15 +18,12 @@ import { useComputerSessions } from "../hooks/use-computer-sessions";
 import { useInteractionInterventions } from "../hooks/use-interaction-interventions";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { cn } from "../lib/cn";
-import { isSourcePlacementChangedError } from "../lib/interaction-errors";
-import { useOpenGeniText } from "../messages/runtime";
 import {
-  countInterventions,
-  interventionTitle,
-  isAttachedChromeGenerationLoss,
+  isSourcePlacementChangedError,
   isAttachedChromeGenerationLossError,
-  isLiveComputer,
-} from "./computer-viewer/labels";
+} from "../lib/interaction-errors";
+import { useOpenGeniText } from "../messages/runtime";
+import { interventionTitle, isAttachedChromeGenerationLoss } from "./computer-viewer/labels";
 import { ComputerSemanticPanel, semanticControls } from "./computer-viewer/semantic-fallback";
 import { ComputerNotice, ComputerStatusBar } from "./computer-viewer/status-bar";
 import { isComputerFrameTarget } from "./computer-viewer/target-picker";
@@ -39,6 +36,7 @@ import type { ComputerSelection, ComputerViewerProps } from "./computer-viewer/t
 import { ComputerViewport, assertExactComputerClipboard } from "./computer-viewer/viewport";
 import { DesktopViewer } from "./desktop-viewer";
 import { InteractionInterventionBanner } from "./interaction-intervention-banner";
+import { countInterventions, isLiveComputer } from "../lib/interaction-sessions";
 
 /** Full ComputerSession surface: workspace discovery, peer switching, app/window/
  * screen navigation, semantic controls, exact-frame input, and live media. */

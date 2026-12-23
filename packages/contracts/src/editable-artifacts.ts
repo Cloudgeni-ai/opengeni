@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
+import { compareCodeUnits, equalBytes } from "./values";
 
 export * from "./spreadsheet-artifact-commands";
 export * from "./spreadsheet-artifact-query";
@@ -318,16 +319,6 @@ function nonnegativeSafeInteger(value: unknown, label: string): number {
     throw new TypeError(`${label} must be a nonnegative safe integer`);
   }
   return value as number;
-}
-
-function compareCodeUnits(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
-  return (
-    left.byteLength === right.byteLength && left.every((value, index) => value === right[index])
-  );
 }
 
 class BinaryWriter {

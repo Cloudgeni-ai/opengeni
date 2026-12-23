@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { posix as posixPath } from "node:path";
 
 import { platformCredentialSelectionLine } from "./sandbox/platform-credentials";
+import { shellQuote } from "@opengeni/contracts/values";
 
 type RepositoryResource = Extract<ResourceRef, { kind: "repository" }>;
 
@@ -135,10 +136,6 @@ export function repositoryRemovalPlanIsEmpty(plan: RepositoryRemovalPlan): boole
   return (
     plan.folders.length === 0 && plan.bindingHashes.length === 0 && plan.providers.length === 0
   );
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 /**

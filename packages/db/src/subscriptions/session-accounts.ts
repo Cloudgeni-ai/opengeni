@@ -13,8 +13,7 @@ import {
   appendSessionEventsForTurnAttempt,
   withWorkspaceSessionEventActivityRls,
 } from "../sessions/event-append";
-import { mapEvent } from "../sessions/event-rows";
-import { sessionEventPayloadRecord } from "../sessions/turn-metadata";
+import { mapEvent, sessionEventPayloadRecord } from "../sessions/event-rows";
 import { CodexCredentialLeaseAttemptFencedError } from "./codex-credentials";
 
 /** Lease-backed serving audit, written after placement in its own fenced

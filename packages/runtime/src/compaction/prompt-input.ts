@@ -20,11 +20,11 @@ import {
   RESULT_TYPE_BY_CALL_TYPE,
   isUserMessage,
   itemRole,
-  itemType,
   messageText,
   safeStringify,
 } from "./items";
 import { estimateItemTokens, estimateTokens } from "./token-estimates";
+import { historyItemType } from "../history-item-type";
 
 /**
  * The exact checkpoint input shape: current active history followed by Codex's
@@ -87,7 +87,7 @@ export function projectRemoteCompactionOverflowRetryInput(
 }
 
 function minimalRemoteCompactionToolResult(item: CompactionItem): CompactionItem {
-  const type = itemType(item);
+  const type = historyItemType(item);
   switch (type) {
     case "function_call_result":
     case "function_call_output":
@@ -253,7 +253,7 @@ export function prepareCompactionPromptInput(
 }
 
 function minimalToolResultForCompaction(item: CompactionItem): CompactionItem {
-  const type = itemType(item);
+  const type = historyItemType(item);
   if (!type || !RESULT_TYPES.has(type)) return item;
   if (type === "tool_search_output" && Array.isArray(item.tools) && item.tools.length > 0) {
     return { ...item, tools: [] };
@@ -286,7 +286,7 @@ export function renderCompactionPromptInputForChat(input: readonly CompactionIte
 }
 
 function renderItem(item: CompactionItem): string {
-  const type = itemType(item) ?? "unknown";
+  const type = historyItemType(item) ?? "unknown";
   if (type === "message") {
     const role = itemRole(item) ?? "assistant";
     return `[${role}] ${messageText(withoutClaudeThinkingParts(item))}`;

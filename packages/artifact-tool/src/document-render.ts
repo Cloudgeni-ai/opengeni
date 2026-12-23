@@ -17,6 +17,7 @@ import {
   type DocumentTextStyle,
   type TrackedChange,
 } from "./document";
+import { escapeXmlText } from "@opengeni/contracts/values";
 
 const MAX_RASTER_DIMENSION = 32_768;
 const MAX_RASTER_PIXELS = 128_000_000;
@@ -140,7 +141,7 @@ function htmlBlock(
             const content = cell
               .map(
                 (run) =>
-                  `<span style="${escapeAttribute(runCss(run.style))}">${escapeText(run.text)}</span>`,
+                  `<span style="${escapeAttribute(runCss(run.style))}">${escapeXmlText(run.text)}</span>`,
               )
               .join("");
             return `<${tag} style="${escapeAttribute(style)}">${content}</${tag}>`;
@@ -152,7 +153,7 @@ function htmlBlock(
   }
   const tag = block.style.headingLevel ? `h${block.style.headingLevel}` : "p";
   const marker = block.style.list
-    ? `<span class="document-list-marker" aria-hidden="true">${escapeText(markers.get(block.id) ?? "")}</span>`
+    ? `<span class="document-list-marker" aria-hidden="true">${escapeXmlText(markers.get(block.id) ?? "")}</span>`
     : "";
   return `<${tag} data-block-id="${escapeAttribute(block.id)}" style="${escapeAttribute(paragraphCss(block.style))}">${marker}${reviewedParagraphHtml(block, reviews)}</${tag}>`;
 }
@@ -226,7 +227,7 @@ function reviewedParagraphHtml(block: DocumentParagraph, reviews: ReviewIndex): 
     if (!span) throw new Error(`Document paragraph ${block.id} has a discontinuous run map`);
     if (activeChanges.size > 1)
       throw new Error(`Document paragraph ${block.id} has overlapping tracked changes`);
-    let segment = `<span style="${escapeAttribute(runCss(span.run.style))}">${escapeText(span.run.text.slice(start - span.start, end - span.start))}</span>`;
+    let segment = `<span style="${escapeAttribute(runCss(span.run.style))}">${escapeXmlText(span.run.text.slice(start - span.start, end - span.start))}</span>`;
     const change = activeChanges.values().next().value as TrackedChange | undefined;
     if (change) {
       const tag = change.kind === "insert" ? "ins" : "del";
@@ -340,7 +341,7 @@ function svgBlocks(
               ]
                 .filter(Boolean)
                 .join(" ");
-              return `<tspan font-family="${escapeAttribute(run.style.fontFamily ?? "Arial")}" font-size="${(run.style.fontSizePt ?? 10.5) * (4 / 3)}" font-weight="${run.style.bold || header ? 700 : 400}" font-style="${run.style.italic ? "italic" : "normal"}"${decoration ? ` text-decoration="${decoration}"` : ""} fill="${escapeAttribute(color(run.style.color ?? fallbackColor))}">${escapeText(run.text.replaceAll("\t", "    ").replaceAll("\n", " "))}</tspan>`;
+              return `<tspan font-family="${escapeAttribute(run.style.fontFamily ?? "Arial")}" font-size="${(run.style.fontSizePt ?? 10.5) * (4 / 3)}" font-weight="${run.style.bold || header ? 700 : 400}" font-style="${run.style.italic ? "italic" : "normal"}"${decoration ? ` text-decoration="${decoration}"` : ""} fill="${escapeAttribute(color(run.style.color ?? fallbackColor))}">${escapeXmlText(run.text.replaceAll("\t", "    ").replaceAll("\n", " "))}</tspan>`;
             })
             .join("");
           const baseline = y + (rowHeight - maximumFontSize) / 2 + maximumFontSize;
@@ -387,7 +388,7 @@ function svgBlocks(
           ]
             .filter(Boolean)
             .join(" ");
-          return `<tspan font-family="${escapeAttribute(style.fontFamily ?? "Arial")}" font-size="${size}" font-weight="${style.bold || block.style.headingLevel ? 700 : 400}" font-style="${style.italic ? "italic" : "normal"}"${decoration ? ` text-decoration="${decoration}"` : ""} fill="${escapeAttribute(color(style.color ?? fallbackColor))}">${escapeText(text)}</tspan>`;
+          return `<tspan font-family="${escapeAttribute(style.fontFamily ?? "Arial")}" font-size="${size}" font-weight="${style.bold || block.style.headingLevel ? 700 : 400}" font-style="${style.italic ? "italic" : "normal"}"${decoration ? ` text-decoration="${decoration}"` : ""} fill="${escapeAttribute(color(style.color ?? fallbackColor))}">${escapeXmlText(text)}</tspan>`;
         })
         .join("");
       elements.push(`<text x="${textX}" y="${y}" text-anchor="${textAnchor}">${content}</text>`);
@@ -606,10 +607,6 @@ function color(value: string): string {
   return `#${value.replace(/^#/, "").toUpperCase()}`;
 }
 
-function escapeText(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
 function escapeAttribute(value: string): string {
-  return escapeText(value).replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+  return escapeXmlText(value).replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }

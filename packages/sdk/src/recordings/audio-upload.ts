@@ -1,8 +1,8 @@
 import type { CreateRecordingRequest, RecordingCaptureSource } from "@opengeni/contracts";
 import { audioFileCreatedAt, audioFileDurationMilliseconds } from "../recording-audio-duration";
-import { sha256Hex } from "./browser-recorder";
 import type { RecordingUploadStatus } from "./upload-types";
 import type { RecordingUploader } from "./uploader";
+import { sha256Hex } from "@opengeni/contracts/values";
 
 /** The largest piece {@link uploadRecordingAudio} sends in one upload. */
 export const RECORDING_AUDIO_UPLOAD_PIECE_BYTES = 8 * 1024 * 1024;

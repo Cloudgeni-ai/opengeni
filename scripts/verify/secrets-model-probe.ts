@@ -40,11 +40,11 @@ import {
   StackApi,
   fakeLoginPorts,
   loadStack,
-  readEnvFile,
   scriptedWorkerActive,
   stopScriptedWorker,
 } from "./secrets-e2e/stack";
 import { type TurnResult, runTurn } from "./secrets-e2e/turns";
+import { readEnvFile } from "../lib/env-file";
 
 type GatewayModel = {
   id: string;

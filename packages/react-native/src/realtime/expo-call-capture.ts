@@ -1,5 +1,6 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
 import type { NativeCallCapture } from "@opengeni/sdk/realtime";
+import { bytesFromBase64 } from "../base64";
 
 /**
  * The call recording taps of the OpenGeniCall native module: the call's
@@ -27,13 +28,6 @@ type OpenGeniCallRecordingModule = {
 
 /** `signature` (frames only): the frame's brightness grid, for skipping an unchanged picture. */
 type CallRecordingEvent = { data?: string; durationMs?: number; signature?: string };
-
-function bytesFromBase64(data: string): Uint8Array {
-  const binary = globalThis.atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return bytes;
-}
 
 /**
  * The native capture a voice call is recorded with on this phone, or null

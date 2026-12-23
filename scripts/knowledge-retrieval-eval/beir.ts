@@ -65,6 +65,7 @@ import {
 import { beirReport, type ModeRun } from "./beir-report";
 import { nestedCorpora, sampleIds, titleFromText } from "./beir-sampling";
 import { contractShownTexts, modelCardShownTexts, shownCharacters } from "./scoring";
+import { cardEntryId } from "./cards";
 
 const MODES = ["keyword", "vector", "hybrid"] as const;
 type Mode = (typeof MODES)[number];
@@ -373,12 +374,6 @@ function modelCards(response: KnowledgeEntryListResponse): unknown[] {
     entries?: unknown;
   };
   return Array.isArray(value.entries) ? value.entries : [];
-}
-
-function cardEntryId(card: unknown): string {
-  const record = (card ?? {}) as Record<string, unknown>;
-  const id = record.id ?? record.entryId;
-  return typeof id === "string" ? id : "";
 }
 
 type ShownStats = {

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BrowserProfileManifest } from "../state-artifact";
+import { canonicalJson } from "@opengeni/interaction/browser-state-authority";
 
 export function validateLocale(value: string): void {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(value)) {
@@ -34,34 +35,6 @@ export function browserRuntimePlatform(): BrowserProfileManifest["platform"] | n
 
 export function browserRuntimeArchitecture(): BrowserProfileManifest["architecture"] | null {
   return process.arch === "x64" || process.arch === "arm64" ? process.arch : null;
-}
-
-export function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalValue(value));
-}
-
-function canonicalValue(value: unknown): unknown {
-  if (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "boolean" ||
-    (typeof value === "number" && Number.isFinite(value))
-  ) {
-    return value;
-  }
-  if (Array.isArray(value)) return value.map(canonicalValue);
-  if (typeof value === "object") {
-    const input = value as Record<string, unknown>;
-    const output: Record<string, unknown> = {};
-    for (const key of Object.keys(input).sort()) {
-      if (input[key] === undefined) {
-        throw new Error("canonical JSON cannot contain undefined");
-      }
-      output[key] = canonicalValue(input[key]);
-    }
-    return output;
-  }
-  throw new Error("value cannot be represented as canonical JSON");
 }
 
 export function boundedPositiveInteger(value: number, label: string): number {

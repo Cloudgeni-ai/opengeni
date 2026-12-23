@@ -7,7 +7,7 @@ import {
   type BrowserDomReadResponse as BrowserDomReadResponseValue,
   type BrowserLocator,
 } from "@opengeni/contracts";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, delay } from "@opengeni/contracts/values";
 import { InteractionDefiniteDriverError } from "@opengeni/interaction";
 import { CdpProtocolError } from "../cdp";
 import {
@@ -30,7 +30,7 @@ import {
   LABEL_SUBTREE_READS,
   PROTECTED_CONTENT_FUNCTION,
 } from "./hit-testing";
-import { LOCATOR_WAIT_MS, MAX_FRAME_TREES, delay, flattenFrameTree } from "./limits";
+import { LOCATOR_WAIT_MS, MAX_FRAME_TREES, flattenFrameTree } from "./limits";
 import {
   DOM_QUERY_ATTEMPTS,
   WAIT_LOCATOR_CANDIDATE_LIMIT,

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   excelAddin,
   getNativeAppManagedSession,
@@ -33,6 +33,9 @@ import {
   type NativeAppRelayStore,
 } from "./native-app-relay";
 import { NATIVE_PUSH_UNAVAILABLE_DETAIL_CODE } from "@opengeni/contracts";
+import { rows } from "../auth/admin-step-up";
+import { timingSafeTextEqual } from "../http/timing-safe-text";
+import { pkceChallenge } from "../digests";
 
 // Native app sign-in (RFC 8252 shape: authorization code + PKCE over a custom
 // scheme). The app opens `/native-sign-in` in the system auth browser; the
@@ -181,27 +184,12 @@ function deploymentWebOrigins(settings: ApiRouteDeps["settings"]): string[] {
   });
 }
 
-export function pkceS256Challenge(verifier: string): string {
-  return createHash("sha256").update(verifier, "ascii").digest("base64url");
-}
-
 function codeIdentifier(code: string): string {
   return `${CODE_IDENTIFIER_PREFIX}${createHash("sha256").update(code, "utf8").digest("hex")}`;
 }
 
-function sameText(left: string, right: string): boolean {
-  const a = Buffer.from(left, "utf8");
-  const b = Buffer.from(right, "utf8");
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
 function bearer(header: string | undefined): string | null {
   return header?.startsWith("Bearer ") ? header.slice("Bearer ".length) : null;
-}
-
-async function rows<T>(deps: ApiRouteDeps, query: ReturnType<typeof sql>): Promise<T[]> {
-  const result = await deps.db.execute(query);
-  return (Array.isArray(result) ? result : (result as { rows: T[] }).rows) as T[];
 }
 
 /** Per-source limits on the relay routes, which a signed-out pane can reach. */
@@ -408,8 +396,8 @@ export function registerNativeAppAuthRoutes(
       return context.json({ error: "invalid_grant" }, 400);
     }
     if (
-      !sameText(grant.redirectUri, body.redirectUri) ||
-      !sameText(grant.codeChallenge, pkceS256Challenge(body.codeVerifier))
+      !timingSafeTextEqual(grant.redirectUri, body.redirectUri) ||
+      !timingSafeTextEqual(grant.codeChallenge, pkceChallenge(body.codeVerifier))
     ) {
       return context.json({ error: "invalid_grant" }, 400);
     }

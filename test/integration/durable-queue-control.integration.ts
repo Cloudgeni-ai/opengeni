@@ -39,7 +39,6 @@ import { waitFor } from "@opengeni/testing/process";
 import { quarantineTest } from "@opengeni/testing/quarantine";
 import { createActivityTestHarness } from "../../apps/worker/src/activities";
 import { goalContinuationPrompt } from "../../apps/worker/src/activities/goals";
-import { currentActivityContext } from "../../apps/worker/src/activities/streaming";
 import {
   CONTROL_WORKER_MAX_CONCURRENT_ACTIVITIES,
   createTurnWorkerTuner,
@@ -47,6 +46,7 @@ import {
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
 import { submitTestHumanPrompt } from "./helpers/session-control";
 import { errorMessage } from "@opengeni/contracts/values";
+import { currentActivityContext } from "../../apps/worker/src/activities/activity-context";
 
 // Tests listed in packages/testing/quarantine.json still run but do not fail the lane.
 const test = quarantineTest(bunTest, import.meta.path);

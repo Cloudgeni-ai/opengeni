@@ -27,6 +27,7 @@ import {
   connectorAttachmentFileName,
   type ConnectorFileMaterializationRequest,
 } from "./connector-attachments";
+import { recordOrUndefined } from "@opengeni/contracts/values";
 
 export {
   OFFICIAL_SLACK_MCP_URL,
@@ -888,12 +889,6 @@ type SlackRestIdentity = {
   connectionId: string;
 };
 
-function slackObject(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 /**
  * Who a message sent with this connection was posted as. A user token's post
  * belongs to the person, but Slack also tags it with the OAuth app it went
@@ -905,7 +900,7 @@ function personalPostedAs(
   identity: SlackRestIdentity,
 ) {
   const userId = typeof message?.user === "string" && message.user ? message.user : identity.userId;
-  const profile = slackObject(message?.bot_profile);
+  const profile = recordOrUndefined(message?.bot_profile);
   const appName = typeof profile?.name === "string" && profile.name ? profile.name : undefined;
   const appId =
     typeof message?.app_id === "string" && message.app_id
@@ -938,7 +933,7 @@ function projectResult(
   identity: SlackRestIdentity,
 ): Record<string, unknown> {
   if (toolName === "slack_send_message") {
-    const message = slackObject(payload.message);
+    const message = recordOrUndefined(payload.message);
     // The app fields move to postedAs.sentThroughApp.
     const {
       bot_id: _botId,
@@ -960,7 +955,7 @@ function projectResult(
   ) {
     // The connected account's own posts, including ones sent through an app.
     result.messages = result.messages.map((entry) => {
-      const message = slackObject(entry);
+      const message = recordOrUndefined(entry);
       return message?.user === identity.userId ? { ...message, postedByYou: true } : entry;
     });
   }

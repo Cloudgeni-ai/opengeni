@@ -1,6 +1,7 @@
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 import { SessionAvatar } from "./bots";
+import { isRecord } from "./values";
 
 /**
  * The customizable sidebar (docs/sidebar-layout.md): a workspace default that
@@ -729,10 +730,6 @@ export const EMPTY_SIDEBAR_PERSONAL_CHANGES: StoredSidebarPersonalChanges = {
   added: [],
   order: {},
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 const SIDEBAR_LAYOUT_KEYS: ReadonlySet<string> = new Set(["version", "items", "options"]);
 const SIDEBAR_PERSONAL_KEYS: ReadonlySet<string> = new Set([

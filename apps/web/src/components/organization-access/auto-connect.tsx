@@ -56,6 +56,7 @@ import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { Section } from "@opengeni/react/ui/section";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import { urlHostOrText } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Organization settings > Connected agents > Auto-connect.
@@ -222,14 +223,6 @@ export function trustedIssuerState(issuer: McpTrustedIssuer): TrustedIssuerState
 
 function peopleLabel(count: number): string {
   return `${count} ${count === 1 ? "person" : "people"}`;
-}
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
 }
 
 /** A row's leading tile for an issuer, sized by the row. */
@@ -714,7 +707,9 @@ export function AutoConnectSetupPage({
         try {
           const created = await api.create({
             name:
-              provider === "other" ? hostOf(trimmedIssuer).slice(0, 80) : PROVIDERS[provider].label,
+              provider === "other"
+                ? urlHostOrText(trimmedIssuer).slice(0, 80)
+                : PROVIDERS[provider].label,
             provider,
             issuer: trimmedIssuer,
             ...(jwksUri.trim() ? { jwksUri: jwksUri.trim() } : {}),
@@ -1051,7 +1046,7 @@ function LoadedTrustedIssuerPage({
         leading={<TrustedIssuerTile provider={issuer.provider} />}
         title={issuer.name}
         chips={on ? undefined : <StatusBadge status="off" variant="outline" />}
-        meta={[providerKind(issuer.provider), hostOf(issuer.issuer)]}
+        meta={[providerKind(issuer.provider), urlHostOrText(issuer.issuer)]}
         actions={
           <MoreMenu label={`More for ${issuer.name}`}>
             <DropdownMenuItem

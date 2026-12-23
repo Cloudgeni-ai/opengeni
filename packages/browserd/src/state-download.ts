@@ -150,7 +150,7 @@ class BoundedByteCounter extends Transform {
   }
 }
 
-function canonicalTimestamp(value: string, label: string): Date {
+export function canonicalTimestamp(value: string, label: string): Date {
   if (typeof value !== "string") throw new Error(`${label} is invalid`);
   const parsed = new Date(value);
   if (!Number.isFinite(parsed.valueOf()) || parsed.toISOString() !== value) {

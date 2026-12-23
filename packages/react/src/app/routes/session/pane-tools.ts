@@ -1,4 +1,3 @@
-import { stableJson } from "@opengeni/contracts";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { pasteUploadsGate, usePasteChips } from "../../../hooks/use-file-attachments";
 import type { MachineView } from "../../../machines";
@@ -24,6 +23,7 @@ import {
 } from "../../lib/session-tools";
 import { useFollowUpRepositories } from "../../lib/use-follow-up-repositories";
 import type { SessionChatPaneProps } from "./pane-search";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** Files, repositories, tools and the machine a message is sent with. */
 export function usePaneTools({

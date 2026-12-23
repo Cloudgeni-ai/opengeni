@@ -1,5 +1,4 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { createHash } from "node:crypto";
 import type { z } from "zod";
 import type { OrganizationActionContext } from "../organization-mcp/caller";
 import {
@@ -13,7 +12,6 @@ import {
   errorMessage,
   failure,
   inWorkspace,
-  json,
   putTarget,
   stableUuid,
   tool,
@@ -30,6 +28,8 @@ import {
   AppWriteInput,
   AppsListInput,
 } from "./inputs";
+import { jsonDigest } from "../digests";
+import { json } from "../organization-mcp/results";
 
 export const appsList = tool({
   name: "apps_list",
@@ -130,10 +130,6 @@ function appUrl(context: OrganizationActionContext, workspaceId: string, id: str
   return new URL(`/workspaces/${workspaceId}/apps/${id}`, webOrigin(context)).href;
 }
 
-function digest(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
 /** The route refused a reused idempotency key. */
 /**
  * The route refused a derived key because this same save already used it with
@@ -232,14 +228,14 @@ async function appContent(
     return {
       ok: true,
       content: { html: args.html },
-      identity: digest(["html", args.html]),
+      identity: jsonDigest(["html", args.html]),
       entryHtml: args.html,
     };
   if (args.uploadId !== undefined)
     return {
       ok: true,
       content: { uploadId: args.uploadId },
-      identity: digest(["upload", args.uploadId]),
+      identity: jsonDigest(["upload", args.uploadId]),
     };
   const files = args.files ?? [];
   const entryPath = args.entry ?? "index.html";
@@ -255,7 +251,7 @@ async function appContent(
     if ((file.content === undefined) === (file.base64 === undefined))
       return { ok: false, result: failure(`Give content or base64 for ${file.path}.`) };
   }
-  const identity = digest(["files", entryPath, files]);
+  const identity = jsonDigest(["files", entryPath, files]);
   return {
     ok: true,
     content: { html: entry.content },
@@ -554,7 +550,7 @@ export const appSave = tool({
             workspaceId,
             callerKey(context),
             String(Math.floor(Date.now() / SAVE_RETRY_WINDOW_MS)),
-            digest([name, content.identity, args.requestedTools ?? null]),
+            jsonDigest([name, content.identity, args.requestedTools ?? null]),
           );
         const uploadRefused = await upload();
         if (uploadRefused) return uploadRefused;
@@ -601,7 +597,7 @@ export const appSave = tool({
             callerKey(context),
             targetId,
             base,
-            digest([args.name ?? null, content.identity, args.requestedTools ?? null]),
+            jsonDigest([args.name ?? null, content.identity, args.requestedTools ?? null]),
           );
         if (!callerChoseKey && content.entryHtml !== undefined) {
           const replay = await replayedVersion(

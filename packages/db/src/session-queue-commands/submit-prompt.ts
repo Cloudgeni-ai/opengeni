@@ -111,10 +111,10 @@ import {
   type SubmitHumanPromptResult,
   humanPromptCommandAction,
   loadSubmittedHumanPromptReplay,
-  mapSubmittedPromptEvent,
   mapSubmittedPromptTurn,
 } from "./submitted-prompt";
 import type { QueuedTurnRow, SessionEventInsertWithPayload } from "./types";
+import { mapEvent } from "../sessions/event-rows";
 
 /**
  * The sender's time zone is presentation context, not part of a prompt's
@@ -1519,7 +1519,7 @@ export async function submitHumanPromptInTransaction(
         : {}),
     },
   });
-  const events = eventRows.map(mapSubmittedPromptEvent);
+  const events = eventRows.map(mapEvent);
   const accepted = events.find((event) => event.id === acceptedEventId);
   if (!accepted) {
     throw new SessionControlInvariantError("Inserted user.message event is missing");

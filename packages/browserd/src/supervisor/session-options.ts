@@ -1,6 +1,5 @@
 import { InteractionControllerError } from "@opengeni/interaction";
 import { unavailable as workingRuntimeUnavailable } from "../working-runtime-journal";
-import { isUuid } from "./launch-failure";
 import { SHA256_PATTERN } from "./limits";
 import {
   eligibleWorkingRuntime,
@@ -15,6 +14,7 @@ import type {
   BrowserSupervisorTransport,
   ValidatedBrowserSupervisorSessionOptions,
 } from "./types";
+import { isUuid } from "@opengeni/contracts/values";
 
 /** Virtual WebAuthn needs the CDP WebAuthn domain and browser-level target
  * auto-attach: managed Chromium and remote Chromium providers have both. The

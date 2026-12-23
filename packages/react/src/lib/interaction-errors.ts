@@ -1,3 +1,4 @@
+import { errorMessage } from "@opengeni/contracts/values";
 import { OpenGeniApiError } from "@opengeni/sdk";
 import { interactionControlFailureFromError } from "@opengeni/sdk/interaction";
 
@@ -43,4 +44,14 @@ export function isSourcePlacementElsewhereError(
     error.details?.interactionResource === resource &&
     error.details?.interactionFailureCode === "source_placement_elsewhere"
   );
+}
+
+export function isAttachedChromeGenerationLossError(error: Error | null): boolean {
+  if (!error) return false;
+  return /placement instance changed|controller authority changed/i.test(error.message);
+}
+
+export function isPlacementGenerationLossError(cause: unknown): boolean {
+  const message = errorMessage(cause);
+  return /placement instance changed|controller authority changed/i.test(message);
 }

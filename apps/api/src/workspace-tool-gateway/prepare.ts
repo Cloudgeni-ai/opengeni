@@ -102,6 +102,7 @@ import {
 import { ToolReviewAuthNeededError, toolServerUnreachableError } from "./errors";
 import type { PreparedWorkspaceToolGateway, WorkspaceToolGatewayAuthorization } from "./types";
 import { allGatewayToolRefs } from "./tool-refs";
+import { workspaceToolGatewayIdentityKey } from "../workspace-tool-gateway-attestations";
 
 export async function prepareWorkspaceToolGateway(
   routeDeps: ApiRouteDeps,
@@ -1110,10 +1111,6 @@ export function workspaceToolGatewayDefinitionFilter(
     }
     return frozenIdentityKeys?.has(workspaceToolGatewayIdentityKey(definition.identity)) ?? true;
   };
-}
-
-function workspaceToolGatewayIdentityKey(identity: ToolGatewayIdentity): string {
-  return JSON.stringify([identity.serverId, identity.toolName]);
 }
 
 const FIRST_PARTY_GATEWAY_SERVER_IDS: ReadonlySet<string> = new Set(["opengeni", "files", "docs"]);

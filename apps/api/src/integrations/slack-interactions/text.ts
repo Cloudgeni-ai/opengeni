@@ -5,10 +5,10 @@ import type {
   SlackInteractionActionKind,
   SlackInteractionInboxEntry,
 } from "@opengeni/db";
-import { createHash } from "node:crypto";
 import type { ImportedSlackReactionImage } from "../../slack-reaction-files";
 import type { OpenGeniSlackBotClient } from "../slack-bot/client";
 import { slackTextAuthoredByInvoker } from "../slack-routing";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 export const MAX_SLACK_TEXT_CHARS = 3_500;
 
@@ -107,20 +107,6 @@ export function isDirectMessageShortcut(
   return entry.triggerKind === "message_shortcut" && entry.slackChannelId.startsWith("D");
 }
 
-export function deterministicUuid(value: string) {
-  const bytes = createHash("sha256").update(value).digest().subarray(0, 16);
-  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-export function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 export function boundedString(value: unknown, max: number): string | null {
   return typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= max
     ? value
@@ -139,6 +125,6 @@ export function boundedOutput(value: string, limit = MAX_SLACK_TEXT_CHARS) {
 }
 
 export function safePayloadText(payload: unknown, field: string) {
-  const value = record(payload)?.[field];
+  const value = recordOrNull(payload)?.[field];
   return typeof value === "string" ? boundedOutput(value) : "";
 }

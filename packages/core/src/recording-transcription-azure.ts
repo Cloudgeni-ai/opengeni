@@ -11,6 +11,7 @@ import {
   type RecordingTranscriptionRequestTiming,
   type RecordingTranscriptionResult,
 } from "./recording-transcription";
+import { transportFailure } from "./recording-transcription-failure";
 
 /**
  * Azure Speech's fast transcription API with Microsoft's MAI-Transcribe
@@ -224,20 +225,6 @@ function azureSpeechRequestId(response: Response): string | null {
     if (value) return value.slice(0, 128);
   }
   return null;
-}
-
-/** What the transport said when no answer came: its code (ECONNRESET) and message. */
-function transportFailure(error: unknown): { providerCode?: string; providerMessage?: string } {
-  if (!(error instanceof Error)) return {};
-  const code = (error as { code?: unknown }).code;
-  const cause = (error as { cause?: unknown }).cause;
-  const causeCode =
-    cause && typeof cause === "object" ? (cause as { code?: unknown }).code : undefined;
-  const transportCode = typeof code === "string" ? code : causeCode;
-  return {
-    ...(typeof transportCode === "string" && transportCode ? { providerCode: transportCode } : {}),
-    providerMessage: `${error.name}: ${error.message}`.slice(0, 2_000),
-  };
 }
 
 function azureSpeechAuthorization(

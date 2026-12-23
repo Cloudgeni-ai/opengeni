@@ -15,6 +15,7 @@ import {
   releaseImageName,
   releaseOciPrefixFromEnvironment,
 } from "./release-registry";
+import { requireExactKeys } from "./lib/strict-values";
 
 export const RELEASE_IMAGE_ROLES = [
   "api",
@@ -204,7 +205,7 @@ export function validateReleaseCandidateReceipt(
   },
 ): ReleaseCandidateReceipt {
   const receipt = object(value, "release candidate receipt");
-  exactKeys(
+  requireExactKeys(
     receipt,
     [
       "schemaVersion",
@@ -240,7 +241,7 @@ export function validateReleaseCandidateReceipt(
   const presentRoles = RELEASE_IMAGE_ROLES.filter(
     (role) => requiredRoles.includes(role) || Object.hasOwn(rawImages, role),
   );
-  exactKeys(rawImages, presentRoles, "release candidate images");
+  requireExactKeys(rawImages, presentRoles, "release candidate images");
   const inferredOciPrefix = inferReleaseOciPrefix(rawImages);
   const expectedImageNames = releaseImageNames(
     expected?.ociPrefix ? normalizeReleaseOciPrefix(expected.ociPrefix) : inferredOciPrefix,
@@ -248,7 +249,7 @@ export function validateReleaseCandidateReceipt(
   const imageDigests: Partial<Record<ReleaseImageRole, string>> = {};
   for (const role of presentRoles) {
     const image = object(rawImages[role], `release candidate image ${role}`);
-    exactKeys(image, ["name", "digest"], `release candidate image ${role}`);
+    requireExactKeys(image, ["name", "digest"], `release candidate image ${role}`);
     if (image.name !== expectedImageNames[role]) {
       throw new Error(`release candidate ${role} image must be ${expectedImageNames[role]}`);
     }
@@ -269,7 +270,7 @@ export function validateReleaseCandidateReceipt(
   });
 
   const aliases = object(receipt.aliases, "release candidate aliases");
-  exactKeys(aliases, ["migration"], "release candidate aliases");
+  requireExactKeys(aliases, ["migration"], "release candidate aliases");
   if (aliases.migration !== "api") {
     throw new Error("release candidate migration image must alias the API image");
   }
@@ -335,7 +336,7 @@ function normalizePackages(value: unknown): PublishablePackage[] {
   }
   const specs = value.map((item, index) => {
     const pkg = object(item, `release candidate packages[${index}]`);
-    exactKeys(pkg, ["name", "version"], `release candidate packages[${index}]`);
+    requireExactKeys(pkg, ["name", "version"], `release candidate packages[${index}]`);
     if (typeof pkg.name !== "string" || typeof pkg.version !== "string") {
       throw new Error(`release candidate packages[${index}] must contain name and version`);
     }
@@ -348,7 +349,7 @@ function normalizePackages(value: unknown): PublishablePackage[] {
 
 function normalizeChart(value: unknown): ReleaseChartCandidate {
   const chart = object(value, "release candidate chart");
-  exactKeys(chart, ["version", "bytesSha256", "artifact"], "release candidate chart");
+  requireExactKeys(chart, ["version", "bytesSha256", "artifact"], "release candidate chart");
   if (typeof chart.version !== "string" || !versionPattern.test(chart.version)) {
     throw new Error("release candidate chart version must be an exact semver version");
   }
@@ -378,18 +379,6 @@ function object(value: unknown, label: string): Record<string, unknown> {
     throw new Error(`${label} must be an object`);
   }
   return value as Record<string, unknown>;
-}
-
-function exactKeys(
-  value: Record<string, unknown>,
-  expected: readonly string[],
-  label: string,
-): void {
-  const actual = Object.keys(value).sort();
-  const canonical = [...expected].sort();
-  if (actual.length !== canonical.length || actual.some((key, index) => key !== canonical[index])) {
-    throw new Error(`${label} must contain exactly: ${canonical.join(", ")}`);
-  }
 }
 
 function parseJson<T>(label: string, value: string): T {

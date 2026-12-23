@@ -11,6 +11,7 @@ import {
   useEmbeddedBrowserInteraction,
 } from "../session-context";
 import { useInteractionInvalidation } from "./use-interaction-invalidation";
+import { isLiveBrowser, timestamp } from "../lib/interaction-sessions";
 
 export type UseBrowserSessionsOptions = EmbeddedBrowserInteractionClientOverride<ChatClient> & {
   /** Current agent/session relevance. Workspace peers remain in `sessions`. */
@@ -298,15 +299,6 @@ function sortBrowserSessions(sessions: readonly BrowserSession[]): BrowserSessio
       left.id.localeCompare(right.id)
     );
   });
-}
-
-function isLiveBrowser(session: BrowserSession): boolean {
-  return !["ending", "ended", "failed", "lost"].includes(session.lifecycle);
-}
-
-function timestamp(value: string): number {
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function mergeSession(

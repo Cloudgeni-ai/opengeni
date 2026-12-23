@@ -11,6 +11,8 @@ import {
 } from "@opengeni/db";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
+import { stringArgument, integerArgument } from "./lib/arguments";
+import { numberEnvironment } from "./lib/bench";
 
 type EventClass = "raw" | "semantic";
 type Topology = "same_session" | "same_workspace" | "multi_workspace";
@@ -574,19 +576,6 @@ function evaluateFailures(
   return failures;
 }
 
-function stringArgument(name: string): string | undefined {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? process.argv[index + 1] : undefined;
-}
-
-function integerArgument(name: string, fallback: number): number {
-  const value = stringArgument(name);
-  if (value === undefined) return fallback;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isSafeInteger(parsed)) throw new Error(`${name} must be an integer`);
-  return parsed;
-}
-
 function integerListArgument(name: string, fallback: number[]): number[] {
   const value = stringArgument(name);
   if (value === undefined) return fallback;
@@ -595,14 +584,6 @@ function integerListArgument(name: string, fallback: number[]): number[] {
     throw new Error(`${name} must be a comma-separated integer list`);
   }
   return [...new Set(parsed)].sort((left, right) => left - right);
-}
-
-function numberEnvironment(name: string, fallback: number): number {
-  const environmentValue = process.env[name];
-  if (!environmentValue) return fallback;
-  const parsed = Number(environmentValue);
-  if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`${name} must be positive`);
-  return parsed;
 }
 
 function rounded(value: number): number {

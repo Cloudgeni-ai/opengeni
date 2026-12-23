@@ -1,11 +1,6 @@
 import type { Settings } from "@opengeni/config";
-import {
-  SlackBotProviderError,
-  boundedSlackString,
-  nullableBoundedSlackString,
-  slackRecord,
-  slackString,
-} from "./api";
+import { SlackBotProviderError, boundedSlackString, nullableBoundedSlackString } from "./api";
+import { recordOrNull, stringOrEmpty } from "@opengeni/contracts/values";
 
 /** Bounded projection cap for one search result's content excerpt. */
 const MAX_SEARCH_CONTENT_CHARS = 2_000;
@@ -29,8 +24,8 @@ export function safeSlackWebUrl(
 }
 
 export function projectChannel(value: unknown) {
-  const channel = slackRecord(value);
-  const id = slackString(channel?.id);
+  const channel = recordOrNull(value);
+  const id = stringOrEmpty(channel?.id);
   if (!channel || !id) return null;
   return {
     id,
@@ -48,8 +43,8 @@ export function projectChannel(value: unknown) {
     contextTeamId: nullableBoundedSlackString(channel.context_team_id, 128),
     connectedTeamIds: slackStringArrayOrNull(channel.connected_team_ids, 128),
     sharedTeamIds: slackStringArrayOrNull(channel.shared_team_ids, 128),
-    topic: boundedSlackString(slackRecord(channel.topic)?.value, 1_024),
-    purpose: boundedSlackString(slackRecord(channel.purpose)?.value, 1_024),
+    topic: boundedSlackString(recordOrNull(channel.topic)?.value, 1_024),
+    purpose: boundedSlackString(recordOrNull(channel.purpose)?.value, 1_024),
     numMembers:
       typeof channel.num_members === "number" && Number.isSafeInteger(channel.num_members)
         ? channel.num_members
@@ -68,8 +63,8 @@ export function assertSlackPrivateTaskRecipient(
 }
 
 export function projectSlackTaskPolicyUser(value: unknown, installationTeamId: string) {
-  const user = slackRecord(value);
-  const id = slackString(user?.id);
+  const user = recordOrNull(value);
+  const id = stringOrEmpty(user?.id);
   const teamId = nullableBoundedSlackString(user?.team_id ?? user?.team, 128);
   if (!user || !id) return null;
   const guestFactsPresent =
@@ -107,9 +102,9 @@ function slackStringArrayOrNull(value: unknown, maxLength: number): string[] | n
  * dropped, and permalinks are kept only when they are https URLs.
  */
 export function projectSearchMessage(value: unknown) {
-  const message = slackRecord(value);
-  const channelId = slackString(message?.channel_id);
-  const ts = slackString(message?.message_ts);
+  const message = recordOrNull(value);
+  const channelId = stringOrEmpty(message?.channel_id);
+  const ts = stringOrEmpty(message?.message_ts);
   if (!message || !channelId || !ts) return null;
   return {
     channelId,
@@ -124,8 +119,8 @@ export function projectSearchMessage(value: unknown) {
 }
 
 export function projectSearchFile(value: unknown) {
-  const file = slackRecord(value);
-  const id = slackString(file?.file_id);
+  const file = recordOrNull(value);
+  const id = stringOrEmpty(file?.file_id);
   if (!file || !id) return null;
   return {
     id,
@@ -141,8 +136,8 @@ export function projectSearchFile(value: unknown) {
 }
 
 export function projectSearchChannel(value: unknown) {
-  const channel = slackRecord(value);
-  const name = slackString(channel?.name);
+  const channel = recordOrNull(value);
+  const name = stringOrEmpty(channel?.name);
   if (!channel || !name) return null;
   return {
     name: boundedSlackString(name, 256),
@@ -170,10 +165,10 @@ function safeSlackPermalink(value: unknown): string | null {
 }
 
 export function projectUser(value: unknown) {
-  const user = slackRecord(value);
-  const id = slackString(user?.id);
+  const user = recordOrNull(value);
+  const id = stringOrEmpty(user?.id);
   if (!user || !id) return null;
-  const profile = slackRecord(user.profile);
+  const profile = recordOrNull(user.profile);
   return {
     id,
     name: boundedSlackString(user.name, 256),

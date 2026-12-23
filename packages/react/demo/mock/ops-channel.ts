@@ -1,5 +1,6 @@
 import type { SessionEvent, SessionStatus } from "@opengeni/sdk";
-import { WORKER_SESSION_ID, WORKSPACE_ID, sleep } from "./fixtures";
+import { WORKER_SESSION_ID, WORKSPACE_ID } from "./fixtures";
+import { delay } from "@opengeni/contracts/values";
 
 export class SessionBus {
   readonly events: SessionEvent[] = [];
@@ -70,7 +71,7 @@ export async function streamText(
   const words = text.split(/(?<=\s)/);
   for (const word of words) {
     bus.append("agent.message.delta", { text: word }, turnId);
-    await sleep(delayMs);
+    await delay(delayMs);
   }
   bus.append("agent.message.completed", { text }, turnId);
 }
@@ -92,7 +93,7 @@ export async function runOpsChannelScript(bus: SessionBus): Promise<void> {
   bus.append("user.message", {
     text: "Set up a staging environment for the api service, then run a drift check on prod.",
   });
-  await sleep(500);
+  await delay(500);
   bus.setStatus("running");
   const turn = "turn-script-1";
 
@@ -103,14 +104,14 @@ export async function runOpsChannelScript(bus: SessionBus): Promise<void> {
     },
     turn,
   );
-  await sleep(900);
+  await delay(900);
 
   bus.append(
     "agent.toolCall.created",
     { id: "call-1", name: "sessions_list", arguments: { limit: 10 } },
     turn,
   );
-  await sleep(700);
+  await delay(700);
   bus.append(
     "agent.toolCall.output",
     {
@@ -126,14 +127,14 @@ export async function runOpsChannelScript(bus: SessionBus): Promise<void> {
     },
     turn,
   );
-  await sleep(400);
+  await delay(400);
 
   await streamText(
     bus,
     turn,
     "Nothing conflicting is running. I'll spawn a worker to stand up staging for the api service — it gets the workspace environment with your cloud credentials; I'll keep narrating its progress here.",
   );
-  await sleep(500);
+  await delay(500);
 
   bus.append(
     "agent.toolCall.created",
@@ -148,7 +149,7 @@ export async function runOpsChannelScript(bus: SessionBus): Promise<void> {
     },
     turn,
   );
-  await sleep(1300);
+  await delay(1300);
   bus.append(
     "agent.toolCall.output",
     {
@@ -168,14 +169,14 @@ export async function runOpsChannelScript(bus: SessionBus): Promise<void> {
     },
     turn,
   );
-  await sleep(400);
+  await delay(400);
 
   bus.append(
     "sandbox.operation.started",
     { name: "prepare", command: "git clone github.com/acme/api" },
     turn,
   );
-  await sleep(900);
+  await delay(900);
   bus.append("sandbox.operation.completed", { name: "prepare" }, turn);
 
   bus.append(
@@ -192,21 +193,21 @@ export async function runOpsChannelScript(bus: SessionBus): Promise<void> {
     turn,
     "Worker is up and cloning the repo. For the drift check I'm triggering the existing scheduled drift task against prod rather than spawning a second worker — it already has the read-only credentials.",
   );
-  await sleep(400);
+  await delay(400);
 
   bus.append(
     "goal.set",
     { goal: { text: "Staging live for api + prod drift report delivered" } },
     turn,
   );
-  await sleep(700);
+  await delay(700);
 
   await streamText(
     bus,
     turn,
     "I'll report back when the worker has staging reachable. If the drift check finds anything that needs a decision (destructive changes, spend), I'll ask you here first.",
   );
-  await sleep(600);
+  await delay(600);
 
   // A rich, formatted status report — exercises the full markdown surface
   // (headings, emphasis, lists incl. nested + task lists, inline + fenced

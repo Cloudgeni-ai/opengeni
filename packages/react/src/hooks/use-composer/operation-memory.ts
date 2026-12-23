@@ -7,6 +7,7 @@ import type {
 import type { ComposerDraftShadow, ContextSnapshot } from "./draft-shadow";
 import { notifyComposerSends } from "./send-notifications";
 import type { ComposerHostAttachment, UseComposerOptions } from "./types";
+import { browserSessionStorage } from "../../lib/browser-storage";
 
 export type PendingComposerOperation = ComposerHostAttachment &
   ContextSnapshot & {
@@ -141,7 +142,7 @@ const composerMemoryWithoutStorage: ComposerOperationMemory = {
 };
 
 export function composerOperationMemory(): ComposerOperationMemory {
-  const storage = pendingComposerStorage();
+  const storage = browserSessionStorage();
   if (!storage) return composerMemoryWithoutStorage;
   let memory = composerMemoryByStorage.get(storage);
   if (!memory) {
@@ -156,18 +157,6 @@ export function pendingComposerOperationKey(
   sessionId: string | null | undefined,
 ): string | null {
   return sessionId ? `${workspaceId}\u0000${sessionId}` : null;
-}
-
-type ComposerStorage = Storage & {
-  confirmItem?(key: string, value: string): Promise<boolean>;
-};
-
-export function pendingComposerStorage(): ComposerStorage | null {
-  try {
-    return typeof window === "undefined" ? null : window.sessionStorage;
-  } catch {
-    return null;
-  }
 }
 
 // Only the initial foreground gesture may request optional context. The base
@@ -230,7 +219,7 @@ export function forgetAllComposerOperations(): void {
     memory.sends.clear();
   }
   notifyComposerSends();
-  const storage = pendingComposerStorage();
+  const storage = browserSessionStorage();
   if (!storage) return;
   try {
     const keys: string[] = [];

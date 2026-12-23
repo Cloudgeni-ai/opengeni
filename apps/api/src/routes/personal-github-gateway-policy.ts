@@ -34,6 +34,7 @@ import {
   refRewriteFollowsPolicy,
   type GitHubGatewayAction,
 } from "../integrations/github-gateway-requests";
+import { capitalized } from "@opengeni/contracts/values";
 
 /** The policy actions of `gh` and Git requests are the `github_personal` tools' own. */
 export const PERSONAL_GITHUB_POLICY_SERVER_ID = "github_personal";
@@ -578,7 +579,7 @@ export async function inspectPersonalGitHubPush(input: {
     ...forced.map((command) => `force-push ${refLabel(command.ref)}`),
     ...ordinary.map((command) => `push ${refLabel(command.ref)}`),
   ];
-  const title = `${capitalize(parts.join(", "))} on ${input.repositoryFullName}`.slice(0, 240);
+  const title = `${capitalized(parts.join(", "))} on ${input.repositoryFullName}`.slice(0, 240);
   const sensitive = [...deletions, ...forced].some(
     (command) => !refRewriteFollowsPolicy(command.ref, input.defaultBranch ?? null),
   );
@@ -644,10 +645,6 @@ export async function inspectPersonalGitHubPush(input: {
       },
     ),
   };
-}
-
-function capitalize(value: string): string {
-  return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
 async function isFastForward(

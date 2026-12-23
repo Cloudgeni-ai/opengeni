@@ -11,11 +11,6 @@ export type SiteDataChangeFact = {
   recordIds?: string[];
 };
 
-/** Stored JSON (jsonb keeps keys in one order), compared by value. */
-export function sameJson(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
 /** Who wrote, coarsely: never the principal itself. */
 export function siteDataActorKind(
   caller: Pick<SiteDataCaller, "principal" | "actor" | "guest">,

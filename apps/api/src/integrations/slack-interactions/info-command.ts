@@ -13,11 +13,11 @@ import {
   NO_SLACK_AGENTS,
   loadSlackAgentsForConnection,
 } from "../slack-agents";
-import { escapeSlackMrkdwn } from "../slack-app-home";
 import type { SlackMessageBlock } from "../slack-bot/messages";
 import type { NormalizedSlackInteraction } from "./events";
 import { linkUrl, slackAutomationsUrl, slackWorkspaceUrl } from "./links";
 import { slackTaskFirstPartyMcpTools } from "./session-policy";
+import { escapeXmlText } from "@opengeni/contracts/values";
 
 export function isSlackInfoCommand(text: string): boolean {
   return text.trim().toLowerCase() === "info";
@@ -94,7 +94,7 @@ export async function slackInfoCommandResponse(
   const workspaceUrl = slackWorkspaceUrl(deps, installation.workspaceId);
   const workspaceName = (workspace?.name ?? "").trim().slice(0, 120);
   const destination = workspaceName
-    ? `the *${escapeSlackMrkdwn(workspaceName)}* workspace`
+    ? `the *${escapeXmlText(workspaceName)}* workspace`
     : "your Opengeni workspace";
   const lines = [
     "*Working with Opengeni in Slack*",
@@ -166,7 +166,7 @@ async function slackInfoAgentLines(
     "*Agents you can ask*",
     ...agents.map(
       (agent) =>
-        `• *${escapeSlackMrkdwn(agent.name)}:* ${escapeSlackMrkdwn(agent.description)} \`${escapeSlackMrkdwn(slackAgentCallText(agent.name))}\``,
+        `• *${escapeXmlText(agent.name)}:* ${escapeXmlText(agent.description)} \`${escapeXmlText(slackAgentCallText(agent.name))}\``,
     ),
   ];
 }

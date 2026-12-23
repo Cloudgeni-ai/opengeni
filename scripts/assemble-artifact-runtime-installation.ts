@@ -1,19 +1,9 @@
 #!/usr/bin/env bun
 
 import { createHash } from "node:crypto";
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 
 import {
   ARTIFACT_KERNEL_BUILD_RECEIPT,
@@ -36,7 +26,9 @@ import {
   type VerifiedArtifactRuntimeLocation,
 } from "../packages/artifact-tool/src/runtime-cli";
 import { renderArtifactSkillFacadeBootstrap } from "./materialize-artifact-kernel-packages";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, equalBytes, sameJson } from "@opengeni/contracts/values";
+import { prefixedDigest } from "./lib/digests";
+import { rejectSymlinkIfPresent, rejectBroadOutput, requireAbsolute } from "./lib/output-paths";
 
 const RELEASE_MANIFEST = "artifact-runtime-release-manifest.json";
 const PACKAGE_MANIFEST = "artifact-kernel-manifest.json";
@@ -84,7 +76,7 @@ export async function assembleArtifactRuntimeInstallation(
   const release = validateCompleteArtifactRuntimeReleaseManifest(
     parseJson(releaseBytes, "release manifest"),
   );
-  if (!sameBytes(releaseBytes, canonicalArtifactRuntimeReleaseManifestBytes(release))) {
+  if (!equalBytes(releaseBytes, canonicalArtifactRuntimeReleaseManifestBytes(release))) {
     throw integrity("Release manifest is not canonical");
   }
   const releasedKernel = release.targets.find(({ target }) => target === options.target);
@@ -122,7 +114,7 @@ export async function assembleArtifactRuntimeInstallation(
     parseJson(packageManifestBytes, "kernel package manifest"),
     options.target,
   );
-  if (!sameBytes(packageManifestBytes, canonicalJsonBytes(packageManifest))) {
+  if (!equalBytes(packageManifestBytes, canonicalJsonBytes(packageManifest))) {
     throw integrity("Kernel package manifest is not canonical");
   }
   if (!sameJson(packageManifest, releasedKernel)) {
@@ -140,7 +132,7 @@ export async function assembleArtifactRuntimeInstallation(
     parseJson(receiptBytes, "kernel build receipt"),
     options.target,
   );
-  if (!sameBytes(receiptBytes, canonicalArtifactKernelBuildReceiptBytes(receipt))) {
+  if (!equalBytes(receiptBytes, canonicalArtifactKernelBuildReceiptBytes(receipt))) {
     throw integrity("Kernel build receipt is not canonical");
   }
   if (
@@ -242,7 +234,7 @@ async function verifiedPackageFile(
     MAX_RUNTIME_FILE_BYTES,
     `kernel runtime file ${descriptor.path}`,
   );
-  if (bytes.byteLength !== descriptor.bytes || sha256(bytes) !== descriptor.sha256) {
+  if (bytes.byteLength !== descriptor.bytes || prefixedDigest(bytes) !== descriptor.sha256) {
     throw integrity(`Kernel runtime file ${descriptor.path} differs from its package manifest`);
   }
   return bytes;
@@ -372,43 +364,11 @@ function canonicalJsonBytes(value: unknown): Uint8Array {
 }
 
 function fileDescriptor(path: string, bytes: Uint8Array) {
-  return { path, bytes: bytes.byteLength, sha256: sha256(bytes) } as const;
-}
-
-function sha256(bytes: Uint8Array): `sha256:${string}` {
-  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  return { path, bytes: bytes.byteLength, sha256: prefixedDigest(bytes) } as const;
 }
 
 function comparePath(left: Readonly<{ path: string }>, right: Readonly<{ path: string }>): number {
   return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
-}
-
-function sameJson(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
-  return left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index]);
-}
-
-function requireAbsolute(path: string, name: string): void {
-  if (!isAbsolute(path)) throw new TypeError(`${name} must be absolute`);
-}
-
-function rejectBroadOutput(path: string): void {
-  const normalized = resolve(path);
-  if (normalized === resolve("/") || normalized === dirname(normalized)) {
-    throw new TypeError("outputRoot is too broad");
-  }
-}
-
-async function rejectSymlinkIfPresent(path: string): Promise<void> {
-  try {
-    if ((await lstat(path)).isSymbolicLink())
-      throw new TypeError("outputRoot must not be a symlink");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
 }
 
 function integrity(message: string): ArtifactRuntimeError {

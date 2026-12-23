@@ -24,6 +24,7 @@ import {
 import { readResponseTextBounded } from "@opengeni/network";
 import { HTTPException } from "hono/http-exception";
 import JSONBig from "json-bigint";
+import { cancelResponse } from "../http-responses";
 
 const GITHUB_API_VERSION = "2022-11-28";
 const GITHUB_REQUEST_TIMEOUT_MS = 10_000;
@@ -896,8 +897,4 @@ function requiredProviderString(value: unknown, maxLength: number): string {
     throw new PersonalGitHubRepositoryProviderError("invalid_provider_response");
   }
   return value;
-}
-
-async function cancelResponse(response: Response): Promise<void> {
-  await response.body?.cancel().catch(() => undefined);
 }

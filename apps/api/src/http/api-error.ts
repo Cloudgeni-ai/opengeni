@@ -37,6 +37,7 @@ import {
 import { InferenceRegionRestrictedError } from "@opengeni/runtime/model-call";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { HTTPException } from "hono/http-exception";
+import { decodedUriComponent } from "@opengeni/contracts/values";
 
 type ApiHttpErrorOptions = {
   code: ErrorCode;
@@ -96,7 +97,7 @@ export function sessionMissingHttpError(
   const url = new URL(requestUrl);
   const sessionId = error.sessionId.toLowerCase();
   const named = [
-    ...url.pathname.split("/").map(decodeURIComponentSafe),
+    ...url.pathname.split("/").map(decodedUriComponent),
     ...url.searchParams.values(),
   ].some((value) => value.toLowerCase() === sessionId);
   if (named) {
@@ -115,14 +116,6 @@ export function sessionMissingHttpError(
     retryable: read,
     outcomeUnknown: !read,
   });
-}
-
-function decodeURIComponentSafe(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 }
 
 /** A missing permission keeps its plain sentence and names the permission in `details`. */

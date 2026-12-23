@@ -30,6 +30,7 @@ export * from "./recordings/browser-recorder";
 export * from "./recordings/chunk-stores";
 export * from "./recordings/client";
 export * from "./recordings/images";
+export { sha256Hex } from "@opengeni/contracts/values";
 export * from "./recordings/recorder-types";
 export * from "./recordings/system-audio";
 export * from "./recordings/upload-types";

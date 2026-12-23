@@ -38,12 +38,13 @@ import { hasPermission, type ApiRouteDeps } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 
 import { requireUsableSessionAvatar } from "../routes/session-avatar";
-import { createSlackAgent, slackAgentDeterministicUuid } from "./slack-agent-create";
+import { createSlackAgent } from "./slack-agent-create";
 import { loadSlackAgentsForConnection, slackAgentCallText } from "./slack-agents";
-import { escapeSlackMrkdwn } from "./slack-app-home";
 import { createOpenGeniSlackBotInteractionClient } from "./slack-bot/create-client";
 import { type SlackMessageBlock } from "./slack-bot/messages";
 import { sessionAvatarImageUrl } from "./session-avatar-image";
+import { escapeXmlText } from "@opengeni/contracts/values";
+import { deterministicUuid } from "../digests";
 
 export const SLACK_AGENT_PROPOSAL_CREATE_ACTION_ID = "opengeni.agent_proposal.create";
 export const SLACK_AGENT_PROPOSAL_CANCEL_ACTION_ID = "opengeni.agent_proposal.cancel";
@@ -93,7 +94,7 @@ function headline(view: SlackAgentProposalCardView, title: string): SlackMessage
   return {
     type: "section",
     block_id: "opengeni_agent_proposal_head",
-    text: { type: "mrkdwn", text: `${title}\n${escapeSlackMrkdwn(view.description)}` },
+    text: { type: "mrkdwn", text: `${title}\n${escapeXmlText(view.description)}` },
     ...(view.iconUrl
       ? { accessory: { type: "image" as const, image_url: view.iconUrl, alt_text: view.name } }
       : {}),
@@ -105,8 +106,8 @@ export function buildSlackAgentProposalCard(view: SlackAgentProposalCardView): {
   text: string;
   blocks: SlackMessageBlock[];
 } {
-  const name = escapeSlackMrkdwn(view.name);
-  const workspace = escapeSlackMrkdwn(view.workspaceName);
+  const name = escapeXmlText(view.name);
+  const workspace = escapeXmlText(view.workspaceName);
   const instructions = view.instructions.trim();
   return {
     text: `New agent: ${view.name}`,
@@ -119,7 +120,7 @@ export function buildSlackAgentProposalCard(view: SlackAgentProposalCardView): {
               block_id: "opengeni_agent_proposal_instructions",
               text: {
                 type: "mrkdwn" as const,
-                text: `*Instructions*\n${escapeSlackMrkdwn(boundedChars(instructions, CARD_INSTRUCTIONS_MAX_CHARS))}`,
+                text: `*Instructions*\n${escapeXmlText(boundedChars(instructions, CARD_INSTRUCTIONS_MAX_CHARS))}`,
               },
             },
           ]
@@ -167,7 +168,7 @@ export function buildSlackAgentProposalSettledCard(
         bySlackUserId: string | null;
       },
 ): { text: string; blocks: SlackMessageBlock[] } {
-  const name = escapeSlackMrkdwn(view.name);
+  const name = escapeXmlText(view.name);
   const by = outcome.bySlackUserId ? ` by <@${outcome.bySlackUserId}>` : "";
   if (outcome.kind === "cancelled") {
     return {
@@ -197,7 +198,7 @@ export function buildSlackAgentProposalSettledCard(
         elements: [
           {
             type: "mrkdwn",
-            text: `Ask it with ${call} · Works in *${escapeSlackMrkdwn(view.workspaceName)}* · Created${by}`,
+            text: `Ask it with ${call} · Works in *${escapeXmlText(view.workspaceName)}* · Created${by}`,
           },
         ],
       },
@@ -344,7 +345,7 @@ export async function proposeSlackAgentFromChat(
     proposedBySlackUserId: interaction.lastInboundSlackUserId ?? interaction.initiatingSlackUserId,
     slackChannelId: interaction.slackChannelId,
     slackThreadTs: interaction.slackThreadTs,
-    messageOperationId: slackAgentDeterministicUuid(`slack-agent-proposal:${proposalId}`),
+    messageOperationId: deterministicUuid(`slack-agent-proposal:${proposalId}`),
     name: request.data.name,
     nameKey,
     description: request.data.description,
@@ -444,9 +445,7 @@ export async function handleSlackAgentProposalAction(
       bySlackUserId: settled.decidedBySlackUserId,
     });
     await client.updateMessage({
-      operationId: slackAgentDeterministicUuid(
-        `slack-agent-proposal-card:${proposal.id}:${outcome}`,
-      ),
+      operationId: deterministicUuid(`slack-agent-proposal-card:${proposal.id}:${outcome}`),
       channelId: entry.slackChannelId,
       timestamp: entry.slackMessageTs,
       text: card.text,
@@ -455,7 +454,7 @@ export async function handleSlackAgentProposalAction(
   };
   const tellPrivately = async (reason: string, text: string): Promise<void> => {
     await client.postMessage({
-      operationId: slackAgentDeterministicUuid(
+      operationId: deterministicUuid(
         `slack-agent-proposal-reply:${proposal.id}:${entry.id}:${reason}`,
       ),
       userId: entry.slackUserId,

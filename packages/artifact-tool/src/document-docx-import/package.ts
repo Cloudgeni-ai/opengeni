@@ -9,7 +9,6 @@ import {
   type DocxImportLimits,
 } from "./contract";
 import { assertAllowedAttributes, assertAllowedContentChildren } from "./unsupported";
-import { compareStrings } from "./values";
 import {
   type XmlElement,
   assertExactAttributes,
@@ -26,6 +25,7 @@ import {
   requiredExactAttribute,
   singletonChild,
 } from "./xml";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 export const WORD_RELATIONSHIP_BASE =
   "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
@@ -750,9 +750,9 @@ export function compareOpaqueRelationships(
   right: DocumentOpaqueRelationship,
 ): number {
   return (
-    compareStrings(left.sourcePart, right.sourcePart) ||
-    compareStrings(left.type, right.type) ||
-    compareStrings(left.targetPart, right.targetPart)
+    compareCodeUnits(left.sourcePart, right.sourcePart) ||
+    compareCodeUnits(left.type, right.type) ||
+    compareCodeUnits(left.targetPart, right.targetPart)
   );
 }
 
@@ -761,7 +761,7 @@ export function compareOpaqueContentTypes(
   right: DocumentOpaqueContentType,
 ): number {
   return (
-    compareStrings(left.partName, right.partName) ||
-    compareStrings(left.contentType, right.contentType)
+    compareCodeUnits(left.partName, right.partName) ||
+    compareCodeUnits(left.contentType, right.contentType)
   );
 }

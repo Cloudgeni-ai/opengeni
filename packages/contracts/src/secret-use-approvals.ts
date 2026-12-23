@@ -18,6 +18,7 @@ import { z } from "zod";
 import type { RequestHumanInputToolInput } from "./sessions/human-input";
 import type { SecretUseSurface } from "./secret-resolution";
 import { secretUseApprovalQuestionId } from "./secret-use-approval-question";
+import { clip } from "./values";
 
 export {
   SECRET_USE_APPROVAL_QUESTION_PREFIX,
@@ -87,10 +88,6 @@ export function describeSecretUseApprovalTargets(
 export function describeSecretUseApprovalWhere(view: SecretUseApprovalRequestView): string {
   const destination = view.destination?.trim() || null;
   return (SURFACE_PHRASES[view.surface] ?? (() => `with ${view.toolName}`))(destination);
-}
-
-function clip(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
 
 /**

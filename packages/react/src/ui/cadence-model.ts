@@ -10,6 +10,7 @@ import {
   type OpenGeniMessageKey,
   type OpenGeniText,
 } from "../messages/runtime";
+import { pad } from "../lib/two-digits";
 
 /* ============================================================================
    1. Cadence logic
@@ -296,10 +297,6 @@ export function timeZoneLabels(
 }
 
 /* ---------------------------------------------------------------- times */
-
-export function pad(value: number): string {
-  return String(value).padStart(2, "0");
-}
 
 /** Strict "HH:MM" (24 hour). */
 export function parseTime(value: string): { hour: number; minute: number } | null {

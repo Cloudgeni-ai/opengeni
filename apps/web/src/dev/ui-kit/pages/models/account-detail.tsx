@@ -58,11 +58,11 @@ import {
   updateAccount,
   updateGateway,
   useModels,
-  wait,
   type CodexAccount,
   type GatewayId,
   type Scope,
 } from "./state";
+import { delay } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    The account detail: one place for everything about one model account. It is
@@ -380,7 +380,7 @@ function UsageSection({ account }: { account: CodexAccount }) {
         }
         onRefresh={async () => {
           setRefreshing(true);
-          await wait(1100);
+          await delay(1100);
           setData((value) =>
             updateAccount(value, account.scope, account.id, { checkedAt: KIT_NOW }),
           );
@@ -405,7 +405,7 @@ function SettingsSection({ account }: { account: CodexAccount }) {
     message: string,
   ): Promise<void> => {
     setPending(key);
-    await wait(700);
+    await delay(700);
     patch();
     setPending(null);
     toast.success(message);

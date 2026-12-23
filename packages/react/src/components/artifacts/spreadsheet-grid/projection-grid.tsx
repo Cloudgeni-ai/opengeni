@@ -43,7 +43,6 @@ import {
   MAX_CLIPBOARD_CELLS,
   cellName,
   cellStyle,
-  columnName,
   escapeSpreadsheetClipboardField,
   isCellSelected,
   normalizeSelection,
@@ -57,6 +56,7 @@ import type {
   SpreadsheetSelection,
   SpreadsheetViewport,
 } from "./types";
+import { columnName } from "./column-name";
 
 const ROW_HEADER_WIDTH = 48;
 

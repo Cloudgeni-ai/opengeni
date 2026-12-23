@@ -41,6 +41,7 @@ import {
   legacyUnreadableWindowError,
 } from "../../http/interaction-control-error";
 import { activeRouteUnavailableError } from "../interaction-placement-message";
+import { isUuidString } from "@opengeni/contracts/values";
 
 export type ComputerPlacement = {
   placement: InteractionPlacement;
@@ -144,7 +145,7 @@ export async function authorizeSourceSession(
 
 export function requireUuidParam(context: Context, name: string): string {
   const value = context.req.param(name) ?? "";
-  if (!isUuid(value)) throw new HTTPException(404, { message: "ComputerSession not found" });
+  if (!isUuidString(value)) throw new HTTPException(404, { message: "ComputerSession not found" });
   return value;
 }
 
@@ -218,11 +219,4 @@ export function computerRouteError(
     message: "ComputerSession request failed",
     cause: error,
   });
-}
-
-function isUuid(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)
-  );
 }

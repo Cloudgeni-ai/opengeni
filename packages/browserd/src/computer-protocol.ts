@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { COMPUTER_CONTROL_WEBSOCKET_PROTOCOL } from "@opengeni/contracts";
 import type { ComputerImageFrame } from "./computer-media";
 import { BROWSER_MEDIA_MAX_BYTES, assertImageDimensions, imageDimensions } from "./media";
-import { BROWSER_CONTROL_MAX_FRAME_HEADER_BYTES } from "./protocol";
-import { isRecord } from "@opengeni/contracts/values";
+import { BROWSER_CONTROL_MAX_FRAME_HEADER_BYTES, stringBound } from "./protocol";
+import { isRecord, isUuid } from "@opengeni/contracts/values";
 
 export { COMPUTER_CONTROL_WEBSOCKET_PROTOCOL };
 
@@ -190,14 +190,4 @@ function validateComputerImageFrame(frame: ComputerImageFrame): ComputerImageFra
 function withoutDigest(metadata: ComputerFrameMetadata): Omit<ComputerImageFrame, "data"> {
   const { sha256: _sha256, ...frame } = metadata;
   return frame;
-}
-
-function stringBound(key: string): number {
-  if (key === "targetId") return 512;
-  if (key === "capturedAt") return 128;
-  return 256;
-}
-
-function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
 }

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { stableJson } from "@opengeni/contracts";
 import type { ConnectionUseAttribution } from "@opengeni/contracts/connection-authority";
 import type { ResolveConnectionCredentialInput } from "@opengeni/db";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** Metadata only. Callers must obtain authority from a current live fence.
  * This equality key is never authorization and never replaces physical-use checks. */

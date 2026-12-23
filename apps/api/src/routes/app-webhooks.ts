@@ -1,4 +1,3 @@
-import { SITE_FRAME_HEADER } from "@opengeni/contracts/site-session-http";
 import { APP_WEBHOOK_BODY_MAX_BYTES, type Permission } from "@opengeni/contracts";
 import { requireAccessGrant, type ApiRouteDeps } from "@opengeni/core";
 import { SiteDataError } from "@opengeni/db";
@@ -13,32 +12,10 @@ import {
   updateAppWebhook,
 } from "../app-webhooks/service";
 import { readBoundedRawBody } from "../http/request-body";
-import type { SiteDataSurface } from "../site-data/service";
-import { siteDataHttpError } from "./site-data";
+import { siteDataHttpError, surface, run } from "./site-data";
+import { param } from "./app-sync";
 
 const Id = z.string().uuid();
-
-async function run<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (error) {
-    if (error instanceof SiteDataError) throw siteDataHttpError(error);
-    throw error;
-  }
-}
-
-function param(context: Context, name: string, what: string): string {
-  const parsed = Id.safeParse(context.req.param(name));
-  if (!parsed.success) throw siteDataHttpError(new SiteDataError("not_found", `${what} not found`));
-  return parsed.data;
-}
-
-function surface(context: Context): SiteDataSurface {
-  const frame = context.req.header("x-opengeni-site-id");
-  const marked = context.req.header(SITE_FRAME_HEADER) !== undefined;
-  if (!frame && !marked) return {};
-  return { frameSiteId: frame ?? "" };
-}
 
 /**
  * Webhooks into apps (docs/app-webhooks.md) and notifications from apps.

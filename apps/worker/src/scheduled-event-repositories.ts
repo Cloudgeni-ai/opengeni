@@ -21,7 +21,6 @@
 import type { Settings } from "@opengeni/config";
 import {
   defaultRepositoryMountPath,
-  stableJson,
   type InboundEvent,
   type RepositoryResourceRef,
   type Session,
@@ -49,6 +48,7 @@ import {
   createGitHubAppInstallationRepositoryLookup,
   type GitHubAppInstallationRepositoryLookup,
 } from "@opengeni/github";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** At most this many repositories per run, for an occurrence that coalesced several events. */
 export const SCHEDULED_EVENT_REPOSITORY_LIMIT = 5;

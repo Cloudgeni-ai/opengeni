@@ -12,6 +12,7 @@ import {
   useEmbeddedBrowserInteraction,
 } from "../session-context";
 import { useInteractionInvalidation } from "./use-interaction-invalidation";
+import { asError } from "@opengeni/contracts/values";
 
 export type UseNetworkRoutesOptions = EmbeddedBrowserInteractionClientOverride<ChatClient> & {
   enabled?: boolean | undefined;
@@ -206,10 +207,6 @@ function sortRoutes(routes: readonly NetworkRoute[]): NetworkRoute[] {
       Number(left.status === "archived") - Number(right.status === "archived") ||
       left.name.localeCompare(right.name),
   );
-}
-
-function asError(cause: unknown): Error {
-  return cause instanceof Error ? cause : new Error(String(cause));
 }
 
 export type NetworkRoutesClient = EmbeddedBrowserInteractionClientLike<ChatClient>;

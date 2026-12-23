@@ -6,6 +6,7 @@ import {
   type RecordingProcess,
 } from "@opengeni/runtime";
 import { createObjectStorage } from "@opengeni/storage";
+import { shellQuote } from "@opengeni/contracts/values";
 
 if (process.env.OPENGENI_RECORDING_UPLOAD_PROFILE !== "1") {
   throw new Error("Set OPENGENI_RECORDING_UPLOAD_PROFILE=1 to authorize the temporary storage PUT");
@@ -110,10 +111,6 @@ async function cgroupMemoryMiB(): Promise<number> {
   const bytes = Number(raw.trim());
   if (!Number.isFinite(bytes)) throw new Error(`Invalid cgroup memory.current value: ${raw}`);
   return bytes / MIB;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 function positiveInteger(name: string, fallback: number): number {

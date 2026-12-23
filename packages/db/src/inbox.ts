@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 import { anyOf } from "./sql-arrays";
 import * as schema from "./schema";
+import { isoTimestamp } from "./column-values";
 
 // The inbox (0655). Session events open and close items in the event writer's
 // transaction; these owner-run functions read them and record the person's own
@@ -86,12 +87,8 @@ type InboxItemRecord = {
   sender_label: string | null;
 };
 
-function iso(value: Date | string): string {
-  return new Date(value).toISOString();
-}
-
 function isoOrNull(value: Date | string | null): string | null {
-  return value === null ? null : iso(value);
+  return value === null ? null : isoTimestamp(value);
 }
 
 function choicesOf(value: unknown): Array<{ id: string; label: string }> {
@@ -224,8 +221,8 @@ function inboxRowOf(row: InboxItemRecord): Omit<InboxItemRow, "sessionId" | "lin
     status: row.status,
     unread: row.unread,
     snoozedUntil: isoOrNull(row.snoozed_until),
-    createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at),
+    createdAt: isoTimestamp(row.created_at),
+    updatedAt: isoTimestamp(row.updated_at),
     resolvedAt: isoOrNull(row.resolved_at),
     sender: row.sender_subject_id
       ? { subjectId: row.sender_subject_id, label: row.sender_label ?? "A teammate" }

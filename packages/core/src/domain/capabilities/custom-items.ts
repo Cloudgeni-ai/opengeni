@@ -27,9 +27,10 @@ import {
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { buildCapabilityCatalog, requireCatalogItem } from "./catalog";
-import { shortHash, slugify, uniqueTags } from "./catalog-values";
+import { slugify, uniqueTags } from "./catalog-values";
 import { requireMemberIntegrationSetupAllowed } from "./enable";
 import { nativeConnectionCapabilityRecommendations } from "./recommendations";
+import { shortTextHash } from "@opengeni/contracts/values";
 
 export async function createCatalogItem(input: {
   db: Database;
@@ -373,7 +374,7 @@ function generatedCapabilityId(payload: CreateCapabilityCatalogItemRequest): str
     payload.name,
     payload.endpointUrl ?? payload.installUrl ?? payload.homepageUrl ?? "",
   ].join(":");
-  return `${payload.kind}:${slugify(payload.name)}-${shortHash(source)}`;
+  return `${payload.kind}:${slugify(payload.name)}-${shortTextHash(source)}`;
 }
 
 /**
@@ -385,5 +386,5 @@ export function organizationCustomCapabilityId(definition: {
   name: string;
   endpointUrl: string;
 }): string {
-  return `mcp:organization-${slugify(definition.name)}-${shortHash(`organization:mcp:${definition.name}:${definition.endpointUrl}`)}`;
+  return `mcp:organization-${slugify(definition.name)}-${shortTextHash(`organization:mcp:${definition.name}:${definition.endpointUrl}`)}`;
 }

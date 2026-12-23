@@ -14,7 +14,6 @@ import { NANGO_PROXY_TRANSPORTS, sendWithCredential } from "@opengeni/runtime";
 import { GMAIL_REST_API_BASE, isOfficialGmailMcpConfig } from "@opengeni/runtime/gmail-rest-mcp";
 import { HTTPException } from "hono/http-exception";
 import { accountIdentity } from "../mcp-account-routes";
-import { sha256Hex } from "./delivery-intake";
 import type {
   EventSourceFeedAdapter,
   EventSourceFeedReadContext,
@@ -42,6 +41,7 @@ import {
 import { boundEvent } from "./normalize";
 import { eventStatusReason } from "./status-reason";
 import { errorMessage } from "@opengeni/contracts/values";
+import { hexDigest } from "../../digests";
 
 /**
  * The Gmail source: one person's mailbox, read with the Gmail connection
@@ -545,7 +545,7 @@ async function readGmailFeed(
       dedupeKey: `gmail:${feed.cursor}:${found.cursor}`,
       body: body.byteLength <= DELIVERY_BODY_MAX_BYTES ? body : null,
       bodyBytes: body.byteLength,
-      bodySha256: sha256Hex(body),
+      bodySha256: hexDigest(body),
       headers: {},
       events: messages.map((message) => boundEvent(gmailMessageEvent(mailbox, message, now), now)),
       match: eventMatchesTrigger,

@@ -11,6 +11,7 @@ import {
   type ClaudeUsageWindow,
   type ClaudeUsageRequestStatus,
 } from "@opengeni/contracts";
+import { recordOrNull, finiteNumberOrNull } from "@opengeni/contracts/values";
 
 /**
  * The Claude Code release whose account-API surface usage reads and limit
@@ -241,12 +242,6 @@ export function claudeServiceStateInGrace(state: ClaudeServiceState | null | und
   );
 }
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function isoOrNull(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const time = Date.parse(value);
@@ -272,12 +267,8 @@ function countOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function numberOrNull(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
 function percentOrNull(value: unknown): number | null {
-  const number = numberOrNull(value);
+  const number = finiteNumberOrNull(value);
   return number !== null && number >= 0 ? number : null;
 }
 
@@ -300,10 +291,10 @@ export function claudeLimitResetGrantKind(grant: {
 }
 
 function parseGrant(value: unknown): ClaudeLimitResetGrant | null {
-  const grant = record(value);
+  const grant = recordOrNull(value);
   if (!grant) return null;
   const percentUsed: Record<string, number> = {};
-  for (const [id, used] of Object.entries(record(grant.percent_used) ?? {})) {
+  for (const [id, used] of Object.entries(recordOrNull(grant.percent_used) ?? {})) {
     const number = percentOrNull(used);
     if (number !== null && id.length > 0 && id.length <= 64) percentUsed[id] = number;
   }
@@ -342,7 +333,7 @@ export function parseClaudeLimitResets(
   now = new Date(),
 ): ClaudeLimitResets | null | undefined {
   if (value === undefined) return undefined;
-  const program = record(value);
+  const program = recordOrNull(value);
   if (!program || typeof program.eligible !== "boolean") return null;
   const grants = (Array.isArray(program.grants) ? program.grants : [])
     .map(parseGrant)
@@ -372,7 +363,7 @@ export function parseClaudeWallReset(
   now = new Date(),
 ): ClaudeWallReset | null | undefined {
   if (value === undefined || value === null) return undefined;
-  const program = record(value);
+  const program = recordOrNull(value);
   if (!program || typeof program.eligible !== "boolean") return null;
   const parsed = ClaudeWallReset.safeParse({
     eligible: program.eligible,
@@ -395,14 +386,14 @@ export function parseClaudeUsageLimits(
   const shares = new Map<number, Record<string, unknown>>();
   if (Array.isArray(body.weekly_scoped_shares))
     for (const entry of body.weekly_scoped_shares) {
-      const share = record(entry);
+      const share = recordOrNull(entry);
       const index = countOrNull(share?.limit_index);
       if (share && index !== null) shares.set(index, share);
     }
   return body.limits.slice(0, 16).flatMap((entry, index) => {
-    const limit = record(entry);
+    const limit = recordOrNull(entry);
     if (!limit) return [];
-    const model = record(record(limit.scope)?.model);
+    const model = recordOrNull(recordOrNull(limit.scope)?.model);
     const share = shares.get(index);
     const parsed = ClaudeUsageLimit.safeParse({
       kind: limit.kind,
@@ -412,7 +403,7 @@ export function parseClaudeUsageLimits(
       resetsAt: isoOrNull(limit.resets_at),
       modelName: typeof model?.display_name === "string" ? model.display_name.slice(0, 100) : null,
       modelId: typeof model?.id === "string" ? model.id.slice(0, 200) : null,
-      surface: tokenOrNull(record(limit.scope)?.surface),
+      surface: tokenOrNull(recordOrNull(limit.scope)?.surface),
       isActive: limit.is_active === true,
       allowancePercentOfWeekly: percentOrNull(share?.allowance_percent_of_weekly),
       usedPercentOfWeekly: percentOrNull(share?.used_percent_of_weekly),
@@ -431,7 +422,7 @@ const USAGE_CREDITS_STATES = new Set(["enabled", "disabled", "not_configured"]);
  */
 function usageCreditsSetting(body: Record<string, unknown>): ClaudeExtraUsage["state"] {
   for (const program of [body.cedar_ember, body.juniper_tide]) {
-    const state = record(record(program)?.event_props)?.extra_usage_state;
+    const state = recordOrNull(recordOrNull(program)?.event_props)?.extra_usage_state;
     if (typeof state === "string" && USAGE_CREDITS_STATES.has(state))
       return state as NonNullable<ClaudeExtraUsage["state"]>;
   }
@@ -449,13 +440,13 @@ function usageCreditsSetting(body: Record<string, unknown>): ClaudeExtraUsage["s
  */
 export function parseClaudeExtraUsage(body: Record<string, unknown>): ClaudeExtraUsage | undefined {
   const state = usageCreditsSetting(body);
-  const extra = record(body.extra_usage);
+  const extra = recordOrNull(body.extra_usage);
   if (!extra && state === null) return undefined;
   const parsed = ClaudeExtraUsage.safeParse({
     state,
     isEnabled: typeof extra?.is_enabled === "boolean" ? extra.is_enabled : null,
-    monthlyLimit: numberOrNull(extra?.monthly_limit),
-    usedCredits: numberOrNull(extra?.used_credits),
+    monthlyLimit: finiteNumberOrNull(extra?.monthly_limit),
+    usedCredits: finiteNumberOrNull(extra?.used_credits),
     utilization: percentOrNull(extra?.utilization),
     currency: typeof extra?.currency === "string" ? extra.currency.slice(0, 16) : null,
     disabledReason: tokenOrNull(extra?.disabled_reason),
@@ -467,7 +458,7 @@ const SURFACE_WINDOWS = ["seven_day_cowork", "seven_day_omelette", "seven_day_oa
 
 function parseSurfaceWindows(body: Record<string, unknown>): ClaudeSurfaceUsageWindow[] {
   return SURFACE_WINDOWS.flatMap((id) => {
-    const window = record(body[id]);
+    const window = recordOrNull(body[id]);
     if (!window) return [];
     const parsed = ClaudeSurfaceUsageWindow.safeParse({
       id,
@@ -543,7 +534,7 @@ export function parseClaudeLimitResetClaim(
   });
   if (httpStatus === 429) return unsettled("rate_limited");
   if (httpStatus === 401 || httpStatus === 403) return unsettled("auth_error");
-  const answer = httpStatus >= 200 && httpStatus < 300 ? record(body) : null;
+  const answer = httpStatus >= 200 && httpStatus < 300 ? recordOrNull(body) : null;
   if (!answer || typeof answer.result !== "string") return unsettled("error");
   const result = (CLAIM_RESULTS.has(answer.result) ? answer.result : "unavailable") as
     | "reset"
@@ -576,9 +567,9 @@ function scopedFableWindow(value: Record<string, unknown>): Record<string, unkno
     const limits = value.limits;
     if (!Array.isArray(limits)) return null;
     for (const entry of limits) {
-      const limit = record(entry);
+      const limit = recordOrNull(entry);
       if (!limit || limit.kind !== "weekly_scoped") continue;
-      const model = record(record(limit.scope)?.model);
+      const model = recordOrNull(recordOrNull(limit.scope)?.model);
       const name = typeof model?.display_name === "string" ? model.display_name : "";
       const id = typeof model?.id === "string" ? model.id : "";
       if (name.trim().toLowerCase() !== "fable" && !id.startsWith("claude-fable")) continue;

@@ -14,6 +14,7 @@ import {
 } from "./pricing-schemas";
 import { reviewedModelListPricing } from "./reviewed-pricing";
 import { servedModelPricingSchedules } from "./served-pricing";
+import { isNonNegativeInteger } from "@opengeni/contracts/values";
 
 export type ModelUsageInput = {
   inputTokens?: number | undefined;
@@ -105,7 +106,7 @@ export function calculateModelListUsageCostSnapshot(
   const rawCostByPricing = new Map<ModelPricing, number>();
   const native = nativeClaudeListWriteContext(settings, model);
   for (const entry of entries) {
-    if (!knownTokenCounter(entry.inputTokens) || !knownTokenCounter(entry.outputTokens))
+    if (!isNonNegativeInteger(entry.inputTokens) || !isNonNegativeInteger(entry.outputTokens))
       return unknown;
     const cached = knownDetailTokenCounter(entry, [
       "cached_tokens",
@@ -174,7 +175,9 @@ export function calculateModelListUsageCostSnapshot(
     Object.assign(classes, scaled.classes);
     listByClassApprox = scaled.approximate;
   }
-  if (![providerCostMicros, creditCostMicros, ...Object.values(classes)].every(knownTokenCounter))
+  if (
+    ![providerCostMicros, creditCostMicros, ...Object.values(classes)].every(isNonNegativeInteger)
+  )
     return unknown;
   return {
     providerCostMicros,
@@ -188,10 +191,6 @@ const MODEL_LIST_COST_CLASS_KEYS = ["uncachedInput", "cacheRead", "cacheWrite", 
 
 function sumListCostClasses(costs: ModelListCostClassesMicros): number {
   return MODEL_LIST_COST_CLASS_KEYS.reduce((total, key) => total + costs[key], 0);
-}
-
-function knownTokenCounter(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function knownDetailTokenCounter(
@@ -210,11 +209,11 @@ function knownDetailTokenCounter(
     const present = keys.filter((key) => detail[key] !== undefined);
     if (present.length === 0) return undefined;
     for (const key of firstOnly ? present.slice(0, 1) : present) {
-      if (!knownTokenCounter(detail[key])) return undefined;
+      if (!isNonNegativeInteger(detail[key])) return undefined;
       total += detail[key]!;
     }
   }
-  return knownTokenCounter(total) ? total : undefined;
+  return isNonNegativeInteger(total) ? total : undefined;
 }
 
 function nativeClaudeListWriteContext(
@@ -268,9 +267,9 @@ function allocateLatencyListCostClasses(
   target: number,
 ): { classes: ModelListCostClassesMicros; approximate: boolean } | undefined {
   if (
-    !knownTokenCounter(multiplier) ||
-    !knownTokenCounter(target) ||
-    !Object.values(classes).every(knownTokenCounter)
+    !isNonNegativeInteger(multiplier) ||
+    !isNonNegativeInteger(target) ||
+    !Object.values(classes).every(isNonNegativeInteger)
   )
     return undefined;
   const rows = MODEL_LIST_COST_CLASS_KEYS.map((key, index) => {

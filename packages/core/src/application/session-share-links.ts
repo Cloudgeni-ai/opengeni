@@ -41,6 +41,7 @@ import {
 } from "@opengeni/db";
 import { hasPermission } from "../access/index";
 import { HTTPException } from "hono/http-exception";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 /**
  * Read-only chat share links. The person who started a chat can create one
@@ -103,12 +104,6 @@ export const SNAPSHOT_EVENT_TYPES: readonly SessionEvent["type"][] = [
     ),
   ]),
 ];
-
-function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 
 /**
  * The text a link shows for one message. Images become a short note (a link
@@ -197,7 +192,7 @@ function messageSubject(
   payload: Record<string, unknown>,
   starterSubjectId: string | null,
 ): { subjectId: string | null; label: string | null } | null {
-  const initiator = record(payload.initiator);
+  const initiator = recordOrEmpty(payload.initiator);
   if (initiator.kind === undefined) return { subjectId: starterSubjectId, label: null };
   // Only what a person typed; schedules, services and other agents are not "the person".
   if (initiator.kind !== "subject") return null;
@@ -215,7 +210,7 @@ export function snapshotSenderSubjectIds(
   const ids = new Set<string>();
   for (const event of events) {
     if (event.type !== "user.message") continue;
-    const subject = messageSubject(record(event.payload), starterSubjectId);
+    const subject = messageSubject(recordOrEmpty(event.payload), starterSubjectId);
     if (subject?.subjectId) ids.add(subject.subjectId);
   }
   return [...ids];
@@ -248,7 +243,7 @@ export function buildSharedSessionSnapshot(
   let throughSequence = 0;
   for (const event of events) throughSequence = Math.max(throughSequence, event.sequence);
   for (const event of shown) {
-    const payload = record(event.payload);
+    const payload = recordOrEmpty(event.payload);
     const at = position.get(event)!;
     if (event.type === "user.message") {
       const subject = messageSubject(payload, starterSubjectId);
@@ -453,7 +448,7 @@ async function senderNames(
   const labels = new Map<string, string>();
   for (const event of events) {
     if (event.type !== "user.message") continue;
-    const initiator = record(record(event.payload).initiator);
+    const initiator = recordOrEmpty(recordOrEmpty(event.payload).initiator);
     if (typeof initiator.subjectId === "string" && typeof initiator.label === "string") {
       labels.set(initiator.subjectId, initiator.label);
     }

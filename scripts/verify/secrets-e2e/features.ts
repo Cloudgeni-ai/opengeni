@@ -7,8 +7,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-import { type StackApi, type StackState, listMachines, readEnvFile } from "./stack";
+import { type StackApi, type StackState, listMachines } from "./stack";
 import { directiveMessage, parseDirectiveReport, runTurn } from "./turns";
+import { readEnvFile } from "../../lib/env-file";
 
 export const KEYS_DIR = process.env.F598_KEYS_DIR ?? "/workspace/sessions/f5980f29/keys";
 

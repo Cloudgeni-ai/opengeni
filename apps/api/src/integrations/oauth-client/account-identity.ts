@@ -1,6 +1,6 @@
 import type { Settings } from "@opengeni/config";
 import type { ConnectionMetadata } from "@opengeni/contracts";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, uniqueStrings, uniqueStringList } from "@opengeni/contracts/values";
 import {
   type McpStreamableHttpClient,
   legacyMcpClientError,
@@ -39,19 +39,13 @@ import {
 } from "./callback-deadline";
 import { oauthEndpointUrl } from "./endpoints";
 import { grantedScopes } from "./scopes";
-import {
-  cancelResponseBody,
-  fetchOAuth,
-  fetchOAuthMetadata,
-  oauthPublicErrorFields,
-} from "./start-deadline";
+import { fetchOAuth, fetchOAuthMetadata, oauthPublicErrorFields } from "./start-deadline";
 import {
   type AuthorizationServerMetadata,
   type OAuthStatePayload,
   type TokenResponse,
-  stringArray,
-  uniqueStrings,
 } from "./types";
+import { cancelResponse } from "../../http-responses";
 
 function logOAuthVerificationWarning(
   observability: Observability | undefined,
@@ -285,7 +279,7 @@ export async function stableAccountIdentity(
   const readJson = async (url: string, init: RequestInit, label: string) => {
     const response = await fetchOAuth(url, settings, { ...init, signal });
     if (!response.ok) {
-      await cancelResponseBody(response);
+      await cancelResponse(response);
       throw new Error(`${label} returned HTTP ${response.status}`);
     }
     const payload = await readResponseJsonBounded<Record<string, unknown>>(
@@ -360,7 +354,7 @@ async function verifyHttpAccountIdentity(
       headers: { authorization },
     });
     if (!response.ok) {
-      await cancelResponseBody(response);
+      await cancelResponse(response);
       return { failure: `http_${response.status}` };
     }
     const payload = await readResponseJsonBounded<Record<string, unknown>>(
@@ -608,7 +602,7 @@ export async function advertisedOidc(
   scopes: string[];
   endpoints: { oidcUserinfoEndpoint?: string; oidcJwksUri?: string };
 } | null> {
-  const supported = stringArray(as.raw.scopes_supported);
+  const supported = uniqueStringList(as.raw.scopes_supported);
   if (!supported.includes("openid")) return null;
   let endpoints = advertisedOidcEndpoints(as.raw, settings);
   if (!endpoints.oidcUserinfoEndpoint && !endpoints.oidcJwksUri) {
@@ -707,7 +701,7 @@ async function verifiedIdTokenIdentity(
     headers: { accept: "application/json" },
   });
   if (!response.ok) {
-    await cancelResponseBody(response);
+    await cancelResponse(response);
     throw new Error(`OpenID Connect keys returned HTTP ${response.status}`);
   }
   const jwks = await readResponseJsonBounded<JSONWebKeySet>(
@@ -775,7 +769,7 @@ export async function oidcAccountIdentity(
       },
     });
     if (!response.ok) {
-      await cancelResponseBody(response);
+      await cancelResponse(response);
       return { failure: `userinfo_http_${response.status}` };
     }
     const claims = await readResponseJsonBounded<Record<string, unknown>>(
@@ -860,7 +854,7 @@ export async function verifyMcpToolsListNonFatal(
         },
       });
       if (!response.ok) {
-        await cancelResponseBody(response);
+        await cancelResponse(response);
         throw new Error("Connector token verification failed");
       }
       const payload = await readResponseJsonBounded<Record<string, unknown>>(

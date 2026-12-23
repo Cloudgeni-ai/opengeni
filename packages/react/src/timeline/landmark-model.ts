@@ -5,6 +5,7 @@ import type { OpenGeniText } from "../messages/runtime";
 import { isAgentMember } from "../components/machine-input-display";
 import { namedAgentTitle, type AgentTitleParts } from "./platform-activity-presentation";
 import type { GoalItem, MachineInputMember, WorkerCompletionItem } from "./types";
+import { clip } from "@opengeni/contracts/values";
 
 /** How a goal landmark reads: done, held (asks to resume), opening one, or neutral. */
 export type GoalLandmarkTone = "accent" | "success" | "waiting" | "neutral";
@@ -44,11 +45,7 @@ export function goalLandmarkTone(action: GoalItem["action"]): GoalLandmarkTone {
 /** The pill's text: the label, then the goal shortened to one line. */
 export function goalLandmarkText(t: OpenGeniText, item: Pick<GoalItem, "action" | "text">) {
   const label = goalLandmarkLabel(t, item.action);
-  return item.text ? `${label}: ${shorten(item.text, 90)}` : label;
-}
-
-function shorten(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+  return item.text ? `${label}: ${clip(item.text, 90)}` : label;
 }
 
 export type WorkerCompletionOutcome = "failed" | "paused" | "completed" | "reported";

@@ -48,6 +48,7 @@ import {
 } from "@opengeni/contracts";
 import type { SessionEvent } from "@opengeni/sdk";
 import { useSharedQuery } from "@opengeni/react/app/lib/shared-query";
+import { isRecord } from "@opengeni/contracts/values";
 
 /**
  * The YAML export and import helpers, loaded on demand: the YAML parser is
@@ -594,17 +595,13 @@ export function overrideValueText(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /**
  * The value the chat runs with. A tool server change names only the fields it
  * changes, so it is shown on top of the agent's server settings and the diff
  * shows just those fields.
  */
 function effectiveChatValue(setting: string, agent: unknown, chat: unknown): unknown {
-  if (!setting.startsWith("toolServers.") || !isPlainObject(agent) || !isPlainObject(chat)) {
+  if (!setting.startsWith("toolServers.") || !isRecord(agent) || !isRecord(chat)) {
     return chat;
   }
   return { ...agent, ...chat };

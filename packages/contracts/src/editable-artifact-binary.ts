@@ -1,3 +1,5 @@
+import { equalBytes } from "./values";
+
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true });
 const FNV_OFFSET_LOW = 0x8422_2325;
@@ -104,10 +106,6 @@ export function fnv1a64Limbs(
 export function fnv1a64(bytes: Uint8Array): bigint {
   const [low, high] = fnv1a64Limbs(bytes);
   return (BigInt(high) << 32n) | BigInt(low);
-}
-
-export function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
-  return left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index]);
 }
 
 export class ArtifactBinaryWriter {

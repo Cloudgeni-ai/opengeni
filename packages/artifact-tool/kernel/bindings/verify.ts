@@ -33,6 +33,7 @@ import {
   captureArtifactKernelRustTool,
   resolveArtifactKernelRustToolchain,
 } from "../../../../scripts/artifact-kernel-rust";
+import { checksum } from "../../src/checksum";
 
 const root = import.meta.dir;
 const nativePath = process.env.OPENGENI_ARTIFACT_KERNEL_NATIVE_PATH;
@@ -767,15 +768,6 @@ function encodeUncheckedNamespace(uncheckedNamespace: bigint): Uint8Array {
   view.setBigUint64(12, uncheckedNamespace, true);
   view.setBigUint64(20, checksum(envelope.subarray(0, 20)), true);
   return envelope;
-}
-
-function checksum(bytes: Uint8Array): bigint {
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of bytes) {
-    hash ^= BigInt(byte);
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-  }
-  return hash;
 }
 
 async function sha256Text(bytes: Uint8Array): Promise<string> {

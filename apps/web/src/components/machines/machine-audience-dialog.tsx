@@ -23,6 +23,7 @@ import { FormDialog } from "@opengeni/react/ui/form-dialog";
 import { Notice } from "@opengeni/react/ui/notice";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { isPermissionDenied, userErrorText } from "@opengeni/react/ui/api-error";
+import { counted } from "@opengeni/contracts/values";
 
 /** The slice of the SDK client this dialog uses. */
 export type MachineAudienceClient = {
@@ -65,10 +66,6 @@ function currentAudience(machine: MachineView): MachineAudience {
   return machine.scope === "user" ? "only_me" : "workspace";
 }
 
-function count(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
-}
-
 /**
  * Plain sentences for what one confirmation does. `who` is "you" or the new
  * owner's name.
@@ -106,7 +103,7 @@ export function machineAudienceSummaryLines(
     }
   } else if (summary.movedOffChats > 0) {
     lines.push(
-      `${count(summary.movedOffChats, "chat", "chats")} in other workspaces ${summary.movedOffChats === 1 ? "moves" : "move"} off it. A workspace machine only serves this workspace.`,
+      `${counted(summary.movedOffChats, "chat", "chats")} in other workspaces ${summary.movedOffChats === 1 ? "moves" : "move"} off it. A workspace machine only serves this workspace.`,
     );
   }
   if (summary.stoppedTurns > 0) {
@@ -115,22 +112,22 @@ export function machineAudienceSummaryLines(
         ? summary.stoppedTurns === 1
           ? "1 running turn someone else started stops now."
           : `${summary.stoppedTurns} running turns other people started stop now.`
-        : `${count(summary.stoppedTurns, "running turn stops", "running turns stop")} now.`,
+        : `${counted(summary.stoppedTurns, "running turn stops", "running turns stop")} now.`,
     );
   }
   if (summary.stoppedCommands > 0) {
     lines.push(
-      `${count(summary.stoppedCommands, "agent command", "agent commands")} running in those chats ${summary.stoppedCommands === 1 ? "stops" : "stop"}.`,
+      `${counted(summary.stoppedCommands, "agent command", "agent commands")} running in those chats ${summary.stoppedCommands === 1 ? "stops" : "stop"}.`,
     );
   }
   if (summary.schedulesPaused > 0) {
     lines.push(
-      `${count(summary.schedulesPaused, "automation pauses", "automations pause")}. Resume ${summary.schedulesPaused === 1 ? "it" : "them"} after choosing another machine.`,
+      `${counted(summary.schedulesPaused, "automation pauses", "automations pause")}. Resume ${summary.schedulesPaused === 1 ? "it" : "them"} after choosing another machine.`,
     );
   }
   if (summary.notifiedPeople > 0) {
     lines.push(
-      `${count(summary.notifiedPeople, "person gets", "people get")} a notice in their inbox saying what changed.`,
+      `${counted(summary.notifiedPeople, "person gets", "people get")} a notice in their inbox saying what changed.`,
     );
   }
   return lines;
@@ -156,7 +153,7 @@ function itemOutcome(item: MachineAudienceItem): string {
   }
   if (item.stopsTurn) parts.push("its running turn stops");
   if (item.stopsCommands > 0) {
-    parts.push(count(item.stopsCommands, "command stops", "commands stop"));
+    parts.push(counted(item.stopsCommands, "command stops", "commands stop"));
   }
   if (item.relation === "other_workspace") parts.push("in another workspace");
   return parts.join(" · ");
@@ -336,7 +333,7 @@ export function MachineAudienceDialog({
         {
           description:
             result.detachedSessionIds.length > 0
-              ? `${count(result.detachedSessionIds.length, "chat", "chats")} moved off it. It kept its connection.`
+              ? `${counted(result.detachedSessionIds.length, "chat", "chats")} moved off it. It kept its connection.`
               : "It kept its connection and running work.",
         },
       );
@@ -464,7 +461,7 @@ export function MachineAudienceDialog({
             {listed.length > 0 ? (
               <Disclosure
                 title="Chats and automations affected"
-                summary={count(listed.length, "item", "items")}
+                summary={counted(listed.length, "item", "items")}
               >
                 <ul className="flex min-w-0 flex-col divide-y divide-border">
                   {listed.map((item) => (

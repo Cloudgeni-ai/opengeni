@@ -909,10 +909,7 @@ export type {
   WorkspaceArtifactSourceFile,
   WorkspaceArtifactVersion,
 } from "./workspace-artifacts";
-export {
-  normalizeWorkspaceInstructionPolicyRoleKey,
-  WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS,
-} from "./workspace-instruction-policies";
+export { WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS } from "./workspace-instruction-policies";
 export type {
   ActivateWorkspaceLearningPolicyRevisionRequest,
   CreateWorkspaceLearningPolicyRevisionRequest,
@@ -936,7 +933,6 @@ export {
   COMPANY_PROFILE_ENTRY_MAX_CHARS,
   COMPANY_PROFILE_ENTRY_MAX_COUNT,
   COMPANY_PROFILE_SCALAR_MAX_CHARS,
-  normalizeCompanyProfileStableKey,
 } from "./company-profile";
 export type {
   ActivateCompanyProfileRevisionRequest,
@@ -1025,7 +1021,6 @@ export type {
   SlackPublicationChannelListResponse,
   UpdateMemorySlackPublicationConfigurationRequest,
 } from "./memory-slack-delivery";
-export { normalizePreferenceRegistryStableKey } from "./preference-registry";
 export type {
   SkillFile,
   SkillScope,
@@ -1138,3 +1133,6 @@ export {
   type SessionActivity,
   type SessionActivityInput,
 } from "./session-list-entries";
+export { normalizeStableKey as normalizeCompanyProfileStableKey } from "@opengeni/contracts/values";
+export { normalizeStableKey as normalizePreferenceRegistryStableKey } from "@opengeni/contracts/values";
+export { normalizeStableKey as normalizeWorkspaceInstructionPolicyRoleKey } from "@opengeni/contracts/values";

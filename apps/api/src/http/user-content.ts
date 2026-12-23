@@ -1,3 +1,5 @@
+import { mediaTypeEssence } from "@opengeni/contracts/values";
+
 /**
  * Response headers for user-controlled bytes served from the API origin.
  *
@@ -44,11 +46,6 @@ export const USER_CONTENT_SECURITY_HEADERS = Object.freeze({
 } as const);
 
 const ACTIVE_DOCUMENT_TYPES = new Set(["text/html", "text/xml", "text/xsl", "application/xml"]);
-
-/** Media type essence (no parameters), lowercased. */
-function mediaTypeEssence(contentType: string): string {
-  return (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
-}
 
 /**
  * True when a browser would render this type as an active document (HTML,

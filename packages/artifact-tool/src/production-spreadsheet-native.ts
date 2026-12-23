@@ -821,7 +821,7 @@ function isWorksheet(value: unknown): value is { id: string; name: string } {
   );
 }
 
-function u64Hex(value: bigint): string {
+export function u64Hex(value: bigint): string {
   if (value <= 0n || value > 0xffff_ffff_ffff_ffffn) {
     throw new RangeError("Artifact namespace must be a nonzero u64");
   }

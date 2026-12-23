@@ -33,6 +33,7 @@ import {
 import { UnsupportedArtifactFeatureError } from "./errors";
 import { decodeRasterBase64, inspectRasterImage } from "./raster-image";
 import { sha256Bytes } from "./production-sha256";
+import { checksum } from "./checksum";
 
 const textEncoder = new TextEncoder();
 const DOCUMENT_COMMAND_MAX_BYTES = 64 * 1024 * 1024;
@@ -1071,7 +1072,7 @@ function envelope(magic: string, count: number, payload: Uint8Array, maximum: nu
   view.setUint32(12, count, true);
   view.setBigUint64(16, BigInt(payload.byteLength), true);
   output.set(payload, HEADER_BYTES);
-  view.setBigUint64(HEADER_BYTES + payload.byteLength, fnv1a64(output.subarray(0, -8)), true);
+  view.setBigUint64(HEADER_BYTES + payload.byteLength, checksum(output.subarray(0, -8)), true);
   return output;
 }
 
@@ -1129,13 +1130,4 @@ function presentationSizeEmu(value: number, label: string): bigint {
     throw new RangeError(`${label} exceeds the native presentation-coordinate bound`);
   }
   return BigInt(rounded);
-}
-
-function fnv1a64(bytes: Uint8Array): bigint {
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of bytes) {
-    hash ^= BigInt(byte);
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-  }
-  return hash;
 }

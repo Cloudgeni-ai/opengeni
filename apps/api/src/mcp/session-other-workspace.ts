@@ -9,6 +9,7 @@ import {
   otherWorkspaceContentRefusal,
   type OtherWorkspaceContentFlow,
 } from "./workspace-content-flow";
+import { failure } from "../organization-mcp/results";
 
 /* ----------------------------------------------------------------------------
    Session tools act on this workspace's chats. Given another workspace's id, a
@@ -69,10 +70,6 @@ const NO_FULL_ACCESS =
   "Session tools reach only chats in this workspace: this session has no full access, which is what reaches chats in other workspaces. The person who started this session can give it full access from the session's menu in the app, if their organization allows it.";
 const ENDED =
   "This session no longer has full access, so session tools reach only chats in this workspace. The person who started it can give it again from the session's menu in the app.";
-
-function refusal(message: string): CallToolResult {
-  return { content: [{ type: "text", text: message }], isError: true };
-}
 
 /**
  * Explains a not-found-or-denied answer about a chat in this workspace without
@@ -149,11 +146,11 @@ export async function reachSessionInOtherWorkspace(input: {
   arguments: Record<string, unknown>;
   adjust?: (value: unknown) => Promise<unknown>;
 }): Promise<CallToolResult> {
-  if (!input.reach) return refusal(NO_FULL_ACCESS);
+  if (!input.reach) return failure(NO_FULL_ACCESS);
   if (input.toolName === "session_get" && input.arguments["sessionId"] === undefined)
-    return refusal("Pass sessionId with workspaceId: it names a chat in that workspace.");
+    return failure("Pass sessionId with workspaceId: it names a chat in that workspace.");
   const actingPerson = await input.reach.fullAccessPerson();
-  if (!actingPerson) return refusal(ENDED);
+  if (!actingPerson) return failure(ENDED);
   const contentFlow = {
     here: input.here,
     thereWorkspaceId: input.workspaceId,
@@ -186,18 +183,18 @@ export async function reachSessionInOtherWorkspace(input: {
     // A workspace the person can't use and a chat they can't open read the
     // same as one that doesn't exist.
     if (response.status === 401 || response.status === 403 || response.status === 404)
-      return refusal(NOT_REACHABLE);
+      return failure(NOT_REACHABLE);
     if (response.status >= 500)
-      return refusal("That workspace is temporarily unavailable — retry.");
+      return failure("That workspace is temporarily unavailable — retry.");
     const message = typeof body?.error?.message === "string" ? body.error.message : null;
-    return refusal(
+    return failure(
       `That workspace refused the request (${response.status})${message ? `: ${message}` : "."}`,
     );
   }
   const parsed = ToolGatewayInvokeResponse.safeParse(await response.json().catch(() => null));
-  if (!parsed.success) return refusal("That workspace is temporarily unavailable — retry.");
+  if (!parsed.success) return failure("That workspace is temporarily unavailable — retry.");
   const result = parsed.data.result;
-  if (result.isError && isDenial(result)) return refusal(NOT_REACHABLE);
+  if (result.isError && isDenial(result)) return failure(NOT_REACHABLE);
   const content: CallToolResult["content"] = [];
   for (const block of result.content) {
     if (block.type !== "text") {

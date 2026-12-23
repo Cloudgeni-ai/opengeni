@@ -215,7 +215,6 @@ export {
   mergeResourceRefs,
   reasoningEffortForMetadata,
   latencyModeForMetadata,
-  stableJson,
   resourceIdentityKey,
 } from "./resource-merging";
 export { SessionAdmissionBlock, Session, CreateSessionResponse } from "./sessions";

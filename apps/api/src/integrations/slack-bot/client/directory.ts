@@ -5,11 +5,11 @@ import {
   nullableBoundedSlackString,
   requiredSlackString,
   slackArray,
-  slackRecord,
 } from "../api";
 import { type SlackHomeBlock, validateSlackHomeBlocks } from "../messages";
 import { projectChannel, projectSlackTaskPolicyUser, projectUser } from "../projections";
 import { SlackBotTransport, type SlackCallAuthority, responseCursor } from "./transport";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 const MAX_CHANNEL_PAGE = 200;
 
@@ -55,7 +55,7 @@ export class SlackBotDirectory extends SlackBotTransport {
         ...(hash ? { hash } : {}),
       });
       return {
-        viewId: requiredSlackString(slackRecord(payload.view)?.id, "view.id"),
+        viewId: requiredSlackString(recordOrNull(payload.view)?.id, "view.id"),
       };
     });
   }
@@ -73,7 +73,7 @@ export class SlackBotDirectory extends SlackBotTransport {
     }
     return await this.withAudit("view.open", async (headers) => {
       const payload = await this.call(headers, "views.open", { trigger_id: triggerId, view });
-      return { viewId: requiredSlackString(slackRecord(payload.view)?.id, "view.id") };
+      return { viewId: requiredSlackString(recordOrNull(payload.view)?.id, "view.id") };
     });
   }
 
@@ -85,7 +85,7 @@ export class SlackBotDirectory extends SlackBotTransport {
 
   protected async openConversationWith(headers: SlackCallAuthority, user: string) {
     const opened = await this.call(headers, "conversations.open", { users: user });
-    return { channelId: requiredSlackString(slackRecord(opened.channel)?.id, "channel.id") };
+    return { channelId: requiredSlackString(recordOrNull(opened.channel)?.id, "channel.id") };
   }
 
   /**
@@ -97,7 +97,7 @@ export class SlackBotDirectory extends SlackBotTransport {
     const user = requiredSlackString(userId, "user_id");
     return await this.withAudit("users.list", async (headers) => {
       const payload = await this.call(headers, "users.info", { user });
-      const record = slackRecord(payload.user);
+      const record = recordOrNull(payload.user);
       const member = projectSlackTaskPolicyUser(payload.user, this.metadata.slackTeamId);
       if (!record || !member || member.id !== user) {
         throw new SlackBotProviderError("user_not_found");
@@ -110,7 +110,7 @@ export class SlackBotDirectory extends SlackBotTransport {
       }
       // Enterprise Grid names a person's home workspace in team_id and every
       // workspace they belong to in enterprise_user.teams.
-      const enterpriseTeams = slackRecord(record.enterprise_user)?.teams;
+      const enterpriseTeams = recordOrNull(record.enterprise_user)?.teams;
       const gridMember =
         record.is_external !== true &&
         Array.isArray(enterpriseTeams) &&
@@ -121,7 +121,7 @@ export class SlackBotDirectory extends SlackBotTransport {
           `${user} is not a member of this Slack workspace (for example a Slack Connect user); the bot only messages its own members.`,
         );
       }
-      const profile = slackRecord(record.profile);
+      const profile = recordOrNull(record.profile);
       return {
         userId: user,
         // Shown on the send approval card.
@@ -163,7 +163,7 @@ export class SlackBotDirectory extends SlackBotTransport {
     return await this.withAudit("channel_history.read", async (headers) => {
       const conversation = await this.requireMemberChannel(headers, channelId);
       const payload = await this.call(headers, "users.info", { user: userId });
-      const user = slackRecord(payload.user);
+      const user = recordOrNull(payload.user);
       const asker = projectSlackTaskPolicyUser(payload.user, this.metadata.slackTeamId);
       if (!asker || asker.id !== userId) {
         throw new SlackBotProviderError("slack_task_initiator_unavailable");
@@ -188,7 +188,7 @@ export class SlackBotDirectory extends SlackBotTransport {
   async userProfileFacts(userId: string) {
     return await this.withAudit("users.list", async (headers) => {
       const payload = await this.call(headers, "users.info", { user: userId });
-      const user = slackRecord(payload.user);
+      const user = recordOrNull(payload.user);
       const policy = projectSlackTaskPolicyUser(payload.user, this.metadata.slackTeamId);
       if (!user || !policy || policy.id !== userId) {
         throw new SlackBotProviderError("user_not_found");
@@ -207,7 +207,7 @@ export class SlackBotDirectory extends SlackBotTransport {
         // Slack says are full members of this team.
         isGuest: policy.isGuest !== false,
         isExternal: policy.isExternal !== false || user.is_stranger === true,
-        apiAppId: nullableBoundedSlackString(slackRecord(user.profile)?.api_app_id, 64),
+        apiAppId: nullableBoundedSlackString(recordOrNull(user.profile)?.api_app_id, 64),
       };
     });
   }

@@ -6,6 +6,7 @@ import { fromPostgresLosslessJson, LOSSLESS_CONTENT_CODEC_VERSION } from "./loss
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import * as schema from "./schema";
 import { cancelUnacceptedVideoGenerationsForToolCallsInTransaction } from "./video-generation";
+import { mapEvent } from "./sessions/event-rows";
 
 export const TOOL_RESULT_TYPE_BY_CALL_TYPE: Readonly<Record<string, string>> = {
   function_call: "function_call_result",
@@ -222,25 +223,6 @@ export type ClosePendingSessionToolCallsInput = {
    */
   notStartedCallIds?: readonly string[];
 };
-
-function mapEvent(row: typeof schema.sessionEvents.$inferSelect): SessionEvent {
-  return {
-    id: row.id,
-    workspaceId: row.workspaceId,
-    sessionId: row.sessionId,
-    sequence: row.sequence,
-    type: row.type as SessionEvent["type"],
-    payload: fromPostgresLosslessJson(row.payload, row.payloadCodecVersion),
-    occurredAt: row.occurredAt.toISOString(),
-    clientEventId: row.clientEventId,
-    turnId: row.turnId,
-    turnGeneration: row.turnGeneration,
-    turnAttemptId: row.turnAttemptId,
-    turnAssociation: row.turnAssociation as SessionEvent["turnAssociation"],
-    duplicateOfEventId: row.duplicateOfEventId,
-    duplicateReason: row.duplicateReason,
-  };
-}
 
 /** Same terminal fence for model and programmatic calls. Started effects remain unknown. */
 export async function settleInterruptedCodemodeCallsInTransaction(

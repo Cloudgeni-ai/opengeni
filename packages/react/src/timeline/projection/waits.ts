@@ -10,7 +10,8 @@ import {
   rememberPresentationWait,
   resolveAnsweredApprovalWait,
 } from "./build-state";
-import { asRecord, stringValue } from "./values";
+import { asRecord } from "./values";
+import { stringOrEmpty } from "@opengeni/contracts/values";
 
 /** A machine refused because no card is on file. */
 export function onCardRequired(
@@ -154,7 +155,7 @@ export function onRequiresAction(
   }
   timeline.latestApprovalWaitByTurn.set(askedIn, {
     notice,
-    approvalId: stringValue(payload.approvalId),
+    approvalId: stringOrEmpty(payload.approvalId),
   });
   if (
     approvalActions.length > 0 &&
@@ -178,7 +179,7 @@ export function onApprovalDecision(
   // The person answered: the wait reads as answered at once, saying how,
   // rather than waiting for the run to resume.
   if (event.duplicateOfEventId) return;
-  const approvalId = stringValue(payload.approvalId);
+  const approvalId = stringOrEmpty(payload.approvalId);
   if (!approvalId || (payload.decision !== "approve" && payload.decision !== "reject")) return;
   // Opengeni itself rejects a call it refused or whose approval expired;
   // that is not the person's answer and never reads as theirs.
@@ -245,8 +246,8 @@ export function onAuthNeeded(
   const setupRequest = customMcpSetupRequest(payload.setupRequest);
   if (
     event.type === "tool.auth_needed" &&
-    !stringValue(payload.toolName) &&
-    stringValue(payload.serverId) !== "codex_apps"
+    !stringOrEmpty(payload.toolName) &&
+    stringOrEmpty(payload.serverId) !== "codex_apps"
   ) {
     // Historical optional-MCP initialize/tools-list credential misses are
     // setup availability, not evidence of a concrete conversational tool
@@ -277,7 +278,7 @@ export function onAuthNeeded(
         : event.type === "tool.auth_needed"
           ? "tool"
           : "credential",
-    providerDomain: stringValue(payload.providerDomain),
+    providerDomain: stringOrEmpty(payload.providerDomain),
     connectionId: typeof payload.connectionId === "string" ? payload.connectionId : null,
     authoritySource: payload.authoritySource === "host" ? "host" : null,
     // The exact account reason beside a legacy-safe reason, when known.
@@ -296,7 +297,7 @@ export function onAuthNeeded(
       typeof payload.authorizationUrl === "string" ? payload.authorizationUrl : null,
     capability,
     setupRequest,
-    requestedSandboxId: stringValue(payload.requestedSandboxId) || null,
+    requestedSandboxId: stringOrEmpty(payload.requestedSandboxId) || null,
     ...(payload.purpose === "chrome" ? { purpose: "chrome" as const } : {}),
     occurredAt: event.occurredAt,
   });
@@ -332,14 +333,14 @@ function approvalActionsOf(
     );
     if (!id) continue;
     const display = asRecord(record.display);
-    const title = stringValue(display.title).trim();
-    const toolName = stringValue(display.toolName).trim();
+    const title = stringOrEmpty(display.title).trim();
+    const toolName = stringOrEmpty(display.toolName).trim();
     // Beside the display, which stays the strict shape every client parses.
     const facts = (Array.isArray(record.targetFacts) ? record.targetFacts : [])
       .slice(0, 12)
       .map((fact) => ({
-        label: stringValue(asRecord(fact).label).trim(),
-        value: stringValue(asRecord(fact).value).trim(),
+        label: stringOrEmpty(asRecord(fact).label).trim(),
+        value: stringOrEmpty(asRecord(fact).value).trim(),
       }))
       .filter((fact) => fact.label && fact.value);
     actions.push({
@@ -395,19 +396,19 @@ function capacityWaitPresentation(
   turnId: string | null,
 ): { turnId: string | null; label: string; detail: string; text: string } {
   if (
-    ACTION_CAPACITY_WAIT_REASONS.has(stringValue(payload.waitReason)) ||
+    ACTION_CAPACITY_WAIT_REASONS.has(stringOrEmpty(payload.waitReason)) ||
     payload.waitReason === "pinned_account_unavailable" ||
     payload.waitReason === "codex_rate_limited" ||
     payload.waitReason === "api_key_credits_exhausted" ||
     // A reason newer than this client that the server says needs a person.
     payload.actionRequired === true ||
-    ACTION_CAPACITY_WAIT_CODE.test(stringValue(payload.code))
+    ACTION_CAPACITY_WAIT_CODE.test(stringOrEmpty(payload.code))
   ) {
     const detail = capacityWaitText(t, payload);
     return {
       turnId,
       label:
-        stringValue(payload.waitReason) === "pinned_account_disabled"
+        stringOrEmpty(payload.waitReason) === "pinned_account_disabled"
           ? t("timeline.projection.needsYou")
           : t("timeline.projection.waiting"),
       detail,

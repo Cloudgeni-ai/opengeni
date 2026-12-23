@@ -1,7 +1,7 @@
 import type { SendMessageInput } from "@opengeni/sdk";
-import { normalizeError } from "../../lib/error-message";
 import type { OpenGeniText } from "../../messages/runtime";
 import type { ComposerHostAttachment, ComposerSendExtras, ComposerSendOptions } from "./types";
+import { isOutcomeUnknownError } from "@opengeni/contracts/values";
 
 /** The host's extras for one Send, with that Send's own options applied. */
 export function extrasForSend(
@@ -91,14 +91,6 @@ export function generateClientEventId(): string {
   return globalThis.crypto.randomUUID();
 }
 
-export function isOutcomeUnknownError(cause: unknown): boolean {
-  return (
-    typeof cause === "object" &&
-    cause !== null &&
-    (cause as { outcomeUnknown?: unknown }).outcomeUnknown === true
-  );
-}
-
 export async function replayOutcomeUnknown<T>(command: () => Promise<T>): Promise<T> {
   try {
     return await command();
@@ -106,8 +98,4 @@ export async function replayOutcomeUnknown<T>(command: () => Promise<T>): Promis
     if (!isOutcomeUnknownError(cause)) throw cause;
     return await command();
   }
-}
-
-export function asError(cause: unknown): Error {
-  return normalizeError(cause);
 }

@@ -9,6 +9,7 @@ import {
   type TurnTimingEvent,
   type TurnTimingProfile,
 } from "./turn-timing-profile";
+import { nullableDate, date } from "./site-publishing/rows";
 
 /** The frozen turn dimensions stored next to a profile. */
 export type TurnTimingProfileTurn = {
@@ -55,14 +56,6 @@ export type TurnTimingProfilePass = {
 const DEFAULT_PAGE_SIZE = 50;
 
 type Cursor = { finishedAt: string; id: string };
-
-function date(value: unknown): Date {
-  return value instanceof Date ? value : new Date(String(value));
-}
-
-function nullableDate(value: unknown): Date | null {
-  return value === null || value === undefined ? null : date(value);
-}
 
 /** A Postgres array literal of plain identifiers (uuids, event type names). */
 function pgArray(values: readonly string[]): string {

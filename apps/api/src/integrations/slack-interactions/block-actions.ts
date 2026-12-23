@@ -57,10 +57,10 @@ import {
 import {
   SLACK_ACTION_ID_BY_KIND,
   boundedOutput,
-  deterministicUuid,
   safePayloadText,
   slackRequesterMention,
 } from "./text";
+import { deterministicUuid } from "../../digests";
 
 export async function processSlackBlockAction(
   deps: ApiRouteDeps,

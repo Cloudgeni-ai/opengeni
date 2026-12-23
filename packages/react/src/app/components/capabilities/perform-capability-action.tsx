@@ -20,6 +20,7 @@ import { beginDriveConnect, DRIVE_MCP_URL } from "../../lib/drive-connect-return
 import { startMcpOAuthWithTimeout } from "../../lib/mcp-oauth";
 import { toast } from "../../lib/toast";
 import { turnOnOwnLoginHere } from "./own-login-turned-on";
+import { trimmedStringOrNull } from "@opengeni/contracts/values";
 
 type PerformCapabilityActionOptions = Parameters<typeof performCapabilityActionUntracked>[0];
 
@@ -195,9 +196,9 @@ async function performCapabilityActionUntracked(
     if (!canManageSkills) {
       throw new Error("You need permission to manage workspace documents to install Skills.");
     }
-    const libraryId = metadataString(item.metadata.libraryId);
-    const expectedVersion = metadataString(item.metadata.version);
-    const expectedContentSha256 = metadataString(item.metadata.contentSha256);
+    const libraryId = trimmedStringOrNull(item.metadata.libraryId);
+    const expectedVersion = trimmedStringOrNull(item.metadata.version);
+    const expectedContentSha256 = trimmedStringOrNull(item.metadata.contentSha256);
     if (!libraryId || !expectedVersion || !expectedContentSha256) {
       throw new Error(
         "This Skill is missing its reviewed library identity. Refresh and try again.",
@@ -558,10 +559,6 @@ async function performCapabilityActionUntracked(
   if (persisted.kind === "mcp") onRuntimeChanged();
   await onComplete();
   toast.success(`Enabled ${persisted.name}`);
-}
-
-function metadataString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 function installedSkillVersion(item: CapabilityCatalogItem): number | null {

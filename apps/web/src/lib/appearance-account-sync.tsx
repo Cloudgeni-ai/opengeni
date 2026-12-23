@@ -19,6 +19,7 @@ import {
 } from "@opengeni/contracts/appearance-settings";
 import { useAppearance } from "@opengeni/react/app/lib/appearance";
 import { useEffect, useRef } from "react";
+import { errorStatus } from "@opengeni/contracts/values";
 
 export type AppearanceAccountClient = {
   getAppearance(): Promise<AppearanceResponse>;
@@ -66,11 +67,6 @@ function writeBaseline(accountId: string, settings: string) {
   try {
     localStorage.setItem(APPEARANCE_BASELINE_KEY, JSON.stringify({ accountId, settings }));
   } catch {}
-}
-
-function errorStatus(error: unknown): number | null {
-  const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === "number" ? status : null;
 }
 
 export function AppearanceAccountSync({

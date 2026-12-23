@@ -57,7 +57,6 @@ import {
   accessLabel,
   apiKeyPresets,
   apiKeyStatus,
-  countLabel,
   expiryDate,
   isWorkspaceKeyPermission,
   keyDateLabel,
@@ -82,6 +81,7 @@ import {
 import type { ApiKey } from "@opengeni/react/app/types";
 import { FLUSH_DETAIL_PAGE_CLASS, FLUSH_FORM_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { useFocusOnNavigation } from "@/lib/use-focus-on-navigation";
+import { countLabel } from "../lib/permission-count";
 
 const DOCS_URL = "https://docs.opengeni.ai/reference/authentication";
 

@@ -25,6 +25,7 @@ import {
 } from "./file-store";
 import { createNativeRecorder, type NativeAudioCapture } from "./native-recorder";
 import { forgetMeetingPhotos } from "../meetings/meeting-photos";
+import { sha256Hex } from "../sha256";
 
 export { readAdtsFrame, wholeAdtsFrames } from "./adts";
 export { useNativeDictation, type UseNativeDictationOptions } from "./dictation";
@@ -97,11 +98,6 @@ function replaceFile(path: string, content: string | Uint8Array): void {
   temporary.create({ intermediates: true });
   temporary.write(content);
   temporary.moveSync(new File(path), { overwrite: true });
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, bytes as never);
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 const stores = new Map<string, FileRecordingChunkStore>();

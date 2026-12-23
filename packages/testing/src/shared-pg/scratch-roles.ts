@@ -3,7 +3,6 @@ import {
   type ProcessIdentity,
   currentProcessIdentity,
   databaseOwnerComment,
-  escapeRegExp,
   isPerTestDatabaseName,
   ownerStatus,
   parseDatabaseOwnerComment,
@@ -13,6 +12,7 @@ import {
 import { type ObservationState, type ReapOptions, type ReapResult, short } from "./reap-options";
 import { ADMIN_URL, NATIVE_PG_URL } from "./server";
 import { reaperNote } from "./state-files";
+import { escapeRegExp } from "@opengeni/contracts/values";
 
 /**
  * Scratch login roles tests create on the shared cluster:

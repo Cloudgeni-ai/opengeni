@@ -16,6 +16,7 @@ import {
   type RecordingTranscriptionRequest,
   type RecordingTranscriptionResult,
 } from "./recording-transcription";
+import { transportFailure } from "./recording-transcription-failure";
 
 /**
  * Amazon Transcribe in the deployment's own AWS account (docs/amazon-transcribe.md).
@@ -427,23 +428,6 @@ function awsTranscribeError(
   if ((code && THROTTLED_CODES.has(code)) || status === 429) return error("rate_limited", true);
   if (status === 408 || status >= 500) return error("unavailable", true);
   return error("provider", false);
-}
-
-/** What the transport said when no answer came: its code (ECONNRESET) and message. */
-function transportFailure(error: unknown): {
-  providerCode?: string;
-  providerMessage?: string;
-} {
-  if (!(error instanceof Error)) return {};
-  const code = (error as { code?: unknown }).code;
-  const cause = (error as { cause?: unknown }).cause;
-  const causeCode =
-    cause && typeof cause === "object" ? (cause as { code?: unknown }).code : undefined;
-  const transportCode = typeof code === "string" ? code : causeCode;
-  return {
-    ...(typeof transportCode === "string" && transportCode ? { providerCode: transportCode } : {}),
-    providerMessage: `${error.name}: ${error.message}`.slice(0, 2_000),
-  };
 }
 
 function keytermPhrases(keyterms: readonly string[] | undefined): { Text: string }[] {

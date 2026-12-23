@@ -124,12 +124,6 @@ export function sameOptionLabel(label: string, value: string): boolean {
   return label === value || label.toLowerCase() === value.trim().toLowerCase();
 }
 
-export function stringList(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string")
-    : [];
-}
-
 export function optionList(labels: readonly string[]): string {
   const shown = labels
     .slice(0, 25)

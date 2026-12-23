@@ -40,7 +40,11 @@ import { errorCauseAttributes, errorCauseMessage } from "@opengeni/observability
 import { HTTPException } from "hono/http-exception";
 import { queueWakeTriggersReady, startWakeablePump } from "../queue-wake-pump";
 import { resolveSiteDataAccess } from "../site-data/service";
-import { markToolDataBeforeSyncWrite, siteToolDataTarget } from "../site-tool-data";
+import {
+  markToolDataBeforeSyncWrite,
+  siteToolDataTarget,
+  liveMemberGrant,
+} from "../site-tool-data";
 import {
   type AppSyncDeps,
   type AppSyncRunContext,
@@ -48,8 +52,6 @@ import {
   appServer,
   forbidden,
   invalid,
-  isObject,
-  personGrant,
   readInventory,
   requireServerCodeSync,
   requireSyncTask,
@@ -59,6 +61,7 @@ import {
 import { appSyncRecords, readPath, toolResultValue, writePath } from "./records";
 import { AppSyncLeaseLost, syncWriter } from "./run-writer";
 import { callAppSyncToolThroughGateway, connectorToolOf, toolForPerson } from "./tool-routes";
+import { isRecord } from "@opengeni/contracts/values";
 
 const RUN_ATTEMPTS = 3;
 
@@ -130,7 +133,7 @@ function toolErrorOf(result: ToolGatewayResult): string | null {
   const content = (result as { content?: unknown }).content;
   if (Array.isArray(content))
     for (const part of content)
-      if (isObject(part) && part.type === "text" && typeof part.text === "string") {
+      if (isRecord(part) && part.type === "text" && typeof part.text === "string") {
         detail = part.text;
         break;
       }
@@ -212,7 +215,7 @@ async function runForPerson(
 ): Promise<PersonRun> {
   const summary = emptySummary();
   try {
-    const grant = await personGrant(deps, task, subjectId);
+    const grant = await liveMemberGrant(deps, task, subjectId);
     if (!grant)
       throw forbidden(
         action.mode === "shared"

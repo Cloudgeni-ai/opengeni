@@ -25,6 +25,7 @@ import {
   secretReferenceToolResult,
 } from "../tool-errors";
 import { hasToolPermission } from "../tool-names";
+import { isRecord } from "@opengeni/contracts/values";
 
 /** The desktop tools a machine offers itself. */
 export function addNativeComputerTools(tools: InteractionToolContext): void {
@@ -188,7 +189,7 @@ function mergedProperties(schemas: Record<string, unknown>[]): {
     properties[name] = mergedProperty(
       schemas
         .map((schema) => objectProperties(schema)[name])
-        .filter((value): value is Record<string, unknown> => isJsonObject(value)),
+        .filter((value): value is Record<string, unknown> => isRecord(value)),
     );
   const required = names.filter((name) =>
     schemas.every((schema) =>
@@ -228,11 +229,11 @@ function mergedShape(options: Record<string, unknown>[]): Record<string, unknown
   const merged: Record<string, unknown> = { ...first };
   if (options.some((schema) => "items" in schema)) {
     const items = options.map((schema) => schema.items);
-    if (!items.every(isJsonObject)) return undefined;
+    if (!items.every(isRecord)) return undefined;
     merged.items = mergedProperty(items);
   }
   if (options.some((schema) => "properties" in schema || "required" in schema)) {
-    if (!options.every((schema) => isJsonObject(schema.properties))) return undefined;
+    if (!options.every((schema) => isRecord(schema.properties))) return undefined;
     const { properties, required } = mergedProperties(options);
     merged.properties = properties;
     if (required.length > 0) merged.required = required;
@@ -242,17 +243,13 @@ function mergedShape(options: Record<string, unknown>[]): Record<string, unknown
 }
 
 function objectProperties(schema: Record<string, unknown>): Record<string, unknown> {
-  return isJsonObject(schema.properties) ? schema.properties : {};
-}
-
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return isRecord(schema.properties) ? schema.properties : {};
 }
 
 /** Compare platform property schemas by constraint, not by explanatory text. */
 function withoutWording(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutWording);
-  if (!isJsonObject(value)) return value;
+  if (!isRecord(value)) return value;
   return Object.fromEntries(
     Object.entries(value)
       .filter(([key]) => key !== "description" && key !== "title" && key !== "default")

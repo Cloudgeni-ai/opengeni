@@ -22,7 +22,6 @@ import {
   validateCaptureInput,
 } from "./supervisor/capture";
 import { binding, waitHoldEnds } from "./supervisor/idle-rules";
-import { isUuid } from "./supervisor/launch-failure";
 import { aggregateFailure, hasPreservableWorkingRuntime } from "./supervisor/limits";
 import { profileManifest } from "./supervisor/restore-profile";
 import { validateSessionOptions } from "./supervisor/session-options";
@@ -41,6 +40,7 @@ import type {
 } from "./supervisor/types";
 import { SupervisorWorkingCopies } from "./supervisor/working-copies";
 import { unavailable as workingRuntimeUnavailable } from "./working-runtime-journal";
+import { isUuid } from "@opengeni/contracts/values";
 
 /** One placement-local authority hosting many independently fenced browser sessions. */
 export class BrowserSupervisor extends SupervisorWorkingCopies {

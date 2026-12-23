@@ -23,6 +23,7 @@ import type {
   ConnectedModelListPricing,
   OrganizationModelProviderAuthMethod,
 } from "./schema";
+import { deterministicUuid, jsonDigest } from "./digests";
 
 export type {
   ConnectedModelAzureDeployment,
@@ -220,10 +221,6 @@ function claudeAdmissionCarrier(
 export class OrganizationModelProviderConflictError extends Error {}
 export class OrganizationModelProviderLimitError extends Error {}
 
-function digest(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
 export function organizationModelProviderCredentialDigest(credential: string): string {
   return createHash("sha256").update(credential).digest("hex");
 }
@@ -401,7 +398,7 @@ export async function upsertOrganizationModelProviderConnection(
     await scopedDb.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`organization-model-provider:${input.organizationId}:${input.providerKind}`}, 0))`,
     );
-    const requestHash = digest({
+    const requestHash = jsonDigest({
       operation: "upsert",
       expectedVersion: input.expectedVersion,
       credentialDigest: input.credentialDigest,
@@ -485,7 +482,7 @@ export async function upsertOrganizationModelProviderConnection(
         providerKind: input.providerKind as "openai" | "azure_openai",
         upstreamModelId,
         // One operation per model of this request, so the save stays replayable.
-        operationId: derivedOperationId(`${input.operationId}:model:${upstreamModelId}`),
+        operationId: deterministicUuid(`${input.operationId}:model:${upstreamModelId}`),
         ...(input.modelListPrices && Object.hasOwn(input.modelListPrices, upstreamModelId)
           ? { listPrice: input.modelListPrices[upstreamModelId]! }
           : {}),
@@ -493,15 +490,6 @@ export async function upsertOrganizationModelProviderConnection(
     }
     return connection;
   });
-}
-
-/** A stable UUID for an operation derived from another one. */
-function derivedOperationId(seed: string): string {
-  const bytes = createHash("sha256").update(seed, "utf8").digest().subarray(0, 16);
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 /** Offer a model unless the organization already offers it. */
@@ -542,7 +530,7 @@ export async function revokeOrganizationModelProviderConnection(
     await scopedDb.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`organization-model-provider-models:${input.organizationId}:${input.providerKind}`}, 0))`,
     );
-    const requestHash = digest({ operation: "revoke", expectedVersion: input.expectedVersion });
+    const requestHash = jsonDigest({ operation: "revoke", expectedVersion: input.expectedVersion });
     const [replay] = await scopedDb
       .select()
       .from(schema.organizationModelProviderConnectionOperations)
@@ -1093,7 +1081,7 @@ export async function createOrganizationModelProviderCustomModel(
     await scopedDb.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`organization-model-provider-models:${input.organizationId}:${input.providerKind}`}, 0))`,
     );
-    const requestHash = digest({
+    const requestHash = jsonDigest({
       upstreamModelId: input.upstreamModelId,
       label: input.label ?? null,
       // Present only for embedding models, so every chat model keeps its hash.
@@ -1184,7 +1172,7 @@ export async function retireOrganizationModelProviderCustomModel(
     await scopedDb.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`organization-model-provider-models:${input.organizationId}:${input.providerKind}`}, 0))`,
     );
-    const requestHash = digest({
+    const requestHash = jsonDigest({
       customModelId: input.customModelId,
       expectedVersion: input.expectedVersion,
     });

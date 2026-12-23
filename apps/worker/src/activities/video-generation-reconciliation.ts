@@ -58,6 +58,7 @@ import type {
   VideoGenerationReconcileResult,
   VideoGenerationTerminalStatus,
 } from "./types";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 const RECONCILE_ERROR_MAX = 1_000;
 
@@ -665,8 +666,8 @@ function decryptCanonicalRequest(
 }
 
 function validateCanonicalRequest(value: unknown): CanonicalVideoGenerationRequest {
-  const row = record(value);
-  const references = Array.isArray(row?.references) ? row.references.map(record) : null;
+  const row = recordOrNull(value);
+  const references = Array.isArray(row?.references) ? row.references.map(recordOrNull) : null;
   if (
     row?.schemaVersion !== 1 ||
     typeof row.modelId !== "string" ||
@@ -705,7 +706,9 @@ function decryptProviderBody(
   key: Uint8Array,
 ): Record<string, unknown> {
   if (!operation.providerRequestEncrypted) throw new Error("Frozen provider request is missing");
-  const body = record(JSON.parse(decryptEnvironmentValue(key, operation.providerRequestEncrypted)));
+  const body = recordOrNull(
+    JSON.parse(decryptEnvironmentValue(key, operation.providerRequestEncrypted)),
+  );
   if (!body || Buffer.byteLength(JSON.stringify(body)) > 256 * 1024) {
     throw new Error("Frozen provider request is malformed");
   }
@@ -814,12 +817,6 @@ function privateError(error: unknown): string {
   return (error instanceof Error ? `${error.name}: ${error.message}` : String(error))
     .replace(/https?:\/\/\S+/gu, "[url omitted]")
     .slice(0, RECONCILE_ERROR_MAX);
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function isTerminal(status: string): status is VideoGenerationTerminalStatus {

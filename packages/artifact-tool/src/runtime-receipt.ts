@@ -1,9 +1,9 @@
 import {
   ARTIFACT_RUNTIME_TARGETS,
-  ArtifactRuntimeError,
   artifactRuntimeTarget,
   type ArtifactRuntimeTarget,
 } from "./runtime";
+import { invalid } from "./runtime-errors";
 
 const NATIVE_ASSET = "opengeni_artifact_kernel.node";
 const WASM_RUNTIME_FILES = [
@@ -173,8 +173,4 @@ function exactRecord(
     invalid(`${name} has unexpected fields`);
   }
   return record;
-}
-
-function invalid(message: string): never {
-  throw new ArtifactRuntimeError("ARTIFACT_RUNTIME_MANIFEST_INVALID", message);
 }

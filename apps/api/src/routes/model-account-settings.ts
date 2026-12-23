@@ -115,7 +115,7 @@ async function wake(deps: ApiRouteDeps, value: SubscriptionSettingsWake | null):
   await deliverSubscriptionCoreCodexWake(deps.db, value).catch(() => undefined);
 }
 
-async function jsonBody(c: Context): Promise<unknown> {
+export async function jsonBody(c: Context): Promise<unknown> {
   return await c.req.json().catch(() => null);
 }
 

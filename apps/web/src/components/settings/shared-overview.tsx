@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { Button } from "@opengeni/react/ui/button";
 import { Notice } from "@opengeni/react/ui/notice";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SettingNavRow } from "@opengeni/react/ui/setting-row";
-import { Skeleton } from "@opengeni/react/ui/skeleton";
 
 import { KIND_LABELS, type AvailableLocation } from "./available-here-model";
 import {
@@ -21,6 +19,7 @@ import {
   type SharedOverviewResult,
   type SharedPlace,
 } from "./shared-overview-model";
+import { LoadingRows, RetryButton } from "./list-states";
 
 /** Where the page sends someone: a thing's own page, Models or Developer. */
 export type SharedOverviewDestination = AvailableLocation | { page: "models" | "developer" };
@@ -42,27 +41,6 @@ function useSharedOverview(client: SharedOverviewClient, workspaceId: string) {
     };
   }, [attempt, client, workspaceId]);
   return { state, retry: useCallback(() => setAttempt((count) => count + 1), []) };
-}
-
-function RetryButton({ onRetry }: { onRetry: () => void }) {
-  return (
-    <Button type="button" size="sm" variant="outline" onClick={onRetry}>
-      Try again
-    </Button>
-  );
-}
-
-function LoadingRows({ title }: { title: string }) {
-  return (
-    <Section title={title} aria-busy="true">
-      {[0, 1, 2].map((key) => (
-        <div key={key} className="flex flex-col gap-1.5 py-3">
-          <Skeleton className="h-4 w-32" />
-          <Skeleton className="h-3 w-56 max-w-full" />
-        </div>
-      ))}
-    </Section>
-  );
 }
 
 function EmptyRow({ children }: { children: string }) {

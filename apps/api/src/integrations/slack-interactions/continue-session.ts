@@ -48,11 +48,11 @@ import {
   INBOX_MAX_ATTEMPTS,
   type PreparedSlackReactionTask,
   SLACK_INTERACTION_BOT_SUBJECT_ID,
-  deterministicUuid,
   hasSecretQuestion,
   slackChannelIsDirectMessage,
   withCatalogSettings,
 } from "./text";
+import { deterministicUuid } from "../../digests";
 
 /** How long a recent bot post to a person may hold back a reply in their direct message. */
 const DIRECT_MESSAGE_SEND_SETTLE_MS = 2 * 60_000;

@@ -6,7 +6,6 @@ import {
   type ScheduledTask,
   ScheduledTaskAgentConfigInput,
   UpdateScheduledTaskRequest,
-  stableJson,
 } from "@opengeni/contracts";
 import type { validatedScheduledTaskUpdate } from "@opengeni/core";
 import { githubRepositoryResourceRef } from "../github-access";
@@ -23,6 +22,7 @@ import {
   scheduledTaskScheduleToolInput,
   scheduledTaskUpdateToolValidation,
 } from "./scheduled-task-input";
+import { stableJson } from "@opengeni/contracts/values";
 
 /**
  * Build a caller-independent tool input once per process. Zod construction and

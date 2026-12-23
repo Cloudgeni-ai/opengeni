@@ -1,6 +1,7 @@
 import { createPrivateKey } from "node:crypto";
 import { type ProviderPasskey, type ProviderPasskeyMeta, VaultProviderError } from "./contract";
 import type { KeeperRecord } from "./sdk";
+import { nonEmptyTextOrNull } from "@opengeni/contracts/values";
 
 /**
  * Keeper keeps a login's passkeys in a field of type "passkey" whose values
@@ -13,10 +14,6 @@ function base64url(value: unknown): string | null {
   if (typeof value !== "string" || value.length === 0) return null;
   const bytes = Buffer.from(value, "base64url");
   return bytes.length > 0 ? bytes.toString("base64url") : null;
-}
-
-function text(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 /** Every passkey value in the record, in field order. */
@@ -45,9 +42,9 @@ function passkeyValues(record: KeeperRecord): KeeperPasskeyValue[] {
 
 function metaOf(value: KeeperPasskeyValue): ProviderPasskeyMeta | null {
   const credentialId = base64url(value.credentialId);
-  const rpId = text(value.relyingParty);
+  const rpId = nonEmptyTextOrNull(value.relyingParty);
   if (!credentialId || !rpId) return null;
-  return { credentialId, rpId, userName: text(value.username) };
+  return { credentialId, rpId, userName: nonEmptyTextOrNull(value.username) };
 }
 
 function signCountOf(value: KeeperPasskeyValue): number {

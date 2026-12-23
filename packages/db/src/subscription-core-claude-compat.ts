@@ -26,6 +26,7 @@ import {
 import { SUBSCRIPTION_CORE_CLAUDE } from "./subscription-core-claude-adapter";
 import { type SubscriptionCoreClaudeCredential } from "./subscription-core-claude-quota";
 import { projectSubscriptionCoreClaudeUsage } from "./subscription-core-claude-usage";
+import { nullableTimestampDate } from "./column-values";
 
 export type SubscriptionCoreClaudeScope = "workspace" | "user" | "organization";
 
@@ -34,10 +35,6 @@ export type ClaudeSubscriptionAccountMetadata = SubscriptionCorePoolAccount;
 export type SubscriptionCoreClaudeAccount = SubscriptionCorePoolAccount & {
   usage: ClaudeSubscriptionUsage;
 };
-
-function date(value: Date | string | null | undefined): Date | null {
-  return value === null || value === undefined ? null : new Date(value);
-}
 
 /**
  * A listed connection's row version: a positive integer, or the listing
@@ -80,10 +77,10 @@ export function projectSubscriptionCoreClaudeAccount(
     allocatorEnabled,
     version,
     allocatorVersion: Number(row.allocator_version),
-    allocatorUpdatedAt: date(row.updated_at),
-    expiresAt: date(row.expires_at),
-    lastRefreshAt: date(row.last_refresh_at),
-    signedInAt: date(row.signed_in_at),
+    allocatorUpdatedAt: nullableTimestampDate(row.updated_at),
+    expiresAt: nullableTimestampDate(row.expires_at),
+    lastRefreshAt: nullableTimestampDate(row.last_refresh_at),
+    signedInAt: nullableTimestampDate(row.signed_in_at),
     lastError: row.last_error,
     quotaUsedPercent: null,
     quotaResetAt: null,

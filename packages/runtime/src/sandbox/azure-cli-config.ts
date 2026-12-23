@@ -7,6 +7,7 @@ import {
   type RoutingCommandDispatchOptions,
 } from "./routing/routing-session/types";
 import { runWithSecretCarryForRewrittenCommand } from "./secret-delivery";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /**
  * Where the Azure CLI keeps its sign-in on a managed sandbox.
@@ -93,10 +94,6 @@ export const AZURE_CLI_SIGN_IN_REFUSAL = {
  * effort, set just above the longest token.
  */
 const LEGACY_SIGN_IN_MINIMUM_AGE_MINUTES = 95;
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
 
 function absoluteDirectory(value: string, label: string): string {
   if (!value || value.includes("\0") || value.includes("\n") || !posixPath.isAbsolute(value)) {

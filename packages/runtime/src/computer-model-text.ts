@@ -12,6 +12,8 @@
  * tokens; this view keeps what the model can read or act on.
  */
 
+import { quoted } from "./browser-model-text";
+
 export type ComputerTextNode = {
   ref: string;
   role: string;
@@ -146,10 +148,6 @@ const SHOWN_STATES: ReadonlySet<string> = new Set([
 
 const MAX_NAME_CHARS = 500;
 const MAX_VALUE_CHARS = 2_000;
-
-function quoted(value: string): string {
-  return JSON.stringify(value);
-}
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;

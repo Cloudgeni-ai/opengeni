@@ -1,5 +1,4 @@
 import type { Settings } from "@opengeni/config";
-import { stableJson } from "@opengeni/contracts";
 import {
   buildConnectionTokenResolver,
   resolveAcceptedConnectionUse,
@@ -10,6 +9,7 @@ import {
   type SessionTurnForExecution,
 } from "@opengeni/db";
 import { mcpOperationAuthorityDigest } from "./mcp-operation-authority";
+import { stableJson } from "@opengeni/contracts/values";
 
 type TurnConnectionInput = {
   db: Database;

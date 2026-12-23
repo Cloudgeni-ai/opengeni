@@ -34,7 +34,6 @@ import type { PrivateGitIndex } from "./git-types";
 import {
   PORTABLE_REALPATH_EXISTING_FUNCTION,
   PORTABLE_SHA256_FILE_FUNCTION,
-  shellQuote,
 } from "./shell-functions";
 import {
   WORKSPACE_TRANSFER_CONNECT_TIMEOUT_SECONDS,
@@ -50,6 +49,7 @@ import type {
   SynchronousCommandRunner,
 } from "./types";
 import { assertSafeRelPathOrRoot } from "./workspace-paths";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /**
  * Preserve Promise.all's ordered values and failure propagation without

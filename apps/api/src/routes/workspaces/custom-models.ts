@@ -22,7 +22,6 @@ import {
   WorkspaceOpenRouterCustomModel,
   WorkspaceOpenRouterCustomModelsResponse,
   WorkspaceOpperCustomModelsResponse,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
@@ -55,6 +54,7 @@ import { HTTPException } from "hono/http-exception";
 import { createHash } from "node:crypto";
 import { acceptedCustomModelDefinition } from "../../custom-model-definitions";
 import { parseRequestBody } from "../../http/request-body";
+import { stableJson } from "@opengeni/contracts/values";
 
 function projectWorkspaceGatewayCustomModel(model: {
   id: string;

@@ -297,11 +297,6 @@ function isCanonicalArrayIndex(property: string, length: number): boolean {
   return Number.isSafeInteger(index) && index >= 0 && index < length && String(index) === property;
 }
 
-/** Count raw UTF-8 bytes using the standard three-byte lone-surrogate replacement. */
-export function utf8ByteLength(value: string): number {
-  return Buffer.byteLength(value, "utf8");
-}
-
 function jsonStringUtf8ByteLength(value: string): number {
   let length = 2;
   for (let index = 0; index < value.length; index += 1) {

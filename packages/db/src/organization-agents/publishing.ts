@@ -27,7 +27,8 @@ import {
   selectAgentRow,
   selectRevision,
 } from "./rows";
-import { audit, iso, isoOrNull, num, orgAgentConfigHash, withOrgAgentsScope } from "./scope";
+import { audit, isoOrNull, orgAgentConfigHash, withOrgAgentsScope } from "./scope";
+import { isoFromColumn, finiteNumberOrZero } from "../column-values";
 
 const OPERATION_COLUMNS = sql.raw(`id::text as id, agent_id::text as agent_id, from_revision,
   to_revision, move_running_chats, status, moved_count, failed_count, failure_reason,
@@ -41,11 +42,11 @@ function mapOperation(row: OperationRow): OrgAgentPublishOperation {
     toVersion: row.to_revision,
     moveRunningChats: row.move_running_chats,
     status: row.status,
-    movedCount: num(row.moved_count),
-    failedCount: num(row.failed_count),
+    movedCount: finiteNumberOrZero(row.moved_count),
+    failedCount: finiteNumberOrZero(row.failed_count),
     failureReason: row.failure_reason,
     createdBySubjectId: row.created_by_subject_id,
-    createdAt: iso(row.created_at),
+    createdAt: isoFromColumn(row.created_at),
     finishedAt: isoOrNull(row.finished_at),
   };
 }

@@ -1,6 +1,7 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
+import { normalizeStableKey } from "./values";
 
 export const WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS = 262_144;
 export const WORKSPACE_INSTRUCTION_POLICY_PROMPT_MAX_UTF8_BYTES = 131_072;
@@ -47,18 +48,8 @@ export const WorkspaceInstructionPolicyRoleKey = /* @__PURE__ */ defineSchema(()
 );
 export type WorkspaceInstructionPolicyRoleKey = z.infer<typeof WorkspaceInstructionPolicyRoleKey>;
 
-/**
- * Role-policy keys are identifiers rather than display names. Normalize once
- * at ingress so activation uniqueness and every client use the same key.
- */
-export function normalizeWorkspaceInstructionPolicyRoleKey(value: string): string {
-  return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, "-").replace(/-+/g, "-");
-}
-
 export const WorkspaceInstructionPolicyRoleKeyInput = /* @__PURE__ */ defineSchema(() =>
-  primitives.string
-    .transform(normalizeWorkspaceInstructionPolicyRoleKey)
-    .pipe(WorkspaceInstructionPolicyRoleKey),
+  primitives.string.transform(normalizeStableKey).pipe(WorkspaceInstructionPolicyRoleKey),
 );
 export type WorkspaceInstructionPolicyRoleKeyInput = z.infer<
   typeof WorkspaceInstructionPolicyRoleKeyInput

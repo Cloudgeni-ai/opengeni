@@ -126,8 +126,3 @@ export function usePagePicks(): PagePicks {
     access: by<AccessListVariant>("access-list", { a: "inline", b: "text", c: "matrix" }),
   };
 }
-
-/** A promise that settles after `ms`, to make saves feel like saves. */
-export function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}

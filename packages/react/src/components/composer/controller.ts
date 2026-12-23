@@ -46,13 +46,13 @@ import {
   returnAddsNewLine,
 } from "./keyboard";
 import { pastedTextAttachmentLines } from "./pasted-text";
-import { isRecord } from "./slots";
 import { applyComposerTextareaHeight } from "./textarea-height";
 import type {
   ComposerSubmitBlocker,
   ComposerSubmitMode,
   UseChatComposerControllerOptions,
 } from "./types";
+import { isObject } from "@opengeni/contracts/values";
 
 /**
  * How long a Send pressed while the composer is still preparing waits for it.
@@ -218,7 +218,7 @@ export function useChatComposerController({
     const openControl = (event: Event) => {
       const requestedId =
         event instanceof CustomEvent &&
-        isRecord(event.detail) &&
+        isObject(event.detail) &&
         typeof event.detail.composerId === "string"
           ? event.detail.composerId
           : null;

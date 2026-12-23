@@ -18,9 +18,9 @@ import {
 } from "../src/native-push-dispatch";
 import {
   nativeAppRedirectAllowed,
-  pkceS256Challenge,
   unregisteredNativeRedirectMessage,
 } from "../src/routes/native-app-auth";
+import { pkceChallenge } from "../src/digests";
 
 const payload: ClaimedNativePushDelivery["payload"] = {
   rule: "needs_input",
@@ -500,7 +500,7 @@ describe("native app sign-in helpers", () => {
   });
 
   test("PKCE S256 matches RFC 7636 appendix B", () => {
-    expect(pkceS256Challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")).toBe(
+    expect(pkceChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")).toBe(
       "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
     );
   });

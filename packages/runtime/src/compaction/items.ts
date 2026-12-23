@@ -18,6 +18,7 @@ import {
   TRIMMED_CONTEXT_NOTICE,
   TURN_OPERATIONAL_NOTICE_PREFIX,
 } from "./constants";
+import { historyItemType } from "../history-item-type";
 
 export type CompactionItem = Record<string, unknown>;
 
@@ -39,14 +40,6 @@ const MODEL_GENERATED_ITEM_TYPES = new Set([
   "context_compaction",
 ]);
 
-export function itemType(item: unknown): string | undefined {
-  if (!item || typeof item !== "object") {
-    return undefined;
-  }
-  const type = (item as { type?: unknown }).type;
-  return typeof type === "string" ? type : undefined;
-}
-
 export function itemRole(item: unknown): string | undefined {
   if (!item || typeof item !== "object") {
     return undefined;
@@ -57,12 +50,14 @@ export function itemRole(item: unknown): string | undefined {
 
 /** A real user-role `message` item. */
 export function isUserMessage(item: unknown): boolean {
-  return itemType(item) === "message" && itemRole(item) === "user";
+  return historyItemType(item) === "message" && itemRole(item) === "user";
 }
 
 /** Accepted machine-input batches are canonical system messages, not user intent. */
 export function isPortableInputMessage(item: unknown): boolean {
-  return isUserMessage(item) || (itemType(item) === "message" && itemRole(item) === "system");
+  return (
+    isUserMessage(item) || (historyItemType(item) === "message" && itemRole(item) === "system")
+  );
 }
 
 /** True for our synthetic compaction summary item. */
@@ -90,7 +85,7 @@ export function hasModelGeneratedItem(items: readonly CompactionItem[]): boolean
 }
 
 export function isModelGeneratedItem(item: unknown): boolean {
-  const type = itemType(item);
+  const type = historyItemType(item);
   if (type === "message") return itemRole(item) === "assistant";
   return MODEL_GENERATED_ITEM_TYPES.has(type ?? "");
 }
@@ -121,19 +116,24 @@ export function isRemoteCompactionItem(item: unknown): item is CompactionItem {
 
 /** Messages retained beside a remote v2 compaction blob (user + system + developer). */
 export function isRetainedRemoteV2Message(item: unknown): boolean {
-  if (isCompactionSummary(item) || isAttachmentCatalog(item) || itemType(item) === "compaction") {
+  if (
+    isCompactionSummary(item) ||
+    isAttachmentCatalog(item) ||
+    historyItemType(item) === "compaction"
+  ) {
     return false;
   }
   const role = itemRole(item);
   return (
-    itemType(item) === "message" && (role === "user" || role === "system" || role === "developer")
+    historyItemType(item) === "message" &&
+    (role === "user" || role === "system" || role === "developer")
   );
 }
 
 /** A runtime notice that applies only to the execution turn it was added to. */
 export function isTurnOperationalNotice(item: CompactionItem): boolean {
   return (
-    itemType(item) === "message" &&
+    historyItemType(item) === "message" &&
     itemRole(item) === "system" &&
     messageText(item).startsWith(TURN_OPERATIONAL_NOTICE_PREFIX)
   );

@@ -49,7 +49,3 @@ export function admitGatewayModelArguments(
     return undefined;
   }
 }
-
-export function isArgumentRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}

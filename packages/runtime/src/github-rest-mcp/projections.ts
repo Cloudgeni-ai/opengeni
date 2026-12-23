@@ -1,6 +1,7 @@
 import type { GitHubRestRepository, GitHubRestResolvedAuthority } from "./authority";
 import { MAX_TEXT } from "./constants";
-import { objectRecord, optionalOutputString, outputInteger } from "./responses";
+import { optionalOutputString, outputInteger } from "./responses";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 export function projectAcceptedRepository(
   repository: GitHubRestRepository,
@@ -17,7 +18,7 @@ export function projectAcceptedRepository(
 }
 
 function projectUser(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   return {
     id: outputInteger(row.id),
     login: optionalOutputString(row.login, 128),
@@ -26,7 +27,7 @@ function projectUser(value: unknown) {
 }
 
 export function projectRepository(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   return {
     id: outputInteger(row.id),
     fullName: optionalOutputString(row.full_name, 256),
@@ -40,7 +41,7 @@ export function projectRepository(value: unknown) {
 }
 
 function projectPermissions(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   return {
     pull: row.pull === true,
     triage: row.triage === true,
@@ -51,8 +52,8 @@ function projectPermissions(value: unknown) {
 }
 
 export function projectBranch(value: unknown) {
-  const row = objectRecord(value);
-  const commit = objectRecord(row.commit);
+  const row = recordOrEmpty(value);
+  const commit = recordOrEmpty(row.commit);
   return {
     name: optionalOutputString(row.name, 512),
     protected: row.protected === true,
@@ -61,8 +62,8 @@ export function projectBranch(value: unknown) {
 }
 
 export function projectRef(value: unknown) {
-  const row = objectRecord(value);
-  const object = objectRecord(row.object);
+  const row = recordOrEmpty(value);
+  const object = recordOrEmpty(row.object);
   return {
     ref: optionalOutputString(row.ref, 512),
     nodeId: optionalOutputString(row.node_id, 256),
@@ -76,7 +77,7 @@ export function projectRef(value: unknown) {
 
 export function projectContent(value: unknown): unknown {
   if (Array.isArray(value)) return value.slice(0, 1_000).map(projectContent);
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   return {
     type: optionalOutputString(row.type, 64),
     name: optionalOutputString(row.name, 512),
@@ -91,7 +92,7 @@ export function projectContent(value: unknown): unknown {
 }
 
 export function projectIssue(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   return {
     id: outputInteger(row.id),
     number: outputInteger(row.number),
@@ -107,7 +108,7 @@ export function projectIssue(value: unknown) {
           .map((label) =>
             typeof label === "string"
               ? label.slice(0, 128)
-              : optionalOutputString(objectRecord(label).name, 128),
+              : optionalOutputString(recordOrEmpty(label).name, 128),
           )
       : [],
     comments: outputInteger(row.comments),
@@ -118,9 +119,9 @@ export function projectIssue(value: unknown) {
 }
 
 export function projectPullRequest(value: unknown) {
-  const row = objectRecord(value);
-  const head = objectRecord(row.head);
-  const base = objectRecord(row.base);
+  const row = recordOrEmpty(value);
+  const head = recordOrEmpty(row.head);
+  const base = recordOrEmpty(row.base);
   const mergedAt = optionalOutputString(row.merged_at, 64);
   return {
     id: outputInteger(row.id),
@@ -153,7 +154,7 @@ export function projectPullRequest(value: unknown) {
 }
 
 export function projectComment(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   return {
     id: outputInteger(row.id),
     body: optionalOutputString(row.body, MAX_TEXT),
@@ -165,22 +166,22 @@ export function projectComment(value: unknown) {
 }
 
 export function projectReviewRequest(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   return {
     requestedReviewers: Array.isArray(row.requested_reviewers)
       ? row.requested_reviewers.slice(0, 50).map(projectUser)
       : [],
     requestedTeams: Array.isArray(row.requested_teams)
       ? row.requested_teams.slice(0, 50).map((team) => ({
-          id: outputInteger(objectRecord(team).id),
-          slug: optionalOutputString(objectRecord(team).slug, 128),
+          id: outputInteger(recordOrEmpty(team).id),
+          slug: optionalOutputString(recordOrEmpty(team).slug, 128),
         }))
       : [],
   };
 }
 
 export function projectReview(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   return {
     id: outputInteger(row.id),
     state: optionalOutputString(row.state, 64),
@@ -193,7 +194,7 @@ export function projectReview(value: unknown) {
 }
 
 export function projectMerge(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   return {
     sha: optionalOutputString(row.sha, 40),
     merged: row.merged === true,
@@ -202,8 +203,8 @@ export function projectMerge(value: unknown) {
 }
 
 export function projectCheckRun(value: unknown) {
-  const row = objectRecord(value);
-  const app = objectRecord(row.app);
+  const row = recordOrEmpty(value);
+  const app = recordOrEmpty(row.app);
   return {
     id: outputInteger(row.id),
     name: optionalOutputString(row.name, 256),
@@ -220,7 +221,7 @@ export function projectCheckRun(value: unknown) {
 }
 
 export function projectStatus(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   return {
     id: outputInteger(row.id),
     state: optionalOutputString(row.state, 64),
@@ -233,8 +234,8 @@ export function projectStatus(value: unknown) {
 }
 
 export function projectCodeSearch(value: unknown) {
-  const row = objectRecord(value);
-  const repository = objectRecord(row.repository);
+  const row = recordOrEmpty(value);
+  const repository = recordOrEmpty(row.repository);
   return {
     name: optionalOutputString(row.name, 512),
     path: optionalOutputString(row.path, 4_096),
@@ -248,7 +249,7 @@ export function projectCodeSearch(value: unknown) {
 }
 
 export function projectListedRepository(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   return {
     ...projectRepository(value),
     description: optionalOutputString(row.description, 512),
@@ -258,7 +259,7 @@ export function projectListedRepository(value: unknown) {
 }
 
 export function projectWorkflowRun(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   const pullRequests = Array.isArray(row.pull_requests) ? row.pull_requests : [];
   return {
     id: outputInteger(row.id),
@@ -273,7 +274,7 @@ export function projectWorkflowRun(value: unknown) {
     headSha: optionalOutputString(row.head_sha, 40),
     // The date written into the head commit, which its author can set freely;
     // createdAt and runStartedAt are GitHub's own times for the run.
-    headCommitAt: optionalOutputString(objectRecord(row.head_commit).timestamp, 64),
+    headCommitAt: optionalOutputString(recordOrEmpty(row.head_commit).timestamp, 64),
     runNumber: outputInteger(row.run_number),
     runAttempt: outputInteger(row.run_attempt),
     createdAt: optionalOutputString(row.created_at, 64),
@@ -283,13 +284,13 @@ export function projectWorkflowRun(value: unknown) {
     actor: projectUser(row.actor),
     pullRequests: pullRequests
       .slice(0, 20)
-      .map((entry) => outputInteger(objectRecord(entry).number))
+      .map((entry) => outputInteger(recordOrEmpty(entry).number))
       .filter((entry): entry is number => entry !== null),
   };
 }
 
 export function projectWorkflowJob(value: unknown) {
-  const row = objectRecord(value);
+  const row = recordOrEmpty(value);
   const steps = Array.isArray(row.steps) ? row.steps : [];
   return {
     id: outputInteger(row.id),
@@ -302,7 +303,7 @@ export function projectWorkflowJob(value: unknown) {
     runnerName: optionalOutputString(row.runner_name, 256),
     htmlUrl: optionalOutputString(row.html_url, 1_024),
     steps: steps.slice(0, 200).map((step) => {
-      const entry = objectRecord(step);
+      const entry = recordOrEmpty(step);
       return {
         number: outputInteger(entry.number),
         name: optionalOutputString(entry.name, 256),

@@ -12,6 +12,8 @@
  * match these types.
  */
 
+import { isRecord } from "./values";
+
 type FieldText = {
   title?: string | undefined;
   description?: string | undefined;
@@ -285,10 +287,6 @@ function fieldLabel(schema: McpElicitationRequestedSchema, name: string): string
   return schema.properties[name]?.title ?? name;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function optional(value: unknown, check: (value: unknown) => boolean): boolean {
   return value === undefined || check(value);
 }
@@ -303,11 +301,11 @@ function isList(value: unknown, item: (value: unknown) => boolean, min = 0): boo
 }
 
 function isTitledChoice(value: unknown): boolean {
-  return isObject(value) && isString(value.const) && isString(value.title);
+  return isRecord(value) && isString(value.const) && isString(value.title);
 }
 
 function isField(value: unknown): boolean {
-  if (!isObject(value)) return false;
+  if (!isRecord(value)) return false;
   if (!optional(value.title, isString) || !optional(value.description, isString)) return false;
   switch (value.type) {
     case "string":
@@ -341,7 +339,7 @@ function isField(value: unknown): boolean {
     case "array": {
       const items = value.items;
       const choices =
-        isObject(items) &&
+        isRecord(items) &&
         ("anyOf" in items
           ? isList(items.anyOf, isTitledChoice, 1)
           : items.type === "string" && isList(items.enum, isString, 1));
@@ -358,7 +356,7 @@ function isField(value: unknown): boolean {
 }
 
 function isRequestedSchema(value: unknown): boolean {
-  if (!isObject(value) || value.type !== "object" || !isObject(value.properties)) return false;
+  if (!isRecord(value) || value.type !== "object" || !isRecord(value.properties)) return false;
   const properties = value.properties;
   return (
     Object.values(properties).every(isField) &&
@@ -370,7 +368,7 @@ function isRequestedSchema(value: unknown): boolean {
 
 function isQuestion(value: unknown): boolean {
   return (
-    isObject(value) &&
+    isRecord(value) &&
     isString(value.id) &&
     value.id !== "" &&
     optional(value.mode, (mode) => mode === "form") &&
@@ -388,7 +386,7 @@ function isQuestion(value: unknown): boolean {
 export function parseMcpElicitationApprovalRequest(
   value: unknown,
 ): McpElicitationApprovalRequest | null {
-  if (!isObject(value)) return null;
+  if (!isRecord(value)) return null;
   const { server, round, requests } = value;
   return isString(server) &&
     server !== "" &&

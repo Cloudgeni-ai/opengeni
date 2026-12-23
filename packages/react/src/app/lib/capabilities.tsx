@@ -9,7 +9,7 @@ import type {
   CreateCapabilityInput,
   SocialConnection,
 } from "../types";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, recordOrNull } from "@opengeni/contracts/values";
 
 export { loadConnectionHealthAccounts, loadWorkspaceCapabilities } from "./shared-catalog-reads";
 import { sameConnectorProviderDomain } from "@opengeni/contracts/nango";
@@ -396,7 +396,7 @@ export function defaultCapabilityConnectionOwnership(
 ): ConnectionOwnership {
   const preferred =
     item.metadata.defaultConnectionOwnership ??
-    recordValue(item.metadata.oauthProfile)?.defaultOwnership;
+    recordOrNull(item.metadata.oauthProfile)?.defaultOwnership;
   return preferred === "personal" ? "personal" : DEFAULT_CONNECTION_OWNERSHIP;
 }
 
@@ -1075,12 +1075,6 @@ export function capabilityMonogram(name: string): string {
   if (words.length === 0) return "?";
   if (words.length === 1) return words[0]!.slice(0, 2).toUpperCase();
   return (words[0]![0]! + words[1]![0]!).toUpperCase();
-}
-
-function recordValue(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function stringArray(value: unknown): string[] {

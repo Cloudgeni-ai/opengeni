@@ -6,7 +6,6 @@ import { EditableArtifactPersistenceError, conflict, corrupt } from "./errors";
 import {
   EDITABLE_ARTIFACT_KERNEL_TAIL_MAX_BYTES,
   artifactModality,
-  isPlainRecord,
   json,
   safeInteger,
   validateBoundedText,
@@ -37,6 +36,7 @@ import type {
   PersistedEditableArtifactSnapshotBytesPort,
   PersistedEditableArtifactSnapshotMetadata,
 } from "./types";
+import { isPlainRecord } from "@opengeni/contracts/values";
 
 export type PostgresEditableArtifactLiveReadStoreOptions = Readonly<{
   snapshotBytes: PersistedEditableArtifactSnapshotBytesPort;

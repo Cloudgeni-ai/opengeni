@@ -1,4 +1,4 @@
-import { boundWorkspaceControlEvent, workspaceControlUtf8Bytes } from "@opengeni/contracts";
+import { boundWorkspaceControlEvent } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { releaseCapacityWaitingTurnInTransaction } from "../capacity-wait-release";
@@ -27,6 +27,7 @@ import {
 } from "./wakes";
 import { lockWorkspaceInferenceControl } from "./workspace-lock";
 import { lockSessionEventWriteRows } from "./write-lock";
+import { utf8ByteLength } from "@opengeni/contracts/values";
 
 async function workspacePauseEffectsNeeded(
   db: Database,
@@ -355,10 +356,9 @@ export async function insertWorkspaceControlEventInTransaction(
       reasonOriginalBytes:
         input.reason === null
           ? null
-          : (field("reason")?.originalBytes ?? workspaceControlUtf8Bytes(projected.reason!)),
+          : (field("reason")?.originalBytes ?? utf8ByteLength(projected.reason!)),
       actor: projected.actor,
-      actorOriginalBytes:
-        field("actor")?.originalBytes ?? workspaceControlUtf8Bytes(projected.actor),
+      actorOriginalBytes: field("actor")?.originalBytes ?? utf8ByteLength(projected.actor),
     })
     .returning({ id: schema.workspaceControlEvents.id });
   if (!event) {

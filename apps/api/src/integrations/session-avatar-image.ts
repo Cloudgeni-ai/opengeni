@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
 import sharp from "sharp";
 import { SESSION_AVATAR_ICON_SVG } from "./session-avatar-icons";
+import { escapeHtml } from "./connect-finished-page";
 
 /**
  * A bot's avatar as a picture other apps can show (its Slack posts). Slack
@@ -106,14 +107,6 @@ export function oklchToHex(lightness: number, chroma: number, hueDegrees: number
     .join("")}`;
 }
 
-function escapeXml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
 function tileSvg(fill: string, content = ""): Buffer {
   const size = SESSION_AVATAR_IMAGE_SIZE;
   return Buffer.from(
@@ -141,7 +134,7 @@ export async function renderSessionAvatarPng(
       .toBuffer();
   }
   if (avatar.kind === "letters") {
-    const text = `<text x="50%" y="50%" dy="0.35em" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-weight="700" font-size="${avatar.letters.length > 1 ? 104 : 120}" fill="#ffffff">${escapeXml(avatar.letters.toUpperCase())}</text>`;
+    const text = `<text x="50%" y="50%" dy="0.35em" text-anchor="middle" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-weight="700" font-size="${avatar.letters.length > 1 ? 104 : 120}" fill="#ffffff">${escapeHtml(avatar.letters.toUpperCase())}</text>`;
     return await sharp(tileSvg(oklchToHex(0.56, 0.11, avatar.hue), text))
       .png()
       .toBuffer();
@@ -164,7 +157,7 @@ export async function renderSessionAvatarPng(
 async function renderEmojiGlyph(emoji: string, box: number): Promise<Buffer | null> {
   try {
     const glyph = sharp({
-      text: { text: escapeXml(emoji), font: "Noto Color Emoji 120", rgba: true, dpi: 72 },
+      text: { text: escapeHtml(emoji), font: "Noto Color Emoji 120", rgba: true, dpi: 72 },
     });
     const { width, height } = await glyph.metadata();
     if (!width || !height) return null;

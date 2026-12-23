@@ -19,8 +19,6 @@ import { conflict } from "./errors";
 import {
   assertExactKeys,
   canonicalIsoString,
-  equalByteArrays,
-  isPlainRecord,
   serializedModality,
   validateBoundedText,
   validateCanonicalIntentBytes,
@@ -31,13 +29,7 @@ import {
   validateReplicaId,
   validateStableId,
 } from "./field-validation";
-import {
-  causalCounter,
-  frontierDominates,
-  mergeFrontier,
-  sameFrontier,
-  sameStringArray,
-} from "./frontiers";
+import { causalCounter, frontierDominates, mergeFrontier, sameFrontier } from "./frontiers";
 import { validateLiveTicketActor } from "./live-tickets";
 import { parseLiveEvent } from "./records";
 import type {
@@ -53,6 +45,7 @@ import type {
   TryCommitPersistedEditableArtifactTransactionRequest,
   TryCommitPersistedEditableArtifactTransactionResult,
 } from "./types";
+import { equalBytes, sameStringList, isPlainRecord } from "@opengeni/contracts/values";
 
 export function validateAppliedCommit(
   artifact: PersistedEditableArtifact,
@@ -241,7 +234,7 @@ function validateCommittedTransactionProjection(
       summary.priorStateHash !== transaction.priorStateHash ||
       summary.stateHash !== transaction.stateHash ||
       summary.operationProtocolVersion !== transaction.operationProtocolVersion ||
-      !sameStringArray(summary.operationIds, operationIds) ||
+      !sameStringList(summary.operationIds, operationIds) ||
       !sameFrontier(summary.resolvedCausalBase, resolvedCausalBase) ||
       !sameFrontier(summary.resultingCausalFrontier, resultingCausalFrontier)
     ) {
@@ -304,8 +297,8 @@ function validateCommittedTransactionProjection(
     summary.requestHash !== transaction.requestHash ||
     summary.nativeReceipt.revision !== transaction.nativeRevision ||
     summary.nativeReceipt.commandCount !== transaction.commandCount ||
-    !equalByteArrays(summary.intentBytes, receipt.intentBytes) ||
-    !equalByteArrays(summary.nativeReceiptBytes, transaction.nativeReceiptBytes)
+    !equalBytes(summary.intentBytes, receipt.intentBytes) ||
+    !equalBytes(summary.nativeReceiptBytes, transaction.nativeReceiptBytes)
   ) {
     throw new TypeError("Canonical OGAST001 bytes disagree with their durable projection");
   }

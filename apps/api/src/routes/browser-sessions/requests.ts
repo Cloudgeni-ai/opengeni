@@ -14,6 +14,7 @@ import {
   type Session,
   type SessionAuthorizationOperation,
   browserSessionStorageMode,
+  interactionPlacementsEqual,
 } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
@@ -75,6 +76,7 @@ import {
   sandboxComputeRefusal,
   sandboxComputeStandingFallbackObserver,
 } from "../../sandbox/compute-bounds";
+import { isUuidString } from "@opengeni/contracts/values";
 
 export const BROWSER_DRIVER_ID = "opengeni.cdp.v1";
 
@@ -272,7 +274,8 @@ function assertMaterializationPlacement(
 ): void {
   if (
     materialization.portability === "placement_bound" &&
-    (!materialization.placement || !sameInteractionPlacement(materialization.placement, placement))
+    (!materialization.placement ||
+      !interactionPlacementsEqual(materialization.placement, placement))
   ) {
     throw new BrowserIdentityStateError("BrowserRevision is bound to another placement");
   }
@@ -281,27 +284,6 @@ function assertMaterializationPlacement(
     (placement.kind !== "external_provider" || materialization.providerId !== placement.providerId)
   ) {
     throw new BrowserIdentityStateError("BrowserRevision is bound to another browser provider");
-  }
-}
-
-export function sameInteractionPlacement(
-  left: InteractionPlacement,
-  right: InteractionPlacement,
-): boolean {
-  if (left.kind !== right.kind) return false;
-  switch (left.kind) {
-    case "sandbox_group":
-      return right.kind === "sandbox_group" && left.sandboxGroupId === right.sandboxGroupId;
-    case "connected_machine":
-      return right.kind === "connected_machine" && left.sandboxId === right.sandboxId;
-    case "attached_device":
-      return right.kind === "attached_device" && left.deviceId === right.deviceId;
-    case "external_provider":
-      return (
-        right.kind === "external_provider" &&
-        left.providerId === right.providerId &&
-        left.placementId === right.placementId
-      );
   }
 }
 
@@ -704,7 +686,7 @@ export async function parseEmptyJsonBody(context: Context): Promise<void> {
 
 export function requireUuidParam(context: Context, name: string): string {
   const value = context.req.param(name) ?? "";
-  if (!isUuid(value)) throw new HTTPException(404, { message: "BrowserSession not found" });
+  if (!isUuidString(value)) throw new HTTPException(404, { message: "BrowserSession not found" });
   return value;
 }
 
@@ -728,13 +710,6 @@ export function optionalBoundedInteger(
     throw new HTTPException(400, { message: "integer query is out of range" });
   }
   return parsed;
-}
-
-function isUuid(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)
-  );
 }
 
 export function requestOrigin(context: Context, settings: ApiRouteDeps["settings"]): string | null {

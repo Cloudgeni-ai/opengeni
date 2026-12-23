@@ -265,7 +265,7 @@ function parseXmlStartTag(source: string, partName: string, maxAttributes: numbe
 // A QName has at most one colon and non-empty NCName components.
 const XML_QNAME = /^(?:[A-Za-z_][A-Za-z0-9_.-]*:)?[A-Za-z_][A-Za-z0-9_.-]*$/;
 
-function isXmlSpace(value: string | undefined): boolean {
+export function isXmlSpace(value: string | undefined): boolean {
   return value === " " || value === "\t" || value === "\r" || value === "\n";
 }
 
@@ -341,7 +341,7 @@ function validateXmlCharacters(value: string, partName: string): void {
   }
 }
 
-function isValidXmlCodePoint(codePoint: number): boolean {
+export function isValidXmlCodePoint(codePoint: number): boolean {
   return (
     codePoint === 0x09 ||
     codePoint === 0x0a ||

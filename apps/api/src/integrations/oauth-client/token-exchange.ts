@@ -5,12 +5,8 @@ import { Buffer } from "node:buffer";
 import { builtInOAuthProfileFor } from "../oauth-profiles";
 import { OAuthCallbackStageError } from "./callback-deadline";
 import { fetchOAuth, oauthErrorFromResponse } from "./start-deadline";
-import {
-  type OAuthClientRegistration,
-  type OAuthStatePayload,
-  type TokenResponse,
-  stringValue,
-} from "./types";
+import { type OAuthClientRegistration, type OAuthStatePayload, type TokenResponse } from "./types";
+import { nonEmptyText } from "@opengeni/contracts/values";
 
 export async function exchangeAuthorizationCode(
   settings: Settings,
@@ -68,19 +64,19 @@ export async function exchangeAuthorizationCode(
     "OAuth token response",
     { signal: input.signal },
   );
-  const accessToken = stringValue(payload.access_token);
+  const accessToken = nonEmptyText(payload.access_token);
   if (!accessToken) {
     throw new Error("OAuth token response did not include access_token");
   }
   return {
     accessToken,
-    tokenType: stringValue(payload.token_type) ?? "Bearer",
+    tokenType: nonEmptyText(payload.token_type) ?? "Bearer",
     expiresAt: expiresAtFromTokenResponse(payload),
     raw: payload,
-    ...(stringValue(payload.refresh_token)
-      ? { refreshToken: stringValue(payload.refresh_token)! }
+    ...(nonEmptyText(payload.refresh_token)
+      ? { refreshToken: nonEmptyText(payload.refresh_token)! }
       : {}),
-    ...(stringValue(payload.scope) ? { scopeText: stringValue(payload.scope)! } : {}),
+    ...(nonEmptyText(payload.scope) ? { scopeText: nonEmptyText(payload.scope)! } : {}),
   };
 }
 
@@ -142,7 +138,7 @@ export function connectionOAuthClient(
 }
 
 function expiresAtFromTokenResponse(payload: Record<string, unknown>): Date | null {
-  const expiresAt = stringValue(payload.expires_at);
+  const expiresAt = nonEmptyText(payload.expires_at);
   if (expiresAt) {
     const parsed = new Date(expiresAt);
     return Number.isNaN(parsed.getTime()) ? null : parsed;

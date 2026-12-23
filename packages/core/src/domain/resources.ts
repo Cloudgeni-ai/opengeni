@@ -15,7 +15,6 @@ import {
   resourceMountPathCollisionKey,
   ResourceRefConflictError,
   ResourceMountPathError,
-  stableJson,
   type RepositoryResourceRef,
   type ResourceRef,
   type ScheduledTaskToolPolicy,
@@ -30,6 +29,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
+import { stableJson } from "@opengeni/contracts/values";
 
 export function validateToolRefs(tools: ToolRef[], settings: McpSettings): ToolRef[] {
   const mcpServerIds = new Set(settings.mcpServers.map((server) => server.id));
@@ -595,7 +595,7 @@ function normalizeMountPath(path: string): string {
   }
 }
 
-function positiveInteger(value: unknown): number | null {
+export function positiveInteger(value: unknown): number | null {
   if (typeof value === "number" && Number.isInteger(value) && value > 0) {
     return value;
   }

@@ -19,7 +19,6 @@ import {
   REALTIME_FAILURE_CODES,
   codexRealtimeFailureCode,
   codexRealtimeRefusal,
-  isAbortError,
   microphoneFailureMessage,
   safeError,
 } from "./codex-realtime-controller/failures";
@@ -66,6 +65,7 @@ import {
   type CodexRealtimeV3BridgeFatal,
   type CodexRealtimeV3TranscriptEntry,
   createCodexRealtimeV3Bridge,
+  defaultRandomUUID,
 } from "./codex-realtime-v3";
 import { domException } from "./dom-compat";
 import { OpenGeniApiError } from "./errors";
@@ -83,6 +83,7 @@ import type {
   SyncSessionRealtimeLedgerRequest,
   SyncSessionRealtimeLedgerResponse,
 } from "./types";
+import { isAbortError } from "@opengeni/contracts/values";
 
 export { projectSessionRealtimeLifecycle } from "./codex-realtime-lifecycle";
 export type { SessionRealtimeLifecycleProjection } from "./codex-realtime-lifecycle";
@@ -1929,9 +1930,4 @@ export function createCodexRealtimeController(
     },
   };
   return controller;
-}
-
-function defaultRandomUUID(): string {
-  if (!globalThis.crypto?.randomUUID) throw new Error("crypto.randomUUID is unavailable");
-  return globalThis.crypto.randomUUID();
 }

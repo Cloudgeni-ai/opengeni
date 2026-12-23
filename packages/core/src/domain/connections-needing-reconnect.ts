@@ -5,7 +5,7 @@ import {
   SessionNotificationPostedPayload,
   type ConnectionMetadata,
 } from "@opengeni/contracts";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, clip } from "@opengeni/contracts/values";
 import {
   getConnectionMetadata,
   listConnectionsMetadata,
@@ -27,6 +27,7 @@ import {
   projectConnectionsForBackends,
   type NangoBackends,
 } from "./nango-integrations";
+import { sameUrl } from "./event-triggers/github-source";
 
 /**
  * A connection that exists but stopped working: its provider rejected the
@@ -123,11 +124,6 @@ export async function listConnectionsNeedingReconnect(
   );
 }
 
-function sameEndpoint(left: string, right: string): boolean {
-  const normalize = (value: string) => value.trim().replace(/\/+$/u, "").toLowerCase();
-  return normalize(left) === normalize(right);
-}
-
 /**
  * The ones that belong to one connector or catalog entry: same provider and,
  * when both name one, the same MCP endpoint.
@@ -143,7 +139,7 @@ export function connectionsNeedingReconnectFor(
   return connections.filter(
     (connection) =>
       catalogProviderDomain(connection.providerDomain.toLowerCase()) === service &&
-      (!connection.mcpUrl || !target.mcpUrl || sameEndpoint(connection.mcpUrl, target.mcpUrl)),
+      (!connection.mcpUrl || !target.mcpUrl || sameUrl(connection.mcpUrl, target.mcpUrl)),
   );
 }
 
@@ -222,10 +218,6 @@ export function connectionProviderName(providerDomain: string): string {
   if (known) return known;
   const first = host.split(".")[0] ?? host;
   return first ? first.charAt(0).toUpperCase() + first.slice(1) : providerDomain;
-}
-
-function clip(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
 
 /** One notice per connection: a later break of the same connection updates it. */

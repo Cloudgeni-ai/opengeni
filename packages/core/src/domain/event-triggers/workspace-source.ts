@@ -8,7 +8,6 @@ import {
   type WorkspaceFeedReadPosition,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { sha256Hex } from "./delivery-intake";
 import type {
   EventSourceFeedAdapter,
   EventSourceFeedReadContext,
@@ -24,6 +23,7 @@ import {
   type WorkspaceActivityFact,
   type WorkspaceRecordingFact,
 } from "./workspace-events";
+import { hexDigest } from "../../digests";
 
 /**
  * "This workspace": what happens in Opengeni itself, as one person may see
@@ -250,10 +250,10 @@ async function readWorkspaceFeed(
     delivery: {
       status: "accepted",
       reason: null,
-      dedupeKey: `workspace:${sha256Hex(new TextEncoder().encode(ids.join(",")))}`,
+      dedupeKey: `workspace:${hexDigest(new TextEncoder().encode(ids.join(",")))}`,
       body,
       bodyBytes: body.byteLength,
-      bodySha256: sha256Hex(body),
+      bodySha256: hexDigest(body),
       headers: {},
       events: [
         ...facts.map((fact) => boundEvent(workspaceRecordingEvent(fact, owner), now)),

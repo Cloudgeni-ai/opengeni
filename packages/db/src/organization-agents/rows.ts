@@ -10,7 +10,8 @@ import {
 import { type SQL, sql } from "drizzle-orm";
 import { type Database, rawRows } from "../database";
 import { notFound, versionConflict } from "./errors";
-import { iso, isoOrNull } from "./scope";
+import { isoOrNull } from "./scope";
+import { isoFromColumn } from "../column-values";
 
 /** A PostgreSQL array literal for a bound text[]/uuid[] parameter. */
 export function pgArray(values: readonly string[]): string {
@@ -74,8 +75,8 @@ export function mapSummary(row: AgentRow): OrgAgentSummary {
     latestVersion: row.current_revision,
     rowVersion: row.version,
     archivedAt: isoOrNull(row.archived_at),
-    createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at),
+    createdAt: isoFromColumn(row.created_at),
+    updatedAt: isoFromColumn(row.updated_at),
   };
 }
 
@@ -95,7 +96,7 @@ export function mapVersion(row: RevisionRow): OrgAgentVersion {
     source: row.source,
     configHash: row.config_hash,
     createdBySubjectId: row.created_by_subject_id,
-    createdAt: iso(row.created_at),
+    createdAt: isoFromColumn(row.created_at),
     publishedAt: isoOrNull(row.published_at),
   };
 }

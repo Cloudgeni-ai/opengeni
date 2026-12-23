@@ -33,12 +33,7 @@ import {
 } from "../oauth-profiles";
 import { pkceChallenge, randomPkceVerifier } from "./authorize-url";
 import { oauthEndpointUrl } from "./endpoints";
-import {
-  OAuthProviderRefusalError,
-  cancelResponseBody,
-  fetchOAuth,
-  readOAuthProviderError,
-} from "./start-deadline";
+import { OAuthProviderRefusalError, fetchOAuth, readOAuthProviderError } from "./start-deadline";
 import {
   type AuthorizationServerMetadata,
   type OAuthClientRegistration,
@@ -46,10 +41,9 @@ import {
   type OAuthStartContext,
   type OAuthStatePayload,
   normalizedIssuerKey,
-  stringArray,
-  stringValue,
-  uniqueStrings,
 } from "./types";
+import { nonEmptyText, uniqueStrings, uniqueStringList } from "@opengeni/contracts/values";
+import { cancelResponse } from "../../http-responses";
 
 export async function registerOAuthClient(
   db: Database,
@@ -251,16 +245,16 @@ function storedDcrClientSatisfiesPolicy(
 ): boolean {
   return (
     stored.authorizationServer === as.authorizationServer &&
-    stringValue(stored.metadata.registrationEndpoint) === as.registrationEndpoint &&
-    stringValue(stored.metadata.authorizationEndpoint) === as.authorizationEndpoint &&
-    stringValue(stored.metadata.tokenEndpoint) === as.tokenEndpoint &&
-    stringValue(stored.metadata.redirectUri) === redirectUri &&
+    nonEmptyText(stored.metadata.registrationEndpoint) === as.registrationEndpoint &&
+    nonEmptyText(stored.metadata.authorizationEndpoint) === as.authorizationEndpoint &&
+    nonEmptyText(stored.metadata.tokenEndpoint) === as.tokenEndpoint &&
+    nonEmptyText(stored.metadata.redirectUri) === redirectUri &&
     registeredScopesMatch(stored.metadata, scopes)
   );
 }
 
 function registeredScopesMatch(metadata: Record<string, unknown>, scopes: string[]): boolean {
-  return stableScopeKey(stringArray(metadata.registeredScopes)) === stableScopeKey(scopes);
+  return stableScopeKey(uniqueStringList(metadata.registeredScopes)) === stableScopeKey(scopes);
 }
 
 function stableScopeKey(scopes: string[]): string {
@@ -496,7 +490,7 @@ export async function authorizationServerForgotClient(
     return false;
   }
   if (response.status >= 300 && response.status < 400) {
-    await cancelResponseBody(response);
+    await cancelResponse(response);
     const location = response.headers.get("location") ?? "";
     let target: URL;
     try {
@@ -512,7 +506,7 @@ export async function authorizationServerForgotClient(
     return UNKNOWN_CLIENT_TEXT.test(safeDecodeUriComponent(target.search));
   }
   if (response.status < 400 || response.status >= 500 || response.status === 429) {
-    await cancelResponseBody(response);
+    await cancelResponse(response);
     return false;
   }
   const body = await readResponseTextBounded(
@@ -603,13 +597,13 @@ async function dynamicClientRegistration(
     "OAuth dynamic registration response",
     { signal },
   );
-  const clientId = stringValue(payload.client_id);
+  const clientId = nonEmptyText(payload.client_id);
   if (!clientId) {
     throw new HTTPException(422, {
       message: "dynamic client registration response did not include client_id",
     });
   }
-  const clientSecret = stringValue(payload.client_secret);
+  const clientSecret = nonEmptyText(payload.client_secret);
   return {
     method: "dcr",
     issuer: as.issuer,
@@ -617,7 +611,7 @@ async function dynamicClientRegistration(
     clientId,
     ...(clientSecret ? { clientSecret } : {}),
     tokenEndpointAuthMethod: tokenAuthMethod(
-      stringValue(payload.token_endpoint_auth_method),
+      nonEmptyText(payload.token_endpoint_auth_method),
       Boolean(clientSecret),
     ),
   };

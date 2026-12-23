@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   ComputerSession,
   ComputerSessionCapabilities,
@@ -6,7 +6,6 @@ import {
   ComputerSessionMutationResponse,
   InteractionControllerBinding,
   InteractionError,
-  InteractionLifecycleOperationReceipt,
   type ComputerSessionCapabilities as ComputerSessionCapabilitiesValue,
   type ComputerSessionListResponse as ComputerSessionListResponseValue,
   type ComputerSessionMutationResponse as ComputerSessionMutationResponseValue,
@@ -25,6 +24,13 @@ import {
 } from "./interaction-revisions";
 import { safeDatabaseErrorFacts } from "./persistence-errors";
 import * as schema from "./schema";
+import {
+  loadOperation,
+  lockOperation,
+  operationReceipt,
+  requestDigest,
+  placementToColumns,
+} from "./browser-sessions/rows";
 
 type ComputerSessionRow = typeof schema.computerSessions.$inferSelect;
 type ComputerAssociationRow = typeof schema.computerSessionAssociations.$inferSelect;
@@ -164,32 +170,6 @@ function computerSessionFromRows(
   });
 }
 
-function operationReceipt(
-  row: InteractionOperationRow,
-  replayed: boolean,
-): InteractionLifecycleOperationReceiptValue {
-  const error: InteractionErrorValue | null = row.errorCode
-    ? InteractionError.parse({
-        code: row.errorCode,
-        message: row.errorMessage,
-        retryable: row.errorRetryable,
-        ...(row.errorDetails ? { details: row.errorDetails } : {}),
-      })
-    : null;
-  return InteractionLifecycleOperationReceipt.parse({
-    operationId: row.operationId,
-    resourceKind: row.resourceKind,
-    resourceId: row.resourceId,
-    kind: row.kind,
-    state: row.state,
-    replayed,
-    error,
-    createdAt: iso(row.createdAt),
-    dispatchedAt: row.dispatchedAt ? iso(row.dispatchedAt) : null,
-    settledAt: row.settledAt ? iso(row.settledAt) : null,
-  });
-}
-
 async function loadAssociations(
   db: Database,
   workspaceId: string,
@@ -228,28 +208,6 @@ async function loadComputerSession(
     .limit(1);
   if (!row) return null;
   return computerSessionFromRows(row, await loadAssociations(db, workspaceId, [computerSessionId]));
-}
-
-async function loadOperation(
-  db: Database,
-  workspaceId: string,
-  operationId: string,
-): Promise<InteractionOperationRow | null> {
-  const [row] = await db
-    .select()
-    .from(schema.interactionOperations)
-    .where(
-      and(
-        eq(schema.interactionOperations.workspaceId, workspaceId),
-        eq(schema.interactionOperations.operationId, operationId),
-      ),
-    )
-    .limit(1);
-  return row ?? null;
-}
-
-function requestDigest(value: Record<string, unknown>): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
 export function computerSessionCreateRequestDigest(
@@ -467,31 +425,6 @@ export async function findComputerSessionControlRecordByOperation(
     },
     CONSISTENT_READ,
   );
-}
-
-function placementToColumns(
-  placement: InteractionPlacement,
-  workspaceId: string,
-  attachedDeviceWorkspaceId: string | null | undefined,
-): {
-  placementKind: ComputerSessionRow["placementKind"];
-  sandboxGroupId: string | null;
-  connectedSandboxId: string | null;
-  deviceId: string | null;
-  deviceWorkspaceId: string | null;
-  externalProviderId: string | null;
-  externalPlacementId: string | null;
-} {
-  return {
-    placementKind: placement.kind,
-    sandboxGroupId: placement.kind === "sandbox_group" ? placement.sandboxGroupId : null,
-    connectedSandboxId: placement.kind === "connected_machine" ? placement.sandboxId : null,
-    deviceId: placement.kind === "attached_device" ? placement.deviceId : null,
-    deviceWorkspaceId:
-      placement.kind === "attached_device" ? (attachedDeviceWorkspaceId ?? workspaceId) : null,
-    externalProviderId: placement.kind === "external_provider" ? placement.providerId : null,
-    externalPlacementId: placement.kind === "external_provider" ? placement.placementId : null,
-  };
 }
 
 export async function prepareComputerSessionCreate(
@@ -1148,18 +1081,6 @@ export async function touchComputerSessionController(
       return updated !== undefined;
     }),
   );
-}
-
-async function lockOperation(
-  db: Database,
-  workspaceId: string,
-  operationId: string,
-): Promise<void> {
-  await db.execute(sql`
-    select operation_id from interaction_operations
-    where workspace_id = ${workspaceId} and operation_id = ${operationId}
-    for update
-  `);
 }
 
 async function lockComputerSession(

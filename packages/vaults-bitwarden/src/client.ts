@@ -15,6 +15,7 @@
  */
 import { createHash } from "node:crypto";
 import { VaultProviderError } from "./contract";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 export type BitwardenFetch = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -84,12 +85,6 @@ export interface RequestOptions {
   write?: boolean;
   maxBytes?: number;
   what: string;
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function trimSlash(url: string): string {
@@ -238,8 +233,8 @@ export class BitwardenHttp {
         `${normalized} did not answer like a Bitwarden server (HTTP ${response.status})`,
       );
     }
-    const config = record(parseJson(response.body, "the server configuration"));
-    const environment = record(config?.environment);
+    const config = recordOrNull(parseJson(response.body, "the server configuration"));
+    const environment = recordOrNull(config?.environment);
     if (!config || (!environment && !config.version)) {
       throw new VaultProviderError(
         "provider_unavailable",
@@ -301,7 +296,7 @@ export class BitwardenHttp {
       { signal, what: "signing in" },
     );
     if (response.status === 429) throw rateLimited(response.headers, "signing in");
-    const parsed = record(safeJson(response.body));
+    const parsed = recordOrNull(safeJson(response.body));
     if (response.status === 400 || response.status === 401) {
       const error = typeof parsed?.error === "string" ? parsed.error : "";
       if (error === "invalid_client" || error === "invalid_grant" || response.status === 401) {
@@ -384,8 +379,8 @@ export class BitwardenHttp {
     if (response.status === 429)
       throw rateLimited(response.headers, "reading the server configuration");
     if (response.status < 200 || response.status >= 300) return { archive: false };
-    const config = record(safeJson(response.body));
-    const features = record(config?.featureStates);
+    const config = recordOrNull(safeJson(response.body));
+    const features = recordOrNull(config?.featureStates);
     return { archive: features?.[ARCHIVE_FEATURE_FLAG] === true };
   }
 
@@ -522,17 +517,17 @@ export function rateLimited(headers: Headers, what: string): VaultProviderError 
 
 /** The server's own message for a refused request, when it gives one. */
 export function serverMessage(json: unknown): string | null {
-  const body = record(json);
+  const body = recordOrNull(json);
   if (!body) return null;
   const direct = body.message ?? body.Message;
   if (typeof direct === "string" && direct.trim()) return direct.trim().slice(0, 300);
-  const model = record(body.validationErrors ?? body.ValidationErrors);
+  const model = recordOrNull(body.validationErrors ?? body.ValidationErrors);
   if (model) {
     for (const value of Object.values(model)) {
       if (Array.isArray(value) && typeof value[0] === "string") return value[0].slice(0, 300);
     }
   }
-  const errorModel = record(body.errorModel ?? body.ErrorModel);
+  const errorModel = recordOrNull(body.errorModel ?? body.ErrorModel);
   const nested = errorModel?.message ?? errorModel?.Message;
   return typeof nested === "string" && nested.trim() ? nested.trim().slice(0, 300) : null;
 }

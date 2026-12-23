@@ -8,15 +8,9 @@ import {
   isAppSyncServerCodeTool,
 } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
-import {
-  SiteDataError,
-  appSyncActionOf,
-  getScheduledTask,
-  getWorkspaceGrant,
-  subjectHasLiveWorkspaceAuthorityInScope,
-  withWorkspaceSubjectRls,
-} from "@opengeni/db";
+import { SiteDataError, appSyncActionOf, getScheduledTask } from "@opengeni/db";
 import { type SiteToolAccountInventory, readSiteToolAccountInventory } from "../site-tool-routing";
+import { isRecord } from "@opengeni/contracts/values";
 
 /**
  * App data sync (docs/app-sync.md). A sync is an ordinary automation
@@ -55,24 +49,6 @@ export const forbidden = (message: string) => new SiteDataError("forbidden", mes
 
 export const invalid = (message: string, details?: Record<string, unknown>) =>
   new SiteDataError("validation", message, details);
-
-export function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-/** A person's own live workspace grant, as when they use Opengeni themselves; null when gone. */
-export async function personGrant(
-  deps: AppSyncDeps,
-  scope: { accountId: string; workspaceId: string },
-  subjectId: string,
-): Promise<AccessGrant | null> {
-  return await withWorkspaceSubjectRls(deps.db, scope.workspaceId, subjectId, async (tx) => {
-    if (!(await subjectHasLiveWorkspaceAuthorityInScope(tx, { ...scope, subjectId }))) return null;
-    return await getWorkspaceGrant(tx, subjectId, scope.workspaceId, {
-      principalKind: "human_session",
-    });
-  });
-}
 
 export async function readInventory(
   deps: AppSyncDeps,
@@ -190,7 +166,7 @@ export function syncTargetName(action: Pick<AppSyncAction, "collection" | "targe
 
 export function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (isObject(value))
+  if (isRecord(value))
     return `{${Object.keys(value)
       .sort()
       .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)

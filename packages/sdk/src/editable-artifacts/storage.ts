@@ -18,6 +18,9 @@ import type {
   EditableArtifactSnapshot,
   EditableArtifactStoredReplica,
 } from "./types";
+import { equalBytes, sameStringList } from "@opengeni/contracts/values";
+import { causalFrontiersEqual } from "./causal-frontier";
+import { clonePending, cloneCommitted, cloneSnapshot } from "./controller/cloning";
 
 /** Durable browser state required to resume one artifact without inventing state. */
 export type EditableArtifactStoragePort = {
@@ -150,7 +153,7 @@ export class MemoryEditableArtifactStorage implements EditableArtifactStoragePor
       HARD_MAX_COMMITTED_BYTES,
       "committed transaction store",
     );
-    replica.tail.push(cloneCommittedTransaction(input.transaction));
+    replica.tail.push(cloneCommitted(input.transaction));
     replica.tailBytes = nextTailBytes;
     replica.head.cursor = input.transaction.endSequence;
     replica.head.stateHash = input.transaction.stateHash;
@@ -170,7 +173,7 @@ export class MemoryEditableArtifactStorage implements EditableArtifactStoragePor
     assertScope(scope);
     return [...(this.#pending.get(scope.namespace)?.get(scope.artifactId)?.values() ?? [])]
       .sort(comparePendingTransactions)
-      .map(clonePendingTransaction);
+      .map(clonePending);
   }
 
   async putPending(
@@ -200,7 +203,7 @@ export class MemoryEditableArtifactStorage implements EditableArtifactStoragePor
           "pending transaction store",
         );
       }
-      artifactPending.set(transaction.clientTransactionId, clonePendingTransaction(transaction));
+      artifactPending.set(transaction.clientTransactionId, clonePending(transaction));
     }
   }
 
@@ -406,7 +409,7 @@ export class IndexedDbEditableArtifactStorage implements EditableArtifactStorage
     const ownedScope = cloneStorageScope(scope);
     const ownedInput: EditableArtifactAppendCommittedInput = {
       ...input,
-      transaction: cloneCommittedTransaction(input.transaction),
+      transaction: cloneCommitted(input.transaction),
     };
     assertScopeMatchesArtifact(ownedScope, ownedInput.artifactId);
     assertScopeModality(ownedScope, ownedInput.transaction.modality);
@@ -471,7 +474,7 @@ export class IndexedDbEditableArtifactStorage implements EditableArtifactStorage
     transaction: EditableArtifactPendingTransaction,
   ): Promise<void> {
     const ownedScope = cloneStorageScope(scope);
-    const ownedTransaction = clonePendingTransaction(transaction);
+    const ownedTransaction = clonePending(transaction);
     assertScopeMatchesArtifact(ownedScope, ownedTransaction.artifactId);
     assertScopeModality(ownedScope, ownedTransaction.modality);
     assertPendingTransaction(ownedTransaction);
@@ -526,54 +529,11 @@ export class IndexedDbEditableArtifactStorage implements EditableArtifactStorage
   }
 }
 
-function cloneSnapshot(snapshot: EditableArtifactSnapshot): EditableArtifactSnapshot {
-  return snapshot.modality === "spreadsheet"
-    ? {
-        ...snapshot,
-        causalFrontier: cloneFrontier(snapshot.causalFrontier),
-        bytes: snapshot.bytes.slice(),
-      }
-    : { ...snapshot, bytes: snapshot.bytes.slice() };
-}
-
-function cloneCommittedTransaction(
-  transaction: EditableArtifactCommittedTransaction,
-): EditableArtifactCommittedTransaction {
-  return transaction.modality === "spreadsheet"
-    ? {
-        ...transaction,
-        causalFrontier: cloneFrontier(transaction.causalFrontier),
-        committedTransactionBytes: transaction.committedTransactionBytes.slice(),
-      }
-    : {
-        ...transaction,
-        committedTransactionBytes: transaction.committedTransactionBytes.slice(),
-      };
-}
-
-function clonePendingTransaction(
-  transaction: EditableArtifactPendingTransaction,
-): EditableArtifactPendingTransaction {
-  return transaction.modality === "spreadsheet"
-    ? {
-        ...transaction,
-        causalBase: cloneFrontier(transaction.causalBase),
-        selectiveUndoTargets: [...transaction.selectiveUndoTargets],
-        commandBytes: transaction.commandBytes.slice(),
-        intentBytes: transaction.intentBytes.slice(),
-      }
-    : {
-        ...transaction,
-        commandBytes: transaction.commandBytes.slice(),
-        intentBytes: transaction.intentBytes.slice(),
-      };
-}
-
 function cloneStoredReplica(replica: EditableArtifactStoredReplica): EditableArtifactStoredReplica {
   return {
     ...replica,
     snapshot: cloneSnapshot(replica.snapshot),
-    tail: replica.tail.map(cloneCommittedTransaction),
+    tail: replica.tail.map(cloneCommitted),
   };
 }
 
@@ -609,7 +569,7 @@ function toStoredReplicaHead(replica: EditableArtifactStoredReplica): StoredRepl
 function toMemoryStoredReplica(replica: EditableArtifactStoredReplica): MemoryStoredReplica {
   return {
     head: toStoredReplicaHead(replica),
-    tail: replica.tail.map(cloneCommittedTransaction),
+    tail: replica.tail.map(cloneCommitted),
     tailBytes: committedTailBytes(replica.tail),
   };
 }
@@ -617,7 +577,7 @@ function toMemoryStoredReplica(replica: EditableArtifactStoredReplica): MemorySt
 function cloneMemoryStoredReplica(replica: MemoryStoredReplica): EditableArtifactStoredReplica {
   return {
     ...cloneStoredReplicaHead(replica.head),
-    tail: replica.tail.map(cloneCommittedTransaction),
+    tail: replica.tail.map(cloneCommitted),
   };
 }
 
@@ -814,7 +774,7 @@ function assertCommittedTransaction(
       summary.operationProtocolVersion !== transaction.operationProtocolVersion ||
       summary.priorStateHash !== transaction.priorStateHash ||
       summary.stateHash !== transaction.stateHash ||
-      !frontiersEqual(summary.resultingCausalFrontier, transaction.causalFrontier)
+      !causalFrontiersEqual(summary.resultingCausalFrontier, transaction.causalFrontier)
     )
       throw new TypeError("committed fields do not exactly match their OGACO envelope");
     return;
@@ -889,14 +849,14 @@ function assertPendingTransaction(transaction: EditableArtifactPendingTransactio
     intent.modelSchemaVersion !== transaction.modelSchemaVersion ||
     intent.commandProtocolVersion !== transaction.commandVersion ||
     intent.observedHeadSequence !== transaction.observedHeadSequence ||
-    !bytesEqual(intent.commandBytes, transaction.commandBytes)
+    !equalBytes(intent.commandBytes, transaction.commandBytes)
   ) {
     throw new TypeError("pending fields do not exactly match their OGATX envelope");
   }
   if (
     transaction.modality === "spreadsheet"
-      ? !frontiersEqual(intent.causalBase, transaction.causalBase) ||
-        !identifiersEqual(intent.selectiveUndoOperationIds, transaction.selectiveUndoTargets)
+      ? !causalFrontiersEqual(intent.causalBase, transaction.causalBase) ||
+        !sameStringList(intent.selectiveUndoOperationIds, transaction.selectiveUndoTargets)
       : intent.causalBase.length !== 0 || intent.selectiveUndoOperationIds.length !== 0
   )
     throw new TypeError("pending causality does not match its durable modality");
@@ -1005,13 +965,13 @@ function pendingTransactionsEqual(
     left.observedHeadSequence === right.observedHeadSequence &&
     left.createdAt === right.createdAt &&
     (left.modality === "spreadsheet" && right.modality === "spreadsheet"
-      ? frontiersEqual(left.causalBase, right.causalBase) &&
-        identifiersEqual(left.selectiveUndoTargets, right.selectiveUndoTargets)
+      ? causalFrontiersEqual(left.causalBase, right.causalBase) &&
+        sameStringList(left.selectiveUndoTargets, right.selectiveUndoTargets)
       : left.modality !== "spreadsheet" &&
         right.modality !== "spreadsheet" &&
         left.observedNativeRevision === right.observedNativeRevision) &&
-    bytesEqual(left.commandBytes, right.commandBytes) &&
-    bytesEqual(left.intentBytes, right.intentBytes)
+    equalBytes(left.commandBytes, right.commandBytes) &&
+    equalBytes(left.intentBytes, right.intentBytes)
   );
 }
 
@@ -1030,35 +990,14 @@ function committedTransactionsEqual(
     left.stateHash === right.stateHash &&
     (left.modality === "spreadsheet" && right.modality === "spreadsheet"
       ? left.operationProtocolVersion === right.operationProtocolVersion &&
-        frontiersEqual(left.causalFrontier, right.causalFrontier)
+        causalFrontiersEqual(left.causalFrontier, right.causalFrontier)
       : left.modality !== "spreadsheet" &&
         right.modality !== "spreadsheet" &&
         left.priorNativeRevision === right.priorNativeRevision &&
         left.nativeRevision === right.nativeRevision &&
         left.commitProtocolVersion === right.commitProtocolVersion) &&
-    bytesEqual(left.committedTransactionBytes, right.committedTransactionBytes)
+    equalBytes(left.committedTransactionBytes, right.committedTransactionBytes)
   );
-}
-
-function frontiersEqual(
-  left: EditableArtifactCausalFrontier,
-  right: EditableArtifactCausalFrontier,
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every(
-      (entry, index) =>
-        entry.replicaId === right[index]?.replicaId && entry.counter === right[index]?.counter,
-    )
-  );
-}
-
-function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.byteLength !== right.byteLength) return false;
-  for (let index = 0; index < left.byteLength; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
 }
 
 function comparePendingTransactions(
@@ -1170,10 +1109,6 @@ function assertFrontier(frontier: EditableArtifactCausalFrontier, path: string):
   }
 }
 
-function cloneFrontier(frontier: EditableArtifactCausalFrontier): EditableArtifactCausalFrontier {
-  return frontier.map((entry) => ({ ...entry }));
-}
-
 function assertIdentifiers(values: readonly string[], path: string): void {
   if (!Array.isArray(values)) throw new TypeError(`${path} must be an array`);
   let previous: string | null = null;
@@ -1184,10 +1119,6 @@ function assertIdentifiers(values: readonly string[], path: string): void {
     }
     previous = value;
   }
-}
-
-function identifiersEqual(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
 function assertBytes(value: Uint8Array, path: string): void {

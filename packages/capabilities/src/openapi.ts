@@ -33,7 +33,7 @@ import type {
   JsonSchema,
 } from "./types";
 import { IntegrationInvocationError, IntegrationProtocolError } from "./types";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, nonBlankString, decodedUriComponent } from "@opengeni/contracts/values";
 
 export type OpenApiHttpMethod =
   | "get"
@@ -235,7 +235,7 @@ export function compileOpenApiRevision(
       const outputSchema = options.schemaMode
         ? undefined
         : operationOutputSchema(document, operation.responses);
-      const summary = stringValue(operation.summary) ?? stringValue(operation.description);
+      const summary = nonBlankString(operation.summary) ?? nonBlankString(operation.description);
       tools.push({
         id,
         operationKey,
@@ -354,9 +354,9 @@ export function compileOpenApiRevision(
       ...(options.sourceUrl ? { url: options.sourceUrl } : {}),
       ...(options.provider ? { provider: options.provider } : {}),
     },
-    title: stringValue(info.title) ?? options.definitionId,
-    ...(stringValue(info.description) ? { description: stringValue(info.description)! } : {}),
-    ...(stringValue(info.version) ? { version: stringValue(info.version)! } : {}),
+    title: nonBlankString(info.title) ?? options.definitionId,
+    ...(nonBlankString(info.description) ? { description: nonBlankString(info.description)! } : {}),
+    ...(nonBlankString(info.version) ? { version: nonBlankString(info.version)! } : {}),
     tools,
     bindings,
   };
@@ -1011,8 +1011,8 @@ function readParameters(
           ? { allowReserved: true as const }
           : {}),
         schema: dereferenceSchema(document, parameter.schema),
-        ...(stringValue(parameter.description)
-          ? { description: stringValue(parameter.description)! }
+        ...(nonBlankString(parameter.description)
+          ? { description: nonBlankString(parameter.description)! }
           : {}),
       },
     ];
@@ -1122,7 +1122,7 @@ function classifyHttpSafety(
 ): IntegrationToolDefinition["safety"] {
   if (method === "get" || method === "head" || method === "options") return "read";
   const text =
-    `${stringValue(operation.operationId) ?? ""} ${stringValue(operation.summary) ?? ""}`.toLowerCase();
+    `${nonBlankString(operation.operationId) ?? ""} ${nonBlankString(operation.summary) ?? ""}`.toLowerCase();
   return method === "delete" || /\b(delete|destroy|remove|revoke|cancel|purge)\b/.test(text)
     ? "destructive"
     : "write";
@@ -1140,7 +1140,7 @@ function toolDescription(
   operation: Record<string, unknown>,
   safety: IntegrationToolDefinition["safety"],
 ): string {
-  const description = stringValue(operation.description) ?? stringValue(operation.summary);
+  const description = nonBlankString(operation.description) ?? nonBlankString(operation.summary);
   const approval =
     safety === "read"
       ? "Read-only."
@@ -1175,16 +1175,8 @@ function reservedPathValue(name: string, value: string): string {
   return value
     .split("/")
     .filter(Boolean)
-    .map((segment) => pathSegment(name, decodedOnce(segment)))
+    .map((segment) => pathSegment(name, decodedUriComponent(segment)))
     .join("/");
-}
-
-function decodedOnce(segment: string): string {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return segment;
-  }
 }
 
 /** One encoded path segment; `.` and `..` would move the request elsewhere. */
@@ -1400,7 +1392,7 @@ function dereferenceSchema(
   return result;
 }
 
-function normalizeMcpSchema(schema: JsonSchema): LocalMcpTool["inputSchema"] {
+export function normalizeMcpSchema(schema: JsonSchema): LocalMcpTool["inputSchema"] {
   return {
     type: "object",
     properties: isRecord(schema.properties) ? schema.properties : {},
@@ -1409,8 +1401,4 @@ function normalizeMcpSchema(schema: JsonSchema): LocalMcpTool["inputSchema"] {
       : [],
     additionalProperties: schema.additionalProperties === true,
   };
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value : undefined;
 }

@@ -28,6 +28,7 @@ import type {
 } from "@opengeni/sdk";
 
 import { permissionLabel, WORKSPACE_KEY_PERMISSION_GROUPS } from "@/lib/api-key-presets";
+import { countLabel } from "./permission-count";
 
 export type { OrganizationAccessPolicy, OrganizationAccessPreset, OrganizationWorkspaceScope };
 
@@ -252,10 +253,6 @@ export const ACCESS_PRESET_COPY: Record<AccessChoice, { label: string; descripti
     description: "Pick exactly what it can do.",
   },
 };
-
-export function countLabel(count: number): string {
-  return `${count} ${count === 1 ? "permission" : "permissions"}`;
-}
 
 /**
  * The saved choice in words; a preset stays its name even when capped by a

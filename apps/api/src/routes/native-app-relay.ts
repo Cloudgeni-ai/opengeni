@@ -1,4 +1,6 @@
-import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
+import { timingSafeTextEqual } from "../http/timing-safe-text";
+import { pkceChallenge } from "../digests";
 
 // Relay for a native sign-in that can't receive a redirect: the Excel add-in on
 // desktop Office opens /native-sign-in in the person's own browser, which has no
@@ -64,16 +66,6 @@ function relayIdentifier(relayId: string): string {
 /** A relay's rate-limit key part: its hash, so limiter maps never hold relay ids. */
 export function relayRateLimitScope(relayId: string): string {
   return createHash("sha256").update(relayId, "utf8").digest("base64url").slice(0, 22);
-}
-
-function sameText(left: string, right: string): boolean {
-  const a = Buffer.from(left, "utf8");
-  const b = Buffer.from(right, "utf8");
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-function challengeOf(verifier: string): string {
-  return createHash("sha256").update(verifier, "ascii").digest("base64url");
 }
 
 function parseState(value: string): RelayState | null {
@@ -153,7 +145,9 @@ export function createNativeAppRelays(store: NativeAppRelayStore, now: () => num
         await put(relayId, taken.state, taken.expiresAt);
         return { status: "gone" };
       }
-      if (!sameText(normalizeConfirmationCode(typedCode), taken.state.confirmationCode)) {
+      if (
+        !timingSafeTextEqual(normalizeConfirmationCode(typedCode), taken.state.confirmationCode)
+      ) {
         const attempts = taken.state.attempts + 1;
         const refused = attempts >= NATIVE_APP_RELAY_MAX_ATTEMPTS;
         await put(
@@ -173,7 +167,7 @@ export function createNativeAppRelays(store: NativeAppRelayStore, now: () => num
     /** The pane asks with its verifier; an approved code is handed out once. */
     async poll(relayId: string, codeVerifier: string): Promise<NativeAppRelayPoll> {
       const found = await live(relayId);
-      if (!found || !sameText(found.state.codeChallenge, challengeOf(codeVerifier))) {
+      if (!found || !timingSafeTextEqual(found.state.codeChallenge, pkceChallenge(codeVerifier))) {
         return { status: "gone" };
       }
       if (found.state.status === "pending") return { status: "pending" };

@@ -65,10 +65,10 @@ import {
   PORTABLE_REALPATH_EXISTING_FUNCTION,
   RS,
   US,
-  shellQuote,
 } from "./shell-functions";
 import { ChannelATransfers } from "./transfers";
 import { assertSafeRelPathOrRoot, dirnameAbs, stripDotSlash } from "./workspace-paths";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /** Large Git captures fall back to individual files. Admit those reads lazily:
  * eager Promise construction dispatches one physical command per file before

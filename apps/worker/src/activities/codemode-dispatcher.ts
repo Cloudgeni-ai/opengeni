@@ -52,6 +52,7 @@ import {
 } from "@opengeni/events";
 import { isMcpAccountParameterChoiceError } from "@opengeni/runtime";
 import { OpenGeniApiError } from "@opengeni/sdk";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 export type CodemodeDispatcherScope = {
   accountId: string;
@@ -721,8 +722,8 @@ function assertMatchingCodemodeToolCallCreated(
   entry: AttemptToolCatalogEntry,
   scope: CodemodeDispatcherScope,
 ): void {
-  const payload = recordValue(event.payload);
-  const raw = recordValue(payload?.raw);
+  const payload = recordOrNull(event.payload);
+  const raw = recordOrNull(payload?.raw);
   if (
     event.type !== "agent.toolCall.created" ||
     event.turnId !== scope.turnId ||
@@ -740,12 +741,6 @@ function assertMatchingCodemodeToolCallCreated(
   ) {
     throw new Error("Codemode tool-call creation id is bound to incompatible durable evidence");
   }
-}
-
-function recordValue(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function connectorActionWasNotExecuted(error: unknown): boolean {

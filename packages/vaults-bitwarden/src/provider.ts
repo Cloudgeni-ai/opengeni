@@ -60,6 +60,7 @@ import {
   updateRequest,
   type Json,
   type MappedField,
+  list,
 } from "./mapping";
 
 /**
@@ -128,12 +129,6 @@ function assertUuid(value: string, what: string): string {
   if (!UUID.test(value))
     throw new VaultProviderError("provider_not_found", `No such Bitwarden ${what}`);
   return value.toLowerCase();
-}
-
-function list(value: unknown): Json[] {
-  return Array.isArray(value)
-    ? value.map(json).filter((entry): entry is Json => entry !== null)
-    : [];
 }
 
 function lower(value: unknown): string | null {

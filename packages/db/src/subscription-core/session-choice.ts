@@ -64,6 +64,7 @@ import {
   type SubscriptionCoreConnectionRow,
   type SubscriptionCoreWake,
 } from "./administration";
+import { mapEvent } from "../sessions/event-rows";
 
 /** The neutral session event a choice change records. */
 export const SUBSCRIPTION_CORE_ACCOUNT_CHOICE_EVENT =
@@ -456,25 +457,6 @@ export type SubscriptionCoreChoiceReceipt = {
   }) => { type: SessionEventType; payload: Record<string, unknown> };
 };
 
-function mapSessionEvent(row: typeof schema.sessionEvents.$inferSelect): SessionEvent {
-  return {
-    id: row.id,
-    workspaceId: row.workspaceId,
-    sessionId: row.sessionId,
-    sequence: row.sequence,
-    type: row.type as SessionEventType,
-    payload: fromPostgresLosslessJson(row.payload, row.payloadCodecVersion),
-    occurredAt: row.occurredAt.toISOString(),
-    clientEventId: row.clientEventId,
-    turnId: row.turnId,
-    turnGeneration: row.turnGeneration,
-    turnAttemptId: row.turnAttemptId,
-    turnAssociation: row.turnAssociation as SessionEvent["turnAssociation"],
-    duplicateOfEventId: row.duplicateOfEventId,
-    duplicateReason: row.duplicateReason,
-  };
-}
-
 function postgresErrorCode(error: unknown): unknown {
   return (
     (error as { code?: unknown } | null)?.code ??
@@ -859,7 +841,7 @@ async function chooseOnce(
         appliedTo,
         provider: changedProvider,
         connectionId: target?.connectionId ?? null,
-        events: inserted.map(mapSessionEvent),
+        events: inserted.map(mapEvent),
         wakes: touched.flatMap((providerId) => {
           const binding = providers.find((each) => each.adapter.provider === providerId);
           return binding

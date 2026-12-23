@@ -3,6 +3,7 @@ import type {
   WorkspaceControlEventTruncation,
 } from "./sessions/control-requests";
 import { sessionEventJsonBytes } from "./event-preview";
+import { utf8ByteLength } from "./values";
 export const WORKSPACE_CONTROL_REASON_MAX_BYTES = 8 * 1024;
 
 export const WORKSPACE_CONTROL_ACTOR_MAX_BYTES = 1024;
@@ -16,11 +17,6 @@ export type BoundWorkspaceControlEventOptions = {
   reasonOriginalBytes?: number | null;
   actorOriginalBytes?: number | null;
 };
-
-/** UTF-8 byte count used by workspace-control storage and transport guards. */
-export function workspaceControlUtf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
 
 /**
  * Canonical bounded invalidation event. The event is not a full evidence store:
@@ -39,18 +35,18 @@ export function boundWorkspaceControlEvent(
       ? null
       : boundWorkspaceControlText(event.reason, WORKSPACE_CONTROL_REASON_MAX_BYTES);
   const actor = boundWorkspaceControlText(event.actor, WORKSPACE_CONTROL_ACTOR_MAX_BYTES);
-  const reasonBytes = reason === null ? 0 : workspaceControlUtf8Bytes(reason);
-  const actorBytes = workspaceControlUtf8Bytes(actor);
+  const reasonBytes = reason === null ? 0 : utf8ByteLength(reason);
+  const actorBytes = utf8ByteLength(actor);
   const reasonOriginalBytes =
     event.reason === null
       ? null
       : Math.max(
-          workspaceControlUtf8Bytes(event.reason),
+          utf8ByteLength(event.reason),
           normalizedWorkspaceControlOriginalBytes(options.reasonOriginalBytes),
           existingFields.get("reason")?.originalBytes ?? 0,
         );
   const actorOriginalBytes = Math.max(
-    workspaceControlUtf8Bytes(event.actor),
+    utf8ByteLength(event.actor),
     normalizedWorkspaceControlOriginalBytes(options.actorOriginalBytes),
     existingFields.get("actor")?.originalBytes ?? 0,
   );

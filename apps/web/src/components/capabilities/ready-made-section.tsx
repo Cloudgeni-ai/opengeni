@@ -17,6 +17,7 @@ import { cn } from "@opengeni/react/app/lib/utils";
 import { hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
 import { LoadErrorState } from "@opengeni/react/app/components/common";
 import type { ReadyMadeKind } from "./capabilities-section";
+import { nonEmptyTextOrNull } from "@opengeni/contracts/values";
 
 function isForbidden(error: unknown): boolean {
   return (error as { status?: unknown } | null)?.status === 403;
@@ -74,10 +75,6 @@ export function readyMadeGroups(
 function readyMadePreviewHref(workspaceId: string, entry: ReadyMadeEntry): string {
   const templateKey = entry.key.slice("agent:".length);
   return `/workspaces/${encodeURIComponent(workspaceId)}/agents/ready-made/${encodeURIComponent(templateKey)}`;
-}
-
-function metadataString(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 /**
@@ -184,7 +181,7 @@ export function ReadyMadeSection({
         kind: "skill" as const,
         name: item.name,
         description: item.description ?? "",
-        team: metadataString(item.metadata.team),
+        team: nonEmptyTextOrNull(item.metadata.team),
         icon: <LogoTile name={item.name} icon={<GraduationCapIcon />} />,
         added: item.enabled,
         unavailable: canInstallSkills ? undefined : "Ask an admin to add skills",
@@ -232,9 +229,9 @@ export function ReadyMadeSection({
         setAddedAgents((current) => new Map(current).set(key, agent.id));
       } else {
         const item = librarySkills?.find((each) => each.id === key);
-        const libraryId = metadataString(item?.metadata.libraryId);
-        const expectedVersion = metadataString(item?.metadata.version);
-        const expectedContentSha256 = metadataString(item?.metadata.contentSha256);
+        const libraryId = nonEmptyTextOrNull(item?.metadata.libraryId);
+        const expectedVersion = nonEmptyTextOrNull(item?.metadata.version);
+        const expectedContentSha256 = nonEmptyTextOrNull(item?.metadata.contentSha256);
         if (!libraryId || !expectedVersion || !expectedContentSha256) {
           throw new Error("This skill is missing its reviewed version. Refresh and try again.");
         }

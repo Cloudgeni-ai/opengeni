@@ -19,7 +19,6 @@ import {
   renderSessionSystemUpdateBatch,
   sessionSystemUpdateBatchHistoryItem,
   sessionTurnSurfaceOrNull,
-  stableJson,
 } from "@opengeni/contracts";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { subscriptionExecutionAuthorityFromTurn } from "../../accepted-subscription-authority";
@@ -84,6 +83,7 @@ import { deliverPendingUpdates, persistDeliveredUpdateBatch } from "./deliver-up
 import { registerAttempt } from "./register-attempt";
 import type { McpPersonalConnectionDelegation } from "@opengeni/contracts";
 import type { DeliveredInput, DeliveredUpdate } from "./deliver-updates";
+import { stableJson } from "@opengeni/contracts/values";
 
 type ConnectionAccountGap = { serverId: string; connectionId: string | null; reason: string };
 

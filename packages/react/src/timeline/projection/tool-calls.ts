@@ -18,7 +18,7 @@ import type {
   WorkerItem,
 } from "../types";
 import { type TimelineBuild, closeStreamingTail, resolvePresentationWait } from "./build-state";
-import { asRecord, numberOrNull, stringValue } from "./values";
+import { asRecord } from "./values";
 import {
   RETIRED_WORKER_MESSAGE_TOOL,
   WORKER_MESSAGE_TOOL,
@@ -28,6 +28,7 @@ import {
   workerPrompt,
   workerTitle,
 } from "./workers";
+import { finiteNumberOrNull, stringOrEmpty } from "@opengeni/contracts/values";
 
 /**
  * Tools whose durable side-effect events already own the timeline (MemoryRow).
@@ -370,8 +371,8 @@ function isErrorOutput(payload: Record<string, unknown>): boolean {
 function toolCallTruncation(payload: Record<string, unknown>): ToolCallTruncation | null {
   const truncation = asRecord(payload.truncation);
   const fullEvidence = asRecord(truncation.fullEvidence);
-  const surface = stringValue(truncation.surface);
-  const reason = stringValue(truncation.reason);
+  const surface = stringOrEmpty(truncation.surface);
+  const reason = stringOrEmpty(truncation.reason);
   if (
     truncation.truncated !== true ||
     !surface ||
@@ -384,10 +385,10 @@ function toolCallTruncation(payload: Record<string, unknown>): ToolCallTruncatio
     truncated: true,
     surface,
     reason,
-    omittedBytes: numberOrNull(truncation.omittedBytes),
+    omittedBytes: finiteNumberOrNull(truncation.omittedBytes),
     fullEvidence: {
       available: fullEvidence.available,
-      reason: stringValue(fullEvidence.reason) || null,
+      reason: stringOrEmpty(fullEvidence.reason) || null,
     },
   };
 }

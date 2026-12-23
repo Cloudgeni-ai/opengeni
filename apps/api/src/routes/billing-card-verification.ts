@@ -27,6 +27,7 @@ import {
   stripeClient,
   stripeCustomerProvider,
 } from "./billing-stripe";
+import { stripeId } from "../billing-receipts";
 
 /**
  * Card verification (docs/signup-abuse-protection.md, "Card verification"):
@@ -54,11 +55,6 @@ function enabled(deps: ApiRouteDeps): void {
       message: "Card verification is not enabled on this deployment.",
     });
   }
-}
-
-function stripeId(value: string | { id: string } | null | undefined): string | null {
-  if (!value) return null;
-  return typeof value === "string" ? value : value.id;
 }
 
 async function ownsOrganization(

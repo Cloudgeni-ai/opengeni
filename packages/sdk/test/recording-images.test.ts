@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { CreateRecordingImageRequest, RecordingImage } from "@opengeni/contracts";
 import { OpenGeniApiError } from "../src/errors";
-import { addRecordingImage, sha256Hex } from "../src/recordings";
+import { addRecordingImage } from "../src/recordings";
+import { sha256Hex } from "@opengeni/contracts/values";
 
 const WORKSPACE = "11111111-1111-4111-8111-111111111111";
 const RECORDING = "22222222-2222-4222-8222-222222222222";

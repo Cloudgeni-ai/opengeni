@@ -24,6 +24,7 @@ import {
   getOrganizationIdentityIssuerKey,
   type OrganizationIdentityIssuerKey,
 } from "./mcp-auto-connect";
+import { nonEmptyText } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    MCP auto-connect, outbound: Opengeni as an identity issuer.
@@ -404,10 +405,10 @@ export async function refreshIdJagConnectionCredential(
   transport: IdJagTransportOptions = {},
 ): Promise<{ credential: Record<string, unknown>; expiresAt: Date; grantedScopes?: string[] }> {
   const credential = cred.credential;
-  const tokenEndpoint = stringValue(credential.token_endpoint);
-  const clientId = stringValue(credential.client_id);
-  const audience = stringValue(credential.audience);
-  const connectorId = stringValue(credential.connector_id);
+  const tokenEndpoint = nonEmptyText(credential.token_endpoint);
+  const clientId = nonEmptyText(credential.client_id);
+  const audience = nonEmptyText(credential.audience);
+  const connectorId = nonEmptyText(credential.connector_id);
   if (!cred.subjectId || !tokenEndpoint || !clientId || !audience || !connectorId)
     throw new IdJagExchangeError(400, "invalid_request", "This login is missing its setup");
   // Removed, turned off or changed connectors, and people who left, are
@@ -427,7 +428,7 @@ export async function refreshIdJagConnectionCredential(
       "invalid_grant",
       "Your organization no longer connects you to this app automatically",
     );
-  const resource = ref.resource ?? stringValue(credential.resource) ?? null;
+  const resource = ref.resource ?? nonEmptyText(credential.resource) ?? null;
   const scopes = Array.isArray(credential.scopes)
     ? credential.scopes.filter((scope): scope is string => typeof scope === "string")
     : [...(ref.scopes ?? [])];
@@ -462,7 +463,7 @@ export async function refreshIdJagConnectionCredential(
         client_id: clientId,
         audience,
         ...(resource ? { resource } : {}),
-        ...(stringValue(credential.mcp_url) ? { mcp_url: stringValue(credential.mcp_url)! } : {}),
+        ...(nonEmptyText(credential.mcp_url) ? { mcp_url: nonEmptyText(credential.mcp_url)! } : {}),
         scopes,
       },
       token,
@@ -511,8 +512,4 @@ function requireEncryptionKey(settings: Settings): Uint8Array {
   const key = environmentsEncryptionKeyBytes(settings);
   if (!key) throw new AutoConnectUnavailableError("Credential encryption is not configured");
   return key;
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
 }

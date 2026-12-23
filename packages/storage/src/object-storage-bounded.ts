@@ -16,6 +16,7 @@ import {
 } from "./bounded-object-write";
 import type { ObjectStorage } from "./index";
 import { retryWhileMissing } from "./retry-while-missing";
+import { escapeRegExp } from "@opengeni/contracts/values";
 
 const SNAPSHOT_KEY_PREFIX = "editable-artifacts/snapshots/sha256/";
 
@@ -237,10 +238,6 @@ function validateKeyPrefix(value: string): string {
     throw new Error("Immutable object key prefix is invalid");
   }
   return value;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
 function validateContentType(value: string): void {

@@ -10,6 +10,7 @@ import {
   type FetchLike,
   type OutboundNetworkSettings,
 } from "@opengeni/network";
+import { isRecord } from "@opengeni/contracts/values";
 
 export { undiciFetch } from "@opengeni/network";
 
@@ -94,12 +95,8 @@ const MCP_TRANSPORT_FAILURE_LOOKUP_MAX_NODES = 32;
 const MCP_TRANSPORT_FAILURE_NESTED_KEYS = ["cause", "error", "response", "data"] as const;
 const mcpTransportRequestFailures = new WeakMap<object, McpTransportRequestFailureDiagnostic>();
 
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function classifyMcpJsonRpcRequest(value: unknown): ClassifiedMcpJsonRpcRequest {
-  if (!isJsonObject(value)) {
+  if (!isRecord(value)) {
     return { valid: false };
   }
   const hasId = Object.prototype.hasOwnProperty.call(value, "id");
@@ -111,11 +108,10 @@ function classifyMcpJsonRpcRequest(value: unknown): ClassifiedMcpJsonRpcRequest 
   const method =
     typeof value.method === "string" && value.method.length > 0 ? value.method : undefined;
   const valid = value.jsonrpc === "2.0" && method !== undefined && validId;
-  const params = isJsonObject(value.params) ? value.params : undefined;
+  const params = isRecord(value.params) ? value.params : undefined;
   const toolName =
     valid && method === "tools/call" && typeof params?.name === "string" ? params.name : undefined;
-  const meta =
-    valid && method === "tools/call" && isJsonObject(params?._meta) ? params._meta : null;
+  const meta = valid && method === "tools/call" && isRecord(params?._meta) ? params._meta : null;
   const operationId =
     meta && typeof meta.opengeniOperationId === "string" && meta.opengeniOperationId.length > 0
       ? meta.opengeniOperationId

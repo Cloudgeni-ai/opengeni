@@ -38,7 +38,6 @@ import {
   bodyDigestDedupe,
   readDelivery,
   retainedSourceHeaders,
-  sha256Hex,
   type DeliveryOutcome,
 } from "./delivery-intake";
 import { webhookEventTypeCatalog } from "./event-type-catalog";
@@ -83,6 +82,7 @@ import { eventSourceWebhookUrl } from "./webhook-url";
 import { errorMessage } from "@opengeni/contracts/values";
 import type { BillingOrigin } from "@opengeni/contracts";
 import { fundedBillingOrigin } from "../../billing-origin";
+import { hexDigest } from "../../digests";
 
 /**
  * Event sources and the webhook intake. A webhook source is a URL a person
@@ -706,7 +706,7 @@ export async function receiveEventWebhook(input: {
     return { outcome: "not_found" };
   }
   const receivedAt = input.receivedAt ?? new Date();
-  const bodySha256 = sha256Hex(input.body);
+  const bodySha256 = hexDigest(input.body);
   // Before its secret is pasted, a delivery is refused but still logged, so
   // the person setting it up sees the app is sending.
   const secret = source.secretEncrypted
@@ -749,7 +749,7 @@ export async function receiveEventWebhook(input: {
   const body = withoutSecret(input.body, secret);
   // The size and digest describe the body as kept.
   const keptBody =
-    body === input.body ? {} : { bodyBytes: body.byteLength, bodySha256: sha256Hex(body) };
+    body === input.body ? {} : { bodyBytes: body.byteLength, bodySha256: hexDigest(body) };
   const outcome = readDelivery({
     source,
     settings: input.settings,
@@ -882,7 +882,7 @@ export async function replayEventDelivery(input: {
     dedupeKey: `replay:${randomUUID()}`,
     body: stored.body,
     bodyBytes: stored.body.byteLength,
-    bodySha256: sha256Hex(stored.body),
+    bodySha256: hexDigest(stored.body),
     headers: stored.headers,
     replayOfDeliveryId: stored.delivery.id,
     match: eventMatchesTrigger,
@@ -945,7 +945,7 @@ export async function sendTestEvent(input: {
     dedupeKey: `test:${randomUUID()}`,
     body: null,
     bodyBytes: Buffer.byteLength(body, "utf8"),
-    bodySha256: sha256Hex(body),
+    bodySha256: hexDigest(body),
     headers: {},
     events: streamKeys.map((streamKey) => ({ ...bounded, streamKey })),
     match: eventMatchesTrigger,

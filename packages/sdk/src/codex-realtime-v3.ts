@@ -11,6 +11,7 @@ import type {
   SyncSessionRealtimeLedgerRequest,
   SyncSessionRealtimeLedgerResponse,
 } from "./types";
+import { utf8ByteLength, escapeXmlText } from "@opengeni/contracts/values";
 
 export {
   CODEX_REALTIME_CONTEXT_APPEND_MAX_BYTES,
@@ -1136,10 +1137,6 @@ function takeUtf8Head(value: string, maximumBytes: number): string {
   return new TextDecoder().decode(bytes.subarray(0, end));
 }
 
-function escapeXmlText(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
 /**
  * Updates for a delegation this provider conversation never created (it was
  * made before a reconnect or reload) arrive as session context, labelled so
@@ -1222,11 +1219,7 @@ function sendDelegationProgress(
   for (const message of messages) events.send(JSON.stringify(message));
 }
 
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
-
-function defaultRandomUUID(): string {
+export function defaultRandomUUID(): string {
   if (!globalThis.crypto?.randomUUID) throw new Error("crypto.randomUUID is unavailable");
   return globalThis.crypto.randomUUID();
 }

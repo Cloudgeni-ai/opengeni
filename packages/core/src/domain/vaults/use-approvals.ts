@@ -8,7 +8,6 @@
  * never lift its own approval.
  */
 import {
-  secretNameKey,
   type SecretUseGrant,
   type SetVaultItemApprovalRequest,
   type VaultItemApproval,
@@ -25,6 +24,7 @@ import {
 } from "@opengeni/db";
 import { hasPermission } from "../../access";
 import type { VaultRequestActor, VaultServiceDeps } from "./types";
+import { nameKey } from "@opengeni/contracts/values";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -55,7 +55,7 @@ function requirePerson(actor: VaultRequestActor): void {
 }
 
 function fieldNameFor(item: VaultItemRow, fieldKey: string): string {
-  return item.fields.find((field) => secretNameKey(field.name) === fieldKey)?.name ?? fieldKey;
+  return item.fields.find((field) => nameKey(field.name) === fieldKey)?.name ?? fieldKey;
 }
 
 function grantView(row: SecretUseApprovalRow, item: VaultItemRow): SecretUseGrant {
@@ -126,8 +126,8 @@ export async function setVaultItemApproval(
   request: SetVaultItemApprovalRequest,
 ): Promise<VaultItemApproval> {
   const item = await getVaultItem(deps.db, contextFor(actor, workspaceId), { itemId });
-  const known = new Set(item.fields.map((field) => secretNameKey(field.name)));
-  const fieldKeys = [...new Set(request.fields.map(secretNameKey))];
+  const known = new Set(item.fields.map((field) => nameKey(field.name)));
+  const fieldKeys = [...new Set(request.fields.map(nameKey))];
   const unknown = fieldKeys.filter((key) => !known.has(key));
   if (unknown.length > 0) {
     throw new VaultError("vault_field_not_found", "the item has no field with that name", {

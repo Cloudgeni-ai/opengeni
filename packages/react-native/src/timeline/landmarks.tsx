@@ -36,6 +36,7 @@ import { withAlpha } from "./primitives";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { LabelText } from "./label-text";
 import { TEXT_CONTROL_SLOP } from "./touch-target";
+import { clip } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Conversation landmarks at phone width: goal pills, context compaction,
@@ -258,10 +259,6 @@ function Small({ children, subtle = false }: { children: ReactNode; subtle?: boo
   );
 }
 
-function shorten(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
-}
-
 /**
  * Updates that arrived while the agent worked: other agents' messages and
  * results, waits that ended, a generated video. A pill naming them that opens
@@ -350,7 +347,7 @@ export function NativeMachineInputBatchRow({ item }: { item: MachineInputBatchIt
             color: c["fg-subtle"],
           }}
         >
-          {shorten(singleSummary, 160)}
+          {clip(singleSummary, 160)}
         </Text>
       ) : null}
     </View>
@@ -376,7 +373,7 @@ function AgentMemberRow({ members }: { members: MachineInputMember[] }) {
     <NativeAgentRow
       icon={agentMemberIcon(latest)}
       title={agentMemberTitle(t, latest, null)}
-      preview={latestText.preview ? shorten(latestText.preview, 320) : null}
+      preview={latestText.preview ? clip(latestText.preview, 320) : null}
       meta={
         members.length > 1
           ? t("native.timeline.landmarks.earlier", { count: members.length - 1 })
@@ -429,7 +426,7 @@ function MachineInputRow({ member }: { member: MachineInputMember }) {
               color: c.fg,
             }}
           >
-            {shorten(summary, 320)}
+            {clip(summary, 320)}
           </Text>
         ) : null}
       </View>
@@ -506,7 +503,7 @@ export function NativeWorkerCompletionRow({ item }: { item: WorkerCompletionItem
               : "bot"
       }
       title={title}
-      preview={item.goalText ? shorten(item.goalText, 240) : null}
+      preview={item.goalText ? clip(item.goalText, 240) : null}
       sessionId={item.childSessionId}
       failed={outcome === "failed"}
       sections={workerCompletionSections(t, item).map((section) => ({

@@ -90,6 +90,8 @@ import {
   workspaceIntegrationsPath,
 } from "./oauth-client/state";
 import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
+import { nonEmptyText, uniqueStringList, uniqueStrings } from "@opengeni/contracts/values";
+import { safeReturnPath } from "./oauth-return-path";
 
 const PROVIDER_OAUTH_CALLBACK_PATH = "/v1/integrations/provider-oauth/callback";
 const PROVIDER_OAUTH_STATE_KIND = "provider_oauth";
@@ -529,7 +531,7 @@ export async function completeApiIntegrationProviderOAuth(
         kind: "oauth2",
         ...(existing.subjectId ? { subjectId: state.subjectId, allowSubjectOwned: true } : {}),
       });
-      refreshToken = optionalString(previous?.credential.refresh_token);
+      refreshToken = nonEmptyText(previous?.credential.refresh_token);
     }
     if (!refreshToken) {
       throw new ProviderOAuthCallbackError("refresh_token_missing");
@@ -1024,19 +1026,19 @@ function readProviderOAuthState(raw: string | undefined, settings: Settings): Pr
   ) {
     throw new ProviderOAuthCallbackError("state_invalid");
   }
-  const connectionId = optionalString(payload.connectionId);
+  const connectionId = nonEmptyText(payload.connectionId);
   const connectionVersion = numberValue(payload.connectionVersion);
   if (Boolean(connectionId) !== Boolean(connectionVersion)) {
     throw new ProviderOAuthCallbackError("state_invalid");
   }
-  const authorizeScopes = stringArray(payload.authorizeScopes);
+  const authorizeScopes = uniqueStringList(payload.authorizeScopes);
   if (authorizeScopes.length === 0 || authorizeScopes.length > 256) {
     throw new ProviderOAuthCallbackError("state_invalid");
   }
   return {
     accountId: requiredStateString(payload.accountId),
-    ...(optionalString(payload.connectAttemptId)
-      ? { connectAttemptId: optionalString(payload.connectAttemptId)! }
+    ...(nonEmptyText(payload.connectAttemptId)
+      ? { connectAttemptId: nonEmptyText(payload.connectAttemptId)! }
       : {}),
     ...(typeof payload.encryptedExternalContinuation === "string"
       ? {
@@ -1064,8 +1066,8 @@ function readProviderOAuthState(raw: string | undefined, settings: Settings): Pr
     tokenEndpointAuthMethod,
     returnPath: safeReturnPath(requiredStateString(payload.returnPath)),
     ...(connectionId ? { connectionId, connectionVersion: connectionVersion! } : {}),
-    ...(optionalString(payload.expectedProviderPrincipalId)
-      ? { expectedProviderPrincipalId: optionalString(payload.expectedProviderPrincipalId)! }
+    ...(nonEmptyText(payload.expectedProviderPrincipalId)
+      ? { expectedProviderPrincipalId: nonEmptyText(payload.expectedProviderPrincipalId)! }
       : {}),
     ...(Array.isArray(payload.finishPermissions)
       ? { finishPermissions: curatedConnectFinishPermissions(payload.finishPermissions) }
@@ -1115,17 +1117,17 @@ async function exchangeProviderAuthorizationCode(
   ).catch(() => {
     throw new ProviderOAuthCallbackError("token_exchange_failed");
   });
-  const accessToken = optionalString(payload.access_token);
+  const accessToken = nonEmptyText(payload.access_token);
   if (!accessToken) throw new ProviderOAuthCallbackError("token_exchange_failed");
   const expiresIn = numberValue(payload.expires_in);
   return {
     accessToken,
-    ...(optionalString(payload.refresh_token)
-      ? { refreshToken: optionalString(payload.refresh_token)! }
+    ...(nonEmptyText(payload.refresh_token)
+      ? { refreshToken: nonEmptyText(payload.refresh_token)! }
       : {}),
-    tokenType: optionalString(payload.token_type) ?? "Bearer",
+    tokenType: nonEmptyText(payload.token_type) ?? "Bearer",
     expiresAt: expiresIn && expiresIn > 0 ? new Date(Date.now() + expiresIn * 1000) : null,
-    scopes: stringArrayFromText(optionalString(payload.scope)),
+    scopes: stringArrayFromText(nonEmptyText(payload.scope)),
   };
 }
 
@@ -1153,20 +1155,20 @@ async function verifyProviderIdentity(
     throw new ProviderOAuthCallbackError("identity_verification_failed");
   });
   if (definition.provider.id === "google") {
-    const principalId = optionalString(payload.sub);
+    const principalId = nonEmptyText(payload.sub);
     if (!principalId) throw new ProviderOAuthCallbackError("identity_verification_failed");
     return {
       principalId,
-      email: optionalString(payload.email) ?? null,
-      displayName: optionalString(payload.name) ?? null,
+      email: nonEmptyText(payload.email) ?? null,
+      displayName: nonEmptyText(payload.name) ?? null,
     };
   }
-  const principalId = optionalString(payload.id);
+  const principalId = nonEmptyText(payload.id);
   if (!principalId) throw new ProviderOAuthCallbackError("identity_verification_failed");
   return {
     principalId,
-    email: optionalString(payload.mail) ?? optionalString(payload.userPrincipalName) ?? null,
-    displayName: optionalString(payload.displayName) ?? null,
+    email: nonEmptyText(payload.mail) ?? nonEmptyText(payload.userPrincipalName) ?? null,
+    displayName: nonEmptyText(payload.displayName) ?? null,
   };
 }
 
@@ -1304,41 +1306,16 @@ function providerOAuthFailureReason(error: unknown): ProviderOAuthFailureReason 
   return "persistence_failed";
 }
 
-function safeReturnPath(value: string): string {
-  if (!value.startsWith("/") || value.startsWith("//")) {
-    throw new HTTPException(400, { message: "OAuth returnPath must be a relative path" });
-  }
-  const parsed = new URL(value, "https://opengeni.local");
-  if (parsed.origin !== "https://opengeni.local" || parsed.pathname.startsWith("//")) {
-    throw new HTTPException(400, { message: "OAuth returnPath must be a relative path" });
-  }
-  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-}
-
 function normalizeBearerScheme(value: string): string {
   return /^bearer$/i.test(value) ? "Bearer" : value;
-}
-
-function uniqueStrings(values: readonly string[]): string[] {
-  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
-}
-
-function stringArray(value: unknown): string[] {
-  return Array.isArray(value)
-    ? uniqueStrings(value.filter((entry): entry is string => typeof entry === "string"))
-    : [];
 }
 
 function stringArrayFromText(value: string | undefined): string[] {
   return value ? uniqueStrings(value.split(/\s+/)) : [];
 }
 
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
 function requiredStateString(value: unknown): string {
-  const result = optionalString(value);
+  const result = nonEmptyText(value);
   if (!result) throw new ProviderOAuthCallbackError("state_invalid");
   return result;
 }

@@ -64,7 +64,7 @@ export function siteDataHttpError(error: SiteDataError): ApiHttpError {
   });
 }
 
-async function run<T>(fn: () => Promise<T>): Promise<T> {
+export async function run<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (error) {
@@ -100,7 +100,7 @@ function siteId(context: Context): string {
  * and the pinned Site id. Either one makes the request framed; a frame
  * without its Site id names no Site and is refused.
  */
-function surface(context: Context): SiteDataSurface {
+export function surface(context: Context): SiteDataSurface {
   const frame = context.req.header("x-opengeni-site-id");
   const marked = context.req.header(SITE_FRAME_HEADER) !== undefined;
   if (!frame && !marked) return {};

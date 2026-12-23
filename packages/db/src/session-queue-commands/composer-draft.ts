@@ -6,7 +6,6 @@ import {
   ResourceRef,
   TimelineAnnotations,
   resourceMountPath,
-  stableJson,
 } from "@opengeni/contracts";
 import { and, eq } from "drizzle-orm";
 import * as schema from "../schema";
@@ -18,6 +17,7 @@ import { notifyActorDraftChanged } from "../session-list-notifications";
 import { QueueCommandConflictError } from "./errors";
 import { lockSession } from "./steer-supersession";
 import type { ComposerDraftRow, QueuedTurnRow } from "./types";
+import { stableJson } from "@opengeni/contracts/values";
 
 export function draftIsNonEmpty(draft: ComposerDraftRow): boolean {
   return (

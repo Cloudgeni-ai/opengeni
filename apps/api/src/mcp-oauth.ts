@@ -74,6 +74,7 @@ import {
   ORGANIZATION_MCP_PATH,
   ACCESS_PREFIX,
 } from "./http/oauth-paths";
+import { pkceChallenge } from "./digests";
 
 const CLIENT_PREFIX = "ogmcp_client_";
 const REQUEST_PREFIX = "ogmcp_req_";
@@ -838,10 +839,6 @@ function boundedState(value: string | null): string | null {
     throw new HTTPException(400, { message: "invalid OAuth state" });
   }
   return value;
-}
-
-function pkceChallenge(verifier: string): string {
-  return createHash("sha256").update(verifier, "ascii").digest("base64url");
 }
 
 function opaque(prefix: string): string {

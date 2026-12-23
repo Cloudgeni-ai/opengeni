@@ -1,6 +1,6 @@
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
 import { sql } from "drizzle-orm";
-import { stableJson, type ScheduledTask } from "@opengeni/contracts";
+import { type ScheduledTask } from "@opengeni/contracts";
 import { ExternalLinkWorkSnapshot } from "@opengeni/contracts/external-identities";
 import {
   rawRows,
@@ -12,6 +12,7 @@ import {
 import { readLiveExternalIdentity, type MembershipFenceMode } from "./external-identities";
 import { resolveExternalIdentityLink } from "./external-identity-links";
 import { nestedPostgresSqlState } from "./persistence-errors";
+import { stableJson } from "@opengeni/contracts/values";
 
 type Scope = { accountId: string; workspaceId: string };
 type Source =

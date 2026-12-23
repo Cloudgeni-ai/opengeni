@@ -1,5 +1,6 @@
 import type { SessionEvent } from "@opengeni/sdk";
 import type { FleetDecisionItem, FleetDecisionScoreItem } from "./types";
+import { asRecord } from "./projection/values";
 
 const FLEET_ACTUAL_OUTCOMES = ["selected", "waiting", "none"] as const;
 const FLEET_ACTUAL_REASONS = [
@@ -360,8 +361,4 @@ function fleetDecisionSemanticsAreConsistent(input: {
     (!input.borrowedOverlayCapacity ||
       (input.shadowOutcome === "selected" && input.strandedEligibleCount === 0))
   );
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }

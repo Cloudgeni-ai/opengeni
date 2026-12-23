@@ -44,8 +44,9 @@ import {
   type SiteDataAccess,
   type SiteDataDeps,
 } from "../site-data/service";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, isRecord } from "@opengeni/contracts/values";
 import type { z } from "zod";
+import { hexDigest } from "../digests";
 
 /**
  * Webhooks into apps (docs/app-webhooks.md). An app's webhook is an address
@@ -71,10 +72,6 @@ const invalid = (message: string, details?: Record<string, unknown>) =>
   new SiteDataError("validation", message, details);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-function sha256Hex(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
-}
-
 function encryptionKey(deps: SiteDataDeps): Uint8Array {
   const key = environmentsEncryptionKeyBytes(deps.settings);
   if (!key)
@@ -89,7 +86,7 @@ function newSecret(deps: SiteDataDeps) {
   const secret = `${SECRET_PREFIX}${randomBytes(32).toString("base64url")}`;
   return {
     secret,
-    secretHash: sha256Hex(secret),
+    secretHash: hexDigest(secret),
     secretEncrypted: encryptEnvironmentValue(encryptionKey(deps), secret),
   };
 }
@@ -335,7 +332,7 @@ export function verifyAppWebhookDelivery(input: {
   const authorization = input.headers.get("authorization");
   if (authorization !== null) {
     const match = /^Bearer\s+(\S+)\s*$/iu.exec(authorization);
-    if (match && constantTimeHexEqual(sha256Hex(match[1]!), input.row.secretHash))
+    if (match && constantTimeHexEqual(hexDigest(match[1]!), input.row.secretHash))
       return { ok: true };
     return { ok: false, reason: "The bearer token is not this webhook's secret" };
   }
@@ -357,10 +354,6 @@ export function verifyAppWebhookDelivery(input: {
     ok: false,
     reason: `Send the secret as "Authorization: Bearer <secret>" or sign the body in ${APP_WEBHOOK_SIGNATURE_HEADER}`,
   };
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /**
@@ -416,7 +409,7 @@ export function appWebhookOperations(
   const operations: SiteDataWriteOp[] = [];
   let skipped = 0;
   list.forEach((item, index) => {
-    if (!isObject(item)) {
+    if (!isRecord(item)) {
       skipped += 1;
       return;
     }

@@ -1,5 +1,6 @@
 import { CONNECTOR_OUTCOME_META_KEY } from "./constants";
-import { objectRecord, optionalOutputString } from "./responses";
+import { optionalOutputString } from "./responses";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 export class GitHubRestInputError extends Error {}
 
@@ -24,8 +25,8 @@ export class GitHubRestMutationOutcomeUnknownError extends Error {
 export function githubRestConnectorActionOutcome(
   output: unknown,
 ): "not_executed" | "uncertain" | null {
-  const row = objectRecord(output);
-  const outcome = objectRecord(row._meta)[CONNECTOR_OUTCOME_META_KEY];
+  const row = recordOrEmpty(output);
+  const outcome = recordOrEmpty(row._meta)[CONNECTOR_OUTCOME_META_KEY];
   if (outcome === "not_executed" || outcome === "uncertain") return outcome;
   return row.isError === true ? "not_executed" : null;
 }
@@ -48,7 +49,7 @@ export function connectorErrorResult(
 }
 
 export function providerError(status: number, payload: unknown): string {
-  const message = optionalOutputString(objectRecord(payload).message, 512);
+  const message = optionalOutputString(recordOrEmpty(payload).message, 512);
   return message
     ? `GitHub request failed (${status}): ${message}`
     : `GitHub request failed (${status})`;

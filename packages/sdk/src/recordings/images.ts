@@ -5,9 +5,9 @@ import type {
   RecordingImageSource,
 } from "@opengeni/contracts";
 import { OpenGeniApiError } from "../errors";
-import { sha256Hex } from "./browser-recorder";
 import type { OpenGeniRecordingsClient } from "./client";
 import { StorageUploadError } from "./uploader";
+import { sha256Hex } from "@opengeni/contracts/values";
 
 export type AddRecordingImageOptions = {
   client: Pick<OpenGeniRecordingsClient, "createRecordingImage" | "completeRecordingImage">;

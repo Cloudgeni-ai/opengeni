@@ -13,6 +13,8 @@
  * contain request text.
  */
 
+import { isNonNegativeInteger } from "./values";
+
 /** Hex digest prefix length kept for each fingerprint component. */
 export const PROMPT_CACHE_DIGEST_HEX_LENGTH = 16;
 const DIGEST = /^[0-9a-f]{16}$/;
@@ -153,24 +155,20 @@ export const PROMPT_CACHE_IDLE_GAP_MS = 5 * 60_000;
 /** A prompt this much smaller (in tokens or items) than the previous one had its history replaced. */
 const CONTEXT_REPLACED_RATIO = 0.6;
 
-function nonNegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
 function parseFingerprint(value: unknown): PromptCacheRequestFingerprint | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (record.v !== 1) return null;
   if (typeof record.tools !== "string" || !DIGEST.test(record.tools)) return null;
   if (typeof record.system !== "string" || !DIGEST.test(record.system)) return null;
-  if (!nonNegativeInteger(record.items)) return null;
+  if (!isNonNegativeInteger(record.items)) return null;
   if (!Array.isArray(record.history) || record.history.length > MAX_CHECKPOINTS) return null;
   const history: Array<[number, string]> = [];
   let previous = 0;
   for (const entry of record.history) {
     if (!Array.isArray(entry) || entry.length !== 2) return null;
     const [count, digest] = entry as [unknown, unknown];
-    if (!nonNegativeInteger(count) || count <= previous || count > record.items) return null;
+    if (!isNonNegativeInteger(count) || count <= previous || count > record.items) return null;
     if (typeof digest !== "string" || !DIGEST.test(digest)) return null;
     history.push([count, digest]);
     previous = count;
@@ -193,7 +191,7 @@ function parseDropCounts(value: unknown): Record<string, number> | null {
   if (entries.length === 0 || entries.length > MAX_DROP_REASONS) return null;
   const counts: Record<string, number> = {};
   for (const [reason, count] of entries) {
-    if (!REASON.test(reason) || !nonNegativeInteger(count) || count === 0) return null;
+    if (!REASON.test(reason) || !isNonNegativeInteger(count) || count === 0) return null;
     counts[reason] = count;
   }
   return counts;

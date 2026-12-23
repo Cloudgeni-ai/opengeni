@@ -10,7 +10,8 @@ import { type Database, rawRows, withAccountRls } from "../database";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "../environment-crypto";
 import { type OrgAgentActor, OrgAgentEncryptionUnavailableError, OrgAgentError } from "./errors";
 import { lockKey, pgArray } from "./rows";
-import { audit, iso, num } from "./scope";
+import { audit } from "./scope";
+import { isoFromColumn, finiteNumberOrZero } from "../column-values";
 
 // ---------------------------------------------------------------------------
 // Organization tool servers
@@ -65,8 +66,8 @@ function mapToolServer(row: ToolServerRow): OrgToolServer {
         }
       : null,
     rowVersion: row.version,
-    createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at),
+    createdAt: isoFromColumn(row.created_at),
+    updatedAt: isoFromColumn(row.updated_at),
   };
 }
 
@@ -183,7 +184,7 @@ export async function createOrgToolServer(
       sql`select count(*)::int as count from organization_tool_servers
         where account_id = ${input.accountId}::uuid`,
     );
-    if (num(count?.count) >= ORG_TOOL_SERVERS_PER_ORGANIZATION_MAX) {
+    if (finiteNumberOrZero(count?.count) >= ORG_TOOL_SERVERS_PER_ORGANIZATION_MAX) {
       throw new OrgAgentError(
         429,
         "organization_agent_limit_reached",

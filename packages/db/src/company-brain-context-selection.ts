@@ -4,6 +4,7 @@ import type { Database } from "./database";
 import { rawRows, withRlsContext, withWorkspaceSubjectRls } from "./database";
 import { fromPostgresLosslessText } from "./lossless-json";
 import { selectWorkspaceMemoryBlockRecords, type MemoryBlockRecord } from "./memory-domain";
+import { isoTimestamp } from "./column-values";
 
 export type CompanyBrainContextAttemptClaims = Readonly<{
   accountId: string;
@@ -142,10 +143,6 @@ type InspectionRow = {
   rendered_memory_count: number;
 };
 
-function iso(value: Date | string): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
-}
-
 function positiveGeneration(value: number): void {
   if (!Number.isSafeInteger(value) || value < 1) {
     throw new Error("Company Brain context selection requires a positive execution generation");
@@ -187,8 +184,8 @@ function inspectionReceipt(row: InspectionRow): CompanyBrainContextReceiptInspec
     sessionId: row.session_id,
     rootSessionId: row.root_session_id,
     turnId: row.turn_id,
-    acceptedAt: iso(row.accepted_at),
-    createdAt: iso(row.created_at),
+    acceptedAt: isoTimestamp(row.accepted_at),
+    createdAt: isoTimestamp(row.created_at),
     sessionRole: row.session_role,
     memoryEnabled: row.memory_enabled,
     memoryPromptMode: row.memory_prompt_mode,
@@ -331,7 +328,7 @@ export async function resolveCompanyBrainContextSelection(
     receipt: {
       id: first.receipt_id,
       rootSessionId: first.root_session_id,
-      acceptedAt: iso(first.accepted_at),
+      acceptedAt: isoTimestamp(first.accepted_at),
       sessionRole: first.session_role,
       memoryEnabled: first.memory_enabled,
       memoryPromptMode: first.memory_prompt_mode,

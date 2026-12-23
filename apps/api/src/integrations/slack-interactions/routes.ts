@@ -10,7 +10,7 @@ import {
   hasOpenGeniSlackReactionScope,
   resolveWorkspaceSlackReactionSummonSettings,
 } from "@opengeni/contracts";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, recordOrNull } from "@opengeni/contracts/values";
 import {
   type ApiRouteDeps,
   hasPermission,
@@ -74,7 +74,7 @@ import {
 } from "./events";
 import { isSlackInfoCommand, slackInfoCommandResponse, usableSlackAgentsFor } from "./info-command";
 import { linkUrl } from "./links";
-import { boundedString, boundedText, record } from "./text";
+import { boundedString, boundedText } from "./text";
 import {
   type SlackLinkTargetInstallation,
   resolveSlackLinkTargetInstallation,
@@ -133,7 +133,7 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
         error: errorMessage(error),
       });
     }
-    const event = record(payload.event);
+    const event = recordOrNull(payload.event);
     const appHomeEvent = slackAppHomeOpenedEvent(payload);
     if (appHomeEvent) {
       await enqueueSlackAppHomeRefresh(deps.db, {
@@ -267,10 +267,10 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
         message: "unsupported Slack interaction",
       });
     }
-    const team = record(payload.team);
-    const user = record(payload.user);
-    const channel = record(payload.channel);
-    const message = record(payload.message);
+    const team = recordOrNull(payload.team);
+    const user = recordOrNull(payload.user);
+    const channel = recordOrNull(payload.channel);
+    const message = recordOrNull(payload.message);
     const triggerId = boundedString(payload.trigger_id, 256);
     const teamId = boundedString(team?.id, 64);
     const userId = boundedString(user?.id, 64);
@@ -943,7 +943,7 @@ function slackLinkAccessHttpError(error: unknown): HTTPException {
 function parseJsonObject(value: string): Record<string, unknown> {
   try {
     const parsed = JSON.parse(value);
-    const result = record(parsed);
+    const result = recordOrNull(parsed);
     if (result) return result;
   } catch {
     // normalized below

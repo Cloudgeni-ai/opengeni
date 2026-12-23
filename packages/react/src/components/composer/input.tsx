@@ -1,9 +1,10 @@
-import { type ComponentPropsWithoutRef, type Ref, forwardRef, useEffect, useRef } from "react";
+import { type ComponentPropsWithoutRef, forwardRef, useEffect, useRef } from "react";
 import { cn } from "../../lib/cn";
 import { ConfirmBar, StopConfirmBar } from "./confirmations";
 import { useComposerController } from "./context";
 import type { OwnedInputProps } from "./restored-resources";
 import { applyComposerTextareaHeight } from "./textarea-height";
+import { mergeRefs } from "../../lib/refs";
 
 export type ComposerInputProps = Omit<ComponentPropsWithoutRef<"textarea">, OwnedInputProps>;
 
@@ -143,13 +144,4 @@ export function Confirmation() {
       returnFocusRef={controller.textareaRef}
     />
   );
-}
-
-export function mergeRefs<T>(...refs: Array<Ref<T> | undefined>): (node: T | null) => void {
-  return (node) => {
-    for (const ref of refs) {
-      if (typeof ref === "function") ref(node);
-      else if (ref) ref.current = node;
-    }
-  };
 }

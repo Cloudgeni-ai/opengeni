@@ -4,7 +4,11 @@ import {
   withResponsesConversation,
 } from "@opengeni/codex";
 import { promptEpochModelKey } from "@opengeni/contracts";
-import { agentPrivateFileOwnerSubjectId, unboundGitHubRepositoryResources } from "@opengeni/core";
+import {
+  agentPrivateFileOwnerSubjectId,
+  unboundGitHubRepositoryResources,
+  routingEnabled,
+} from "@opengeni/core";
 import {
   freezeAgentLearningPolicy,
   getSessionAuthorityProjection,
@@ -45,11 +49,9 @@ import {
 import { recordCompanyBrainContributions } from "../../observability-metrics/model-usage";
 import { recordResponsesTransportDiagnostic } from "../../observability-metrics/model-requests";
 import { lazyProvisionEnabled } from "../../sandbox-routing/enablement";
-import { routingEnabled } from "../../sandbox-routing/wrap-turn-box";
 import { gitTokensMintedByOpengeni } from "../../standalone-git-credentials";
 import { createTurnEndGoalStep } from "../goals";
 import { shareSessionLiveEvents, type SessionLiveEvents } from "../session-live-events";
-import { currentActivityContext } from "../streaming";
 import { createTurnHeartbeat, type TurnHeartbeat } from "../turn-heartbeat";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import type {
@@ -121,6 +123,7 @@ import { type EventingState, createTurnContext } from "./turn-context";
 import { attendanceChangeNote } from "./unattended";
 import { untilWorkerShutdown } from "./worker-shutdown-handoff";
 import { selectXaiTurnCapacity } from "./xai-core";
+import { currentActivityContext } from "../activity-context";
 
 export { sessionTitleCodexRequestContext } from "./provider-requests/codex";
 export {

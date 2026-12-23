@@ -15,6 +15,7 @@ import {
   SESSION_EVENT_PRESENTED_APP_ACTIONS,
   type PresentedAppActionPage,
 } from "./session-history";
+import { recordOrNull, capitalized } from "./values";
 
 /* ----------------------------------------------------------------------------
    App actions: every public API action, the same ones the organization MCP
@@ -163,7 +164,7 @@ export function appActionCallHandlesSecrets(args: unknown): boolean {
  * kept in the vault itself, so secret references in it may become values.
  */
 export function appActionCallStoresVaultItem(args: unknown): boolean {
-  const call = record(args);
+  const call = recordOrNull(args);
   const entry = typeof call?.id === "string" ? findAppAction(call.id) : undefined;
   return (
     entry !== undefined &&
@@ -185,7 +186,7 @@ export function mapAppActionCallSecretInputs(
   args: unknown,
   visit: (value: unknown) => unknown,
 ): unknown {
-  const call = record(args);
+  const call = recordOrNull(args);
   const entry = typeof call?.id === "string" ? findAppAction(call.id) : undefined;
   if (!call || !entry || !Object.hasOwn(call, "body")) return args;
   let body = call.body;
@@ -214,7 +215,7 @@ function mapFilledAt(value: unknown, path: string, visit: (value: unknown) => un
       const next = value.map((item) => mapFilledAt(item, rest, visit));
       return next.every((item, index) => item === value[index]) ? value : next;
     }
-    const object = record(value);
+    const object = recordOrNull(value);
     if (!object) return value;
     const next = Object.fromEntries(
       Object.entries(object).map(([key, item]) => [key, mapFilledAt(item, rest, visit)]),
@@ -222,7 +223,7 @@ function mapFilledAt(value: unknown, path: string, visit: (value: unknown) => un
     return Object.keys(object).every((key) => next[key] === object[key]) ? value : next;
   }
   const match = /^\.([^.[]+)/.exec(path);
-  const object = record(value);
+  const object = recordOrNull(value);
   if (!match || !object || !Object.hasOwn(object, match[1]!)) return value;
   const key = match[1]!;
   const next = mapFilledAt(object[key], path.slice(match[0].length), visit);
@@ -242,7 +243,7 @@ function filledAt(value: unknown, path: string): boolean {
   }
   const match = /^\.([^.[]+)/.exec(path);
   if (!match) return true;
-  const object = record(value);
+  const object = recordOrNull(value);
   return object !== null && filledAt(object[match[1]!], path.slice(match[0].length));
 }
 
@@ -304,7 +305,7 @@ function sentPathParameters(
   call: Record<string, unknown> | null,
   chatWorkspaceId: string | undefined,
 ): Record<string, unknown> | null {
-  const path = record(call?.pathParameters);
+  const path = recordOrNull(call?.pathParameters);
   return chatWorkspaceId && entry.path.includes(":workspaceId") && !path?.workspaceId
     ? { ...path, workspaceId: chatWorkspaceId }
     : path;
@@ -353,10 +354,6 @@ function targetLabel(target: AppActionTarget): string | undefined {
   if (!name) return undefined;
   const account = plainName(target.account);
   return account && account !== name ? `${name} · ${account}` : name;
-}
-
-function capitalized(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**
@@ -492,7 +489,7 @@ export function appActionConfirmationTitle(
   const call = callArguments(args);
   const entry = typeof call?.id === "string" ? findAppAction(call.id) : undefined;
   if (!entry) return "Make this change in the app?";
-  const body = record(call?.body);
+  const body = recordOrNull(call?.body);
   const path = sentPathParameters(entry, call, here.workspaceId);
   const targetName = (parameter: string) => plainName(targets?.[parameter]?.name);
   const named = (parameter: string, kind: string, otherwise: string) => {
@@ -714,17 +711,11 @@ function sentence(entry: ActionCatalogEntry): string {
   return `Run ${entry.method} ${entry.path}`;
 }
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 /** A call's arguments, parsed or still as their JSON text. */
 function callArguments(value: unknown): Record<string, unknown> | null {
-  if (typeof value !== "string") return record(value);
+  if (typeof value !== "string") return recordOrNull(value);
   try {
-    return record(JSON.parse(value));
+    return recordOrNull(JSON.parse(value));
   } catch {
     return null;
   }

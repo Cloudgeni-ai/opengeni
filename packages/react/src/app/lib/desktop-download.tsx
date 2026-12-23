@@ -3,12 +3,9 @@
 // desktop-distribution.ts), so links never go stale.
 
 import type { ConnectOs } from "./deployment";
+import { originOf } from "../../lib/base-url-origin";
 
 export type DesktopDownload = { label: string; asset: string };
-
-function originOf(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, "");
-}
 
 /**
  * The downloads to offer on an OS, most likely first. Linux browsers rarely

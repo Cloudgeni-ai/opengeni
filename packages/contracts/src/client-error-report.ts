@@ -1,3 +1,5 @@
+import { utf8ByteLength } from "./values";
+
 /**
  * Wire grammar of the web client error beacon (`POST /v1/client-errors`).
  *
@@ -167,10 +169,6 @@ export function scrubClientErrorText(text: string): string {
     .replace(KNOWN_TOKEN, REDACTED)
     .replace(SECRET_ASSIGNMENT, `$1${REDACTED}`)
     .replace(OPAQUE_RUN, (run) => (isOpaqueCredential(run) ? REDACTED : run));
-}
-
-function utf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).byteLength;
 }
 
 /**

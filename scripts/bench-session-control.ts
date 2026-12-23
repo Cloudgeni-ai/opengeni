@@ -14,6 +14,8 @@ import {
   withWorkspaceSessionActivityRls,
 } from "@opengeni/db";
 import { startTestServices } from "@opengeni/testing/compose";
+import { stringArgument, integerArgument } from "./lib/arguments";
+import { overLimit, distribution, numberEnvironment } from "./lib/bench";
 
 const sessionCount = integerArgument("--sessions", 10_000);
 if (sessionCount < 1_000 || sessionCount > 50_000) {
@@ -205,13 +207,13 @@ try {
     rssDeltaBytes: numberEnvironment("OPENGENI_BENCH_RSS_DELTA_BYTES", 512 * 1024 * 1024),
   };
   const failures = [
-    ...check(metrics.singleActiveMs.p95, thresholds.singleP95Ms, "active single-target p95"),
-    ...check(metrics.singlePausedMs.p95, thresholds.singleP95Ms, "paused single-target p95"),
-    ...check(metrics.batchActiveMs.p95, thresholds.batchP95Ms, "active 10k batch p95"),
-    ...check(metrics.batchPausedMs.p95, thresholds.batchP95Ms, "paused 10k batch p95"),
-    ...check(metrics.rootPauseMs, thresholds.rootPauseMs, "10k recursive Pause commit"),
-    ...check(metrics.parallelReadsMs, thresholds.parallelReadsMs, "32-way set reads"),
-    ...check(metrics.rssDeltaBytes, thresholds.rssDeltaBytes, "RSS delta"),
+    ...overLimit(metrics.singleActiveMs.p95, thresholds.singleP95Ms, "active single-target p95"),
+    ...overLimit(metrics.singlePausedMs.p95, thresholds.singleP95Ms, "paused single-target p95"),
+    ...overLimit(metrics.batchActiveMs.p95, thresholds.batchP95Ms, "active 10k batch p95"),
+    ...overLimit(metrics.batchPausedMs.p95, thresholds.batchP95Ms, "paused 10k batch p95"),
+    ...overLimit(metrics.rootPauseMs, thresholds.rootPauseMs, "10k recursive Pause commit"),
+    ...overLimit(metrics.parallelReadsMs, thresholds.parallelReadsMs, "32-way set reads"),
+    ...overLimit(metrics.rssDeltaBytes, thresholds.rssDeltaBytes, "RSS delta"),
   ];
   const receipt = {
     schemaVersion: 1,
@@ -240,43 +242,4 @@ async function samples(count: number, run: () => Promise<void>): Promise<number[
     values.push(performance.now() - started);
   }
   return values;
-}
-
-function distribution(values: number[]) {
-  const ordered = [...values].sort((left, right) => left - right);
-  const percentile = (value: number) =>
-    ordered[Math.min(ordered.length - 1, Math.ceil(value * ordered.length) - 1)]!;
-  return {
-    samples: ordered.length,
-    min: ordered[0]!,
-    p50: percentile(0.5),
-    p95: percentile(0.95),
-    p99: percentile(0.99),
-    max: ordered.at(-1)!,
-  };
-}
-
-function check(actual: number, maximum: number, label: string): string[] {
-  return actual <= maximum ? [] : [`${label}: ${actual.toFixed(2)} > ${maximum.toFixed(2)}`];
-}
-
-function stringArgument(name: string): string | undefined {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? process.argv[index + 1] : undefined;
-}
-
-function integerArgument(name: string, fallback: number): number {
-  const value = stringArgument(name);
-  if (value === undefined) return fallback;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isSafeInteger(parsed)) throw new Error(`${name} must be an integer`);
-  return parsed;
-}
-
-function numberEnvironment(name: string, fallback: number): number {
-  const environmentValue = process.env[name];
-  if (!environmentValue) return fallback;
-  const parsed = Number(environmentValue);
-  if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`${name} must be positive`);
-  return parsed;
 }

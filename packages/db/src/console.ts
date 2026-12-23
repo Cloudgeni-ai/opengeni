@@ -29,6 +29,8 @@ import type {
 import { sql, type SQL } from "drizzle-orm";
 import { rawRows, withAccountRls, withoutSessionRlsActor, type Database } from "./database";
 import { fromPostgresLosslessText } from "./lossless-json";
+import { isoFromColumn, finiteNumberOrZero } from "./column-values";
+import { setWorkspaceRlsContext } from "./database/rls-context";
 
 /**
  * The private-visibility predicate every Console session read uses. Site
@@ -54,16 +56,6 @@ export type ConsoleManagedWorkspaceMarker = {
   createdAt: string;
 };
 
-function iso(value: unknown): string {
-  return (value instanceof Date ? value : new Date(String(value))).toISOString();
-}
-
-function num(value: unknown): number {
-  if (value === null || value === undefined) return 0;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
 /** Runs `fn` scoped to the organization, with no session actor. */
 async function consoleScope<T>(
   db: Database,
@@ -77,10 +69,6 @@ async function consoleScope<T>(
       return await fn(tx);
     }),
   );
-}
-
-async function scopeWorkspace(tx: Database, workspaceId: string | null): Promise<void> {
-  await tx.execute(sql`select set_config('opengeni.workspace_id', ${workspaceId ?? ""}, true)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -120,7 +108,7 @@ export async function listConsoleOrganizationWorkspaces(
     name: row.name,
     externalSource: row.external_source,
     externalId: row.external_id,
-    createdAt: iso(row.created_at),
+    createdAt: isoFromColumn(row.created_at),
   }));
 }
 
@@ -147,7 +135,7 @@ export async function listManagedWorkspaceMarkers(
         workspaceId: row.workspace_id,
         source: row.source,
         createdByApiKeyId: row.created_by_api_key_id,
-        createdAt: iso(row.created_at),
+        createdAt: isoFromColumn(row.created_at),
       },
     ]),
   );
@@ -230,7 +218,7 @@ export async function getConsoleReviewSettings(
   if (!row) return { reviewLevel: "full", updatedAt: null, updatedBySubjectId: null };
   return {
     reviewLevel: row.review_level,
-    updatedAt: iso(row.updated_at),
+    updatedAt: isoFromColumn(row.updated_at),
     updatedBySubjectId: row.updated_by_subject_id,
   };
 }
@@ -273,7 +261,7 @@ export async function setConsoleReviewLevel(
     }
     return {
       reviewLevel: input.reviewLevel,
-      updatedAt: iso(row?.updated_at ?? new Date()),
+      updatedAt: isoFromColumn(row?.updated_at ?? new Date()),
       updatedBySubjectId: input.actorSubjectId,
     };
   });
@@ -422,7 +410,7 @@ export async function listConsoleAuditEvents(
       workspaceName: null,
       sessionId: row.session_id,
       detail: row.detail ?? {},
-      createdAt: iso(row.created_at),
+      createdAt: isoFromColumn(row.created_at),
     })),
     nextCursor:
       rows.length > input.limit && last
@@ -647,7 +635,7 @@ export async function consoleSpendByWorkspace(
   window: ConsoleWindow,
 ): Promise<Map<string | null, number>> {
   const rows = await consoleScope(db, accountId, async (tx) => {
-    await scopeWorkspace(tx, null);
+    await setWorkspaceRlsContext(tx, null);
     return await rawRows<{ workspace_id: string | null; spend: string }>(
       tx,
       sql`select workspace_id, sum(-amount_micros)::bigint::text as spend
@@ -658,7 +646,7 @@ export async function consoleSpendByWorkspace(
         group by workspace_id`,
     );
   });
-  return new Map(rows.map((row) => [row.workspace_id, num(row.spend)]));
+  return new Map(rows.map((row) => [row.workspace_id, finiteNumberOrZero(row.spend)]));
 }
 
 /** Daily spend split by managed workspaces and the rest, plus the top models. */
@@ -678,7 +666,7 @@ export async function consoleSpendBreakdown(
   }[];
 }> {
   return await consoleScope(db, accountId, async (tx) => {
-    await scopeWorkspace(tx, null);
+    await setWorkspaceRlsContext(tx, null);
     const byDay = await rawRows<{ day: string; managed: boolean; spend: string }>(
       tx,
       sql`select to_char(date_trunc('day', ledger.occurred_at at time zone 'UTC'), 'YYYY-MM-DD') as day,
@@ -734,15 +722,15 @@ export async function consoleSpendBreakdown(
       byDay: byDay.map((row) => ({
         date: row.day,
         managed: row.managed,
-        spendMicros: num(row.spend),
+        spendMicros: finiteNumberOrZero(row.spend),
       })),
       byModel: byModel.map((row) => ({
         model: row.model,
-        spendMicros: num(row.spend),
-        calls: num(row.calls),
-        inputTokens: num(row.input_tokens),
-        outputTokens: num(row.output_tokens),
-        cachedTokens: num(row.cached_tokens),
+        spendMicros: finiteNumberOrZero(row.spend),
+        calls: finiteNumberOrZero(row.calls),
+        inputTokens: finiteNumberOrZero(row.input_tokens),
+        outputTokens: finiteNumberOrZero(row.output_tokens),
+        cachedTokens: finiteNumberOrZero(row.cached_tokens),
       })),
     };
   });
@@ -755,7 +743,7 @@ export async function consoleSpendByApiKey(
   window: ConsoleWindow,
 ): Promise<{ apiKeyId: string; workspaces: number; spendMicros: number }[]> {
   const rows = await consoleScope(db, accountId, async (tx) => {
-    await scopeWorkspace(tx, null);
+    await setWorkspaceRlsContext(tx, null);
     return await rawRows<{ api_key_id: string; workspaces: string; spend: string | null }>(
       tx,
       // One pass over the organization's ledger for the window, grouped by
@@ -777,8 +765,8 @@ export async function consoleSpendByApiKey(
   });
   return rows.map((row) => ({
     apiKeyId: row.api_key_id,
-    workspaces: num(row.workspaces),
-    spendMicros: num(row.spend),
+    workspaces: finiteNumberOrZero(row.workspaces),
+    spendMicros: finiteNumberOrZero(row.spend),
   }));
 }
 
@@ -825,7 +813,7 @@ export async function consoleSessionCounts(
   const ids = workspaceIds.slice(0, CONSOLE_MAX_WORKSPACE_READS);
   await consoleScope(db, accountId, async (tx) => {
     for (const workspaceId of ids) {
-      await scopeWorkspace(tx, workspaceId);
+      await setWorkspaceRlsContext(tx, workspaceId);
       const [row] = await rawRows<{ sessions: string; last_at: Date | null }>(
         tx,
         // Read the same activity as the session list, even when an event
@@ -837,8 +825,8 @@ export async function consoleSessionCounts(
             and s.parent_session_id is null
             and ${CONSOLE_REVIEWABLE_SESSION_SQL("s")}`,
       );
-      sessions.set(workspaceId, num(row?.sessions));
-      if (row?.last_at) lastActivity.set(workspaceId, iso(row.last_at));
+      sessions.set(workspaceId, finiteNumberOrZero(row?.sessions));
+      if (row?.last_at) lastActivity.set(workspaceId, isoFromColumn(row.last_at));
       if (options.endUsersFor?.has(workspaceId)) {
         const users = await rawRows<{ subject: string }>(
           tx,
@@ -974,7 +962,7 @@ export async function listConsoleSessions(
     for (const workspaceId of workspaceIds.slice(0, CONSOLE_MAX_WORKSPACE_READS)) {
       const filtered = pattern !== null && !namedWorkspaces.has(workspaceId);
       if (filtered && endUsers.length === 0 && contentPattern === null) continue;
-      await scopeWorkspace(tx, workspaceId);
+      await setWorkspaceRlsContext(tx, workspaceId);
       const rows = await rawRows<SessionRow>(
         tx,
         sql`select ${SESSION_COLUMNS} from sessions s ${SESSION_ACTIVITY_JOIN}
@@ -1031,7 +1019,7 @@ async function summarizeSessions(
     { turns: number; positive: number; negative: number; spend: number; first: string | null }
   >();
   for (const [workspaceId, list] of byWorkspace) {
-    await scopeWorkspace(tx, workspaceId);
+    await setWorkspaceRlsContext(tx, workspaceId);
     const ids = list.map((row) => row.id);
     const stats = await rawRows<{
       id: string;
@@ -1067,19 +1055,19 @@ async function summarizeSessions(
           tx,
           consoleSessionSpendSql(accountId, workspaceId, ids),
         )
-      ).map((row) => [row.id, num(row.spend)]),
+      ).map((row) => [row.id, finiteNumberOrZero(row.spend)]),
     );
     for (const stat of stats) {
       facts.set(stat.id, {
-        turns: num(stat.turns),
-        positive: num(stat.positive),
-        negative: num(stat.negative),
+        turns: finiteNumberOrZero(stat.turns),
+        positive: finiteNumberOrZero(stat.positive),
+        negative: finiteNumberOrZero(stat.negative),
         spend: spend.get(stat.id) ?? 0,
         first: stat.first_message,
       });
     }
   }
-  await scopeWorkspace(tx, null);
+  await setWorkspaceRlsContext(tx, null);
   const subjects = rows.map(endUserSubject).filter((value) => value !== null);
   const labels = await readConsoleEndUsers(tx, accountId, subjects);
   return rows.map((row) => {
@@ -1106,8 +1094,8 @@ async function summarizeSessions(
       feedback: { positive: fact?.positive ?? 0, negative: fact?.negative ?? 0 },
       turns: fact?.turns ?? 0,
       costMicros: Math.max(0, fact?.spend ?? 0),
-      createdAt: iso(row.created_at),
-      updatedAt: iso(row.updated_at),
+      createdAt: isoFromColumn(row.created_at),
+      updatedAt: isoFromColumn(row.updated_at),
     };
   });
 }
@@ -1177,7 +1165,7 @@ export async function getConsoleSession(
   },
 ): Promise<ConsoleSessionDetailRow | null> {
   return await consoleScope(db, input.accountId, async (tx) => {
-    await scopeWorkspace(tx, input.workspace.id);
+    await setWorkspaceRlsContext(tx, input.workspace.id);
     const [row] = await rawRows<SessionRow>(
       tx,
       sql`select ${SESSION_COLUMNS} from sessions s ${SESSION_ACTIVITY_JOIN}
@@ -1193,7 +1181,7 @@ export async function getConsoleSession(
       new Map([[input.workspace.id, input.workspace.name]]),
       { includeContent: input.includeContent },
     );
-    await scopeWorkspace(tx, input.workspace.id);
+    await setWorkspaceRlsContext(tx, input.workspace.id);
     const [usage] = await rawRows<{
       calls: string;
       input_tokens: string;
@@ -1243,14 +1231,14 @@ export async function getConsoleSession(
       reasoningEffort: row.reasoning_effort,
       durationMs: firstAt !== null && lastAt !== null ? Math.max(0, lastAt - firstAt) : 0,
       tokens: {
-        input: num(usage?.input_tokens),
-        output: num(usage?.output_tokens),
-        cached: num(usage?.cached_tokens),
-        total: num(usage?.total_tokens),
+        input: finiteNumberOrZero(usage?.input_tokens),
+        output: finiteNumberOrZero(usage?.output_tokens),
+        cached: finiteNumberOrZero(usage?.cached_tokens),
+        total: finiteNumberOrZero(usage?.total_tokens),
       },
-      modelCalls: num(usage?.calls),
+      modelCalls: finiteNumberOrZero(usage?.calls),
       models: usage?.models ?? [],
-      toolCalls: num(timing?.tools),
+      toolCalls: finiteNumberOrZero(timing?.tools),
       feedback: feedbackRows.map((feedback) => ({
         sentiment: feedback.sentiment,
         comment:
@@ -1258,7 +1246,7 @@ export async function getConsoleSession(
             ? fromPostgresLosslessText(feedback.comment, feedback.comment_codec_version ?? 0)
             : null,
         turnId: feedback.turn_id,
-        createdAt: iso(feedback.created_at),
+        createdAt: isoFromColumn(feedback.created_at),
       })),
     };
   });

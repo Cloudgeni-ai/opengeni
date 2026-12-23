@@ -36,7 +36,8 @@ import {
   isCreditExhaustionPayload,
   sessionUsageLimitNotice,
 } from "./usage-limits";
-import { elapsedDurationMs, stringValue } from "./values";
+import { elapsedDurationMs } from "./values";
+import { stringOrEmpty } from "@opengeni/contracts/values";
 
 /** A turn that starts running. */
 export function onTurnStarted(
@@ -258,7 +259,7 @@ export function onTurnCompleted(
     return;
   }
   const latestAgentResponse = takeAgentResponse(timeline, turnId);
-  const finalOutput = stringValue(payload.output);
+  const finalOutput = stringOrEmpty(payload.output);
   const visibleFinalOutput = stripOpaqueCitationTokens(finalOutput).trim();
   const visibleTrackedResponse = stripOpaqueCitationTokens(
     latestAgentResponse?.item.text ?? "",
@@ -495,7 +496,7 @@ export function onTurnCancelled(
     // way the answer stays above the Steer's own bubble, which was drawn
     // while this request still streamed: a late completion must not
     // carry finished text below it either.
-    const cutOffText = stringValue(payload.cutOffText);
+    const cutOffText = stringOrEmpty(payload.cutOffText);
     // Only the Steers drawn while this turn ran; a history without a
     // turn id cannot tell, so it keeps every waiting Steer.
     const handoverBubbles = timeline.steerBubblesAwaitingHandover
@@ -671,10 +672,10 @@ export function rememberPendingWaitOutcome(
   payload: Record<string, unknown>,
   eventTurnId: string | null,
 ): void {
-  const reason = stringValue(payload.reason).trim();
+  const reason = stringOrEmpty(payload.reason).trim();
   if (!reason) return;
   const turnId =
-    eventTurnId || stringValue(payload.waitTurnId) || stringValue(payload.turnId) || null;
+    eventTurnId || stringOrEmpty(payload.waitTurnId) || stringOrEmpty(payload.turnId) || null;
   pending.set(turnId, { id: event.id, reason, occurredAt: event.occurredAt });
 }
 

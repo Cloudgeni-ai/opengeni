@@ -22,6 +22,7 @@ import {
 import { apiErrorFacts } from "../../ui/api-error";
 import { useAppContext } from "../app-context";
 import { saveBlob } from "./save-blob";
+import { asError } from "@opengeni/contracts/values";
 
 export type AgentsState = {
   /** Undefined until the first read settles. */
@@ -33,10 +34,6 @@ export type AgentsState = {
   /** Shows a change made here without reading the list again. */
   replace: (update: (current: AgentSummary[]) => AgentSummary[]) => void;
 };
-
-function asError(reason: unknown): Error {
-  return reason instanceof Error ? reason : new Error(String(reason));
-}
 
 /** The agents the reader can use in this workspace (or only theirs), read once per mount. */
 export function useAgents(

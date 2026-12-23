@@ -14,6 +14,7 @@
 import { randomToken, utf8 } from "./crypto";
 import type { GatewayConfig, WaitUntil } from "./env";
 import { signedApiRequest } from "./signing";
+import { delay } from "@opengeni/contracts/values";
 
 /** At most this many hosts per report (the API's limit). */
 export const PLATFORM_REPORT_MAX_HOSTS = 500;
@@ -114,10 +115,6 @@ async function sendReport(
   } catch {
     return false;
   }
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** Test support: what is waiting in this isolate. */

@@ -17,6 +17,7 @@ import { HTTPException } from "hono/http-exception";
 import { catalogProviderDomain } from "../nango-integrations";
 import { assertNativeMcpConnectionRef } from "../native-mcp-connection-admission";
 import { listOwnConnectionMetadata } from "../own-connection-metadata";
+import { uniqueStrings } from "@opengeni/contracts/values";
 
 const maxMcpCredentialHeaders = 16;
 
@@ -354,8 +355,4 @@ export function requireCapabilityHeaderEncryption(settings: Settings): Uint8Arra
     });
   }
   return key;
-}
-
-function uniqueStrings(values: string[]): string[] {
-  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
 }

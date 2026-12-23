@@ -5,6 +5,7 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { errorMessage } from "@opengeni/contracts/values";
+import { firstExecutable } from "./runner/executables";
 
 /**
  * Managed Linux Chrome runs in its own network namespace, reached through
@@ -504,18 +505,6 @@ async function firstExecutableInPath(
       } catch {
         // Continue to the next installed candidate.
       }
-    }
-  }
-  return undefined;
-}
-
-async function firstExecutable(candidates: readonly string[]): Promise<string | undefined> {
-  for (const candidate of candidates) {
-    try {
-      await access(candidate, constants.X_OK);
-      return resolve(candidate);
-    } catch {
-      // Continue to the next known location.
     }
   }
   return undefined;

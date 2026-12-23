@@ -13,6 +13,7 @@ import {
   classifyCodexUsageLimitError,
   isCodexTransportError,
 } from "./fetch";
+import { stringOrEmpty } from "@opengeni/contracts/values";
 
 export type CodexEntitlementRejectionEvidence =
   /** HTTP 400 with no body at all: ambiguous until the plan is re-checked. */
@@ -51,10 +52,6 @@ const PLAN_ENTITLEMENT_MESSAGE =
  */
 const MODEL_ACCESS_MESSAGE = /\bmodel is not supported when using codex with a chatgpt account\b/i;
 
-function stringField(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
 /**
  * The Codex backend's refusal of a model gated above the client version this
  * transport presents: HTTP 400 "The '<model>' model requires a newer version
@@ -90,9 +87,9 @@ export function classifyCodexClientVersionRejection(
         : null;
     const status = Number(value.status ?? value.statusCode ?? body?.status);
     for (const text of [
-      stringField(body?.message),
-      stringField(body?.detail),
-      stringField(value.message),
+      stringOrEmpty(body?.message),
+      stringOrEmpty(body?.detail),
+      stringOrEmpty(value.message),
     ]) {
       if (Number.isFinite(status) && status >= 400 && CLIENT_VERSION_MESSAGE.test(text)) {
         return { status, message: text.trim().slice(0, 500) };
@@ -133,16 +130,16 @@ export function classifyCodexEntitlementRejection(
         : null;
     const status = Number(value.status ?? value.statusCode ?? body?.status);
     const message = [
-      stringField(value.message),
-      stringField(body?.message),
-      stringField(body?.detail),
+      stringOrEmpty(value.message),
+      stringOrEmpty(body?.message),
+      stringOrEmpty(body?.detail),
     ].join(" ");
     if (status === 400 && MODEL_ACCESS_MESSAGE.test(message)) {
       return { status, evidence: "plan_entitlement" };
     }
     if (status === 400 || status === 403 || status === 429) {
       const codes = [value.code, value.type, body?.code, body?.type]
-        .map((field) => stringField(field).toLowerCase())
+        .map((field) => stringOrEmpty(field).toLowerCase())
         .filter((field) => field.length > 0);
       if (codes.some((code) => CODEX_PLAN_ENTITLEMENT_CODES.has(code))) {
         return { status, evidence: "plan_entitlement" };
@@ -157,7 +154,7 @@ export function classifyCodexEntitlementRejection(
         if (
           status === 400 &&
           (value.error === undefined || value.error === null) &&
-          /^400(?: status code \(no body\))?\s*$/.test(stringField(value.message).trim())
+          /^400(?: status code \(no body\))?\s*$/.test(stringOrEmpty(value.message).trim())
         ) {
           return { status, evidence: "empty_body" };
         }

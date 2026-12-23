@@ -1,3 +1,5 @@
+import { recordOrNull } from "@opengeni/contracts/values";
+
 /**
  * The bounded signature of a provider's 400 invalid-request error, for the
  * monitoring-only `opengeni_model_invalid_requests_total` counter: the
@@ -19,12 +21,6 @@ const CODE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
  */
 const EMBEDDED_PATH =
   /\b((?:input|messages|tools|contents|system|instructions)(?:\[\d+\]|\.\d+|\.[A-Za-z_]\w*)+)/;
-
-function record(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 /**
  * `input[26].tools[1].name` and `messages.3.content.0` with every index as
@@ -49,8 +45,8 @@ function errorCode(error: Record<string, unknown>): string {
 
 /** The signature of a parsed provider error body (OpenAI, Claude, gateways). */
 export function invalidRequestSignature(body: unknown): InvalidRequestSignature {
-  const envelope = record(body);
-  const error = record(envelope?.error) ?? envelope ?? {};
+  const envelope = recordOrNull(body);
+  const error = recordOrNull(envelope?.error) ?? envelope ?? {};
   const message = typeof error.message === "string" ? error.message : "";
   const raw =
     (typeof error.param === "string" && error.param) || EMBEDDED_PATH.exec(message)?.[1] || null;

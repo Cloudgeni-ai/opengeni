@@ -1,12 +1,7 @@
 import { createHash } from "node:crypto";
-import {
-  MAX_PROJECTED_TEXT,
-  boundedSlackString,
-  slackArray,
-  slackRecord,
-  slackString,
-} from "./api";
+import { MAX_PROJECTED_TEXT, boundedSlackString, slackArray } from "./api";
 import { projectFile } from "./files";
+import { recordOrNull, stringOrEmpty } from "@opengeni/contracts/values";
 
 const MAX_SLACK_BLOCKS = 50;
 
@@ -100,7 +95,7 @@ export type SlackHomeBlock =
   | { type: "divider" };
 
 export function projectMessage(value: unknown) {
-  const message = slackRecord(value) ?? {};
+  const message = recordOrNull(value) ?? {};
   return {
     timestamp: boundedSlackString(message.ts, 64),
     userId: boundedSlackString(message.user, 64),
@@ -120,7 +115,8 @@ const MAX_SLACK_BOT_NAME = 80;
 /** A bot message's own name (`username`), else its app's profile name, on one line. */
 export function slackMessageBotName(message: Record<string, unknown>): string {
   const name =
-    slackString(message.username).trim() || slackString(slackRecord(message.bot_profile)?.name);
+    stringOrEmpty(message.username).trim() ||
+    stringOrEmpty(recordOrNull(message.bot_profile)?.name);
   return name.replace(/\s+/gu, " ").trim().slice(0, MAX_SLACK_BOT_NAME);
 }
 
@@ -130,25 +126,25 @@ export function slackMessageBotName(message: Record<string, unknown>): string {
  * they say something the text doesn't.
  */
 export function slackMessageText(message: Record<string, unknown>): string {
-  const text = slackString(message.text).trim();
+  const text = stringOrEmpty(message.text).trim();
   const parts = text ? [text] : slackBlockTexts(message.blocks);
   for (const value of slackArray(message.attachments)) {
-    const attachment = slackRecord(value);
+    const attachment = recordOrNull(value);
     if (!attachment) continue;
     const fields = slackArray(attachment.fields).flatMap((entry) => {
-      const field = slackRecord(entry);
-      const title = slackString(field?.title).trim();
-      const fieldValue = slackString(field?.value).trim();
+      const field = recordOrNull(entry);
+      const title = stringOrEmpty(field?.title).trim();
+      const fieldValue = stringOrEmpty(field?.value).trim();
       return fieldValue ? [title ? `${title}: ${fieldValue}` : fieldValue] : [];
     });
     const content = [
-      slackString(attachment.pretext).trim(),
-      slackString(attachment.title).trim(),
-      slackString(attachment.text).trim(),
+      stringOrEmpty(attachment.pretext).trim(),
+      stringOrEmpty(attachment.title).trim(),
+      stringOrEmpty(attachment.text).trim(),
       ...fields,
       ...slackBlockTexts(attachment.blocks),
     ].filter(Boolean);
-    const fallback = slackString(attachment.fallback).trim();
+    const fallback = stringOrEmpty(attachment.fallback).trim();
     parts.push(...(content.length > 0 ? content : fallback ? [fallback] : []));
   }
   const unique: string[] = [];
@@ -158,11 +154,11 @@ export function slackMessageText(message: Record<string, unknown>): string {
 
 /** The readable text of section, header and context blocks. */
 function slackBlockTexts(value: unknown): string[] {
-  const blockText = (entry: unknown) => slackString(slackRecord(entry)?.text).trim();
+  const blockText = (entry: unknown) => stringOrEmpty(recordOrNull(entry)?.text).trim();
   return slackArray(value).flatMap((entry) => {
-    const block = slackRecord(entry);
+    const block = recordOrNull(entry);
     if (!block) return [];
-    const own = slackRecord(block.text) ? blockText(block.text) : "";
+    const own = recordOrNull(block.text) ? blockText(block.text) : "";
     const fields = slackArray(block.fields).map(blockText);
     const elements =
       block.type === "context" ? slackArray(block.elements).map(blockText) : ([] as string[]);

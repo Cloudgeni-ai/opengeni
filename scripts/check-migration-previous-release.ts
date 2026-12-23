@@ -30,18 +30,10 @@ import {
   readRuntimePostureBaseline,
   readRuntimePostureSources,
 } from "./runtime-posture-baseline";
+import { gitOutput } from "./lib/git";
 
 const MIGRATIONS_DIR = "packages/db/drizzle";
 const UNSHALLOW_HINT = "run `git fetch --unshallow origin` (the guard needs main's history)";
-
-async function git(root: string, ...command: string[]) {
-  const child = Bun.spawn(["git", ...command], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  return { code: await child.exited, stdout, stderr };
-}
 
 async function resolveBase(root: string): Promise<string> {
   const baseIndex = process.argv.indexOf("--base");
@@ -50,13 +42,13 @@ async function resolveBase(root: string): Promise<string> {
       ? process.argv[baseIndex + 1]
       : (process.env.OPENGENI_MIGRATION_BASE_REF ?? "origin/main");
   if (!base) throw new Error("--base expects a git ref");
-  if ((await git(root, "rev-parse", "--verify", "--quiet", `${base}^{commit}`)).code !== 0) {
+  if ((await gitOutput(root, "rev-parse", "--verify", "--quiet", `${base}^{commit}`)).code !== 0) {
     if (base !== "origin/main") throw new Error(`unknown base ref ${base}`);
-    const fetched = await git(root, "fetch", "--no-tags", "--quiet", "origin", "main");
+    const fetched = await gitOutput(root, "fetch", "--no-tags", "--quiet", "origin", "main");
     if (fetched.code !== 0) throw new Error(`cannot fetch origin/main: ${fetched.stderr.trim()}`);
     base = "FETCH_HEAD";
   }
-  const mergeBase = await git(root, "merge-base", base, "HEAD");
+  const mergeBase = await gitOutput(root, "merge-base", base, "HEAD");
   if (mergeBase.code !== 0)
     throw new Error(
       `no merge base between ${base} and HEAD; in a shallow clone, ${UNSHALLOW_HINT}: ${mergeBase.stderr.trim()}`,
@@ -66,11 +58,11 @@ async function resolveBase(root: string): Promise<string> {
 
 /** Migrations present in the working tree that the merge base does not have. */
 async function addedMigrations(root: string, base: string): Promise<string[]> {
-  const listed = await git(root, "ls-tree", "--name-only", `${base}:${MIGRATIONS_DIR}`);
+  const listed = await gitOutput(root, "ls-tree", "--name-only", `${base}:${MIGRATIONS_DIR}`);
   if (listed.code !== 0)
     throw new Error(`cannot list ${MIGRATIONS_DIR} at ${base}: ${listed.stderr.trim()}`);
   const shipped = new Set(listed.stdout.split("\n").filter(Boolean));
-  const tracked = await git(
+  const tracked = await gitOutput(
     root,
     "ls-files",
     "--cached",
@@ -93,8 +85,16 @@ async function addedMigrations(root: string, base: string): Promise<string[]> {
 }
 
 async function ensureCommit(root: string, sha: string): Promise<void> {
-  if ((await git(root, "cat-file", "-e", `${sha}^{commit}`)).code === 0) return;
-  const fetched = await git(root, "fetch", "--no-tags", "--quiet", "--depth=1", "origin", sha);
+  if ((await gitOutput(root, "cat-file", "-e", `${sha}^{commit}`)).code === 0) return;
+  const fetched = await gitOutput(
+    root,
+    "fetch",
+    "--no-tags",
+    "--quiet",
+    "--depth=1",
+    "origin",
+    sha,
+  );
   if (fetched.code !== 0)
     throw new Error(`cannot fetch previous-release source ${sha}: ${fetched.stderr.trim()}`);
 }
@@ -108,16 +108,16 @@ async function servingReleases(root: string, base: string, pin: string) {
   await ensureCommit(root, pin);
   const sources = new Map([[pin, `the pinned production baseline ${pin.slice(0, 12)}`]]);
   if (!sources.has(base)) sources.set(base, `the main merge base ${base.slice(0, 12)}`);
-  const fork = await git(root, "merge-base", pin, base);
+  const fork = await gitOutput(root, "merge-base", pin, base);
   if (fork.code !== 0)
     throw new Error(
       `cannot relate the pinned baseline ${pin.slice(0, 12)} to ${base.slice(0, 12)}; ${UNSHALLOW_HINT}`,
     );
-  if ((await git(root, "rev-parse", "--is-shallow-repository")).stdout.trim() === "true")
+  if ((await gitOutput(root, "rev-parse", "--is-shallow-repository")).stdout.trim() === "true")
     throw new Error(
       `the checkout is shallow, so posture revisions may be missing; ${UNSHALLOW_HINT}`,
     );
-  const log = await git(
+  const log = await gitOutput(
     root,
     "log",
     "--format=%H",

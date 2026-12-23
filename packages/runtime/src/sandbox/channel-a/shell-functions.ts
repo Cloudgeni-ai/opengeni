@@ -64,10 +64,6 @@ export const US = String.fromCharCode(0x1f); // \x1f unit sep — git-log field 
 
 export const RS = String.fromCharCode(0x1e); // \x1e record sep — git-log record separator
 
-export function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, `'\\''`)}'`;
-}
-
 // GNU realpath's `-e --` is not accepted by stock macOS. Require the candidate
 // to exist ourselves, prefix relative option-like paths, and then use the
 // common realpath invocation on both GNU and BSD implementations.

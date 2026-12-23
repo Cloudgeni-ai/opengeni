@@ -28,7 +28,7 @@ const ADD_FILE = "*** Add File: ";
 const DELETE_FILE = "*** Delete File: ";
 const UPDATE_FILE = "*** Update File: ";
 
-function isFileOperationHeader(line: string): boolean {
+export function isFileOperationHeader(line: string): boolean {
   return line.startsWith(ADD_FILE) || line.startsWith(DELETE_FILE) || line.startsWith(UPDATE_FILE);
 }
 

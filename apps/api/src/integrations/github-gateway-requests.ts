@@ -14,6 +14,8 @@
  * branch (see `refRewrites`).
  */
 
+import { capitalized, decodedUriComponent } from "@opengeni/contracts/values";
+
 export const GITHUB_GATEWAY_ROUTINE_TOOLS = [
   "ref_create",
   "issue_create",
@@ -131,19 +133,11 @@ function refRewrite(title: string, refPath: string[]): GitHubGatewayAction {
   return action;
 }
 
-function decodeSegment(segment: string): string {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return segment;
-  }
-}
-
 /** Path segments of a REST path, without the GitHub Enterprise `/api/v3` prefix. */
 export function githubRestPathSegments(pathname: string): string[] {
   const segments = pathname.split("/").filter((segment) => segment.length > 0);
   if (segments[0] === "api" && segments[1] === "v3") segments.splice(0, 2);
-  return segments.map(decodeSegment);
+  return segments.map(decodedUriComponent);
 }
 
 /** Repository-scoped tail: what follows `/repos/{owner}/{repo}` or `/repositories/{id}`. */
@@ -231,7 +225,7 @@ function classifyRepositoryWrite(
       sub &&
       (subId === "dispatches" || subId === "enable" || subId === "disable")
     ) {
-      return routine(subId === "dispatches" ? "Run workflow" : `${capitalize(subId)} workflow`);
+      return routine(subId === "dispatches" ? "Run workflow" : `${capitalized(subId)} workflow`);
     }
     if (id === "caches" || method === "DELETE") return sensitive("Delete GitHub Actions data");
     return sensitive("Change GitHub Actions settings");
@@ -365,10 +359,6 @@ function classifyRepositoryWrite(
   }
   if (area === "subscription" || area === "notifications") return routine("Change notifications");
   return method === "DELETE" ? sensitive("Delete repository data") : sensitive("Change repository");
-}
-
-function capitalize(value: string): string {
-  return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
 /** Classify one REST request (GraphQL is classified by {@link classifyGitHubGraphqlRequest}). */

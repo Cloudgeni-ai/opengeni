@@ -1,5 +1,4 @@
 import type { Settings } from "@opengeni/config";
-import { stableJson } from "@opengeni/contracts";
 import {
   type McpOAuthChallenge,
   McpOAuthDiscoveryError,
@@ -24,17 +23,12 @@ import {
   OAuthMetadataUpstreamError,
   OAuthStartDeadline,
   OAuthStartStageError,
-  cancelResponseBody,
   fetchOAuth,
   fetchOAuthMetadata,
 } from "./start-deadline";
-import {
-  type AuthorizationServerMetadata,
-  normalizedIssuerKey,
-  requiredString,
-  stringArray,
-  uniqueStrings,
-} from "./types";
+import { type AuthorizationServerMetadata, normalizedIssuerKey, requiredString } from "./types";
+import { uniqueStrings, uniqueStringList, stableJson } from "@opengeni/contracts/values";
+import { cancelResponse } from "../../http-responses";
 
 type WwwAuthenticateChallenge = McpOAuthChallenge;
 
@@ -180,7 +174,7 @@ export async function inspectMcpAuthentication(
         }
       });
     } else {
-      await cancelResponseBody(response);
+      await cancelResponse(response);
     }
     let metadataRead = false;
     let metadataAbsent = true;
@@ -338,8 +332,8 @@ export async function discoverProviderOAuth(
       "OAuth token endpoint",
     ),
     clientIdMetadataDocumentSupported: false,
-    tokenEndpointAuthMethodsSupported: stringArray(raw.token_endpoint_auth_methods_supported),
-    codeChallengeMethodsSupported: stringArray(raw.code_challenge_methods_supported),
+    tokenEndpointAuthMethodsSupported: uniqueStringList(raw.token_endpoint_auth_methods_supported),
+    codeChallengeMethodsSupported: uniqueStringList(raw.code_challenge_methods_supported),
     raw,
     metadataUrl: fetched.url,
   };
@@ -406,9 +400,9 @@ export async function discoverFixedAuthorizationServerOAuth(
       "OAuth token endpoint",
     ),
     clientIdMetadataDocumentSupported: false,
-    tokenEndpointAuthMethodsSupported: stringArray(raw.token_endpoint_auth_methods_supported),
+    tokenEndpointAuthMethodsSupported: uniqueStringList(raw.token_endpoint_auth_methods_supported),
     codeChallengeMethodsSupported: uniqueStrings([
-      ...stringArray(raw.code_challenge_methods_supported),
+      ...uniqueStringList(raw.code_challenge_methods_supported),
       "S256",
     ]),
     raw,
@@ -462,6 +456,6 @@ async function probeMcpChallenge(
     }
     return parseMcpOAuthChallenge(response.headers.get("www-authenticate"));
   } finally {
-    await cancelResponseBody(response);
+    await cancelResponse(response);
   }
 }

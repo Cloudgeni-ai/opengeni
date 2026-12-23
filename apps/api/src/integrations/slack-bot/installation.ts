@@ -32,9 +32,8 @@ import {
   type SlackProviderAuthorization,
   requiredSlackString,
   slackApiFetch,
-  slackRecord,
-  slackString,
 } from "./api";
+import { recordOrNull, stringOrEmpty } from "@opengeni/contracts/values";
 
 export type VerifiedOpenGeniSlackBot = {
   grantedScopes: string[];
@@ -88,17 +87,17 @@ export async function exchangeOpenGeniSlackAuthorizationCode(
     SLACK_RESPONSE_MAX_BYTES,
     "Slack OAuth response",
   );
-  const record = slackRecord(payload);
+  const record = recordOrNull(payload);
   if (!record || record.ok !== true) {
-    throw new SlackBotProviderError(slackString(record?.error) || "oauth_exchange_failed");
+    throw new SlackBotProviderError(stringOrEmpty(record?.error) || "oauth_exchange_failed");
   }
-  const accessToken = slackString(record.access_token);
+  const accessToken = stringOrEmpty(record.access_token);
   if (!accessToken?.startsWith("xoxb-")) {
     throw new HTTPException(502, {
       message: "Slack installation did not return a bot token",
     });
   }
-  const appId = slackString(record.app_id);
+  const appId = stringOrEmpty(record.app_id);
   if (!appId) {
     throw new HTTPException(502, {
       message: "Slack installation did not return an app identity",
@@ -146,15 +145,15 @@ export async function verifyOpenGeniSlackBotCredential(
   const userResponse = await slackApiFetch(fetchImpl, "users.info", token, {
     user: botUserId,
   });
-  const user = slackRecord(userResponse.payload.user);
+  const user = recordOrNull(userResponse.payload.user);
   if (!user || user.is_bot !== true || user.deleted === true) {
     throw new SlackBotCredentialVerificationError(
       "identity_mismatch",
       "Slack credential must identify an active bot user",
     );
   }
-  const profile = slackRecord(user.profile);
-  const installedAppId = slackString(profile?.api_app_id);
+  const profile = recordOrNull(user.profile);
+  const installedAppId = stringOrEmpty(profile?.api_app_id);
   if (installedAppId !== expected.appId) {
     throw new SlackBotCredentialVerificationError(
       "identity_mismatch",

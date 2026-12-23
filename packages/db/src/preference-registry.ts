@@ -30,6 +30,7 @@ import {
 } from "./database";
 import { nestedPostgresSqlState, safeDatabaseErrorFacts } from "./persistence-errors";
 import * as schema from "./schema";
+import { isoTimestamp } from "./column-values";
 
 type PreferenceRow = typeof schema.preferenceRegistryPreferences.$inferSelect;
 type RevisionRow = typeof schema.preferenceRegistryRevisions.$inferSelect;
@@ -87,10 +88,6 @@ type PreferenceRegistryAttemptAuthority = PreferenceRegistryAttemptClaims & {
 };
 
 export type PreferenceRegistryScopeAuthorizer = (scope: PreferenceRegistryScope) => void;
-
-function iso(value: Date | string): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
-}
 
 function contentHash(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
@@ -164,10 +161,10 @@ function revisionSummary(row: RevisionRow, scope: PreferenceRegistryScope) {
       sourceId: row.provenanceSourceId,
       trust: row.trust as PreferenceRegistryTrust,
     },
-    expiresAt: row.expiresAt ? iso(row.expiresAt) : null,
+    expiresAt: row.expiresAt ? isoTimestamp(row.expiresAt) : null,
     correctsRevisionId: row.correctsRevisionId,
     createdBySubjectId: row.createdBySubjectId,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   });
 }
 
@@ -192,8 +189,8 @@ function recordFromRows(row: PreferenceRow, active: RevisionRow | null, now = ne
     activeRevision: active ? revisionSummary(active, row.scope as PreferenceRegistryScope) : null,
     supersededByPreferenceId: row.supersededByPreferenceId,
     createdBySubjectId: row.createdBySubjectId,
-    createdAt: iso(row.createdAt),
-    updatedAt: iso(row.updatedAt),
+    createdAt: isoTimestamp(row.createdAt),
+    updatedAt: isoTimestamp(row.updatedAt),
   });
 }
 
@@ -217,7 +214,7 @@ function eventFromRow(row: EventRow) {
     relatedPreferenceId: row.relatedPreferenceId,
     actorSubjectId: row.actorSubjectId,
     reason: row.reason,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   });
 }
 
@@ -685,7 +682,7 @@ export async function getCurrentPreferenceRegistryGovernanceMetadata(
             trust: revision.trust,
           },
           activationAuthority: authorityByRevisionId.get(revision.id) ?? null,
-          expiresAt: revision.expiresAt ? iso(revision.expiresAt) : null,
+          expiresAt: revision.expiresAt ? isoTimestamp(revision.expiresAt) : null,
           retrievalHandle: `preference://${preference.id}/revisions/${revision.id}?sha256=${revision.contentHash}`,
         }),
       ),
@@ -1326,7 +1323,7 @@ export async function getOrCreatePreferenceRegistrySnapshot(
       }
       return PreferenceRegistrySnapshot.parse({
         ...snapshot,
-        createdAt: iso(snapshot.createdAt),
+        createdAt: isoTimestamp(snapshot.createdAt),
       });
     });
   } catch (error) {

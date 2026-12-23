@@ -19,6 +19,7 @@
 
 import type { Observability } from "@opengeni/observability";
 import type { ComputeControlClient } from "@opengeni/runtime/sandbox";
+import { errorMessage } from "@opengeni/contracts/values";
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -125,10 +126,6 @@ function outcomeOf(error: unknown): ComputeDiskGrowthOutcome {
   }
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /**
  * The on-demand disk growth of compute sandboxes, or null when it is off
  * (`maxMib` 0, OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB=0).
@@ -196,7 +193,7 @@ export function createComputeDiskGrowth(deps: {
     } catch (error) {
       observability?.warn("Could not find the compute sandbox whose disk is short", {
         ...fields,
-        error: messageOf(error),
+        error: errorMessage(error),
       });
       settle(enrollment.id, "failed");
       return;
@@ -224,7 +221,7 @@ export function createComputeDiskGrowth(deps: {
         ...fields,
         sandboxId,
         outcome,
-        error: messageOf(error),
+        error: errorMessage(error),
       });
       settle(enrollment.id, outcome);
     }

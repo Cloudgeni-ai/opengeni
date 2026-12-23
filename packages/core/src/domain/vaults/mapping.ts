@@ -5,7 +5,6 @@
  */
 import {
   formatSecretReference,
-  secretNameKey,
   weakerArchiveKind,
   VaultProviderOperations,
   type VaultItem,
@@ -22,6 +21,7 @@ import {
   type VaultRow,
 } from "@opengeni/db";
 import { providerVaultFreshness } from "./provider-sync";
+import { nameKey } from "@opengeni/contracts/values";
 
 /** What the caller may do beyond reading; decided by the route's grant. */
 export type VaultCallerAuthority = {
@@ -211,7 +211,7 @@ export function vaultItemReferences(
 
 function usernameOf(row: VaultItemRow, key: Uint8Array | null): string | null {
   const field = row.fields.find(
-    (candidate) => candidate.kind === "text" && secretNameKey(candidate.name) === "username",
+    (candidate) => candidate.kind === "text" && nameKey(candidate.name) === "username",
   );
   if (field?.valueEncrypted != null) return decryptOrNull(key, field.valueEncrypted);
   return row.vaultSource !== "opengeni"
@@ -261,7 +261,7 @@ function toVaultItemField(
 
 export function toVaultItem(row: VaultItemRow, key: Uint8Array | null): VaultItem {
   const textField = (name: string) => {
-    const field = row.fields.find((candidate) => secretNameKey(candidate.name) === name);
+    const field = row.fields.find((candidate) => nameKey(candidate.name) === name);
     return field ? decryptOrNull(key, field.valueEncrypted) : null;
   };
   const credentialId = row.type === "passkey" ? (textField("credentialid") ?? "") : "";

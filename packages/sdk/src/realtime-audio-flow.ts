@@ -1,3 +1,5 @@
+import { finiteNumberOrNull } from "@opengeni/contracts/values";
+
 // Notice when a live voice call is silent on one side, from the peer
 // connection's own audio statistics. A call can be connected and healthy
 // while the microphone hands WebRTC nothing but silence, or while replies
@@ -50,10 +52,6 @@ const OUTPUT_ENERGY_EPSILON = 1e-6;
 
 type AudioSample = { input: number | null; output: number | null };
 
-function finite(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
 function statsValues(report: unknown): unknown[] {
   if (!report || typeof report !== "object") return [];
   const values: unknown[] = [];
@@ -74,7 +72,7 @@ export function realtimeAudioEnergy(report: unknown): AudioSample {
     const stat = value as Record<string, unknown>;
     const kind = stat.kind ?? stat.mediaType;
     if (kind !== "audio") continue;
-    const energy = finite(stat.totalAudioEnergy);
+    const energy = finiteNumberOrNull(stat.totalAudioEnergy);
     if (energy === null) continue;
     if (stat.type === "media-source") input = (input ?? 0) + energy;
     else if (stat.type === "inbound-rtp") output = (output ?? 0) + energy;

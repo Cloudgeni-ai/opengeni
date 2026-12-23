@@ -19,13 +19,13 @@ import {
   RecorderCaptureError,
   RecordingUploader,
   recordingStorageUnreachable,
-  sha256Hex,
   uploadRecordingAudio,
   type RecordingChunk,
   type RecordingUploadStatus,
   type RecordingTransport,
 } from "../src/recordings";
 import type { DesktopBridge } from "../src/desktop-bridge";
+import { sha256Hex } from "@opengeni/contracts/values";
 
 const WORKSPACE = "11111111-1111-4111-8111-111111111111";
 const RECORDING = "22222222-2222-4222-8222-222222222222";

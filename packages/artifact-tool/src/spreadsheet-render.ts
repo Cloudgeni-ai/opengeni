@@ -5,6 +5,8 @@ import { spreadsheetImageSource } from "./spreadsheet-image";
 import { rasterizeSvgToPng } from "./native-raster";
 import type { Workbook, Worksheet } from "./spreadsheet";
 import type { CellFormat, FormulaResult, RenderSpreadsheetOptions } from "./spreadsheet-types";
+import { escapeXmlText } from "@opengeni/contracts/values";
+import { rangesOverlap } from "./spreadsheet/references";
 
 const MAX_RENDER_CELLS = 250_000;
 const MAX_RENDER_DIMENSION = 16_384;
@@ -253,7 +255,7 @@ function renderCell(
   const tspans = lines
     .map(
       (line, index) =>
-        `<tspan x="${number(x)}" y="${number(startY + index * lineHeight)}">${escapeText(line)}</tspan>`,
+        `<tspan x="${number(x)}" y="${number(startY + index * lineHeight)}">${escapeXmlText(line)}</tspan>`,
     )
     .join("");
   elements.push(
@@ -431,7 +433,7 @@ function renderDrawings(
     if (x === undefined || y === undefined) continue;
     const source = spreadsheetImageSource(image.config);
     elements.push(
-      `<image x="${number(x)}" y="${number(y)}" width="${number(extent.widthPx)}" height="${number(extent.heightPx)}" href="${escapeAttribute(source)}" preserveAspectRatio="xMidYMid meet">${image.config.alt ? `<title>${escapeText(image.config.alt)}</title>` : ""}</image>`,
+      `<image x="${number(x)}" y="${number(y)}" width="${number(extent.widthPx)}" height="${number(extent.heightPx)}" href="${escapeAttribute(source)}" preserveAspectRatio="xMidYMid meet">${image.config.alt ? `<title>${escapeXmlText(image.config.alt)}</title>` : ""}</image>`,
     );
   }
 
@@ -744,7 +746,7 @@ function renderChart(
   );
   if (chart.title) {
     elements.push(
-      `<text x="${number(bounds.x + bounds.width / 2)}" y="${number(bounds.y + 20)}" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">${escapeText(chart.title)}</text>`,
+      `<text x="${number(bounds.x + bounds.width / 2)}" y="${number(bounds.y + 20)}" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">${escapeXmlText(chart.title)}</text>`,
     );
   }
 
@@ -752,7 +754,7 @@ function renderChart(
   const values = series.flatMap((item) => item.values ?? []);
   if (series.length === 0 || values.length === 0) {
     elements.push(
-      `<text x="${number(bounds.x + bounds.width / 2)}" y="${number(bounds.y + bounds.height / 2)}" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" fill="#64748b">${escapeText(chart.type)} chart</text></g>`,
+      `<text x="${number(bounds.x + bounds.width / 2)}" y="${number(bounds.y + bounds.height / 2)}" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" fill="#64748b">${escapeXmlText(chart.type)} chart</text></g>`,
     );
     return;
   }
@@ -933,15 +935,6 @@ function intersect(a: RangeAddress, b: RangeAddress): RangeAddress {
   return { row, col, rowCount: endRow - row, colCount: endCol - col };
 }
 
-function rangesOverlap(a: RangeAddress, b: RangeAddress): boolean {
-  return (
-    a.row < b.row + b.rowCount &&
-    b.row < a.row + a.rowCount &&
-    a.col < b.col + b.colCount &&
-    b.col < a.col + a.colCount
-  );
-}
-
 function contains(address: RangeAddress, row: number, col: number): boolean {
   return (
     row >= address.row &&
@@ -968,12 +961,8 @@ function safeFileStem(name: string): string {
   return name.replaceAll(/[^A-Za-z0-9._-]+/g, "-").replaceAll(/^-+|-+$/g, "") || "sheet";
 }
 
-function escapeText(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
 function escapeAttribute(value: string): string {
-  return escapeText(value).replaceAll('"', "&quot;");
+  return escapeXmlText(value).replaceAll('"', "&quot;");
 }
 
 function number(value: number): string {

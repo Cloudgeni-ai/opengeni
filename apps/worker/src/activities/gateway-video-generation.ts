@@ -1,5 +1,6 @@
 import type { CanonicalVideoGenerationRequest } from "@opengeni/core";
 import { readResponseTextBounded, type FetchLike } from "@opengeni/network";
+import { recordOrNull, nonBlankStringOrNull } from "@opengeni/contracts/values";
 
 export const GATEWAY_VIDEO_START_URL =
   "https://ai-gateway.vercel.sh/v4/ai/video-model/start" as const;
@@ -73,8 +74,8 @@ export async function startGatewayVideoGenerationWithBody(input: {
     ...(input.fetch ? { fetch: input.fetch } : {}),
   });
   const parsed = await readGatewayJson(response, "AI Gateway video start", input.signal);
-  const operation = record(parsed.operation);
-  const providerJobId = stringValue(operation?.gatewayJobId);
+  const operation = recordOrNull(parsed.operation);
+  const providerJobId = nonBlankStringOrNull(operation?.gatewayJobId);
   if (!providerJobId || providerJobId.length > 1_024) {
     throw new GatewayVideoApiError(null, true, "AI Gateway video start response is malformed");
   }
@@ -102,7 +103,7 @@ export async function getGatewayVideoGenerationStatus(input: {
     ...(input.fetch ? { fetch: input.fetch } : {}),
   });
   const parsed = await readGatewayJson(response, "AI Gateway video status", input.signal);
-  const status = stringValue(parsed.status);
+  const status = nonBlankStringOrNull(parsed.status);
   if (status === "pending" || status === "queued" || status === "running") {
     return Object.freeze({ status: "pending" });
   }
@@ -115,9 +116,9 @@ export async function getGatewayVideoGenerationStatus(input: {
   if (status !== "completed" || !Array.isArray(parsed.videos) || parsed.videos.length !== 1) {
     throw new GatewayVideoApiError(null, true, "AI Gateway video status response is malformed");
   }
-  const video = record(parsed.videos[0]);
-  const outputUrl = video?.type === "url" ? stringValue(video.url) : null;
-  const mediaType = stringValue(video?.mediaType);
+  const video = recordOrNull(parsed.videos[0]);
+  const outputUrl = video?.type === "url" ? nonBlankStringOrNull(video.url) : null;
+  const mediaType = nonBlankStringOrNull(video?.mediaType);
   if (!outputUrl || !mediaType || outputUrl.length > 8_192 || mediaType.length > 128) {
     throw new GatewayVideoApiError(null, false, "AI Gateway returned an unsupported video result");
   }
@@ -241,7 +242,7 @@ async function readGatewayJson(
   } catch {
     throw new GatewayVideoApiError(null, true, `${label} response is not JSON`);
   }
-  const value = record(parsed);
+  const value = recordOrNull(parsed);
   if (!value) throw new GatewayVideoApiError(null, true, `${label} response is malformed`);
   return value;
 }
@@ -264,22 +265,13 @@ function requireHttps(value: string): string {
   return url.toString();
 }
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value : null;
-}
-
 function boundedError(value: string): string {
   let message = value;
   try {
-    const parsed = record(JSON.parse(value));
-    const error = record(parsed?.error);
-    message = stringValue(error?.message) ?? stringValue(parsed?.message) ?? value;
+    const parsed = recordOrNull(JSON.parse(value));
+    const error = recordOrNull(parsed?.error);
+    message =
+      nonBlankStringOrNull(error?.message) ?? nonBlankStringOrNull(parsed?.message) ?? value;
   } catch {
     // Preserve the already-bounded non-JSON diagnostic.
   }
@@ -291,7 +283,7 @@ function publicProviderReason(error: unknown, cancelled: boolean): string {
   const message =
     typeof error === "string"
       ? error
-      : (stringValue(record(error)?.message) ??
+      : (nonBlankStringOrNull(recordOrNull(error)?.message) ??
         "The video provider could not complete the generation.");
   return message.replace(/\s+/gu, " ").trim().slice(0, 1_000);
 }

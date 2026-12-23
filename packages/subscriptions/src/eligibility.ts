@@ -112,7 +112,7 @@ export function connectionConstrained(
   return typeof until === "number" && until > input.now;
 }
 
-function findModel(input: PlacementInput, modelId: ModelId): ModelDescriptor | undefined {
+export function findModel(input: PlacementInput, modelId: ModelId): ModelDescriptor | undefined {
   return input.models.find((model) => model.id === modelId);
 }
 

@@ -1,5 +1,5 @@
 import type { SandboxSessionLike } from "@openai/agents/sandbox";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, shellQuote } from "@opengeni/contracts/values";
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, posix as posixPath } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -14,7 +14,6 @@ import {
   assertSandboxCommandSucceeded,
   runSandboxLifecycleCommand,
 } from "./lifecycle-hooks";
-import { shellQuote } from "./shell-quote";
 
 // Bounds the setup output tail carried on a rig.setup failure event/error so a
 // runaway script can't bloat the session's event stream or the turn error.

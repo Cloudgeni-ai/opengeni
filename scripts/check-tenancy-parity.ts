@@ -20,11 +20,7 @@
 import { dbSearchPath, getSettings } from "@opengeni/config";
 import { checkOrganizationTenancyParity, createDb, type DbClient } from "@opengeni/db";
 import { errorMessage } from "@opengeni/contracts/values";
-
-function argument(name: string): string | null {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? (process.argv[index + 1] ?? null) : null;
-}
+import { argument } from "./lib/arguments";
 
 function integerArgument(name: string): number | undefined {
   const raw = argument(name);

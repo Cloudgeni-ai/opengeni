@@ -555,8 +555,3 @@ export function updateGateway(
     },
   };
 }
-
-/** A promise that settles after `ms`, so saves read as saves. */
-export function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}

@@ -270,24 +270,6 @@ export function recoverBrowserOperationJournalRecord(
   };
 }
 
-/** Deterministic JSON with sorted object keys and undefined entries dropped. */
-export function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalJsonValue(value));
-}
-
-function canonicalJsonValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalJsonValue);
-  if (value !== null && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .filter(([, entry]) => entry !== undefined)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([key, entry]) => [key, canonicalJsonValue(entry)]),
-    );
-  }
-  return value;
-}
-
 /** What a computer driver records on a dispatch trace when the action's raw
  * input (a click, a key press) was delivered without any confirmation that
  * the app acted on it. Recorded by identity. */

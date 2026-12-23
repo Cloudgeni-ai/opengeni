@@ -24,7 +24,6 @@ import type { withFirstPartyTools } from "../../goals";
 import type { BoundRunCredentialResolver } from "../../run-credentials";
 import type { ModelHistoryAttachmentProjector, TurnInputOptions, turnInput } from "../../run-input";
 import type { TurnSearchRecords } from "../../search-record-form";
-import type { currentActivityContext } from "../../streaming";
 import type {
   RunAgentTurnInput,
   RunAgentTurnResult,
@@ -55,6 +54,7 @@ import type {
   TurnControlState,
 } from "../turn-context";
 import { createProvidedSessionMoveTracker, ownedTurnSandboxForAgent } from "../turn-sandbox-access";
+import { currentActivityContext } from "../../activity-context";
 
 export type TurnStreamAttemptDeps = {
   input: RunAgentTurnInput;

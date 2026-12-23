@@ -9,6 +9,7 @@ import { LatencyMode } from "../models/latency";
 import type { ReasoningEffort } from "../reasoning-effort";
 import { gitRemoteIdentity, resourceMountPathCollisionKey } from "../repository-paths";
 import type { ToolRef } from "../tools/tool-refs";
+import { stableJson } from "../values";
 
 export function mergeToolRefs(existing: ToolRef[], additions: ToolRef[]): ToolRef[] {
   const byKey = new Map<string, ToolRef>();
@@ -133,10 +134,6 @@ export function latencyModeForMetadata(
     : fallback;
 }
 
-export function stableJson(value: unknown): string {
-  return JSON.stringify(sortJson(value));
-}
-
 export function resourceIdentityKey(resource: ResourceRef): string {
   if (resource.kind === "file") {
     return `file:${resource.fileId}`;
@@ -145,18 +142,4 @@ export function resourceIdentityKey(resource: ResourceRef): string {
     resource.uri,
     gitCredentialProviderForRepository(resource),
   )}`;
-}
-
-function sortJson(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(sortJson);
-  }
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, nested]) => [key, sortJson(nested)]),
-    );
-  }
-  return value;
 }

@@ -9,7 +9,7 @@
  */
 import { z } from "zod";
 
-import { escapeSlackMrkdwn } from "./slack-app-home";
+import { recordOrNull, escapeXmlText } from "@opengeni/contracts/values";
 
 export const SLACK_ASK_CALLBACK_ID = "opengeni.ask";
 export const SLACK_ASK_AGENT_BLOCK_ID = "opengeni_ask_agent";
@@ -69,7 +69,7 @@ function quotedMessage(text: string): string {
     chars.length <= SLACK_ASK_MESSAGE_PREVIEW_CHARS
       ? chars.join("")
       : `${chars.slice(0, SLACK_ASK_MESSAGE_PREVIEW_CHARS - 1).join("")}…`;
-  return escapeSlackMrkdwn(shown)
+  return escapeXmlText(shown)
     .split("\n")
     .map((line) => `>${line}`)
     .join("\n");
@@ -148,26 +148,20 @@ export type SlackAskSubmission = {
   request: string;
 };
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function boundedId(value: unknown, max: number): string | null {
   return typeof value === "string" && value.length > 0 && value.length <= max ? value : null;
 }
 
 /** Read a submitted Ask form, or null when it is not one or is malformed. */
 export function parseSlackAskSubmission(payload: unknown): SlackAskSubmission | null {
-  const envelope = record(payload);
-  const view = record(envelope?.view);
+  const envelope = recordOrNull(payload);
+  const view = recordOrNull(envelope?.view);
   if (envelope?.type !== "view_submission" || view?.callback_id !== SLACK_ASK_CALLBACK_ID) {
     return null;
   }
   const viewId = boundedId(view.id, 64);
-  const slackTeamId = boundedId(record(envelope.team)?.id, 64);
-  const slackUserId = boundedId(record(envelope.user)?.id, 64);
+  const slackTeamId = boundedId(recordOrNull(envelope.team)?.id, 64);
+  const slackUserId = boundedId(recordOrNull(envelope.user)?.id, 64);
   let metadata: SlackAskMetadata | null = null;
   try {
     const parsed = SlackAskMetadata.safeParse(JSON.parse(String(view.private_metadata ?? "")));
@@ -176,16 +170,18 @@ export function parseSlackAskSubmission(payload: unknown): SlackAskSubmission | 
     metadata = null;
   }
   if (!viewId || !slackTeamId || !slackUserId || !metadata) return null;
-  const values = record(record(view.state)?.values);
+  const values = recordOrNull(recordOrNull(view.state)?.values);
   const selected = boundedId(
-    record(
-      record(record(values?.[SLACK_ASK_AGENT_BLOCK_ID])?.[SLACK_ASK_AGENT_ACTION_ID])
+    recordOrNull(
+      recordOrNull(recordOrNull(values?.[SLACK_ASK_AGENT_BLOCK_ID])?.[SLACK_ASK_AGENT_ACTION_ID])
         ?.selected_option,
     )?.value,
     64,
   );
-  const requestValue = record(values?.[SLACK_ASK_REQUEST_BLOCK_ID])?.[SLACK_ASK_REQUEST_ACTION_ID];
-  const rawRequest = record(requestValue)?.value;
+  const requestValue = recordOrNull(values?.[SLACK_ASK_REQUEST_BLOCK_ID])?.[
+    SLACK_ASK_REQUEST_ACTION_ID
+  ];
+  const rawRequest = recordOrNull(requestValue)?.value;
   const request =
     typeof rawRequest === "string"
       ? [...rawRequest.trim()].slice(0, SLACK_ASK_REQUEST_MAX_CHARS).join("")

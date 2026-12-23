@@ -5,9 +5,9 @@ import {
   resourceMountPath,
 } from "@opengeni/contracts";
 import { posix as posixPath } from "node:path";
-import { shellQuote } from "../sandbox-setup/shell-quote";
 import { gitCredentialBindingKey } from "./credential-bindings";
 import type { GitCredentialBindingSeed, GitRepositoryIdentity } from "./credential-seeds";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /**
  * Writes each cloned repository's commit identity into its local Git config

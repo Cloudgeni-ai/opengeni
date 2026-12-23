@@ -74,6 +74,8 @@ import {
 import { integrationBaseUrl, workspaceIntegrationsPath } from "./oauth-client/state";
 import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
 import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
+import { nonEmptyText } from "@opengeni/contracts/values";
+import { safeReturnPath } from "./oauth-return-path";
 
 /**
  * Custom API sign-in (docs/capabilities.md, "Custom API sign-in").
@@ -1000,19 +1002,19 @@ async function exchangeCode(
   ).catch(() => {
     throw new CustomApiOAuthCallbackError("token_exchange_failed");
   });
-  const accessToken = optionalString(payload.access_token);
+  const accessToken = nonEmptyText(payload.access_token);
   if (!accessToken) throw new CustomApiOAuthCallbackError("token_exchange_failed");
   const expiresIn = Number(payload.expires_in);
-  const scopeText = optionalString(payload.scope);
+  const scopeText = nonEmptyText(payload.scope);
   return {
     accessToken,
-    ...(optionalString(payload.refresh_token)
-      ? { refreshToken: optionalString(payload.refresh_token)! }
+    ...(nonEmptyText(payload.refresh_token)
+      ? { refreshToken: nonEmptyText(payload.refresh_token)! }
       : {}),
-    ...(optionalString(payload.id_token) ? { idToken: optionalString(payload.id_token)! } : {}),
-    tokenType: /^bearer$/iu.test(optionalString(payload.token_type) ?? "Bearer")
+    ...(nonEmptyText(payload.id_token) ? { idToken: nonEmptyText(payload.id_token)! } : {}),
+    tokenType: /^bearer$/iu.test(nonEmptyText(payload.token_type) ?? "Bearer")
       ? "Bearer"
-      : optionalString(payload.token_type)!,
+      : nonEmptyText(payload.token_type)!,
     expiresAt:
       Number.isFinite(expiresIn) && expiresIn > 0 ? new Date(Date.now() + expiresIn * 1000) : null,
     scopes: scopeText ? customApiScopeNames(scopeText) : [],
@@ -1041,17 +1043,17 @@ export function idTokenIdentity(idToken: string): {
   } catch {
     return null;
   }
-  const issuer = optionalString(claims.iss);
+  const issuer = nonEmptyText(claims.iss);
   // Microsoft Entra ID's `oid` is stable across applications; `sub` elsewhere.
-  const subject = optionalString(claims.oid) ?? optionalString(claims.sub);
+  const subject = nonEmptyText(claims.oid) ?? nonEmptyText(claims.sub);
   if (!issuer || !subject) return null;
-  const tenant = optionalString(claims.tid);
+  const tenant = nonEmptyText(claims.tid);
   const email =
-    optionalString(claims.email) ??
-    optionalString(claims.preferred_username) ??
-    optionalString(claims.upn) ??
+    nonEmptyText(claims.email) ??
+    nonEmptyText(claims.preferred_username) ??
+    nonEmptyText(claims.upn) ??
     null;
-  const displayName = optionalString(claims.name) ?? null;
+  const displayName = nonEmptyText(claims.name) ?? null;
   return {
     principalId: (tenant ? `${tenant}:${subject}` : `${issuer}#${subject}`).slice(0, 512),
     email: email?.slice(0, 512) ?? null,
@@ -1096,7 +1098,7 @@ function readCustomApiOAuthState(raw: string | undefined, settings: Settings): C
   // This flow always binds its browser; a state without a proof is not one of its own.
   const binding = oauthStateBrowserBinding(payload);
   if (!binding) throw new CustomApiOAuthCallbackError("state_invalid");
-  const connectionId = optionalString(payload.connectionId);
+  const connectionId = nonEmptyText(payload.connectionId);
   const connectionVersion = Number(payload.connectionVersion);
   if (connectionId && !(Number.isInteger(connectionVersion) && connectionVersion > 0)) {
     throw new CustomApiOAuthCallbackError("state_invalid");
@@ -1130,8 +1132,8 @@ function readCustomApiOAuthState(raw: string | undefined, settings: Settings): C
     encryptedPkceVerifier: requiredString(payload.encryptedPkceVerifier),
     returnPath: safeReturnPath(requiredString(payload.returnPath)),
     ...(connectionId ? { connectionId, connectionVersion } : {}),
-    ...(optionalString(payload.expectedProviderPrincipalId)
-      ? { expectedProviderPrincipalId: optionalString(payload.expectedProviderPrincipalId)! }
+    ...(nonEmptyText(payload.expectedProviderPrincipalId)
+      ? { expectedProviderPrincipalId: nonEmptyText(payload.expectedProviderPrincipalId)! }
       : {}),
     nonce: requiredString(payload.nonce),
     iat,
@@ -1157,23 +1159,8 @@ function returnUrl(
   return url.toString();
 }
 
-function safeReturnPath(value: string): string {
-  if (!value.startsWith("/") || value.startsWith("//")) {
-    throw new HTTPException(400, { message: "OAuth returnPath must be a relative path" });
-  }
-  const parsed = new URL(value, "https://opengeni.local");
-  if (parsed.origin !== "https://opengeni.local" || parsed.pathname.startsWith("//")) {
-    throw new HTTPException(400, { message: "OAuth returnPath must be a relative path" });
-  }
-  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
 function requiredString(value: unknown): string {
-  const result = optionalString(value);
+  const result = nonEmptyText(value);
   if (!result) throw new CustomApiOAuthCallbackError("state_invalid");
   return result;
 }

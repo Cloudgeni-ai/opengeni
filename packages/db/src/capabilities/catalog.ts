@@ -8,12 +8,8 @@ import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext, withWorkspaceRls } from "../database";
-import {
-  connectionRefConfig,
-  encryptedHeadersConfig,
-  mcpConnectivityOk,
-  shortHash,
-} from "./mcp-config";
+import { connectionRefConfig, encryptedHeadersConfig, mcpConnectivityOk } from "./mcp-config";
+import { shortTextHash } from "@opengeni/contracts/values";
 
 export type CreateCapabilityCatalogItemInput = {
   accountId: string;
@@ -570,7 +566,7 @@ export function mcpServerIdForCapability(
       .replace(/[^a-z0-9_-]+/g, "-")
       .replace(/^-+|-+$/g, "")
       .slice(0, 44) || "mcp";
-  return `cap-${body}-${shortHash(capabilityId)}`;
+  return `cap-${body}-${shortTextHash(capabilityId)}`;
 }
 
 function mapImportBatch(row: typeof schema.importBatches.$inferSelect): ImportBatch {

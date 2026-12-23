@@ -7,6 +7,7 @@ import {
 } from "@opengeni/contracts";
 import type { EventFieldKind, EventSourceShapes, EventTypeShape } from "./event-data-shapes";
 import { oneLine, type NormalizedEventInput } from "./normalize";
+import { nonEmptyTextOrNull } from "@opengeni/contracts/values";
 
 /**
  * Things that happen in Opengeni itself as automation events, for the
@@ -487,10 +488,6 @@ export function workspaceRecordingEvent(
   };
 }
 
-function text(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 /**
  * One activity fact as the feed keeps it in a delivery body: the row plus
  * what the reading person saw of the chat, automation and member, and the
@@ -609,15 +606,15 @@ function appActivityEvent(
   shared: boolean,
 ): NormalizedEventInput {
   const appTitle = fact.appTitle ? oneLine(fact.appTitle, 200) : null;
-  const collection = text(fact.data.collection);
+  const collection = nonEmptyTextOrNull(fact.data.collection);
   const where = [appTitle, collection].filter((part): part is string => part !== null).join(" / ");
-  const recordKey = text(fact.data.recordKey);
+  const recordKey = nonEmptyTextOrNull(fact.data.recordKey);
   const byAutomation = fact.automationRunId !== null;
   return {
     externalId: fact.id,
     type: fact.type,
     occurredAt,
-    subject: recordKey ?? text(fact.data.recordId) ?? appTitle,
+    subject: recordKey ?? nonEmptyTextOrNull(fact.data.recordId) ?? appTitle,
     summary: where ? `${what} in ${where}` : what,
     url: fact.url,
     actor: byAutomation
@@ -650,15 +647,11 @@ export function workspaceDeliveryBody(
   );
 }
 
-function nullableText(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 function activityFact(entry: unknown): WorkspaceActivityFact | null {
   const fact = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : null;
-  const id = text(fact?.id);
-  const type = text(fact?.type);
-  const occurredAt = text(fact?.occurredAt);
+  const id = nonEmptyTextOrNull(fact?.id);
+  const type = nonEmptyTextOrNull(fact?.type);
+  const occurredAt = nonEmptyTextOrNull(fact?.occurredAt);
   if (!fact || !id || !type || !occurredAt || Number.isNaN(Date.parse(occurredAt))) return null;
   const data =
     fact.data && typeof fact.data === "object" && !Array.isArray(fact.data)
@@ -669,19 +662,19 @@ function activityFact(entry: unknown): WorkspaceActivityFact | null {
     id,
     type,
     occurredAt,
-    sessionId: nullableText(fact.sessionId),
-    turnId: nullableText(fact.turnId),
-    subjectId: nullableText(fact.subjectId),
-    automationId: nullableText(fact.automationId),
-    automationRunId: nullableText(fact.automationRunId),
+    sessionId: nonEmptyTextOrNull(fact.sessionId),
+    turnId: nonEmptyTextOrNull(fact.turnId),
+    subjectId: nonEmptyTextOrNull(fact.subjectId),
+    automationId: nonEmptyTextOrNull(fact.automationId),
+    automationRunId: nonEmptyTextOrNull(fact.automationRunId),
     chainDepth: depth,
     data,
-    chatTitle: nullableText(fact.chatTitle),
-    automationName: nullableText(fact.automationName),
-    subjectLabel: nullableText(fact.subjectLabel),
-    url: nullableText(fact.url),
-    appId: nullableText(fact.appId),
-    appTitle: nullableText(fact.appTitle),
+    chatTitle: nonEmptyTextOrNull(fact.chatTitle),
+    automationName: nonEmptyTextOrNull(fact.automationName),
+    subjectLabel: nonEmptyTextOrNull(fact.subjectLabel),
+    url: nonEmptyTextOrNull(fact.url),
+    appId: nonEmptyTextOrNull(fact.appId),
+    appTitle: nonEmptyTextOrNull(fact.appTitle),
     sharedWithWorkspace: fact.sharedWithWorkspace === true,
   };
 }
@@ -711,10 +704,10 @@ export function workspaceDeliveryEvents(
       : [];
   const recordings = facts.flatMap((entry) => {
     const fact = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : null;
-    const id = text(fact?.id);
-    const recordingId = text(fact?.recordingId);
-    const type = text(fact?.type);
-    const occurredAt = text(fact?.occurredAt);
+    const id = nonEmptyTextOrNull(fact?.id);
+    const recordingId = nonEmptyTextOrNull(fact?.recordingId);
+    const type = nonEmptyTextOrNull(fact?.type);
+    const occurredAt = nonEmptyTextOrNull(fact?.occurredAt);
     if (
       !fact ||
       !id ||
@@ -737,8 +730,8 @@ export function workspaceDeliveryEvents(
           type,
           data,
           occurredAt,
-          title: text(fact.title),
-          purpose: text(fact.purpose),
+          title: nonEmptyTextOrNull(fact.title),
+          purpose: nonEmptyTextOrNull(fact.purpose),
           ...(typeof fact.sharedWithWorkspace === "boolean"
             ? { sharedWithWorkspace: fact.sharedWithWorkspace }
             : {}),

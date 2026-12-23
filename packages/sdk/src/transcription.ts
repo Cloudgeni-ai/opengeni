@@ -7,6 +7,7 @@
  */
 
 import type { WorkspaceVoiceInputSettings } from "./types";
+import { isObject } from "@opengeni/contracts/values";
 
 export type TranscriptionCredentialMode = "managed" | "byok";
 
@@ -124,13 +125,13 @@ export type TranscriptionErrorCode =
 
 /** Native browser voice input defaults to the configured deployment capability. */
 export function resolveWorkspaceVoiceInputEnabled(settings: unknown): boolean | null {
-  if (!isRecord(settings)) return null;
+  if (!isObject(settings)) return null;
   const voiceInput = settings.voiceInput;
-  if (isRecord(voiceInput) && typeof voiceInput.enabled === "boolean") {
+  if (isObject(voiceInput) && typeof voiceInput.enabled === "boolean") {
     return (voiceInput as WorkspaceVoiceInputSettings).enabled;
   }
   const legacy = settings.transcription;
-  return isRecord(legacy) && typeof legacy.enabled === "boolean" ? legacy.enabled : null;
+  return isObject(legacy) && typeof legacy.enabled === "boolean" ? legacy.enabled : null;
 }
 
 export type TranscriptionTimeSpan = {
@@ -258,7 +259,7 @@ export type TranscriptionAdapter = {
 export function resolveWorkspaceTranscriptionPolicy(
   settings: unknown,
 ): WorkspaceTranscriptionPolicy {
-  if (!isRecord(settings)) return cloneDefaultPolicy();
+  if (!isObject(settings)) return cloneDefaultPolicy();
   const candidate = settings.transcription;
   if (!isWorkspaceTranscriptionPolicy(candidate)) return cloneDefaultPolicy();
   return {
@@ -364,7 +365,7 @@ function cloneDefaultPolicy(): WorkspaceTranscriptionPolicy {
 }
 
 function isWorkspaceTranscriptionPolicy(value: unknown): value is WorkspaceTranscriptionPolicy {
-  if (!isRecord(value) || typeof value.enabled !== "boolean") return false;
+  if (!isObject(value) || typeof value.enabled !== "boolean") return false;
   if (
     !hasOnlyKeys(value, [
       "enabled",
@@ -386,7 +387,7 @@ function isWorkspaceTranscriptionPolicy(value: unknown): value is WorkspaceTrans
   if (!(value.language === null || isBoundedString(value.language, 64))) return false;
   if (typeof value.autoDetectLanguage !== "boolean") return false;
   if (
-    !isRecord(value.diarization) ||
+    !isObject(value.diarization) ||
     !hasOnlyKeys(value.diarization, ["enabled", "maxSpeakers"]) ||
     typeof value.diarization.enabled !== "boolean" ||
     !(
@@ -397,7 +398,7 @@ function isWorkspaceTranscriptionPolicy(value: unknown): value is WorkspaceTrans
     return false;
   }
   if (!value.diarization.enabled && value.diarization.maxSpeakers !== null) return false;
-  if (!isRecord(value.retention) || !hasOnlyKeys(value.retention, ["mode", "maxDays"])) {
+  if (!isObject(value.retention) || !hasOnlyKeys(value.retention, ["mode", "maxDays"])) {
     return false;
   }
   if (value.retention.mode !== "none" && value.retention.mode !== "provider-policy") return false;
@@ -405,14 +406,14 @@ function isWorkspaceTranscriptionPolicy(value: unknown): value is WorkspaceTrans
     return false;
   }
   if (
-    !isRecord(value.privacy) ||
+    !isObject(value.privacy) ||
     !hasOnlyKeys(value.privacy, ["allowProviderLogging", "allowProviderTraining"]) ||
     typeof value.privacy.allowProviderLogging !== "boolean" ||
     typeof value.privacy.allowProviderTraining !== "boolean"
   ) {
     return false;
   }
-  if (!isRecord(value.fallback) || !hasOnlyKeys(value.fallback, ["mode", "targets"])) {
+  if (!isObject(value.fallback) || !hasOnlyKeys(value.fallback, ["mode", "targets"])) {
     return false;
   }
   if (value.fallback.mode !== "disabled" && value.fallback.mode !== "explicit") return false;
@@ -426,7 +427,7 @@ function isWorkspaceTranscriptionPolicy(value: unknown): value is WorkspaceTrans
   if (value.fallback.mode === "disabled" && value.fallback.targets.length !== 0) return false;
   if (value.fallback.mode === "explicit" && value.fallback.targets.length === 0) return false;
   if (
-    !isRecord(value.cost) ||
+    !isObject(value.cost) ||
     !hasOnlyKeys(value.cost, ["currency", "maxPerHour", "maxPerMonth"]) ||
     value.cost.currency !== "USD"
   ) {
@@ -455,7 +456,7 @@ function targetKey(target: WorkspaceTranscriptionTarget): string {
 }
 
 function isTarget(value: unknown): value is WorkspaceTranscriptionTarget {
-  if (!isRecord(value)) return false;
+  if (!isObject(value)) return false;
   if (
     !hasOnlyKeys(value, ["provider", "model", "credentialMode", "credentialConnectionId", "region"])
   ) {
@@ -482,10 +483,6 @@ function normalizeTarget(target: WorkspaceTranscriptionTarget): WorkspaceTranscr
     credentialConnectionId: target.credentialConnectionId,
     region: target.region?.trim() ?? null,
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 function hasOnlyKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {

@@ -13,8 +13,9 @@ import {
 } from "@opengeni/db";
 import { errorMessage } from "@opengeni/contracts/values";
 import { HTTPException } from "hono/http-exception";
-import { bodyDigestDedupe, readDelivery, sha256Hex } from "./delivery-intake";
+import { bodyDigestDedupe, readDelivery } from "./delivery-intake";
 import { eventMatchesTrigger } from "./matching";
+import { hexDigest } from "../../digests";
 
 /**
  * The Slack source: the Slack app's event callbacks, for a workspace the
@@ -261,7 +262,7 @@ export async function recordSlackEvent(input: {
   if (input.settings.eventTriggersEnabled !== true) return { shared: Promise.resolve() };
   const externalKey = slackTeamSourceKey(input.teamId);
   const receivedAt = input.receivedAt ?? new Date();
-  const bodySha256 = sha256Hex(input.body);
+  const bodySha256 = hexDigest(input.body);
   const deliver = async (target: SlackDeliveryTarget) => {
     const outcome = readDelivery({
       source: {

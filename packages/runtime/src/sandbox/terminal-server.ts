@@ -131,7 +131,7 @@ export function buildTerminalServerScript(options: EnsureTerminalServerOptions =
   );
 }
 
-function execResultOutput(result: ExecResultLike | string): string {
+export function execResultOutput(result: ExecResultLike | string): string {
   if (typeof result === "string") {
     return result;
   }

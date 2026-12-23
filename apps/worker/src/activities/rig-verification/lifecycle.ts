@@ -1,6 +1,6 @@
 import type { AccessGrant, Rig } from "@opengeni/contracts";
 import type { Context } from "@temporalio/activity";
-import { currentActivityContext } from "../streaming";
+import { currentActivityContext } from "../activity-context";
 
 const RIG_VERIFICATION_CLEANUP_RESERVE_MAX_MS = 2 * 60_000;
 

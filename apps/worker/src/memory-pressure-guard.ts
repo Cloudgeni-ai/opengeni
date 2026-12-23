@@ -466,7 +466,7 @@ function safeSetGauge(
   }
 }
 
-function safeIncrementCounter(
+export function safeIncrementCounter(
   observability: Observability,
   input: Parameters<Observability["incrementCounter"]>[0],
 ): void {

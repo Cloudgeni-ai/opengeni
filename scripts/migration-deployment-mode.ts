@@ -20,6 +20,7 @@ import {
   parseConcurrentIndexMigration,
 } from "../packages/db/src/migrate";
 import { RELEASE_DIRECTIVE, migrationReleaseDirectives } from "../packages/db/src/migration-phases";
+import { stripStringLiterals } from "./lib/sql-text";
 
 export { MIGRATIONS_DIR } from "./migration-rls-backfills";
 
@@ -165,11 +166,6 @@ export function contractStepProblem(value: { first: string; full: string }): str
     return `the ${CONTRACT_STEP_KEY} annotation is too short (${value.full.length} characters, need at least ${MIN_CONTRACT_STEP_CHARS}); name the earlier release or migration after which nothing uses the old shape, or say why the previous release is unaffected`;
   }
   return null;
-}
-
-/** Blank single-quoted literals: SQL text inside a string is not DDL here. */
-function stripStringLiterals(text: string): string {
-  return text.replace(/'(?:[^']|'')*'/g, "''");
 }
 
 /** Statement text that executes at migration time, comments and literals removed. */

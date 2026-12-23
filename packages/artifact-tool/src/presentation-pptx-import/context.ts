@@ -4,9 +4,9 @@ import type { PresentationGroupChildConfig } from "../presentation";
 import {
   type PresentationFidelityIssue,
   type PresentationPptxImportLimits,
-  PresentationSecurityError,
 } from "../presentation-pptx-api";
 import type { PptxXmlBudget, PptxXmlElement } from "../presentation-pptx-xml";
+import { pptxXmlSecurity } from "../presentation-pptx-xml";
 
 export const OFFICE_RELATIONSHIP_BASE =
   "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
@@ -82,11 +82,11 @@ export function resolveLimits(
   const limits = { ...DEFAULT_PPTX_IMPORT_LIMITS, ...requested };
   for (const [name, value] of Object.entries(limits)) {
     if (!Number.isSafeInteger(value) || value <= 0) {
-      throw pptxSecurity(`Invalid PPTX import limit: ${name}`, "limit-exceeded");
+      throw pptxXmlSecurity(`Invalid PPTX import limit: ${name}`, "limit-exceeded");
     }
     const maximum = DEFAULT_PPTX_IMPORT_LIMITS[name as keyof PresentationPptxImportLimits];
     if (value > maximum) {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         `PPTX import limit ${name} may only tighten the production maximum`,
         "limit-exceeded",
       );
@@ -101,20 +101,20 @@ export async function toBytes(
   if (input instanceof Uint8Array) return input.slice();
   if (input instanceof ArrayBuffer) return new Uint8Array(input.slice(0));
   if (input instanceof Blob) return new Uint8Array(await input.arrayBuffer());
-  throw pptxSecurity("PPTX input must be a Blob, ArrayBuffer, or Uint8Array", "invalid-package");
+  throw pptxXmlSecurity("PPTX input must be a Blob, ArrayBuffer, or Uint8Array", "invalid-package");
 }
 
 export function consumeElement(context: ImportContext, partName: string): void {
   context.elements += 1;
   if (context.elements > context.limits.elements) {
-    throw pptxSecurity("PPTX exceeds its element limit", "limit-exceeded", partName);
+    throw pptxXmlSecurity("PPTX exceeds its element limit", "limit-exceeded", partName);
   }
 }
 
 export function consumeText(context: ImportContext, characters: number, partName: string): void {
   context.textCharacters += characters;
   if (context.textCharacters > context.limits.textCharacters) {
-    throw pptxSecurity("PPTX exceeds its text character limit", "limit-exceeded", partName);
+    throw pptxXmlSecurity("PPTX exceeds its text character limit", "limit-exceeded", partName);
   }
 }
 
@@ -161,24 +161,12 @@ export function deduplicateIssues(
   return [...result.values()];
 }
 
-export function pptxSecurity(
-  message: string,
-  code: PresentationSecurityError["code"],
-  entryName?: string,
-): PresentationSecurityError {
-  return new PresentationSecurityError(
-    entryName ? `${message}: ${entryName}` : message,
-    code,
-    entryName,
-  );
-}
-
 export function pptxZipFailure(
   kind: Parameters<BoundedZipFailure>[0],
   message: string,
   entryName?: string,
 ): never {
-  throw pptxSecurity(
+  throw pptxXmlSecurity(
     message,
     kind === "limit"
       ? "limit-exceeded"

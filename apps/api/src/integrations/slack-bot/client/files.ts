@@ -7,9 +7,7 @@ import {
   type SlackFilesListPage,
   type SlackPayload,
   slackArray,
-  slackRecord,
   slackRetryAfterMs,
-  slackString,
 } from "../api";
 import {
   SLACK_FILE_CONTENT_PAGE_CHARS,
@@ -38,6 +36,7 @@ import {
 } from "../files";
 import { SlackBotDirectory } from "./directory";
 import type { SlackCallAuthority } from "./transport";
+import { recordOrNull, stringOrEmpty } from "@opengeni/contracts/values";
 
 export type PreparedSlackReactionImage = Readonly<{
   fileId: string;
@@ -74,8 +73,8 @@ export class SlackBotFiles extends SlackBotDirectory {
         filename: input.filename,
         length: String(input.sizeBytes),
       });
-      const fileId = slackString(payload.file_id);
-      const uploadUrl = slackString(payload.upload_url);
+      const fileId = stringOrEmpty(payload.file_id);
+      const uploadUrl = stringOrEmpty(payload.upload_url);
       if (!fileId || !/^F[A-Z0-9]{1,63}$/.test(fileId) || !uploadUrl) {
         throw new SlackBotProviderError("invalid_upload_response");
       }
@@ -144,7 +143,7 @@ export class SlackBotFiles extends SlackBotDirectory {
       });
       if (
         !Array.isArray(payload.files) ||
-        !payload.files.some((file) => slackRecord(file)?.id === input.fileId)
+        !payload.files.some((file) => recordOrNull(file)?.id === input.fileId)
       ) {
         throw new SlackBotProviderError("invalid_upload_completion_response");
       }
@@ -210,7 +209,7 @@ export class SlackBotFiles extends SlackBotDirectory {
       for (const candidate of input.files) {
         await input.authorizeSharedRead?.();
         const payload = await this.call(headers, "files.info", { file: candidate.id });
-        const fileRecord = slackRecord(payload.file);
+        const fileRecord = recordOrNull(payload.file);
         const file = projectFile(fileRecord);
         if (!fileRecord || !file || file.id !== candidate.id) {
           throw new SlackBotProviderError("file_not_found");
@@ -404,7 +403,7 @@ export class SlackBotFiles extends SlackBotDirectory {
       file: input.fileId,
       ...(operation === "file.content.read" ? { include_transcription: "true" } : {}),
     });
-    const fileRecord = slackRecord(payload.file);
+    const fileRecord = recordOrNull(payload.file);
     const file = projectFile(fileRecord);
     if (!fileRecord || !file) {
       throw new SlackBotProviderError("file_not_found");
@@ -418,7 +417,7 @@ export class SlackBotFiles extends SlackBotDirectory {
     const parentPayload = await this.call(headers, "files.info", {
       file: input.parentFileId,
     });
-    const parentRecord = slackRecord(parentPayload.file);
+    const parentRecord = recordOrNull(parentPayload.file);
     if (!parentRecord || !fileIsSharedToChannel(parentRecord, input.channelId)) {
       throw new SlackBotProviderError("file_not_found");
     }
@@ -447,7 +446,7 @@ export class SlackBotFiles extends SlackBotDirectory {
       if (
         error instanceof SlackBotProviderError &&
         error.code === "file_requires_user_access" &&
-        slackString(fileRecord.mode) === "huddle_transcript"
+        stringOrEmpty(fileRecord.mode) === "huddle_transcript"
       ) {
         throw new SlackBotProviderError("huddle_transcript_requires_participant_access");
       }

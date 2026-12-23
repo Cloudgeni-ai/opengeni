@@ -41,6 +41,7 @@ import {
   MODEL_TIMELINE_ANNOTATIONS_FIELD,
 } from "@opengeni/contracts";
 import { toolCallIdFromSdkItem } from "./tool-call-identity";
+import { historyItemType } from "./history-item-type";
 
 /** A history item is any JSON object; we only inspect a few discriminator fields. */
 export type HistoryItem = Record<string, unknown>;
@@ -77,14 +78,6 @@ export const TOOL_CALL_RESULT_TYPE_BY_CALL_TYPE: Record<string, string> = {
 
 const RESULT_TYPE_BY_CALL_TYPE = TOOL_CALL_RESULT_TYPE_BY_CALL_TYPE;
 const RESULT_TYPES = new Set(Object.values(RESULT_TYPE_BY_CALL_TYPE));
-
-function itemType(item: unknown): string | undefined {
-  if (!item || typeof item !== "object") {
-    return undefined;
-  }
-  const type = (item as { type?: unknown }).type;
-  return typeof type === "string" ? type : undefined;
-}
 
 /**
  * Correlation id for a tool call / result. The SDK's canonical history shape
@@ -169,7 +162,7 @@ function analyzeHistoryProtocolItems<T extends HistoryItem>(
   const duplicateOpenCountsByResultType = new Map<string, Map<string, number>>();
 
   items.forEach((item, index) => {
-    const type = itemType(item);
+    const type = historyItemType(item);
     const callId = callIdOf(item);
     if (!type || !callId) {
       return;
@@ -233,7 +226,7 @@ function analyzeHistoryProtocolItems<T extends HistoryItem>(
     // item's decision instead of searching through the same run repeatedly.
     let nextNonReasoningDropped = false;
     for (let index = items.length - 1; index >= 0; index -= 1) {
-      if (itemType(items[index]) === "reasoning") {
+      if (historyItemType(items[index]) === "reasoning") {
         if (nextNonReasoningDropped) dropped.add(index);
       } else {
         nextNonReasoningDropped = dropped.has(index);
@@ -270,14 +263,14 @@ export function extractOpenSuffixMembers<T extends HistoryItem>(
     if (!item) {
       continue;
     }
-    const type = itemType(item);
+    const type = historyItemType(item);
     const callId = callIdOf(item);
     if (!type || !callId || !RESULT_TYPE_BY_CALL_TYPE[type]) {
       continue;
     }
     const reasoningItems: T[] = [];
     for (let previous = index - 1; previous >= 0; previous -= 1) {
-      if (!dropped.has(previous) || itemType(items[previous]) !== "reasoning") {
+      if (!dropped.has(previous) || historyItemType(items[previous]) !== "reasoning") {
         break;
       }
       reasoningItems.unshift(items[previous]!);
@@ -615,7 +608,7 @@ export function normalizeComputerCallActions<T extends HistoryItem>(items: reado
 
 /** Per-item form used by the run-local memoized wire projector. */
 export function normalizeComputerCallAction<T extends HistoryItem>(item: T): T {
-  if (itemType(item) !== "computer_call") return item;
+  if (historyItemType(item) !== "computer_call") return item;
   const record = item as Record<string, unknown>;
   const hasAction = record.action !== undefined && record.action !== null;
   const hasActions = Array.isArray(record.actions) && (record.actions as unknown[]).length > 0;

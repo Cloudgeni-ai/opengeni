@@ -11,7 +11,7 @@ import {
   imageDimensions,
   type BrowserImageFrame,
 } from "./media";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, isUuid } from "@opengeni/contracts/values";
 
 export {
   BROWSER_CONTROL_MAX_FRAME_HEADER_BYTES,
@@ -197,12 +197,8 @@ function validateBrowserImageFrame(frame: BrowserImageFrame): BrowserImageFrame 
   return { ...metadata, data: frame.data };
 }
 
-function stringBound(key: string): number {
+export function stringBound(key: string): number {
   if (key === "targetId") return 512;
   if (key === "capturedAt") return 128;
   return 256;
-}
-
-function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
 }

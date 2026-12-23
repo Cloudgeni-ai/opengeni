@@ -45,6 +45,7 @@ import type {
   OrganizationWorkspaceAccess,
   OrganizationWorkspaceAccessMember,
 } from "@opengeni/react/app/types";
+import { asError, isOutcomeUnknownError } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    The organization's people, invitations and shared workspaces, loaded once
@@ -215,21 +216,9 @@ export function useOptionalOrganizationDirectory(): OrganizationDirectory | null
   return useContext(DirectoryContext);
 }
 
-function asError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
-}
-
-function isOutcomeUnknown(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as { outcomeUnknown?: unknown }).outcomeUnknown === true
-  );
-}
-
 /** One user-facing sentence for a failed write. */
 function failure(error: unknown, conflict: string): DirectoryActionError {
-  if (isOutcomeUnknown(error)) {
+  if (isOutcomeUnknownError(error)) {
     return new DirectoryActionError(
       "We couldn't confirm whether that worked. Try again to finish the same change safely.",
     );
@@ -462,7 +451,7 @@ export function OrganizationDirectoryProvider({
     [],
   );
   const settle = useCallback((key: string, error?: unknown) => {
-    if (error === undefined || !isOutcomeUnknown(error)) pendingRef.current.delete(key);
+    if (error === undefined || !isOutcomeUnknownError(error)) pendingRef.current.delete(key);
   }, []);
 
   const loadOverview = useCallback(async () => {

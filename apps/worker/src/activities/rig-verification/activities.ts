@@ -10,6 +10,7 @@ import {
   rigProviderImageContentHash,
   rigProviderImageContentSourceImage,
   rigProviderImageSetupHash,
+  settingsWithRigImage,
 } from "@opengeni/core";
 import {
   type Database,
@@ -163,16 +164,6 @@ export async function recordComputeEnvironmentVerificationFailure(
   }
 }
 
-export function settingsForRigVerification(
-  settings: ControlActivityServices["settings"],
-  rigImage: string | null,
-): ControlActivityServices["settings"] {
-  // Rig verification must prove setup and provider-image materialization on
-  // the deployment-owned platform base. Historical Rig image values are ignored.
-  void rigImage;
-  return settings;
-}
-
 async function loadChangeTarget(
   db: Database,
   workspaceId: string,
@@ -279,7 +270,7 @@ export function createRigVerificationActivities(services: () => Promise<ControlA
             change,
             candidateVersion,
           );
-          const runSettings = settingsForRigVerification(settings, candidateVersion.image);
+          const runSettings = settingsWithRigImage(settings, candidateVersion.image);
           const providerImageContentHash = rigProviderImageContentHash({
             backend: runSettings.sandboxBackend,
             sourceImage: rigProviderImageContentSourceImage(
@@ -476,7 +467,7 @@ export function createRigVerificationActivities(services: () => Promise<ControlA
         });
         try {
           await assertRigVerificationComputeAdmitted(db, settings, rig.accountId);
-          const runSettings = settingsForRigVerification(settings, version.image);
+          const runSettings = settingsWithRigImage(settings, version.image);
           const providerImageContentHash = rigProviderImageContentHash({
             backend: runSettings.sandboxBackend,
             sourceImage: rigProviderImageContentSourceImage(
@@ -598,7 +589,7 @@ export function createRigVerificationActivities(services: () => Promise<ControlA
             // other failure is recorded so turns stop asking for a rebuild of
             // this exact content.
             await recordComputeEnvironmentVerificationFailure({
-              settings: settingsForRigVerification(settings, version.image),
+              settings: settingsWithRigImage(settings, version.image),
               db,
               observability,
               workspaceId: input.workspaceId,

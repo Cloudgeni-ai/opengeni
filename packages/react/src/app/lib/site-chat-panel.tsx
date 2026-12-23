@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { browserStorage } from "../../lib/browser-storage";
 
 /**
  * The Site view's chat panel width and which side it sits on, remembered per
@@ -262,13 +263,4 @@ export function useSiteChatOpen(subjectId: string, siteId: string) {
     setOpen,
     setFallback,
   };
-}
-
-function browserStorage(): Storage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
 }

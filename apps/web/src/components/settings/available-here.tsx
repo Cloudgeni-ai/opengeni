@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { Button } from "@opengeni/react/ui/button";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { Notice } from "@opengeni/react/ui/notice";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SettingNavRow } from "@opengeni/react/ui/setting-row";
-import { Skeleton } from "@opengeni/react/ui/skeleton";
 
 import {
   AVAILABLE_KINDS,
@@ -18,6 +16,7 @@ import {
   type AvailableLocation,
   type AvailableNames,
 } from "./available-here-model";
+import { LoadingRows, RetryButton } from "./list-states";
 
 /** Where the page sends someone: a thing's own page, or the Models page. */
 export type AvailableHereDestination = AvailableLocation | { page: "models" };
@@ -39,27 +38,6 @@ function useAvailableHere(client: AvailableHereClient, workspaceId: string) {
     };
   }, [attempt, client, workspaceId]);
   return { state, retry: useCallback(() => setAttempt((count) => count + 1), []) };
-}
-
-function RetryButton({ onRetry }: { onRetry: () => void }) {
-  return (
-    <Button type="button" size="sm" variant="outline" onClick={onRetry}>
-      Try again
-    </Button>
-  );
-}
-
-function LoadingRows({ title }: { title: string }) {
-  return (
-    <Section title={title} aria-busy="true">
-      {[0, 1, 2].map((key) => (
-        <div key={key} className="flex flex-col gap-1.5 py-3">
-          <Skeleton className="h-4 w-32" />
-          <Skeleton className="h-3 w-56 max-w-full" />
-        </div>
-      ))}
-    </Section>
-  );
 }
 
 /**

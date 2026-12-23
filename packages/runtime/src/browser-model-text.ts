@@ -171,7 +171,7 @@ function shownState(role: string, state: string): boolean {
   return true;
 }
 
-function quoted(value: string): string {
+export function quoted(value: string): string {
   return JSON.stringify(value);
 }
 

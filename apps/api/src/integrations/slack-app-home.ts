@@ -1,5 +1,6 @@
 import { deriveSessionDisplayTitle, type Session as StoredSession } from "@opengeni/contracts";
 import type { SlackHomeBlock } from "./slack-bot/messages";
+import { recordOrNull, escapeXmlText } from "@opengeni/contracts/values";
 
 /** App Home reads sessions without their Skill folders, which it never shows. */
 type Session = Omit<StoredSession, "skills">;
@@ -23,24 +24,24 @@ export type SlackAppHomeOpenedEvent = {
 };
 
 export function slackAppHomeOpenedEvent(payload: unknown): SlackAppHomeOpenedEvent | null {
-  const envelope = record(payload);
-  const event = record(envelope?.event);
+  const envelope = recordOrNull(payload);
+  const event = recordOrNull(envelope?.event);
   if (envelope?.type !== "event_callback" || event?.type !== "app_home_opened") return null;
   if (event.tab !== undefined && event.tab !== "home") return null;
   const eventId = boundedId(envelope.event_id, 256);
   const slackTeamId = boundedId(envelope.team_id, 64);
   const slackUserId = boundedId(event.user, 64);
-  const viewHash = boundedOptionalId(record(event.view)?.hash, 256);
+  const viewHash = boundedOptionalId(recordOrNull(event.view)?.hash, 256);
   if (!eventId || !slackTeamId || !slackUserId) return null;
   return { eventId, slackTeamId, slackUserId, viewHash };
 }
 
 /** URL-only App Home buttons are acknowledged but never become Slack commands. */
 export function isSlackAppHomeLinkAction(payload: unknown): boolean {
-  const envelope = record(payload);
+  const envelope = recordOrNull(payload);
   if (envelope?.type !== "block_actions" || !Array.isArray(envelope.actions)) return false;
   if (envelope.actions.length !== 1) return false;
-  const action = record(envelope.actions[0]);
+  const action = recordOrNull(envelope.actions[0]);
   const actionId = boundedId(action?.action_id, 255);
   if (!actionId) return false;
   return (
@@ -75,14 +76,14 @@ export function slackAppHomeAskAction(payload: unknown): {
   triggerId: string;
   agentId: string;
 } | null {
-  const envelope = record(payload);
+  const envelope = recordOrNull(payload);
   if (envelope?.type !== "block_actions" || !Array.isArray(envelope.actions)) return null;
   if (envelope.actions.length !== 1) return null;
-  const action = record(envelope.actions[0]);
+  const action = recordOrNull(envelope.actions[0]);
   if (action?.action_id !== SLACK_HOME_ASK_ACTION_ID) return null;
   const agentId = boundedId(action.value, 64);
-  const slackTeamId = boundedId(record(envelope.team)?.id, 64);
-  const slackUserId = boundedId(record(envelope.user)?.id, 64);
+  const slackTeamId = boundedId(recordOrNull(envelope.team)?.id, 64);
+  const slackUserId = boundedId(recordOrNull(envelope.user)?.id, 64);
   const triggerId = boundedId(envelope.trigger_id, 256);
   if (
     !agentId ||
@@ -117,7 +118,7 @@ export function buildSlackAppHomeAgentBlocks(
       block_id: `opengeni_home_agent_${agent.id}`,
       text: {
         type: "mrkdwn",
-        text: `*${escapeSlackMrkdwn(agent.name)}*\n${escapeSlackMrkdwn(agent.description)}\n\`${agent.call}\``,
+        text: `*${escapeXmlText(agent.name)}*\n${escapeXmlText(agent.description)}\n\`${agent.call}\``,
       },
       ...(agent.iconUrl
         ? { accessory: { type: "image" as const, image_url: agent.iconUrl, alt_text: agent.name } }
@@ -248,7 +249,7 @@ export function buildSlackAppHomeAccessBlocks(input: {
       block_id: "opengeni_home_access",
       text: {
         type: "mrkdwn",
-        text: `*${escapeSlackMrkdwn(input.title)}*\n${escapeSlackMrkdwn(input.message)}`,
+        text: `*${escapeXmlText(input.title)}*\n${escapeXmlText(input.message)}`,
       },
     },
   ];
@@ -382,10 +383,6 @@ function relativeUpdatedAt(value: string, nowMs: number): string {
   return `updated ${Math.floor(elapsedHours / 24)}d ago`;
 }
 
-export function escapeSlackMrkdwn(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
 function boundedId(value: unknown, maxBytes: number): string | null {
   return typeof value === "string" &&
     value.length > 0 &&
@@ -397,10 +394,4 @@ function boundedId(value: unknown, maxBytes: number): string | null {
 function boundedOptionalId(value: unknown, maxBytes: number): string | null {
   if (value === undefined || value === null) return null;
   return boundedId(value, maxBytes);
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }

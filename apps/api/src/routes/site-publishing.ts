@@ -70,6 +70,7 @@ import {
 } from "../site-publishing/service";
 import { effectiveSiteAccess, signedInSiteViewerKind } from "../site-publishing/viewer";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
+import { invalidSiteRequest } from "./site-runtime/requests";
 
 /** A one-time sign-in code lives this long. */
 export const SITE_AUTH_CODE_TTL_SECONDS = 60;
@@ -80,14 +81,10 @@ const SiteIdParam = z.string().uuid();
 const ReportIdParam = z.string().uuid();
 const ReportStatusRequest = z.object({ status: z.enum(["open", "dismissed", "actioned"]) });
 
-function invalid(message: string) {
-  return sitePublishingError(400, "validation_failed", "site_invalid_request", message);
-}
-
 async function body<S extends z.ZodType>(context: Context, schema: S): Promise<z.infer<S>> {
   const parsed = schema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success)
-    throw invalid(
+    throw invalidSiteRequest(
       parsed.error.issues
         .slice(0, 3)
         .map((issue) => `${issue.path.join(".") || "request"}: ${issue.message}`)
@@ -394,7 +391,7 @@ export function registerSitePublishingRoutes(app: Hono, deps: ApiRouteDeps): voi
       .enum(["open", "dismissed", "actioned"])
       .optional()
       .safeParse(context.req.query("status") || undefined);
-    if (!status.success) throw invalid("status must be open, dismissed or actioned");
+    if (!status.success) throw invalidSiteRequest("status must be open, dismissed or actioned");
     const reports = await listSiteAbuseReports(deps.db, management.scope, {
       siteId: management.record.id,
       ...(status.data ? { status: status.data } : {}),
@@ -430,7 +427,7 @@ export function registerSitePublishingRoutes(app: Hono, deps: ApiRouteDeps): voi
     const grant = await grantFor(context, "artifacts:read");
     const siteId = context.req.query("siteId");
     if (siteId !== undefined && !SiteIdParam.safeParse(siteId).success)
-      throw invalid("siteId must be an app id");
+      throw invalidSiteRequest("siteId must be an app id");
     const label = (context.req.param("label") ?? "").toLowerCase();
     return context.json(
       await siteHostnameAvailability(
@@ -555,7 +552,7 @@ export function registerSitePublishingRoutes(app: Hono, deps: ApiRouteDeps): voi
     if (!publication || !site || publication.status !== "active" || !siteServable(site))
       throw notFound();
     if (request.redirectUri !== `https://${hostname}${SITE_GATEWAY_CALLBACK_PATH}`)
-      throw invalid("redirectUri must be this app's sign-in callback");
+      throw invalidSiteRequest("redirectUri must be this app's sign-in callback");
     const kind = signedInSiteViewerKind({
       access: effectiveSiteAccess(publication.access, deps.settings),
       member: await isSiteWorkspaceMember(deps.db, scope, person.subjectId),

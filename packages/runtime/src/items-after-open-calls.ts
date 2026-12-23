@@ -1,5 +1,6 @@
 import { TOOL_CALL_RESULT_TYPE_BY_CALL_TYPE } from "./history-sanitizer";
 import { toolCallIdFromSdkItem } from "./tool-call-identity";
+import { recordOrUndefined } from "@opengeni/contracts/values";
 
 export type ItemsAfterOpenCallsOptions<T> = {
   /**
@@ -72,7 +73,7 @@ export function withItemsAfterOpenCalls<T>(
     }
     const position = out ? out.length : index;
     out?.push(item);
-    const type = record(item)?.type;
+    const type = recordOrUndefined(item)?.type;
     const callId = typeof type === "string" ? toolCallIdFromSdkItem(item) : undefined;
     if (typeof type === "string" && callId) {
       const resultType = resultTypeByCallType[type];
@@ -91,13 +92,7 @@ export function withItemsAfterOpenCalls<T>(
 
 /** A message that is not the model's own: user, system or developer input. */
 function isOutsideMessage(item: unknown): boolean {
-  const value = record(item);
+  const value = recordOrUndefined(item);
   if (!value || typeof value.role !== "string" || value.role === "assistant") return false;
   return value.type === undefined || value.type === "message";
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }

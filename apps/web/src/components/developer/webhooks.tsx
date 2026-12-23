@@ -53,13 +53,11 @@ import { userErrorText } from "@opengeni/react/ui/api-error";
 
 import type { DeveloperIntegrationsApi, IntegrationWebhook } from "./integrations-api";
 import {
-  actionFailed,
   dateLabel,
   displayUrl,
   ExternalLink,
   LoadFailure,
   Unavailable,
-  urlHost,
   untilLabel,
   useLoad,
   workspaceFilterLabel,
@@ -73,6 +71,8 @@ import {
   webhookEventLabel,
   webhookEventsSummary,
 } from "./webhook-events";
+import { actionFailed } from "../../lib/action-failed";
+import { urlHostOrText } from "@opengeni/contracts/values";
 
 const MAX_ATTEMPTS = 12;
 const RECENT_DELIVERIES = 25;
@@ -169,7 +169,7 @@ function InheritedWebhooksLine({
   organizationSettingsHref?: (() => void) | undefined;
 }) {
   if (inherited.length === 0) return null;
-  const hosts = [...new Set(inherited.map((webhook) => urlHost(webhook.url)))];
+  const hosts = [...new Set(inherited.map((webhook) => urlHostOrText(webhook.url)))];
   return (
     <div className="py-3">
       <InlineHelp
@@ -588,7 +588,7 @@ export function WebhookPage({
           canManage ? (
             <>
               {primary}
-              <MoreMenu label={`More actions for ${urlHost(webhook.url)}`}>
+              <MoreMenu label={`More actions for ${urlHostOrText(webhook.url)}`}>
                 <DropdownMenuItem onSelect={onEdit}>
                   <PencilIcon aria-hidden="true" />
                   Edit
@@ -731,7 +731,7 @@ export function WebhookPage({
         open={removing}
         onOpenChange={setRemoving}
         variant="consequences"
-        title={`Remove the webhook to ${urlHost(webhook.url)}?`}
+        title={`Remove the webhook to ${urlHostOrText(webhook.url)}?`}
         consequences={[
           "Opengeni stops sending events to this endpoint.",
           "Deliveries still waiting are dropped.",

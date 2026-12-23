@@ -1,4 +1,5 @@
 import type { FeedbackRecentError } from "@opengeni/sdk";
+import { clip } from "@opengeni/contracts/values";
 
 /** As many as a feedback report carries. */
 const FEEDBACK_RECENT_ERRORS_MAX = 10;
@@ -9,10 +10,6 @@ const FEEDBACK_RECENT_ERRORS_MAX = 10;
    -------------------------------------------------------------------------- */
 
 let recent: FeedbackRecentError[] = [];
-
-function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-}
 
 function currentScreen(): string | undefined {
   if (typeof window === "undefined") return undefined;

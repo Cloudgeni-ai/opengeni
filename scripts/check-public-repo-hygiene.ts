@@ -6,6 +6,7 @@ import {
   normalizeCatalogSnapshot,
   readSnapshotFile,
 } from "./import-integrations-catalog";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 type Finding = { file: string; line?: number; reason: string };
 
@@ -272,11 +273,11 @@ export function auditSymlinkTarget(file: string, target: string): Finding[] {
 export function auditCatalogSnapshot(snapshot: unknown): Finding[] {
   const file = CATALOG_SNAPSHOT;
   const findings: Finding[] = [];
-  const root = recordValue(snapshot);
+  const root = recordOrNull(snapshot);
   const skipped = Array.isArray(root?.skipped) ? root.skipped : [];
 
   for (const entry of skipped) {
-    const diagnostic = recordValue(entry);
+    const diagnostic = recordOrNull(entry);
     if (diagnostic?.mcpUrl !== null) {
       findings.push({ file, reason: "rejected catalog diagnostic retains an MCP URL" });
     }
@@ -425,18 +426,12 @@ function enclosingJsonObject(source: string, index: number): string | null {
   return null;
 }
 
-function recordValue(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function visit(value: unknown, inspect: (key: string, value: unknown) => void): void {
   if (Array.isArray(value)) {
     for (const entry of value) visit(entry, inspect);
     return;
   }
-  const record = recordValue(value);
+  const record = recordOrNull(value);
   if (!record) return;
   for (const [key, entry] of Object.entries(record)) {
     inspect(key, entry);

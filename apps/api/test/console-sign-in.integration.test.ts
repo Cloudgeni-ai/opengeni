@@ -14,10 +14,10 @@ import { createBetterAuthSessionAdapter } from "../src/auth/managed-auth-session
 import { createApp } from "../src/app";
 import {
   CONSOLE_SIGN_IN_CODES_PER_MINUTE,
-  consoleSignInChallenge,
   consoleSignInStateCookie,
 } from "../src/routes/console-sign-in";
 import { hasRecentManagedSignIn } from "../src/routes/managed-sign-in-methods";
+import { pkceChallenge } from "../src/digests";
 
 // Opengeni Console's sign-in handoff end to end against PostgreSQL: Console's
 // host starts it, the app host's signed-in browser authorizes it, and Console
@@ -212,7 +212,7 @@ describe("Console sign-in handoff", () => {
     expect(setState).toContain("Path=/");
     expect(setState).not.toContain("Domain");
     const verifier = setState.split(";", 1)[0]!.split("=")[1]!;
-    expect(started.location.searchParams.get("challenge")).toBe(consoleSignInChallenge(verifier));
+    expect(started.location.searchParams.get("challenge")).toBe(pkceChallenge(verifier));
     expect(started.location.toString()).not.toContain(verifier);
 
     // The code goes only to the Console host's callback, and only its hash is stored.
@@ -319,7 +319,7 @@ describe("Console sign-in handoff", () => {
       body: JSON.stringify({
         consoleOrigin: CONSOLE,
         returnPath: "/console",
-        codeChallenge: consoleSignInChallenge(randomBytes(32).toString("base64url")),
+        codeChallenge: pkceChallenge(randomBytes(32).toString("base64url")),
       }),
     });
     expect(fromConsole.status).toBe(404);
@@ -343,7 +343,7 @@ describe("Console sign-in handoff", () => {
     const body = {
       consoleOrigin: CONSOLE,
       returnPath: "/console",
-      codeChallenge: consoleSignInChallenge(randomBytes(32).toString("base64url")),
+      codeChallenge: pkceChallenge(randomBytes(32).toString("base64url")),
     };
     for (let attempt = 0; attempt < CONSOLE_SIGN_IN_CODES_PER_MINUTE; attempt += 1) {
       expect((await authorize(rt, browser.cookie, body)).status).toBe(200);
@@ -444,7 +444,7 @@ describe("Console sign-in handoff", () => {
       const refused = await authorize(rt, browser.cookie, {
         consoleOrigin,
         returnPath: "/console",
-        codeChallenge: consoleSignInChallenge(randomBytes(32).toString("base64url")),
+        codeChallenge: pkceChallenge(randomBytes(32).toString("base64url")),
       });
       expect(refused.status).toBe(400);
     }
@@ -452,7 +452,7 @@ describe("Console sign-in handoff", () => {
     const granted = await authorize(rt, browser.cookie, {
       consoleOrigin: CONSOLE,
       returnPath: "//evil.test/x",
-      codeChallenge: consoleSignInChallenge(randomBytes(32).toString("base64url")),
+      codeChallenge: pkceChallenge(randomBytes(32).toString("base64url")),
     });
     expect(granted.status).toBe(200);
     const stored = await admin<{ value: string }[]>`
@@ -479,7 +479,7 @@ describe("Console sign-in handoff", () => {
     const body = JSON.stringify({
       consoleOrigin: CONSOLE,
       returnPath: "/console",
-      codeChallenge: consoleSignInChallenge(randomBytes(32).toString("base64url")),
+      codeChallenge: pkceChallenge(randomBytes(32).toString("base64url")),
     });
     const signedOut = await rt.app.request("/v1/console-sign-in/authorize", {
       method: "POST",

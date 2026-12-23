@@ -1,3 +1,5 @@
+import { isRecord } from "@opengeni/contracts/values";
+
 // Content-free projection of PostHog `$exception` events. It runs in the
 // browser, inside the PostHog `before_send` hook, so nothing it removes ever
 // leaves the page. What remains locates a failure in code: the exception type,
@@ -55,10 +57,6 @@ const SCRIPT_SCHEMES = new Set([
 export const EXTERNAL_LOCATION = "<external>";
 
 type Json = Record<string, unknown>;
-
-function isRecord(value: unknown): value is Json {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function safeInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;

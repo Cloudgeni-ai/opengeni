@@ -14,6 +14,7 @@ import {
 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
+import { prefixedDigest } from "./lib/digests";
 
 const repoRoot = resolve(import.meta.dir, "..");
 const defaultAssetRoot = join(repoRoot, "packages/artifact-tool/kernel/bindings/dist/wasm-web");
@@ -320,7 +321,7 @@ async function materializeModality(input: {
     runtimeIdentity: identity,
     capabilities: Object.freeze({
       bytes: capabilityBytes.byteLength,
-      sha256: sha256(capabilityBytes),
+      sha256: prefixedDigest(capabilityBytes),
     }),
     sizeBudget: Object.freeze({
       wasmBytes: budgets[input.modality].wasmBytes,
@@ -535,13 +536,9 @@ function descriptor(path: string, bytes: Uint8Array, gzipBytes?: number) {
   return Object.freeze({
     path,
     bytes: bytes.byteLength,
-    sha256: sha256(bytes),
+    sha256: prefixedDigest(bytes),
     ...(gzipBytes === undefined ? {} : { gzipBytes }),
   });
-}
-
-function sha256(bytes: Uint8Array): `sha256:${string}` {
-  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
 function gzipBytesFor(bytes: Uint8Array): number {

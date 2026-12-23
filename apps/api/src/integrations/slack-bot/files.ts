@@ -7,9 +7,8 @@ import {
   boundedInt,
   boundedSlackString,
   slackArray,
-  slackRecord,
-  slackString,
 } from "./api";
+import { isNonNegativeInteger, recordOrNull, stringOrEmpty } from "@opengeni/contracts/values";
 
 export const SLACK_FILE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -63,14 +62,14 @@ export function slackFileSharedToThread(
   value: unknown,
   input: { fileId: string; channelId: string; threadTimestamp: string; botUserId: string },
 ): boolean {
-  const file = slackRecord(value);
+  const file = recordOrNull(value);
   if (file?.id !== input.fileId || file.user !== input.botUserId) return false;
-  const shares = slackRecord(file.shares);
+  const shares = recordOrNull(file.shares);
   return ["public", "private"].some((kind) => {
-    const entries = slackRecord(shares?.[kind])?.[input.channelId];
+    const entries = recordOrNull(shares?.[kind])?.[input.channelId];
     return (
       Array.isArray(entries) &&
-      entries.some((entry) => slackRecord(entry)?.thread_ts === input.threadTimestamp)
+      entries.some((entry) => recordOrNull(entry)?.thread_ts === input.threadTimestamp)
     );
   });
 }
@@ -114,10 +113,10 @@ export async function validateSlackMcpImage(bytes: Uint8Array): Promise<void> {
 }
 
 export function projectFile(value: unknown) {
-  const file = slackRecord(value);
-  const id = slackString(file?.id);
+  const file = recordOrNull(value);
+  const id = stringOrEmpty(file?.id);
   if (!file || !id) return null;
-  const canvasMetadata = slackRecord(file.canvas_metadata);
+  const canvasMetadata = recordOrNull(file.canvas_metadata);
   return {
     id,
     name: boundedSlackString(file.name, 512),
@@ -138,31 +137,31 @@ export function parentReferencesSlackFile(
   parentFile: Record<string, unknown>,
   childFileId: string,
 ): boolean {
-  if (slackString(parentFile.huddle_transcript_file_id) === childFileId) {
+  if (stringOrEmpty(parentFile.huddle_transcript_file_id) === childFileId) {
     return true;
   }
   return slackArray(parentFile.embedded_file_ids).some(
-    (candidate) => slackString(candidate) === childFileId,
+    (candidate) => stringOrEmpty(candidate) === childFileId,
   );
 }
 
 export function fileIsSharedToChannel(file: Record<string, unknown>, channelId: string): boolean {
   if (
     [file.channels, file.groups, file.ims].some((value) =>
-      slackArray(value).some((candidate) => slackString(candidate) === channelId),
+      slackArray(value).some((candidate) => stringOrEmpty(candidate) === channelId),
     )
   ) {
     return true;
   }
-  const shares = slackRecord(file.shares);
+  const shares = recordOrNull(file.shares);
   return ["public", "private"].some((visibility) => {
-    const byChannel = slackRecord(shares?.[visibility]);
+    const byChannel = recordOrNull(shares?.[visibility]);
     return Boolean(byChannel && Object.hasOwn(byChannel, channelId));
   });
 }
 
 export function privateSlackFileUrl(file: Record<string, unknown>): URL | null {
-  const raw = slackString(file.url_private_download) || slackString(file.url_private);
+  const raw = stringOrEmpty(file.url_private_download) || stringOrEmpty(file.url_private);
   if (!raw) return null;
   try {
     const url = new URL(raw);
@@ -370,7 +369,7 @@ export function embeddedHuddleTranscription(
 ): { contentType: string; content: string } | null {
   for (const record of [fileRecord, parentFileRecord]) {
     if (!record) continue;
-    const transcription = slackRecord(record.huddle_transcription);
+    const transcription = recordOrNull(record.huddle_transcription);
     if (!transcription) continue;
     const content = JSON.stringify(transcription);
     if (content !== "{}") {
@@ -425,7 +424,7 @@ export function resolveSlackFilesListPage(
   } catch {
     throw new SlackBotProviderError("invalid_files_cursor");
   }
-  const cursor = slackRecord(decoded);
+  const cursor = recordOrNull(decoded);
   if (
     !cursor ||
     Object.keys(cursor).sort().join(",") !== "channelId,connectionId,count,page" ||
@@ -462,8 +461,8 @@ export function nextSlackFilesListPage(
   requested: SlackFilesListPage,
   returnedFileCount: number,
 ): number | null {
-  const responseMetadata = slackRecord(payload.response_metadata);
-  const paging = slackRecord(payload.paging);
+  const responseMetadata = recordOrNull(payload.response_metadata);
+  const paging = recordOrNull(payload.paging);
   if (responseMetadata && Object.hasOwn(responseMetadata, "next_cursor")) {
     throw new SlackBotProviderError("invalid_files_paging");
   }
@@ -473,9 +472,9 @@ export function nextSlackFilesListPage(
   const pages = paging?.pages;
   if (
     !positiveSafeInt(count) ||
-    !nonNegativeSafeInt(total) ||
+    !isNonNegativeInteger(total) ||
     !positiveSafeInt(page) ||
-    !nonNegativeSafeInt(pages) ||
+    !isNonNegativeInteger(pages) ||
     count !== requested.count ||
     page !== requested.page ||
     returnedFileCount > count ||
@@ -494,8 +493,4 @@ export function nextSlackFilesListPage(
 
 function positiveSafeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-}
-
-function nonNegativeSafeInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }

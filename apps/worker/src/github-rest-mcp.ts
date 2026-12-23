@@ -58,6 +58,7 @@ import {
   type GitHubRestRepository,
   type GitHubRestResolvedAuthority,
 } from "@opengeni/runtime/github-rest-mcp";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 const PERSONAL_GITHUB_DELEGATION_SERVER_ID = "github:personal";
 
@@ -987,7 +988,7 @@ function githubConnectorBindings(
       identity: { serverId, toolName },
       resultOutcome: githubRestConnectorActionOutcome,
       call: (approvalId, arguments_) => {
-        const args = objectRecord(arguments_);
+        const args = recordOrEmpty(arguments_);
         const repository =
           typeof args.repository === "string" ? byName.get(args.repository.toLowerCase()) : null;
         const connectionId =
@@ -1045,10 +1046,4 @@ function positiveSafeInteger(value: unknown): number | null {
 
 function repositoryKey(repository: GitHubRestRepository): string {
   return `${repository.connectionId}\0${repository.repositoryId}`;
-}
-
-function objectRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }

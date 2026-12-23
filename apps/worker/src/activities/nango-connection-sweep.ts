@@ -1,6 +1,6 @@
-import { Context } from "@temporalio/activity";
 import { sweepNangoConnections } from "@opengeni/core";
 import type { ControlActivityServices } from "./types";
+import { heartbeatIfRunning } from "./activity-context";
 
 export type SweepNangoConnectionsActivityResult = {
   skipped: boolean;
@@ -14,14 +14,6 @@ export type SweepNangoConnectionsActivityResult = {
   orphanBreakerTripped: boolean;
   missingBreakerTripped: boolean;
 };
-
-function heartbeat(): void {
-  try {
-    Context.current().heartbeat();
-  } catch {
-    // Called outside a Temporal activity (tests, embedded calls).
-  }
-}
 
 /**
  * The automatic Nango cleanup (docs/nango.md): deletes Nango connections no
@@ -40,7 +32,7 @@ export function createNangoConnectionSweepActivities(
       let result: Awaited<ReturnType<typeof sweep>> = null;
       try {
         result = settings.nangoSecretKey
-          ? await sweep({ db, settings }, { onProgress: heartbeat })
+          ? await sweep({ db, settings }, { onProgress: heartbeatIfRunning })
           : null;
       } catch (error) {
         // Nango or the database was unreachable: the next run retries.

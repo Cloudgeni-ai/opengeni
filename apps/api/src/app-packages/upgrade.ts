@@ -2,7 +2,6 @@ import {
   APP_PACKAGE_MAX_BYTES,
   APP_PACKAGE_SNAPSHOTS_KEPT,
   siteSqlDestructiveChanges,
-  stableJson,
   type AccessGrant,
   type AppPackage,
   type AppPackageCollection,
@@ -51,7 +50,7 @@ import { decodeSiteAssetFiles, storeSiteAssetFiles, type DecodedSiteAssets } fro
 import { prepareWorkspaceArtifactPublication } from "../site-uploads";
 import { readWorkspaceArtifactContent } from "../workspace-artifact-content";
 import { redactWorkspaceArtifactProvenance } from "../workspace-artifact-provenance";
-import { appPackageFilesAt, exportAppPackage, jsonBytes, ownPackageId } from "./service";
+import { appPackageFilesAt, exportAppPackage, ownPackageId } from "./service";
 import { AppPackageError, reason } from "./errors";
 import { appSyncHooks, syncName } from "./syncs";
 import { packageServerReachesSharedAccounts, withInferredAudiences } from "./audience";
@@ -78,6 +77,8 @@ import {
   storePackageServerCode,
   type PackageServerCode,
 } from "./server";
+import { jsonBytes } from "../digests";
+import { stableJson } from "@opengeni/contracts/values";
 
 /**
  * Upgrading an app from a package (docs/app-packages.md#upgrade): a plan of

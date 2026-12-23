@@ -1,7 +1,7 @@
 import { gitRemoteUriAliases } from "@opengeni/contracts";
 import { GIT_SESSION_CONFIG_LINES } from "../sandbox";
-import { shellQuote } from "../sandbox-setup/shell-quote";
 import type { RuntimeGitHttpBrokerRouteDescriptor } from "./credential-bindings";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /**
  * Git matches `url.<base>.insteadOf` by plain string prefix, so a rule for

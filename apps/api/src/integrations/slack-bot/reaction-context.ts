@@ -4,9 +4,9 @@ import {
   MAX_REACTION_CONTEXT_MESSAGES,
   type SlackBotContext,
   SlackBotProviderError,
-  slackRecord,
 } from "./api";
 import type { projectMessage } from "./messages";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 const MAX_REACTION_CONTEXT_PAGES = 8;
 
@@ -92,7 +92,7 @@ export function parseSlackReactionContextCheckpoint(
   key: Uint8Array,
   nowMs = Date.now(),
 ): SlackReactionContextCheckpoint {
-  const checkpoint = slackRecord(value);
+  const checkpoint = recordOrNull(value);
   if (
     !checkpoint ||
     !hasExactSlackCheckpointKeys(checkpoint, ["binding", "signature", "state", "version"]) ||
@@ -101,8 +101,8 @@ export function parseSlackReactionContextCheckpoint(
   ) {
     throw new SlackBotProviderError("reaction_checkpoint_invalid");
   }
-  const bindingValue = slackRecord(checkpoint.binding);
-  const stateValue = slackRecord(checkpoint.state);
+  const bindingValue = recordOrNull(checkpoint.binding);
+  const stateValue = recordOrNull(checkpoint.state);
   const signature = exactSlackCheckpointString(checkpoint.signature, 64);
   if (
     !bindingValue ||
@@ -250,7 +250,7 @@ function slackReactionCheckpointBindingMatches(
 }
 
 function parseSlackReactionCheckpointMessage(value: unknown): SlackReactionCheckpointMessage {
-  const message = slackRecord(value);
+  const message = recordOrNull(value);
   if (
     !message ||
     !hasExactSlackCheckpointKeys(message, [
@@ -278,7 +278,7 @@ function parseSlackReactionCheckpointMessage(value: unknown): SlackReactionCheck
     throw new SlackBotProviderError("reaction_checkpoint_invalid");
   }
   const files = message.files.map((candidate) => {
-    const file = slackRecord(candidate);
+    const file = recordOrNull(candidate);
     if (!file || !hasExactSlackCheckpointKeys(file, ["id", "label"])) {
       throw new SlackBotProviderError("reaction_checkpoint_invalid");
     }
