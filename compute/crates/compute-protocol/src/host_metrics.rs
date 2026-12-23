@@ -83,8 +83,11 @@ pub const STEP_OUTCOMES: [&str; 8] = [
 pub const OUTCOME_CLASSES: [&str; 3] = ["done", "cancelled", "failed"];
 
 /// What a step's bytes went to: uploaded to object storage, copied within
-/// it, fetched from it, or freed for the host.
-pub const BYTE_KINDS: [&str; 4] = ["uploaded", "copied", "fetched", "freed"];
+/// it, fetched from it, or freed for the host; and of a disk it brought
+/// back, written here, or left shared with the image it was fetched over.
+pub const BYTE_KINDS: [&str; 6] = [
+    "uploaded", "copied", "fetched", "freed", "written", "shared",
+];
 /// The kinds of request the host answers.
 pub const REQUESTS: [&str; 17] = [
     "create",

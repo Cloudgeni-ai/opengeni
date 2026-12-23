@@ -602,8 +602,9 @@ impl Metrics {
 
     /// Adds `count` bytes a finished step moved as `kind`, one of
     /// [`BYTE_KINDS`]: what it uploaded to or copied within object
-    /// storage, fetched from it, or gave back to the host. A kind not
-    /// listed is not counted.
+    /// storage, fetched from it, or gave back to the host, and what it
+    /// wrote of a disk it fetched or left shared with the disk's image. A
+    /// kind not listed is not counted.
     pub(crate) fn step_bytes(&self, step: Step, cause: Cause, kind: &str, count: u64) {
         let Some(kind) = BYTE_KINDS.iter().position(|known| *known == kind) else {
             debug_assert!(false, "{kind} is not a listed byte kind");

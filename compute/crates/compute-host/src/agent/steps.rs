@@ -758,7 +758,6 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             .as_ref()
             .map_or_else(|| self.now(), |view| view.last_activity);
         let failures = view.map_or(0, |view| view.failures);
-        let disk_image = self.image_path(record.config.image);
         Job {
             engine: Arc::clone(&self.engine),
             store: Arc::clone(&self.store),
@@ -770,7 +769,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             cancel,
             live: None,
             restore_notice_port: self.restore_notice_port,
-            disk_image,
+            rootfs: Arc::clone(&self.rootfs),
+            base_image: self.base_image.clone(),
             kernel: self.images.kernel.clone(),
             #[cfg(target_os = "linux")]
             fetcher: self.fetcher.clone(),

@@ -1643,6 +1643,19 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   `relief` events say the host's disk is too small for what it runs, and
   templates removed that way are built again by the next create of their
   shape.
+- **Disks fetched over their image** ([ADR 8](adr/0008-lazy-wake-with-a-working-set.md)):
+  a sandbox woken from object storage starts its disk as a clone of the
+  image it was created from, and writes only what differs. Each fetch logs
+  `disk fetched` with the bytes `downloaded` (decoded), `written` and
+  `shared` with the image, and what the disk started as (`start`), also on
+  the step's event (`compute.disk.start`): `image`; `image_copy`, a full
+  copy, where the file system shares no extents; or why there was none:
+  `missing` (the host does not have it, disk relief having removed it or
+  it never having been here), `arriving` (still being fetched), `leaving`
+  (being removed), `unreadable` or `changed`. Such a fetch writes the
+  whole disk. `compute.step.moved` counts the last two by kind (`written`,
+  `shared`); many `missing` fetches beside many `relief` removals of kind
+  `image` say the host gives up images its wakes need.
 - **Find a slow sandbox** by querying `compute.step` and `compute.request`
   events for its `compute.sandbox.id`. Steps carry time per phase, bytes,
   cause and the host-side pressure the sandbox saw since its previous
