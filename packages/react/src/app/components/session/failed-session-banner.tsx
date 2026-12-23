@@ -1,6 +1,9 @@
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import { AlertTriangleIcon } from "lucide-react";
-import { machineAccessNeededMessage } from "@opengeni/contracts/machine-access";
+import {
+  isMachineTurnedOffMessage,
+  machineAccessNeededMessage,
+} from "@opengeni/contracts/machine-access";
 import { Link } from "../../lib/navigation";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Button } from "../../../ui/button";
@@ -203,7 +206,10 @@ export function FailedSessionBanner({
   const headline = codexUsageFailure
     ? `${codexUsageFailure.headline} ${codexUsageFailure.resetText}`
     : machineAllow
-      ? machineAccessNeededMessage(machineAllow.machineName)
+      ? isMachineTurnedOffMessage(reason)
+        ? // Only the machine's owner is offered Allow, so it was them.
+          t("sessionAdmission.machineOffOwnerBody", { machine: machineAllow.machineName })
+        : machineAccessNeededMessage(machineAllow.machineName)
       : freeModelLimit
         ? freeModelDailyLimitReason({
             modelChanged,

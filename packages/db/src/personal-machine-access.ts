@@ -1,4 +1,8 @@
-import { nestedPostgresMessage, nestedPostgresSqlState } from "./persistence-errors";
+import {
+  nestedPostgresDetail,
+  nestedPostgresMessage,
+  nestedPostgresSqlState,
+} from "./persistence-errors";
 
 /**
  * The fixed reasons the database gives when a turn's approval for its owner's
@@ -43,4 +47,17 @@ export function isPersonalMachineAccessRefusal(error: unknown): boolean {
   const message = nestedPostgresMessage(error);
   if (!sqlState || !message) return false;
   return MACHINE_ACCESS_REFUSALS.get(sqlState)?.has(message) === true;
+}
+
+/**
+ * Whether a personal-machine refusal happened because the owner turned the
+ * machine off in this workspace. The database names that cause in DETAIL
+ * (`personal_machine_refusal_detail_v1`, migration 2168); an older database
+ * names none.
+ */
+export function isPersonalMachineTurnedOffRefusal(error: unknown): boolean {
+  return (
+    isPersonalMachineAccessRefusal(error) &&
+    nestedPostgresDetail(error, "42501") === "turned_off_in_workspace"
+  );
 }

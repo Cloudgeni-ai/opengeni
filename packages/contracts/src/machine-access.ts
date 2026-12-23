@@ -17,3 +17,22 @@ export function machineAccessNeededMessage(machineName?: string | null): string 
     ? `Machine access needed: this chat isn’t allowed to use “${name}” right now.`
     : "Machine access needed: this chat isn’t allowed to use its machine right now.";
 }
+
+const MACHINE_TURNED_OFF_PREFIX = "Machine turned off here:";
+
+/**
+ * The same refusal when its cause is known: the owner turned the machine off
+ * in this workspace, which also ended what single chats there were allowed.
+ */
+export function machineTurnedOffMessage(machineName?: string | null): string {
+  const name = machineName?.trim();
+  return (
+    `${MACHINE_TURNED_OFF_PREFIX} its owner turned ${name ? `“${name}”` : "this chat’s machine"} off in this workspace, so this chat can’t use it. ` +
+    "Only they can turn it on again or allow it for this chat."
+  );
+}
+
+/** Whether a recorded refusal is {@link machineTurnedOffMessage}. */
+export function isMachineTurnedOffMessage(message: string | null | undefined): boolean {
+  return message?.startsWith(MACHINE_TURNED_OFF_PREFIX) === true;
+}

@@ -23,6 +23,7 @@ import {
   CONNECTED_COMMAND_CHILD_CLEANUP_NOTICE,
   isSecretReferenceError,
   machineAccessNeededMessage,
+  machineTurnedOffMessage,
   type SecretResolver,
   VIRTUAL_WORKSPACE_ROOT,
 } from "@opengeni/contracts";
@@ -34,6 +35,7 @@ import {
   getLiveEnrollmentConnection,
   getSandbox,
   isPersonalMachineAccessRefusal,
+  isPersonalMachineTurnedOffRefusal,
   listEnrollments,
   listSandboxes,
   meetingSummarySessionScope,
@@ -320,6 +322,9 @@ export type PersonalMachineRefusalCode =
   | "personal_machine_not_permitted"
   | "machine_access_required";
 
+const ASK_TO_ALLOW_MACHINE =
+  "To ask them, call capability_authorization_request once with capabilityId api:connected-machine: the card it posts lets them allow it, so do not describe buttons or steps.";
+
 /**
  * Plain refusal for a personal ("Only me") Connected Machine that the database
  * admission (`authorize_session_attempt_personal_machine`) turned down. The
@@ -327,7 +332,8 @@ export type PersonalMachineRefusalCode =
  * owner, authority or enrollment row is not current. The check right before
  * the machine is used (`assert_session_attempt_personal_machine`) can still
  * find this turn's approval used up, revoked or expired; that is
- * `machine_access_required`, named after the machine when known. Anything else
+ * `machine_access_required`, named after the machine when known. When the owner
+ * turned the machine off in this workspace, either says so. Anything else
  * is a real failure and stays an error. The raw database error is never shown.
  */
 export function personalMachineRefusal(
@@ -335,10 +341,26 @@ export function personalMachineRefusal(
   machineName?: string | null,
 ): { code: PersonalMachineRefusalCode; reason: string } | null {
   const admission = personalMachineAdmissionRefusal(error);
+  const turnedOff = isPersonalMachineTurnedOffRefusal(error);
   // Admission's "requires explicit grant" has its own setup card. Otherwise the
   // exact pre-use refusal wins, even when one statement ran both checks.
-  if (admission?.code === "personal_machine_permission_required") return admission;
+  if (admission?.code === "personal_machine_permission_required") {
+    return turnedOff
+      ? {
+          code: admission.code,
+          reason: `${machineTurnedOffMessage(machineName)} ${ASK_TO_ALLOW_MACHINE}`,
+        }
+      : admission;
+  }
   if (!isPersonalMachineAccessRefusal(error)) return admission;
+  if (turnedOff) {
+    return {
+      code: "machine_access_required",
+      reason:
+        `${machineTurnedOffMessage(machineName)} ` +
+        "Trying again won't help during this turn. Keep working where you are, and tell the person.",
+    };
+  }
   return {
     code: "machine_access_required",
     reason:
@@ -365,7 +387,7 @@ function personalMachineAdmissionRefusal(
       code: "personal_machine_permission_required",
       reason:
         "This is a personal (Only me) machine, and its owner has not turned it on for agents in this workspace. " +
-        "To ask them, call capability_authorization_request once with capabilityId api:connected-machine: the card it posts lets them allow it, so do not describe buttons or steps.",
+        ASK_TO_ALLOW_MACHINE,
     };
   }
   if (

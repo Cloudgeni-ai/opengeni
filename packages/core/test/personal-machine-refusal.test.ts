@@ -1,14 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { machineAccessNeededMessage } from "@opengeni/contracts/machine-access";
+import {
+  machineAccessNeededMessage,
+  machineTurnedOffMessage,
+} from "@opengeni/contracts/machine-access";
 import { PersonalMachineAuthorityNotLiveError } from "@opengeni/db";
 import { personalMachineRefusal } from "../src/sandbox/fleet";
 
 /** A refusal shaped like the driver's, under Drizzle's query wrapper. */
-function databaseRefusal(statement: string, code: string, message: string): Error {
+function databaseRefusal(statement: string, code: string, message: string, detail?: string): Error {
   const driver = Object.assign(new Error(message), {
     name: "PostgresError",
     code,
     severity: "ERROR",
+    ...(detail ? { detail } : {}),
     routine: "exec_stmt_raise",
     where: `PL/pgSQL function ${statement}(uuid,uuid,uuid,uuid,uuid,integer,uuid,boolean) line 40 at RAISE`,
   });
@@ -76,6 +80,51 @@ describe("an agent's move onto a personal machine its turn may no longer use", (
       )?.code,
     ).toBe("personal_machine_not_permitted");
   });
+
+  test("a machine its owner turned off in this workspace says that, and who can change it", () => {
+    const off = "turned_off_in_workspace";
+    const running = personalMachineRefusal(
+      databaseRefusal(
+        "assert_session_attempt_personal_machine",
+        "42501",
+        "personal machine authority is no longer live",
+        off,
+      ),
+      "Studio Mac",
+    );
+    expect(running?.code).toBe("machine_access_required");
+    expect(running?.reason).toStartWith(machineTurnedOffMessage("Studio Mac"));
+    expect(running?.reason).toContain("Only they can turn it on again or allow it for this chat.");
+
+    const moving = databaseRefusal(
+      "authorize_session_attempt_personal_machine",
+      "42501",
+      "personal machine use requires explicit grant",
+      off,
+    );
+    const admission = personalMachineRefusal(moving, "Studio Mac");
+    // The same code, so its setup card still asks the owner.
+    expect(admission?.code).toBe("personal_machine_permission_required");
+    expect(admission?.reason).toStartWith(machineTurnedOffMessage("Studio Mac"));
+    expect(admission?.reason).toContain("capability_authorization_request");
+  });
+
+  test.each([undefined, "not_allowed"])(
+    "without that cause (%s) both refusals read as before",
+    (detail) => {
+      const text = (step: "assert" | "authorize", message: string) =>
+        personalMachineRefusal(
+          databaseRefusal(`${step}_session_attempt_personal_machine`, "42501", message, detail),
+          "Studio Mac",
+        )?.reason;
+      expect(text("assert", "personal machine authority is no longer live")).toStartWith(
+        machineAccessNeededMessage("Studio Mac"),
+      );
+      expect(text("authorize", "personal machine use requires explicit grant")).toStartWith(
+        "This is a personal (Only me) machine, and its owner has not turned it on for agents in this workspace. ",
+      );
+    },
+  );
 
   test("any other failure stays an error", () => {
     expect(

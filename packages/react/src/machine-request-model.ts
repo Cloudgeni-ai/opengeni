@@ -123,6 +123,18 @@ export function personalMachineUseIntent(
   });
 }
 
+/**
+ * The consent an ordinary message renews for the machine the chat runs on.
+ * Not while its owner has it turned off in this workspace: a message must not
+ * undo that. It waits instead, and the owner can allow this one chat.
+ */
+export function renewedMachineConsent(
+  consent: PersonalResourceAttachmentIntent | undefined,
+  access: { turnedOffHere?: boolean | undefined } | null | undefined,
+): PersonalResourceAttachmentIntent | undefined {
+  return access?.turnedOffHere ? undefined : consent;
+}
+
 export type MoveChatToMachineResult =
   | { moved: false; reason: string | null }
   | { moved: true; text: string };

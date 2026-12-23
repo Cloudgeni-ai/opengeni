@@ -66,6 +66,11 @@ export const sessionsMessages = {
     "The machine change could not be confirmed. Refresh and try again.",
   "sessionAdmission.machineChangedNext": "The message starts by itself.",
   "sessionAdmission.machineChangedTitle": "Starting on the new machine",
+  "sessionAdmission.machineOffOthersBody":
+    "{owner} turned “{machine}” off in this workspace, so this chat can’t use it.",
+  "sessionAdmission.machineOffOwnerBody":
+    "You turned “{machine}” off in this workspace, so this chat can’t use it.",
+  "sessionAdmission.machineOffTitle": "Machine turned off",
   "sessionAdmission.membershipBody":
     "The person who sent this message no longer has access to this workspace.",
   "sessionAdmission.membershipNext":

@@ -15,6 +15,7 @@ import { isTerminalSessionStatus } from "../../lib/events";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
 import { type CreditRefusalRecord, creditRefusalRecord } from "../../lib/model-access";
 import { hasAccountPermission, hasWorkspacePermission } from "../../lib/permissions";
+import { renewedMachineConsent } from "../../../machine-request-model";
 import { personalMachineUseIntent } from "../../lib/personal-resource-attachments";
 import { useShowPurchasePrompts } from "../../lib/purchase-presentation";
 import { type SessionSendState, useSessionSendGate } from "../../lib/session-composer-readiness";
@@ -66,6 +67,7 @@ export function usePaneSending({
   // Send's guard; whether the model choice can run is worked out below from
   // the composer's own policy (see useSessionSendGate).
   const sendGate = useSessionSendGate();
+  const renewedConsent = renewedMachineConsent(runsOnActiveMachineConsent, machineAccess);
   const workspace =
     context.workspaces.find((candidate) => candidate.id === props.session.workspaceId) ?? null;
   const loadSkillReview = useCallback(
@@ -155,8 +157,8 @@ export function usePaneSending({
       ],
       ...(personalAttachment.intent
         ? { personalResourceAttachment: personalAttachment.intent }
-        : runsOnActiveMachineConsent
-          ? { personalResourceAttachment: runsOnActiveMachineConsent }
+        : renewedConsent
+          ? { personalResourceAttachment: renewedConsent }
           : {}),
     }),
     sendBlocked: () => composerSendBlocker() !== null,

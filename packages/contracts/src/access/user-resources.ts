@@ -268,6 +268,15 @@ export const OwnResourceReachWorkspace = /* @__PURE__ */ defineSchema(() =>
      * may. Absent otherwise.
      */
     connectorOff: primitives.boolean.optional(),
+    /**
+     * For a machine that is on here, when this list is read for that one
+     * machine: your chats here that stop using it if you turn it off, and how
+     * many of them have work running on it now. Absent when it couldn't be
+     * counted, and from older servers.
+     */
+    chatsUsingIt: z
+      .object({ count: z.number().int().nonnegative(), working: z.number().int().nonnegative() })
+      .optional(),
   }),
 );
 

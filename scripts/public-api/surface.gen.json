@@ -29195,6 +29195,9 @@
         "$": "object",
         "$.alwaysOn": "boolean!",
         "$.canChange": "boolean!",
+        "$.chatsUsingIt": "object?",
+        "$.chatsUsingIt.count": "integer!",
+        "$.chatsUsingIt.working": "integer!",
         "$.connectorOff": "boolean?",
         "$.current": "boolean!",
         "$.name": "string!",
@@ -33881,6 +33884,7 @@
         "$.queuedTurnBlocked": "boolean!",
         "$.queuedTurnNotApprovedHere": "boolean?",
         "$.sandboxId": "string!",
+        "$.turnedOffHere": "boolean?",
         "$.waitingMessages": "array?",
         "$.waitingMessages[]": "object",
         "$.waitingMessages[].isYou": "boolean!",
@@ -47514,6 +47518,7 @@
       "moveChatToMachine": "value",
       "MoveChatToMachineResult": "type",
       "personalMachineUseIntent": "value",
+      "renewedMachineConsent": "value",
       "swapFailureMessage": "value"
     },
     "@opengeni/react/machines": {
