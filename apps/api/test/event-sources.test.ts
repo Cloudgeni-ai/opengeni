@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { currentEncryptionKey } from "@opengeni/config";
 import { WEBHOOK_FORMAT_PRESETS, type ScheduledTask } from "@opengeni/contracts";
 import type { EventOccurrenceToStart } from "@opengeni/db";
 import {
@@ -3708,7 +3709,7 @@ describe("GitHub event sources", () => {
       where source_id = ${source.id} order by external_key`;
     // The route table has no tenant RLS, so it keeps a keyed hash, never the installation.
     expect(routes.map((route) => route.external_key)).toEqual([
-      githubInstallationRouteKey(eventRouteSecret(f.settings)!, second),
+      githubInstallationRouteKey(currentEncryptionKey(eventRouteSecret(f.settings)!), second),
     ]);
     expect(routes[0]!.external_key).toMatch(/^[0-9a-f]{64}$/);
 
