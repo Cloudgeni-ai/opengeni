@@ -113,6 +113,15 @@ test("offers the standard and times up to the longest allowed, never Never", asy
   });
 });
 
+test("without a maximum of its own the deployment offers its standard and shorter", async () => {
+  sessionArchive = { enabled: true, idleDays: 14, maxIdleDays: 14 };
+  await withRow(async () => {
+    expect(options()).toEqual(["1 day", "3 days", "7 days", "14 days · Standard"]);
+    expect(value()).toBe("standard");
+    expect(container.textContent).toContain("The longest is 14 days.");
+  });
+});
+
 test("a longer time, or a shorter one that archives nothing, saves at once", async () => {
   await withRow(async () => {
     await choose("60");

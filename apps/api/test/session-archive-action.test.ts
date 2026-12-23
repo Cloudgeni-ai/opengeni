@@ -406,8 +406,12 @@ describe("archiving a chat", () => {
     expect(response.status).toBe(409);
     const body = (await response.json()) as { code: string; message: string; blockers: unknown };
     expect(body.code).toBe("session_archive_blocked");
-    expect(body.message).toContain('"Never archive automatically" is on');
-    expect(body.message).toContain("confirmKeepLive");
+    // An agent reads this: the person decides, not the agent.
+    expect(body.message).toContain('"Never archive automatically" is on for ');
+    expect(body.message).toContain(
+      `(${chat.sessionId}). Archive anyway only if a person asked for these chats to be archived: ` +
+        "repeat the request with confirmKeepLive listing their ids. Otherwise leave them as they are.",
+    );
     expect(body.blockers).toMatchObject([{ kind: "keep_live", sessionId: chat.sessionId }]);
     expect(await archivedAt(chat.sessionId)).toBeNull();
     // Refusal telemetry names the rule; the body is unchanged.

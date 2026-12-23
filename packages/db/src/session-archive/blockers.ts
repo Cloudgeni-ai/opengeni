@@ -88,7 +88,8 @@ export function sessionArchiveBlockedMessage(blockers: SessionArchiveBlocker[]):
   if (kinds.has("keep_live"))
     reasons.push(
       `"Never archive automatically" is on for ${nameChats(blockers.filter((blocker) => blocker.kind === "keep_live"))}. ` +
-        "To archive anyway, repeat the request with confirmKeepLive listing their ids.",
+        "Archive anyway only if a person asked for these chats to be archived: repeat the request " +
+        "with confirmKeepLive listing their ids. Otherwise leave them as they are.",
     );
   if (kinds.has("scheduled_task"))
     reasons.push(
