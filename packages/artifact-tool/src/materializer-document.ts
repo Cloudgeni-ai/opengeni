@@ -396,12 +396,13 @@ export function documentSemanticHash(document: Document): string {
   const blocks = json.blocks.map((block, index) => blockSemantics(block, `body:${index}`));
   const sections = json.sections.map((section, sectionIndex) => {
     const stories = (kind: "header" | "footer") =>
-      STORY_VARIANTS.map((variant) =>
-        (kind === "header" ? section.headers : section.footers)[variant].blocks.map(
-          (block, blockIndex) =>
-            blockSemantics(block, `${kind}:${sectionIndex}:${variant}:${blockIndex}`),
-        ),
-      );
+      STORY_VARIANTS.map((variant) => {
+        const { blocks } = (kind === "header" ? section.headers : section.footers)[variant];
+        const semantics = blocks.map((block, blockIndex) =>
+          blockSemantics(block, `${kind}:${sectionIndex}:${variant}:${blockIndex}`),
+        );
+        return blocks.length === 1 && isEmptyParagraph(blocks[0]!) ? [] : semantics;
+      });
     return [
       section.startBlockIndex,
       section.titlePage === true,
@@ -436,6 +437,19 @@ export function documentSemanticHash(document: Document): string {
   );
   const semantic = [1, json.evenAndOddHeaders === true, blocks, sections, comments, changes];
   return `sha256:${createHash("sha256").update(JSON.stringify(semantic)).digest("hex")}`;
+}
+
+/**
+ * Word requires a paragraph in every header and footer, so readers take a
+ * story with one empty paragraph for an empty story.
+ */
+function isEmptyParagraph(block: SerializedDocument["blocks"][number]): boolean {
+  return (
+    block.kind === "paragraph" &&
+    runsText(block.runs) === "" &&
+    !block.style.headingLevel &&
+    !block.style.list
+  );
 }
 
 function sortedEntries(entries: readonly unknown[]): readonly unknown[] {

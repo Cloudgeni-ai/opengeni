@@ -628,6 +628,23 @@ describe("compiled native artifact materializer: documents and presentations", (
     expect(restored.trackRevisions).toBe(false);
   }, 60_000);
 
+  test("materializes documents whose header holds only an empty paragraph", async () => {
+    const source = nativeDocumentFixture((document) => {
+      const section = document.sections.items[0]!;
+      section.headers.default.addParagraph("");
+      section.footers.default.addParagraph([new DocumentTextRun("", { bold: true })]);
+      document.blocks.addParagraph("Body");
+    });
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "document", "docx"), source.snapshot),
+    );
+    const output = parseFrame(materialized.stdout);
+    expect(output.metadata).toMatchObject({ format: "docx" });
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+  }, 60_000);
+
   test("materializes a native presentation as PPTX and independently verifies it", async () => {
     const source = presentationFixture();
     const materialized = await invoke(
