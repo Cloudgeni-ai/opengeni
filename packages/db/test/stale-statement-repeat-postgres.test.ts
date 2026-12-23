@@ -303,6 +303,42 @@ describe.each(variants)("a refused statement, %s", (_name, postgres, url) => {
     });
   });
 
+  test.each<[string, (reserved: Sql) => PromiseLike<unknown>]>([
+    ["a script", (reserved) => reserved.unsafe("select 1; select 'mine' as value")],
+    ["a statement prepared before", (reserved) => reserved`select 'mine' as value`],
+    [
+      "one with a value, for the first time",
+      (reserved) => reserved`select ${"mine"}::text as value`,
+    ],
+  ])("waits for a reservation that came meanwhile and runs %s", async (kind, run) => {
+    const prepare = kind.includes("before") ? run : undefined;
+    await withStaleAdd(async (sql) => {
+      let write!: Promise<esm.Row[]>;
+      let reserving!: Promise<esm.ReservedSql>;
+      // The lock keeps the statement running until the reservation waits for it.
+      await shared.admin.begin(async (tx) => {
+        await tx`lock table stale_repeat`;
+        write = Promise.resolve(add(sql, 1));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        reserving = sql.reserve();
+      });
+      const reserved = await reserving;
+      const mine = Promise.resolve(run(reserved));
+      const others = [0, 1, 2].map((n) => sql`select ${n}::int as other`.execute());
+      expect(JSON.stringify(await mine)).toContain('{"value":"mine"}');
+      await reserved`begin`;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(await savedIds()).toEqual([]);
+      await reserved`rollback`;
+      reserved.release();
+      const [row] = await write;
+      expect(row).toMatchObject({ id: 1, note: "saved" });
+      const answers = await Promise.all(others);
+      expect(answers.map((rows) => rows[0])).toEqual([0, 1, 2].map((n) => ({ other: n })));
+      expect(await savedIds()).toEqual([1]);
+    }, prepare);
+  });
+
   test("on a reserved connection stays out of a transaction opened by hand", async () => {
     await withStaleAdd(async (sql) => {
       const reserved = await sql.reserve();

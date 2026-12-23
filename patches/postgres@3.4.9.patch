@@ -593,7 +593,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..3f96c25e6e54655b7c902da5693d95e5
    }
  
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c7e998f411560b95c9a8e1ed6a97972c11..e2a20b3eede756e8f79b90d8411e3113f4c72c01 100644
+index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d143aee1e 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -788,7 +788,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..e2a20b3eede756e8f79b90d8411e3113
          c.queue === full
            ? queries.push(q)
            : c.execute(q) || move(c, full)
-@@ -298,11 +370,47 @@ function Postgres(a, b) {
+@@ -298,13 +370,49 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
@@ -816,13 +816,13 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..e2a20b3eede756e8f79b90d8411e3113
 +        move(c, full)
 +      }
 +      c.reserved = () => executeNext(c, queries)
-     }
++    }
 +
 +    function openingFailed(e) {
 +      openingError || (openingError = e || Errors.generic('OPENING_FAILED', 'The opening callback failed'))
-+    }
-+  }
-+
+     }
+   }
+ 
 +  function transactionEnded() {
 +    return Errors.generic('TRANSACTION_ENDED', 'The transaction has ended, so this statement was not sent')
 +  }
@@ -836,9 +836,11 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..e2a20b3eede756e8f79b90d8411e3113
 +        return c.execute(query)
 +    }
 +    move(c, reserved)
-   }
- 
++  }
++
    function move(c, queue) {
+     c.queue.remove(c)
+     queue.push(c)
 @@ -330,8 +438,21 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
@@ -897,7 +899,20 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..e2a20b3eede756e8f79b90d8411e3113
          : (
            queries.remove(query),
            query.cancelled = true,
-@@ -492,10 +626,11 @@ function parseOptions(a, b) {
+@@ -407,8 +541,11 @@ function Postgres(a, b) {
+ 
+     while (ready && queries.length && max-- > 0) {
+       const query = queries.shift()
+-      if (query.reserve)
++      if (query.reserve) {
++        // Its caller takes over a microtask later; nobody else may until then.
++        move(c, reserved)
+         return query.reserve(c)
++      }
+ 
+       ready = c.execute(query)
+     }
+@@ -492,10 +629,11 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -1571,7 +1586,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..03ad86cebb80b5b97447a08fc00d487f
    }
  
 diff --git a/src/index.js b/src/index.js
-index c7fba3dace20173f4cb13f3f138bb6d213b43683..57115d3e7c55aa7b7d4835c1f5d445b28a3870fc 100644
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4ee6ca3d8 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -1766,7 +1781,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..57115d3e7c55aa7b7d4835c1f5d445b2
          c.queue === full
            ? queries.push(q)
            : c.execute(q) || move(c, full)
-@@ -298,11 +370,47 @@ function Postgres(a, b) {
+@@ -298,13 +370,49 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
@@ -1794,13 +1809,13 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..57115d3e7c55aa7b7d4835c1f5d445b2
 +        move(c, full)
 +      }
 +      c.reserved = () => executeNext(c, queries)
-     }
++    }
 +
 +    function openingFailed(e) {
 +      openingError || (openingError = e || Errors.generic('OPENING_FAILED', 'The opening callback failed'))
-+    }
-+  }
-+
+     }
+   }
+ 
 +  function transactionEnded() {
 +    return Errors.generic('TRANSACTION_ENDED', 'The transaction has ended, so this statement was not sent')
 +  }
@@ -1814,9 +1829,11 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..57115d3e7c55aa7b7d4835c1f5d445b2
 +        return c.execute(query)
 +    }
 +    move(c, reserved)
-   }
- 
++  }
++
    function move(c, queue) {
+     c.queue.remove(c)
+     queue.push(c)
 @@ -330,8 +438,21 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
@@ -1875,7 +1892,20 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..57115d3e7c55aa7b7d4835c1f5d445b2
          : (
            queries.remove(query),
            query.cancelled = true,
-@@ -492,10 +626,11 @@ function parseOptions(a, b) {
+@@ -407,8 +541,11 @@ function Postgres(a, b) {
+ 
+     while (ready && queries.length && max-- > 0) {
+       const query = queries.shift()
+-      if (query.reserve)
++      if (query.reserve) {
++        // Its caller takes over a microtask later; nobody else may until then.
++        move(c, reserved)
+         return query.reserve(c)
++      }
+ 
+       ready = c.execute(query)
+     }
+@@ -492,10 +629,11 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
