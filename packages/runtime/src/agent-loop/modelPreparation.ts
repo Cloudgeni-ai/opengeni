@@ -1,6 +1,7 @@
 import type { Agent, SerializedTool, Tool } from "@openai/agents-core";
-import { logger, serializeTool } from "@openai/agents-core/internal";
+import { logger } from "./logger";
 import type { RunState } from "./runState";
+import { serializeTool } from "./toolIdentity";
 
 export type AgentTools = {
   tools: Tool<any>[];

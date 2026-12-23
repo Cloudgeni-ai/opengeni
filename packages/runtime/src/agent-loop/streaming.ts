@@ -10,10 +10,10 @@ import {
   RunToolSearchOutputItem,
   type RunItem,
 } from "@openai/agents-core";
-import { logger, type RunItemStreamEventName } from "@openai/agents-core/internal";
+import { logger } from "./logger";
 import type { StreamedRunResult } from "./result";
 
-function getRunItemStreamEventName(item: RunItem): RunItemStreamEventName | undefined {
+function getRunItemStreamEventName(item: RunItem): RunItemStreamEvent["name"] | undefined {
   if (item instanceof RunMessageOutputItem) {
     return "message_output_created";
   }

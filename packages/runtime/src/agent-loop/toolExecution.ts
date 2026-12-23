@@ -1,43 +1,32 @@
 import {
+  ModelBehaviorError,
   RunToolApprovalItem,
   RunToolCallOutputItem,
   ToolCallError,
+  ToolTimeoutError,
   invokeFunctionTool,
   runToolInputGuardrails,
   withFunctionSpan,
   type ApplyPatchResult,
+  type FunctionSpanData,
   type FunctionTool,
   type FunctionToolResult,
   type RunItem,
+  type Span,
   type protocol,
 } from "@openai/agents-core";
+import { toSmartString } from "@openai/agents-core/utils";
 import {
-  FUNCTION_TOOL_PARSED_INPUT_CALLBACK,
-  InvalidToolInputError,
-  getFunctionToolQualifiedName,
-  getFunctionToolStateKey,
   hasDynamicFunctionToolApprovalPolicy,
   hasInspectableFunctionToolArguments,
-  isAbortError,
-  isSiblingCancellationSignal,
-  isToolTimeoutError,
-  isZodObject,
   logToolActionError,
-  logger,
-  maybeExtractToolOutputCustomData,
-  prepareFunctionToolInput,
-  setFunctionToolPreparedInput,
-  setToolCallParentSpanOnDetails,
-  toSmartString,
-  type FunctionSpanData,
-  type FunctionToolPreparedInput,
-  type Span,
-  type ToolCallDetails,
-} from "@openai/agents-core/internal";
+} from "@openai/agents-core/utils/internal";
+import { isAbortError, isStoppedBySibling, runWithSiblingCancellation } from "./cancellation";
+import { logger } from "./logger";
 import type { Runner } from "./run";
 import { asSdkRunState, type RunState } from "./runState";
-import { runWithSiblingCancellation } from "./siblingCancellation";
 import type { NextStep } from "./steps";
+import { functionToolKey } from "./toolIdentity";
 import {
   convertStructuredToolOutputToInputItem,
   normalizeStructuredToolOutputs,
@@ -45,7 +34,6 @@ import {
 import type { ApplyPatchCall, FunctionCall } from "./types";
 
 const ABORTED = "aborted";
-const REDACTED_TOOL_ERROR_MESSAGE = "Tool execution failed. Error details are redacted.";
 const UNREADABLE_ARGUMENTS_MESSAGE =
   "An error occurred while parsing tool arguments. Please try again with valid JSON.";
 
@@ -69,17 +57,11 @@ type CallBatch = {
   state: RunState;
   /** Results of the calls that ran to their end, for when another call fails. */
   finished: Map<FunctionCall, RunItem>;
-  hasInvalidInput: boolean;
+  hasUnreadableInput: boolean;
 };
 
-type CallInput = {
-  /** What an approval policy looks at. */
-  args: unknown;
-  /** The tool's own reading of the arguments, so that it doesn't parse them again. */
-  prepared: FunctionToolPreparedInput | undefined;
-  /** Set when the arguments don't match the tool. It never carries the arguments themselves. */
-  error: InvalidToolInputError | undefined;
-};
+/** A call's arguments, or that they can't be read. The tool checks them against its schema itself. */
+type CallInput = { readable: true; args: unknown } | { readable: false };
 
 export function getToolCallOutputItem(
   toolCall: protocol.FunctionCallItem,
@@ -111,7 +93,7 @@ export async function executeFunctionToolCalls(
   state: RunState,
   signal: AbortSignal,
 ): Promise<FunctionCallOutcome[]> {
-  const batch: CallBatch = { runner, state, finished: new Map(), hasInvalidInput: false };
+  const batch: CallBatch = { runner, state, finished: new Map(), hasUnreadableInput: false };
   const execute = orderExclusiveCalls(calls, (call, callSignal) =>
     executeFunctionCall(batch, call, callSignal),
   );
@@ -121,12 +103,12 @@ export async function executeFunctionToolCalls(
       signal,
     );
   } catch (error) {
-    if (isToolTimeoutError(error)) {
+    if (error instanceof ToolTimeoutError) {
       throw error;
     }
     // The state tells the host that this failure belongs to its own run. It
     // stays off when a call's arguments were invalid, since it holds them.
-    const holdsInvalidInput = batch.hasInvalidInput || error instanceof InvalidToolInputError;
+    const holdsInvalidInput = batch.hasUnreadableInput || isInvalidInputError(error);
     const failure = new ToolCallError(
       `Failed to run function tools: ${error}`,
       error as Error,
@@ -220,18 +202,11 @@ async function executeFunctionCall(
     return abortedOutcome(call, state);
   }
   const input = readCallInput(call);
-  if (input.error) {
-    batch.hasInvalidInput = true;
+  if (!input.readable) {
+    batch.hasUnreadableInput = true;
   }
-
-  // A policy that looks at the arguments can't judge what it can't read: a person decides then.
-  const unreadable = input.error !== undefined && !input.prepared;
-  const dynamicPolicy = hasDynamicFunctionToolApprovalPolicy(call.tool);
-  if (!unreadable || dynamicPolicy) {
-    const alwaysAsk =
-      unreadable ||
-      (dynamicPolicy && !input.error && !hasInspectableFunctionToolArguments(input.args));
-    const paused = await pauseForApproval(call, input, alwaysAsk, state, signal);
+  if (input.readable || hasDynamicFunctionToolApprovalPolicy(call.tool)) {
+    const paused = await pauseForApproval(call, input, state, signal);
     if (paused) {
       return paused;
     }
@@ -239,18 +214,15 @@ async function executeFunctionCall(
       return abortedOutcome(call, state);
     }
   }
-  if (unreadable) {
-    return reportUnreadableArguments(call, input.error, state);
+  if (!input.readable) {
+    return reportUnreadableArguments(call, state);
   }
 
   try {
-    const outcome = await invokeFunctionCall(batch, call, input, signal);
-    if (
-      !input.error &&
-      outcome.runItem instanceof RunToolCallOutputItem &&
-      outcome.runItem.executionStatus === "executed"
-    ) {
-      batch.finished.set(call, outcome.runItem);
+    const outcome = await invokeFunctionCall(batch, call, input.args, signal);
+    const { runItem } = outcome;
+    if (runItem instanceof RunToolCallOutputItem && runItem.executionStatus === "executed") {
+      batch.finished.set(call, runItem);
     }
     return outcome;
   } catch (error) {
@@ -262,44 +234,37 @@ async function executeFunctionCall(
 }
 
 function readCallInput({ tool, toolCall }: FunctionCall): CallInput {
-  const invalid = () =>
-    new InvalidToolInputError(`Invalid input for function tool '${getToolIdentity(tool)}'.`);
-  let args: unknown = toolCall.arguments;
+  const { parameters } = tool;
   try {
-    if (tool.parameters) {
-      args = isZodObject(tool.parameters)
-        ? tool.parameters.parse(args)
-        : JSON.parse(toolCall.arguments);
-    }
-    const prepared = prepareFunctionToolInput(tool, toolCall.arguments);
     return {
-      args,
-      prepared,
-      error: prepared && !prepared.result.success ? invalid() : undefined,
+      readable: true,
+      args: parameters ? JSON.parse(toolCall.arguments) : toolCall.arguments,
     };
   } catch {
-    logger.debug(`Failed to parse tool arguments for ${getToolIdentity(tool)}`);
-    return { args: undefined, prepared: undefined, error: invalid() };
+    return { readable: false };
   }
+}
+
+/** The error of a tool whose arguments don't match its schema. The SDK doesn't export its class. */
+function isInvalidInputError(error: unknown): boolean {
+  return error instanceof ModelBehaviorError && error.name === "InvalidToolInputError";
 }
 
 /** @returns what the call ends with for now, or undefined when it may run */
 async function pauseForApproval(
   call: FunctionCall,
   input: CallInput,
-  alwaysAsk: boolean,
   state: RunState,
   signal: AbortSignal,
 ): Promise<FunctionCallOutcome | undefined> {
   const { tool, toolCall } = call;
-  let needsApproval = alwaysAsk;
-  if (!needsApproval) {
-    try {
-      needsApproval = await tool.needsApproval(state._context, input.args as any, toolCall.callId);
-    } catch (error) {
-      throw input.error ?? error;
-    }
-  }
+  // A policy that looks at the arguments can't judge what it can't read: a person decides then.
+  const judgeable =
+    input.readable &&
+    (!hasDynamicFunctionToolApprovalPolicy(tool) ||
+      hasInspectableFunctionToolArguments(input.args));
+  const needsApproval =
+    !judgeable || (await tool.needsApproval(state._context, input.args as any, toolCall.callId));
   if (signal.aborted) {
     return abortedOutcome(call, state);
   }
@@ -307,8 +272,13 @@ async function pauseForApproval(
     return undefined;
   }
   // Nobody is asked about a call that the tool's own checks refuse.
-  const check = await checkInput(call, input, state);
-  if (isSiblingCancellationSignal(signal)) {
+  const { providerData: _providerData, ...bareCall } = toolCall;
+  const check = await checkInput(
+    tool,
+    input.readable ? toolCall : { ...bareCall, arguments: "" },
+    state,
+  );
+  if (isStoppedBySibling(signal)) {
     return abortedOutcome(call, state);
   }
   return check.type === "reject"
@@ -316,43 +286,24 @@ async function pauseForApproval(
     : approvalOutcome(call, state);
 }
 
-function checkInput({ tool, toolCall }: FunctionCall, input: CallInput, state: RunState) {
+function checkInput(tool: FunctionTool<any>, toolCall: protocol.FunctionCallItem, state: RunState) {
   return runToolInputGuardrails({
     guardrails: tool.inputGuardrails ?? [],
     context: state._context,
     agent: state._currentAgent,
-    toolCall: getVisibleToolCall(toolCall, input),
+    toolCall,
   });
-}
-
-/** Arguments that don't match the tool stay out of hooks, checks and stored data. */
-function getVisibleToolCall(
-  toolCall: protocol.FunctionCallItem,
-  input: CallInput,
-): protocol.FunctionCallItem {
-  return input.error
-    ? {
-        type: "function_call",
-        callId: toolCall.callId,
-        name: toolCall.name,
-        arguments: "",
-        ...(toolCall.id ? { id: toolCall.id } : {}),
-        ...(toolCall.namespace ? { namespace: toolCall.namespace } : {}),
-        ...(toolCall.status ? { status: toolCall.status } : {}),
-      }
-    : toolCall;
 }
 
 function reportUnreadableArguments(
   call: FunctionCall,
-  error: InvalidToolInputError | undefined,
   state: RunState,
 ): Promise<FunctionCallOutcome> {
-  const name = getToolIdentity(call.tool);
+  const { name } = call.tool;
   return withToolSpan(name, state, async (span) => {
     span.setError({
       message: "Error running tool (non-fatal)",
-      data: { tool_name: name, error: String(error) },
+      data: { tool_name: name, error: "The arguments are not valid JSON." },
     });
     span.spanData.output = UNREADABLE_ARGUMENTS_MESSAGE;
     return messageOutcome(call, UNREADABLE_ARGUMENTS_MESSAGE, state);
@@ -362,18 +313,17 @@ function reportUnreadableArguments(
 function invokeFunctionCall(
   { runner, state }: CallBatch,
   call: FunctionCall,
-  input: CallInput,
+  args: unknown,
   signal: AbortSignal,
 ): Promise<FunctionCallOutcome> {
   const { tool, toolCall } = call;
+  const { name } = tool;
   const agent = state._currentAgent;
-  const name = getToolIdentity(tool);
-  const hookDetails = { toolCall: getVisibleToolCall(toolCall, input) };
   const emitEnd = (output: string) =>
-    runner.emit("agent_tool_end", state._context, agent, tool, output, hookDetails);
+    runner.emit("agent_tool_end", state._context, agent, tool, output, { toolCall });
 
   return withToolSpan(name, state, async (span) => {
-    span.spanData.input = hookDetails.toolCall.arguments;
+    span.spanData.input = toolCall.arguments;
     let started = false;
     /** The tool may be at work, so another call's failure decides how this one ends. */
     let invoked = false;
@@ -388,42 +338,26 @@ function invokeFunctionCall(
     };
 
     try {
-      const check = await checkInput(call, input, state);
+      const check = await checkInput(tool, toolCall, state);
       if (signal.aborted) {
         return abort();
       }
-      runner.emit("agent_tool_start", state._context, agent, tool, hookDetails);
+      runner.emit("agent_tool_start", state._context, agent, tool, { toolCall });
       started = true;
 
       let output: unknown;
-      let parsedInput = input.args;
       if (check.type === "reject") {
         output = check.message;
       } else {
-        const details: ToolCallDetails = {
-          ...hookDetails,
-          signal,
-          ...(tool.customDataExtractor
-            ? {
-                [FUNCTION_TOOL_PARSED_INPUT_CALLBACK]: (parsed: unknown) => {
-                  parsedInput = cloneIfPossible(parsed);
-                },
-              }
-            : {}),
-        };
-        if (input.prepared) {
-          setFunctionToolPreparedInput(details, input.prepared);
-        }
-        setToolCallParentSpanOnDetails(details, span);
         invoked = true;
         signal.throwIfAborted();
         output = await invokeFunctionTool({
           tool,
           runContext: state._context,
           input: toolCall.arguments,
-          details,
+          details: { toolCall, signal },
         });
-        if (isSiblingCancellationSignal(signal)) {
+        if (isStoppedBySibling(signal)) {
           return abort();
         }
         const awaitedApproval = getAwaitedApproval(output);
@@ -438,17 +372,15 @@ function invokeFunctionCall(
       }
 
       const rawItem = getToolCallOutputItem(toolCall, output);
-      const customData = tool.customDataExtractor
-        ? await maybeExtractToolOutputCustomData(tool.customDataExtractor, {
-            runContext: state._context,
-            tool,
-            toolCall: cloneIfPossible(hookDetails.toolCall),
-            input: input.error ? undefined : cloneIfPossible(parsedInput),
-            output: cloneIfPossible(output),
-            rawItem: cloneIfPossible(rawItem),
-          })
-        : undefined;
-      if (isSiblingCancellationSignal(signal)) {
+      const customData = await tool.customDataExtractor?.({
+        runContext: state._context,
+        tool,
+        toolCall: cloneIfPossible(toolCall),
+        input: args,
+        output: cloneIfPossible(output),
+        rawItem: cloneIfPossible(rawItem),
+      });
+      if (isStoppedBySibling(signal)) {
         return abort();
       }
       const text = toSmartString(output);
@@ -460,19 +392,27 @@ function invokeFunctionCall(
         type: "function_output",
         tool,
         output,
-        runItem: new RunToolCallOutputItem(rawItem, agent, output, customData, executionStatus),
+        runItem: new RunToolCallOutputItem(
+          rawItem,
+          agent,
+          output,
+          customData && Object.keys(customData).length > 0
+            ? JSON.parse(JSON.stringify(customData))
+            : undefined,
+          executionStatus,
+        ),
       };
     } catch (error) {
       if (abortReported) {
         throw error;
       }
-      if (invoked && isSiblingCancellationSignal(signal)) {
+      if (invoked && isStoppedBySibling(signal)) {
         return abort();
       }
-      const text = input.error ? REDACTED_TOOL_ERROR_MESSAGE : String(error);
+      const text = String(error);
       span.setError({ message: "Error running tool", data: { tool_name: name, error: text } });
       emitEnd(text);
-      throw input.error && !isToolTimeoutError(error) ? input.error : error;
+      throw error;
     }
   });
 }
@@ -630,8 +570,8 @@ function approvalOutcome({ tool, toolCall }: FunctionCall, state: RunState): Fun
     runItem: new RunToolApprovalItem(
       toolCall,
       state._currentAgent,
-      getToolIdentity(tool),
-      getFunctionToolStateKey(tool),
+      tool.name,
+      functionToolKey(tool),
     ),
   };
 }
@@ -640,10 +580,6 @@ function getAwaitedApproval(output: unknown): unknown {
   return output !== null && typeof output === "object"
     ? (output as Record<symbol, unknown>)[TOOL_CALL_AWAITS_APPROVAL]
     : undefined;
-}
-
-function getToolIdentity(tool: FunctionTool<any>): string {
-  return getFunctionToolQualifiedName(tool) ?? tool.name;
 }
 
 function withToolSpan<T>(

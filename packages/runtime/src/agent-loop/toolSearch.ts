@@ -11,13 +11,11 @@ import {
   getToolSearchExecution,
   getToolSearchMatchKey,
   getToolSearchProviderCallId,
-  getToolSearchRuntimeRoutingKey,
   resolveToolSearchCallId,
-  serializeTool,
-  type FunctionToolLookupKey,
-} from "@openai/agents-core/internal";
+} from "@openai/agents-core/utils";
 import { enabledTools } from "./modelPreparation";
 import type { RunState } from "./runState";
+import { functionToolKey, serializeTool, toolKey } from "./toolIdentity";
 
 export type ToolSearchResult = {
   output: protocol.ToolSearchOutputItem;
@@ -155,10 +153,8 @@ function createToolSearchOutput(
 
 function addOrReplaceTools(availableTools: Tool<any>[], foundTools: Tool<any>[]): void {
   for (const tool of foundTools) {
-    const key = getToolSearchRuntimeRoutingKey(tool);
-    const index = availableTools.findIndex(
-      (available) => getToolSearchRuntimeRoutingKey(available) === key,
-    );
+    const key = toolKey(tool);
+    const index = availableTools.findIndex((available) => toolKey(available) === key);
     if (index === -1) {
       availableTools.push(tool);
     } else {
@@ -174,8 +170,8 @@ function addOrReplaceTools(availableTools: Tool<any>[], foundTools: Tool<any>[])
 export function registerSearchedTools(args: {
   state: RunState;
   result: ToolSearchResult;
-  functionTools: Map<FunctionToolLookupKey, FunctionTool<any>>;
-  replaceableKeys: Set<FunctionToolLookupKey>;
+  functionTools: Map<string, FunctionTool<any>>;
+  replaceableKeys: Set<string | undefined>;
 }): void {
   const { state, result, functionTools, replaceableKeys } = args;
   const agent = state._currentAgent;
@@ -207,8 +203,4 @@ export function registerSearchedTools(args: {
     }
   }
   state.recordToolSearchRuntimeTools(agent, result.output, registered);
-}
-
-export function functionToolKey(tool: Tool<any>): FunctionToolLookupKey {
-  return getToolSearchRuntimeRoutingKey(tool) as FunctionToolLookupKey;
 }

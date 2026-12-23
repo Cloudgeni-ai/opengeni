@@ -11,7 +11,7 @@ import {
   type Span,
   type Tool,
 } from "@openai/agents-core";
-import { isAbortError } from "@openai/agents-core/internal";
+import { isAbortError } from "./cancellation";
 import { applyCallModelInputFilter } from "./conversation";
 import { assertValidCompactionItems } from "./items";
 import { prepareAgentTools } from "./modelPreparation";

@@ -1,5 +1,5 @@
 import { UserError, protocol, type AgentInputItem, type RunItem } from "@openai/agents-core";
-import { getToolSearchProviderCallId } from "@openai/agents-core/internal";
+import { getToolSearchProviderCallId } from "@openai/agents-core/utils";
 import {
   getToolResultCorrelationForCall,
   getToolResultCorrelationForResult,

@@ -5,12 +5,8 @@ import {
   RunToolCallOutputItem,
   type RunItem,
 } from "@openai/agents-core";
-import {
-  getRefusalFromOutputMessage,
-  getTextFromOutputMessage,
-  logToolActionWarning,
-  logger,
-} from "@openai/agents-core/internal";
+import { logToolActionWarning } from "@openai/agents-core/utils/internal";
+import { logger } from "./logger";
 import type { Runner } from "./run";
 import { asSdkRunState, type RunState } from "./runState";
 import type { NextStep, SingleStepResult } from "./steps";
@@ -120,11 +116,14 @@ function getNextStepFromMessages(processedResponse: ProcessedResponse, state: Ru
   if (!lastMessage) {
     return runAgain;
   }
-  const output = getTextFromOutputMessage(lastMessage.rawItem);
-  if (output !== undefined) {
-    return { type: "next_step_final_output", output };
+  const { content } = lastMessage.rawItem;
+  const texts = content.flatMap((part) => (part.type === "output_text" ? [part.text] : []));
+  if (texts.length > 0) {
+    return { type: "next_step_final_output", output: texts.join("") };
   }
-  const refusal = getRefusalFromOutputMessage(lastMessage.rawItem);
+  const refusal = content
+    .flatMap((part) => (part.type === "refusal" ? [part.refusal] : []))
+    .join("");
   if (refusal) {
     throw new ModelRefusalError(refusal, asSdkRunState(state));
   }

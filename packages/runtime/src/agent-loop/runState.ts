@@ -1,23 +1,21 @@
 import type {
   Agent,
   AgentInputItem,
+  AgentSpanData,
   ModelResponse,
   RunContext,
   RunItem,
   RunState as SdkRunState,
   RunToolApprovalItem,
+  Span,
   Tool,
+  TurnSpanData,
   protocol,
 } from "@openai/agents-core";
-import {
-  getToolSearchOutputReplacementKey,
-  getToolSearchRuntimeRoutingKey,
-  type AgentSpanData,
-  type Span,
-  type TurnSpanData,
-} from "@openai/agents-core/internal";
+import { getToolSearchOutputReplacementKey } from "@openai/agents-core/utils";
 import { getTurnInput } from "./items";
 import type { NextStep } from "./steps";
+import { toolKey } from "./toolIdentity";
 
 type LoadedTools = { order: number; tools: Tool<any>[] };
 
@@ -85,7 +83,7 @@ export class RunState {
       registry.keyedEntries.set(replacementKey, entry);
     }
     for (const [toolIndex, tool] of tools.entries()) {
-      const routingKey = getToolSearchRuntimeRoutingKey(tool);
+      const routingKey = toolKey(tool);
       if (routingKey) {
         registry.routedOwners.set(routingKey, { entry, tool, toolIndex });
       }
@@ -103,7 +101,7 @@ export class RunState {
       return [];
     }
     return entry.tools.filter((tool) => {
-      const routingKey = getToolSearchRuntimeRoutingKey(tool);
+      const routingKey = toolKey(tool);
       return routingKey !== undefined && registry.routedOwners.get(routingKey)?.entry === entry;
     });
   }

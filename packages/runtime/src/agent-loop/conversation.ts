@@ -1,5 +1,6 @@
 import {
   UserError,
+  getCurrentSpan,
   type Agent,
   type AgentInputItem,
   type AgentOutputType,
@@ -7,7 +8,6 @@ import {
   type ModelInputData,
   type RunContext,
 } from "@openai/agents-core";
-import { addErrorToCurrentSpan } from "@openai/agents-core/internal";
 import { deduplicateAgentInputItemsPreferringLatest } from "./items";
 
 /**
@@ -47,7 +47,7 @@ export async function applyCallModelInputFilter<TContext>(
       result.instructions ?? instructions,
     );
   } catch (error) {
-    addErrorToCurrentSpan({
+    getCurrentSpan()?.setError({
       message: "Error in callModelInputFilter",
       data: { error: String(error) },
     });

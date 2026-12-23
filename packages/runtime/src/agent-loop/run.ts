@@ -13,20 +13,17 @@ import {
   type ModelProvider,
   type RunItem,
   type Span,
+  type TaskSpanData,
   type Tool,
   type Trace,
+  type TurnSpanData,
   type protocol,
 } from "@openai/agents-core";
 import {
-  NOOP_TRACE_OR_SPAN_ID,
+  SandboxAgent,
   SandboxRuntimeManager,
-  isSandboxAgent,
-  withNewSpanContext,
   type SandboxRunConfig,
-  type SandboxRuntimeModel,
-  type TaskSpanData,
-  type TurnSpanData,
-} from "@openai/agents-core/internal";
+} from "@openai/agents-core/sandbox";
 import { finishWithErrorHandler, type RunErrorHandlers } from "./errorHandlers";
 import { getTurnInput } from "./items";
 import { prepareModelCall, streamModelCall } from "./modelCall";
@@ -51,6 +48,12 @@ import {
 import { resolveTurnAfterModelResponse, type ToolErrorFormatter } from "./turnResolution";
 
 const WORKFLOW_NAME = "Agent workflow";
+/** The trace id while tracing is off. */
+const NO_TRACE_ID = "no-op";
+
+type SandboxRuntimeModel = Parameters<
+  SandboxRuntimeManager<any>["prepareAgent"]
+>[0]["runConfigModel"];
 
 export type RunOptions = {
   /** The most model calls the run may make; `null` means no limit. */
@@ -124,16 +127,16 @@ export class Runner extends EventEmitter<RunEvents> {
     options: RunOptions,
   ): Promise<StreamedRunResult> {
     assertSupportedAgent(agent);
-    const start = (parent: Span<any> | Trace) =>
-      withNewSpanContext(async () => this.#start(agent, input, options, parent));
-
     const surrounding = getCurrentTraceContext();
-    if (surrounding && surrounding.trace.traceId !== NOOP_TRACE_OR_SPAN_ID) {
-      return withTraceContext(surrounding, () => start(surrounding.span ?? surrounding.trace));
+    if (surrounding && surrounding.trace.traceId !== NO_TRACE_ID) {
+      // The run sets its own current span, which stays its own this way.
+      return withTraceContext(surrounding, async () =>
+        this.#start(agent, input, options, surrounding.span ?? surrounding.trace),
+      );
     }
     return new Promise((resolve, reject) => {
       withTrace(WORKFLOW_NAME, async (trace) => {
-        const result = await start(trace);
+        const result = this.#start(agent, input, options, trace);
         resolve(result);
         // The trace ends with the run. The caller gets a failure from the result.
         await result.completed.catch(() => undefined);
@@ -286,8 +289,8 @@ export class Runner extends EventEmitter<RunEvents> {
   }
 
   /** The model as the agent's sandbox capabilities see it. */
-  async #resolveSandboxModel(agent: Agent<any, any>): Promise<SandboxRuntimeModel | undefined> {
-    if (!isSandboxAgent(agent)) {
+  async #resolveSandboxModel(agent: Agent<any, any>): Promise<SandboxRuntimeModel> {
+    if (!(agent instanceof SandboxAgent)) {
       return undefined;
     }
     const { model, resolvedModelName } = await resolveModel(agent, this.modelProvider);

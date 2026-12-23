@@ -7,6 +7,7 @@ import {
   RunToolCallOutputItem,
   RunToolSearchCallItem,
   RunToolSearchOutputItem,
+  getCurrentSpan,
   type Agent,
   type ApplyPatchTool,
   type FunctionTool,
@@ -15,16 +16,10 @@ import {
   type Tool,
   type protocol,
 } from "@openai/agents-core";
-import {
-  addErrorToCurrentSpan,
-  buildFunctionToolLookupMap,
-  getToolCallNamespace,
-  resolveFunctionToolCall,
-  type FunctionToolLookupKey,
-} from "@openai/agents-core/internal";
 import { assertValidCompactionItems } from "./items";
 import type { RunState } from "./runState";
-import { executeClientToolSearches, functionToolKey, registerSearchedTools } from "./toolSearch";
+import { findCalledTool, functionToolKey, functionToolsByKey, toolKey } from "./toolIdentity";
+import { executeClientToolSearches, registerSearchedTools } from "./toolSearch";
 import type { ApplyPatchCall, FunctionCall, ProcessedResponse, UnknownFunctionCall } from "./types";
 
 export type ToolNotFoundBehavior = "raise_error" | "return_error_to_model";
@@ -38,7 +33,7 @@ export type ResolveMissingFunctionTool = (args: {
 }) => FunctionTool<any> | null | undefined | Promise<FunctionTool<any> | null | undefined>;
 
 function failRun(message: string, data: Record<string, unknown>): never {
-  addErrorToCurrentSpan({ message, data });
+  getCurrentSpan()?.setError({ message, data });
   throw new ModelBehaviorError(message);
 }
 
@@ -61,10 +56,8 @@ export async function processModelResponse(args: {
   const functionCalls: FunctionCall[] = [];
   const unknownFunctionCalls: UnknownFunctionCall[] = [];
   const applyPatchCalls: ApplyPatchCall[] = [];
-  const functionTools = buildFunctionToolLookupMap(
-    tools.filter((tool): tool is FunctionTool<any> => tool.type === "function"),
-  );
-  const replaceableKeys = new Set(state.getToolSearchRuntimeTools(agent).map(functionToolKey));
+  const functionTools = functionToolsByKey(tools);
+  const replaceableKeys = new Set(state.getToolSearchRuntimeTools(agent).map(toolKey));
   const searchResults = await executeClientToolSearches(response, tools, state);
 
   for (const output of response.output) {
@@ -152,24 +145,24 @@ export async function processModelResponse(args: {
 /** @returns the called tool, or the name the model is told doesn't exist */
 async function resolveFunctionCall(
   toolCall: protocol.FunctionCallItem,
-  functionTools: Map<FunctionToolLookupKey, FunctionTool<any>>,
+  functionTools: Map<string, FunctionTool<any>>,
   agent: Agent<any, any>,
   options: {
     toolNotFoundBehavior: ToolNotFoundBehavior | undefined;
     resolveMissingFunctionTool: ResolveMissingFunctionTool | undefined;
   },
 ): Promise<FunctionTool<any> | string> {
-  const offered = resolveFunctionToolCall(toolCall, functionTools);
+  const offered = findCalledTool(toolCall, functionTools);
   if (offered) {
     return offered;
   }
-  const namespace = getToolCallNamespace(toolCall);
+  const { namespace } = toolCall;
   const name =
     namespace && namespace !== toolCall.name ? `${namespace}.${toolCall.name}` : toolCall.name;
   const missing = await options.resolveMissingFunctionTool?.({ name, agent, toolCall });
   if (missing?.type === "function") {
     functionTools.set(functionToolKey(missing), missing);
-    const resolved = resolveFunctionToolCall(toolCall, functionTools);
+    const resolved = findCalledTool(toolCall, functionTools);
     if (resolved) {
       return resolved;
     }

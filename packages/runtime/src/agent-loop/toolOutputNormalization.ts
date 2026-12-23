@@ -5,11 +5,8 @@ import {
   type ToolOutputImage,
   type ToolOutputText,
 } from "@openai/agents-core";
-import {
-  encodeUint8ArrayToBase64,
-  formatInlineData,
-  getInlineMediaType,
-} from "@openai/agents-core/internal";
+import { encodeUint8ArrayToBase64 } from "@openai/agents-core/utils";
+import { formatInlineData, getInlineMediaType } from "@openai/agents-core/utils/internal";
 
 type StructuredToolOutput = ToolOutputText | ToolOutputImage | ToolOutputFileContent;
 

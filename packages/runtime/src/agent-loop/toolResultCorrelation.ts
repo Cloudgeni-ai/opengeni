@@ -3,7 +3,7 @@ import {
   getToolSearchExecution,
   getToolSearchMatchKey,
   getToolSearchProviderCallId,
-} from "@openai/agents-core/internal";
+} from "@openai/agents-core/utils";
 
 const SIMPLE_TOOL_RESULT_TYPE_BY_CALL_TYPE = {
   program: "program_output",

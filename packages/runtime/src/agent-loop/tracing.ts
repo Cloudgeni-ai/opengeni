@@ -5,11 +5,13 @@ import {
   resetCurrentSpan,
   setCurrentSpan,
   type Agent,
+  type AgentSpanData,
   type Span,
+  type TaskSpanData,
   type Trace,
+  type TurnSpanData,
   type Usage,
 } from "@openai/agents-core";
-import type { AgentSpanData, TaskSpanData, TurnSpanData } from "@openai/agents-core/internal";
 
 type SpanUsage = {
   requests: number;

@@ -1,10 +1,7 @@
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import type { AgentInputItem, RunStreamEvent, RunToolApprovalItem } from "@openai/agents-core";
-import {
-  combineAbortSignals,
-  logModelAndToolActionDebug,
-  logger,
-} from "@openai/agents-core/internal";
+import { logModelAndToolActionDebug } from "@openai/agents-core/utils/internal";
+import { logger } from "./logger";
 import type { RunState } from "./runState";
 
 /** A run in progress: its events as a stream, and its state when the stream has ended. */
@@ -37,12 +34,11 @@ export class StreamedRunResult {
       this.#rejectCompleted = reject;
     });
 
-    const combined = combineAbortSignals(signal, this.#abortController.signal);
-    this.signal = combined.signal ?? this.#abortController.signal;
+    const stopReading = this.#abortController.signal;
+    this.signal = signal ? AbortSignal.any([signal, stopReading]) : stopReading;
     const onAbort = () => this.#handleAbort();
     this.#detachAbortHandler = () => {
       this.signal.removeEventListener("abort", onAbort);
-      combined.cleanup();
       this.#detachAbortHandler = () => {};
     };
     if (this.signal.aborted) {
