@@ -67,6 +67,24 @@ describe("atomic personal-resource attachment contracts", () => {
     ).toBe(false);
   });
 
+  test("a message can only renew what a chat had; a new session has nothing to renew", () => {
+    const renewal = { ...establishedAttachment, mode: "session" as const, renewal: true as const };
+    for (const schema of [SessionUserMessagePayload, SteerSessionMessageRequest]) {
+      expect(
+        schema.parse({ text: "go on", personalResourceAttachment: renewal })
+          .personalResourceAttachment,
+      ).toEqual(renewal);
+    }
+    const { expectedAuthorityEpoch: _epoch, ...forNewSession } = renewal;
+    const refused = CreateSessionRequest.safeParse({
+      initialMessage: "use my fixed resources",
+      personalResourceAttachment: forNewSession,
+    });
+    expect(refused.error?.issues.map((issue) => issue.path)).toEqual([
+      ["personalResourceAttachment", "renewal"],
+    ]);
+  });
+
   test("requires the expected epoch on every established-session surface", () => {
     const withoutEpoch = {
       mode: "session" as const,

@@ -60,6 +60,14 @@ export const PersonalResourceAttachmentIntent = /* @__PURE__ */ defineSchema(() 
       expectedAuthorityEpoch: z.number().int().positive().optional(),
       workspaceSharedAcknowledged: primitives.boolean.default(false),
       sharedOutputWarningVersion: z.literal(PERSONAL_RESOURCE_SHARED_OUTPUT_WARNING_VERSION),
+      /**
+       * An ordinary message only renews what the chat already had; nobody chose
+       * to allow anything. Ignored when the chat's Connected Machine is turned
+       * off in this workspace: the message is accepted without it, and waits.
+       * Older servers refuse the field, so send it only to one that answers
+       * `sessionMachineAccess.turnedOffHere`.
+       */
+      renewal: z.literal(true).optional(),
     })
     .strict(),
 );

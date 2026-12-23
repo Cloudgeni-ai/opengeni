@@ -357,6 +357,13 @@ export const CreateSessionRequest = /* @__PURE__ */ defineSkillContractSchema(()
             message: "new-session attachment authority epoch is derived by the server",
           });
         }
+        if (value.personalResourceAttachment?.renewal !== undefined) {
+          context.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["personalResourceAttachment", "renewal"],
+            message: "a new session has no attachment to renew",
+          });
+        }
         // Canonical user authority and child inheritance are resolved by the core
         // create resolver, which rejects user Memory without that authority.
       }),

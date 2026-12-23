@@ -13,7 +13,7 @@ export { MACHINE_ACCESS_REQUIRED_CODE };
 
 /**
  * The chat's personal machine isn't allowed for this turn: its approval is
- * missing or was used up, revoked or expired, or its owner turned it off in
+ * missing or was used up, revoked or expired, or it is turned off in
  * this workspace (the message then says that). The person who owns the machine
  * can allow it for the chat and continue. The driver error stays
  * attached as `cause` for diagnostics; the message never carries SQL.

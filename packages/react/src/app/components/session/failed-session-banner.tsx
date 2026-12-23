@@ -207,8 +207,7 @@ export function FailedSessionBanner({
     ? `${codexUsageFailure.headline} ${codexUsageFailure.resetText}`
     : machineAllow
       ? isMachineTurnedOffMessage(reason)
-        ? // Only the machine's owner is offered Allow, so it was them.
-          t("sessionAdmission.machineOffOwnerBody", { machine: machineAllow.machineName })
+        ? t("sessionAdmission.machineOffBody", { machine: machineAllow.machineName })
         : machineAccessNeededMessage(machineAllow.machineName)
       : freeModelLimit
         ? freeModelDailyLimitReason({

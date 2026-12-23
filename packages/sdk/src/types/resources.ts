@@ -58,6 +58,14 @@ export type PersonalResourceAttachmentIntent = {
   expectedAuthorityEpoch?: number | undefined;
   workspaceSharedAcknowledged?: boolean | undefined;
   sharedOutputWarningVersion: 1;
+  /**
+   * An ordinary message only renews what the chat already had; nobody chose to
+   * allow anything. Ignored when the chat's Connected Machine is turned off in
+   * this workspace: the message is accepted without it, and waits. Older
+   * servers refuse the field, so send it only to one that answers
+   * `sessionMachineAccess.turnedOffHere`.
+   */
+  renewal?: true | undefined;
 };
 
 export type PersonalResourceAttachmentSummary = {

@@ -23,17 +23,23 @@
 -- not_allowed. Messages and SQLSTATEs are unchanged because released workers
 -- match them. A turn whose move consent ended that way is refused instead of
 -- looking like a machine that is not there.
+-- accept_turn_personal_resource_attachment attaches nothing (no row) for a
+-- message that only renews its chat's permission (transaction setting
+-- opengeni.personal_resource_renewal) while the machine is off here and the
+-- chat has no newer permission, decided under that same authority row. The previous release never sets it.
 -- get_session_machine_access adds turnedOffHere: off in this workspace, and
 -- this chat has no live permission of its own.
 --
 -- The new functions are plain (SECURITY INVOKER) helpers for those definers.
 -- Called by anyone else they read no more than row security already lets that
--- caller see. Same signatures, so owners and grants are kept. The previous release keeps working, and turning a machine off
--- through it ends the chat permissions too.
+-- caller see. Same signatures, so owners and grants are kept. The previous
+-- release keeps working, and turning a machine off through it ends the chat
+-- permissions too.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
--- Whether the owner turned a personal machine off in a workspace. Callers hold
+-- Whether a personal machine is turned off in a workspace: its owner did it, or
+-- lost access to the workspace. Callers hold
 -- a scoped compute capability that lets them read grants.
 CREATE FUNCTION opengeni_private.personal_machine_turned_off_v1(
   p_account_id uuid, p_enrollment_id uuid, p_workspace_id uuid
@@ -192,7 +198,7 @@ $search_paths$;
 REVOKE ALL ON FUNCTION opengeni_private.personal_machine_turned_off_v1(uuid, uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_private.personal_machine_refusal_detail_v1(uuid, uuid, uuid) FROM PUBLIC;
 
--- One change in each of four long routines. The text must be exactly what this
+-- One change in each of five long routines (two in one). The text must be exactly what this
 -- migration expects, exactly once; the rest of each routine stays as it is.
 CREATE FUNCTION pg_temp.patch_machine_routine_2168(p_routine regprocedure, p_old text, p_new text)
 RETURNS void LANGUAGE plpgsql AS $patch$
@@ -271,8 +277,8 @@ SELECT pg_temp.patch_machine_routine_2168(
   $old$      'queuedTurnNotApprovedHere', unapproved.id IS NOT NULL,
 $old$,
   $new$      'queuedTurnNotApprovedHere', unapproved.id IS NOT NULL,
-      -- The owner turned it off in this workspace and has not allowed it for
-      -- this chat since.
+      -- Off in this workspace, and its owner has not allowed it for this chat
+      -- since.
       'turnedOffHere', opengeni_private.personal_machine_turned_off_v1(
           p_account_id, enrollment.id, p_workspace_id)
         AND NOT EXISTS (
@@ -288,6 +294,51 @@ $old$,
             AND chat_grant.authority_epoch
               BETWEEN chat.execution_authority_epoch AND chat.authority_epoch
         ),
+$new$
+);
+
+SELECT pg_temp.patch_machine_routine_2168(
+  'accept_turn_personal_resource_attachment(uuid, uuid, uuid, uuid, text, integer, boolean, integer)'::regprocedure,
+  $old$    RAISE EXCEPTION 'a nonowner cannot attach another user''s personal resource'
+      USING ERRCODE = '42501';
+  END IF;
+$old$,
+  $new$    RAISE EXCEPTION 'a nonowner cannot attach another user''s personal resource'
+      USING ERRCODE = '42501';
+  END IF;
+  -- An ordinary message must not undo turning the machine off here. Turning it
+  -- off holds this row too, so the message comes wholly before or after it.
+  IF current_setting('opengeni.personal_resource_renewal', true) = 'true' THEN
+    PERFORM authority.id
+    FROM jsonb_to_recordset(selected_resources) AS selected(resource_kind text, authority_id uuid)
+    JOIN organization_user_resource_authorities authority
+      ON authority.id = selected.authority_id AND authority.account_id = p_account_id
+    WHERE selected.resource_kind = 'connected_machine'
+    FOR UPDATE OF authority;
+    IF EXISTS (
+      SELECT 1
+      FROM jsonb_to_recordset(selected_resources)
+        AS selected(resource_kind text, resource_id uuid, authority_id uuid)
+      WHERE selected.resource_kind = 'connected_machine'
+        AND opengeni_private.personal_machine_turned_off_v1(
+          p_account_id, selected.resource_id, p_workspace_id)
+        -- The owner has allowed this chat since: renewing that adds nothing new.
+        AND NOT (p_mode = 'session' AND EXISTS (
+          SELECT 1 FROM organization_user_resource_grants chat_grant
+          WHERE chat_grant.account_id = p_account_id
+            AND chat_grant.authority_id = selected.authority_id
+            AND chat_grant.owner_organization_membership_id = member_row.id
+            AND chat_grant.workspace_id = p_workspace_id
+            AND chat_grant.session_id = p_session_id
+            AND chat_grant.action = 'connected_machine.use'
+            AND chat_grant.mode = 'session' AND chat_grant.status = 'active'
+            AND chat_grant.context = session_row.visibility
+            AND (chat_grant.expires_at IS NULL OR chat_grant.expires_at > clock_timestamp())
+            AND chat_grant.authority_epoch = session_row.authority_epoch))
+    ) THEN
+      RETURN;
+    END IF;
+  END IF;
 $new$
 );
 

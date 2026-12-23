@@ -55,7 +55,7 @@ describe("a turn whose personal machine isn't allowed", () => {
     );
   });
 
-  test("says its owner turned it off here when the database gives that cause", () => {
+  test("says it is turned off here when the database gives that cause", () => {
     const refusal = databaseRefusal(
       "42501",
       "personal machine authority is no longer live",
@@ -65,7 +65,7 @@ describe("a turn whose personal machine isn't allowed", () => {
     expect(failure.message).toBe(machineTurnedOffMessage("Studio Mac"));
     expect(agentRunFailurePayload(failure)).toEqual({
       error:
-        "Machine turned off here: its owner turned “Studio Mac” off in this workspace, so this chat can’t use it. Only they can turn it on again or allow it for this chat.",
+        "Machine turned off here: “Studio Mac” is turned off in this workspace, so this chat can’t use it. Only its owner can turn it on again or allow it for this chat.",
       code: MACHINE_ACCESS_REQUIRED_CODE,
       retryable: false,
     });

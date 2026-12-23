@@ -125,7 +125,8 @@ export function usePaneTools({
   // whose move message never landed recovers on the next ordinary Send. The
   // session's own pointer must agree, so a move the agent or another tab made
   // since the last machine poll doesn't send consent for a machine it left.
-  // Off in this workspace, only an explicit Allow sends it (renewedMachineConsent).
+  // Never an ordinary message while it is off in this workspace; an explicit
+  // Allow sends it as it is (renewedMachineConsent).
   const runsOnActiveMachineConsent =
     runsOn.activeMachine &&
     isPersonalMachine(runsOn.activeMachine) &&

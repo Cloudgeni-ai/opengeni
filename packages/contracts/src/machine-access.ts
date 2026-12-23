@@ -21,14 +21,16 @@ export function machineAccessNeededMessage(machineName?: string | null): string 
 const MACHINE_TURNED_OFF_PREFIX = "Machine turned off here:";
 
 /**
- * The same refusal when its cause is known: the owner turned the machine off
- * in this workspace, which also ended what single chats there were allowed.
+ * The same refusal when its cause is known: the machine is turned off in this
+ * workspace, which also ended what single chats there were allowed. It doesn't
+ * say who did it: usually its owner, but losing access to the workspace does
+ * the same.
  */
 export function machineTurnedOffMessage(machineName?: string | null): string {
   const name = machineName?.trim();
   return (
-    `${MACHINE_TURNED_OFF_PREFIX} its owner turned ${name ? `“${name}”` : "this chat’s machine"} off in this workspace, so this chat can’t use it. ` +
-    "Only they can turn it on again or allow it for this chat."
+    `${MACHINE_TURNED_OFF_PREFIX} ${name ? `“${name}”` : "this chat’s machine"} is turned off in this workspace, so this chat can’t use it. ` +
+    "Only its owner can turn it on again or allow it for this chat."
   );
 }
 

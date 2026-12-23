@@ -20,6 +20,7 @@ import {
   confirmDrainCold,
   createDb,
   createOrganizationInvitation,
+  createRig,
   createSession,
   ensureManagedAccessForUser,
   getSandbox,
@@ -209,6 +210,7 @@ async function submitAs(
   text: string,
   delivery: "send" | "steer" = "send",
   mode: "once" | "session" | "always" = "session",
+  renewal = false,
 ) {
   const [authority] =
     await shared.admin`select authority_epoch from sessions where id = ${sessionId}`;
@@ -233,6 +235,7 @@ async function submitAs(
                 expectedAuthorityEpoch: Number(authority!.authority_epoch),
                 workspaceSharedAcknowledged: true,
                 sharedOutputWarningVersion: 1 as const,
+                ...(renewal ? { renewal: true as const } : {}),
               },
             }
           : {}),
@@ -240,6 +243,10 @@ async function submitAs(
     ),
   );
 }
+
+/** The owner's ordinary message in the app: it renews what the chat had. */
+const submitRenewal = (f: Fixture, sessionId: string, text: string) =>
+  submitAs(f, sessionId, f.owner, text, "send", "session", true);
 
 /**
  * The owner's message without a turn-bound approval for any machine, like an
@@ -2063,6 +2070,98 @@ describe("turning a personal machine off in a workspace", () => {
     await allowChat(f, session.id);
     await revoke(everyone.grantId);
     expect((await chatGrants(f)).map((each) => each.status)).toEqual(["revoked", "active"]);
+  }, 120_000);
+
+  test("an ordinary message renews the chat's permission, but never undoes off", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    // Never turned off: a chat whose first consent was lost recovers with it.
+    expect((await submitRenewal(f, session.id, "One")).turn.personalResources).toMatchObject({
+      mode: "session",
+      resourceKinds: ["connected_machine"],
+    });
+    const running = await claimTurn(f.workspaceId, session.id);
+    expect(await use(f, session.id, attemptOf(running))).toMatchObject({ id: f.enrollmentId });
+    await turnOffHere(f, f.enrollmentId);
+    await completeTurn(f.workspaceId, session.id, running);
+
+    // Accepted without it, so it waits like any message without permission.
+    const waiting = await submitRenewal(f, session.id, "Two");
+    expect(waiting.turn.personalResources ?? null).toBeNull();
+    expect(
+      await shared.admin`select id from session_events
+        where turn_id = ${waiting.turn.id} and type = 'session.personal_resources.attached'`,
+    ).toHaveLength(0);
+    expect((await chatGrants(f)).map((grant) => grant.status)).toEqual(["revoked"]);
+    expect(await access(f, session.id)).toMatchObject({ turnedOffHere: true });
+    expect(await rejectedClaimCause(f.workspaceId, session.id)).toMatchObject(needsPermission);
+
+    // Allowing the chat starts it, and later ordinary messages keep working.
+    await allowChat(f, session.id);
+    await release(f, session.id);
+    await completeTurn(f.workspaceId, session.id, await claimTurn(f.workspaceId, session.id));
+    await submitRenewal(f, session.id, "Three");
+    const third = await claimTurn(f.workspaceId, session.id);
+    expect(await use(f, session.id, attemptOf(third))).toMatchObject({ id: f.enrollmentId });
+    expect((await chatGrants(f)).map((grant) => grant.status)).toEqual(["revoked", "active"]);
+  }, 120_000);
+
+  test("after Allow, an ordinary message attaches the machine and the owner's own Rig again", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    const rig = await createRig(client.db, {
+      accountId: f.accountId,
+      workspaceId: f.workspaceId,
+      scope: "user",
+      subjectId: f.owner,
+      name: "My rig",
+      createdBy: f.owner,
+    });
+    await shared.admin`update sessions set rig_id = ${rig.id},
+      rig_version_id = (select id from rig_versions where rig_id = ${rig.id} and active)
+      where id = ${session.id}`;
+    expect((await submitRenewal(f, session.id, "One")).turn.personalResources).toMatchObject({
+      resourceKinds: ["connected_machine", "rig"],
+    });
+    await completeTurn(f.workspaceId, session.id, await claimTurn(f.workspaceId, session.id));
+    await turnOffHere(f, f.enrollmentId);
+
+    await allowChat(f, session.id);
+    expect((await submitRenewal(f, session.id, "Two")).turn.personalResources).toMatchObject({
+      resourceKinds: ["connected_machine", "rig"],
+    });
+    const second = await claimTurn(f.workspaceId, session.id);
+    expect(await use(f, session.id, attemptOf(second))).toMatchObject({ id: f.enrollmentId });
+    // The same permission, renewed; no second one.
+    expect((await chatGrants(f)).map((grant) => grant.status)).toEqual(["revoked", "active"]);
+  }, 120_000);
+
+  test("racing an ordinary message: it never leaves a permission behind", async () => {
+    for (const offFirst of [true, false]) {
+      const f = await fixture();
+      const session = await chatOnOwnersMachine(f);
+      const standing = await turnOnHere(f, f.enrollmentId, "user_private");
+      const authorityId = await machineAuthorityId(f.enrollmentId);
+      const off = () =>
+        revokeSelfUserResourceGrant(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          subjectId: f.owner,
+          grantId: standing.grantId,
+        });
+      const renew = () => submitRenewal(f, session.id, "Build it");
+      const before = await deadlockCount(shared.admin);
+      const [first, second] = await raceBehindRowLock(shared.admin, {
+        hold: async (holder) =>
+          await holder`select 1 from organization_user_resource_authorities
+            where id = ${authorityId} for update`,
+        first: offFirst ? off : renew,
+        second: offFirst ? renew : off,
+      });
+      expect([first.ok, second.ok]).toEqual([true, true]);
+      expect(await deadlockCount(shared.admin)).toBe(before);
+      expect((await chatGrants(f)).map((each) => each.status)).toEqual(offFirst ? [] : ["revoked"]);
+    }
   }, 120_000);
 
   test("racing a chat's permission: before it, it ends; after it, it is a new one", async () => {

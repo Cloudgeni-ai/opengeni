@@ -124,7 +124,7 @@ const STATES: {
   },
   {
     part: "machine-off-owner",
-    label: "You turned your machine off in this workspace",
+    label: "Your machine is turned off in this workspace",
     session: blocked("personal_resource_grant_required"),
     access: access({
       queuedTurnNotApprovedHere: false,
@@ -135,7 +135,7 @@ const STATES: {
   },
   {
     part: "machine-off-member",
-    label: "Its owner turned the machine off in this workspace",
+    label: "Someone else's machine is turned off in this workspace",
     session: blocked("personal_resource_grant_required"),
     access: access({
       isOwner: false,

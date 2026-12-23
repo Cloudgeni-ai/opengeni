@@ -50,8 +50,8 @@ export function isPersonalMachineAccessRefusal(error: unknown): boolean {
 }
 
 /**
- * Whether a personal-machine refusal happened because the owner turned the
- * machine off in this workspace. The database names that cause in DETAIL
+ * Whether a personal-machine refusal happened because the machine is turned
+ * off in this workspace. The database names that cause in DETAIL
  * (`personal_machine_refusal_detail_v1`, migration 2168); an older database
  * names none.
  */

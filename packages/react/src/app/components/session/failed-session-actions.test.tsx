@@ -1271,7 +1271,7 @@ test("a chat its owner's machine isn't allowed for offers Allow in place of Retr
   await act(async () => root?.unmount());
   document.body.replaceChildren();
 
-  // Turned off by the person viewing: it says so, and Allow is still there.
+  // Turned off in this workspace: it says so, and Allow is still there.
   const turnedOff = await render(
     <FailedSessionBanner
       failure={{ ...machineFailure, reason: machineTurnedOffMessage("studio-mac") }}
@@ -1280,7 +1280,7 @@ test("a chat its owner's machine isn't allowed for offers Allow in place of Retr
     />,
   );
   expect(turnedOff.querySelector('[data-testid="failed-session-banner"] span')!.textContent).toBe(
-    "You turned “Studio Mac” off in this workspace, so this chat can’t use it.",
+    "“Studio Mac” is turned off in this workspace, so this chat can’t use it.",
   );
   expect(turnedOff.querySelector("button")!.textContent).toBe("Allow for this chat");
 });

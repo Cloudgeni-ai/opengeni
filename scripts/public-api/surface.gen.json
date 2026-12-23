@@ -29512,6 +29512,7 @@
         "$": "object",
         "$.expectedAuthorityEpoch": "integer?",
         "$.mode": "ref(UserResourceGrantMode)!",
+        "$.renewal": "const?=[\"true\"]",
         "$.sharedOutputWarningVersion": "const!=[\"1\"]",
         "$.workspaceSharedAcknowledged": "boolean?"
       }

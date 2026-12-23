@@ -229,7 +229,7 @@ export function machineAuthorityFailureLog(error: unknown): string {
 }
 
 /** The model sees a failed authority check as tool text. A refusal to use the
- * machine says so in plain words (and that its owner turned it off here, when
+ * machine says so in plain words (and that it is turned off here, when
  * that is why); any other failure is rethrown unchanged. Either way the reason
  * is logged and the driver error stays attached as `cause`. */
 async function resolvePersonalMachineConnectionWithDiagnostics(

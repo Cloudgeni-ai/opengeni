@@ -67,7 +67,6 @@ export function usePaneSending({
   // Send's guard; whether the model choice can run is worked out below from
   // the composer's own policy (see useSessionSendGate).
   const sendGate = useSessionSendGate();
-  const renewedConsent = renewedMachineConsent(runsOnActiveMachineConsent, machineAccess);
   const workspace =
     context.workspaces.find((candidate) => candidate.id === props.session.workspaceId) ?? null;
   const loadSkillReview = useCallback(
@@ -108,6 +107,10 @@ export function usePaneSending({
     personalWorkspaceTarget: isPersonalWorkspace(workspace, context.managedSelfContext),
     onReloadSession: props.onReloadSession,
   });
+  const renewedConsent = renewedMachineConsent(
+    personalAttachment.intent ?? runsOnActiveMachineConsent,
+    machineAccess,
+  );
   const sendState: SessionSendState = {
     uploadPending: attachments.hasUnresolved,
     repositoryError: repositories.error,
@@ -155,11 +158,7 @@ export function usePaneSending({
           ? [context.personalGitHubAuthority]
           : []),
       ],
-      ...(personalAttachment.intent
-        ? { personalResourceAttachment: personalAttachment.intent }
-        : renewedConsent
-          ? { personalResourceAttachment: renewedConsent }
-          : {}),
+      ...(renewedConsent ? { personalResourceAttachment: renewedConsent } : {}),
     }),
     sendBlocked: () => composerSendBlocker() !== null,
     effectiveControl: props.queue.effectiveControl ?? props.session.effectiveControl,

@@ -332,8 +332,8 @@ const ASK_TO_ALLOW_MACHINE =
  * owner, authority or enrollment row is not current. The check right before
  * the machine is used (`assert_session_attempt_personal_machine`) can still
  * find this turn's approval used up, revoked or expired; that is
- * `machine_access_required`, named after the machine when known. When the owner
- * turned the machine off in this workspace, either says so. Anything else
+ * `machine_access_required`, named after the machine when known. When the
+ * machine is turned off in this workspace, either says so. Anything else
  * is a real failure and stays an error. The raw database error is never shown.
  */
 export function personalMachineRefusal(

@@ -2319,7 +2319,7 @@ there, for private and shared chats; turning it off revokes it, including in
 the Personal workspace. Off also ends what single chats there were allowed
 (migration 2168): a "this chat" permission, an unused or running "once", and a
 turn its owner had moved onto the machine. Work under way loses the machine at
-its next step, and the agent is told that the owner turned it off. The switch
+its next step, and the agent is told that it is turned off here. The switch
 first says how many chats use the machine and how many are working on it.
 Turning it on again gives no chat its own permission back, while allowing one
 chat after "off" is a new permission and works. Until then the owner's next

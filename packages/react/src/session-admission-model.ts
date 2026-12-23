@@ -305,8 +305,8 @@ export function sessionAdmissionShowsMachineAccess(
  * Words for a saved message waiting for approval to use the chat's personal
  * machine. The owner gets "Allow for this chat", which starts it right away
  * (or when a paused chat is resumed); everyone else learns who can allow it
- * and that it then starts by itself. When the owner turned the machine off in
- * this workspace, the notice says that instead.
+ * and that it then starts by itself. When the machine is turned off in this
+ * workspace, the notice says that instead.
  */
 export function sessionAdmissionMachineAccessCopy(
   t: OpenGeniText,
@@ -339,7 +339,7 @@ export function sessionAdmissionMachineAccessCopy(
     return {
       title,
       body: access.turnedOffHere
-        ? t("sessionAdmission.machineOffOwnerBody", { machine })
+        ? t("sessionAdmission.machineOffBody", { machine })
         : t("sessionAdmission.machineAccessBody", { machine }),
       next: options.shared ? `${next} ${t("sessionAdmission.machineAccessSharedNote")}` : next,
       action: canAllowHere ? t("sessionAdmission.allowForThisChat") : null,
@@ -349,7 +349,7 @@ export function sessionAdmissionMachineAccessCopy(
   return {
     title,
     body: access.turnedOffHere
-      ? t("sessionAdmission.machineOffOthersBody", { owner, machine })
+      ? t("sessionAdmission.machineOffBody", { machine })
       : t("sessionAdmission.machineAccessOthersBody", { owner, machine }),
     next: t("sessionAdmission.machineAccessOthersNext", { owner }),
     action: null,

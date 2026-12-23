@@ -236,25 +236,25 @@ describe("session admission notice", () => {
     queuedTurnBlocked: false,
   };
 
-  test("a machine its owner turned off here says who did, and still offers Allow", async () => {
+  test("a machine turned off here says so, and still offers Allow", async () => {
     await render({
       machineAccess: { ...ownMachine, turnedOffHere: true },
       onAllowMachine: async () => {},
     });
     expect(container.textContent).toContain("Machine turned off");
-    expect(container.textContent).toContain("You turned “My machine” off in this workspace");
+    expect(container.textContent).toContain("“My machine” is turned off in this workspace");
     expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
       "Allow for this chat",
     ]);
   });
 
-  test("someone else reads that the owner turned it off, with no button", async () => {
+  test("someone else reads that it is turned off and who can allow it, with no button", async () => {
     await render({
       session: session("personal_resource_grant_required"),
       machineAccess: { ...ownMachine, isOwner: false, turnedOffHere: true },
       onAllowMachine: async () => {},
     });
-    expect(container.textContent).toContain("Sam turned “My machine” off in this workspace");
+    expect(container.textContent).toContain("“My machine” is turned off in this workspace");
     expect(container.textContent).toContain("Only Sam can allow it.");
     expect(container.querySelector("button")).toBeNull();
   });

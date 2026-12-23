@@ -5,8 +5,14 @@ test("an ordinary message renews the machine's consent, but never undoes turning
   const consent = personalMachineUseIntent({ visibility: "workspace", authorityEpoch: 3 });
   expect(consent).toBeDefined();
   expect(renewedMachineConsent(consent, null)).toBe(consent!);
-  // A server that doesn't say, and one that says it is on.
+  // An older server doesn't say, and refuses the mark.
   expect(renewedMachineConsent(consent, {})).toBe(consent!);
-  expect(renewedMachineConsent(consent, { turnedOffHere: false })).toBe(consent!);
-  expect(renewedMachineConsent(consent, { turnedOffHere: true })).toBeUndefined();
+  // Off or not: the list may be older than the switch, so the server decides.
+  for (const turnedOffHere of [false, true]) {
+    expect(renewedMachineConsent(consent, { turnedOffHere })).toEqual({
+      ...consent!,
+      renewal: true,
+    });
+  }
+  expect(renewedMachineConsent(undefined, { turnedOffHere: false })).toBeUndefined();
 });

@@ -788,6 +788,10 @@ export async function initializeSessionStartAtomically(
                     expectedAuthorityEpoch: session.authorityEpoch,
                   },
                 });
+          // Creating a session refuses a renewal, the only case without one.
+          if (!acceptedPersonalResources) {
+            throw new Error("a new session has no personal-resource attachment to renew");
+          }
           turn = {
             ...turn,
             personalResourceAttachmentSummary: acceptedPersonalResources.summary,

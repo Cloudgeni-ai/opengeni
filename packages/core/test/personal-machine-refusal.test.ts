@@ -81,7 +81,7 @@ describe("an agent's move onto a personal machine its turn may no longer use", (
     ).toBe("personal_machine_not_permitted");
   });
 
-  test("a machine its owner turned off in this workspace says that, and who can change it", () => {
+  test("a machine turned off in this workspace says that, and who can change it", () => {
     const off = "turned_off_in_workspace";
     const running = personalMachineRefusal(
       databaseRefusal(
@@ -94,7 +94,9 @@ describe("an agent's move onto a personal machine its turn may no longer use", (
     );
     expect(running?.code).toBe("machine_access_required");
     expect(running?.reason).toStartWith(machineTurnedOffMessage("Studio Mac"));
-    expect(running?.reason).toContain("Only they can turn it on again or allow it for this chat.");
+    expect(running?.reason).toContain(
+      "Only its owner can turn it on again or allow it for this chat.",
+    );
 
     const moving = databaseRefusal(
       "authorize_session_attempt_personal_machine",
