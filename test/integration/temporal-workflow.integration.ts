@@ -3339,6 +3339,86 @@ describe("Temporal workflow integration", () => {
   );
 
   test(
+    "a step that fails for good leaves the rest of its background workflow running",
+    async () => {
+      const cases = [
+        {
+          workflowType: "fileUploadReaperWorkflow",
+          args: [],
+          failing: "maintainRetainedScreenshots",
+          expected: [
+            "reapExpiredFileUploads",
+            "maintainRetainedScreenshots",
+            "maintainBrowserStateArtifacts",
+            "recoverVideoGenerationWorkflows",
+            "recoverSessionTitleWorkflows",
+            "recoverRecordingWorkflows",
+            "applyRecordingRetention",
+            "reconcileRecentModelCallFacts",
+            "recordRecentTurnTimingProfiles",
+            "sweepUnusedNangoConnections",
+          ],
+        },
+        {
+          workflowType: "sessionStorageMaintenanceWorkflow",
+          args: [],
+          failing: "maintainSessionStorage",
+          expected: ["maintainSessionStorage", "archiveIdleSessions"],
+        },
+        {
+          workflowType: "orgAgentPublishMoveWorkflow",
+          args: [{ accountId: crypto.randomUUID(), operationId: crypto.randomUUID() }],
+          failing: "beginOrgAgentPublishMove",
+          expected: ["beginOrgAgentPublishMove", "finishOrgAgentPublishMove"],
+        },
+      ];
+      const calls: Array<{ name: string; input: unknown }> = [];
+      const failing = new Set(cases.map((item) => item.failing));
+      const taskQueue = `failed-step-${crypto.randomUUID()}`;
+      const worker = await jobWorker(nativeConnection, taskQueue, {
+        runAgentTurn: async () => ({ status: "idle" }),
+        ...Object.fromEntries(
+          cases
+            .flatMap((item) => item.expected)
+            .map((name) => [
+              name,
+              async (input: unknown) => {
+                calls.push({ name, input });
+                if (failing.has(name)) throw ApplicationFailure.nonRetryable(`${name} is broken`);
+              },
+            ]),
+        ),
+      });
+      const run = worker.run();
+      try {
+        for (const item of cases) {
+          calls.length = 0;
+          const handle = await sessionClient(connection).workflow.start(item.workflowType, {
+            taskQueue,
+            workflowId: `failed-step-${crypto.randomUUID()}`,
+            args: item.args,
+          });
+          // The run still ends failed, so the failure stays visible.
+          const failure = await resultWithin(handle, 20_000).then(
+            () => undefined,
+            (error: Error) => error,
+          );
+          expect(failure).toBeInstanceOf(Error);
+          expect(failure!.message).not.toContain("still waiting");
+          expect(calls.map((call) => call.name)).toEqual(item.expected);
+          if (item.workflowType === "orgAgentPublishMoveWorkflow") {
+            expect(calls.at(-1)!.input).toMatchObject({ status: "failed", remainingDeferred: 0 });
+          }
+        }
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
+  test(
     "scheduled task fire workflow delegates one durable dispatch activity",
     async () => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;

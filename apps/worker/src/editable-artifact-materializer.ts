@@ -561,7 +561,12 @@ export class EditableArtifactMaterializer {
           signal: combined.signal,
         });
       } catch (error) {
-        if (error instanceof BoundedObjectReadError) {
+        // Storage that could not be read says nothing about the output: retry.
+        if (
+          error instanceof BoundedObjectReadError &&
+          error.code !== "backend_failure" &&
+          error.code !== "aborted"
+        ) {
           throw new EditableArtifactMaterializerPermanentError("output_verification_failed");
         }
         throw error;

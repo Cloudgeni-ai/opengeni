@@ -32,6 +32,12 @@ export type ConnectorActionToolCall = {
    * after that rejection.
    */
   deliversDecline?: true;
+  /**
+   * The round of the mid-call question whose answer this execution carries
+   * (MCP elicitation). A later attempt resumes such a call, so the ledger
+   * records it even where a default Allow keeps no record.
+   */
+  answersInputRound?: number;
 };
 
 /** An agent's Can use rule that made a connector call ask or blocked it. */
