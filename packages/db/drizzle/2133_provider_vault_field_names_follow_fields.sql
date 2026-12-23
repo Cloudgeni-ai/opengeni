@@ -224,8 +224,10 @@ BEGIN
       -- adapters cut a long title at 120, maybe through a number of its own:
       -- what is left of that one goes.
       IF pg_catalog.length(raw_name) > 112 THEN
-        raw_name := pg_catalog.regexp_replace(raw_name, '( \([0-9]*)? *( \([0-9]{1,5}\))$', '\2');
-        raw_name := pg_catalog.regexp_replace(raw_name, ' \([0-9]*$', '');
+        IF pg_catalog.length(raw_name) >= 119 THEN
+          raw_name := pg_catalog.regexp_replace(raw_name, '( \([0-9]*)? *( \([0-9]{1,5}\))$', '\2');
+          raw_name := pg_catalog.regexp_replace(raw_name, ' \([0-9]*$', '');
+        END IF;
         number_text := coalesce(pg_catalog.substring(raw_name, '(?: \([0-9]{1,5}\)){1,4}$'), '');
         field_name := pg_catalog.left(opengeni_private.vault_sanitize_legacy_name(
           pg_catalog.left(raw_name, pg_catalog.length(raw_name) - pg_catalog.length(number_text))),
@@ -238,7 +240,7 @@ BEGIN
       suffix := 1;
       WHILE vault_name_key(candidate) = ANY (in_keys) LOOP
         suffix := suffix + 1;
-        candidate := pg_catalog.left(field_name, 120 - pg_catalog.length(' (' || suffix || ')'))
+        candidate := pg_catalog.rtrim(pg_catalog.left(field_name, 120 - pg_catalog.length(' (' || suffix || ')')))
           || ' (' || suffix || ')';
       END LOOP;
       in_names := in_names || candidate;
@@ -281,16 +283,17 @@ BEGIN
     ex_stems := ARRAY(SELECT pg_catalog.regexp_replace(mirrored.key, '( \([0-9]+\))+$', '')
       FROM pg_catalog.unnest(ex_keys) WITH ORDINALITY AS mirrored(key, ordinal)
       ORDER BY mirrored.ordinal);
-    -- A long name can be cut through a number of its own, here or by an
-    -- earlier sync, with another number after that: what is left of it goes.
+    -- A long name can be cut anywhere in its own numbers, here or by an
+    -- earlier sync, with another number after that: whole numbers, parts of
+    -- one and spaces at its end all go.
     FOR i IN 1 .. field_count LOOP
       IF pg_catalog.length(in_stems[i]) >= 111 THEN
-        in_stems[i] := pg_catalog.regexp_replace(in_stems[i], '( \([0-9]+\))* \([0-9]*$', '');
+        in_stems[i] := pg_catalog.regexp_replace(in_stems[i], '( +(\([0-9]*\)?)?)+$', '');
       END IF;
     END LOOP;
     FOR j IN 1 .. pg_catalog.cardinality(ex_stems) LOOP
       IF pg_catalog.length(ex_stems[j]) >= 111 THEN
-        ex_stems[j] := pg_catalog.regexp_replace(ex_stems[j], '( \([0-9]+\))* \([0-9]*$', '');
+        ex_stems[j] := pg_catalog.regexp_replace(ex_stems[j], '( +(\([0-9]*\)?)?)+$', '');
       END IF;
     END LOOP;
     ex_taken := pg_catalog.array_fill(false, ARRAY[pg_catalog.cardinality(ex_ids)]);
@@ -382,7 +385,7 @@ BEGIN
           END LOOP;
           LOOP
             next_number := next_number + 1;
-            candidate := pg_catalog.left(in_bases[i], 120 - pg_catalog.length(' (' || next_number || ')'))
+            candidate := pg_catalog.rtrim(pg_catalog.left(in_bases[i], 120 - pg_catalog.length(' (' || next_number || ')')))
               || ' (' || next_number || ')';
             EXIT WHEN NOT (vault_name_key(candidate) = ANY (claimed));
           END LOOP;

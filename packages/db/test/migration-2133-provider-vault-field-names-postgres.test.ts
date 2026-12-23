@@ -391,33 +391,47 @@ test("long titles cut through their own number keep their names as fields are ad
   if (!client) return;
   const namesOf = (rows: (string | undefined)[][]): Record<string, string> =>
     Object.fromEntries(rows.map(([name, ref]) => [ref!, name!]));
-  for (const number of [" (2024)", " (12)", " (12) (2024)"]) {
-    for (const length of [106, 108, 110, 111, 112, 113, 114, 116]) {
-      const { sync, names } = await linkedVault();
-      const label = ("x".repeat(length) + number).slice(0, 120);
-      // As the adapters number them: by position, cut before the number.
-      const list = (...ids: string[]) =>
-        sync([
-          item(
-            "door",
-            "Door",
-            ids.map((id, index) =>
-              field(id, index === 0 ? label : `${label.slice(0, 116)} (${index + 1})`),
-            ),
-          ),
-        ]);
-      await list("fa", "fb");
-      await list("fc", "fa", "fb");
-      const three = namesOf((await names()).door!);
-      expect(new Set(Object.values(three)).size).toBe(3);
-      await list("fd", "fb", "fc", "fa");
-      const four = namesOf((await names()).door!);
-      expect(four, label).toEqual({ ...three, fd: four.fd! });
-      await list("fc", "fd", "fb");
-      const { fa: _deleted, ...rest } = four;
-      expect(namesOf((await names()).door!), label).toEqual(rest);
-    }
-  }
+  // As the adapters' uniqueName: by position, cut before the number, untrimmed.
+  const listed = (title: string, ids: string[]) => {
+    const label = title.slice(0, 120).trim();
+    const taken = new Set<string>();
+    return ids.map((id) => {
+      let name = label;
+      for (let n = 2; taken.has(name.toLowerCase()); n += 1) {
+        const suffix = ` (${n})`;
+        name = `${label.slice(0, 120 - suffix.length)}${suffix}`;
+      }
+      taken.add(name.toLowerCase());
+      return field(id, name);
+    });
+  };
+  const endings = [
+    " (2024)",
+    " (12)",
+    " (1) (2)",
+    " (12) (3)",
+    " (2024) (2)",
+    " (1) (2) (3)",
+    " (20",
+  ];
+  const lengths = [105, 106, 108, 110, 111, 112, 113, 114, 116];
+  const { sync: syncAll, names: allNames } = await linkedVault();
+  const titles = endings.flatMap((ending) => lengths.map((n) => "x".repeat(n) + ending));
+  const syncTitles = async (...ids: string[]) => {
+    await syncAll(titles.map((title, t) => item(`door-${t}`, `Door ${t}`, listed(title, ids))));
+    const stored = await allNames();
+    return titles.map((_, t) => namesOf(stored[`door-${t}`]!));
+  };
+  await syncTitles("fa", "fb");
+  const three = await syncTitles("fc", "fa", "fb");
+  const four = await syncTitles("fd", "fb", "fc", "fa");
+  const left = await syncTitles("fc", "fd", "fb");
+  titles.forEach((title, t) => {
+    expect(new Set(Object.values(four[t]!)).size, title).toBe(4);
+    expect(four[t]!, title).toEqual({ ...three[t]!, fd: four[t]!.fd! });
+    const { fa: _deleted, ...rest } = four[t]!;
+    expect(left[t]!, title).toEqual(rest);
+  });
   // Different titles that the cut makes the same.
   const { sync, names } = await linkedVault();
   const one = field("f1", `${"x".repeat(112)}a (2024)`);
