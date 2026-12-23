@@ -291,6 +291,15 @@ external identity record, never from the session creator. No known human means
 fields are unchanged. These fields are informational identity, never
 authorization: authorize users and tools with the authenticated connection.
 
+A chat can go on after its person lost access to the workspace, for example to
+finish a goal. Such a request is for nobody: `initiatingHumanSubjectId` and
+`initiatingHuman` are null, and wherever the person would be named, in
+`initiator` and in the `via` chain below, it says
+`{ "kind": "service", "subjectId": "person-left" }`, without their label.
+Answer with workspace credentials as for any service turn. A loss during a turn
+counts from the next renewal. The host's `runCredentials` and `gitCredentials`
+ports get the same.
+
 `initiatorContext` carries the **exact accepted turn's frozen provenance**, not
 the session creator, latest human, or mutable session metadata. Its `kind` is
 `human`, `service`, or `agent` (the newest frozen `via` hop is an agent
@@ -312,6 +321,13 @@ newest hops, up to 32, with `viaTruncated: true` when clipped. Coalesced interna
 turns carry their own batch's `context.updateIds`, never a sender's older batch.
 Retries and renewals retain the same accepted facts. No historical missing
 service provenance is reconstructed from current session state.
+
+Usage records (`usage_events`) copy the accepted context of the session or turn
+they name, in at most 4096 bytes. A larger context stays whole on the session or
+turn; its usage record keeps the initiator, its label, the credential
+restriction, the first hop and as many of the newest hops as fit, without the
+hops' own contexts or `updateIds`, and is marked `contextTruncated: true` (and
+`viaTruncated: true` when hops are missing).
 
 These fields grant **nothing** and do not replace `initiatingHuman`, the delegated
 grant subject, permissions, or Opengeni's existing authorization checks. A host

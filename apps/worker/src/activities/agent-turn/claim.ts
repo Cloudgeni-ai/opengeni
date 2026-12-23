@@ -488,18 +488,14 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         }),
     );
   });
-  const policyRead =
+  // A policy frozen at acceptance never changes while the attempt that claimed
+  // the turn owns it, and the claim returned the turn's row from the
+  // transaction that took ownership. Only a turn accepted without one has
+  // something to freeze here. Every later write still checks the ownership.
+  const acceptedPolicy =
     claimedPolicy.kind === "valid"
-      ? installOrReadTurnExecutionPolicyForAttempt(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: turn.id,
-          executionGeneration: turn.executionGeneration,
-          attemptId: input.attemptId,
-          policyForAbsent: claimedPolicy.policy,
-        })
-      : Promise.resolve(null);
+      ? { accepted: true as const, policy: claimedPolicy.policy }
+      : null;
   const acceptedPolicyExpectation = {
     modelId: turn.model,
     reasoningEffort: turn.reasoningEffort,
@@ -543,26 +539,24 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   // otherwise (a legacy policy install, a failure while deriving them) the
   // check runs there as before. A serving revision re-derives both, so with
   // failover on admission keeps its usual place.
-  const earlyRunAdmission =
-    claimedPolicy.kind === "valid"
-      ? Promise.all([providerRead, policyRead, triggerRead]).then(
-          async ([providerSettings, policy, trigger]) => {
-            if (!providerSettings || !policy?.accepted || !trigger) return null;
-            if (providerSettings.subscriptionCrossProviderFailoverEnabled) return null;
-            const accepted = acceptedTurnSettings(providerSettings, policy.policy);
-            const verified = assertTurnExecutionPolicyMatchesConfigV1(
-              accepted,
-              policy.policy,
-              acceptedPolicyExpectation,
-            );
-            const allowed = await checkRunAllowed(accepted, verified).then(
-              (value) => ({ ok: true as const, value }),
-              (error: unknown) => ({ ok: false as const, error }),
-            );
-            return { providerSettings, policy, settings: accepted, verified, allowed };
-          },
-        )
-      : Promise.resolve(null);
+  const earlyRunAdmission = acceptedPolicy
+    ? Promise.all([providerRead, triggerRead]).then(async ([providerSettings, trigger]) => {
+        const policy = acceptedPolicy;
+        if (!providerSettings || !trigger) return null;
+        if (providerSettings.subscriptionCrossProviderFailoverEnabled) return null;
+        const accepted = acceptedTurnSettings(providerSettings, policy.policy);
+        const verified = assertTurnExecutionPolicyMatchesConfigV1(
+          accepted,
+          policy.policy,
+          acceptedPolicyExpectation,
+        );
+        const allowed = await checkRunAllowed(accepted, verified).then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+        return { providerSettings, policy, settings: accepted, verified, allowed };
+      })
+    : Promise.resolve(null);
   void earlyRunAdmission.catch(() => undefined);
   const resumeReads = triggerRead.then(async (event) => {
     if (!event) return null;
@@ -581,26 +575,23 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     return { humanInputResume, interactionInterventionResume };
   });
   // The capability settings reach the claim only through provider settings.
-  const [loadedSession, , preparedPolicy, trigger, providerSettingsRead, resumeRead, earlyRead] =
+  const [loadedSession, , trigger, providerSettingsRead, resumeRead, earlyRead] =
     await Promise.allSettled([
       sessionRead,
       capabilitiesRead,
-      policyRead,
       triggerRead,
       providerRead,
       resumeReads,
       // A stop or shutdown stops waiting for it, as at its usual place.
       waitForTurnOperation(earlyRunAdmission, cancellationSignal, undefined),
       providerInputsRead,
-    ]).then(([session, capabilities, policy, triggerEvent, provider, resumes, early]) => {
+    ]).then(([session, capabilities, triggerEvent, provider, resumes, early]) => {
       if (session.status === "rejected") throw session.reason;
       if (capabilities.status === "rejected") throw capabilities.reason;
-      if (policy.status === "rejected") throw policy.reason;
       if (triggerEvent.status === "rejected") throw triggerEvent.reason;
       return [
         session.value,
         capabilities.value,
-        policy.value,
         triggerEvent.value,
         provider,
         resumes,
@@ -634,7 +625,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     ? { ...candidatePolicy, credentialRestriction }
     : candidatePolicy;
   const installedPolicy =
-    preparedPolicy ??
+    acceptedPolicy ??
     (await installOrReadTurnExecutionPolicyForAttempt(db, {
       accountId: input.accountId,
       workspaceId: input.workspaceId,

@@ -18,7 +18,6 @@ import {
   disconnectSubscriptionCoreCodexConnection,
   reserveSubscriptionCoreCodexRequest,
   settleSubscriptionCoreCodexRequest,
-  reserveSubscriptionCoreCodexTurnCredentialRequest,
   settleSubscriptionCoreCodexTurnCredentialRequest,
   reserveSubscriptionCoreCodexOperationRequest,
   settleSubscriptionCoreCodexOperationRequest,
@@ -64,6 +63,8 @@ import {
   SUBSCRIPTION_CORE_NEUTRAL_OWNER_ROUTINES,
   SUBSCRIPTION_CORE_PRECURSOR_OWNER_ROUTINES,
 } from "../src/runtime-posture/subscription-objects";
+import { SUBSCRIPTION_CORE_CODEX } from "../src/subscription-core-codex-adapter";
+import { subscriptionCoreRequests } from "../src/subscription-core/requests";
 
 setDefaultTimeout(180_000);
 const realDb = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
@@ -71,6 +72,8 @@ let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;
 const key = Buffer.alloc(32, 53);
 const MODEL = "codex/gpt-5.5";
+const { reserveSubscriptionCoreTurnCredentialRequest } =
+  subscriptionCoreRequests(SUBSCRIPTION_CORE_CODEX);
 
 beforeAll(async () => {
   if (!realDb) return;
@@ -1378,12 +1381,10 @@ describe.skipIf(!realDb)("Codex writers on the shared core (M3 PR 3b)", () => {
         request,
       ),
     ).rejects.toBeInstanceOf(SubscriptionCoreCodexLeaseLostError);
-    const usage = await reserveSubscriptionCoreCodexTurnCredentialRequest(
-      client!.db,
-      identity,
-      ref,
-      { ...request, requestId: crypto.randomUUID() },
-    );
+    const usage = await reserveSubscriptionCoreTurnCredentialRequest(client!.db, identity, ref, {
+      ...request,
+      requestId: crypto.randomUUID(),
+    });
     await settleSubscriptionCoreCodexTurnCredentialRequest(client!.db, identity, ref, {
       ...request,
       operationId: usage.operationId,

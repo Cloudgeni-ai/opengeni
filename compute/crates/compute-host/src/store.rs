@@ -201,9 +201,41 @@ pub struct FetchInto {
     /// Whether to bring back the memory image.
     pub memory: bool,
     /// A local file the disk was probably created from, such as the host's
-    /// base image: a store may copy chunks that match it at the same offset
-    /// instead of downloading them.
-    pub seed: Option<PathBuf>,
+    /// base image, or why there is none: a store may start the disk as a
+    /// copy of it, sharing its blocks where the file system can, and
+    /// download and write only what differs. The caller keeps the file as
+    /// it is until the fetch returns.
+    pub seed: Result<PathBuf, NoSeed>,
+}
+
+/// Why a fetched disk was not started from the image it was created from,
+/// and so was downloaded and written whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoSeed {
+    /// The host does not have the image.
+    Missing,
+    /// The host is still fetching the image.
+    Arriving,
+    /// The host is removing the image.
+    Leaving,
+    /// The image could not be read or copied.
+    Unreadable,
+    /// The image was replaced while the fetch read it.
+    Changed,
+}
+
+impl NoSeed {
+    /// Its name in logs and events.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Arriving => "arriving",
+            Self::Leaving => "leaving",
+            Self::Unreadable => "unreadable",
+            Self::Changed => "changed",
+        }
+    }
 }
 
 /// The memory image a fetch brought back.
@@ -247,6 +279,55 @@ pub struct Prefilled {
     pub memory: PathBuf,
     /// The byte ranges filled, sorted, disjoint and 4 KiB-aligned.
     pub pages: Vec<std::ops::Range<u64>>,
+}
+
+/// How large a stored sandbox image's file is once fetched (see
+/// [`Store::image_size`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageSize {
+    /// Its length, holes included.
+    pub length: u64,
+    /// The most of it a fetch writes, in whole units of [`Self::UNIT`]:
+    /// the rest arrives as holes.
+    pub written: u64,
+}
+
+impl ImageSize {
+    /// What `written` counts in: no smaller than the units the file systems
+    /// a host keeps its state on usually allocate, so what is written takes
+    /// no more than it counts.
+    pub const UNIT: u64 = 64 << 10;
+
+    /// Of an image of `length` bytes that may be written whole.
+    #[must_use]
+    pub const fn dense(length: u64) -> Self {
+        Self {
+            length,
+            written: length,
+        }
+    }
+
+    /// Of an image of `length` bytes of which a fetch writes `ranges`, in
+    /// order.
+    #[must_use]
+    pub fn of(length: u64, ranges: impl IntoIterator<Item = std::ops::Range<u64>>) -> Self {
+        let mut written = 0_u64;
+        // The end of the last unit counted, which the next range may start
+        // in.
+        let mut counted = 0_u64;
+        for range in ranges {
+            let start = (range.start / Self::UNIT * Self::UNIT).max(counted);
+            let end = range.end.next_multiple_of(Self::UNIT);
+            if end > start {
+                written = written.saturating_add(end - start);
+                counted = end;
+            }
+        }
+        Self {
+            length,
+            written: written.min(length),
+        }
+    }
 }
 
 /// Somewhere that keeps sandboxes when the host does not.
@@ -329,13 +410,13 @@ pub trait Store: Send + Sync + 'static {
         change: Stamp,
     ) -> impl Future<Output = Result<Owned<Option<Receipt>>, EngineError>> + Send;
 
-    /// The length of the stored sandbox image `image`'s file, `None` if
+    /// How large the stored sandbox image `image`'s file is, `None` if
     /// the store does not hold it, which a store that keeps no images
     /// never does.
-    fn image_len(
+    fn image_size(
         &self,
         image: ImageId,
-    ) -> impl Future<Output = Result<Option<u64>, EngineError>> + Send {
+    ) -> impl Future<Output = Result<Option<ImageSize>, EngineError>> + Send {
         let _ = image;
         ready(Ok(None))
     }
@@ -788,10 +869,10 @@ impl Store for Directory {
         .await
     }
 
-    async fn image_len(&self, image: ImageId) -> Result<Option<u64>, EngineError> {
+    async fn image_size(&self, image: ImageId) -> Result<Option<ImageSize>, EngineError> {
         let file = self.rootfs(image);
-        blocking("image length", move || match fs::metadata(&file) {
-            Ok(metadata) => Ok(Some(metadata.len())),
+        blocking("image size", move || match fs::metadata(&file) {
+            Ok(metadata) => Ok(Some(ImageSize::dense(metadata.len()))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         })
@@ -882,6 +963,25 @@ mod tests {
         epoch: OwnerEpoch::FIRST,
         save: 1,
     };
+
+    #[test]
+    fn what_a_fetch_writes_counts_whole_units_once() {
+        const UNIT: u64 = ImageSize::UNIT;
+        let written = |ranges: &[(u64, u64)]| {
+            let ranges = ranges.iter().map(|&(start, end)| start..end);
+            ImageSize::of(10 * UNIT, ranges).written
+        };
+        assert_eq!(written(&[]), 0);
+        assert_eq!(written(&[(0, 1)]), UNIT);
+        // Two pieces of one unit, then one that reaches into the next.
+        assert_eq!(written(&[(0, 1), (5, 6)]), UNIT);
+        assert_eq!(written(&[(0, 1), (5, UNIT + 1)]), 2 * UNIT);
+        assert_eq!(
+            written(&[(UNIT - 1, UNIT + 1), (9 * UNIT, 10 * UNIT)]),
+            3 * UNIT
+        );
+        assert_eq!(ImageSize::of(100, std::iter::once(0..100)).written, 100);
+    }
 
     #[tokio::test]
     async fn a_cancelled_directory_archive_keeps_the_earlier_copy() {
@@ -990,7 +1090,7 @@ mod tests {
             scratch: dir.path().join(name).join("scratch"),
             profile: dir.path().join(name).join("profile"),
             memory: true,
-            seed: None,
+            seed: Err(NoSeed::Missing),
         };
         let good = into("good");
         fs::create_dir_all(dir.path().join("good")).unwrap();

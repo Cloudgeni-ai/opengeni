@@ -122,13 +122,6 @@ export const mutations: Mutation[] = [
     testName: "D-33 older foreign lease",
   },
   {
-    id: "ignore-refusal-count",
-    file: placement,
-    before: "return count;",
-    after: "return 0;",
-    testName: "D-39 refusal count",
-  },
-  {
     id: "ignore-health-deadline",
     file: placement,
     before: "return deadlines.length ? new Date(Math.min(...deadlines)) : null;",

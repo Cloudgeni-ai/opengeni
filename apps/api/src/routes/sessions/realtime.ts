@@ -21,6 +21,7 @@ import {
   requireAccessGrant,
   requireAccessGrantAuthorization,
   resolveRealtimeDelegationAdmission,
+  resolveTurnAppActionGrant,
   workflowIdForSession,
 } from "@opengeni/core";
 import {
@@ -295,7 +296,13 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
     const workspaceId = c.req.param("workspaceId");
     const sessionId = c.req.param("sessionId");
     const realtimeId = c.req.param("realtimeId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      workspaceId,
+      "sessions:control",
+    );
+    const grant = authorization.grant;
     if (
       !z.string().uuid().safeParse(sessionId).success ||
       !z.string().uuid().safeParse(realtimeId).success
@@ -310,6 +317,12 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
       { status: 400, message: "invalid realtime end request" },
     );
     try {
+      // What was said last still goes to the agent, with this person's access.
+      const appActionGrant = await resolveTurnAppActionGrant(deps, {
+        grant,
+        authorization,
+        workspaceId,
+      });
       const result = await withWorkspaceSessionActivityRls(db, workspaceId, async (scopedDb) =>
         endSessionRealtimeInTransaction(scopedDb, {
           workspaceId,
@@ -317,6 +330,7 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
           realtimeId,
           ownerSubjectId: grant.subjectId,
           ownerSubjectLabel: grant.subjectLabel ?? null,
+          appActionGrant,
           ...parsed,
         }),
       );

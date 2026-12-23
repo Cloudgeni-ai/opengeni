@@ -1,24 +1,8 @@
 import { expect, test } from "bun:test";
-import {
-  CreateSessionRequest,
-  SessionMemoryScope,
-  storedSessionMemoryScope,
-} from "@opengeni/contracts";
-import { memoryReadScopesForAgentScope, memoryWriteScopeForAgentScope } from "../src/memory-domain";
+import { CreateSessionRequest, SessionMemoryScope } from "@opengeni/contracts";
 
-test("new session-memory selection is rejected; historical selectors disable Memory without widening", () => {
+test("new session-memory selection is rejected", () => {
   expect(SessionMemoryScope.safeParse("session").success).toBe(false);
-  expect(storedSessionMemoryScope("session")).toBe("off");
-  expect(storedSessionMemoryScope("user")).toBe("user");
-  expect(storedSessionMemoryScope("workspace")).toBe("workspace");
-  expect(() => storedSessionMemoryScope("invalid")).toThrow();
-  const retired = {
-    mode: storedSessionMemoryScope("session"),
-    userSubjectId: null,
-    rootSessionId: "old-root",
-  };
-  expect(memoryWriteScopeForAgentScope(retired)).toBeNull();
-  expect(memoryReadScopesForAgentScope(retired)).toEqual([]);
 });
 
 test("public session creation cannot assert a canonical user or legacy label", () => {

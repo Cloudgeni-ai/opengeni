@@ -389,11 +389,15 @@ describe("session_wait and command_wait MCP tools (real PostgreSQL, in-memory ev
 
   test("wakes from the event bus and returns the exact durable events after the cursor", async () => {
     const cursor = await lastSequence(childSessionId);
+    const before = subscribeCalls;
     const startedAt = Date.now();
     const pending = callSessionWait({
       targets: [{ sessionId: childSessionId, afterSequence: cursor }],
       maxWaitSeconds: SESSION_WAIT_MAX_SECONDS,
     });
+    // The wait's own clock runs from here; a busy machine can take a while to get there.
+    const hasBegun = () => subscribeCalls > before;
+    while (!hasBegun()) await Bun.sleep(5);
     await Bun.sleep(400);
     const appended = await appendSessionEvents(client.db, workspaceId, childSessionId, [
       { type: "agent.message.completed", payload: { text: "progress report" } },

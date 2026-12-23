@@ -1,4 +1,3 @@
-import { getSessionRootId } from "@opengeni/db";
 import { resourcesIncludeRepository, type ResourceRef } from "@opengeni/contracts";
 import {
   assertTokenRepositoriesAttached,
@@ -49,6 +48,7 @@ import type { mergeResourceRefs } from "../common";
 import type { withFirstPartyTools } from "../goals";
 import { expandMcpAccountRoutes } from "../mcp-account-routes";
 import { startGitCredentialRenewalLoop } from "../git-credential-renewal";
+import { credentialRequestWithout, type TurnPersonWhoLeft } from "../host-credential-identity";
 import {
   RUN_CREDENTIAL_EXPIRY_LEAD_MS,
   startRunCredentialRenewalLoop,
@@ -117,6 +117,7 @@ export type PrepareRunCredentialsDeps = {
   session: ClaimTurnOk["session"];
   turnExecutionPolicy: ClaimTurnOk["turnExecutionPolicy"];
   fileAuthoritySubjectId: ClaimTurnOk["fileAuthoritySubjectId"];
+  personWhoLeft: TurnPersonWhoLeft;
   runSettings: GovernanceModelOk["runSettings"];
   turnResources: ReturnType<typeof mergeResourceRefs>;
   requiredGeneratedVideoFiles: Array<{
@@ -223,6 +224,7 @@ async function prepareRunCredentialsObserved(
     session,
     turnExecutionPolicy,
     fileAuthoritySubjectId,
+    personWhoLeft,
     runSettings,
     turnResources,
     requiredGeneratedVideoFiles,
@@ -284,6 +286,7 @@ async function prepareRunCredentialsObserved(
                 db,
                 settings: accountRoutes.settings,
                 initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
+                personWhoLeft,
                 connectionCredentials: connectionCredentials ?? null,
                 localMcpServerIds: deps.localMcpServerIds ?? [],
                 effectiveTools: accountRoutes.tools,
@@ -424,12 +427,15 @@ async function prepareRunCredentialsObserved(
   const needsHostCredentialRoot = Boolean(
     connectionCredentials?.gitCredentials || personalGitHubCredentials,
   );
-  const hostCredentialRootSessionId = needsHostCredentialRoot
-    ? await getSessionRootId(db, input.workspaceId, input.sessionId)
-    : null;
-  if (needsHostCredentialRoot && !hostCredentialRootSessionId) {
-    throw new Error(`cannot resolve host credentials for missing session ${input.sessionId}`);
-  }
+  // The chat's place in its tree never changes, so the claimed session names its root.
+  const hostCredentialRootSessionId = needsHostCredentialRoot ? session.rootSessionId : null;
+  /** The host's Git port, which never hears of a person who left. */
+  const hostGitCredentials = (when: "start" | "now") => {
+    const port = connectionCredentials?.gitCredentials;
+    if (!port) return undefined;
+    return async (request: Parameters<typeof port>[0]) =>
+      await port(credentialRequestWithout(request, await personWhoLeft(when)));
+  };
   const gitCredentialAuthority =
     (connectionCredentials?.gitCredentials || personalGitHubCredentials) &&
     hostCredentialRootSessionId
@@ -472,7 +478,7 @@ async function prepareRunCredentialsObserved(
             activeSandboxBackend !== "selfhosted" && establishPolicy === "on-demand",
           scope: connectionScope,
           ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-          gitCredentials: connectionCredentials?.gitCredentials,
+          gitCredentials: hostGitCredentials("start"),
           personalGitHubCredentials: personalGitHubCredentials ?? undefined,
           authorizeGitHubTokenMint,
           codemodeAuthority,
@@ -525,7 +531,7 @@ async function prepareRunCredentialsObserved(
               {
                 scope: connectionScope,
                 ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-                gitCredentials: connectionCredentials?.gitCredentials,
+                gitCredentials: hostGitCredentials("now"),
                 personalGitHubCredentials: personalGitHubCredentials ?? undefined,
                 authorizeGitHubTokenMint,
                 ...(machineGitBrokerOrigin
@@ -594,7 +600,7 @@ async function prepareRunCredentialsObserved(
             {
               scope: connectionScope,
               ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-              gitCredentials: connectionCredentials?.gitCredentials,
+              gitCredentials: hostGitCredentials("now"),
               personalGitHubCredentials: personalGitHubCredentials ?? undefined,
               authorizeGitHubTokenMint,
             },
@@ -636,7 +642,7 @@ async function prepareRunCredentialsObserved(
             {
               scope: connectionScope,
               ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-              gitCredentials: connectionCredentials?.gitCredentials,
+              gitCredentials: hostGitCredentials("now"),
               personalGitHubCredentials: personalGitHubCredentials ?? undefined,
               authorizeGitHubTokenMint,
             },
@@ -733,7 +739,7 @@ async function prepareRunCredentialsObserved(
           {
             scope: connectionScope,
             ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-            gitCredentials: connectionCredentials?.gitCredentials,
+            gitCredentials: hostGitCredentials("now"),
             personalGitHubCredentials: personalGitHubCredentials ?? undefined,
             authorizeGitHubTokenMint,
           },

@@ -33,6 +33,10 @@ import { Switch } from "../ui/switch";
 import { DETECT_LANGUAGE, meetingLanguageOptions } from "./meeting-languages";
 import { MeetingsOverlayScope } from "./overlay-scope";
 import { ScreenshotShortcutSetting } from "./screenshot-shortcut";
+import {
+  TranscriptionModelNamesProvider,
+  useShowTranscriptionModels,
+} from "./transcription-model-names";
 
 const defaultText = createOpenGeniText();
 
@@ -163,6 +167,7 @@ function MeetingDefaultsViewContent({
   recordings?: RecordingsClientOverride["recordings"];
 }) {
   const msg = useOpenGeniText();
+  const showModels = useShowTranscriptionModels();
   const models = useRecordingModels({ workspaceId, ...(recordings ? { recordings } : {}) });
   const [saving, setSaving] = useState(false);
   const reason = canManage ? undefined : msg("meetings.settings.onlyWorkspaceAdminsCanChange");
@@ -237,6 +242,16 @@ function MeetingDefaultsViewContent({
   };
   const noneAvailable =
     !models.loading && !models.error && !models.models.some((entry) => entry.available);
+
+  const connectHint = noneAvailable ? (
+    onConnectModels ? (
+      <SettingRowLink onClick={onConnectModels}>
+        {msg("meetings.settings.connectATranscriptionProviderTo")}
+      </SettingRowLink>
+    ) : (
+      msg("meetings.settings.anOrganizationAdminNeedsTo")
+    )
+  ) : undefined;
 
   const language = current.language ?? DETECT_LANGUAGE;
   const chooseLanguage = (value: string) => {
@@ -409,41 +424,41 @@ function MeetingDefaultsViewContent({
           }
         />
       )}
-      <SettingRow
-        label={msg("meetings.settings.transcriptionModel")}
-        description={
-          models.pinned
-            ? msg("meetings.settings.turnsAMeetingSAudioPinned")
-            : msg("meetings.settings.turnsAMeetingSAudio")
-        }
-        controlWidth="select"
-        hint={
-          noneAvailable ? (
-            onConnectModels ? (
-              <SettingRowLink onClick={onConnectModels}>
-                {msg("meetings.settings.connectATranscriptionProviderTo")}
-              </SettingRowLink>
-            ) : (
-              msg("meetings.settings.anOrganizationAdminNeedsTo")
-            )
-          ) : undefined
-        }
-        control={
-          <NativeSelect
-            aria-label={msg("meetings.settings.transcriptionModel")}
-            options={modelOptions}
-            value={chosen}
-            onValueChange={chooseModel}
-            loading={models.loading && models.models.length === 0}
-            disabled={saving || !canManage || models.pinned}
-            {...(models.pinned
-              ? { disabledReason: msg("meetings.settings.thisDeploymentUsesOneModel") }
-              : reason
-                ? { disabledReason: reason }
-                : {})}
-          />
-        }
-      />
+      {showModels ? (
+        <SettingRow
+          label={msg("meetings.settings.transcriptionModel")}
+          description={
+            models.pinned
+              ? msg("meetings.settings.turnsAMeetingSAudioPinned")
+              : msg("meetings.settings.turnsAMeetingSAudio")
+          }
+          controlWidth="select"
+          hint={connectHint}
+          control={
+            <NativeSelect
+              aria-label={msg("meetings.settings.transcriptionModel")}
+              options={modelOptions}
+              value={chosen}
+              onValueChange={chooseModel}
+              loading={models.loading && models.models.length === 0}
+              disabled={saving || !canManage || models.pinned}
+              {...(models.pinned
+                ? { disabledReason: msg("meetings.settings.thisDeploymentUsesOneModel") }
+                : reason
+                  ? { disabledReason: reason }
+                  : {})}
+            />
+          }
+        />
+      ) : noneAvailable ? (
+        // No model to choose, but nothing is transcribed until one is connected.
+        <SettingRow
+          label={msg("meetings.settings.transcription")}
+          description={msg("meetings.settings.turnsAMeetingSAudioPinned")}
+          controlWidth="auto"
+          hint={connectHint}
+        />
+      ) : null}
       <SettingRow
         label={msg("meetings.settings.meetingLanguage")}
         description={msg("meetings.settings.newMeetingsAreTranscribedIn2")}
@@ -496,10 +511,14 @@ function MeetingDefaultsViewContent({
             msg("meetings.settings.showsWhatSSaidWhile", {
               value:
                 liveModel.usdPerHour !== null
-                  ? msg("meetings.settings.providernameChargesAboutValuePer", {
-                      providerName: liveModel.providerName,
-                      value: liveModel.usdPerHour.toFixed(2),
-                    })
+                  ? showModels
+                    ? msg("meetings.settings.providernameChargesAboutValuePer", {
+                        providerName: liveModel.providerName,
+                        value: liveModel.usdPerHour.toFixed(2),
+                      })
+                    : msg("meetings.settings.liveAddsAboutValuePer", {
+                        value: liveModel.usdPerHour.toFixed(2),
+                      })
                   : "",
             })
           }
@@ -507,14 +526,18 @@ function MeetingDefaultsViewContent({
             !models.loading && !liveAvailable && !liveRestricted ? (
               onConnectModels ? (
                 <SettingRowLink onClick={onConnectModels}>
-                  {msg("meetings.settings.connectProvidernameToShowA", {
-                    providerName: liveModel.providerName,
-                  })}
+                  {showModels
+                    ? msg("meetings.settings.connectProvidernameToShowA", {
+                        providerName: liveModel.providerName,
+                      })
+                    : msg("meetings.settings.connectLiveTranscription")}
                 </SettingRowLink>
-              ) : (
+              ) : showModels ? (
                 msg("meetings.settings.anOrganizationAdminNeedsTo2", {
                   providerName: liveModel.providerName,
                 })
+              ) : (
+                msg("meetings.settings.anAdminNeedsToConnectLive")
               )
             ) : undefined
           }
@@ -774,10 +797,22 @@ function VoiceRows({
   );
 }
 
-export function MeetingDefaultsView(props: ComponentProps<typeof MeetingDefaultsViewContent>) {
+export function MeetingDefaultsView({
+  showTranscriptionModels,
+  ...props
+}: ComponentProps<typeof MeetingDefaultsViewContent> & {
+  /**
+   * Whether the settings name transcription models and their providers. False
+   * leaves out the choice of model; what the workspace chose stays as it is.
+   * Default: true.
+   */
+  showTranscriptionModels?: boolean;
+}) {
   return (
     <MeetingsOverlayScope>
-      <MeetingDefaultsViewContent {...props} />
+      <TranscriptionModelNamesProvider show={showTranscriptionModels}>
+        <MeetingDefaultsViewContent {...props} />
+      </TranscriptionModelNamesProvider>
     </MeetingsOverlayScope>
   );
 }

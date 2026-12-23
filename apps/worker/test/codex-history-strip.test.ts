@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
 import { projectRejectedProviderArtifacts, resumeRunState } from "../src/activities/run-input";
 import {
@@ -121,7 +122,12 @@ describe("history reconciliation", () => {
   test("historical tool_search is treated as an ordinary persisted fact", () => {
     const existing = [message("old"), ...toolSearchPair()];
     const fresh = message("new");
-    const reconciled = historyRowsToAppend([...existing, fresh], existing.length, 40);
+    const reconciled = historyRowsToAppend(
+      [...existing, fresh],
+      existing.length,
+      40,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
 
     expect(reconciled.rows).toEqual([{ position: 40, item: fresh }]);
     expect((existing[1] as { execution: string }).execution).toBe("client");

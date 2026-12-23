@@ -188,7 +188,16 @@ export function registerAdvanceConnectAttemptRoute(app: Hono, deps: ApiRouteDeps
             await requireConnectOwnerAuthority(tx, scope, installationPermission, origin);
           },
           execute: async (attempt) =>
-            prepareGitHubAppConnectAction(deps, scope, c.req.url, attempt, action),
+            prepareGitHubAppConnectAction(
+              deps,
+              scope,
+              c.req.url,
+              oauthBrowserBindingForStart(c, deps.settings, authorization, {
+                externalContinuation: continuation,
+              }),
+              attempt,
+              action,
+            ),
         }),
       );
     }

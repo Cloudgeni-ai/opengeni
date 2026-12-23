@@ -16,6 +16,7 @@ import { sql } from "drizzle-orm";
 import { createApp } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { errorMessage } from "@opengeni/contracts/values";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* End to end through the real app and PostgreSQL: an agent whose session has
    full access uses the ordinary session tools on a chat in another workspace
@@ -149,6 +150,7 @@ describe("session tools on a chat in another workspace", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Maja Berg", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const cookie = sessionCookie(
       await app.request("/v1/auth/sign-in/email", {
@@ -468,7 +470,7 @@ describe("session tools on a chat in another workspace", () => {
       workspaceId: other,
     });
     expect(colleagueRead.isError).toBe(true);
-    expect(colleagueRead.text).toContain("no longer has full access");
+    expect(colleagueRead.text).toContain("still has full access, but this turn can't use it");
     expect(colleagueRead.text).not.toContain(target);
     const colleagueAction = await call(withFullAccess(), "admin_action_call", {
       id: "listWorkspaceMembers",

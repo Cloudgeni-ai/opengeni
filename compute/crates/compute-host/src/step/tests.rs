@@ -12,8 +12,10 @@ use crate::layout::vm_spec;
 #[cfg(target_os = "linux")]
 use crate::paging::Paging;
 use crate::protocol::{SandboxConfig, SleepConfig};
-use crate::state::{Allocation, Disk};
+use crate::state::{Allocation, Disk, Ownership};
 use crate::store::{Directory, NoStore};
+
+mod fetch;
 
 /// A VMM with one VM, which counts what it is asked to do.
 #[derive(Debug, Default)]
@@ -212,6 +214,11 @@ impl Sandbox {
             first_uid: 1_000_000,
             network: None,
         };
+        let rootfs = Cache::open(
+            self.root.path().join("rootfs"),
+            Duration::MAX,
+            Ownership::detached(),
+        );
         Job {
             engine: Arc::clone(&self.engine),
             store: Arc::new(store),
@@ -228,7 +235,8 @@ impl Sandbox {
                 memory: LiveMemory::adopted(DiskWatch::fresh(&self.paths).unwrap(), Base::Unknown),
             }),
             restore_notice_port: None,
-            disk_image: self.root.path().join("base.ext4"),
+            rootfs: Arc::new(rootfs.unwrap()),
+            base_image: self.root.path().join("base.ext4"),
             kernel: self.root.path().join("vmlinux"),
             #[cfg(target_os = "linux")]
             fetcher: None,

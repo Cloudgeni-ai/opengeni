@@ -5,6 +5,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
 import { createManagedAuth, findManagedAuthOAuthState } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 let shared: SharedTestDatabase | null;
 let client: DbClient | null;
 beforeAll(async () => {
@@ -86,6 +87,7 @@ test("email and OAuth creation require a single-use challenge, including direct 
         password: "long-password-123",
         signupChallengeToken: token,
       });
+      await settleDeferredManagedAuthEmails();
       expect(refused.status).toBe(status);
       expect(await refused.json()).toMatchObject({
         error: {
@@ -107,6 +109,12 @@ test("email and OAuth creation require a single-use challenge, including direct 
         })
       ).status,
     ).toBe(200);
+    // The account is created after the answer, with the request's challenge
+    // proof (the user-create hook requires it too).
+    await settleDeferredManagedAuthEmails();
+    expect(
+      await shared!.admin`select id from auth_users where email = ${email.toLowerCase()}`,
+    ).toHaveLength(1);
     expect(
       (
         await post("/v1/auth/sign-up/email", {
@@ -240,6 +248,7 @@ test("passwordless negative probes cannot create an account or send email when c
       headers: { "content-type": "application/json", origin: "http://opengeni.test" },
       body: JSON.stringify({ name: "Negative verification probe", email, signupChallengeToken }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
   }
@@ -478,6 +487,7 @@ test("email sign-in requires the challenge when its setting is on, and not when 
         })
       ).status,
     ).toBe(200);
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     // Missing, unsolvable, spent and unverifiable tokens are refused before
     // the password is checked, with sign-up's error shape and codes.
