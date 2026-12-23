@@ -291,6 +291,15 @@ external identity record, never from the session creator. No known human means
 fields are unchanged. These fields are informational identity, never
 authorization: authorize users and tools with the authenticated connection.
 
+A chat can go on after its person lost access to the workspace, for example to
+finish a goal. Such a request is for nobody: `initiatingHumanSubjectId` and
+`initiatingHuman` are null, and wherever the person would be named, in
+`initiator` and in the `via` chain below, it says
+`{ "kind": "service", "subjectId": "person-left" }`, without their label.
+Answer with workspace credentials as for any service turn. A loss during a turn
+counts from the next renewal. The host's `runCredentials` and `gitCredentials`
+ports get the same.
+
 `initiatorContext` carries the **exact accepted turn's frozen provenance**, not
 the session creator, latest human, or mutable session metadata. Its `kind` is
 `human`, `service`, or `agent` (the newest frozen `via` hop is an agent

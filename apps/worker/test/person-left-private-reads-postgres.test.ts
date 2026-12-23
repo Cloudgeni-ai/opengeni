@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { tool, type ModelRequest } from "@openai/agents";
+import { resolveTurnExecutionPolicyV1 } from "@opengeni/config";
+import type {
+  ConnectionCredentialsPort,
+  GitCredentialsRequest,
+  RunCredentialsRequest,
+  SessionTurn,
+} from "@opengeni/contracts";
 import {
   acceptSessionFileAttachments,
   addSessionSystemUpdate,
@@ -11,16 +18,21 @@ import {
   createDb,
   createFileUpload,
   createSession,
+  encryptEnvironmentValue,
+  getSessionTurn,
   initializeSessionStartAtomically,
   listSessionEvents,
   materializeGoalContinuation,
+  readPrivateSubject,
   requestSessionCompaction,
   savePersonalInstructions,
   updateOrganizationMember,
   upsertSessionGoal,
+  upsertWorkspaceCredentialProvider,
   withSessionRlsActorContext,
 } from "@opengeni/db";
 import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
+import { createObservability } from "@opengeni/observability";
 import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
 import type { ObjectStorage } from "@opengeni/storage";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -36,6 +48,15 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createActivityTestHarness } from "../src/activities";
+import {
+  prepareRunCredentials,
+  type PrepareRunCredentialsDeps,
+} from "../src/activities/agent-turn/run-credentials";
+import { createTurnContext } from "../src/activities/agent-turn/turn-context";
+import {
+  turnPersonWhoLeft,
+  type TurnPersonWhoLeft,
+} from "../src/activities/host-credential-identity";
 
 // A chat keeps working after the person it works for lost access: a goal goes
 // on, a child reports. Those turns read nothing private of theirs any more,
@@ -80,6 +101,7 @@ class RecordingModel extends ScriptedModel {
   }
 }
 
+const ENCRYPTION_KEY = randomBytes(32).toString("base64");
 const ATTACHED = Array.from({ length: 12 }, (_, line) => `attached line ${line + 1}`).join("\n");
 const attachedBytes = new TextEncoder().encode(ATTACHED);
 
@@ -199,11 +221,18 @@ type Organization = Awaited<ReturnType<typeof organization>>;
 type Whose = "a colleague's" | "their own";
 
 /** A chat after its first turn. */
-async function openChat(o: Organization, whose: Whose, steps: Step[] = []) {
+async function openChat(
+  o: Organization,
+  whose: Whose,
+  steps: Step[] = [],
+  connectionCredentials?: ConnectionCredentialsPort,
+) {
   const { accountId, workspaceId, person } = o;
   const scope = { accountId, workspaceId };
   const model = new RecordingModel([{ output: [assistantMessage("first done")] }, ...steps]);
   let during: () => Promise<void> = async () => {};
+  // Credentials are asked for a sandbox; none is started, as no tool uses one.
+  const sandboxBackend = connectionCredentials ? ("docker" as const) : ("none" as const);
   const { id: sessionId } = await createSession(client.db, {
     ...scope,
     createdBy: {
@@ -217,7 +246,7 @@ async function openChat(o: Organization, whose: Whose, steps: Step[] = []) {
     model: "scripted-model",
     reasoningEffort: "medium",
     latencyMode: "standard",
-    sandboxBackend: "none",
+    sandboxBackend,
   });
   await initializeSessionStartAtomically(client.db, {
     ...scope,
@@ -231,8 +260,12 @@ async function openChat(o: Organization, whose: Whose, steps: Step[] = []) {
       settings: testSettings({
         databaseUrl: shared.appUrl,
         openaiModel: "scripted-model",
-        sandboxBackend: "none",
+        sandboxBackend,
+        sandboxOwnershipEnabled: true,
+        sandboxLazyProvisionEnabled: true,
+        environmentsEncryptionKey: ENCRYPTION_KEY,
       }),
+      ...(connectionCredentials ? { connectionCredentials } : {}),
       db: client.db,
       bus: new MemoryEventBus(),
       objectStorage: storage(),
@@ -248,17 +281,23 @@ async function openChat(o: Organization, whose: Whose, steps: Step[] = []) {
     });
   };
   /** One turn; the requests it sent. */
+  let turnId = "";
   const run = async () => {
     const before = model.sent.length;
-    expect(await attempt()).toMatchObject({ status: "idle" });
+    const done = await attempt();
+    expect(done).toMatchObject({ status: "idle" });
+    turnId = "turnId" in done ? String(done.turnId) : "";
     return model.sent.slice(before);
   };
   const [opening] = await run();
   return {
     ...scope,
     sessionId,
+    sandboxBackend,
     model,
     opening: opening!,
+    /** The turn that ran last, as it is stored. */
+    lastTurn: async () => (await getSessionTurn(client.db, workspaceId, turnId))!,
     attempt,
     run,
     during: (work: () => Promise<void>) => {
@@ -268,16 +307,24 @@ async function openChat(o: Organization, whose: Whose, steps: Step[] = []) {
 }
 
 /** An idle chat whose last message, with a file, is the person's own. */
-async function chat(o: Organization, whose: Whose, steps: Step[]) {
+async function chat(
+  o: Organization,
+  whose: Whose,
+  steps: Step[],
+  connectionCredentials?: ConnectionCredentialsPort,
+) {
   const { person } = o;
-  const opened = await openChat(o, whose, [
-    { output: [assistantMessage("second done")] },
-    ...steps,
-  ]);
-  const { accountId, workspaceId, sessionId, run } = opened;
+  const opened = await openChat(
+    o,
+    whose,
+    [{ output: [assistantMessage("second done")] }, ...steps],
+    connectionCredentials,
+  );
+  const { accountId, workspaceId, sessionId, sandboxBackend, run } = opened;
   const scope = { accountId, workspaceId };
   const attached = await uploadedFile(scope, person.subjectId);
-  const resources = [{ kind: "file" as const, fileId: attached }];
+  // An attached file would start the sandbox.
+  const resources = sandboxBackend === "none" ? [{ kind: "file" as const, fileId: attached }] : [];
   const owner = {
     subjectId: person.subjectId,
     privateFileOwnerSubjectId: person.subjectId,
@@ -297,9 +344,10 @@ async function chat(o: Organization, whose: Whose, steps: Step[]) {
       tools: [],
       model: "scripted-model",
       reasoningEffort: "medium",
-      sandboxBackend: "none",
+      sandboxBackend,
       metadata: {},
       initiator: { kind: "subject", subjectId: person.subjectId },
+      initiatorContext: { label: "THEIR_NAME" },
     });
     await acceptSessionFileAttachments(client.db, {
       ...scope,
@@ -330,7 +378,7 @@ async function chat(o: Organization, whose: Whose, steps: Step[]) {
           reasoningEffort: "medium",
           latencyMode: "standard",
           tools: [],
-          sandboxBackend: "none",
+          sandboxBackend,
         },
         prompt: () => "GOAL_CONTINUATION",
       }),
@@ -402,6 +450,96 @@ function scriptedRuntime(model: ScriptedModel, during: () => Promise<void>): Ope
       return agent;
     },
   };
+}
+
+const REPOSITORY = {
+  kind: "repository" as const,
+  uri: "https://gitlab.com/group/project",
+  ref: "main",
+  provider: "gitlab" as const,
+  credentialBindingId: "workspace-gitlab",
+};
+
+/** The production credentials of a turn, in a chat with a repository. */
+async function preparedCredentials(
+  scope: Scope,
+  turn: SessionTurn,
+  personWhoLeft: TurnPersonWhoLeft,
+  connectionCredentials: ConnectionCredentialsPort,
+) {
+  const { accountId, workspaceId } = scope;
+  const settings = testSettings({ sandboxBackend: "docker" });
+  const session = await createSession(client.db, {
+    accountId,
+    workspaceId,
+    initialMessage: "FIRST_QUESTION",
+    resources: [REPOSITORY],
+    tools: [],
+    metadata: {},
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "docker",
+  });
+  const context = createTurnContext({ settings, cancellationRequestedAt: null });
+  context.attempt.turnId = turn.id;
+  context.attempt.executionGeneration = turn.executionGeneration;
+  const credentials = await prepareRunCredentials({
+    ...context,
+    input: {
+      accountId,
+      workspaceId,
+      sessionId: session.id,
+      turnId: turn.id,
+      attemptId: crypto.randomUUID(),
+      workflowId: "workflow",
+      workflowRunId: "workflow-run",
+      trigger: { kind: "next" },
+    },
+    settings,
+    db: client.db,
+    observability: createObservability(settings, { component: "worker" }),
+    connectionCredentials,
+    personalGitHubCredentials: undefined,
+    turn: { ...turn, resources: [REPOSITORY] },
+    session,
+    turnExecutionPolicy: resolveTurnExecutionPolicyV1(settings, {
+      modelId: settings.openaiModel,
+      requestedModelId: null,
+      modelSource: "session",
+      reasoningEffort: "low",
+      reasoningSource: "session",
+    }),
+    fileAuthoritySubjectId: null,
+    personWhoLeft,
+    runSettings: settings,
+    workspaceVariableSet: null,
+    turnResources: [REPOSITORY],
+    turnTools: [],
+    requiredGeneratedVideoFiles: [],
+    machinePrimary: false,
+    activeSandboxBackend: "docker",
+    groupBoxBackend: "docker",
+    sandboxCreationBackend: "docker",
+    effectiveRunCredentialBackend: "docker",
+    connectionScope: { accountId, workspaceId },
+    runWorkspaceMutationForSandbox: async (
+      _sandbox: unknown,
+      _operation: unknown,
+      mutation: () => Promise<unknown>,
+    ) => await mutation(),
+  } as unknown as PrepareRunCredentialsDeps);
+  const stop = async () => {
+    const { renewals } = context;
+    renewals.gitCredentialRenewalClosed = true;
+    await Promise.all(renewals.gitCredentialRenewals.map((loop) => loop.stop()));
+    await renewals.codemodeTokenRenewal?.stop();
+    credentials.runMcpCredentials.close();
+  };
+  const renewGit = async () => {
+    await Promise.all(context.renewals.gitCredentialRenewals.map((loop) => loop.refreshNow()));
+  };
+  return { credentials, renewGit, stop };
 }
 
 async function uploadedFile(scope: Scope, ownerSubjectId: string) {
@@ -603,5 +741,168 @@ describe("work that is left after the person lost access", () => {
     const kept = await compacted(false);
     expect(kept.join()).toContain(attachedText);
     expect(await compacted(true)).toEqual(kept);
+  });
+});
+
+describe("the credentials a host gives a turn", () => {
+  /** A credential of the workspace, whoever it is asked for. */
+  const answer = { status: "ok" as const, environment: { WORKSPACE_TOKEN: "workspace" } };
+  const names = (o: Organization, request: unknown) =>
+    [o.person.subjectId, "THEIR_NAME"].filter((name) => JSON.stringify(request).includes(name));
+
+  function hostPort() {
+    const asked: RunCredentialsRequest[] = [];
+    const connectionCredentials: ConnectionCredentialsPort = {
+      runCredentials: async (request) => {
+        asked.push(request);
+        const { accountId, workspaceId, sessionId } = request;
+        return { ...answer, accountId, workspaceId, sessionId };
+      },
+    };
+    return { asked, connectionCredentials };
+  }
+
+  test.each(leftover)("in %s chat, a %s after %s asks for nobody", async (...given) => {
+    const [whose, kind, leaving] = given;
+    const o = await organization();
+    const { asked, connectionCredentials } = hostPort();
+    const steps = [{ output: [assistantMessage("third done")] }];
+    const c = await chat(o, whose, steps, connectionCredentials);
+    expect(asked.at(-1)!.initiator).toEqual({
+      kind: "subject",
+      subjectId: o.person.subjectId,
+      label: "THEIR_NAME",
+    });
+    await o.change(leaving);
+    await c.leftover(kind);
+    const before = asked.length;
+    await c.run();
+    expect(asked).toHaveLength(before + 1);
+    const request = asked.at(-1)!;
+    expect(names(o, request)).toEqual([]);
+    // The turn that led here is still named, without its person.
+    expect(request.initiatorContext!.via).toEqual([
+      expect.objectContaining({
+        sessionId: c.sessionId,
+        kind: "service",
+        initiator: { kind: "service", subjectId: "person-left" },
+      }),
+    ]);
+    // History keeps who it was.
+    expect(names(o, await c.lastTurn())).toEqual([o.person.subjectId, "THEIR_NAME"]);
+  });
+
+  test("the workspace's own HTTP provider isn't told either", async () => {
+    const o = await organization();
+    const asked: Array<{ initiatingHumanSubjectId: unknown; initiatingHuman: unknown }> = [];
+    const receiver = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) => {
+        asked.push((await request.json()) as (typeof asked)[number]);
+        return Response.json(answer);
+      },
+    });
+    try {
+      await upsertWorkspaceCredentialProvider(client.db, {
+        accountId: o.accountId,
+        workspaceId: o.workspaceId,
+        url: `http://127.0.0.1:${receiver.port}/credentials`,
+        secretEncrypted: encryptEnvironmentValue(Buffer.from(ENCRYPTION_KEY, "base64"), "secret"),
+        enabled: true,
+        timeoutMs: 2_000,
+        createdBySubjectId: null,
+      });
+      const steps = [{ output: [assistantMessage("third done")] }];
+      const c = await chat(o, "a colleague's", steps, {});
+      expect(asked.at(-1)).toMatchObject({
+        initiatingHumanSubjectId: o.person.subjectId,
+        initiatingHuman: { subjectId: o.person.subjectId },
+      });
+      await o.change("suspend");
+      await c.leftover("goal");
+      const before = asked.length;
+      await c.run();
+      expect(asked).toHaveLength(before + 1);
+      expect(asked.at(-1)).toMatchObject({ initiatingHumanSubjectId: null, initiatingHuman: null });
+      expect(names(o, asked.at(-1))).toEqual([]);
+    } finally {
+      receiver.stop(true);
+    }
+  });
+
+  test("a loss during the turn counts from the next renewal, until the person is back", async () => {
+    const o = await organization();
+    const { asked, connectionCredentials } = hostPort();
+    const steps = [{ output: [assistantMessage("third done")] }];
+    const c = await chat(o, "a colleague's", steps, connectionCredentials);
+    await c.leftover("goal");
+    await c.run();
+    const turn = await c.lastTurn();
+    const scope = { accountId: o.accountId, workspaceId: o.workspaceId };
+    const gitAsked: GitCredentialsRequest[] = [];
+    const { subjectId } = o.person;
+    const port: ConnectionCredentialsPort = {
+      ...connectionCredentials,
+      gitCredentials: async (request) => {
+        gitAsked.push(request);
+        return {
+          token: "workspace-token",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          workspaceId: request.workspaceId,
+          provider: "gitlab",
+          providerHost: "gitlab.com",
+          credentialBindingId: request.credentialBindingId!,
+        };
+      },
+    };
+    const begin = async () => {
+      const privateSubject = await readPrivateSubject(client.db, { ...scope, subjectId });
+      const person = { ...scope, initiatingHumanSubjectId: subjectId, privateSubject };
+      return await preparedCredentials(o, turn, turnPersonWhoLeft(client.db, person), port);
+    };
+    const { credentials, renewGit, stop } = await begin();
+    try {
+      const renew = async () => {
+        const material = await credentials.runCredentialResolver!.resolve({
+          purpose: "renewal",
+          forceRefresh: false,
+        });
+        expect(material!.environment).toMatchObject(answer.environment);
+        return asked.at(-1)!;
+      };
+      const allowed = await renew();
+      // What the host always got for this turn, unchanged.
+      expect(allowed).toMatchObject({
+        initiator: turn.initiator,
+        initiatorContext: turn.initiatorContext,
+      });
+      expect(names(o, allowed)).toHaveLength(2);
+      expect(gitAsked.length).toBeGreaterThan(0);
+      expect(gitAsked.map((request) => names(o, request).length)).toEqual(gitAsked.map(() => 2));
+
+      await o.change("suspend");
+      expect(names(o, await renew())).toEqual([]);
+      const before = gitAsked.length;
+      const minted = await credentials.startRunGitCredentialsMint();
+      expect(minted!.gitTokens).toEqual({ gitlab: "workspace-token" });
+      await credentials.mintGitCredentialsForAttachedRepository({
+        ...REPOSITORY,
+        uri: "https://gitlab.com/group/other",
+      });
+      const box = { exec: async () => ({ stdout: "", stderr: "", exitCode: 0 }) };
+      await credentials.attachGitCredentialRenewal(box as never, minted);
+      await renewGit();
+      expect(gitAsked.slice(before).map((request) => names(o, request))).toEqual([[], [], []]);
+
+      const later = gitAsked.length;
+      await (await begin()).stop();
+      expect(gitAsked.slice(later).map((request) => names(o, request))).toEqual([[]]);
+
+      await o.comeBack();
+      expect(await renew()).toEqual(allowed);
+    } finally {
+      await stop();
+    }
   });
 });

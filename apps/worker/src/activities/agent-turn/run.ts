@@ -51,6 +51,7 @@ import { gitTokensMintedByOpengeni } from "../../standalone-git-credentials";
 import { createTurnEndGoalStep } from "../goals";
 import { currentActivityContext, startActivityHeartbeat } from "../streaming";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
+import { turnPersonWhoLeft } from "../host-credential-identity";
 import type {
   RunAgentTurnInput,
   RunAgentTurnResult,
@@ -1146,6 +1147,12 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             session,
             turnExecutionPolicy,
             fileAuthoritySubjectId,
+            personWhoLeft: turnPersonWhoLeft(db, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
+              privateSubject,
+            }),
             runSettings,
             turnResources,
             requiredGeneratedVideoFiles,

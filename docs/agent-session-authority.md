@@ -229,6 +229,9 @@ subscriptions, but it reads none of their private things:
   Chats that learn for the workspace go on with its shared Knowledge.
 - Their Only me files are neither listed nor opened by id. Files already in the
   chat stay readable there, and files the chat still makes stay private to them.
+- A host or [credential provider](workspace-integrations.md) that gives the turn
+  credentials isn't told who they were, so it can't give their own. Workspace
+  credentials still work.
 
 What the workspace shares stays available, nothing already sent to the model
 changes, nothing is deleted, and everything applies again once the person is
