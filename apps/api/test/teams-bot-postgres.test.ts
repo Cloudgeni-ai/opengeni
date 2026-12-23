@@ -220,7 +220,9 @@ test("a conversation that fails doesn't hold up the organizations after it", asy
   const failures: unknown[] = [];
   const deps = {
     ...healthy.deps,
-    observability: { error: (message: string, fields: unknown) => failures.push([message, fields]) },
+    observability: {
+      error: (message: string, fields: unknown) => failures.push([message, fields]),
+    },
   } as unknown as ApiRouteDeps;
   await drainTeamsBotOnce(deps, async (_m, text) => {
     healthy.messages.push(text);

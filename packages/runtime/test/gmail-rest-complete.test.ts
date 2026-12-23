@@ -317,7 +317,7 @@ describe("Gmail complete mailbox operations", () => {
   test("a reply in a long conversation references its first and newest messages", async () => {
     const replyTo = async (count: number) => {
       const ids = Array.from({ length: count }, (_, n) => `<${n}.${"x".repeat(60)}@example.test>`);
-      let raw = "";
+      let sent = "";
       const server = make(async (input, init) => {
         if (new URL(input.toString()).pathname.includes("/messages/"))
           return Response.json({

@@ -1735,9 +1735,9 @@ describe("connections routes", () => {
     ).toBe(409);
     const updated = await rename(named.id, { credential, expectedVersion: named.version });
     expect(updated.status).toBe(200);
-    expect(
-      ((await updated.json()) as { connection: ConnectionMetadata }).connection.version,
-    ).toBe(named.version + 1);
+    expect(((await updated.json()) as { connection: ConnectionMetadata }).connection.version).toBe(
+      named.version + 1,
+    );
     // Another person's own connection is not theirs to name.
     const other = {
       authorization: await bearer(workspace, "subject-b", [

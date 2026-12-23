@@ -445,11 +445,7 @@ export async function refreshIdJagConnectionCredential(
     // A failed database read or signature is retried on the next use. Only
     // the organization no longer signing for this person is permanent.
     if (!(error instanceof AutoConnectUnavailableError)) throw error;
-    throw new IdJagExchangeError(
-      401,
-      "invalid_grant",
-      error.message,
-    );
+    throw new IdJagExchangeError(401, "invalid_grant", error.message);
   }
   const token = await exchangeIdJag(
     settings,
