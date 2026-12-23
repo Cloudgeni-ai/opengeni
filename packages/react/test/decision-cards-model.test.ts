@@ -7,6 +7,7 @@ import {
 } from "@opengeni/sdk";
 import {
   DECISION_CARD_UNDO_MS,
+  DECISION_CARDS_UNSENT_PREFIX,
   DecisionStackStore,
   type DecisionCardStorage,
   decisionCardAwayOptions,
@@ -14,6 +15,7 @@ import {
   decisionCardMoveWords,
   decisionCardWhen,
   decisionCardYes,
+  decisionCardsNeedingYou,
   nextDecisionCard,
 } from "../src/decision-cards-model";
 import { createOpenGeniText } from "../src/messages/runtime";
@@ -105,6 +107,10 @@ function memory(): DecisionCardStorage & { values: Map<string, string> } {
   };
 }
 
+/** What an app that opens now would still send. */
+const unsentIn = (storage: DecisionCardStorage) =>
+  storage.getItem(`${DECISION_CARDS_UNSENT_PREFIX}me`);
+
 const stores: DecisionStackStore[] = [];
 async function open(api: ReturnType<typeof server>, storage?: DecisionCardStorage) {
   const store = new DecisionStackStore({ client: api.client, subjectId: "me", storage });
@@ -190,7 +196,7 @@ describe("answering", () => {
     });
     expect(store.undo()?.id).toBe("a");
     expect(store.draft("a")).toBe("Only on Monday");
-    expect(storage.values.size).toBe(0);
+    expect(unsentIn(storage)).toBeNull();
     await pass(60_000);
     expect(api.answers).toHaveLength(0);
     expect(store.undo()).toBeNull();
@@ -234,7 +240,7 @@ describe("answering", () => {
     await pass(0);
     expect(api.answers).toHaveLength(1);
     expect(second.getSnapshot().unsent.size).toBe(0);
-    expect(storage.values.size).toBe(0);
+    expect(unsentIn(storage)).toBeNull();
   });
 
   test("two windows keep each other's answers, and an undone one is not sent by the other", async () => {
@@ -249,7 +255,7 @@ describe("answering", () => {
     left.undo();
     await pass(DECISION_CARD_UNDO_MS);
     expect(api.cards.map((each) => each.state)).toEqual(["waiting", "with_agent"]);
-    expect(storage.values.size).toBe(0);
+    expect(unsentIn(storage)).toBeNull();
   });
 });
 
@@ -341,6 +347,34 @@ describe("putting away", () => {
     const evening = decisionCardAwayOptions(new Date(2026, 0, 31, 21, 15), null);
     expect(evening[0]).toMatchObject({ key: "hours", until: new Date(2026, 0, 31, 23, 15) });
   });
+});
+
+test("the count is what the person decides; a note to read is not one", async () => {
+  const api = server([card("a"), card("b", { kind: "fyi" }), card("c")]);
+  const store = await open(api);
+  expect(decisionCardsNeedingYou(store.getSnapshot())).toBe(2);
+  store.move(card("a"), yes);
+  expect(decisionCardsNeedingYou(store.getSnapshot())).toBe(1);
+  expect(decisionCardsNeedingYou(null)).toBe(0);
+});
+
+test("an app that opens knows at once whether it shows cards, before it reads any", async () => {
+  const storage = memory();
+  const first = new DecisionStackStore({
+    client: server([card("a")]).client,
+    subjectId: "me",
+    storage,
+  });
+  expect(first.getSnapshot()).toMatchObject({ enabled: null, loaded: false, loading: true });
+  stores.push(first);
+  await first.start();
+  expect(first.getSnapshot()).toMatchObject({ enabled: true, loaded: true, loading: false });
+
+  const next = new DecisionStackStore({ client: server([]).client, subjectId: "me", storage });
+  expect(next.getSnapshot()).toMatchObject({ enabled: true, loaded: false, loading: true });
+  // Someone else on the same device learns it for themselves.
+  const other = new DecisionStackStore({ client: server([]).client, subjectId: "you", storage });
+  expect(other.getSnapshot().enabled).toBeNull();
 });
 
 test("a server without decision cards has none", async () => {

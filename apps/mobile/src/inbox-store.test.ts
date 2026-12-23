@@ -17,9 +17,24 @@ let data: Data | null = null;
 let status = "ready";
 const synced: Array<Data> = [];
 const subjects: Array<string | null> = [];
+let onRead: (() => void) | undefined;
 mock.module("@opengeni/react-native/timeline", () => ({
-  useNativeInbox: () => ({ data, error: null, loading: false, refresh: async () => {} }),
+  nativeInboxAttentionCount: (inbox: Data | null) => inbox?.items.length ?? 0,
+  useNativeInbox: (_client: unknown, options: { onRead?: () => void }) => {
+    onRead = options.onRead;
+    return { data, error: null, loading: false, refresh: async () => {} };
+  },
 }));
+type Stack = { loaded: boolean; waiting: Array<{ id: string; kind: "decision" | "fyi" }> };
+let stack: Stack | null = null;
+let cardReads = 0;
+mock.module("@opengeni/react-native/decision-cards", () => ({
+  decisionCardsNeedingYou: (read: Stack | null) =>
+    read?.waiting.filter((card) => card.kind === "decision").length ?? 0,
+  useDecisionStack: () => stack,
+  useNativeDecisionStackStore: () => cardStore,
+}));
+const cardStore = { refresh: async () => void cardReads++ };
 mock.module("@/account", () => ({
   useAccount: () => ({
     account: { subjectId: "user:active" },
@@ -28,13 +43,16 @@ mock.module("@/account", () => ({
     workspaceId: "workspace",
   }),
 }));
+const noted: Array<{ count: number; waiting: string[] } | null> = [];
 mock.module("@/notifications", () => ({
+  noteDecisionCards: (cards: { count: number; waiting: ReadonlySet<string> } | null) =>
+    void noted.push(cards && { count: cards.count, waiting: [...cards.waiting] }),
   syncInboxBadge: async (inbox: Data, subjectId: string | null) => {
     synced.push(inbox);
     subjects.push(subjectId);
   },
 }));
-const { AppInboxProvider } = await import("./inbox-store");
+const { AppInboxProvider, useInboxAttention } = await import("./inbox-store");
 registerDom();
 
 test("each inbox read moves the app-icon badge with no Inbox screen mounted", async () => {
@@ -59,6 +77,44 @@ test("each inbox read moves the app-icon badge with no Inbox screen mounted", as
     status = "signIn";
     data = { items: [], notices: [] };
     await view.rerender(tree());
+    expect(synced).toHaveLength(2);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the stack of cards is read with the inbox and counts in both badges", async () => {
+  const { createElement } = React;
+  synced.length = 0;
+  noted.length = 0;
+  status = "ready";
+  data = { items: [{ id: "a" }], notices: [] };
+  let shown = -1;
+  const Badge = () => {
+    shown = useInboxAttention();
+    return null;
+  };
+  const tree = () => createElement(AppInboxProvider, null, createElement(Badge));
+  const view = await renderComponent(tree());
+  try {
+    // Until the stack is read, no alert of a card is taken away.
+    expect(noted.at(-1)).toBeNull();
+    expect(shown).toBe(1);
+
+    onRead?.();
+    expect(cardReads).toBe(1);
+    stack = {
+      loaded: true,
+      waiting: [
+        { id: "card-1", kind: "decision" },
+        { id: "card-2", kind: "decision" },
+        { id: "note", kind: "fyi" },
+      ],
+    };
+    await view.rerender(tree());
+    expect(noted.at(-1)).toEqual({ count: 2, waiting: ["card-1", "card-2", "note"] });
+    expect(shown).toBe(3);
+    // The icon follows a card that is answered while the inbox stays the same.
     expect(synced).toHaveLength(2);
   } finally {
     await view.unmount();
