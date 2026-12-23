@@ -1,8 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import { holdDuringPageWarmup, warmAppPages } from "@opengeni/react/app/lib/warm-pages";
 import {
+  installVitePreloadErrorReporting,
+  reportCaughtClientError,
+  resetChunkLoadFailureState,
+  setDocumentLeaving,
+} from "./client-error-reporting";
+import {
   availableSessionStorage,
+  installLeavingPreloadErrorFilter,
   installVitePreloadRecovery,
   installWarmupPreloadErrorFilter,
 } from "./vite-preload-recovery";
@@ -113,6 +120,71 @@ describe("Vite preload recovery", () => {
     await macrotask();
     // The warm-up claims only its own failure; the visit's goes on.
     expect(counts).toEqual({ reports: 1, reloads: 1 });
+  });
+
+  describe("a page that is leaving", () => {
+    // Everything main.tsx installs, in its order, with a clock the test moves.
+    function leavingTarget() {
+      const target = new EventTarget();
+      const reports: string[] = [];
+      let time = 1_000;
+      let reloads = 0;
+      const report = (kind: string) => reports.push(kind);
+      setDocumentLeaving(installLeavingPreloadErrorFilter({ target, now: () => time }).leaving);
+      installWarmupPreloadErrorFilter({ target, hold: holdDuringPageWarmup });
+      installVitePreloadErrorReporting({ target, routePattern: () => "/inbox", report });
+      installVitePreloadRecovery({
+        target,
+        storage: memoryStorage(),
+        buildId: "https://example.test/assets/app.js",
+        reload: () => {
+          reloads += 1;
+        },
+      });
+      const cutOff = new TypeError("Importing a module script failed.");
+      return {
+        target,
+        report,
+        reports,
+        reloads: () => reloads,
+        pass: (ms: number) => {
+          time += ms;
+        },
+        failLoad: () => vitePreload(target, () => Promise.reject(cutOff)),
+      };
+    }
+
+    afterEach(resetChunkLoadFailureState);
+
+    test("a load the navigation cut off neither reloads over it nor is reported", async () => {
+      const page = leavingTarget();
+      page.target.dispatchEvent(new Event("beforeunload"));
+      const error = await page.failLoad().catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(TypeError);
+      // The page's error boundary then catches the same failure.
+      reportCaughtClientError(error, "route_error", () => "/inbox", page.report);
+      expect(page.reloads()).toBe(0);
+      expect(page.reports).toEqual([]);
+    });
+
+    test("a page that stayed after all recovers from a later failed load", async () => {
+      const page = leavingTarget();
+      page.target.dispatchEvent(new Event("beforeunload"));
+      await expect(page.failLoad()).rejects.toThrow();
+      page.pass(2_000);
+      expect(await page.failLoad()).toBeUndefined();
+      expect(page.reloads()).toBe(1);
+      expect(page.reports).toEqual(["chunk_load"]);
+    });
+
+    test("a page shown again from the back/forward cache recovers at once", async () => {
+      const page = leavingTarget();
+      page.target.dispatchEvent(new Event("beforeunload"));
+      page.target.dispatchEvent(new Event("pageshow"));
+      expect(await page.failLoad()).toBeUndefined();
+      expect(page.reloads()).toBe(1);
+      expect(page.reports).toEqual(["chunk_load"]);
+    });
   });
 
   test("reports unavailable storage when the sessionStorage getter throws", () => {

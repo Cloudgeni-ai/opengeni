@@ -38,6 +38,56 @@ export function claimVitePreloadRecovery(
 }
 
 /**
+ * How long after `beforeunload` a failed load still counts as the navigation's
+ * doing. The browser cuts loads off as the navigation starts, so this only
+ * covers a busy main thread; a navigation that ends up staying (a download)
+ * gets the usual recovery back soon.
+ */
+const LEAVING_MS = 2_000;
+
+/**
+ * Firefox and Safari cut off lazy imports and stylesheets that are still
+ * loading the moment the page starts to leave, and Vite reports each one as a
+ * failed load. Reloading for it would replace the navigation itself, so a link,
+ * a sign-in or a checkout opened while part of the page was still loading would
+ * only reload the page. Keep those failures from the listeners installed after
+ * this one: nothing is reported and the one recovery reload is not spent.
+ *
+ * Returns whether the document is leaving, for reports made further on.
+ */
+export function installLeavingPreloadErrorFilter({
+  target,
+  now = () => performance.now(),
+}: {
+  target: PreloadRecoveryTarget;
+  now?: () => number;
+}): { leaving: () => boolean; uninstall: () => void } {
+  let leftAt: number | null = null;
+  const leaving = () => leftAt !== null && now() - leftAt < LEAVING_MS;
+  const onLeave = () => {
+    leftAt = now();
+  };
+  // Back from the back/forward cache.
+  const onShow = () => {
+    leftAt = null;
+  };
+  const onPreloadError: EventListener = (event) => {
+    if (leaving()) event.stopImmediatePropagation();
+  };
+  target.addEventListener("beforeunload", onLeave);
+  target.addEventListener("pageshow", onShow);
+  target.addEventListener("vite:preloadError", onPreloadError);
+  return {
+    leaving,
+    uninstall: () => {
+      target.removeEventListener("beforeunload", onLeave);
+      target.removeEventListener("pageshow", onShow);
+      target.removeEventListener("vite:preloadError", onPreloadError);
+    },
+  };
+}
+
+/**
  * Keep a failed idle page warm-up (`warmAppPages`) away from the chunk-load
  * report and the reload below: the person did not ask for that page, whose
  * code loads, and recovers, on its first visit (the warm-up fetches a missed
