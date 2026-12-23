@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  fetchXaiVerifiedIdentity,
   pollXaiDeviceCode,
   refreshXaiToken,
   requestXaiDeviceCode,
@@ -129,28 +128,6 @@ describe("xAI refresh and identity", () => {
         fetch: async () => Response.json({ error: "invalid_grant" }, { status: 400 }),
       }),
     ).rejects.toBeInstanceOf(XaiSubscriptionReloginRequired);
-  });
-
-  test("verifies account identity through the provider userinfo endpoint", async () => {
-    let authorization: string | null = null;
-    const identity = await fetchXaiVerifiedIdentity("access", {
-      fetch: async (_input, init) => {
-        authorization = new Headers(init?.headers).get("authorization");
-        return Response.json({
-          sub: "user-123",
-          email: "jane@example.com",
-          email_verified: true,
-          name: "Jane",
-        });
-      },
-    });
-    expect(String(authorization)).toBe("Bearer access");
-    expect(identity).toEqual({
-      subject: "user-123",
-      email: "jane@example.com",
-      emailVerified: true,
-      name: "Jane",
-    });
   });
 
   test("derives personal identity from the direct token response", () => {

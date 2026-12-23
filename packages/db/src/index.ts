@@ -154,12 +154,9 @@ export {
   acquireSubscriptionOperationLease,
   acquireSubscriptionTurnLease,
   assertSubscriptionTurnLeaseCurrent,
-  assertSubscriptionOperationLeaseCurrent,
   claimSubscriptionCapacityWakeDeliveries,
   listSubscriptionConnectionsForPlacement,
-  listDueSubscriptionCapacityWaiters,
   markSubscriptionCapacityWakeDelivered,
-  observeSubscriptionCapacityWaiterWake,
   readSubscriptionEffectiveSettings,
   readSubscriptionSessionBinding,
   resolveSubscriptionConnectionId,
@@ -168,12 +165,8 @@ export {
   renewSubscriptionOperationLease,
   renewSubscriptionTurnLease,
   retrySubscriptionCapacityWakeDelivery,
-  upsertSubscriptionCapacityWaiter,
-  wakeSubscriptionCapacityWaiter,
   writeSubscriptionSessionBinding,
-  type SubscriptionCapacityWaiter,
   type SubscriptionCapacityWakeDelivery,
-  type DueSubscriptionCapacityWaiter,
   type SubscriptionOperationKind,
   type SubscriptionOperationLease,
   type SubscriptionOperationLeaseIdentity,
@@ -195,12 +188,8 @@ export {
   codexSubscriptionAuthorityV2ForAcceptanceInTransaction,
   persistSubscriptionCodexRefresh,
   withSubscriptionCoreCodexRefreshLock,
-  withSubscriptionCorePlacementWorld,
 } from "./subscription-core-codex-bindings";
-export {
-  getScheduledTaskSubscriptionAuthority,
-  receiverCodexSubscriptionAuthorityV2InTransaction,
-} from "./accepted-subscription-authority";
+export { getScheduledTaskSubscriptionAuthority } from "./accepted-subscription-authority";
 export {
   OrganizationApiKeyChangedError,
   OrganizationApiKeyWorkspaceScopeError,
@@ -785,7 +774,6 @@ export {
   type CodexAuthDeps,
   type CodexCredentialCooldownKind,
   type CodexCredentialForRun,
-  type CodexCredentialPlanRecheck,
   type CodexCredentialTokens,
   type CodexRateLimitResetCreditsAccountResult,
   type CodexTokenDeadlineClock,

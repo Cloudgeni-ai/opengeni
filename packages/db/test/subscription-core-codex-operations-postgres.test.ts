@@ -16,7 +16,6 @@ import {
   loadSubscriptionCoreCodexConnectionCredential,
   readSubscriptionCoreTurnIdentity,
   recordModelCallFact,
-  recordSubscriptionCoreCodexUsageObservation,
   refreshSubscriptionCoreCodexConnectionCredential,
   releaseSubscriptionCoreCodexOperationLease,
   requestSessionCompaction,
@@ -34,6 +33,7 @@ import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { subscriptionCoreCodexProvider } from "../src/subscription-core-codex-adapter";
 import { subscriptionCoreOperations } from "../src/subscription-core/operations";
+import { SUBSCRIPTION_CORE_CODEX } from "../src/subscription-core-codex-adapter";
 import { encryptEnvironmentValue } from "../src/environment-crypto";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
@@ -46,6 +46,8 @@ let client: DbClient | null = null;
 const key = Buffer.alloc(32, 43);
 const settings = { environmentsEncryptionKey: key.toString("base64") } as Settings;
 const MODEL = "codex/gpt-5.5";
+const { recordSubscriptionCoreUsageObservation } =
+  subscriptionCoreOperations(SUBSCRIPTION_CORE_CODEX);
 
 type TurnFixture = {
   identity: SubscriptionCoreTurnIdentity;
@@ -571,7 +573,7 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
       source: "response_headers" as const,
     };
     expect(
-      await recordSubscriptionCoreCodexUsageObservation(
+      await recordSubscriptionCoreUsageObservation(
         client!.db,
         turnScope(authorized),
         personal,
@@ -593,7 +595,7 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
       visibility: "user_private",
     });
     expect(
-      await recordSubscriptionCoreCodexUsageObservation(
+      await recordSubscriptionCoreUsageObservation(
         client!.db,
         turnScope(unauthorized),
         personal,
@@ -1076,7 +1078,7 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
       source: "usage_endpoint" as const,
     });
     expect(
-      await recordSubscriptionCoreCodexUsageObservation(
+      await recordSubscriptionCoreUsageObservation(
         client!.db,
         workspaceScope(org),
         connectionId,
@@ -1085,7 +1087,7 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
     ).toEqual({ applied: true, recovered: false });
     // A reading from an older credential generation is not applied.
     expect(
-      await recordSubscriptionCoreCodexUsageObservation(
+      await recordSubscriptionCoreUsageObservation(
         client!.db,
         workspaceScope(org),
         connectionId,
@@ -1093,7 +1095,7 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
       ),
     ).toEqual({ applied: false, recovered: false, notApplied: "credential_changed" });
     expect(
-      await recordSubscriptionCoreCodexUsageObservation(
+      await recordSubscriptionCoreUsageObservation(
         client!.db,
         workspaceScope(other),
         connectionId,
@@ -1115,28 +1117,23 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
     const now = Date.now();
     // A credit-policy refusal's hold, as the worker records it.
     expect(
-      await recordSubscriptionCoreCodexUsageObservation(
-        client!.db,
-        workspaceScope(org),
-        connectionId,
-        {
-          windows: [
-            {
-              id: "included_usage",
-              usedPercent: 100,
-              resetsAt: now + 7_200_000,
-              status: "exhausted",
-            },
-          ],
-          modelCooldowns: {},
-          exhaustedUntil: null,
-          exhaustedKind: null,
-          revision: 0,
-          observedAt: now - 1_000,
-          observedRefreshGeneration: connection!.generation,
-          source: "refusal",
-        },
-      ),
+      await recordSubscriptionCoreUsageObservation(client!.db, workspaceScope(org), connectionId, {
+        windows: [
+          {
+            id: "included_usage",
+            usedPercent: 100,
+            resetsAt: now + 7_200_000,
+            status: "exhausted",
+          },
+        ],
+        modelCooldowns: {},
+        exhaustedUntil: null,
+        exhaustedKind: null,
+        revision: 0,
+        observedAt: now - 1_000,
+        observedRefreshGeneration: connection!.generation,
+        source: "refusal",
+      }),
     ).toEqual({ applied: true, recovered: false });
     const weeklyReset = Math.floor((now + 3 * 86_400_000) / 1000);
     const usage = (weeklyPercent: number) =>

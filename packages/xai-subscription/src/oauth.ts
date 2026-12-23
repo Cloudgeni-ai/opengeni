@@ -12,7 +12,6 @@ import {
   XAI_OAUTH_OPERATION_TIMEOUT_MS,
   XAI_OAUTH_SCOPES,
   XAI_TOKEN_URL,
-  XAI_USERINFO_URL,
 } from "./constants";
 import { currentXaiClientVersion } from "./client-version";
 import {
@@ -280,39 +279,6 @@ function parseTokenResponse(
     tokenType: nullableString(body.token_type),
     scope: nullableString(body.scope),
     expiresInSeconds: positiveSeconds(body.expires_in, 60 * 60),
-  };
-}
-
-export async function fetchXaiVerifiedIdentity(
-  accessToken: string,
-  options: XaiOAuthOptions = {},
-): Promise<XaiVerifiedIdentity> {
-  const headers = new Headers({
-    accept: "application/json",
-    authorization: `Bearer ${accessToken}`,
-    "user-agent": `opengeni/${currentXaiClientVersion()}`,
-    "x-grok-client-version": currentXaiClientVersion(),
-  });
-  const { response, body } = await boundedFetchJson(
-    "userinfo request",
-    options.userinfoUrl ?? XAI_USERINFO_URL,
-    { method: "GET", headers },
-    options,
-  );
-  if (response.status === 401 || response.status === 403) {
-    throw new XaiSubscriptionReloginRequired();
-  }
-  if (!response.ok) {
-    throw new XaiSubscriptionTransientError(
-      `xAI userinfo request failed (${response.status})`,
-      response.status,
-    );
-  }
-  return {
-    subject: requireNonEmptyString(body.sub, "userinfo sub"),
-    email: nullableString(body.email),
-    emailVerified: typeof body.email_verified === "boolean" ? body.email_verified : null,
-    name: nullableString(body.name),
   };
 }
 

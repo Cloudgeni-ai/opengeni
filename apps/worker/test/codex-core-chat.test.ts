@@ -2378,7 +2378,6 @@ describe("core Codex failure settlement", () => {
         events: [],
       } as never);
       spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
-      const legacyRecheck = spy(db, "recheckCodexCredentialPlan");
       const { deps } = failureDeps(makeError(), core);
       expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "recovering" });
       expect(receipt).toHaveBeenCalledTimes(1);
@@ -2411,7 +2410,6 @@ describe("core Codex failure settlement", () => {
         reason: "codex_credential_failover",
         detail: { failureKind: kind, failoverCount: 2 },
       });
-      expect(legacyRecheck).not.toHaveBeenCalled();
     },
   );
 
