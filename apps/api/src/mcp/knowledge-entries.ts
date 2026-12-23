@@ -149,14 +149,6 @@ class AgentMemoryReadOnlyError extends Error {
   }
 }
 
-const rememberConfirmInput = {
-  operationId: z.uuid(),
-  claimId: z.uuid().optional(),
-  proposalId: z.uuid().optional(),
-  decisionReceiptId: z.uuid().optional(),
-  humanInputRequestId: z.uuid(),
-};
-
 const knowledgePrepareSaveInput = KnowledgeSavePreparationRequest.shape;
 
 const knowledgeSearchInput = KnowledgeSearchToolRequest.omit({ rootOnly: true }).shape;
@@ -429,26 +421,6 @@ export function registerKnowledgeEntryTools(
       throw new AgentMemoryReadOnlyError(agentMemoryUnreadableMessage(access), "agent_memory_off");
     }
   }
-  // Chats that saved this tool before the cutover still list it, so the name, text
-  // and input stay. Every question it could finish has been answered or has expired,
-  // so it answers what it answered for an unknown confirmation.
-  server.registerTool(
-    "remember_confirm",
-    {
-      description:
-        "Finish an existing pre-migration remember confirmation after its exact human answered Save. Knowledge publishes the migrated entry; instruction proposals retain their original authority. This tool never creates new proposals.",
-      inputSchema: rememberConfirmInput,
-    },
-    () => ({
-      isError: true,
-      content: [
-        {
-          type: "text" as const,
-          text: JSON.stringify({ error: { code: "42501", message: REFERENCE_UNAVAILABLE } }),
-        },
-      ],
-    }),
-  );
   server.registerTool(
     "knowledge_prepare_save",
     {

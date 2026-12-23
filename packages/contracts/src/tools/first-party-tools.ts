@@ -492,15 +492,12 @@ export function currentAgentLearningToolSelection(
   for (const [retired, successor] of Object.entries(RETIRED_TOOL_SUCCESSORS)) {
     if (selected.has(retired as FirstPartyMcpToolName)) selected.add(successor);
   }
-  // Only already-selected legacy confirmations survive for paused turn recovery.
-  // New defaults never advertise this tool and it cannot create proposals.
   return [...selected].filter(
     (name) =>
-      name === "remember_confirm" ||
-      (!retiredLearningTools.has(name) &&
-        !retiredSecretTools.has(name) &&
-        !retiredSessionTools.has(name) &&
-        firstPartyMcpToolAliasTarget(name) === undefined),
+      !retiredLearningTools.has(name) &&
+      !retiredSecretTools.has(name) &&
+      !retiredSessionTools.has(name) &&
+      firstPartyMcpToolAliasTarget(name) === undefined,
   );
 }
 
