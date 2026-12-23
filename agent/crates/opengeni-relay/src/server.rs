@@ -302,6 +302,9 @@ pub(crate) mod conn {
     /// fills this; the registry then sheds toward this side (backpressure point).
     const OUTBOUND_QUEUE: usize = 256;
 
+    /// How long an agent told to close may take to hang up.
+    const CLOSE_LINGER: std::time::Duration = std::time::Duration::from_secs(10);
+
     /// Run one relay connection: handshake (read open + authorize + attach + ack +
     /// replay) then splice until the socket closes.
     pub(crate) async fn run(socket: WebSocket, query: DialQuery, state: RelayState) {
@@ -471,6 +474,14 @@ pub(crate) mod conn {
                                 break;
                             }
                             if matches!(msg, RelayMessage::Close(_)) {
+                                // An agent still sending when its socket goes away
+                                // sees a lost connection, not the close, and redials.
+                                if est.role == Role::Agent {
+                                    let hung_up = async {
+                                        while let Some(Ok(_)) = ws_rx.next().await {}
+                                    };
+                                    let _ = tokio::time::timeout(CLOSE_LINGER, hung_up).await;
+                                }
                                 break; // a close forwarded to us ends this side too.
                             }
                         }

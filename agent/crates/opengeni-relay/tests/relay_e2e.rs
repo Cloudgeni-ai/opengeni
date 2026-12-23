@@ -1362,3 +1362,29 @@ async fn the_agent_stops_capturing_a_desktop_nobody_watches() {
     assert_eq!((watched.captures(), never_opened.captures()), settled);
     assert_eq!(metrics.live_channels(), 0);
 }
+
+#[tokio::test]
+async fn an_agent_that_is_still_sending_reads_the_close() {
+    let (base, _shutdown, metrics) = start_relay(|c| {
+        c.unwatched_desktop_timeout_secs = 1;
+        c.pair_timeout_secs = 60; // This agent is quiet; do not reap it for that.
+    })
+    .await;
+    let mut agent = RelayChannel::register(producer_config(&base, 6080))
+        .await
+        .expect("producer register");
+    assert!(eventually(Duration::from_secs(12), || metrics.live_channels() == 0).await);
+
+    // Busy capturing: it sends more frames before it looks at what arrived.
+    for _ in 0..5 {
+        agent
+            .send_frame(vec![7; 64 << 10].into())
+            .await
+            .expect("the relay still takes frames");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(matches!(
+        agent.recv().await,
+        Ok(Some(RelayMessage::Close(_)))
+    ));
+}
