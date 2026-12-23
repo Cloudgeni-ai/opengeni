@@ -25,10 +25,11 @@ use compute_fleet::{Demand, HostId, Next, Op, Outcome, OwnerEpoch, Prefer};
 use compute_protocol::host::{ErrorCode, Id, PriorityName, Request};
 use tokio::sync::OwnedMutexGuard;
 
-use super::moves::{Going, LEAVING_WAIT};
-use super::{Asked, Failure, Service, host_failure, now_ms};
+use super::moves::Going;
+use super::places::Kept;
+use super::{Asked, Failure, Service, host_failure};
 use crate::hosts::Answered;
-use crate::store::{Arriving, SandboxRow, Store, Write, replace};
+use crate::store::{SandboxRow, Store, Write, replace};
 use crate::view::{Refused, Target};
 
 /// How long a host may take to wake a sandbox and answer.
@@ -41,9 +42,6 @@ const AGAIN_AFTER: Duration = Duration::from_millis(250);
 /// How long a wake waiting for room, or for a host that refused it as
 /// full, goes between reads of its row.
 const READ_AGAIN_AFTER: Duration = Duration::from_secs(1);
-/// How long a place is still kept for a sandbox once it runs there: by
-/// then its host's reports count it.
-const PLACE_KEPT_AFTER: Duration = Duration::from_secs(3);
 /// How many sandboxes' turns [`Service::turn`] keeps before it forgets
 /// those nobody holds.
 const TURNS_KEPT: usize = 64;
@@ -80,8 +78,8 @@ impl Want {
 }
 
 /// What one wake learned of owners that had no room for it, or drain.
-#[derive(Debug, Default)]
-struct Passed {
+#[derive(Debug)]
+struct Passed<S: Store> {
     /// Hosts that handed it off for want of room: not where it goes next
     /// while another host has room.
     avoid: HashSet<HostId>,
@@ -91,9 +89,22 @@ struct Passed {
     /// The draining host that handed it off for this wake, and when it was
     /// asked to: the sandbox has not run since.
     moved_off: Option<(HostId, Instant)>,
+    /// The place it had kept for the sandbox to leave a draining host.
+    place: Option<Kept<S>>,
 }
 
-impl Passed {
+impl<S: Store> Default for Passed<S> {
+    fn default() -> Self {
+        Self {
+            avoid: HashSet::new(),
+            asked: HashSet::new(),
+            moved_off: None,
+            place: None,
+        }
+    }
+}
+
+impl<S: Store> Passed<S> {
     /// Logs how long a move off a draining host kept the sandbox from
     /// running, if this wake made one: until now, when it runs again,
     /// or, not `reached`, when the wake gives up and leaves it to the next.
@@ -213,7 +224,7 @@ impl<S: Store> Service<S> {
             };
             if answered.outcome() == Outcome::Done {
                 self.clear_capacity(id, deadline.into()).await;
-                self.arrived(id).await;
+                self.arrived(id, passed.place.take()).await;
                 passed.log_pause(id, true);
                 return Ok(Reached { row, answered });
             }
@@ -346,7 +357,7 @@ impl<S: Store> Service<S> {
         &self,
         row: &SandboxRow,
         host: HostId,
-        passed: &mut Passed,
+        passed: &mut Passed<S>,
         waited_on: &mut String,
         deadline: Instant,
     ) {
@@ -399,82 +410,26 @@ impl<S: Store> Service<S> {
     /// sandbox: a draining host cannot take it back, so of several leaving
     /// at once, through any replica, no more go than have somewhere to go.
     /// With no place to be had it is not asked to leave. The place is
-    /// given up if the sandbox stays. If this wake ends before the
-    /// hand-off does, it is kept for the next one, until it lapses.
+    /// given up if the sandbox stays, and otherwise once this wake ends
+    /// without it running, also when its caller goes away.
     async fn leave_for_a_place(
         &self,
         row: &SandboxRow,
         host: HostId,
-        passed: &mut Passed,
+        passed: &mut Passed<S>,
         waited_on: &mut String,
         deadline: Instant,
     ) -> bool {
-        let Some(by) = self.keep_place(row, host).await else {
+        let Some(kept) = self.keep_place(row, host, passed.place.take()).await else {
             return false;
         };
         let left = self.leave(row, host, passed, waited_on, deadline).await;
-        if !left && let Err(error) = self.store.give_up_place(row.id, by).await {
-            tracing::warn!(%error, sandbox = %row.id, "letting a kept place lapse");
+        if left {
+            passed.place = Some(kept);
+        } else {
+            kept.give_up().await;
         }
         left
-    }
-
-    /// Has a host other than `from` keep a place for `row`'s sandbox, or
-    /// keep the one it has for longer: what gives it up again, or `None` if
-    /// no host has room for it now.
-    async fn keep_place(&self, row: &SandboxRow, from: HostId) -> Option<u64> {
-        let demand = self.placing(row);
-        let mut exclude = HashSet::from([from]);
-        let mut by = [0; 8];
-        getrandom::fill(&mut by).ok()?;
-        let by = u64::from_le_bytes(by);
-        loop {
-            let host = self
-                .view
-                .kept(row.id)
-                .filter(|host| !exclude.contains(host))
-                .or_else(|| self.view.fitting(&demand, &row.spec.config.reach, &exclude))?;
-            let now_ms = now_ms();
-            let kept_for = u64::try_from(LEAVING_WAIT.as_millis()).unwrap_or(u64::MAX);
-            let place = Arriving {
-                sandbox: row.id,
-                memory_mib: 0,
-                cpu_millis: 0,
-                disk_mib: 0,
-                until_ms: now_ms.saturating_add(kept_for),
-                by,
-            };
-            match self.store.keep_place(host, &demand, place, now_ms).await {
-                Ok(Some(kept)) => {
-                    self.view.apply(&[kept]);
-                    return Some(by);
-                }
-                // Taken since this replica last read: another, then.
-                Ok(None) => {
-                    exclude.insert(host);
-                }
-                Err(error) => {
-                    tracing::warn!(%error, sandbox = %row.id, "keeping a place failed");
-                    return None;
-                }
-            }
-        }
-    }
-
-    /// Sandbox `id` runs: a place kept for it, if any, is not needed much
-    /// longer.
-    async fn arrived(&self, id: Id) {
-        if self.view.kept(id).is_none() {
-            return;
-        }
-        let after = u64::try_from(PLACE_KEPT_AFTER.as_millis()).unwrap_or(u64::MAX);
-        if let Err(error) = self
-            .store
-            .end_place(id, now_ms().saturating_add(after))
-            .await
-        {
-            tracing::warn!(%error, sandbox = %id, "letting a kept place lapse");
-        }
     }
 
     /// Has `host`, the owner of `row`'s sandbox, hand it off with its
@@ -495,7 +450,7 @@ impl<S: Store> Service<S> {
         &self,
         row: &SandboxRow,
         host: HostId,
-        passed: &mut Passed,
+        passed: &mut Passed<S>,
         waited_on: &mut String,
         deadline: Instant,
     ) -> bool {

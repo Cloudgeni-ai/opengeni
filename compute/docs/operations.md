@@ -892,10 +892,11 @@ stored image names that build.
   A drain also clears a sandbox its host owns but never took (an adopt
   that never landed), once no adopt can still land there.
   `POST /v1/hosts/<name>/undrain` takes the host
-  back. A drained host stays drained until then, even if it is given up
-  on meanwhile (its lease lapsed, or it was fenced) and registers again:
-  it comes back draining, so a host on its way out never takes new
-  sandboxes.
+  back and tells it that its sandboxes stay; if the log says that it could
+  not be told, undrain it again. A drained host stays drained until then,
+  even if it is given up on meanwhile (its lease lapsed, or it was fenced)
+  and registers again: it comes back draining, so a host on its way out
+  never takes new sandboxes.
 - **Resizing a sandbox.** A deployment that creates sandboxes at a new
   shape leaves older ones at theirs. `POST /v1/sandboxes/<id>/resize`
   with any of `vcpus`, `memory_mib`, `memory_request_mib`,

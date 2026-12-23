@@ -174,22 +174,24 @@ async fn a_sandbox_never_stored_is_let_go_by_a_wake_now_and_then() {
     .expect("the hand-offs end");
 }
 
-/// A sandbox nobody has asked for in a while, as after its host was taken
-/// back, is not stored at every sleep for having been told to leave once:
-/// it sleeps as its rules say again. Asked for again, it is stored again.
+/// Once a host is told that it stays, a sandbox it had told to leave is
+/// stored for that no more, also when no copy of it was ever whole: it
+/// sleeps as its rules say. Asked for again, it is stored again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_sandbox_no_longer_asked_for_sleeps_as_its_rules_say_again() {
+async fn a_sandbox_of_a_host_that_stays_sleeps_as_its_rules_say_again() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let archives = Arc::new(Semaphore::new(0));
-        let within = Duration::from_secs(2);
-        let one = gated(&archives, |config| config.leaves_within = within).await;
+        let one = gated(&archives, |_| {}).await;
         let sandbox = id(6);
         one.create(sandbox, PAUSE_SOON).await;
         one.run(sandbox, &["set kept"]).await;
         assert_eq!(code(&leave(&one, sandbox).await), Some(ErrorCode::Busy));
-        being_stored(&one, sandbox).await;
-        sleep(within).await;
-        // The upload never ended, and a wake cancels it.
+        // The upload never ends, and each wake cancels it.
+        for _ in 0..2 {
+            being_stored(&one, sandbox).await;
+            assert_eq!(one.run(sandbox, &["get"]).await, ["kept"]);
+        }
+        assert_eq!(one.client.call(&Request::Stay).await.unwrap(), Reply::Done);
         for _ in 0..3 {
             assert_eq!(one.run(sandbox, &["get"]).await, ["kept"]);
             one.wait_level(sandbox, LevelName::Paused).await;

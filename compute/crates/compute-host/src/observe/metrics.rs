@@ -189,6 +189,8 @@ pub enum RequestKind {
     /// From the control service: have a stored image on this host ahead
     /// of creates.
     Keep,
+    /// From the control service: no sandbox is to leave this host any more.
+    Stay,
     /// From the control service: store a saved sandbox's disk as an image.
     Capture,
     /// A request that could not be read.
@@ -197,7 +199,7 @@ pub enum RequestKind {
 
 impl RequestKind {
     /// Every kind.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Create,
         Self::Remove,
         Self::Touch,
@@ -213,6 +215,7 @@ impl RequestKind {
         Self::GrowDisk,
         Self::Prepare,
         Self::Keep,
+        Self::Stay,
         Self::Capture,
         Self::Invalid,
     ];
@@ -236,6 +239,7 @@ impl RequestKind {
             Self::GrowDisk => "grow_disk",
             Self::Prepare => "prepare",
             Self::Keep => "keep",
+            Self::Stay => "stay",
             Self::Capture => "capture",
             Self::Invalid => "invalid",
         }
