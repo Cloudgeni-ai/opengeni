@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { ReactNode } from "react";
 import type { InboxItem } from "@opengeni/sdk";
 import type { AppContextValue } from "@opengeni/react/app/app-context";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
 registerDom();
-const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
+const { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");
 const { inboxRailBadge, inboxStoreFor } = await import("@opengeni/react/app/lib/inbox");
@@ -80,6 +80,7 @@ function fixture(
   });
   const items = options.items ?? [];
   let reads = 0;
+  let sent = 0;
   const context = {
     client: {
       ...cards.client,
@@ -88,6 +89,12 @@ function fixture(
         if (options.enabled === false) return { enabled: false, cards: [] };
         if (options.empty) return { enabled: true, cards: [] };
         return await cards.client.listDecisionCards();
+      },
+      answerDecisionCard: async (
+        ...request: Parameters<typeof cards.client.answerDecisionCard>
+      ) => {
+        sent += 1;
+        return await cards.client.answerDecisionCard(...request);
       },
       listInbox: async () => ({
         items,
@@ -108,7 +115,7 @@ function fixture(
     },
     workspaces: [{ id: workspaceId, accountId, name: "Personal" }],
   } as unknown as AppContextValue;
-  return { ...cards, context, cardReads: () => reads };
+  return { ...cards, context, cardReads: () => reads, sent: () => sent };
 }
 
 async function render(context: AppContextValue, page: () => ReactNode) {
@@ -142,12 +149,49 @@ const button = (label: string) =>
       (each.getAttribute("aria-label") ?? each.textContent?.trim()) === label,
   );
 
-const key = (name: string, target: EventTarget = document.body) =>
+const key = (name: string, target: EventTarget = document.body, held: KeyboardEventInit = {}) =>
   actRun(() => {
     target.dispatchEvent(
-      new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }),
+      new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...held }),
     );
   });
+
+const input = () => document.querySelector<HTMLTextAreaElement>("textarea")!;
+
+const write = (value: string) =>
+  actRun(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+      input(),
+      value,
+    );
+    input().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+/** A finger, or a mouse, on the card on screen. */
+const point = (type: string, x: number, pointerType = "touch") =>
+  actRun(() => {
+    document.querySelector('[data-decision-card][data-mode="current"]')!.dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: 300,
+        isPrimary: true,
+        pointerId: 1,
+        pointerType,
+      }),
+    );
+  });
+
+const pull = async (dx: number, pointerType = "touch") => {
+  await point("pointerdown", 150, pointerType);
+  for (const part of [0.25, 0.5, 0.75, 1]) {
+    await pass(30);
+    await point("pointermove", 150 + dx * part, pointerType);
+  }
+  // Held still, so that how far it went decides, not how fast.
+  await pass(200);
+};
 
 const leavePage = () => actRun(() => window.dispatchEvent(new Event("pagehide")));
 
@@ -160,28 +204,68 @@ async function open(
   search: { card?: string; view?: "more" } = {},
 ) {
   const cards = fixture(options);
-  const view = await render(cards.context, () => (
-    <InboxRoute workspaceId={workspaceId} {...search} />
-  ));
+  // Its own address, as in the app: a card is named there, and taken off again.
+  const root = createRootRoute();
+  const inbox = createRoute({
+    getParentRoute: () => root,
+    path: "/workspaces/$workspaceId/inbox",
+    validateSearch: (raw: Record<string, unknown>) => raw as typeof search,
+    component: function Inbox() {
+      return <InboxRoute workspaceId={workspaceId} {...inbox.useSearch()} />;
+    },
+  });
+  const address = `/workspaces/${workspaceId}/inbox?${new URLSearchParams(search)}`;
+  const router = createRouter({
+    routeTree: root.addChildren([inbox]),
+    history: createMemoryHistory({ initialEntries: [address] }),
+  });
+  const view = await renderComponent(
+    // oxlint-disable-next-line react/jsx-no-constructed-context-values -- one stable fixture created outside React rendering
+    <AppContext.Provider value={cards.context}>
+      <RouterProvider router={router} />
+    </AppContext.Provider>,
+  );
+  const store = inboxStoreFor(cards.context);
   if (options.empty) await until(() => document.querySelector("h2")?.textContent !== undefined);
   else if (options.enabled !== false && !search.view) await until(() => current() !== null);
   else await pass(400);
-  return { ...cards, ...view };
+  return {
+    ...cards,
+    ...view,
+    router,
+    store,
+    /** The agent changes a card while it is on screen. */
+    change: async (...change: Parameters<typeof cards.change>) => {
+      cards.change(...change);
+      await actRun(() => store.cards!.refresh());
+    },
+    /** A notification about a card is clicked. */
+    ask: (card: string) =>
+      actRun(() => router.navigate({ to: address.split("?")[0]!, search: { card } } as never)),
+  };
 }
 
 test("where cards are off, the inbox stays the list it was", async () => {
   const view = await open({ items: [question], enabled: false });
+  let now: ReturnType<typeof spyOn<DateConstructor, "now">> | undefined;
   try {
     expect(document.querySelector("[data-decision-deck]")).toBeNull();
     expect(view.container.textContent).toContain(question.title);
-    // Someone without cards is asked about again on a hint, not with every read.
-    const store = inboxStoreFor(view.context);
+    // Someone without cards is asked about again on a hint or after five
+    // minutes, not with every read.
+    const { store } = view;
     const before = view.cardReads();
+    const start = Date.now();
+    now = spyOn(Date, "now").mockReturnValue(start + 60_000);
     await actRun(() => store.refresh());
     expect(view.cardReads()).toBe(before);
-    await actRun(() => store.invalidate());
+    now.mockReturnValue(start + 6 * 60_000);
+    await actRun(() => store.refresh());
     expect(view.cardReads()).toBe(before + 1);
+    await actRun(() => store.invalidate());
+    expect(view.cardReads()).toBe(before + 2);
   } finally {
+    now?.mockRestore();
     await view.unmount();
   }
 });
@@ -250,8 +334,10 @@ test("an answer goes out when the time to undo is over, or when the page closes"
     expect(current()).toBe(USAGE);
     expect(view.container.textContent).toContain("You: Merge");
     await pass(50);
-    expect(view.answers).toEqual([]);
+    expect(view.sent()).toBe(0);
     await leavePage();
+    // At once: waiting for the time to undo would lose it with the page.
+    expect(view.sent()).toBe(1);
     await until(() => view.answers.length === 1);
     expect(view.answers[0]).toMatchObject({ answer: "yes" });
   } finally {
@@ -268,7 +354,10 @@ test("an answer that can't go out says so under the card until it does", async (
     await leavePage();
     await until(() => view.container.textContent!.includes(unsent));
     view.setOnline(true);
+    const before = view.sent();
     await actRun(() => window.dispatchEvent(new Event("online")));
+    // Not only when it would have been tried again anyway.
+    expect(view.sent()).toBe(before + 1);
     await until(() => view.answers.length === 1);
     await until(() => !view.container.textContent!.includes(unsent));
   } finally {
@@ -363,16 +452,7 @@ test("writing an answer never presses a key of the stack; Enter sends it and Esc
   const view = await open();
   try {
     await actRun(() => button("Say what you want")!.click());
-    const input = () => document.querySelector<HTMLTextAreaElement>("textarea")!;
     expect(document.activeElement).toBe(input());
-    const write = (value: string) =>
-      actRun(() => {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
-          input(),
-          value,
-        );
-        input().dispatchEvent(new Event("input", { bubbles: true }));
-      });
     await write("Wait until Monday");
     for (const name of ["ArrowRight", "l", "u", "j", "1"]) await key(name, input());
     expect(current()).toBe(MERGE);
@@ -393,14 +473,130 @@ test("writing an answer never presses a key of the stack; Enter sends it and Esc
   }
 });
 
-test("a card asked for comes up first, once", async () => {
+test("a key counts once, by itself, and only for the stack", async () => {
+  const view = await open();
+  try {
+    for (const held of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      await key("ArrowRight", document.body, held);
+    }
+    expect(current()).toBe(MERGE);
+    // With a panel open, answering and looking around wait.
+    await key("l");
+    expect(button("Tomorrow")).toBeUndefined();
+    for (const name of ["ArrowRight", "ArrowLeft", "ArrowDown"]) await key(name);
+    expect(current()).toBe(MERGE);
+    await key("Escape");
+    await key("ArrowRight");
+    expect(current()).toBe(USAGE);
+    // Held down, it doesn't go through the whole stack.
+    await key("ArrowRight", document.body, { repeat: true });
+    expect(current()).toBe(USAGE);
+    // A "u" in an answer is a letter, also while the last answer can be undone.
+    await actRun(() => button("Say what you want")!.click());
+    await key("u", input());
+    expect(current()).toBe(USAGE);
+    expect(button("Undo")).toBeDefined();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("keys leave the cards alone under an open list", async () => {
+  pageWidth = 390;
+  const view = await open();
+  try {
+    await actRun(() =>
+      document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click(),
+    );
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await key("ArrowRight");
+    expect(current() ?? MERGE).toBe(MERGE);
+    expect(view.store.cards!.getSnapshot().undoable).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a panel stays with its card when the agent takes that card back", async () => {
+  const view = await open();
+  try {
+    await actRun(() => button("Say what you want")!.click());
+    expect(input()).not.toBeNull();
+    await view.change("merge", { state: "withdrawn" });
+    expect(current()).toBe(USAGE);
+    expect(input()).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the keyboard stays on the card after Undo, and when the time to undo is over", async () => {
+  const view = await open();
+  const undo = async () => {
+    await key("ArrowRight");
+    expect(current()).toBe(USAGE);
+    await actRun(() => button("Undo")!.focus());
+    expect(document.activeElement?.textContent).toBe("Undo");
+  };
+  const focused = () =>
+    document.activeElement?.getAttribute("data-mode") === "current"
+      ? document.activeElement.querySelector("h2")?.textContent
+      : null;
+  try {
+    await undo();
+    await actRun(() => button("Undo")!.click());
+    expect(focused()).toBe(MERGE);
+    await undo();
+    await leavePage();
+    expect(button("Undo")).toBeUndefined();
+    expect(focused()).toBe(USAGE);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a pick counts on the version of the card it was made on", async () => {
+  const view = await open();
+  try {
+    await key("ArrowDown");
+    await key("2");
+    expect(button("Pick Day by day")).toBeDefined();
+    await view.change("usage", {});
+    expect(current()).toBe(USAGE);
+    expect(button("Pick Day by day")).toBeUndefined();
+    expect(button("Pick What's left")).toBeDefined();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a card asked for comes up first, once, and again when it is asked for again", async () => {
   const view = await open({}, { card: "email" });
   try {
     await until(() => current() === REPLY);
+    expect(view.router.state.location.search).toEqual({});
     await key("ArrowUp");
     expect(current()).toBe(USAGE);
     await pass(50);
     expect(current()).toBe(USAGE);
+    await view.ask("email");
+    await until(() => current() === REPLY);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a card asked for that starts waiting later takes its place without a jump", async () => {
+  const view = await open({}, { card: "backup" });
+  try {
+    // Looked for once, by the read that asking for it starts.
+    await until(() => view.cardReads() > 1);
+    await pass(400);
+    expect(current()).toBe(MERGE);
+    await view.change("backup", { state: "waiting", awayUntil: null });
+    const { waiting } = view.store.cards!.getSnapshot();
+    expect(waiting.map((card) => card.id)).toContain("backup");
+    expect(current()).toBe(MERGE);
   } finally {
     await view.unmount();
   }
@@ -411,31 +607,8 @@ test("a finger's swipe answers past the line and lets go before it; a mouse neve
   const view = await open();
   try {
     const drag = async (pointerType: string, dx: number) => {
-      const card = document.querySelector<HTMLElement>(
-        '[data-decision-card][data-mode="current"]',
-      )!;
-      const send = (type: string, x: number) =>
-        actRun(() => {
-          card.dispatchEvent(
-            new PointerEvent(type, {
-              bubbles: true,
-              cancelable: true,
-              clientX: x,
-              clientY: 300,
-              isPrimary: true,
-              pointerId: 1,
-              pointerType,
-            }),
-          );
-        });
-      await send("pointerdown", 150);
-      for (const part of [0.25, 0.5, 0.75, 1]) {
-        await pass(30);
-        await send("pointermove", 150 + dx * part);
-      }
-      // Held still, so that how far it went decides, not how fast.
-      await pass(200);
-      await send("pointerup", 150 + dx);
+      await pull(dx, pointerType);
+      await point("pointerup", 150 + dx, pointerType);
     };
     await drag("mouse", 200);
     expect(current()).toBe(MERGE);
@@ -449,4 +622,45 @@ test("a finger's swipe answers past the line and lets go before it; a mouse neve
   } finally {
     await view.unmount();
   }
+});
+
+test("a swipe answers the card the finger took hold of, not what became of it", async () => {
+  pageWidth = 390;
+  const view = await open();
+  try {
+    await pull(200);
+    await view.change("merge", { yesLabel: "Merge without the test" });
+    await point("pointerup", 350);
+    expect(current()).toBe(MERGE);
+    expect(view.container.textContent).toContain("This card changed");
+    await leavePage();
+    expect(view.sent()).toBe(0);
+    // It is back in place, and answers as it is now.
+    expect(
+      document.querySelector<HTMLElement>('[data-decision-card][data-mode="current"]')!.style
+        .transform,
+    ).toBe("");
+    await key("ArrowRight");
+    expect(current()).toBe(USAGE);
+    await leavePage();
+    await until(() => view.answers.length === 1);
+    expect(view.answers[0]).toMatchObject({ answer: "yes", revision: 2 });
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("signed in anew, the earlier session's stack sends nothing more", async () => {
+  const { context, sent } = fixture();
+  const before = inboxStoreFor(context).cards!;
+  await before.start();
+  expect(before.move(before.getSnapshot().current!, { kind: "answer", answer: "yes" })).toBe(true);
+  const after = inboxStoreFor({ ...context, accessKeyVersion: 1 }).cards!;
+  expect(after).not.toBe(before);
+  before.flush();
+  expect(sent()).toBe(0);
+  // The answer isn't lost: the new one has it.
+  await after.start();
+  expect(after.getSnapshot().unsent.size).toBe(1);
+  after.stop();
 });

@@ -259,6 +259,7 @@ function CardsInbox(props: {
   const { accessContext, workspaces } = useAppContext();
   const { data } = useInbox({ pollMs: 10_000, workspaceId });
   const showPurchasePrompts = useShowPurchasePrompts();
+  const navigate = useNavigate();
   const { count, updates } = inboxRailBadge(data, (group) =>
     billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
   );
@@ -267,6 +268,14 @@ function CardsInbox(props: {
       store={props.store}
       subjectId={accessContext.subjectId}
       askedCardId={props.askedCardId}
+      onAsked={() =>
+        void navigate({
+          to: "/workspaces/$workspaceId/inbox",
+          params: { workspaceId },
+          search: {},
+          replace: true,
+        })
+      }
       actions={<InboxSettingsButton workspaceId={workspaceId} />}
       above={<MoreInInbox workspaceId={workspaceId} count={count} updates={updates} />}
       moreWaiting={count > 0}

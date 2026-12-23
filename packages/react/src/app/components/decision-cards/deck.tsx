@@ -15,6 +15,7 @@ import {
 } from "react";
 
 import {
+  decisionCardChoice,
   decisionCardNo,
   decisionCardSwipeHint,
   decisionCardsUnsentWords,
@@ -45,6 +46,8 @@ export type DecisionDeckProps = {
   subjectId: string;
   /** A card to bring on screen, such as the one a notification was about. */
   askedCardId?: string | undefined;
+  /** It was asked for: take it off the address, so that naming it again counts again. */
+  onAsked?: (() => void) | undefined;
   /** What else waits, between the title and the cards. */
   above?: ReactNode;
   /** Something in `above` needs the person too, so an empty stack isn't all done. */
@@ -79,7 +82,7 @@ function layerOpen(): boolean {
 }
 
 export function DecisionDeck(props: DecisionDeckProps) {
-  const { askedCardId, store, subjectId } = props;
+  const { askedCardId, onAsked, store, subjectId } = props;
   const t = useOpenGeniText();
   const titleInWindowBar = useWindowBarTitle(t("decisionCards.inbox"));
   const stack = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
@@ -87,13 +90,14 @@ export function DecisionDeck(props: DecisionDeckProps) {
 
   const page = useRef<HTMLDivElement>(null);
   const deck = useRef<HTMLDivElement>(null);
+  /** Undo, and what became of a card. */
+  const bar = useRef<HTMLDivElement>(null);
   const top = useRef<HTMLElement>(null);
   const [wide, setWide] = useState(false);
   const [leaving, setLeaving] = useState<Leaving[]>([]);
   const [entering, setEntering] = useState<{ id: string; way: DecisionCardWay } | null>(null);
   const [opened, setOpened] = useState<{ id: string; panel: DecisionCardPanel } | null>(null);
   const [written, setWritten] = useState<{ id: string; text: string } | null>(null);
-  const [picks, setPicks] = useState<Record<string, string>>({});
   const [listOpen, setListOpen] = useState(false);
   const [swiped, setSwiped] = useState(readSwiped);
 
@@ -125,13 +129,23 @@ export function DecisionDeck(props: DecisionDeckProps) {
     // An opened panel takes it itself.
     if (panel === "none") top.current?.focus({ preventScroll: true });
   }, [currentId, panel]);
+  // The same for Undo and a message's button, also when they go away by themselves.
+  const barFocused = useRef(false);
+  useLayoutEffect(() => {
+    if (!barFocused.current || bar.current?.contains(document.activeElement)) return;
+    barFocused.current = false;
+    if (document.activeElement === document.body) top.current?.focus({ preventScroll: true });
+  }, [notice?.key, undoable?.id]);
 
-  const act = useRef(nothing as (card: DecisionCard, move: DecisionCardMove) => void);
+  /** Answers `card`, the version the person acted on; false when the agent has changed it since. */
+  const act = useRef((_card: DecisionCard, _move: DecisionCardMove): boolean => false);
   const { recordingsOf, dropRecordings, putRecordings, voice } = useDecisionCardVoice({
+    store,
     card: current,
     text,
     onText: (value) => setText(value),
-    onSpoken: (card, words) => act.current(card, { kind: "answer", answer: "words", text: words }),
+    onSpoken: (card, words) =>
+      void act.current(card, { kind: "answer", answer: "words", text: words }),
   });
   const setText = (value: string) => {
     if (currentId === null) return;
@@ -154,6 +168,10 @@ export function DecisionDeck(props: DecisionDeckProps) {
       move.kind === "answer" && move.answer === "words" && recordings.length > 0
         ? { ...move, dictationRecordingIds: recordings }
         : move;
+    if (!store.move(card, sent)) {
+      setWritten(null);
+      return false;
+    }
     dropRecordings(card.id);
     keepFocus();
     setEntering(null);
@@ -163,7 +181,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       ...now.filter((each) => each.card.id !== card.id),
       { card, way: decisionCardWay(move), panel, text },
     ]);
-    store.move(card, sent);
+    return true;
   };
 
   const undo = () => {
@@ -197,16 +215,14 @@ export function DecisionDeck(props: DecisionDeckProps) {
     },
     [store],
   );
-  const shownFor = useRef<string | null>(null);
+  const asked = useRef(onAsked);
+  asked.current = onAsked;
   useEffect(() => {
-    if (!askedCardId || shownFor.current === askedCardId) return;
-    if (!waiting.some((card) => card.id === askedCardId)) return;
-    shownFor.current = askedCardId;
-    show(askedCardId);
-  }, [askedCardId, show, waiting]);
-
-  const pick = (cardId: string, choiceId: string) =>
-    setPicks((now) => ({ ...now, [cardId]: choiceId }));
+    if (!askedCardId) return;
+    setListOpen(false);
+    store.open(askedCardId);
+    asked.current?.();
+  }, [askedCardId, store]);
 
   const onKey = useRef(nothing as (event: KeyboardEvent) => void);
   onKey.current = (event) => {
@@ -248,15 +264,15 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (key === "ArrowRight" || key === "ArrowLeft") {
       const right = key === "ArrowRight" || current.kind === "fyi";
       const move = right
-        ? decisionCardYes(current, picks[current.id] ?? current.suggestedChoiceId, t).move
+        ? decisionCardYes(current, decisionCardChoice(current, stack), t).move
         : (decisionCardNo(current)?.move ?? null);
       // Also where there is nothing to answer, or a focused choice would change.
-      run(() => move && act.current(current, move));
+      run(() => void (move && act.current(current, move)));
     } else if (key === "l") run(() => setPanel("later"));
     else if (key === "m" && voice) run(() => setPanel("speak"));
     else if (/^[1-9]$/u.test(key)) {
       const choice = current.choices[Number(key) - 1];
-      if (choice) run(() => pick(current.id, choice.id));
+      if (choice) run(() => store.pick(current, choice.id));
     }
   };
   useEffect(() => {
@@ -265,7 +281,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
     return () => window.removeEventListener("keydown", listen);
   }, []);
 
-  const swipe = (move: DecisionCardMove, card: DecisionCard) => () => {
+  const swipe = (move: DecisionCardMove) => (card: DecisionCard) => {
     if (!swiped) {
       try {
         localStorage.setItem(SWIPED, "1");
@@ -274,7 +290,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       }
       setSwiped(true);
     }
-    act.current(card, move);
+    return act.current(card, move);
   };
 
   const shown: {
@@ -296,7 +312,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const unsent = decisionCardsUnsentWords(stack, t);
   const swipeHint =
     current && !swiped
-      ? decisionCardSwipeHint(current, picks[current.id] ?? current.suggestedChoiceId, t)
+      ? decisionCardSwipeHint(current, decisionCardChoice(current, stack), t)
       : null;
   const undoCard =
     undoable &&
@@ -389,7 +405,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
                   ) : null}
                 </div>
               )}
-              <div role="status">
+              <div
+                ref={bar}
+                role="status"
+                onFocus={() => {
+                  barFocused.current = true;
+                }}
+                onBlur={() => {
+                  barFocused.current = false;
+                }}
+              >
                 {undoable && undoCard ? (
                   <UndoBar key={undoable.id} card={undoCard} unsent={undoable} onUndo={undo} />
                 ) : notice ? (
@@ -446,16 +471,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 </Empty>
               )}
               {shown.map(({ card, mode, way, from }) => {
-                const choiceId = picks[card.id] ?? card.suggestedChoiceId;
+                const choiceId = decisionCardChoice(card, stack);
                 const yes = decisionCardYes(card, choiceId, t);
                 const no = decisionCardNo(card);
                 const right: SwipeSide = yes.move && {
                   label: yes.label,
                   icon: "check",
-                  onAnswer: swipe(yes.move, card),
+                  onAnswer: swipe(yes.move),
                 };
                 const left: SwipeSide = no
-                  ? { label: no.label, icon: "x", onAnswer: swipe(no.move, card) }
+                  ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
                   : // Something to know has one answer, whichever way it goes.
                     card.kind === "fyi"
                     ? right
@@ -473,7 +498,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                     yes={right}
                     no={left}
                     choiceId={choiceId}
-                    onPick={(picked) => pick(card.id, picked)}
+                    onPick={(picked) => store.pick(card, picked)}
                     onGone={() =>
                       setLeaving((now) => now.filter((each) => each.card.id !== card.id))
                     }
@@ -483,7 +508,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                         choiceId={choiceId}
                         panel={live ? panel : (from?.panel ?? "none")}
                         onPanel={live ? setPanel : nothing}
-                        onMove={live ? (move) => act.current(card, move) : nothing}
+                        onMove={live ? (move) => void act.current(card, move) : nothing}
                         text={live ? text : (from?.text ?? "")}
                         onText={live ? setText : nothing}
                         voice={voice}

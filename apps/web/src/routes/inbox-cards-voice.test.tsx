@@ -11,7 +11,7 @@ registerDom();
 
 // The microphone and the recordings server; everything else is the real page.
 const server = new FakeServer();
-const { platform } = fakePlatform(server);
+const { platform, recorders } = fakePlatform(server);
 const actual = await import("@opengeni/sdk/recordings");
 await mock.module("@opengeni/sdk/recordings", () => ({
   ...actual,
@@ -24,6 +24,7 @@ await mock.module("@opengeni/sdk/recordings", () => ({
 const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");
+const { inboxStoreFor } = await import("@opengeni/react/app/lib/inbox");
 const { createDecisionCardsFixture, DECISION_CARDS_FIXTURE_SUBJECT } =
   await import("@opengeni/react/testing/decision-cards");
 await import("../navigation-host");
@@ -64,6 +65,34 @@ const press = async (label: string) => {
   await until(() => button(label) !== undefined && !button(label)!.disabled);
   await actRun(() => button(label)!.click());
 };
+
+const key = (name: string, target: EventTarget = document.body) =>
+  actRun(() => {
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }),
+    );
+  });
+
+const input = () => document.querySelector<HTMLTextAreaElement>("textarea")!;
+
+const write = (value: string) =>
+  actRun(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+      input(),
+      value,
+    );
+    input().dispatchEvent(new Event("input", { bubbles: true }));
+    // React loaded before there was a page here, and then it listens to the keys.
+    input().dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+  });
+
+/** The microphone is on: the recorder of the card on screen. */
+async function speak() {
+  const before = recorders.length;
+  await press("Speak your answer");
+  await until(() => recorders.length > before && button("Send")?.disabled === false);
+  return recorders.at(-1)!;
+}
 
 const takes: string[] = [];
 
@@ -108,7 +137,15 @@ async function open() {
     </AppContext.Provider>,
   );
   await until(() => current() === MERGE);
-  return { ...cards, ...view };
+  return {
+    ...cards,
+    ...view,
+    /** The agent changes a card while it is on screen. */
+    change: async (...change: Parameters<typeof cards.change>) => {
+      cards.change(...change);
+      await actRun(() => inboxStoreFor(context).cards!.refresh());
+    },
+  };
 }
 
 const leavePage = () => actRun(() => window.dispatchEvent(new Event("pagehide")));
@@ -125,11 +162,8 @@ test("a spoken answer goes out with its recording, also after Undo", async () =>
     await until(() => current() === MERGE);
     expect(view.answers).toEqual([]);
     await press("Say what you want");
-    const input = document.querySelector<HTMLTextAreaElement>("textarea")!;
-    expect(input.value).toBe("hello voice");
-    await actRun(() => {
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
+    expect(input().value).toBe("hello voice");
+    await key("Enter", input());
     await leavePage();
     await until(() => view.answers.length === 1);
     expect(view.answers[0]).toMatchObject({
@@ -137,6 +171,86 @@ test("a spoken answer goes out with its recording, also after Undo", async () =>
       text: "hello voice",
       dictationRecordingIds: takes,
     });
+  } finally {
+    await view.unmount();
+  }
+}, 60_000);
+
+test("words spoken to a card the agent changed meanwhile stay on it, unsent", async () => {
+  const view = await open();
+  try {
+    await speak();
+    await view.change("merge", { yesLabel: "Merge without the test" });
+    await press("Send");
+    await until(() => view.container.textContent!.includes("This card changed"));
+    expect(current()).toBe(MERGE);
+    await leavePage();
+    await pass(400);
+    expect(view.answers).toEqual([]);
+    // Read again and sent, they answer the card as it is now.
+    if (!input()) await press("Say what you want");
+    expect(input().value).toBe("hello voice");
+    await key("Enter", input());
+    await leavePage();
+    await until(() => view.answers.length === 1);
+    expect(view.answers[0]).toMatchObject({
+      text: "hello voice",
+      revision: 2,
+      dictationRecordingIds: takes,
+    });
+  } finally {
+    await view.unmount();
+  }
+}, 60_000);
+
+test("Esc throws the recording away", async () => {
+  const view = await open();
+  try {
+    const recorder = await speak();
+    await key("Escape");
+    await until(() => recorder.discarded);
+    expect(button("Speak your answer")).toBeDefined();
+    expect(current()).toBe(MERGE);
+    await leavePage();
+    await pass(400);
+    expect(view.answers).toEqual([]);
+  } finally {
+    await view.unmount();
+  }
+}, 60_000);
+
+test("the microphone goes off when another card comes up, and nothing is sent to it", async () => {
+  const view = await open();
+  try {
+    const recorder = await speak();
+    await view.change("merge", { state: "withdrawn" });
+    expect(current()).not.toBe(MERGE);
+    await until(() => recorder.stopped || recorder.discarded);
+    await leavePage();
+    await pass(400);
+    expect(view.answers).toEqual([]);
+    expect(takes).toEqual([]);
+  } finally {
+    await view.unmount();
+  }
+}, 60_000);
+
+test("a recording whose words were erased doesn't go along with other words", async () => {
+  const view = await open();
+  try {
+    await speak();
+    await press("Send");
+    await until(() => current() !== MERGE);
+    await press("Undo");
+    await press("Say what you want");
+    expect(input().value).toBe("hello voice");
+    await write("");
+    await write("Not before Monday");
+    await key("Enter", input());
+    await leavePage();
+    await until(() => view.answers.length === 1);
+    expect(view.answers[0]).toMatchObject({ text: "Not before Monday" });
+    expect(view.answers[0]).not.toHaveProperty("dictationRecordingIds");
   } finally {
     await view.unmount();
   }

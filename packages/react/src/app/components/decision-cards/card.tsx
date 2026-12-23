@@ -29,7 +29,12 @@ import { useDecisionDeckHost } from "./host";
 export type CardMode = "current" | "behind" | "leaving";
 
 /** What a swipe that way does; null when it does nothing. */
-export type SwipeSide = { label: string; icon: "check" | "x"; onAnswer: () => void } | null;
+export type SwipeSide = {
+  label: string;
+  icon: "check" | "x";
+  /** `card` as it was when the finger took hold of it; false when it answers nothing. */
+  onAnswer: (card: DecisionCard) => boolean;
+} | null;
 
 const AWAY: Record<DecisionCardWay, string> = {
   right: "translate3d(calc(60% + 50vw), 0, 0) rotate(10deg)",
@@ -95,7 +100,16 @@ export type DecisionCardViewProps = {
   ref?: Ref<HTMLElement> | undefined;
 };
 
-type Drag = { id: number; x: number; y: number; at: number; on: boolean; dx: number };
+type Drag = {
+  id: number;
+  x: number;
+  y: number;
+  at: number;
+  on: boolean;
+  dx: number;
+  /** The version it was when it was taken hold of; the agent may change it under the finger. */
+  card: DecisionCard;
+};
 
 export function DecisionCardView(props: DecisionCardViewProps) {
   const { card, enter, mode, way } = props;
@@ -200,6 +214,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       at: event.timeStamp,
       on: false,
       dx: 0,
+      card,
     };
   };
   const follow = (event: PointerEvent) => {
@@ -229,8 +244,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     const speed = now.dx / Math.max(1, event.timeStamp - now.at);
     const to = cancelled ? null : decisionCardSwipeAnswer(now.dx, speed);
     const side = to === "right" ? props.yes : to === "left" ? props.no : null;
-    if (side) side.onAnswer();
-    else place(0);
+    if (!side?.onAnswer(now.card)) place(0);
   };
 
   const live = mode === "current";

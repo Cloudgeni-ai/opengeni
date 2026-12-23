@@ -68,9 +68,6 @@ type InboxClient = Pick<ChatClient<OpenGeniClient>, "listInbox"> &
     >
   >;
 
-/** How often a person without decision cards is asked about again without a hint. */
-const CARDS_OFF_MS = 5 * 60_000;
-
 const EMPTY: InboxState = { data: null, error: null, loading: true };
 const NO_INBOX: InboxState = { data: null, error: null, loading: false };
 
@@ -223,17 +220,15 @@ export class InboxStore {
     return read;
   }
 
-  private readCards(now: boolean): void {
+  private readCards(hinted: boolean): void {
     const { cards } = this;
     if (!cards) return;
     const first = this.cardsReadAt === null;
-    if (!now && this.cardsReadAt !== null) {
-      const age = Date.now() - this.cardsReadAt;
-      if (age < MOUNT_READ_REUSE_MS) return;
-      if (cards.getSnapshot().enabled === false && age < CARDS_OFF_MS) return;
+    if (!hinted && this.cardsReadAt !== null) {
+      if (Date.now() - this.cardsReadAt < MOUNT_READ_REUSE_MS) return;
     }
     this.cardsReadAt = Date.now();
-    void (first ? cards.start() : cards.refresh());
+    void (first ? cards.start() : hinted ? cards.refresh() : cards.poll());
   }
 
   /** The first read of the cards, where no inbox is on screen to make it (Settings). */

@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { voiceInputErrorText } from "../../../components/composer-transcription-control";
 import { useVoiceInput } from "../../../hooks/use-voice-input";
 import { useOpenGeniText } from "../../../messages";
+import type { DecisionStackStore } from "../../../decision-cards-model";
 import { useAppContext } from "../../app-context";
 import { composerTranscription } from "../../lib/composer-transcription";
 import { useShowPurchasePrompts } from "../../lib/purchase-presentation";
@@ -30,11 +31,12 @@ export type DecisionCardVoice = {
 const nothing = () => undefined;
 
 export function useDecisionCardVoice(input: {
+  store: DecisionStackStore;
   card: DecisionCard | null;
   /** What is written on the card already; what is said goes after it. */
   text: string;
   onText: (text: string) => void;
-  /** The words are written down: send them. */
+  /** The words are written down: send them to this version of the card. */
   onSpoken: (card: DecisionCard, words: string) => void;
 }): {
   voice: DecisionCardVoice | null;
@@ -48,7 +50,7 @@ export function useDecisionCardVoice(input: {
   const t = useOpenGeniText();
   const context = useAppContext();
   const showPurchasePrompts = useShowPurchasePrompts();
-  const { card } = input;
+  const { card, store } = input;
   const transcription = card
     ? composerTranscription(context, card.workspaceId, card.sessionId)
     : undefined;
@@ -62,9 +64,6 @@ export function useDecisionCardVoice(input: {
     (cardId: string, recordingIds: string[]) => void taken.current.set(cardId, recordingIds),
     [],
   );
-  /** The card whose words go out once they are written down. */
-  const sending = useRef<string | null>(null);
-
   const dictation = useVoiceInput({
     client: transcription?.client ?? null,
     workspaceId: card?.workspaceId ?? "",
@@ -75,12 +74,10 @@ export function useDecisionCardVoice(input: {
     setValue: (value) => {
       const now = latest.current;
       now.onText(value);
-      const spokenOn = now.card;
       const words = value.trim();
-      if (!spokenOn || sending.current !== spokenOn.id || !words) return;
-      sending.current = null;
+      const answers = now.card && words ? store.spokenTo(now.card.id) : null;
       // The recording it came from is named right after its words.
-      queueMicrotask(() => latest.current.onSpoken(spokenOn, words));
+      if (answers) queueMicrotask(() => latest.current.onSpoken(answers, words));
     },
     onTaken: (recordingId) => {
       const id = latest.current.card?.id;
@@ -97,32 +94,33 @@ export function useDecisionCardVoice(input: {
   const cardId = card?.id ?? null;
   useEffect(
     () => () => {
-      sending.current = null;
+      store.endSpeech();
       release();
     },
-    [cardId, release],
+    [cardId, release, store],
   );
 
   const { cancel, discard, retry, start, stop } = dictation;
   const { hasRecoverableRecording } = dictation;
-  const actions = useMemo(
-    () => ({
-      start: () => void start(),
+  const actions = useMemo(() => {
+    const begin = () => {
+      if (latest.current.card) store.speak(latest.current.card);
+      void start();
+    };
+    return {
+      start: begin,
       send: () => {
-        sending.current = latest.current.card?.id ?? null;
+        store.sendSpeech();
         stop();
       },
       again: () => {
-        sending.current = latest.current.card?.id ?? null;
-        if (hasRecoverableRecording) retry();
-        else {
-          sending.current = null;
-          void discard().then(() => start());
-        }
+        if (hasRecoverableRecording) {
+          store.sendSpeech();
+          retry();
+        } else void discard().then(begin);
       },
-    }),
-    [discard, hasRecoverableRecording, retry, start, stop],
-  );
+    };
+  }, [discard, hasRecoverableRecording, retry, start, stop, store]);
 
   const { status } = dictation;
   const voice: DecisionCardVoice | null =
@@ -146,7 +144,7 @@ export function useDecisionCardVoice(input: {
               ? t("composerTranscriptionControl.microphoneSendsNoSound")
               : null,
           discard: () => {
-            sending.current = null;
+            store.endSpeech();
             if (status === "error") void discard();
             else cancel();
           },
