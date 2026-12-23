@@ -166,6 +166,56 @@ describe("approval card room", () => {
     }
   }, 60_000);
 
+  test("a refusal's own reason reads as the card's text and keeps clear of Decline", async () => {
+    const luminance = (rgb: readonly number[]) => {
+      const [r, g, b] = rgb.map((value) => {
+        const channel = value / 255;
+        return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const contrast = (a: readonly number[], b: readonly number[]) => {
+      const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+      return (high! + 0.05) / (low! + 0.05);
+    };
+    const names = ["review-reject-long-reason", "review-reject-reason-long-word"];
+    const page = await browser.newPage({ viewport: { width: 760, height: 900 } });
+    try {
+      // A white host page, and a warm dark one whose cards are blended lighter.
+      for (const host of ["#ffffff", "#2a2826"]) {
+        await page.goto(`${baseUrl}/decision-actions.html?host=${encodeURIComponent(host)}`);
+        await page.waitForFunction(
+          () => (window.decisionActions?.measure(662).length ?? 0) > 0,
+          undefined,
+          { timeout: 30_000 },
+        );
+        await page.evaluate(() => document.fonts.ready);
+        for (const name of names) {
+          const { reason, body } = await page.evaluate(
+            (shown) => window.decisionActions!.ink(shown),
+            name,
+          );
+          expect([host, name, reason]).toEqual([host, name, body]);
+          expect(contrast(reason.color, reason.ground)).toBeGreaterThanOrEqual(7);
+        }
+        for (const width of [358, 390, 480, 640, 662, 800]) {
+          const rows = await page.evaluate((size) => window.decisionActions!.measure(size), width);
+          for (const name of names) {
+            const { lead, buttons } = rows.find((row) => row.name === name)!;
+            const decline = buttons[0]!.box;
+            const right = Math.max(...lead.map((line) => line.right));
+            const bottom = Math.max(...lead.map((line) => line.bottom));
+            // Beside the button, or above it on a narrow card.
+            const gap = Math.max(decline.left - right, decline.top - bottom);
+            expect([host, name, width, gap >= 7.5]).toEqual([host, name, width, true]);
+          }
+        }
+      }
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   const short = { width: 1280, height: 720 };
   const tall = { width: 1280, height: 1200 };
 

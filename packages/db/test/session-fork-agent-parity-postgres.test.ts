@@ -178,10 +178,6 @@ const OWN: Record<string, { why: string; expected: (context: Context) => unknown
   },
   active_turn_id: { why: "nothing runs yet", expected: fresh(null) },
   execution_context_turn_id: { why: "nothing runs yet", expected: fresh(null) },
-  last_sequence: {
-    why: "its own history",
-    expected: ({ fork }) => notEqual(fork.last_sequence, null),
-  },
   queue_version: { why: "its own queue", expected: fresh(0) },
   queue_head_position: { why: "its own queue", expected: fresh(0) },
   queue_tail_position: { why: "its own queue", expected: fresh(0) },
@@ -452,7 +448,8 @@ async function membershipId(org: Org, subjectId: string) {
 /** Appends one completed exchange so a message-boundary fork has a point to fork at. */
 async function completedExchange(org: Org, sessionId: string) {
   const [next] = await shared.admin<Array<{ sequence: number; position: number }>>`
-    select session_row.last_sequence + 1 as sequence,
+    select (select cursor.last_sequence from session_event_cursors cursor
+        where cursor.session_id = session_row.id) + 1 as sequence,
       (select coalesce(max(turn_row.position), 0)::int + 1 from session_turns turn_row
         where turn_row.session_id = session_row.id) as position
     from sessions session_row where session_row.id = ${sessionId}`;
@@ -469,7 +466,6 @@ async function completedExchange(org: Org, sessionId: string) {
     id, account_id, workspace_id, session_id, turn_id, sequence, type, payload
   ) values (${eventId}, ${org.accountId}, ${org.workspaceId}, ${sessionId}, ${turnId},
     ${sequence}, 'user.message', '{"text":"Next step?"}')`;
-  await shared.admin`update sessions set last_sequence = ${sequence} where id = ${sessionId}`;
   await shared.admin`insert into session_history_items (
     account_id, workspace_id, session_id, turn_id, position, item
   ) values (${org.accountId}, ${org.workspaceId}, ${sessionId}, ${turnId}, ${position},

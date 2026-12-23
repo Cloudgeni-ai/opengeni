@@ -17,6 +17,7 @@ import {
   SCHEDULED_TASK_TOOL_OMITTED_AGENT_CONFIG,
   scheduledTaskAgentNameToolInput,
   scheduledTaskCreateToolInput as buildScheduledTaskCreateToolInput,
+  scheduledTaskCreateToolValidation,
   scheduledTaskEventsToolInput,
   scheduledTaskOverlapPolicyToolInput,
   scheduledTaskScheduleToolInput,
@@ -32,15 +33,29 @@ function staticToolInput<T>(build: () => T): () => T {
   return () => (value ??= build());
 }
 
-const scheduledTaskCreateToolProjections = {
-  withEvents: staticToolInput(() => buildScheduledTaskCreateToolInput({ events: true })),
-  withoutEvents: staticToolInput(() => buildScheduledTaskCreateToolInput({ events: false })),
+// Whether a calling chat exists decides what the input accepts; which chat it is
+// does not, and the tool resolves the call again with the real one.
+const ANY_CALLING_CHAT = "00000000-0000-4000-8000-000000000000";
+
+const createToolInput = (events: boolean, fromChat: boolean) =>
+  staticToolInput(() =>
+    contractToolInput(
+      buildScheduledTaskCreateToolInput({ events }),
+      scheduledTaskCreateToolValidation(fromChat ? ANY_CALLING_CHAT : null),
+    ),
+  );
+const scheduledTaskCreateToolInputs = {
+  withEvents: { fromChat: createToolInput(true, true), withoutChat: createToolInput(true, false) },
+  withoutEvents: {
+    fromChat: createToolInput(false, true),
+    withoutChat: createToolInput(false, false),
+  },
 };
 
-export const scheduledTaskCreateToolProjection = (events: boolean) =>
-  events
-    ? scheduledTaskCreateToolProjections.withEvents()
-    : scheduledTaskCreateToolProjections.withoutEvents();
+export const scheduledTaskCreateToolInput = (events: boolean, fromChat: boolean) =>
+  scheduledTaskCreateToolInputs[events ? "withEvents" : "withoutEvents"][
+    fromChat ? "fromChat" : "withoutChat"
+  ]();
 
 const buildScheduledTaskUpdateToolInput = (events: boolean) =>
   contractToolInput(

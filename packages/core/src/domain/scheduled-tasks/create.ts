@@ -98,6 +98,7 @@ import {
   validateScheduledTaskAgentConfig,
   workspaceCustomModelCommitGuard,
 } from "./agent";
+import { assertScheduledModelServesRuns } from "./personal-model";
 import {
   requireScheduledTaskPinAuthor,
   scheduledTaskInitiatorForGrant,
@@ -485,6 +486,16 @@ export async function createValidatedScheduledTask(input: {
     action.kind === "agent_turn" && !workspaceRun
       ? (await scheduledTaskViewerForGrant(input.db, input.grant, input.settings)).subjectId
       : null;
+  if (input.payload.runMode !== "existing_session")
+    await assertScheduledModelServesRuns({
+      db: input.db,
+      settings: input.settings,
+      accountId: input.grant.accountId,
+      workspaceId: input.grant.workspaceId,
+      model: agentConfig.model,
+      subjectId: ownerSubjectId,
+      authorizationSurface: input.authorizationSurface,
+    });
   const requestedEvents = "events" in input.payload ? input.payload.events : undefined;
   const events = requestedEvents
     ? await validateScheduledTaskEvents({

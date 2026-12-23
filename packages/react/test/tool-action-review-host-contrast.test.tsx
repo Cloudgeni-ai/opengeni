@@ -61,16 +61,19 @@ const mix = (top: Rgb, percent: number, bottom: Rgb): Rgb => ({
 /** A warm dark host page; the dark theme blends 5% of its text into it for cards. */
 const DARK_HOST = { r: 42, g: 40, b: 38 };
 
-async function reasonInkToken(): Promise<string> {
+async function shownReason(shown: ToolActionReview): Promise<Element> {
   mounted = await renderComponent(
-    <ToolActionReviewCard review={review} onApprove={() => undefined} onReject={() => undefined} />,
+    <ToolActionReviewCard review={shown} onApprove={() => undefined} onReject={() => undefined} />,
   );
   await flush();
-  const reason = [...mounted.container.querySelectorAll("span")].find(
-    (node) => node.textContent === REASON,
-  );
-  expect(reason).toBeDefined();
-  const ink = [...reason!.classList]
+  const reason = mounted.container.querySelector("[data-og-decision-pair] span");
+  expect(reason?.textContent).toBeTruthy();
+  return reason!;
+}
+
+async function reasonInkToken(): Promise<string> {
+  const reason = await shownReason(review);
+  const ink = [...reason.classList]
     .map((name) => /^text-og-(fg(?:-[a-z]+)?)$/.exec(name)?.[1])
     .find((token) => token !== undefined);
   expect(ink).toBeDefined();
@@ -92,6 +95,20 @@ test("a decline-only review's plain reason is readable on a dark host's card", a
     expect([ink, theme, ratio >= 4.5]).toEqual([ink, theme, true]);
   }
 });
+
+const BODY = ["text-og-sm", "text-og-fg"];
+const ASIDE = ["text-og-xs", "text-og-fg-muted"];
+for (const [name, change, expected] of [
+  ["the only explanation", {}, BODY],
+  ["beside Approve", { availableActions: ["approve", "reject"] }, ASIDE],
+  ["a coded reason, under the neutral line", { reasonCode: "asks_by_default" }, ASIDE],
+  ["when the account's owner can approve", { approvedBy: "account_owner" }, ASIDE],
+] as const)
+  test(`a plain reason is body text only as the only explanation: ${name}`, async () => {
+    const reason = await shownReason({ ...review, ...change } as unknown as ToolActionReview);
+    const steps = [...reason.classList].filter((item) => [...BODY, ...ASIDE].includes(item));
+    expect(steps).toEqual([...expected]);
+  });
 
 test("in the resolved dark host theme every text step reads on the card", () => {
   document.body.innerHTML = `<div style="background-color: rgb(42, 40, 38)"><div data-embed></div></div>`;
