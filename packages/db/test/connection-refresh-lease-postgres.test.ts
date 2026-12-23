@@ -19,13 +19,15 @@ import {
   type DbClient,
 } from "../src/index";
 import {
-  ConnectionRefreshInterruptedError,
+  CONNECTION_REFRESH_EXCHANGE_DEADLINE_MS,
+  CONNECTION_REFRESH_LEASE_MS,
   type ConnectionRefreshLease,
+  ConnectionRefreshNotAttemptedError,
   withConnectionRefreshLease,
 } from "../src/connection-refresh-lease";
 import {
   ConnectionRefreshHttpError,
-  ConnectionRefreshUnansweredError,
+  isPermanentRefreshError,
   refreshOAuthConnectionCredential,
 } from "../src/connection-token-resolver/oauth-refresh";
 
@@ -53,7 +55,7 @@ afterAll(async () => {
   await shared?.release();
 });
 
-async function fixture(refreshToken = "refresh-1") {
+async function fixture(expiresInMs = -1_000) {
   const admin = shared!.admin;
   const [account] = await admin<{ id: string }[]>`
     insert into managed_accounts (name) values ('acct') returning id`;
@@ -66,8 +68,8 @@ async function fixture(refreshToken = "refresh-1") {
     ...ids,
     providerDomain: "oauth.example.com",
     kind: "oauth2",
-    credentialEncrypted: enc({ access_token: "access-1", refresh_token: refreshToken }),
-    expiresAt: new Date(Date.now() - 1_000),
+    credentialEncrypted: enc({ access_token: "access-1", refresh_token: "refresh-1" }),
+    expiresAt: new Date(Date.now() + expiresInMs),
     grantedScopes: ["read"],
   });
   const load = async () =>
@@ -89,7 +91,6 @@ const record =
       credentialEncrypted: enc({ access_token: `access-${next}`, refresh_token: next }),
       expiresAt: new Date(Date.now() + 3_600_000),
       lastRefreshAt: new Date(),
-      refreshTokenReused: cred.credential.refresh_token === next,
       ...(lease ? { lease } : {}),
     });
 
@@ -99,28 +100,34 @@ function gate() {
   return { open, opened };
 }
 
-/** The process that claimed died: its lease is unsettled and has run out. */
+/** The process that claimed died after the provider answered, before storing it. */
 async function abandon(cred: ConnectionCredentialForBroker): Promise<ConnectionRefreshLease> {
-  const sending = gate();
-  const claimed = gate();
-  let lease: ConnectionRefreshLease | undefined;
-  void withConnectionRefreshLease(one.db, cred, {
-    exchange: async () => {
-      claimed.open();
-      await sending.opened;
-    },
-    record: async (held) => void (lease = held),
+  const lease = await new Promise<ConnectionRefreshLease>((resolve) => {
+    void withConnectionRefreshLease(one.db, cred, {
+      exchange: async () => "refresh-lost",
+      record: (held) => {
+        resolve(held!);
+        return new Promise<boolean>(() => undefined);
+      },
+    });
   });
-  await claimed.opened;
-  const [row] = await shared!.admin<{ owner: string; generation: string }[]>`
-    update connections set refresh_lease_expires_at = now() - interval '1 second'
-    where id = ${cred.id}
-    returning refresh_lease_owner as owner, refresh_lease_generation as generation`;
-  sending.open();
-  await Bun.sleep(0);
-  expect(lease).toBeDefined();
-  return { owner: row!.owner, generation: Number(row!.generation) };
+  await expireLease(cred.id);
+  return lease;
 }
+
+const expireLease = async (id: string) =>
+  void (await shared!.admin`update connections
+    set refresh_lease_expires_at = now() - interval '1 second' where id = ${id}`);
+
+/** A provider call that ends without an answer. */
+const unanswered = async (): Promise<string> => {
+  throw new DOMException("The operation timed out.", "TimeoutError");
+};
+
+const refreshed = (next: string) => async () => ({
+  credential: { access_token: `access-${next}`, refresh_token: next },
+  expiresAt: new Date(Date.now() + 3_600_000),
+});
 
 function resolver(client: DbClient, refresh: ConnectionBrokerDeps["refresh"], told: string[] = []) {
   return buildConnectionTokenResolver(
@@ -172,17 +179,16 @@ describe("connection refresh lease", () => {
       record: record(one, cred),
     });
     expect(duringCall).toBeDefined();
-    expect(outcome).toEqual({ status: "completed", value: true });
+    expect(outcome).toEqual({ status: "completed", recorded: true });
     const [saved] = await shared.admin`
-      select refresh_lease_owner, refresh_lease_expires_at, refresh_lease_credential_digest,
-        refresh_lease_generation::int as generation, refresh_token_reused
+      select refresh_lease_owner, refresh_lease_expires_at, refresh_lease_failures,
+        refresh_lease_generation::int as generation
       from connections where id = ${row.id}`;
     expect(saved).toEqual({
       refresh_lease_owner: null,
       refresh_lease_expires_at: null,
-      refresh_lease_credential_digest: null,
+      refresh_lease_failures: 0,
       generation: 1,
-      refresh_token_reused: false,
     });
   });
 
@@ -213,60 +219,69 @@ describe("connection refresh lease", () => {
     // The waiter's only connection serves other work meanwhile.
     await withDatabaseStatementTimeout(two.db, 2_000, async (tx) => tx.execute(sql`select 1`));
     provider.open();
-    expect(await first).toEqual({ status: "completed", value: true });
+    expect(await first).toEqual({ status: "completed", recorded: true });
     expect(await second).toEqual({ status: "changed" });
     expect(sent).toBe(0);
     expect((await row.load()).credential.refresh_token).toBe("refresh-2");
   });
 
-  test("a refresh interrupted by a dead process is never sent again; the person is told once", async () => {
+  test("no answer, then success: the connection recovers by itself", async () => {
+    if (!shared) return;
+    const row = await fixture();
+    const told: string[] = [];
+    expect(await resolver(one, unanswered as never, told)(use(row))).toMatchObject({
+      status: "auth_needed",
+      reason: "refresh_failed",
+    });
+    expect(await row.load()).toMatchObject({ status: "active", lastError: null });
+    const again = await resolver(two, refreshed("refresh-2"), told)(use(row));
+    expect(again.status).toBe("ok");
+    expect(told).toEqual([]);
+    expect((await row.load()).credential.refresh_token).toBe("refresh-2");
+  });
+
+  test("no answer, then a refusal: the person is asked once to sign in", async () => {
+    if (!shared) return;
+    const row = await fixture();
+    const told: string[] = [];
+    await resolver(one, unanswered as never, told)(use(row));
+    expect(told).toEqual([]);
+    let sent = 0;
+    const refused = resolver(
+      two,
+      async () => {
+        sent += 1;
+        throw new ConnectionRefreshHttpError(400, "invalid_grant");
+      },
+      told,
+    );
+    await refused(use(row));
+    await refused(use(row));
+    expect(sent).toBe(1);
+    expect(told).toEqual([row.id]);
+    expect((await row.load()).status).toBe("needs_reauth");
+  });
+
+  test("a holder that died before storing its answer is taken over, and can store nothing late", async () => {
     if (!shared) return;
     const row = await fixture();
     const cred = await row.load();
     const lease = await abandon(cred);
-    let sent = 0;
-    const told: string[] = [];
-    const resolve = resolver(
-      two,
-      async () => {
-        sent += 1;
-        throw new Error("sent twice");
-      },
-      told,
-    );
-    expect(await resolve(use(row))).toMatchObject({
-      status: "auth_needed",
-      reason: "refresh_failed",
-    });
-    expect(await resolve(use(row))).toMatchObject({ status: "auth_needed" });
-    expect(sent).toBe(0);
-    expect(told).toEqual([row.id]);
-    expect(await row.load()).toMatchObject({
-      status: "needs_reauth",
-      lastError: new ConnectionRefreshInterruptedError().message,
-    });
-    // The claimant was alive after all: its lease no longer counts.
-    expect(await record(one, cred)(lease, "refresh-late")).toBe(false);
-  });
-
-  test("a provider that keeps its refresh token is asked again after a dead process", async () => {
-    if (!shared) return;
-    const row = await fixture();
-    const first = await row.load();
-    await withConnectionRefreshLease(one.db, first, {
-      exchange: async () => "refresh-1",
-      record: record(one, first),
-    });
-    const cred = await row.load();
-    await abandon(cred);
     const outcome = await withConnectionRefreshLease(two.db, cred, {
-      exchange: async () => "refresh-1",
+      exchange: async () => {
+        // Its answer arrives after all, while the second call is under way.
+        expect(await record(one, cred)(lease, "refresh-late")).toBe(false);
+        return "refresh-2";
+      },
       record: record(two, cred),
     });
-    expect(outcome).toEqual({ status: "completed", value: true });
+    expect(outcome).toEqual({ status: "completed", recorded: true });
+    // And once more after the second answer was stored.
+    expect(await record(one, cred)(lease, "refresh-late")).toBe(false);
+    expect((await row.load()).credential.refresh_token).toBe("refresh-2");
   });
 
-  test("a new sign-in ends an unsettled lease at once and is never overwritten", async () => {
+  test("a late failure of a lost lease doesn't end the lease of the next holder", async () => {
     if (!shared) return;
     const row = await fixture();
     const cred = await row.load();
@@ -276,24 +291,158 @@ describe("connection refresh lease", () => {
       exchange: async () => {
         started.open();
         await provider.opened;
-        return "refresh-2";
+        return await unanswered();
       },
       record: record(one, cred),
     });
     await started.opened;
-    await shared.admin`update connections set
-      credential_encrypted = ${enc({ access_token: "new", refresh_token: "signed-in-again" })},
-      version = version + 1 where id = ${row.id}`;
-    const renewed = await row.load();
-    expect(
-      await withConnectionRefreshLease(two.db, renewed, {
-        exchange: async () => "signed-in-2",
-        record: record(two, renewed),
-      }),
-    ).toEqual({ status: "completed", value: true });
+    await expireLease(row.id);
+    const second = await withConnectionRefreshLease(two.db, cred, {
+      exchange: async () => {
+        provider.open();
+        await expect(first).rejects.toThrow("timed out");
+        return "refresh-2";
+      },
+      record: record(two, cred),
+    });
+    expect(second).toEqual({ status: "completed", recorded: true });
+  });
+
+  test("requests that waited for a failed attempt fail with it instead of queueing up", async () => {
+    if (!shared) return;
+    const row = await fixture();
+    const cred = await row.load();
+    const provider = gate();
+    const started = gate();
+    let sent = 0;
+    const attempt = (client: DbClient) =>
+      withConnectionRefreshLease(client.db, cred, {
+        exchange: async () => {
+          sent += 1;
+          started.open();
+          await provider.opened;
+          return await unanswered();
+        },
+        record: record(client, cred),
+      }).catch((error: unknown) => error);
+    const first = attempt(one);
+    await started.opened;
+    const waiting = [attempt(two), attempt(two), attempt(two)];
+    await Bun.sleep(400);
     provider.open();
-    expect(await first).toEqual({ status: "completed", value: false });
-    expect((await row.load()).credential.refresh_token).toBe("signed-in-2");
+    expect(await first).toBeInstanceOf(DOMException);
+    for (const error of await Promise.all(waiting))
+      expect(error).toBeInstanceOf(ConnectionRefreshNotAttemptedError);
+    expect(sent).toBe(1);
+  });
+
+  test("the pause after a failure grows, and a stored answer resets it", async () => {
+    if (!shared) return;
+    const row = await fixture();
+    const cred = await row.load();
+    const pauses: number[] = [];
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await withConnectionRefreshLease(one.db, cred, {
+        exchange: unanswered,
+        record: record(one, cred),
+      }).catch(() => undefined);
+      const [after] = await shared.admin<{ owner: string | null; pause: number }[]>`
+        select refresh_lease_owner as owner, extract(epoch from
+          refresh_lease_expires_at - clock_timestamp())::float8 as pause
+        from connections where id = ${row.id}`;
+      expect(after!.owner).toBeNull();
+      pauses.push(after!.pause);
+      await expireLease(row.id);
+    }
+    for (const [index, limit] of [1, 2, 4, 8, 8].entries()) {
+      expect(pauses[index]!).toBeLessThanOrEqual(limit);
+      expect(pauses[index]!).toBeGreaterThan(index === 0 ? -5 : limit - 6);
+    }
+    await withConnectionRefreshLease(one.db, cred, {
+      exchange: async () => "refresh-2",
+      record: record(one, cred),
+    });
+    const [saved] = await shared.admin`
+      select refresh_lease_failures as failures from connections where id = ${row.id}`;
+    expect(saved!.failures).toBe(0);
+  });
+
+  test("an answer that could not be stored is stored again before anything else", async () => {
+    if (!shared) return;
+    const row = await fixture();
+    const cred = await row.load();
+    let sent = 0;
+    let stores = 0;
+    const outcome = await withConnectionRefreshLease(one.db, cred, {
+      exchange: async () => {
+        sent += 1;
+        return "refresh-2";
+      },
+      record: async (lease, next) => {
+        stores += 1;
+        if (stores < 3) throw new Error("the database is restarting");
+        return await record(one, cred)(lease, next);
+      },
+    });
+    expect(outcome).toEqual({ status: "completed", recorded: true });
+    expect([sent, stores]).toEqual([1, 3]);
+    expect((await row.load()).credential.refresh_token).toBe("refresh-2");
+  });
+
+  test("a token that has not run out yet is used while the provider doesn't answer", async () => {
+    if (!shared) return;
+    const row = await fixture(30_000);
+    let sent = 0;
+    const resolve = resolver(one, (async () => {
+      sent += 1;
+      return await unanswered();
+    }) as never);
+    expect((await resolve(use(row))).status).toBe("ok");
+    // During the pause the next use neither waits nor asks again.
+    const [paused] = await shared.admin`update connections
+      set refresh_lease_expires_at = now() + interval '1 minute' where id = ${row.id} returning id`;
+    expect(paused).toBeDefined();
+    expect((await resolve(use(row))).status).toBe("ok");
+    expect(sent).toBe(1);
+    // The destination rejected the token: it can't be offered again.
+    await expireLease(row.id);
+    expect(await resolve({ ...use(row), forceRefresh: true })).toMatchObject({
+      status: "auth_needed",
+      reason: "refresh_failed",
+    });
+    expect((await row.load()).status).toBe("active");
+  });
+
+  test("the provider call ends well before its lease", () => {
+    expect(CONNECTION_REFRESH_EXCHANGE_DEADLINE_MS * 2).toBeLessThanOrEqual(
+      CONNECTION_REFRESH_LEASE_MS,
+    );
+  });
+
+  test("an answer never overwrites a newer sign-in, and frees it", async () => {
+    if (!shared) return;
+    const row = await fixture();
+    const cred = await row.load();
+    const outcome = await withConnectionRefreshLease(one.db, cred, {
+      exchange: async () => {
+        await shared!.admin`update connections set
+          credential_encrypted = ${enc({ access_token: "new", refresh_token: "signed-in-again" })},
+          version = version + 1 where id = ${row.id}`;
+        return "refresh-2";
+      },
+      record: record(one, cred),
+    });
+    expect(outcome).toEqual({ status: "completed", recorded: false });
+    const renewed = await row.load();
+    expect(renewed.credential.refresh_token).toBe("signed-in-again");
+    expect(
+      await withConnectionRefreshLease(
+        two.db,
+        renewed,
+        { exchange: async () => "signed-in-2", record: record(two, renewed) },
+        { waitThroughPause: false },
+      ),
+    ).toEqual({ status: "completed", recorded: true });
   });
 
   test("a diagnostic saved during the call does not discard the rotated token", async () => {
@@ -312,95 +461,11 @@ describe("connection refresh lease", () => {
       },
       record: record(one, cred),
     });
-    expect(outcome).toEqual({ status: "completed", value: true });
+    expect(outcome).toEqual({ status: "completed", recorded: true });
     expect(await row.load()).toMatchObject({
       version: cred.version + 2,
       credential: { refresh_token: "refresh-2" },
     });
-  });
-
-  test("a failure that may pass frees the lease; a refused token is not sent again", async () => {
-    if (!shared) return;
-    const row = await fixture();
-    const cred = await row.load();
-    await expect(
-      withConnectionRefreshLease(one.db, cred, {
-        exchange: async () => {
-          throw new ConnectionRefreshHttpError(503);
-        },
-        record: record(one, cred),
-      }),
-    ).rejects.toThrow("HTTP 503");
-    await expect(
-      withConnectionRefreshLease(one.db, cred, {
-        exchange: async () => {
-          throw new ConnectionRefreshHttpError(400, "invalid_grant");
-        },
-        record: record(one, cred),
-      }),
-    ).rejects.toThrow("HTTP 400");
-    let sent = 0;
-    const waiting = withConnectionRefreshLease(two.db, cred, {
-      exchange: async () => {
-        sent += 1;
-        return "refresh-2";
-      },
-      record: record(two, cred),
-    });
-    await Bun.sleep(300);
-    await setConnectionStatus(one.db, row.workspaceId, "needs_reauth", "refused", {
-      id: row.id,
-      version: cred.version,
-    });
-    expect(await waiting).toEqual({ status: "changed" });
-    expect(sent).toBe(0);
-  });
-
-  test("a token the provider got but never answered for is not sent again", async () => {
-    if (!shared) return;
-    for (const [refreshed, next] of [
-      ["refresh-2", "interrupted"],
-      // The provider returned the same token last time, so asking again is safe.
-      ["refresh-1", "asked again"],
-    ] as const) {
-      const row = await fixture();
-      const first = await row.load();
-      expect(
-        await withConnectionRefreshLease(one.db, first, {
-          exchange: async () => refreshed,
-          record: record(one, first),
-        }),
-      ).toEqual({ status: "completed", value: true });
-      const cred = await row.load();
-      const unanswered = withConnectionRefreshLease(one.db, cred, {
-        exchange: async () => {
-          throw new ConnectionRefreshUnansweredError();
-        },
-        record: record(one, cred),
-      });
-      let sent = 0;
-      const again = () =>
-        withConnectionRefreshLease(two.db, cred, {
-          exchange: async () => {
-            sent += 1;
-            return "refresh-3";
-          },
-          record: record(two, cred),
-        });
-      if (next === "interrupted") {
-        await expect(unanswered).rejects.toBeInstanceOf(ConnectionRefreshInterruptedError);
-        await setConnectionStatus(one.db, row.workspaceId, "needs_reauth", "interrupted", {
-          id: row.id,
-          version: cred.version,
-        });
-        expect(await again()).toEqual({ status: "changed" });
-        expect(sent).toBe(0);
-      } else {
-        await expect(unanswered).rejects.toBeInstanceOf(ConnectionRefreshUnansweredError);
-        expect(await again()).toEqual({ status: "completed", value: true });
-        expect(sent).toBe(1);
-      }
-    }
   });
 
   test("the previous release and this one never refresh the same token together", async () => {
@@ -409,12 +474,13 @@ describe("connection refresh lease", () => {
     const cred = await row.load();
     // The previous release: scope settings without the lease capability, its
     // advisory transaction lock, then a re-read before calling the provider.
-    const previousRelease = <T>(work: (visible: number) => Promise<T>) =>
+    const previousRelease = <T>(work: (visible: number) => Promise<T>, refreshing = true) =>
       two.db.transaction(async (tx) => {
         await tx.execute(sql`select set_config('opengeni.account_id', ${row.accountId}, true),
           set_config('opengeni.workspace_id', ${row.workspaceId}, true)`);
-        await tx.execute(sql`select pg_advisory_xact_lock(
-          hashtextextended(${`connection-refresh:${row.id}`}, 0))`);
+        if (refreshing)
+          await tx.execute(sql`select pg_advisory_xact_lock(
+            hashtextextended(${`connection-refresh:${row.id}`}, 0))`);
         const seen = await tx.execute(sql`select id from connections where id = ${row.id}`);
         return await work([...(seen as unknown as Iterable<unknown>)].length);
       });
@@ -435,6 +501,8 @@ describe("connection refresh lease", () => {
         // This release is mid-call: the previous one finds nothing to refresh,
         // while a session that knows leases still reads the connection.
         expect(await previousRelease(async (visible) => visible)).toBe(0);
+        // Every read that isn't a refresh sees it, in either release.
+        expect(await previousRelease(async (visible) => visible, false)).toBe(1);
         expect((await row.load()).status).toBe("active");
         return "refresh-2";
       },
@@ -444,7 +512,7 @@ describe("connection refresh lease", () => {
     expect(sent).toBe(0);
     provider.open();
     expect(await previous).toBe(1);
-    expect(await current).toEqual({ status: "completed", value: true });
+    expect(await current).toEqual({ status: "completed", recorded: true });
     expect(await previousRelease(async (visible) => visible)).toBe(1);
 
     // After a rollback, a lease nobody settled hides the row only until it ends.
@@ -467,8 +535,8 @@ describe("connection refresh lease", () => {
   });
 });
 
-describe("whether a refresh token may have reached the provider", () => {
-  const refresh = (tokenEndpoint: string) =>
+describe("a refresh without a usable answer", () => {
+  const refresh = (tokenEndpoint: string, signal?: AbortSignal) =>
     refreshOAuthConnectionCredential(
       {
         id: crypto.randomUUID(),
@@ -491,9 +559,10 @@ describe("whether a refresh token may have reached the provider", () => {
       } as unknown as ConnectionCredentialForBroker,
       { providerDomain: "oauth.example.com", kind: "oauth2" },
       settings,
+      signal ? { signal } : {},
     );
 
-  test("only a request that got through without a usable answer counts as sent", async () => {
+  test("is never taken for a refusal, and nothing is sent after the deadline", async () => {
     let requests = 0;
     const server = Bun.serve({
       port: 0,
@@ -517,15 +586,14 @@ describe("whether a refresh token may have reached the provider", () => {
     });
     try {
       const base = `http://127.0.0.1:${server.port}`;
-      for (const path of ["/dropped", "/unreadable", "/gateway"])
-        await expect(refresh(base + path)).rejects.toBeInstanceOf(ConnectionRefreshUnansweredError);
-      expect(requests).toBe(3);
-      await expect(refresh(`${base}/busy`)).rejects.toBeInstanceOf(ConnectionRefreshHttpError);
+      for (const path of ["/dropped", "/unreadable", "/gateway", "/busy"]) {
+        const error = await refresh(base + path).catch((failure: unknown) => failure);
+        expect(error).toBeInstanceOf(Error);
+        expect(isPermanentRefreshError(error)).toBe(false);
+      }
       expect(requests).toBe(4);
-      server.stop(true);
-      const refused = await refresh(`${base}/closed`).catch((error: unknown) => error);
-      expect(refused).toBeInstanceOf(Error);
-      expect(refused).not.toBeInstanceOf(ConnectionRefreshUnansweredError);
+      await expect(refresh(`${base}/busy`, AbortSignal.abort())).rejects.toThrow();
+      expect(requests).toBe(4);
     } finally {
       server.stop(true);
     }

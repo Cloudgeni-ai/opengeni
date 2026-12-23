@@ -9,31 +9,27 @@
 -- generation (packages/db/src/connection-refresh-lease.ts).
 --
 -- refresh_lease_owner, _generation, _expires_at: the current claim. The
---   generation only grows. A null owner means nobody is refreshing.
--- refresh_lease_credential_digest: md5 of the stored ciphertext the claim
---   covers, so a lease never speaks for a credential saved after it.
--- refresh_token_reused: whether the last refresh returned the same refresh
---   token. Such a provider doesn't rotate it, so a refresh interrupted by a
---   dead process may safely be sent again.
+--   generation only grows. Without an owner nobody is refreshing; an expiry
+--   still in the future is then the pause after a failed attempt.
+-- refresh_lease_failures: attempts that failed since the last stored answer.
+--   The pause grows with it.
 --
 -- Rolling: the previous release never reads or writes these columns, and it
 -- still takes the advisory lock. This release's claim takes the same lock (a
 -- try, never a wait), so it never claims while the previous release is mid-call.
 -- The other direction needs the database: after a claim commits, the previous
--- release would find the lock free and send the same refresh token. The
--- restrictive SELECT policy below hides a row under a live lease from every
--- transaction that does not declare it knows leases
--- (opengeni.connection_refresh_lease_v1, set transaction-locally by the RLS
--- scope statement of every release from this one on). The previous release
--- re-reads the connection after taking its lock and before calling the
--- provider, finds nothing, and fails that one use the way any passing refresh
--- failure does. A lease lasts as long as one token request, usually well under
--- a second.
+-- release would find the lock free and send the same refresh token. It takes
+-- the lock, re-reads the connection in the same transaction and only then
+-- calls the provider. The restrictive SELECT policy below hides a leased row
+-- from exactly that read: from a transaction that holds this connection's
+-- refresh lock and doesn't declare that it knows leases
+-- (opengeni.connection_refresh_lease_v1). That one use then fails the way any
+-- passing refresh failure does. Every other read, in either release, sees the
+-- row as before.
 --
--- The schema owner passes: definer routines, backfills and account deletion
--- must see every row, and none of them refreshes a token. Runtime logins are
--- not the owner. An expired lease hides nothing, so after a rollback the
--- previous release sees every connection again within a minute.
+-- pg_locks is read only for a row under a live lease. The schema owner passes:
+-- definer routines, backfills and account deletion never refresh a token.
+-- After a rollback, a lease nobody settled ends within a minute.
 --
 -- Nullable or constant-default columns: no rewrite, no backfill; existing rows
 -- have no lease. ALTER TABLE and CREATE POLICY hold ACCESS EXCLUSIVE for an
@@ -42,8 +38,7 @@ ALTER TABLE connections
   ADD COLUMN IF NOT EXISTS refresh_lease_owner uuid,
   ADD COLUMN IF NOT EXISTS refresh_lease_generation bigint NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS refresh_lease_expires_at timestamptz,
-  ADD COLUMN IF NOT EXISTS refresh_lease_credential_digest text,
-  ADD COLUMN IF NOT EXISTS refresh_token_reused boolean;
+  ADD COLUMN IF NOT EXISTS refresh_lease_failures integer NOT NULL DEFAULT 0;
 
 COMMENT ON COLUMN connections.refresh_lease_owner IS
   'The process call currently exchanging this connection''s refresh token (connection-refresh-lease.ts); null when nobody is.';
@@ -68,13 +63,21 @@ BEGIN
   WHERE relation.oid = target;
   EXECUTE pg_catalog.format($policy$
     CREATE POLICY connections_refresh_lease ON %s AS RESTRICTIVE FOR SELECT USING (
-      refresh_lease_expires_at IS NULL
-      OR current_setting('opengeni.connection_refresh_lease_v1', true) = '1'
-      OR refresh_lease_expires_at <= clock_timestamp()
-      OR CURRENT_USER = %L::name)
+      refresh_lease_owner IS NULL
+      OR refresh_lease_expires_at <= pg_catalog.clock_timestamp()
+      OR pg_catalog.current_setting('opengeni.connection_refresh_lease_v1', true) = '1'
+      OR CURRENT_USER = %L::name
+      OR NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_locks held
+        WHERE held.locktype = 'advisory'
+          AND held.pid = pg_catalog.pg_backend_pid()
+          AND held.objsubid = 1
+          AND held.granted
+          AND ((held.classid::bigint << 32) | held.objid::bigint)
+            = pg_catalog.hashtextextended('connection-refresh:' || connections.id::text, 0)))
   $policy$, relation_name, owner_role);
   EXECUTE pg_catalog.format(
     'COMMENT ON POLICY connections_refresh_lease ON %s IS %L', relation_name,
-    'A connection whose token is being refreshed under a lease is hidden from sessions that do not set opengeni.connection_refresh_lease_v1, so a release that predates leases never sends the same refresh token.');
+    'A connection whose token is being refreshed under a lease is hidden from a transaction that holds its refresh lock without setting opengeni.connection_refresh_lease_v1, so a release that predates leases never sends the same refresh token.');
 END
 $migration$;

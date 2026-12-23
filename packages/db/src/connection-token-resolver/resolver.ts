@@ -311,14 +311,16 @@ export function buildConnectionTokenResolver(
   const exchangeToken = async (
     cred: ConnectionCredentialForBroker,
     ref: McpServerConnectionRef,
+    signal: AbortSignal | undefined,
   ): Promise<ConnectionTokenRefreshInput> => {
+    const transport = { ...options.refreshTransport, ...(signal ? { signal } : {}) };
     const key = deps.keyBytes(settings);
     if (!key) {
       throw new Error("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured");
     }
     const refreshed = await measureMcpPhase("oauth_refresh", async () => {
       if (isIdJagCredential(cred.credential))
-        return refreshAutoConnectedCredential(db, settings, cred, ref, options.refreshTransport);
+        return refreshAutoConnectedCredential(db, settings, cred, ref, transport);
       // A custom API sign-in refreshes with its app's current client, read
       // here under the refresh lease: never a copy stored with the connection.
       const binding =
@@ -335,7 +337,7 @@ export function buildConnectionTokenResolver(
         cred,
         ref,
         settings,
-        options.refreshTransport,
+        transport,
         customApiApp === undefined ? {} : { customApiApp },
       );
     });
@@ -347,9 +349,6 @@ export function buildConnectionTokenResolver(
       expiresAt: refreshed.expiresAt,
       lastRefreshAt: deps.now(),
       subjectId: cred.subjectId,
-      refreshTokenReused:
-        stringValue(refreshed.credential.refresh_token) ===
-        stringValue(cred.credential.refresh_token),
     };
     if (refreshed.grantedScopes !== undefined) {
       refreshRecord.grantedScopes = refreshed.grantedScopes;
@@ -363,6 +362,7 @@ export function buildConnectionTokenResolver(
   const refreshSingleFlight = (
     cred: ConnectionCredentialForBroker,
     ref: McpServerConnectionRef,
+    waitThroughPause = true,
   ): Promise<ConnectionCredentialForBroker> => {
     const key = `${cred.subjectId ?? "workspace"}:${cred.id}:${cred.version}`;
     const existing = inflight.get(key);
@@ -377,20 +377,25 @@ export function buildConnectionTokenResolver(
       });
     const leaseWait = beginMcpPhase("oauth_wait");
     const refresh = async () => {
-      const outcome = await (deps.withRefreshLease ?? withConnectionRefreshLease)(db, cred, {
-        // The claim proved the row still holds exactly this credential.
-        exchange: () => {
-          leaseWait.end();
-          return exchangeToken(cred, ref);
+      const outcome = await (deps.withRefreshLease ?? withConnectionRefreshLease)(
+        db,
+        cred,
+        {
+          // The claim proved the row still holds exactly this credential.
+          exchange: (signal) => {
+            leaseWait.end();
+            return exchangeToken(cred, ref, signal);
+          },
+          record: (lease, refreshed) =>
+            deps.recordRefresh(db, { ...refreshed, ...(lease ? { lease } : {}) }),
         },
-        record: (lease, refreshed) =>
-          deps.recordRefresh(db, { ...refreshed, ...(lease ? { lease } : {}) }),
-      });
+        { waitThroughPause },
+      );
       leaseWait.end();
       const latest = await current();
       if (outcome.status === "completed") {
         // A record that lost its lease adopts whatever is connected now.
-        if (latest && (outcome.value || latest.status === "active")) return latest;
+        if (latest && (outcome.recorded || latest.status === "active")) return latest;
         throw new Error("connection credential changed during token refresh");
       }
       // Another process rotated it while this request waited. Never exchange
@@ -408,6 +413,23 @@ export function buildConnectionTokenResolver(
     });
     inflight.set(key, promise);
     return promise;
+  };
+
+  /** The connection as stored now, while the token a failed refresh was to replace still works. */
+  const stillUsable = async (
+    cred: ConnectionCredentialForBroker,
+    ref: McpServerConnectionRef,
+  ): Promise<ConnectionCredentialForBroker | null> => {
+    const latest = await load({
+      workspaceId: cred.workspaceId,
+      connectionRef: { ...ref, connectionId: cred.id },
+      ...(cred.subjectId ? { subjectId: cred.subjectId } : {}),
+    }).catch(() => null);
+    return latest?.status === "active" &&
+      latest.authorityGeneration === cred.authorityGeneration &&
+      (latest.expiresAt === null || latest.expiresAt > deps.now())
+      ? latest
+      : null;
   };
 
   /**
@@ -648,7 +670,9 @@ export function buildConnectionTokenResolver(
       shouldRefresh(cred, input.forceRefresh === true, now)
     ) {
       try {
-        cred = await refreshSingleFlight(cred, ref);
+        const works =
+          input.forceRefresh !== true && cred.expiresAt !== null && cred.expiresAt > now;
+        cred = await refreshSingleFlight(cred, ref, !works);
       } catch (error) {
         // Only a rejected grant may poison the connection; transient failures
         // (network errors, AS 5xx) leave it active so the next resolve retries.
@@ -668,7 +692,14 @@ export function buildConnectionTokenResolver(
         } else if (!(error instanceof ConnectionNotRefreshableError)) {
           options.onTransientRefreshFailure?.({ connectionId: cred.id });
         }
-        return authNeeded(ref, "refresh_failed", cred.id);
+        // A token refreshed ahead of its expiry still works until then, unless
+        // the destination just rejected it (forceRefresh).
+        const usable =
+          input.forceRefresh === true || isPermanentRefreshError(error)
+            ? null
+            : await stillUsable(cred, ref);
+        if (!usable) return authNeeded(ref, "refresh_failed", cred.id);
+        cred = usable;
       }
     }
     if (

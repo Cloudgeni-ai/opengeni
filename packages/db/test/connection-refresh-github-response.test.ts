@@ -223,7 +223,7 @@ describe("personal GitHub token refresh against GitHub's response contract", () 
     const deps: ConnectionBrokerDeps = {
       withRefreshLease: async (_database, _credential, work) => ({
         status: "completed",
-        value: await work.record(undefined, await work.exchange()),
+        recorded: await work.record(undefined, await work.exchange(new AbortController().signal)),
       }),
       loadCredential: async () => stored,
       recordRefresh: async (_db, input) => {
@@ -270,7 +270,7 @@ describe("personal GitHub token refresh against GitHub's response contract", () 
     const deps: ConnectionBrokerDeps = {
       withRefreshLease: async (_database, _credential, work) => ({
         status: "completed",
-        value: await work.record(undefined, await work.exchange()),
+        recorded: await work.record(undefined, await work.exchange(new AbortController().signal)),
       }),
       loadCredential: async () => personalGitHubCredential(),
       recordRefresh: async () => true,

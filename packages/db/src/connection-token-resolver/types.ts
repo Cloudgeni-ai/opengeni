@@ -47,8 +47,6 @@ export type ConnectionTokenRefreshInput = {
   metadata?: Record<string, unknown>;
   lastRefreshAt: Date;
   subjectId?: string | null;
-  /** The provider returned the same refresh token instead of rotating it. */
-  refreshTokenReused?: boolean;
   /**
    * The claim this answer was obtained under. The write then requires that
    * claim, on the credential it covered, instead of the version read: a

@@ -167,14 +167,11 @@ export async function recordConnectionTokenRefresh(
         updatedAt: new Date(),
         ...(input.grantedScopes !== undefined ? { grantedScopes: input.grantedScopes } : {}),
         ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
-        ...(input.refreshTokenReused !== undefined
-          ? { refreshTokenReused: input.refreshTokenReused }
-          : {}),
         ...(input.lease
           ? {
               refreshLeaseOwner: null,
               refreshLeaseExpiresAt: null,
-              refreshLeaseCredentialDigest: null,
+              refreshLeaseFailures: 0,
             }
           : {}),
       };
@@ -189,7 +186,7 @@ export async function recordConnectionTokenRefresh(
               ? and(
                   eq(schema.connections.refreshLeaseOwner, input.lease.owner),
                   eq(schema.connections.refreshLeaseGeneration, input.lease.generation),
-                  sql`${schema.connections.refreshLeaseCredentialDigest} = md5(${schema.connections.credentialEncrypted})`,
+                  sql`md5(${schema.connections.credentialEncrypted}) = ${input.lease.credentialDigest}`,
                 )
               : eq(schema.connections.version, input.version),
             connectionExactSubject(input.subjectId),

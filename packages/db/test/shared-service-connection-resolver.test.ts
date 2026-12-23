@@ -46,7 +46,7 @@ function deps(credential: ConnectionCredentialForBroker) {
   const value: ConnectionBrokerDeps = {
     withRefreshLease: async (_database, _credential, work) => ({
       status: "completed",
-      value: await work.record(undefined, await work.exchange()),
+      recorded: await work.record(undefined, await work.exchange(new AbortController().signal)),
     }),
     loadCredential: async () => credential,
     recordRefresh: async () => true,
