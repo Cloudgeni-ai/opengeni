@@ -38,7 +38,7 @@ import {
   SESSION_UNATTENDED_METADATA_KEY,
   verifyDelegatedAccessToken,
 } from "@opengeni/contracts";
-import { sessionEffectiveToolProjectionInput } from "@opengeni/core";
+import { sessionEffectiveToolProjectionInput, TOOLS_DECISION_CARDS_REPLACE } from "@opengeni/core";
 import * as db from "@opengeni/db";
 import * as runtimeExports from "@opengeni/runtime";
 import { createObservability } from "@opengeni/observability";
@@ -88,6 +88,10 @@ const PRODUCT_TOOL = `customer_product_${createHash("sha256")
   .update(JSON.stringify(["customer-product", ""]))
   .digest("hex")
   .slice(0, 6)}__search_documents`;
+
+/** The API leaves these out of a chat with cards; the fixture's server lists every selected tool. */
+const replacedByCards = (name: string) =>
+  [...TOOLS_DECISION_CARDS_REPLACE].some((tool) => name === `opengeni__${tool}`);
 
 function isExternalToolName(name: string): boolean {
   return name === PRODUCT_TOOL || name.startsWith("files__") || name.startsWith("docs__");
@@ -420,6 +424,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     activeSandboxId: null,
     rootSessionId: SCOPE.sessionId,
     parentSessionId: null,
+    createdBy: { kind: "subject", subjectId: "user:a" },
     title: "Configured test session",
     titleSource: "human",
     metadata:
@@ -1239,7 +1244,7 @@ describe("agent configuration reaches the production model request", () => {
       const known = result.effectiveTools!.tools;
       const externalNames = captured.names.filter((name) => isExternalToolName(name));
       expect(known.map((tool) => tool.name).sort()).toEqual(
-        captured.names.filter((name) => !externalNames.includes(name)),
+        captured.names.filter((name) => !externalNames.includes(name) && !replacedByCards(name)),
       );
       expect(known.every((tool) => tool.visibility === "upfront")).toBe(true);
       for (const server of result.effectiveTools!.mcpServers) {
@@ -1552,7 +1557,9 @@ describe("effective-tools projection agrees with actual model preparation", () =
       },
     );
     const projected = projectAgentEffectiveTools(input);
-    const actualKnownNames = captured.names.filter((name) => !isExternalToolName(name));
+    const actualKnownNames = captured.names.filter(
+      (name) => !isExternalToolName(name) && !replacedByCards(name),
+    );
     expect(projected.tools.map((tool) => tool.name).sort()).toEqual(actualKnownNames);
     expect(projected.tools.every((tool) => tool.visibility === "upfront")).toBe(true);
     expect(projected.mcpServers.map((server) => server.id)).toEqual(captured.selectedServerIds);
