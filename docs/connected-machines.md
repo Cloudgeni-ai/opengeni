@@ -1495,7 +1495,9 @@ When the storing process dies before it releases or stores the output, that
 runner's own inventory recovers it; the reaper sends such a runner nothing and
 only rechecks the obligation in the database. A runner without the capability
 keeps the attach, final ACK and later observation from the reaper; Connected
-Machines do not sleep, so that exchange is answered on the first pass. Compute
+Machines do not sleep, so that exchange is answered on the first pass. The
+reaper sends each of these requests once and never waits for a runner to
+reconnect: one that does not answer is asked again on a later pass. Compute
 sandboxes have no such path (see [compute-backend.md](compute-backend.md)). Completion input to
 the model remains independent. Legacy rows require full replay before a receipt
 can be recorded; output lost before capture is explicitly marked unavailable
