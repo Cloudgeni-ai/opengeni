@@ -116,8 +116,14 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
     setWorkspaceId,
     reload,
   } = useAccount();
-  const { cachedLists, cachedProjectPages, rememberLists, rememberProjectPages, subscribeLists } =
-    chatLists;
+  const {
+    cachedLists,
+    cachedProjectPages,
+    rememberLists,
+    rememberProjectPages,
+    subscribeLists,
+    updateSessions,
+  } = chatLists;
   // Home's search button opens the menu ready to type.
   const searchField = useRef<TextInputHandle>(null);
   useEffect(() => {
@@ -132,8 +138,15 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
     [leave],
   );
   // The last list paints at once; refreshes run quietly behind it.
+  // Rows change in the cache, and the menu follows it (the subscription below).
   const [lists, setLists] = useState<SessionLists>(
     () => cachedLists(workspaceId).sessions ?? EMPTY_SESSION_LISTS,
+  );
+  const changeLists = useCallback(
+    (update: (current: SessionLists) => SessionLists) => {
+      if (workspaceId) updateSessions(workspaceId, update);
+    },
+    [updateSessions, workspaceId],
   );
   const [projects, setProjects] = useState<Channel[]>(
     () => cachedLists(workspaceId).projects ?? [],
@@ -372,7 +385,7 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
             // A menu closed meanwhile keeps neither these rows nor their
             // cursor, so the cached cursor still follows the cached rows.
             if (!mounted.current || workspaceRef.current !== workspaceId) return;
-            setLists((previous) => withProjectChats(previous, more.sessions));
+            changeLists((previous) => withProjectChats(previous, more.sessions));
             // Saved as needing a recheck from now until one succeeds.
             if (more.recheck) recheckingIn(workspaceId).add(section.key);
             settle({ cursor: more.cursor, read: more.read, loading: false, failed: false });
@@ -391,7 +404,7 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
         }
       }
     },
-    [client, load, recheckingIn, updatePages, workspaceId],
+    [changeLists, client, load, recheckingIn, updatePages, workspaceId],
   );
 
   useEffect(() => {
@@ -433,24 +446,18 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
     void loadSidebar();
   }, [client, load, loadSidebar, props.refreshSignal, workspaceId]);
 
-  // Keep the cache in step with pin changes, so returning shows them at once.
-  // Right after a workspace switch the lists are still the last workspace's,
-  // so that run saves nothing; the next one, with this workspace's, does.
-  const syncedWorkspace = useRef(workspaceId);
-  useEffect(() => {
-    if (syncedWorkspace.current !== workspaceId) {
-      syncedWorkspace.current = workspaceId;
-      return;
-    }
-    if (workspaceId && loaded) rememberLists(workspaceId, { sessions: lists });
-  }, [lists, loaded, workspaceId, rememberLists]);
   // A pin moves a chat out of its project: read the counts again once it settles.
   // Settling counts as a change, so a load that read the old pin reads again.
   const recount = useCallback(() => {
     changes.current += 1;
     void load();
   }, [load]);
-  const togglePin = useSessionPinToggle({ client, workspaceId, setLists, onSettled: recount });
+  const togglePin = useSessionPinToggle({
+    client,
+    workspaceId,
+    setLists: changeLists,
+    onSettled: recount,
+  });
 
   const searching = query.trim().length > 0;
   const { pinned, sections } = useMemo(
