@@ -3297,8 +3297,11 @@ execution gets one explicit `interrupted / outcome unknown` closure.
 Claim, interruption, and event-writing settlement share one lock order: the
 workspace-control advisory lock plus `workspace_inference_controls FOR SHARE`
 when the write is control-aware, then the actual `workspaces` row
-`FOR KEY SHARE`, UUID-ordered sessions `FOR NO KEY UPDATE`, UUID-ordered exact
-turns `FOR UPDATE`, and UUID-ordered exact attempts `FOR UPDATE`.
+`FOR KEY SHARE`, UUID-ordered sessions `FOR NO KEY UPDATE`, UUID-ordered event
+cursors `FOR UPDATE`, UUID-ordered exact turns `FOR UPDATE`, and UUID-ordered
+exact attempts `FOR UPDATE`. A stream-delta append holds its session only
+`FOR KEY SHARE`, so a writer that skips the cursor and takes the turn or attempt
+first (also through a foreign key) deadlocks with it at its first event.
 Connection-use validation follows the same order but shares the session, turn
 and attempt read fences (`FOR SHARE`): it changes none of those rows. Independent
 connection uses can therefore validate concurrently, while lifecycle mutations
@@ -6514,7 +6517,8 @@ stream volume advances neither. A batch containing only raw message, reasoning,
 sandbox-command-output, or PTY
 deltas advances `last_sequence` but does not advance `updated_at` or
 `activity_xid`. The same holds for infrastructure diagnostics
-(`SESSION_ACTIVITY_NEUTRAL_EVENT_TYPES`, migration 0904): sandbox box
+(the list in the trigger function
+`advance_session_event_cursors_for_inserted_events`, last changed in migration 1878): sandbox box
 created/terminated/snapshot, env drift, route reconciliation, workspace
 capture announcements, and machine recovery/restore/restart notices. The idle
 reaper's `sandbox.box.terminated` fan-out therefore no longer makes every chat

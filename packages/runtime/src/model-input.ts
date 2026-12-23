@@ -23,16 +23,9 @@ import {
   type ProviderContextTokenSignal,
 } from "./compaction/token-estimates";
 import { hasModelGeneratedItem, type CompactionItem } from "./compaction/items";
-import {
-  normalizeComputerCallAction,
-  normalizeComputerCallActions,
-  repairHistoryProtocolItems,
-} from "./history-sanitizer";
+import { normalizeComputerCallAction, repairHistoryProtocolItems } from "./history-sanitizer";
 import { expandInteractionFamilyDisclosures } from "./lazy-tool-transport/family-disclosures";
-import {
-  restoreGenericDispatchHistoryItem,
-  restoreGenericDispatchHistoryItems,
-} from "./lazy-tool-transport/dispatch-history";
+import { restoreGenericDispatchHistoryItem } from "./lazy-tool-transport/dispatch-history";
 
 export type ContextRobustnessFilterOptions = {
   contextCompactionSignal?: () => ProviderContextTokenSignal | null | undefined;
@@ -98,37 +91,6 @@ export function stripProviderItemId(item: AgentInputItem): AgentInputItem {
   const { id: _id, ...rest } = item as Record<string, unknown>;
   return rest as AgentInputItem;
 }
-
-/**
- * callModelInputFilter that normalizes every `computer_call` carrying BOTH
- * `action` and `actions` down to EXACTLY ONE (keeps `actions`, drops `action`).
- * The Azure computer-use endpoint rejects a request whose computer_call has
- * both with `400 Computer call input must include exactly one of `action` or
- * `actions``; and (live-proven against gpt-5.6-sol's GA computer tool) it also
- * rejects the `action`-only form, accepting ONLY the batched plural `actions`.
- * The SDK 0.14.3 schema allows both, so a freshly-emitted
- * screenshot call carries the redundant pair. This filter runs before EVERY
- * model call — the turn-start history replay AND every mid-turn follow-up — so
- * it covers the just-emitted (non-replayed) computer_call on the same turn,
- * which the turn-start `prepareRunInput` sanitizer never sees. Items are cloned,
- * never mutated.
- */
-export const normalizeComputerCallsFilter: CallModelInputFilter = ({ modelData }) => ({
-  ...modelData,
-  input: normalizeComputerCallActions(
-    modelData.input as unknown as Array<Record<string, unknown>>,
-  ) as unknown as AgentInputItem[],
-});
-
-/** Keep persisted generic-dispatch internals out of every provider request. */
-export const restoreLazyToolProviderHistoryFilter: CallModelInputFilter = ({ modelData }) => {
-  const input = restoreGenericDispatchHistoryItems(
-    modelData.input as unknown as Array<Record<string, unknown>>,
-  );
-  return input === modelData.input
-    ? modelData
-    : { ...modelData, input: input as unknown as AgentInputItem[] };
-};
 
 /**
  * Canonical history form at the final model-input seam: output-only fields

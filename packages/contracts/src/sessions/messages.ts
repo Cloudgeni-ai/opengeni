@@ -151,26 +151,6 @@ export const SteerSessionMessageRequest = /* @__PURE__ */ defineSchema(() =>
 
 export type SteerSessionMessageRequest = z.infer<typeof SteerSessionMessageRequest>;
 
-export const SteerSessionMessageResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    accepted: SessionEvent,
-    turn: SessionTurn,
-    receipt: SessionCommandReceipt,
-    routing: SessionPromptRouting,
-    interruptionCount: primitives.nonnegativeInteger,
-    /**
-     * The chat runs on another person's personal machine, so the message
-     * waits for its owner instead of steering: the owner's next message
-     * brings it to the agent, or it runs once the chat moves to a machine
-     * the sender may use. Older servers omit it.
-     */
-    waitsForMachineOwner: primitives.boolean.optional(),
-    replay: primitives.boolean,
-  }),
-);
-
-export type SteerSessionMessageResponse = z.infer<typeof SteerSessionMessageResponse>;
-
 export const SubmitComposerDraftResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     accepted: SessionEvent,

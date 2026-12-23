@@ -5,7 +5,6 @@ export {
   AgentCallActionRequest,
   AgentCallHostPhones,
   SetAgentCallHostPhonesRequest,
-  AgentCallHostPhonesResponse,
   SessionAgentCallRingingPayload,
   SessionAgentCallSettledPayload,
 } from "./agent-calls";
