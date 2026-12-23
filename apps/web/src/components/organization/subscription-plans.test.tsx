@@ -19,6 +19,7 @@ GlobalRegistrator.register();
 // React's input-event detection needs a document when react-dom is imported.
 const { createRoot } = await import("react-dom/client");
 const { SubscriptionPlans } = await import("./subscription-plans");
+const { BillingLoadFailure } = await import("./billing-load-failure");
 const { SeatLimitNotice } = await import("./plan-seats");
 const { OrganizationCreditBalance } = await import("@/components/organization-credit-balance");
 const { previewPlan, previewPlans } = await import("@/dev/subscription-plans-preview");
@@ -939,4 +940,57 @@ test("a plan change reads the catalog again and keeps the old one on screen mean
     resolve({ accountId: "org-a", revision: 1, plans: previewPlans, plan: previewPlan("max") }),
   );
   expect(document.body.textContent).toBe("Catalog for max");
+});
+
+test("Try again answers at once, reads once, and says when it failed again", async () => {
+  type Catalog = { accountId: string; revision: number; plans: unknown; plan: unknown };
+  const reads: { resolve: (catalog: Catalog) => void; reject: (error: Error) => void }[] = [];
+  const client = {
+    getBillingSubscriptionPlans: () =>
+      new Promise<Catalog>((resolve, reject) => reads.push({ resolve, reject })),
+  } as unknown as ChatClient<OpenGeniBrowserClient>;
+  const plan = previewPlan("pro");
+  function RetryGate() {
+    const state = useSubscriptionCatalog(client, "org-a", "org-a", plan);
+    return state.error ? (
+      <BillingLoadFailure
+        title="Couldn't load subscription options."
+        denied="Denied"
+        error={state.error as Error}
+        retrying={state.retrying}
+        onRetry={state.retry}
+      />
+    ) : (
+      <p>{state.catalog ? "Plans loaded" : "Loading"}</p>
+    );
+  }
+  const unavailable = () => new OpenGeniApiError(500, "{}");
+  const container = await mount(<RetryGate />);
+  await act(async () => reads[0]!.reject(unavailable()));
+  const button = container.querySelector("button")!;
+  expect(button.textContent).toBe("Try again");
+  expect(container.textContent).not.toContain("That didn't work.");
+
+  button.focus();
+  await act(async () => button.click());
+  // The same button answers in place, and the error stays readable.
+  expect(container.querySelector("button")).toBe(button);
+  expect(button.textContent).toBe("Trying again…");
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  expect(document.activeElement).toBe(button);
+  expect(container.textContent).toContain("Couldn't load subscription options.");
+  await act(async () => button.click());
+  expect(reads).toHaveLength(2);
+
+  await act(async () => reads[1]!.reject(unavailable()));
+  expect(button.textContent).toBe("Try again");
+  expect(button.hasAttribute("aria-disabled")).toBe(false);
+  expect(container.querySelector("[role=alert]")?.textContent).toContain("That didn't work.");
+
+  await act(async () => button.click());
+  expect(container.textContent).not.toContain("That didn't work.");
+  await act(async () =>
+    reads[2]!.resolve({ accountId: "org-a", revision: 1, plans: previewPlans, plan }),
+  );
+  expect(container.textContent).toBe("Plans loaded");
 });

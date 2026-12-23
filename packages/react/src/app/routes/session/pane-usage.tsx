@@ -22,10 +22,8 @@ import {
   CONTEXT_CHECKPOINT_EVENT_TYPES,
   codexUsageContinueAtResetAction,
   codexUsageContinuesAtReset,
-  codexUsageNoticeApplies,
   codexUsageResetText,
   codexUsageResetsAt,
-  codexWaitIsUsageLimit,
   latestCheckpointIsCompaction,
   modelSwitchHeadsUpText,
   needsModelSwitchHeadsUp,
@@ -35,11 +33,18 @@ import { othersWaitingTurn } from "../../lib/own-account-wait";
 import { pinnedAccountWait } from "../../lib/pinned-account-wait";
 import { sessionTimelineEmptyStateCopy } from "../../lib/session-empty-state";
 import { isCodexProductModel } from "../../lib/session-model";
+import { subscriptionAccountProvider } from "../../lib/subscription-provider";
 import {
-  isCodexUsageLimitFailure,
   latestTurnFailedOnUsageLimit,
+  turnFailedOnCodexUsage,
   unavailableModelName,
 } from "../../lib/unavailable-session-model";
+import {
+  currentCapacityWait,
+  usageLimitHeadline,
+  usageLimitWait,
+  waitEventProvider,
+} from "../../lib/usage-limit-wait";
 import { useCodexUsageModelSwitch } from "../../lib/use-codex-usage-model-switch";
 import type { PaneDelivery } from "./pane-delivery";
 import type { PaneModelChoice } from "./pane-model-choice";
@@ -76,6 +81,7 @@ export function usePaneUsage({
   const { connectionAccounts, readChatSendContext } = tools;
   const { workspace, composer } = sending;
   const {
+    failureTurnId,
     retryHasRetainedTurn,
     retryFailedSession,
     model,
@@ -108,16 +114,31 @@ export function usePaneUsage({
       )?.permissions ?? [],
     [context.accessContext.workspaceGrants, props.session.workspaceId],
   );
+  const canControl = workspacePermissions.includes("sessions:control");
+  // The active turn may wait for another provider than the chat's model: an
+  // earlier or scheduled run keeps the model it started with.
+  const capacityWait = useMemo(
+    () => currentCapacityWait(props.session, props.events),
+    [props.session, props.events],
+  );
+  const usageWait = useMemo(
+    () => usageLimitWait(props.session, props.events),
+    [props.session, props.events],
+  );
   // A ChatGPT/Codex plan out of usage blocks this chat's Codex model. The
   // chat can wait for the reset, or switch to any model in place (a Codex
   // remote compaction chat rebuilds its context for it) and carry on.
   const codexUsageBlocked =
     isCodexProductModel(props.session.model) &&
-    (props.session.status === "waiting_capacity" ||
-      (props.session.status === "failed"
-        ? isCodexUsageLimitFailure(props.failure?.failureCode)
-        : props.session.status === "idle" && latestTurnFailedOnUsageLimit(props.events)));
-  const codexUsageChoices = codexUsageBlocked && workspacePermissions.includes("sessions:control");
+    (props.session.status === "waiting_capacity"
+      ? capacityWait !== null && waitEventProvider(capacityWait) === "codex"
+      : props.session.status === "failed"
+        ? turnFailedOnCodexUsage(
+            { code: props.failure?.failureCode, turnId: failureTurnId },
+            props.events,
+          )
+        : props.session.status === "idle" && latestTurnFailedOnUsageLimit(props.events));
+  const codexUsageChoices = codexUsageBlocked && canControl;
   const codexUsageResetsAtValue = useMemo(
     () => (codexUsageChoices ? codexUsageResetsAt(props.events) : null),
     [codexUsageChoices, props.events],
@@ -282,16 +303,18 @@ export function usePaneUsage({
       ),
   });
   // A wait with no reset in sight keeps the server's own wait message; the
-  // picker still continues the chat with another model.
+  // picker still continues a Codex wait with another model.
+  const waiting = props.session.status === "waiting_capacity";
   const codexUsageChoice: CodexUsageChoice | undefined =
-    codexUsageChoices &&
-    codexUsageNoticeApplies({
-      status: props.session.status,
-      resetsAt: codexUsageResetsAtValue,
-      usageWait: codexWaitIsUsageLimit(props.events),
-    })
+    canControl && (waiting ? usageWait : codexUsageChoices)
       ? {
-          resetText: codexUsageResetText(codexUsageResetsAtValue),
+          headline: usageWait
+            ? usageLimitHeadline(
+                usageWait,
+                subscriptionAccountProvider(model, selectedPolicyRow?.catalog),
+              )
+            : usageLimitHeadline({ provider: "codex", scheduled: false }, "codex"),
+          resetText: codexUsageResetText(usageWait ? usageWait.resetsAt : codexUsageResetsAtValue),
           continueAtReset,
           pending: usageContinuation?.pending || composer.pausing || composer.resuming,
           error: usageContinuation?.error,

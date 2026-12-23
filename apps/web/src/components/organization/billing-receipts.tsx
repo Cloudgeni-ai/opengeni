@@ -101,7 +101,7 @@ export function BillingReceiptsList(props: {
     return (
       <Section title="Receipts">
         <BillingLoadFailure
-          title="Couldn't load receipts"
+          title="Couldn't load receipts."
           denied="You can't see receipts. Ask an organization owner for access."
           error={props.error}
           onRetry={props.onRetry}
@@ -139,7 +139,7 @@ export function BillingReceiptsList(props: {
         </RowList>
         {props.moreError ? (
           <BillingLoadFailure
-            title="Couldn't load more receipts"
+            title="Couldn't load more receipts."
             denied="You can't see receipts. Ask an organization owner for access."
             error={props.moreError}
             onRetry={props.onLoadMore}

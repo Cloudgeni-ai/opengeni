@@ -2,8 +2,10 @@ import { CircleAlertIcon, InfoIcon } from "lucide-react";
 import { useId } from "react";
 import { Switch } from "../../../ui/switch";
 
-/** This chat's ChatGPT/Codex plan is out of usage: when it resets, and whether the chat goes on then. */
+/** A subscription this chat runs on is out of usage: when it resets, and whether the chat goes on then. */
 export type CodexUsageChoice = {
+  /** Which limit, and whose run when it isn't the next message's, for example "Codex usage limit reached.". */
+  headline: string;
   /** Plain reset sentence, for example "Resets Sat 14:05." or "Reset time unknown.". */
   resetText: string;
   /** The chat waits for the limit and continues on its own when it resets. */
@@ -56,9 +58,10 @@ export function ContinueAtResetSwitch({
 }
 
 /**
- * Composer line while this chat's ChatGPT/Codex plan is out of usage: when it
- * resets, and whether the chat continues then. Another model from the picker
- * continues the chat at once. The timeline already says why it stopped.
+ * Composer line while a subscription this chat runs on is out of usage: when
+ * it resets, and whether the chat continues then. For the chat's own Codex
+ * limit, another model from the picker continues the chat at once. The
+ * timeline already says why it stopped.
  */
 export function CodexUsageNotice({ choice }: { choice: CodexUsageChoice }) {
   return (
@@ -69,8 +72,7 @@ export function CodexUsageNotice({ choice }: { choice: CodexUsageChoice }) {
     >
       <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-og-status-waiting" />
       <p className="min-w-0 flex-1 text-og-fg-muted">
-        <span className="font-medium text-og-fg">Codex usage limit reached.</span>{" "}
-        {choice.resetText}
+        <span className="font-medium text-og-fg">{choice.headline}</span> {choice.resetText}
       </p>
       <ContinueAtResetSwitch {...choice} />
       {choice.error ? (
