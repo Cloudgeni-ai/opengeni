@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import type {
   ManagedEmailDeliveryResult,
   ManagedEmailMessage,
@@ -11,6 +11,7 @@ import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
 import { createManagedAuth } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { apiRequestBindingsForTransportPeer } from "../src/http/request-source";
 
 // When the email provider does not accept a verification email, a signed-out
@@ -35,6 +36,11 @@ afterAll(async () => {
   await client?.close().catch(() => undefined);
   await shared?.release();
 }, 180_000);
+
+// Signed-out sends finish after their answer; none may outlive its test.
+afterEach(async () => {
+  await settleDeferredManagedAuthEmails();
+});
 
 const SECRET = "managed-auth-email-refusal-test-secret-32-bytes";
 const SENT: ManagedEmailDeliveryResult = { status: "sent", providerMessageId: null };
@@ -143,6 +149,8 @@ describe("signed-out verification email the provider does not accept", () => {
     const before = attempts.length;
     const refused = await resend(existing);
     // The refused send was attempted, so this is the existing-account path.
+    // It runs after the answer (managed-auth-deferred-email.ts).
+    await settleDeferredManagedAuthEmails();
     expect(attempts.slice(before).map((message) => message.to)).toEqual([existing]);
     const missing = await resend(freshAddress("no-account"));
 
@@ -178,7 +186,10 @@ describe("signed-out verification email the provider does not accept", () => {
       answer = SENT;
       expect((await signUp(existing)).status).toBe(200);
       answer = outcome;
+      const before = attempts.length;
       const refused = await resend(existing);
+      await settleDeferredManagedAuthEmails();
+      expect(attempts.slice(before).map((message) => message.to)).toEqual([existing]);
       expect({ outcome, status: refused.response.status, body: refused.body }).toEqual({
         outcome,
         status: missing.response.status,

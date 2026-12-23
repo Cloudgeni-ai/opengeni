@@ -146,6 +146,7 @@ import {
   type StandaloneEditableArtifactApplication,
 } from "./editable-artifact-production";
 import { installApiFatalProcessBoundary } from "./fatal-process-boundary";
+import { settleDeferredManagedAuthEmails } from "./auth/managed-auth-deferred-email";
 import { installApiShutdownHandlers } from "./shutdown";
 
 const TEMPORAL_MONTHS = [
@@ -881,6 +882,9 @@ export async function startApi(options: StartApiOptions = {}) {
       await Promise.all([
         settleSlackEventRecordings(httpDrainDeadline),
         githubWebhookIntake?.settle(httpDrainDeadline),
+        // Signed-out reset and verification emails answered during the drain
+        // send after their answer; they need the database pools below.
+        settleDeferredManagedAuthEmails(httpDrainDeadline),
       ]);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);

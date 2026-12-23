@@ -1,0 +1,292 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { afterEach, describe, expect, test } from "bun:test";
+
+import {
+  deferSignedOutManagedAuthEmail,
+  deferredManagedAuthEmailsInFlight,
+  handleManagedAuthRequest,
+  inManagedAuthDeferredEmailReplay,
+  MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT,
+  MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN,
+  MANAGED_AUTH_DEFERRED_EMAILS_METRIC,
+  managedAuthDeferredEmailStandInActive,
+  settleDeferredManagedAuthEmails,
+  type ManagedAuthDeferredEmailRequest,
+} from "../src/auth/managed-auth-deferred-email";
+
+afterEach(async () => {
+  await settleDeferredManagedAuthEmails();
+});
+
+function recorder() {
+  const counters: Array<Record<string, string> | undefined> = [];
+  const warnings: Array<{
+    message: string;
+    attributes?: Record<string, unknown>;
+  }> = [];
+  return {
+    counters,
+    warnings,
+    observability: {
+      incrementCounter: (input: { name: string; labels?: Record<string, string> }) => {
+        expect(input.name).toBe(MANAGED_AUTH_DEFERRED_EMAILS_METRIC.name);
+        counters.push(input.labels);
+      },
+      warn: (message: string, attributes?: Record<string, unknown>) => {
+        warnings.push({ message, ...(attributes ? { attributes } : {}) });
+      },
+    },
+  };
+}
+
+/** A stand-in for Better Auth's handler whose before hook defers the request. */
+function handlerDeferring(
+  path: string,
+  body: Record<string, unknown>,
+  status = 200,
+  headers: Record<string, string> = {},
+) {
+  const seen: Array<unknown> = [];
+  return {
+    seen,
+    handler: async () => {
+      seen.push(
+        await deferSignedOutManagedAuthEmail({
+          path,
+          body,
+          headers: new Headers(headers),
+        }),
+      );
+      seen.push(managedAuthDeferredEmailStandInActive());
+      return new Response(JSON.stringify({ status: true }), { status });
+    },
+  };
+}
+
+describe("deferring a signed-out email request", () => {
+  test("answers for the stand-in address and replays the real request after", async () => {
+    const { seen, handler } = handlerDeferring(
+      "/request-password-reset",
+      { email: "Person@People.Opengeni.ai", redirectTo: "/reset" },
+      200,
+      {
+        cookie: "a=b",
+        authorization: "Bearer x",
+        "x-forwarded-host": "app.opengeni.test",
+      },
+    );
+    const replays: ManagedAuthDeferredEmailRequest[] = [];
+    let replayStarted = false;
+    const { observability, counters } = recorder();
+    const response = await handleManagedAuthRequest(
+      new Request("http://opengeni.test/v1/auth/request-password-reset", {
+        method: "POST",
+      }),
+      handler,
+      async (deferred) => {
+        replayStarted = true;
+        expect(inManagedAuthDeferredEmailReplay()).toBe(true);
+        expect(managedAuthDeferredEmailStandInActive()).toBe(false);
+        replays.push(deferred);
+      },
+      observability,
+    );
+    expect(response.status).toBe(200);
+    expect(seen).toEqual([
+      {
+        context: {
+          body: {
+            email: MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN,
+            redirectTo: "/reset",
+          },
+        },
+      },
+      true,
+    ]);
+    // The answer does not wait for the replay.
+    expect(replayStarted).toBe(false);
+    await settleDeferredManagedAuthEmails();
+    expect(replays).toHaveLength(1);
+    expect(replays[0]!.path).toBe("/request-password-reset");
+    expect(replays[0]!.body).toEqual({
+      email: "Person@People.Opengeni.ai",
+      redirectTo: "/reset",
+    });
+    expect(replays[0]!.headers.get("cookie")).toBeNull();
+    expect(replays[0]!.headers.get("authorization")).toBeNull();
+    expect(replays[0]!.headers.get("x-forwarded-host")).toBe("app.opengeni.test");
+    expect(counters).toEqual([{ endpoint: "request_password_reset", outcome: "completed" }]);
+  });
+
+  test("the stand-in address can't belong to an account or receive mail", () => {
+    expect(MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN).toMatch(
+      /^deferred-[0-9a-f-]{36}@account-lookup\.invalid$/u,
+    );
+  });
+
+  test("an answer that is not a success replays nothing", async () => {
+    for (const status of [400, 403, 429, 500]) {
+      const { handler } = handlerDeferring("/send-verification-email", { email: "a@b.co" }, status);
+      let replayed = false;
+      await handleManagedAuthRequest(
+        new Request("http://opengeni.test/v1/auth/send-verification-email", {
+          method: "POST",
+        }),
+        handler,
+        async () => {
+          replayed = true;
+        },
+      );
+      await settleDeferredManagedAuthEmails();
+      expect({ status, replayed }).toEqual({ status, replayed: false });
+    }
+  });
+
+  test("other paths, invalid bodies and calls outside a request are left alone", async () => {
+    for (const [path, body] of [
+      ["/sign-in/email", { email: "a@b.co", password: "x" }],
+      ["/request-password-reset", { email: "not-an-email" }],
+      ["/send-verification-email", {}],
+    ] as const) {
+      const { seen, handler } = handlerDeferring(path, body);
+      let replayed = false;
+      await handleManagedAuthRequest(
+        new Request(`http://opengeni.test/v1/auth${path}`, { method: "POST" }),
+        handler,
+        async () => {
+          replayed = true;
+        },
+      );
+      await settleDeferredManagedAuthEmails();
+      expect({ path, seen, replayed }).toEqual({
+        path,
+        seen: [undefined, false],
+        replayed: false,
+      });
+    }
+    // A server-side auth.api call never passes through the request handler.
+    expect(
+      await deferSignedOutManagedAuthEmail({
+        path: "/request-password-reset",
+        body: { email: "a@b.co" },
+      }),
+    ).toBeUndefined();
+  });
+
+  test("the replay runs outside the request's async context", async () => {
+    const requestContext = new AsyncLocalStorage<string>();
+    const { handler } = handlerDeferring("/request-password-reset", {
+      email: "a@b.co",
+    });
+    let seenInReplay: string | undefined = "unset";
+    await requestContext.run("request", () =>
+      handleManagedAuthRequest(
+        new Request("http://opengeni.test/v1/auth/request-password-reset", {
+          method: "POST",
+        }),
+        handler,
+        async () => {
+          seenInReplay = requestContext.getStore();
+        },
+      ),
+    );
+    await settleDeferredManagedAuthEmails();
+    expect(seenInReplay).toBeUndefined();
+  });
+
+  test("a failed replay is counted and logged without its message", async () => {
+    const { handler } = handlerDeferring("/send-verification-email", {
+      email: "a@b.co",
+    });
+    const { observability, counters, warnings } = recorder();
+    await handleManagedAuthRequest(
+      new Request("http://opengeni.test/v1/auth/send-verification-email", {
+        method: "POST",
+      }),
+      handler,
+      async () => {
+        throw new TypeError("lookup failed for a@b.co");
+      },
+      observability,
+    );
+    await settleDeferredManagedAuthEmails();
+    expect(counters).toEqual([{ endpoint: "send_verification_email", outcome: "failed" }]);
+    expect(warnings).toEqual([
+      {
+        message: "Deferred managed auth email request failed",
+        attributes: {
+          endpoint: "send_verification_email",
+          errorClass: "TypeError",
+        },
+      },
+    ]);
+    expect(JSON.stringify(warnings)).not.toContain("a@b.co");
+  });
+
+  test("past the in-flight limit a request is answered but its email dropped and counted", async () => {
+    let releaseAll: () => void = () => undefined;
+    const blocked = new Promise<void>((resolve) => {
+      releaseAll = resolve;
+    });
+    const { observability, counters, warnings } = recorder();
+    let replays = 0;
+    for (let index = 0; index <= MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT; index += 1) {
+      const { handler } = handlerDeferring("/request-password-reset", {
+        email: "a@b.co",
+      });
+      const response = await handleManagedAuthRequest(
+        new Request("http://opengeni.test/v1/auth/request-password-reset", {
+          method: "POST",
+        }),
+        handler,
+        async () => {
+          replays += 1;
+          await blocked;
+        },
+        observability,
+      );
+      expect(response.status).toBe(200);
+    }
+    expect(deferredManagedAuthEmailsInFlight()).toBe(MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT);
+    expect(counters).toEqual([{ endpoint: "request_password_reset", outcome: "dropped" }]);
+    expect(warnings).toEqual([
+      {
+        message: "Deferred managed auth email request dropped: too many in flight",
+        attributes: { endpoint: "request_password_reset" },
+      },
+    ]);
+    releaseAll();
+    await settleDeferredManagedAuthEmails();
+    expect(replays).toBe(MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT);
+    expect(deferredManagedAuthEmailsInFlight()).toBe(0);
+  });
+
+  test("settling waits for replays, including ones started meanwhile, up to its deadline", async () => {
+    let releaseFirst: () => void = () => undefined;
+    const first = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const start = (replay: () => Promise<void>) =>
+      handleManagedAuthRequest(
+        new Request("http://opengeni.test/v1/auth/request-password-reset", {
+          method: "POST",
+        }),
+        handlerDeferring("/request-password-reset", { email: "a@b.co" }).handler,
+        replay,
+      );
+    let secondDone = false;
+    await start(async () => {
+      await first;
+      await start(async () => {
+        secondDone = true;
+      });
+    });
+    // A deadline returns while a replay still runs.
+    await settleDeferredManagedAuthEmails(10);
+    expect(deferredManagedAuthEmailsInFlight()).toBe(1);
+    releaseFirst();
+    await settleDeferredManagedAuthEmails();
+    expect(secondDone).toBe(true);
+    expect(deferredManagedAuthEmailsInFlight()).toBe(0);
+  });
+});

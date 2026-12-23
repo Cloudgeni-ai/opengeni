@@ -2456,6 +2456,14 @@ repeated. Verification and password reset emails are sent once per request;
 the person asks again. With Resend these notices keep their existing retries,
 which its idempotency key makes safe.
 
+A signed-out password reset or verification email request gets its answer
+before the account is looked up, the same answer and in the same time whether
+or not the account exists and however long the provider takes. The lookup and
+the send then run in the API process after the answer. A rolling restart waits
+for them within the HTTP drain deadline; a crash loses the ones running at that
+moment, and the person asks again. A signed-in verification resend still sends
+before answering and gets the coded delivery errors.
+
 ### Durable invited-user email delivery (0351)
 
 Migration 0351 is rolling and additive. Before inviting users, configure

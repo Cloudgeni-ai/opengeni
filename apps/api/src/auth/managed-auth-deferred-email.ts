@@ -1,0 +1,248 @@
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import { getSessionFromCtx, requestPasswordReset, sendVerificationEmail } from "better-auth/api";
+
+/**
+ * Signed-out password reset and verification resend answer without touching
+ * the account the address names.
+ *
+ * Both endpoints must not reveal whether an account exists, and their timing
+ * did: Better Auth looks the address up and, only for an account, writes a
+ * token and calls the email provider before answering (verification pads
+ * that to 500 ms, so a provider slower than that showed; password reset has
+ * no padding at all). Tuning a floor can't close that, because the provider
+ * can always be slower.
+ *
+ * Instead, a signed-out request with a valid body is handed to Better Auth
+ * with the address replaced by {@link MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN},
+ * which no account can hold. Better Auth still runs everything that does not
+ * depend on the account (its per-address rate limit, origin and redirect
+ * checks, body validation, the per-email throttle on the real address) and
+ * then answers from its own no-account path, so the status, body, headers and
+ * time are the same whether or not the account exists and whatever the
+ * provider does. Once that answer is a success, the real request is replayed
+ * through Better Auth in the background, outside the request, where it looks
+ * the account up and sends as before.
+ *
+ * Signed-in verification resends keep running in the request: the person
+ * already proved who they are, and they get the coded delivery errors.
+ *
+ * The replay is in process. A rolling deploy waits for replays in flight
+ * (`settleDeferredManagedAuthEmails`); a crash loses the ones running then,
+ * which the person sees as an email that never came and can ask for again. A
+ * durable queue would instead store addresses for every request, including
+ * people who have no account, and reset links at rest.
+ */
+
+export type ManagedAuthDeferredEmailPath = "/request-password-reset" | "/send-verification-email";
+
+export type ManagedAuthDeferredEmailRequest = {
+  path: ManagedAuthDeferredEmailPath;
+  /** The request body as Better Auth's own schema parsed it. */
+  body: Record<string, unknown>;
+  /** The request headers without cookies or credentials. */
+  headers: Headers;
+};
+
+type DeferredEmailScope =
+  | { kind: "request"; deferred: ManagedAuthDeferredEmailRequest | null }
+  | { kind: "replay" };
+
+const scopes = new AsyncLocalStorage<DeferredEmailScope>();
+
+/**
+ * The address a deferred request is answered for: under the reserved
+ * `.invalid` domain (RFC 2606) and random per process, so no account has it.
+ */
+export const MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN = `deferred-${randomUUID()}@account-lookup.invalid`;
+
+/** Replays running at once in one process; more are dropped and counted. */
+export const MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT = 1_000;
+
+export const MANAGED_AUTH_DEFERRED_EMAILS_METRIC = {
+  name: "opengeni_managed_auth_deferred_email_requests_total",
+  help: "Signed-out password reset and verification email requests replayed after the answer, by outcome.",
+} as const;
+
+export type ManagedAuthDeferredEmailObservability = {
+  warn(message: string, attributes?: Record<string, unknown>): void;
+  incrementCounter(input: { name: string; help: string; labels?: Record<string, string> }): void;
+};
+
+const BODY_SCHEMAS: Record<
+  ManagedAuthDeferredEmailPath,
+  { safeParse(body: unknown): { success: boolean; data?: unknown } }
+> = {
+  "/request-password-reset": requestPasswordReset.options.body,
+  "/send-verification-email": sendVerificationEmail.options.body,
+};
+
+const inFlight = new Set<Promise<void>>();
+
+// Bound at module load, outside any request: a replay must not inherit the
+// request's Better Auth state or sign-up, session and attempt contexts.
+const outsideRequest = AsyncResource.bind(<T>(operation: () => T): T => operation());
+
+/** Whether this code runs inside a background replay of a deferred request. */
+export function inManagedAuthDeferredEmailReplay(): boolean {
+  return scopes.getStore()?.kind === "replay";
+}
+
+/** Whether this code runs inside a request answered for the stand-in address. */
+export function managedAuthDeferredEmailStandInActive(): boolean {
+  const scope = scopes.getStore();
+  return scope?.kind === "request" && scope.deferred !== null;
+}
+
+/**
+ * For Better Auth's before hook. When the request should be deferred, records
+ * it and returns the body change that answers it for the stand-in address;
+ * otherwise returns undefined and the request runs as before. Only requests
+ * that arrived through {@link handleManagedAuthRequest} are deferred.
+ */
+export async function deferSignedOutManagedAuthEmail(ctx: {
+  path: string;
+  body: unknown;
+  headers?: Headers | undefined;
+}): Promise<{ context: { body: Record<string, unknown> } } | undefined> {
+  const scope = scopes.getStore();
+  if (scope?.kind !== "request" || scope.deferred) return undefined;
+  if (ctx.path !== "/request-password-reset" && ctx.path !== "/send-verification-email") {
+    return undefined;
+  }
+  const path: ManagedAuthDeferredEmailPath = ctx.path;
+  // A body Better Auth would refuse is refused before any lookup, as before.
+  const parsed = BODY_SCHEMAS[path].safeParse(ctx.body);
+  if (!parsed.success || !parsed.data || typeof parsed.data !== "object") return undefined;
+  // A signed-in resend stays in the request. Managed auth carries sessions
+  // only in the cookie; the session read here is the one the endpoint reuses.
+  if (
+    path === "/send-verification-email" &&
+    ctx.headers?.has("cookie") &&
+    (await getSessionFromCtx(ctx as Parameters<typeof getSessionFromCtx>[0]))
+  ) {
+    return undefined;
+  }
+  const headers = new Headers(ctx.headers);
+  headers.delete("cookie");
+  headers.delete("authorization");
+  scope.deferred = {
+    path,
+    body: parsed.data as Record<string, unknown>,
+    headers,
+  };
+  return {
+    context: {
+      body: {
+        ...(ctx.body as Record<string, unknown>),
+        email: MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN,
+      },
+    },
+  };
+}
+
+/**
+ * Runs one Better Auth HTTP request. When the before hook deferred it and
+ * Better Auth answered with a success, starts the replay of the real request
+ * in the background; the answer does not wait for it.
+ */
+export async function handleManagedAuthRequest(
+  request: Request,
+  handler: (request: Request) => Promise<Response>,
+  replay: (deferred: ManagedAuthDeferredEmailRequest) => Promise<unknown>,
+  observability?: ManagedAuthDeferredEmailObservability,
+): Promise<Response> {
+  const scope: DeferredEmailScope = { kind: "request", deferred: null };
+  const response = await scopes.run(scope, () => handler(request));
+  if (scope.deferred && response.status === 200) {
+    startDeferredManagedAuthEmail(scope.deferred, replay, observability);
+  }
+  return response;
+}
+
+function startDeferredManagedAuthEmail(
+  deferred: ManagedAuthDeferredEmailRequest,
+  replay: (deferred: ManagedAuthDeferredEmailRequest) => Promise<unknown>,
+  observability: ManagedAuthDeferredEmailObservability | undefined,
+): void {
+  const endpoint =
+    deferred.path === "/request-password-reset"
+      ? "request_password_reset"
+      : "send_verification_email";
+  const record = (outcome: "completed" | "failed" | "dropped", errorClass?: string) => {
+    try {
+      observability?.incrementCounter({
+        ...MANAGED_AUTH_DEFERRED_EMAILS_METRIC,
+        labels: { endpoint, outcome },
+      });
+      if (outcome === "completed") return;
+      const message =
+        outcome === "dropped"
+          ? "Deferred managed auth email request dropped: too many in flight"
+          : "Deferred managed auth email request failed";
+      const attributes = { endpoint, ...(errorClass ? { errorClass } : {}) };
+      if (observability) observability.warn(message, attributes);
+      else console.warn(message, attributes);
+    } catch {
+      // Recording never fails a replay.
+    }
+  };
+  if (inFlight.size >= MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT) {
+    record("dropped");
+    return;
+  }
+  // Starts on the next turn of the event loop, after the answer is handed
+  // back, and outside the request's async context.
+  const task: Promise<void> = new Promise<void>((resolve) => setImmediate(resolve))
+    .then(() =>
+      outsideRequest(() =>
+        scopes.run({ kind: "replay" }, async () => {
+          try {
+            await replay(deferred);
+            record("completed");
+          } catch (error) {
+            // Name the class only: a message may hold the address. The
+            // transport has already logged any provider answer.
+            record("failed", replayErrorClass(error));
+          }
+        }),
+      ),
+    )
+    .finally(() => {
+      inFlight.delete(task);
+    });
+  inFlight.add(task);
+}
+
+function replayErrorClass(error: unknown): string {
+  if (!(error instanceof Error)) return typeof error;
+  // Better Auth's APIError names its HTTP status (for example
+  // INTERNAL_SERVER_ERROR); its message and body are never logged.
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "string" && /^[A-Z_]{1,64}$/u.test(status) ? status : error.name;
+}
+
+/**
+ * Waits for deferred replays in flight, including any started meanwhile, for
+ * at most `timeoutMs`. Shutdown calls it after the HTTP drain and before the
+ * database pools close.
+ */
+export async function settleDeferredManagedAuthEmails(timeoutMs?: number): Promise<void> {
+  const settled = (async () => {
+    while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
+  })();
+  if (timeoutMs === undefined) return settled;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    settled,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, timeoutMs));
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
+/** Replays in flight in this process (tests and diagnostics). */
+export function deferredManagedAuthEmailsInFlight(): number {
+  return inFlight.size;
+}

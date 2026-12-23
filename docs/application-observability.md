@@ -50,6 +50,21 @@ without contacting the provider and log one warning, with
 Operator-disabled delivery (`delivery_disabled`) is configured behaviour and is
 not logged.
 
+A signed-out password reset or verification email request is answered before
+the account is looked up and sent in the background
+(`apps/api/src/auth/managed-auth-deferred-email.ts`), so its delivery failures
+are logged after the HTTP request has completed. Each background send counts
+once in
+`opengeni_managed_auth_deferred_email_requests_total{endpoint,outcome}`
+(`endpoint`: `request_password_reset` or `send_verification_email`;
+`outcome`: `completed`, `failed` or `dropped`). A `failed` send also logs
+`Deferred managed auth email request failed` and a `dropped` one (more than
+1,000 in flight in one API process) logs
+`Deferred managed auth email request dropped: too many in flight`; both keep
+only `endpoint` and a bounded `errorClass`, never the address or a link.
+`failed` means the replayed request itself failed; an email the provider did
+not deliver is logged by the transport as above and counts as `completed`.
+
 ### Temporal SDK logs
 
 The worker process installs the Temporal Runtime with
