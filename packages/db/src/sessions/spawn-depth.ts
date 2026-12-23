@@ -2,10 +2,11 @@ import {
   type SessionRemovedRepository,
   parseSessionRemovedRepositories,
 } from "@opengeni/contracts";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withWorkspaceRls } from "../database";
-import { SessionControlConflictError, lockWorkspaceInferenceControl } from "../session-control";
+import { type Database } from "../database";
+import { SessionControlConflictError } from "../session-control/errors";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { admitRequestedRepositories } from "../session-resource-removal";
 import type { NestedAgentDepthPolicySource, SessionCreateInput } from "./creation-input";
 
@@ -407,69 +408,4 @@ export async function recordSessionSpawnDenial(
     if (existing) return existing;
   }
   throw new Error("Failed to record session spawn denial");
-}
-
-export async function getSessionSpawnDenial(
-  db: Database,
-  workspaceId: string,
-  denialId: string,
-): Promise<SessionSpawnDenial | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(schema.sessionSpawnDenials)
-      .where(
-        and(
-          eq(schema.sessionSpawnDenials.workspaceId, workspaceId),
-          eq(schema.sessionSpawnDenials.id, denialId),
-        ),
-      )
-      .limit(1);
-    return row ? mapSessionSpawnDenial(row) : null;
-  });
-}
-
-export async function getSessionSpawnDenialByIdempotencyKey(
-  db: Database,
-  workspaceId: string,
-  createIdempotencyKey: string,
-): Promise<SessionSpawnDenial | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(schema.sessionSpawnDenials)
-      .where(
-        and(
-          eq(schema.sessionSpawnDenials.workspaceId, workspaceId),
-          eq(schema.sessionSpawnDenials.idempotencyKey, createIdempotencyKey),
-        ),
-      )
-      .limit(1);
-    return row ? mapSessionSpawnDenial(row) : null;
-  });
-}
-
-export async function listSessionSpawnDenials(
-  db: Database,
-  workspaceId: string,
-  options: { limit?: number; parentSessionId?: string | null } = {},
-): Promise<SessionSpawnDenial[]> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const rows = await scopedDb
-      .select()
-      .from(schema.sessionSpawnDenials)
-      .where(
-        and(
-          eq(schema.sessionSpawnDenials.workspaceId, workspaceId),
-          options.parentSessionId === undefined
-            ? undefined
-            : options.parentSessionId === null
-              ? isNull(schema.sessionSpawnDenials.parentSessionId)
-              : eq(schema.sessionSpawnDenials.parentSessionId, options.parentSessionId),
-        ),
-      )
-      .orderBy(desc(schema.sessionSpawnDenials.createdAt), desc(schema.sessionSpawnDenials.id))
-      .limit(Math.max(1, Math.min(options.limit ?? 100, 1000)));
-    return rows.map(mapSessionSpawnDenial);
-  });
 }

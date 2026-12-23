@@ -1,18 +1,12 @@
-import {
-  OPENGENI_SANDBOX_PROVIDER_INSTANCE_ID_FIELD,
-  type SessionEvent,
-} from "@opengeni/contracts";
+import { type SessionEvent } from "@opengeni/contracts";
 import { and, asc, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { attributionBillingOrigin } from "../billing/credit-debits";
-import { getSpendableCreditBalance } from "../credit-balances";
-import { type Database, rawRows, withRlsContext, withSessionActivityRlsContext } from "../database";
+import { type Database, rawRows, withSessionActivityRlsContext } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { appendSessionEventToSandboxGroup } from "../sessions/event-append";
 import { wakeSandboxLifecycleWaitersTx } from "../sessions/turn-metadata";
 import type { SessionWorkflowWake } from "../sessions/workflow-wakes";
-import { checkWorkspaceAllowance } from "../usage-allowances";
 import {
   DEADLINE_COMMAND_CONTAINMENT_REASON,
   IDLE_COMMAND_CONTAINMENT_REASON,
@@ -22,21 +16,12 @@ import {
   REPLACEMENT_FAILED_DIAGNOSTIC,
   dockerContinuityRecoveryFromLeaseRow,
   hasCompleteWorkspaceArchive,
-  hasRearmableWorkspace,
-  legacyLeaseProviderIdentityConflictsSql,
-  legacyLeaseProviderIdentityMatchesSql,
   pendingFreshWorkspaceRecovery,
   providerLossRecordForLostRow,
-  providerlessLeaseBackendPredicateSql,
   recoveryResumeState,
   recoveryStateFromLeaseRow,
 } from "./lease-rows";
-import type {
-  AcquireLeaseInput,
-  LeaseRow,
-  SandboxRecoveryState,
-  SandboxRestoreStatus,
-} from "./lease-types";
+import type { LeaseRow, SandboxRecoveryState, SandboxRestoreStatus } from "./lease-types";
 import {
   LOST_PROVIDER_PROCESS_REASON,
   LostProviderCommandSessionsChangedError,
@@ -47,135 +32,6 @@ import {
   withLostProviderCommandSessionRetry,
 } from "./lost-provider-blockers";
 import { withCompleteSandboxGroupScope } from "./recovery-evidence";
-import {
-  SandboxDebitAttributionUnavailableError,
-  SandboxPaidComputeAdmissionError,
-  warmBillingSnapshot,
-} from "./warm-billing";
-
-// §4.7 — explicit re-arm seam (D1). acquireLease already re-arms a draining
-// lease inline; this is the standalone version for callers that learn a holder
-// is wanted without going through acquireLease first. Expiry is only scan
-// eligibility: the durable capture/teardown claim is the point of no return.
-export async function reArmDrainingLease(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sandboxGroupId: string;
-    leaseTtlMs: number;
-    warmBilling?: AcquireLeaseInput["warmBilling"];
-  },
-): Promise<{ rearmed: boolean }> {
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) =>
-      await scopedDb.transaction(async (txRaw) => {
-        const tx = txRaw as unknown as Database;
-        const [lease] = await tx.execute<LeaseRow>(sql`
-        select * from sandbox_leases
-        where workspace_id = ${input.workspaceId} and sandbox_group_id = ${input.sandboxGroupId}
-        for update
-      `);
-        if (!lease || lease.liveness !== "draining" || !hasRearmableWorkspace(lease)) {
-          return { rearmed: false };
-        }
-        const snapshot = warmBillingSnapshot(lease);
-        if (lease.resume_state?.opengeniWarmBilling && !snapshot) {
-          throw new Error("sandbox warm billing snapshot is invalid");
-        }
-        const activeMode = input.warmBilling?.mode ?? snapshot?.mode ?? "usage_only";
-        if (
-          activeMode === "credits" &&
-          (snapshot
-            ? snapshot.mode === "credits" && snapshot.rateMicrosPerSecond > 0
-            : input.warmBilling?.rateMicrosPerSecond !== undefined &&
-              input.warmBilling.rateMicrosPerSecond > 0) &&
-          (
-            await getSpendableCreditBalance(
-              tx,
-              input.accountId,
-              undefined,
-              undefined,
-              undefined,
-              await attributionBillingOrigin(tx, {
-                accountId: input.accountId,
-                workspaceId: input.workspaceId,
-                attribution: snapshot?.attribution ?? null,
-              }),
-            )
-          ).balanceMicros <= 0
-        ) {
-          throw new SandboxPaidComputeAdmissionError(input.workspaceId, input.sandboxGroupId);
-        }
-        if (
-          activeMode === "credits" &&
-          snapshot?.mode === "credits" &&
-          snapshot.rateMicrosPerSecond > 0
-        ) {
-          const attribution = snapshot.attribution ?? { kind: "unknown" as const };
-          if (attribution.kind === "unknown") {
-            throw new SandboxDebitAttributionUnavailableError(
-              input.workspaceId,
-              input.sandboxGroupId,
-            );
-          }
-          const refusal = await checkWorkspaceAllowance(tx, {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            subjectId:
-              attribution.kind === "turn" || attribution.kind === "human"
-                ? attribution.initiatingHumanSubjectId
-                : null,
-          });
-          if (refusal)
-            throw Object.assign(
-              new SandboxPaidComputeAdmissionError(input.workspaceId, input.sandboxGroupId),
-              refusal,
-            );
-        }
-        const rows = await tx.execute<{ id: string }>(sql`
-        update sandbox_leases set
-          liveness = 'warm',
-          -- Re-armed: whatever group end was requested did not happen.
-          group_end_requested_at = null,
-          -- The drain ended without a save; its failures do not carry over to
-          -- the next drain (see sandboxDrainCaptureFallback).
-          drain_capture_failures = 0,
-          drain_capture_failure_epoch = null,
-          drain_capture_first_failed_at = null,
-          drain_capture_last_failed_at = null,
-          resume_state = resume_state #- '{opengeniWarmBilling,stopChargeAt}',
-          expires_at = now() + (${String(input.leaseTtlMs)} || ' milliseconds')::interval,
-          updated_at = now()
-        where workspace_id = ${input.workspaceId} and sandbox_group_id = ${input.sandboxGroupId}
-          and liveness = 'draining'
-          and archive_capture_id is null
-          and rotation_requested_at is null
-          and (
-            (${providerlessLeaseBackendPredicateSql()} and instance_id is null)
-            or (
-              instance_id is not null
-              and
-              case
-                when coalesce(
-                  resume_state ->> ${OPENGENI_SANDBOX_PROVIDER_INSTANCE_ID_FIELD},
-                  ''
-                ) <> ''
-                then resume_state ->> ${OPENGENI_SANDBOX_PROVIDER_INSTANCE_ID_FIELD} = instance_id
-                  and not (${legacyLeaseProviderIdentityConflictsSql()})
-                else ${legacyLeaseProviderIdentityMatchesSql()}
-                  and not (${legacyLeaseProviderIdentityConflictsSql()})
-              end
-            )
-          )
-        returning id
-      `);
-        return { rearmed: rows.length > 0 };
-      }),
-  );
-}
 
 // §4.8 — the reaper's final teardown commit (D3). Called AFTER the caller issued
 // provider stop() on instance_id. The exact capture id is the durable teardown

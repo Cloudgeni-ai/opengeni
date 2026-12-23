@@ -224,9 +224,22 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 6,
     contract: "canonical",
   },
-  "packages/db/src/sessions/claim.ts#claimSessionWorkForAttempt": {
-    inserts: 5,
-    contract: "canonical",
+  // The steps of one claim. claimSessionWorkForAttempt holds the locks and is their only caller.
+  "packages/db/src/sessions/claim/active-turn.ts#claimActiveTurn": {
+    inserts: 1,
+    contract: "owned_suffix",
+  },
+  "packages/db/src/sessions/claim/compaction-turn.ts#claimCompactionTurn": {
+    inserts: 1,
+    contract: "owned_suffix",
+  },
+  "packages/db/src/sessions/claim/machine-input-turn.ts#claimMachineInputTurn": {
+    inserts: 2,
+    contract: "owned_suffix",
+  },
+  "packages/db/src/sessions/claim/queued-turn.ts#claimQueuedTurn": {
+    inserts: 1,
+    contract: "owned_suffix",
   },
   "packages/db/src/scheduled-tasks/runs.ts#failScheduledGeneratedSessionRoute": {
     inserts: 1,
@@ -241,10 +254,9 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/sessions/preclaim-failures.ts#recoverSessionWorkFailedBeforeAttemptClaim": {
+  "packages/db/src/sessions/preclaim-failures.ts#refusePendingUpdateTx": {
     inserts: 1,
-    contract: "canonical",
-    requiresControlRevalidation: true,
+    contract: "owned_suffix",
   },
   "packages/db/src/sessions/attempt-quiescence.ts#recordSessionAttemptQuiescenceInTransaction": {
     inserts: 1,
@@ -336,14 +348,14 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/session-control.ts#mutateSessionControlInTransaction": {
+  "packages/db/src/session-control/session-mutation.ts#mutateSessionControlInTransaction": {
     inserts: 1,
     contract: "canonical",
   },
   // Unarchive reopens a chat its Archive cancelled (session.status.changed to
   // idle) under the canonical event-row locks; the chat stays paused until the
   // separate Resume, which takes the control locks itself.
-  "packages/db/src/session-archive.ts#reopenArchiveStoppedSessions": {
+  "packages/db/src/session-archive/unarchive.ts#reopenArchiveStoppedSessions": {
     inserts: 1,
     contract: "canonical",
   },
@@ -368,46 +380,47 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/session-control.ts#cancelSessionSubtreeInTransaction": {
+  "packages/db/src/session-control/cancellation.ts#cancelSessionSubtreeInTransaction": {
     inserts: 1,
     contract: "owned_suffix",
   },
-  "packages/db/src/session-queue-commands.ts#moveQueuedTurnInTransaction": {
+  "packages/db/src/session-queue-commands/queued-turns.ts#moveQueuedTurnInTransaction": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/session-queue-commands.ts#deleteSessionQueueItemInTransaction": {
+  "packages/db/src/session-queue-commands/queued-turns.ts#deleteSessionQueueItemInTransaction": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/session-queue-commands.ts#editQueuedTurnInTransaction": {
+  "packages/db/src/session-queue-commands/queued-turns.ts#editQueuedTurnInTransaction": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/session-queue-commands.ts#steerQueuedTurnInTransaction": {
+  "packages/db/src/session-queue-commands/steer-queued-turn.ts#steerQueuedTurnInTransaction": {
     inserts: 1,
     contract: "canonical",
   },
   // A Steer that waited for the next model step replaces an ownerless wait
   // (approval, question or capacity) right after the worker settles it.
-  "packages/db/src/session-queue-commands.ts#resolveWaitingSteerInTransaction": {
+  "packages/db/src/session-queue-commands/steer-supersession.ts#resolveWaitingSteerInTransaction": {
     inserts: 1,
     contract: "canonical",
     requiresControlRevalidation: true,
   },
-  "packages/db/src/session-queue-commands.ts#submitHumanPromptInTransaction": {
+  "packages/db/src/session-queue-commands/submit-prompt.ts#submitHumanPromptInTransaction": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/session-queue-commands.ts#supersedeSessionCurrentDirectionInTransaction": {
+  "packages/db/src/session-queue-commands/steer-supersession.ts#supersedeSessionCurrentDirectionInTransaction":
+    {
+      inserts: 1,
+      contract: "canonical",
+    },
+  "packages/db/src/session-queue-commands/agent-messages.ts#sendAgentMessageInTransaction": {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/session-queue-commands.ts#sendAgentMessageInTransaction": {
-    inserts: 1,
-    contract: "canonical",
-  },
-  "packages/db/src/session-queue-commands.ts#steerAgentSessionInTransaction": {
+  "packages/db/src/session-queue-commands/agent-messages.ts#steerAgentSessionInTransaction": {
     inserts: 1,
     contract: "canonical",
   },
@@ -446,14 +459,18 @@ const genericControlWriters = new Set([
   "packages/db/src/sessions/profile.ts#updateSessionProfileWithEvent",
   // Reopening an archive-cancelled chat does not admit inference: it stays
   // paused until a Resume through the control path.
-  "packages/db/src/session-archive.ts#reopenArchiveStoppedSessions",
+  "packages/db/src/session-archive/unarchive.ts#reopenArchiveStoppedSessions",
 ]);
 
 const callerOwnedControlWriters = new Set([
-  "packages/db/src/session-queue-commands.ts#supersedeSessionCurrentDirectionInTransaction",
+  "packages/db/src/session-queue-commands/steer-supersession.ts#supersedeSessionCurrentDirectionInTransaction",
 ]);
 
 const expectedOwnedSuffixCallers: Record<string, string[]> = {
+  claimActiveTurn: ["claimSessionWorkForAttempt"],
+  claimCompactionTurn: ["claimSessionWorkForAttempt"],
+  claimMachineInputTurn: ["claimSessionWorkForAttempt"],
+  claimQueuedTurn: ["claimSessionWorkForAttempt"],
   appendTimeline: ["importArchivedSession", "appendArchivedSessionEvents"],
   cancelSessionSubtreeInTransaction: ["mutateSessionControlInTransaction"],
   releaseCapacityWaitingTurnInTransaction: [
@@ -477,6 +494,7 @@ const expectedOwnedSuffixCallers: Record<string, string[]> = {
   ],
   insertEvents: ["settleSessionVisibilityWorkInTransaction", "stopSessionWorkstreamInTransaction"],
   closePendingSessionToolCallsInTransaction: [
+    "settleOrganizationMembershipProtocols",
     "armSubscriptionCoreCapacityWait",
     "cancelSessionSubtreeInTransaction",
     "settleSessionWorkBeforeAttemptClaim",
@@ -504,7 +522,7 @@ const expectedOutboxWriters: Record<
   },
   // The one control-plane child -> parent outbox writer (terminal cancel,
   // direct Pause, cancelled human-input resolutions).
-  "packages/db/src/session-control.ts#insertChildOutboxRowInTransaction": {
+  "packages/db/src/session-control/cancellation.ts#insertChildOutboxRowInTransaction": {
     inserts: 1,
     contract: "owned_child_lifecycle",
   },
@@ -565,6 +583,8 @@ const expectedControlPlaneChildOutboxWrappers: Record<string, string[]> = {
   ],
 };
 
+/** The one module that sets the session activity gate and brands its database. */
+const SESSION_ACTIVITY_GATE_PATH = "packages/db/src/database/session-activity-rls.ts";
 const DEV_SEED_PATH = "scripts/dev-seed-design-preview.ts";
 /** The seed's safety gate: it refuses at import, before the seed writes anything. */
 const DEV_SEED_STACK_PATH = "scripts/dev-seed-design-preview/stack.ts";
@@ -974,6 +994,30 @@ function visibilitySettlementPrefixIsPinned(): boolean {
   return true;
 }
 
+const MEMBERSHIP_SETTLEMENT = "settleOrganizationMembershipProtocols";
+
+/**
+ * The membership settlement also locks with controlLock "already_locked": the
+ * SECURITY DEFINER preparation each caller runs first has authorized and
+ * locked the exact target turns.
+ */
+function membershipSettlementFollowsPreparation(): boolean {
+  const path = join(repoRoot, "packages/db/src/organization-membership-lifecycle.ts");
+  const { source, program } = parseSourceFile(path, readFileSync(path, "utf8"));
+  let calls = 0;
+  const visit = (node: t.Node): void => {
+    if (isCallExpression(node) && callName(node) === MEMBERSHIP_SETTLEMENT) {
+      const caller = namedEnclosingFunction(node)!;
+      const before = source.slice(caller.node.start, node.start);
+      expect(before, caller.name).toMatch(/prepare\w*settlements\(/iu);
+      calls++;
+    }
+    forEachChild(node, visit);
+  };
+  visit(program);
+  return calls === 2;
+}
+
 function controlAwarePrefixPositions(functionNode: FunctionLikeDeclaration): number[] {
   return [
     ...callPositionsWithStringProperty(
@@ -1226,7 +1270,7 @@ describe("session_events writer inventory", () => {
   test("session activity gate GUCs have one application owner", () => {
     const violations = productionTypeScriptFiles()
       .filter(
-        (path) => relative(repoRoot, path).replaceAll("\\", "/") !== "packages/db/src/database.ts",
+        (path) => relative(repoRoot, path).replaceAll("\\", "/") !== SESSION_ACTIVITY_GATE_PATH,
       )
       .filter((path) => readFileSync(path, "utf8").includes("opengeni.session_activity_gate_"))
       .map((path) => relative(repoRoot, path).replaceAll("\\", "/"))
@@ -1239,7 +1283,7 @@ describe("session_events writer inventory", () => {
   test("session activity gate branding has one trusted runtime owner", () => {
     const violations = productionTypeScriptFiles()
       .filter(
-        (path) => relative(repoRoot, path).replaceAll("\\", "/") !== "packages/db/src/database.ts",
+        (path) => relative(repoRoot, path).replaceAll("\\", "/") !== SESSION_ACTIVITY_GATE_PATH,
       )
       .filter((path) => {
         const source = readFileSync(path, "utf8");
@@ -1285,6 +1329,16 @@ describe("session_events writer inventory", () => {
     const sharedFailedChildOutboxCallers = new Set<string>();
     const cancelledChildOutboxCallers = new Set<string>();
 
+    // A caller may live in another file than the tables its callee writes.
+    const trackedCalls = [
+      ...Object.keys(expectedOwnedSuffixCallers),
+      "lockSessionEventWriteRows",
+      "enqueueFailedChildOutboxForTurnTx",
+      "enqueueFailedChildOutboxWithoutTurnTx",
+      "enqueueFailedChildOutboxTx",
+      "enqueueCancelledChildOutboxInTransaction",
+    ];
+
     for (const path of productionTypeScriptFiles()) {
       const source = readFileSync(path, "utf8");
       const file = relative(repoRoot, path).replaceAll("\\", "/");
@@ -1293,7 +1347,8 @@ describe("session_events writer inventory", () => {
         !source.includes("sessionEvents") &&
         !source.includes("session_events") &&
         !source.includes("sessionSystemUpdateOutbox") &&
-        !source.includes("session_system_update_outbox")
+        !source.includes("session_system_update_outbox") &&
+        !trackedCalls.some((name) => source.includes(name))
       ) {
         continue;
       }
@@ -1445,7 +1500,8 @@ describe("session_events writer inventory", () => {
           controlAwarePrefixPositions(callerNode).length > 0 ||
             genericPrefixPositions(callerNode).length > 0 ||
             Object.hasOwn(expectedOwnedSuffixCallers, caller) ||
-            (caller === VISIBILITY_SETTLEMENT && visibilitySettlementPrefixIsPinned()),
+            (caller === VISIBILITY_SETTLEMENT && visibilitySettlementPrefixIsPinned()) ||
+            (caller === MEMBERSHIP_SETTLEMENT && membershipSettlementFollowsPreparation()),
         ).toBe(true);
         const firstLock = canonicalLocks[0];
         const delegatedCalls = [...ownedSuffixCallers.keys()].flatMap((ownedWriter) =>

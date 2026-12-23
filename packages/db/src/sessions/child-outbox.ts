@@ -38,15 +38,14 @@ import { boundedChildLifecycleEvidence, logicalChildReadEvent } from "../child-r
 import { type Database, rawRows, retrySessionActivityRls, withWorkspaceRls } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { runnableQueuedTurnExists } from "../machine-owner-wait";
-import {
-  SessionControlInvariantError,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
 import {
   childLifecycleEvidenceCandidatesSql,
   childRecentTurnOutcomesSql,
+  endedOnRefusedUpdateSql,
   reportedChildIdleEpisodeSql,
 } from "../session-meaningful-events";
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
@@ -134,6 +133,8 @@ export async function lockChildLifecycleOutboxWriteRowsTx(
     session,
   };
 }
+
+const FAILED_CHILD_SUMMARY = "Child session failed; inspect the durable child timeline.";
 
 /**
  * Commit the workflow's terminal-for-now idle decision and its parent delivery
@@ -223,7 +224,10 @@ export async function settleSessionIdleWithParentOutbox(
             eq(schema.sessionSystemUpdates.state, "pending"),
           ),
         );
-      const pendingSteer = pendingInputs.some(({ kind }) => kind === "agent_steer_instruction");
+      // A Steer that a hold covers starts nothing, like the rest of the backlog.
+      const pendingSteer = pendingInputs.some(
+        ({ kind, runnable }) => runnable && kind === "agent_steer_instruction",
+      );
       const pendingImmediate = pendingInputs.some(
         ({ kind, runnable }) =>
           runnable &&
@@ -323,21 +327,31 @@ export async function settleSessionIdleWithParentOutbox(
         // Freeze the answer once. On legacy recovery reserve the latest key
         // for rollback without moving the original out from under an old
         // enricher or reaper. Only the original can deliver.
-        const finalAnswer = reported
+        // A child whose last input was refused did not do that work: its
+        // parent gets the notice of a failed child. An answer it finished
+        // before that and never reported comes first, as an ordinary result.
+        const ended = reported
           ? null
-          : await childFinalAnswerTx(tx as unknown as Database, workspaceId, session.id);
+          : await endedOnRefusedUpdateTx(tx as unknown as Database, session);
+        const finalAnswer =
+          !ended || (ended.refused && !ended.unreported)
+            ? null
+            : await childFinalAnswerTx(tx as unknown as Database, workspaceId, session.id);
+        const refused = ended?.refused === true && !finalAnswer;
         await enqueueChildLifecycleNoticeOutboxTx(tx as unknown as Database, workspaceId, session, {
           dedupeKey: `child-completion:${session.id}:${episodeKey}`,
           kind: "child_terminal_result",
-          classification: "success",
+          classification: refused ? "failure" : "success",
           summary: reported
             ? "Duplicate idle boundary after workspace review."
-            : "Child session reached a terminal idle boundary.",
+            : refused
+              ? FAILED_CHILD_SUMMARY
+              : "Child session reached a terminal idle boundary.",
           ...(reported ? { duplicateOfIdleEpisode: reported.original } : {}),
           payload: {
             type: "child_terminal_result",
             childSessionId: session.id,
-            status: "idle",
+            status: refused ? "failed" : "idle",
             ...(finalAnswer ? { finalAnswer } : {}),
           },
         });
@@ -358,6 +372,13 @@ type IdleEpisodeSession = { workspaceId: string; id: string };
 // The idle fence has already excluded runnable inputs. Session metadata and
 // command output are not new work, however many events they append. Stop at
 // the work boundary rather than enumerating every possible diagnostic.
+async function endedOnRefusedUpdateTx(tx: Database, session: IdleEpisodeSession) {
+  const [row] = await tx.execute<{ refused: boolean; unreported: boolean }>(
+    endedOnRefusedUpdateSql(sql`${session.workspaceId}::uuid`, sql`${session.id}::uuid`),
+  );
+  return { refused: row?.refused === true, unreported: row?.unreported === true };
+}
+
 async function reportedChildIdleEpisodeTx(tx: Database, session: IdleEpisodeSession) {
   const [row] = await tx.execute<{
     sequence: number;
@@ -742,7 +763,7 @@ async function enqueueFailedChildOutboxTx(
     dedupeKey: input.dedupeKey,
     kind: "child_terminal_result",
     classification: "failure",
-    summary: "Child session failed; inspect the durable child timeline.",
+    summary: FAILED_CHILD_SUMMARY,
     payload: {
       type: "child_terminal_result",
       childSessionId: session.id,

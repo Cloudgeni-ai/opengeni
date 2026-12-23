@@ -1,3 +1,4 @@
+import { markEventLoopStep } from "@opengeni/observability";
 import {
   activeSessionHistoryCompactionPressure,
   addActiveSessionHistoryFootprint,
@@ -18,9 +19,9 @@ import { sandboxManifestEnvironmentNamePredicate, type Settings } from "@opengen
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import type { SharedActivityServices } from "../types";
 import { compactGeneratedImageHistory } from "../generated-images";
-import { compactRetainedScreenshotHistory } from "../retained-screenshots";
+import { compactRetainedScreenshotHistory } from "../retained-screenshots/run-state";
 import type { turnInput } from "../run-input";
-import { safeErrorDiagnostic } from "./errors";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
 import {
   historyRowsToAppend,
   isModelOrToolProgressHistoryItem,
@@ -220,6 +221,7 @@ export class TurnHistorySink {
   constructor(private readonly deps: TurnHistorySinkDeps) {}
 
   reconcileConversationTruth = (options: HistoryCheckpointOptions = {}): Promise<void> => {
+    markEventLoopStep("history checkpoint");
     // The provider loop and the stream consumer checkpoint independently.
     // Serialize the complete read/write/acknowledgment boundary, not just the
     // database write: each caller must read history against the latest durable

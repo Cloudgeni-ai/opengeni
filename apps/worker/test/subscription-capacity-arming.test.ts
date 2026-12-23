@@ -2,14 +2,14 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import * as db from "@opengeni/db";
 import * as eventBus from "@opengeni/events";
 import { DrizzleQueryError } from "drizzle-orm";
-import { isPostClaimDatabaseRecoveryCandidate } from "../src/activities/agent-turn/errors";
+import { isPostClaimDatabaseRecoveryCandidate } from "../src/activities/agent-turn/errors/database";
 import {
   subscriptionCapacityArmingDiagnostic,
   subscriptionCapacityArmingFailure,
 } from "../src/activities/agent-turn/subscription-capacity-arming";
 import { parkCoreSubscriptionTurn } from "../src/activities/agent-turn/subscription-core-capacity";
 import type { CapacityPhaseDeps } from "../src/activities/agent-turn/codex-capacity";
-import type { CoreWaitBinding } from "../src/activities/subscription-core-codex-waits";
+import type { CoreWaitBinding } from "../src/activities/subscription-core-codex-wait-binding";
 
 const restorers: Array<{ mockRestore(): void }> = [];
 afterEach(() => {

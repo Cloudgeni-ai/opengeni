@@ -34,6 +34,7 @@ import {
   configureManagedUserDomainAdmission,
   recordManagedAuthLoggedFailure,
   type ManagedAuth,
+  type ManagedEmailDeliveryResult,
   type ManagedEmailMessage,
   type ManagedEmailTransport,
 } from "@opengeni/core";
@@ -71,9 +72,19 @@ import { parse as parseConnectionString } from "pg-connection-string";
 import { TRUSTED_CLIENT_ADDRESS_HEADER } from "../http/request-source";
 import { decideCanonicalHumanSessionAdmission } from "./canonical-human-session-admission";
 import {
+  MANAGED_EMAIL_PROVIDER_QUOTA_EXCEEDED,
+  MANAGED_EMAIL_PROVIDER_THROTTLED,
+  MANAGED_EMAIL_RECIPIENT_REFUSED,
+} from "./managed-email";
+import {
   createManagedAuthEmailThrottleHook,
   MANAGED_AUTH_BETTER_AUTH_RATE_LIMIT_RULES,
 } from "./managed-auth-rate-limits";
+import {
+  deferSignedOutManagedAuthEmail,
+  handleManagedAuthRequest,
+  managedAuthDeferredEmailStandInActive,
+} from "./managed-auth-deferred-email";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
 import { managedAuthSecretOptions } from "./managed-auth-secret-rotation";
 import { managedAppleProviderOptions } from "./apple-sign-in";
@@ -427,6 +438,9 @@ export async function verifyManagedAuthPassword(password: string, hash: string):
 type ManagedAuthPoolObservability = Pick<Observability, "warn" | "incrementCounter">;
 type ManagedAuthObservability = Pick<Observability, "warn" | "incrementCounter" | "info">;
 
+/** Better Auth 1.7's warning when a password reset names no account. */
+export const BETTER_AUTH_RESET_USER_NOT_FOUND = "Reset Password: User not found";
+
 /**
  * Better Auth's console output with every argument projected through
  * `betterAuthLogArguments`, so request bodies, tokens, links and addresses
@@ -440,6 +454,15 @@ export function logBetterAuthMessage(
   ...args: unknown[]
 ): void {
   if (level === "error") recordManagedAuthLoggedFailure(args);
+  // A deferred signed-out reset is answered for an address no account has
+  // (managed-auth-deferred-email.ts); that lookup is not a missing account.
+  if (
+    level === "warn" &&
+    message === BETTER_AUTH_RESET_USER_NOT_FOUND &&
+    managedAuthDeferredEmailStandInActive()
+  ) {
+    return;
+  }
   const line = `${new Date().toISOString()} ${level.toUpperCase()} [Better Auth]: ${betterAuthLogText(String(message))}`;
   const logged = betterAuthLogArguments(args);
   if (level === "error") console.error(line, ...logged);
@@ -709,7 +732,13 @@ export function createManagedAuth(
       before: createManagedAuthEmailThrottleHook(
         db,
         settings.betterAuthSecret ?? MANAGED_AUTH_EMAIL_THROTTLE_FALLBACK_KEY,
-        async ({ path, body, query }) => {
+        async (ctx) => {
+          const { path, body, query } = ctx;
+          // Signed-out reset and resend answer without the account
+          // (managed-auth-deferred-email.ts); nothing else applies to them.
+          if (path === "/request-password-reset" || path === "/send-verification-email") {
+            return await deferSignedOutManagedAuthEmail(ctx);
+          }
           if (path === "/verify-email") {
             refuseChangeEmailVerificationLink((query as { token?: unknown } | undefined)?.token);
             return;
@@ -1022,7 +1051,7 @@ export function createManagedAuth(
       // A link Better Auth builds (sign-up, resend) keeps its address and
       // callback, with a token bound to the password the account holds now,
       // like a repeated sign-up's.
-      sendVerificationEmail: async ({ user, url: providerUrl }) => {
+      sendVerificationEmail: async ({ user, url: providerUrl }, request) => {
         const { secret } = await auth.$context;
         const passwordHash = await currentManagedSignUpPasswordHash(pool, user.id);
         // No password to activate: no link could verify this account.
@@ -1038,10 +1067,30 @@ export function createManagedAuth(
             managedSignUpVerificationClaims(secret, user.id, passwordHash),
           ),
         );
-        await sendManagedAuthEmail(
-          managedEmailTransport,
-          emailVerificationMessage(user.email, url.toString()),
-        );
+        try {
+          await sendManagedAuthEmail(
+            managedEmailTransport,
+            emailVerificationMessage(user.email, url.toString()),
+          );
+        } catch (error) {
+          // Signed out, this runs in the background replay of a request that
+          // was already answered (managed-auth-deferred-email.ts), so an
+          // undelivered email ends here; the transport has already logged
+          // it. Better Auth would pass the error on, and should a signed-out
+          // request ever reach this inside the request again, answering it
+          // like an unknown address keeps the existence of the account
+          // hidden. Signed in as this account, the person gets the coded
+          // error.
+          if (
+            error instanceof ManagedAuthEmailUndeliveredError &&
+            !(await managedAuthRequestSignedInAs(request, user.id, (headers) =>
+              auth.api.getSession({ headers, query: { disableRefresh: true } }),
+            ))
+          ) {
+            return;
+          }
+          throw error;
+        }
       },
       // Only the newest sign-up's link verifies the address, keeping that
       // sign-up's password; an earlier link, or any link for an account
@@ -1344,6 +1393,35 @@ export function createManagedAuth(
   }) as ManagedAuth;
   configureManagedUserAdmission(auth, settings.allowedUserEmails);
   configureManagedUserDomainAdmission(auth, settings.allowedUserEmailDomains);
+  // Every HTTP request reaches Better Auth here, so a signed-out reset or
+  // resend can be answered first and replayed in the background.
+  const handleRequest = auth.handler;
+  auth.handler = (request) =>
+    handleManagedAuthRequest(
+      request,
+      handleRequest,
+      async (deferred) => {
+        if (deferred.path === "/request-password-reset") {
+          return await auth.api.requestPasswordReset({
+            body: deferred.body as { email: string; redirectTo?: string },
+            headers: deferred.headers,
+          });
+        }
+        // Signed out, Better Auth holds every resend to 500 ms. Nobody waits
+        // for the replay, so an address with nothing to send ends here
+        // instead of holding an in-flight place for that time.
+        const context = await auth.$context;
+        const found = await context.internalAdapter.findUserByEmail(
+          (deferred.body as { email: string }).email,
+        );
+        if (!found || found.user.emailVerified) return;
+        return await auth.api.sendVerificationEmail({
+          body: deferred.body as { email: string; callbackURL?: string },
+          headers: deferred.headers,
+        });
+      },
+      options.observability,
+    );
   return auth;
 }
 
@@ -1603,18 +1681,111 @@ function betterAuthTrustedOrigins(settings: Settings): string[] {
   return [...origins];
 }
 
+export const MANAGED_AUTH_EMAIL_UNDELIVERABLE_CODE = "EMAIL_UNDELIVERABLE";
+export const MANAGED_AUTH_EMAIL_DELIVERY_UNAVAILABLE_CODE = "EMAIL_DELIVERY_UNAVAILABLE";
+export const MANAGED_AUTH_EMAIL_DELIVERY_FAILED_CODE = "EMAIL_DELIVERY_FAILED";
+const MANAGED_AUTH_EMAIL_THROTTLED_RETRY_AFTER_SECONDS = 60;
+const MANAGED_AUTH_EMAIL_FAILED_RETRY_AFTER_SECONDS = 30;
+
+/**
+ * A managed auth email the provider did not accept, as the answer a client
+ * can act on:
+ * - the provider refused the recipient: 422 EMAIL_UNDELIVERABLE, permanent;
+ * - the provider throttled the send: 503 EMAIL_DELIVERY_UNAVAILABLE with
+ *   Retry-After;
+ * - the outcome is unknown (provider 5xx, lost connection): 502
+ *   EMAIL_DELIVERY_FAILED with Retry-After;
+ * - any other refusal (sender, configuration, delivery disabled, a used-up
+ *   provider quota): 503 EMAIL_DELIVERY_UNAVAILABLE, which the operator must
+ *   fix.
+ * The message is content free: the transport has already logged the
+ * provider's answer.
+ */
+export class ManagedAuthEmailUndeliveredError extends APIError {
+  readonly deliveryStatus: Exclude<ManagedEmailDeliveryResult["status"], "sent">;
+  readonly deliveryErrorClass: string;
+
+  constructor(result: Exclude<ManagedEmailDeliveryResult, { status: "sent" }>) {
+    const answer =
+      result.status === "failed" && result.errorClass === MANAGED_EMAIL_RECIPIENT_REFUSED
+        ? {
+            status: "UNPROCESSABLE_ENTITY" as const,
+            code: MANAGED_AUTH_EMAIL_UNDELIVERABLE_CODE,
+            message: "email address cannot receive email",
+            retryAfter: null,
+          }
+        : result.errorClass === MANAGED_EMAIL_PROVIDER_THROTTLED
+          ? {
+              status: "SERVICE_UNAVAILABLE" as const,
+              code: MANAGED_AUTH_EMAIL_DELIVERY_UNAVAILABLE_CODE,
+              message: "email delivery is busy, try again shortly",
+              retryAfter: MANAGED_AUTH_EMAIL_THROTTLED_RETRY_AFTER_SECONDS,
+            }
+          : result.status === "outcome_unknown" &&
+              !MANAGED_EMAIL_PROVIDER_QUOTA_EXCEEDED.has(result.errorClass)
+            ? {
+                status: "BAD_GATEWAY" as const,
+                code: MANAGED_AUTH_EMAIL_DELIVERY_FAILED_CODE,
+                message: "email delivery failed, try again",
+                retryAfter: MANAGED_AUTH_EMAIL_FAILED_RETRY_AFTER_SECONDS,
+              }
+            : {
+                status: "SERVICE_UNAVAILABLE" as const,
+                code: MANAGED_AUTH_EMAIL_DELIVERY_UNAVAILABLE_CODE,
+                message: "email delivery is unavailable",
+                retryAfter: null,
+              };
+    super(
+      answer.status,
+      { code: answer.code, message: answer.message },
+      answer.retryAfter === null ? {} : { "retry-after": String(answer.retryAfter) },
+    );
+    this.deliveryStatus = result.status;
+    this.deliveryErrorClass = result.errorClass;
+  }
+}
+
 export async function sendManagedAuthEmail(
   transport: ManagedEmailTransport,
   input: Omit<ManagedEmailMessage, "from">,
 ): Promise<void> {
   // Reserved `.invalid` addresses (RFC 2606), such as the placeholder of an
-  // account created with only a passkey, can never receive mail.
+  // account created with only a passkey, can never receive mail. Network
+  // transports also refuse the other reserved domains without sending.
   if (input.to.toLowerCase().endsWith(".invalid")) return;
-  const result = await transport.send({ ...input, from: transport.sender });
-  // The transport logs the provider's answer; the bounded errorClass here lets
-  // Better Auth's own error line say which failure it was.
-  if (result.status !== "sent") {
-    throw new Error(`managed email ${result.status}: ${result.errorClass}`);
+  let result: ManagedEmailDeliveryResult;
+  try {
+    result = await transport.send({ ...input, from: transport.sender });
+  } catch (error) {
+    // Transports report provider answers as results, so a throw is a bug;
+    // name its class only, never its message, which may hold the address.
+    // The provider may have accepted the email before the transport failed.
+    console.warn(
+      `Managed ${input.kind} email transport threw ${error instanceof Error ? error.name : typeof error}`,
+    );
+    result = { status: "outcome_unknown", errorClass: "transport_threw" };
+  }
+  if (result.status !== "sent") throw new ManagedAuthEmailUndeliveredError(result);
+}
+
+/**
+ * Whether `request` carries a valid Better Auth session for `userId`, as the
+ * send-verification-email endpoint decided before calling the sender. Managed
+ * auth carries sessions only in the session cookie (no bearer plugin), so a
+ * request without one cannot have a session; session-set mode strips it from
+ * provider requests, so only legacy mode looks the session up, and only after
+ * a failed send.
+ */
+async function managedAuthRequestSignedInAs(
+  request: Request | undefined,
+  userId: string,
+  getSession: (headers: Headers) => Promise<{ user: { id: string } } | null>,
+): Promise<boolean> {
+  if (!request?.headers.has("cookie")) return false;
+  try {
+    return (await getSession(request.headers))?.user.id === userId;
+  } catch {
+    return false;
   }
 }
 

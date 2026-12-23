@@ -7,7 +7,7 @@ import {
   AgentRepositoryInput,
   AgentToolPermissionRule,
 } from "./agents";
-import type { CreateScheduledTaskRequest } from "./index";
+import type { CreateScheduledTaskRequest } from "./scheduled-tasks/requests";
 import { AgentSetupPosts } from "./ready-made-setup";
 
 /** What a client passes to create a trigger, as `createScheduledTask` accepts it. */
@@ -184,8 +184,6 @@ export const AgentSetupChoice = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type AgentSetupChoice = z.output<typeof AgentSetupChoice>;
-export type AgentSetupChoiceInput = z.input<typeof AgentSetupChoice>;
-
 /**
  * The record a setup chat keeps in its metadata. `revision` is absent (0) as
  * the chat started. The server keeps the rest: the revision Turn on fixed,

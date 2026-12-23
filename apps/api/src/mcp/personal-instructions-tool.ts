@@ -6,6 +6,7 @@ import {
   freezeAgentLearningPolicy,
   getPersonalInstructions,
   isSubjectOwnPersonalWorkspace,
+  namedSubjectLeftWorkspace,
   savePersonalInstructions,
   type Database,
   type KnowledgeContext,
@@ -60,13 +61,17 @@ async function requirePerson(db: Database, person: Person): Promise<string> {
       "personal_instructions_unavailable",
       "No person started this task, so there are no personal instructions to read or change.",
     );
-  if (
-    await isSubjectOwnPersonalWorkspace(db, {
-      accountId: person.accountId,
-      workspaceId: person.workspaceId,
-      subjectId: person.subjectId,
-    })
-  )
+  const key = {
+    accountId: person.accountId,
+    workspaceId: person.workspaceId,
+    subjectId: person.subjectId,
+  };
+  if (await namedSubjectLeftWorkspace(db, key))
+    throw new PersonalInstructionToolError(
+      "personal_instructions_unavailable",
+      "The person this task works for no longer has access to this workspace, so their personal instructions can't be read or changed.",
+    );
+  if (await isSubjectOwnPersonalWorkspace(db, key))
     throw new PersonalInstructionToolError(
       "personal_instructions_unavailable",
       "This is the person's own personal workspace: its workspace instructions are already theirs. Use the workspace target instead.",

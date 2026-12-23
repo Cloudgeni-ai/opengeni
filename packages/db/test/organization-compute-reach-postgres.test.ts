@@ -17,7 +17,6 @@ import {
   getRig,
   getRigVersionById,
   getSandbox,
-  isManagedWorkspace,
   initializeSessionStartAtomically,
   listEnrollments,
   listOrganizationCompute,
@@ -35,6 +34,7 @@ import {
   updateOrganizationRigReach,
   type DbClient,
 } from "../src/index";
+import { isManagedWorkspace } from "./managed-workspace";
 
 // An organization's machines and rigs work in the workspaces it picks: every
 // shared workspace or chosen ones, members' Personal workspaces when switched

@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { rawRows, withRlsContext, type Database } from "./database";
 import { agentCallHostPhones, agentCalls } from "./schema";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { endSessionRealtimePreparationsInTransaction } from "./session-realtime-preparation";
 
 // Agents calling people (1107, docs/design/agent-calls.md). A call rings the

@@ -51,6 +51,7 @@ import {
   createObservability,
   errorCauseAttributes,
   installCpuSamplingSignal,
+  installEventLoopBlockLog,
   logStartupDependencyRetry,
   traceClientCalls,
   traceFetch,
@@ -145,6 +146,7 @@ import {
   type StandaloneEditableArtifactApplication,
 } from "./editable-artifact-production";
 import { installApiFatalProcessBoundary } from "./fatal-process-boundary";
+import { settleDeferredManagedAuthEmails } from "./auth/managed-auth-deferred-email";
 import { installApiShutdownHandlers } from "./shutdown";
 
 const TEMPORAL_MONTHS = [
@@ -845,6 +847,7 @@ export async function startApi(options: StartApiOptions = {}) {
       // Requests keep the database, bus and workflow client until they finish,
       // so those close only after the drain.
       const httpDrainDeadline = apiHttpDrainDeadlineMs(settings.apiShutdownGraceMs);
+      const httpDrainStartedAt = Date.now();
       const httpDrained = Promise.allSettled([
         httpDrain.stop(server, httpDrainDeadline),
         ...(metricsServer ? [httpDrain.stop(metricsServer, httpDrainDeadline)] : []),
@@ -880,6 +883,11 @@ export async function startApi(options: StartApiOptions = {}) {
       await Promise.all([
         settleSlackEventRecordings(httpDrainDeadline),
         githubWebhookIntake?.settle(httpDrainDeadline),
+        // Signed-out reset and verification emails answered during the drain
+        // send after their answer; they need the database pools below. They
+        // get what is left of the drain budget, so the process still exits
+        // within its shutdown grace.
+        settleDeferredManagedAuthEmails(httpDrainDeadline - (Date.now() - httpDrainStartedAt)),
       ]);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);
@@ -913,6 +921,10 @@ if (import.meta.main) {
     // `kill -USR2 <pid>` samples the API for 30 s and logs where the event loop was busy.
     installCpuSamplingSignal({
       log: (message, attributes) => observability.info(message, attributes),
+    });
+    // A long block of the event loop is logged with the step that was running.
+    installEventLoopBlockLog({
+      log: (message, attributes) => observability.warn(message, attributes),
     });
     const api = await startApi({ settings, observability });
     installApiShutdownHandlers({

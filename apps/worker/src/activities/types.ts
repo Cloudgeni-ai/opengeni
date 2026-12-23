@@ -376,9 +376,15 @@ export type PreClaimFailureDetail = {
     | "initiator_membership_required"
     | "personal_resource_grant_required";
   retryPolicy?: "explicit_recheck";
+  /** `blocked`: the queued turns the refused claim tried to start. */
+  turnIds?: string[];
   /** Class name of the underlying error (never its message), for
    * `claim_invariant` and `contract_skew`. */
   errorClass?: string;
+  /** The one pending update the claim was admitting, for `claim_invariant` and
+   * `contract_skew`, when the claim could say. A permanent failure then drops
+   * only that update. */
+  refusedUpdate?: { id: string; kind: string };
 };
 
 export const PRE_CLAIM_FAILURE_TYPE = "OpenGeniPreClaimFailure";

@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getSystemErrorMap } from "node:util";
 import { SessionEventType } from "@opengeni/contracts";
+import { API_SOURCE_FILES } from "./api-source-files";
 import { DATABASE_SOURCE_FILES } from "./database-source-files";
+import { RUNTIME_SOURCE_FILES } from "./runtime-source-files";
+import { WORKER_SOURCE_FILES } from "./worker-source-files";
 
 const CODES = [
   "operational_failure",
@@ -79,24 +82,16 @@ export const DIAGNOSTIC_SOURCE_FILES = [
   "apps/api/src/index.ts",
   "apps/api/src/app.ts",
   "apps/api/src/fatal-process-boundary.ts",
-  "apps/api/src/mcp/server.ts",
-  "apps/api/src/mcp/orchestration-failure-diagnostic.ts",
-  "apps/api/src/mcp/request-abort.ts",
+  ...API_SOURCE_FILES,
   "apps/api/src/sandbox/command-completion.ts",
   "apps/api/src/sandbox/metrics-ingestion.ts",
   "apps/api/src/sandbox/operation-inventory.ts",
   "apps/api/dist/process/index.js",
-  "packages/runtime/src/sandbox/selfhosted/control-rpc.ts",
-  "packages/runtime/src/sandbox/selfhosted/op-stream.ts",
-  "packages/runtime/src/sandbox/selfhosted/terminal-replay.ts",
-  "apps/worker/src/activities/agent-turn/run.ts",
-  "apps/worker/src/activities/agent-turn/stream-attempt.ts",
-  "packages/runtime/src/context-compaction.ts",
-  "apps/worker/src/activities/agent-turn/claim.ts",
-  "apps/worker/src/activities/agent-turn/failure-settlement.ts",
+  ...RUNTIME_SOURCE_FILES,
   "apps/worker/src/activities/parent-wake.ts",
   "apps/worker/src/activities/session-state.ts",
   "apps/worker/src/activities/sandbox-lease.ts",
+  ...WORKER_SOURCE_FILES,
   "apps/worker/dist/process/index.js",
   ...DATABASE_SOURCE_FILES,
   "packages/db/src/persistence-errors.ts",

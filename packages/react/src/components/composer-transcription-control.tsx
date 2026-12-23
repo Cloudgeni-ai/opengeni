@@ -37,7 +37,7 @@ import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { useVoiceInput, type VoiceInputRecordingsClient } from "../hooks/use-voice-input";
 import type { RecorderPlatform } from "@opengeni/sdk/recordings";
 import type { VoiceRecordingStore } from "../voice-recording-store";
-import { useChatComposer } from "./composer";
+import { useChatComposer } from "./composer/context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 import { ShimmerText } from "../timeline/shimmer-text";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";

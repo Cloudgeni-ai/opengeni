@@ -26,7 +26,7 @@ import {
   requireSelectedAccount,
   stripeClient,
   stripeCustomerProvider,
-} from "./billing";
+} from "./billing-stripe";
 
 /**
  * Card verification (docs/signup-abuse-protection.md, "Card verification"):

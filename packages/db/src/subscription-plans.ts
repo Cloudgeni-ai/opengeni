@@ -102,20 +102,6 @@ export async function expirePlanCreditPeriod(
   });
 }
 
-/** Called under the existing account lock before any new ledger settlement. */
-export async function expireEndedPlanCreditPeriods(
-  db: Database,
-  accountId: string,
-): Promise<number> {
-  return await withAccountRls(db, accountId, async (tx) => {
-    const [row] = await rawRows<{ expired: number }>(
-      tx,
-      sql`select expire_ended_plan_credit_periods(${accountId}::uuid) as expired`,
-    );
-    return row!.expired;
-  });
-}
-
 /** One post-lock cutoff for expiry, allocation and the resulting ledger entry. */
 export async function beginPlanCreditSettlement(db: Database, accountId: string): Promise<string> {
   const [row] = await rawRows<{ settledAt: string }>(

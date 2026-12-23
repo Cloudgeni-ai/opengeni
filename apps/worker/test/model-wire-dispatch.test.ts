@@ -1,8 +1,16 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { createObservability } from "@opengeni/observability";
+import { testSettings } from "@opengeni/testing/settings";
 import { parseSync, type Node } from "oxc-parser";
 import { InitialModelWireDispatchClock } from "../src/activities/agent-turn/model-wire-dispatch";
-import { assertProviderOverloadRecoveryActive } from "../src/activities/agent-turn/errors";
+import { assertProviderOverloadRecoveryActive } from "../src/activities/agent-turn/errors/provider-recovery";
+import {
+  recordFallbackProviderDispatchAtWire,
+  settleFallbackProviderCompletion,
+  settleFallbackProviderFirstByte,
+} from "../src/activities/agent-turn/stream-attempt/fallback-provider";
+import type { StreamAttempt } from "../src/activities/agent-turn/stream-attempt/model-stream";
 import { instrumentedModelFetch } from "../../../packages/runtime/src/model-provider-client";
 import { withModelTransportStartedObserver } from "../../../packages/runtime/src/model-preparation-diagnostics";
 import { createTurnEventLane } from "../src/activities/agent-turn/turn-event-lane";
@@ -35,6 +43,50 @@ function sourceAst(path: string) {
   return { source, nodes: nodes(parsed.program) };
 }
 
+const observability = createObservability(testSettings(), { component: "worker-test" });
+
+afterEach(() => {
+  setSystemTime();
+});
+
+/** The parts of a model stream its fallback provider's request audit reads. */
+function fallbackModelStream(options: {
+  provider: string;
+  attempt: object;
+  eventing: object;
+  checkpointBeforeProviderDispatch?: () => Promise<void>;
+}): StreamAttempt {
+  return {
+    run: {
+      activeTurnId: "turn-1",
+      servingRoute: null,
+      deps: {
+        input: { attemptId: "attempt-1" },
+        observability,
+        dispatchId: "dispatch-1",
+        attempt: options.attempt,
+        sandboxState: {},
+        eventing: options.eventing,
+        checkpointBeforeProviderDispatch:
+          options.checkpointBeforeProviderDispatch ?? (async () => undefined),
+        activeSandboxBackend: "none",
+        groupBoxBackend: "none",
+        turnExecutionPolicy: { providerId: options.provider },
+        turnTools: [],
+        providerTurn: {},
+        resolvedModel: undefined,
+      },
+    },
+    streamProvider: options.provider,
+    providerPublishesNativeRequestEvents: false,
+    streamTiming: { enterPreDispatchStage: () => undefined },
+    fallbackProviderRequestStartedAt: null,
+    fallbackProviderRequestLifecycleStartedAt: null,
+    fallbackProviderFirstByteAt: null,
+    fallbackProviderRequestIsStartup: true,
+  } as unknown as StreamAttempt;
+}
+
 test("an immediate append awaits durable publication without an extra timer", async () => {
   const parsed = sourceAst("../src/activities/agent-turn/claim.ts");
   const declaration = parsed.nodes.find(
@@ -49,7 +101,7 @@ test("an immediate append awaits durable publication without an extra timer", as
     const db = {}, bus = {}, input = { workspaceId: "workspace", sessionId: "session", attemptId: "attempt" };
     const attempt = { turnId: "turn", executionGeneration: 1 }, producerId = "producer";
     let producerSeq = 0;
-    const observability = {}, heartbeatDetails = {}, eventing = { heartbeatsReleased: false };
+    const observability = {}, heartbeatDetails = {}, eventing = {};
     const recordCanonicalStartupMilestones = () => {};
     const turnLifecycleMetricsFor = () => ({ progress: () => {} });
     const recordSessionEventAppendLatency = () => {};
@@ -96,77 +148,31 @@ test("an immediate append awaits durable publication without an extra timer", as
   expect(heartbeat).toBe(false);
   release();
   expect(await result).toBe(receipt);
-  expect(heartbeat).toBe(true);
+  // The turn's one heartbeat owner beats on its own (turn-heartbeat.ts).
+  expect(heartbeat).toBe(false);
 });
 
 describe("attempt-local initial wire dispatch clock", () => {
   test("generic transports publish all three lifecycle phases for every model request, but startup once", async () => {
-    const parsed = sourceAst("../src/activities/agent-turn/stream-attempt.ts");
-    const declaration = (name: string) => {
-      const node = parsed.nodes.find(
-        (candidate) =>
-          candidate.type === "VariableDeclarator" &&
-          candidate.id.type === "Identifier" &&
-          candidate.id.name === name,
-      );
-      if (node?.type !== "VariableDeclarator" || !node.init) throw new Error(`Missing ${name}`);
-      return parsed.source.slice(node.init.start, node.init.end);
-    };
-    const completed = parsed.nodes.find(
-      (node) =>
-        node.type === "IfStatement" &&
-        parsed.source.slice(node.test.start, node.test.end).replace(/\s+/g, " ") ===
-          "!providerPublishesNativeRequestEvents && fallbackProviderRequestLifecycleStartedAt !== null",
-    );
-    if (!completed) throw new Error("Missing completion publisher");
-    const source = `
-      const providerPublishesNativeRequestEvents = false;
-      const sandboxState = {};
-      const recordTurnStartupPhase = () => {};
-      const observability = {};
-      const turnExecutionPolicy = { providerId: "gateway" };
-      const activeSandboxBackend = "none";
-      const groupBoxBackend = "none";
-      const turnTools = [];
-      const streamProvider = "gateway";
-      const requestProvider = () => streamProvider;
-      const activeTurnId = "turn";
-      const input = { attemptId: "attempt" };
-      const dispatchId = "dispatch";
-      const attempt = { executionGeneration: 1, providerRecoveryPolicyCode: "provider_overloaded", providerRecoveryCount: 1, providerRecoveryStartedAt: 1000 };
-      const enterModelRequestStage = () => {};
-      const checkpointBeforeProviderDispatch = async () => {};
-      const providerTurn = {};
-      const subscriptionCoreTurnOf = () => null;
-      let fallbackProviderRequestStartedAt = null;
-      let fallbackProviderRequestLifecycleStartedAt = null;
-      let fallbackProviderRequestIsStartup = true;
-      const publishFallbackProviderEvents = ${declaration("publishFallbackProviderEvents")};
-      const fallbackProviderCompletionEvents = ${declaration("fallbackProviderCompletionEvents")};
-      const responseResult = { usageReported: false };
-      const next = { value: {} };
-      // The settlement captures the terminal response it settles.
-      const settledEvent = next.value;
-      const start = ${declaration("recordFallbackProviderDispatchAtWire")};
-      const firstByte = ${declaration("settleFallbackProviderFirstByte")};
-      const complete = async () => { ${parsed.source.slice(completed.start, completed.end)} };
-      return { start, firstByte, complete };
-    `;
     const published: Array<{ type: string; payload: Record<string, unknown> }> = [];
     const lane = createTurnEventLane();
-    let recoveryNow = 1000;
+    const recoveryStartedAt = Date.parse("2026-01-01T00:00:00Z");
+    setSystemTime(new Date(recoveryStartedAt));
     let releaseAudit!: () => void;
     let auditGate = Promise.resolve();
     const append = async (events: typeof published) => {
       await auditGate;
       published.push(...events);
     };
-    const callbacks = new Function(
-      "eventing",
-      "assertProviderOverloadRecoveryActive",
-      new Bun.Transpiler({ loader: "ts" }).transformSync(source),
-    )(
-      {
+    const modelStream = fallbackModelStream({
+      provider: "gateway",
+      attempt: {
+        executionGeneration: 1,
+        providerRecoveryPolicyCode: "provider_overloaded",
+        providerRecoveryCount: 1,
+        providerRecoveryStartedAt: recoveryStartedAt,
+      },
+      eventing: {
         firstModelRequestPreparationRecorded: false,
         firstModelRequestPreparationStartedAt: performance.now(),
         initialModelWireDispatch: new InitialModelWireDispatchClock(),
@@ -174,27 +180,23 @@ describe("attempt-local initial wire dispatch clock", () => {
         publishInBackground: (events: typeof published) =>
           lane.runInBackground(() => append(events)),
       },
-      (input: Parameters<typeof assertProviderOverloadRecoveryActive>[0]) =>
-        assertProviderOverloadRecoveryActive({ ...input, now: recoveryNow }),
-    ) as {
-      start: () => Promise<void>;
-      firstByte: () => Promise<void>;
-      complete: () => Promise<void>;
-    };
+    });
+    const complete = () =>
+      settleFallbackProviderCompletion(modelStream, {}, { usageReported: false });
     for (let i = 0; i < 3; i++) {
       if (i === 1) {
         // A completed response retired recovery. An expired historical window
         // cannot reject later healthy calls, and their audit must not block fetch.
-        recoveryNow += 16 * 60_000;
+        setSystemTime(new Date(recoveryStartedAt + 16 * 60_000));
         auditGate = new Promise<void>((resolve) => {
           releaseAudit = resolve;
         });
       }
-      await callbacks.start();
-      await callbacks.firstByte();
-      await callbacks.firstByte();
-      await callbacks.complete();
-      await callbacks.complete();
+      await recordFallbackProviderDispatchAtWire(modelStream);
+      await settleFallbackProviderFirstByte(modelStream);
+      await settleFallbackProviderFirstByte(modelStream);
+      await complete();
+      await complete();
       if (i === 1) {
         expect(published.filter((event) => event.type === "agent.model.request")).toHaveLength(3);
         releaseAudit();
@@ -212,74 +214,32 @@ describe("attempt-local initial wire dispatch clock", () => {
   });
 
   test("the real pre-fetch publisher refuses overload recovery when its audit outlasts the window", async () => {
-    const parsed = sourceAst("../src/activities/agent-turn/stream-attempt.ts");
-    const declaration = parsed.nodes.find(
-      (node) =>
-        node.type === "VariableDeclarator" &&
-        node.id.type === "Identifier" &&
-        node.id.name === "recordFallbackProviderDispatchAtWire",
-    );
-    if (declaration?.type !== "VariableDeclarator" || !declaration.init)
-      throw new Error("Missing wire publisher");
-    const expression = parsed.source.slice(declaration.init.start, declaration.init.end);
-    const compiled = new Bun.Transpiler({ loader: "ts" }).transformSync(
-      `const publish = ${expression};`,
-    );
     const startedAt = Date.parse("2026-01-01T00:00:00Z");
-    let now = startedAt + 15 * 60_000 - 10;
+    setSystemTime(new Date(startedAt + 15 * 60_000 - 10));
     const attempt = {
       providerRecoveryPolicyCode: "provider_overloaded",
       providerRecoveryCount: 3,
       providerRecoveryStartedAt: startedAt,
       executionGeneration: 7,
     };
-    const check = (input: Parameters<typeof assertProviderOverloadRecoveryActive>[0]) =>
-      assertProviderOverloadRecoveryActive({ ...input, now });
-    const callback = new Function(
-      "checkpointBeforeProviderDispatch",
-      "assertProviderOverloadRecoveryActive",
-      "eventing",
-      "attempt",
-      `
-      const providerPublishesNativeRequestEvents = false;
-      const sandboxState = {};
-      const performance = { now: () => 100 };
-      const recordTurnStartupPhase = () => {};
-      const observability = {};
-      const turnExecutionPolicy = { providerId: "anthropic" };
-      const activeSandboxBackend = "none";
-      const groupBoxBackend = "none";
-      const turnTools = [];
-      const streamProvider = "anthropic";
-      const requestProvider = () => streamProvider;
-      const activeTurnId = "turn";
-      const input = { attemptId: "attempt" };
-      const dispatchId = "dispatch";
-      const enterModelRequestStage = () => {};
-      let fallbackProviderRequestStartedAt = null;
-      let fallbackProviderRequestLifecycleStartedAt = null;
-      let fallbackProviderRequestIsStartup = true;
-      const publishFallbackProviderEvents = events => eventing.publish(events);
-      ${compiled}
-      return publish;
-    `,
-    )(
-      async () =>
-        check({
+    const modelStream = fallbackModelStream({
+      provider: "anthropic",
+      attempt,
+      eventing: {
+        firstModelRequestPreparationRecorded: false,
+        firstModelRequestPreparationStartedAt: 0,
+        publish: async () => {
+          setSystemTime(new Date(startedAt + 15 * 60_000));
+        },
+      },
+      checkpointBeforeProviderDispatch: async () =>
+        assertProviderOverloadRecoveryActive({
           failureCode: "provider_overloaded",
           providerRecoveryCount: 3,
           recoveryStartedAt: startedAt,
         }),
-      check,
-      {
-        firstModelRequestPreparationRecorded: false,
-        firstModelRequestPreparationStartedAt: 0,
-        publish: async () => {
-          now += 10;
-        },
-      },
-      attempt,
-    ) as () => Promise<void>;
+    });
+    const callback = () => recordFallbackProviderDispatchAtWire(modelStream);
     let dispatches = 0;
     const fetch = instrumentedModelFetch("anthropic", (async () => {
       dispatches += 1;
@@ -345,45 +305,24 @@ describe("attempt-local initial wire dispatch clock", () => {
   });
 
   test("the real first-byte publisher adds the field once without changing duration or publication count", async () => {
-    const parsed = sourceAst("../src/activities/agent-turn/stream-attempt.ts");
-    const declaration = parsed.nodes.find(
-      (node) =>
-        node.type === "VariableDeclarator" &&
-        node.id.type === "Identifier" &&
-        node.id.name === "settleFallbackProviderFirstByte",
-    );
-    if (declaration?.type !== "VariableDeclarator" || !declaration.init)
-      throw new Error("Missing first-byte publisher");
-    const expression = parsed.source.slice(declaration.init.start, declaration.init.end);
-    const compiled = new Bun.Transpiler({ loader: "ts" }).transformSync(
-      `const settle = ${expression};`,
-    );
     const observation = new InitialModelWireDispatchClock();
     const published: Array<{ type: string; payload: Record<string, unknown> }> = [];
-    const publisher = new Function(
-      "eventing",
-      `
-      let fallbackProviderRequestStartedAt = 500;
-      const performance = { now: () => 700 };
-      const streamProvider = "azure";
-      const requestProvider = () => streamProvider;
-      const activeTurnId = "turn-1";
-      const input = { attemptId: "attempt-1" };
-      const dispatchId = "dispatch-1";
-      const attempt = { executionGeneration: 7 };
-      const publishFallbackProviderEvents = events => eventing.publish(events);
-      ${compiled}
-      return settle;
-    `,
-    )({
-      initialModelWireDispatch: observation,
-      publish: async (events: typeof published) => {
-        published.push(...events);
+    const modelStream = fallbackModelStream({
+      provider: "azure",
+      attempt: { executionGeneration: 7 },
+      eventing: {
+        initialModelWireDispatch: observation,
+        publish: async (events: typeof published) => {
+          published.push(...events);
+        },
       },
-    }) as () => Promise<void>;
+    });
+    modelStream.fallbackProviderRequestStartedAt = 500;
+    const clockNow = spyOn(performance, "now").mockReturnValue(700);
     observation.record(identity, clock);
-    await publisher();
-    await publisher();
+    await settleFallbackProviderFirstByte(modelStream);
+    await settleFallbackProviderFirstByte(modelStream);
+    clockNow.mockRestore();
     expect(published).toEqual([
       {
         type: "agent.model.request",
@@ -403,7 +342,7 @@ describe("attempt-local initial wire dispatch clock", () => {
   });
 
   test("production wiring is synchronous, shared by native and generic routes, and bound in both runtime branches", () => {
-    const worker = sourceAst("../src/activities/agent-turn/stream-attempt.ts");
+    const worker = sourceAst("../src/activities/agent-turn/stream-attempt/model-request.ts");
     const conditional = worker.nodes.find(
       (node) =>
         node.type === "ConditionalExpression" &&

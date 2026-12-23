@@ -21,13 +21,13 @@ import {
 import type { Settings } from "@opengeni/config";
 import { refreshCoreCodexModelEntitlements } from "@opengeni/core";
 import { publishDurableSessionEvents } from "@opengeni/events";
-import { measureTurnStartupPhase } from "../../observability-metrics";
+import { measureTurnStartupPhase } from "../../observability-metrics/turn-startup";
 import {
-  CODEX_CORE_WAIT_BINDING,
   recoverCoreCodexHealthAndWake,
   wakeSubscriptionCoreCodexWaitersAndDeliver,
   type CoreCodexWakeServices,
 } from "../subscription-core-codex-waits";
+import { CODEX_CORE_WAIT_BINDING } from "../subscription-core-codex-wait-binding";
 import type { CapacityPhaseDeps, CapacityPhaseOutcome } from "./codex-capacity";
 import { assertCodexDispatchAdmission } from "./codex-credit-policy";
 import type { CodexTurnLease } from "./credential-leases";

@@ -10,7 +10,7 @@ import {
   withWorkspaceRls,
 } from "../database";
 import { assertReadThroughFilesHiddenFromEarlierReleases } from "../file-read-authority";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { mapFile } from "./files";
 
 export type RetainedScreenshotArtifactStatus =
@@ -935,23 +935,6 @@ async function completeRetainedScreenshotMaintenanceInOwnerScope(
         return true;
       }),
   );
-}
-
-export async function getWorkspaceScreenshotQuota(
-  db: Database,
-  workspaceId: string,
-): Promise<{ reservedBytes: number; readyBytes: number } | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        reservedBytes: schema.workspaceScreenshotQuotas.reservedBytes,
-        readyBytes: schema.workspaceScreenshotQuotas.readyBytes,
-      })
-      .from(schema.workspaceScreenshotQuotas)
-      .where(eq(schema.workspaceScreenshotQuotas.workspaceId, workspaceId))
-      .limit(1);
-    return row ?? null;
-  });
 }
 
 async function getRetainedScreenshotArtifactByWorkspace(

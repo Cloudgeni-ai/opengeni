@@ -2,7 +2,7 @@ import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 
-import { ConnectionMetadata } from "./index";
+import { ConnectionMetadata } from "./connections/connections";
 import {
   ConnectorDocumentDestination,
   ConnectorDocumentDestinationSelection,
@@ -20,9 +20,6 @@ export const GOOGLE_DRIVE_CREDENTIAL_ROLE = "google_drive_metadata" as const;
 export const GOOGLE_DRIVE_CREDENTIAL_LABEL = "Google Drive read-only source sync" as const;
 export const GOOGLE_DRIVE_LEGACY_CREDENTIAL_LABEL = "Google Drive metadata browser" as const;
 export const GOOGLE_DRIVE_PUBLICATION_SERVER_ID = "google-drive-publishing" as const;
-export const GOOGLE_DRIVE_PUBLICATION_TOOL_NAME = "google_drive_publish_file" as const;
-export const GOOGLE_DRIVE_PUBLICATION_CREATE_ACTION = "create" as const;
-
 export const GoogleDriveOAuthCapability = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     "picker_file_read",

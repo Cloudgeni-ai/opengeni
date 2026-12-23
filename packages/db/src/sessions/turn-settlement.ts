@@ -20,21 +20,19 @@ import * as schema from "../schema";
 import {
   type InteractionRequestCurrentTarget,
   InteractionRequestRefusedError,
-  cancelTurnInteractionInterventionsInTransaction,
   persistAttemptInteractionInterventionInTransaction,
-  settleSessionMaintenanceInTransaction,
-} from "../browser-auth";
+} from "../browser-auth/attempt-intervention";
+import { cancelTurnInteractionInterventionsInTransaction } from "../browser-auth/interventions";
+import { settleSessionMaintenanceInTransaction } from "../browser-auth/maintenance-settlement";
 import { capacityWaitNoticeWithdrawal } from "../capacity-wait-attention";
 import { childLifecycleNoticesEnabled } from "../child-lifecycle-notices";
 import { type Database, retrySessionActivityRls } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { runnableQueuedTurnExists } from "../machine-owner-wait";
-import {
-  type SessionTurnAttemptOutcome,
-  closeSessionTurnAttemptInTransaction,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { type SessionTurnAttemptOutcome } from "../session-control/command-receipts";
+import { closeSessionTurnAttemptInTransaction } from "../session-control/attempts";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import { SESSION_GOAL_SUPPRESSION_CLEARED } from "../session-goal-pacing";
 import { projectSessionRealtimeDelegationTerminalInTransaction } from "../session-realtime-ledger";
@@ -67,7 +65,7 @@ import type { AppendEventInput } from "./event-append";
 import { mapEvent } from "./event-rows";
 import { GOAL_CONTINUATION_FAILURE_LOOKBACK } from "./goals";
 import { approvalRunStateSaveViolation } from "./run-state";
-import { pendingSteerExists } from "./turn-additions";
+import { pendingSteerExists } from "./pending-steer";
 import { metadataWithoutTurnDispatchAttempt, sessionEventPayloadRecord } from "./turn-metadata";
 import {
   type CanonicalTurnStartupMilestoneReceipt,

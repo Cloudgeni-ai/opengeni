@@ -60,13 +60,10 @@ import { useLiquidGlass } from "./scroll-edge";
 import { KeyboardLiftColumn, useNativeKeyboardFrame } from "./keyboard-frame";
 import { TurnFeedbackButtons, useTurnRatings, type TurnFeedbackTarget } from "./feedback";
 import { Button } from "./controls";
-import {
-  ApprovalStrip,
-  HumanInputCard,
-  useApprovalStripCollapse,
-  type ApprovalStripProps,
-  type HumanInputCardProps,
-} from "./decisions";
+import { ApprovalStrip } from "./decisions";
+import { HumanInputCard, type HumanInputCardProps } from "./decisions/question-card";
+import { useApprovalStripCollapse } from "./decisions/strip-parts";
+import { type ApprovalStripProps } from "./decisions/messages";
 import { NativeMessageAttachments } from "./message-attachments";
 import { QueueDock } from "./queue-dock";
 import {
@@ -83,7 +80,8 @@ import type {
   ChatSession as Session,
   SessionBackgroundCommand,
 } from "@opengeni/sdk";
-import { MessageTimeline, type NativeMessageTimelineProps } from "./message-timeline";
+import { MessageTimeline } from "./message-timeline";
+import { type NativeMessageTimelineProps } from "./message-timeline/types";
 import { useNativeInChatConnect, type NativeInChatConnectOptions } from "./in-chat-connect";
 import {
   personalMachineUseIntent,

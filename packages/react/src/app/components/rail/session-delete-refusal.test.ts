@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { OpenGeniApiError } from "@opengeni/sdk";
-import { isStillRunningDeleteRefusal } from "./session-list";
+import { isStillRunningDeleteRefusal } from "./session-list/row-actions";
 
 function refusal(code: string, message: string) {
   return new OpenGeniApiError(

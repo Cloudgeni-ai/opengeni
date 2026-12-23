@@ -6,7 +6,7 @@ import { Manifest } from "@openai/agents/sandbox";
 import { CloudflareSandboxSession } from "@openai/agents-extensions/sandbox/cloudflare";
 import { collectCloudflareCommandOutput } from "../src/sandbox/cloudflare-command-output";
 import { executeSynchronousCommand } from "../src/sandbox/synchronous-command";
-import type { ChannelASession } from "../src/sandbox/channel-a";
+import type { ChannelASession } from "../src/sandbox/channel-a/types";
 
 const encoder = new TextEncoder();
 const exit = 'event: exit\ndata: {"exit_code":0}\n\n';

@@ -21,11 +21,9 @@ import {
 } from "@opengeni/sdk";
 import { useMemo } from "react";
 
-import {
-  forgetAllComposerOperations,
-  useComposer,
-  type ComposerControllerState,
-} from "../src/hooks/use-composer";
+import { forgetAllComposerOperations } from "../src/hooks/use-composer/operation-memory";
+import { useComposer } from "../src/hooks/use-composer";
+import { type ComposerControllerState } from "../src/hooks/use-composer/types";
 import { OpenGeniContext, type OpenGeniContextValue } from "../src/session-context";
 import { fakeClient, fakeTurn, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderComponent, renderHook } from "./render-hook";

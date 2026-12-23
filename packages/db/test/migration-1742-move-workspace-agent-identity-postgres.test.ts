@@ -12,7 +12,6 @@ import { provisionRoles } from "../src/provision-roles";
 import {
   activateWorkspaceInstructionPolicyRevision,
   createWorkspaceInstructionPolicyDraft,
-  getWorkspaceInstructionPolicyBaseline,
 } from "../src/workspace-instruction-policies";
 
 const MIGRATION = "1742_move_workspace_agent_identity_into_instructions.sql";
@@ -259,11 +258,15 @@ describe("1742 moves the workspace agent identity into the instructions (real Po
     // The application continues from the moved head with its own
     // compare-and-set save.
     const target = { kind: "policy", scope: "global", roleKey: null } as const;
-    const baseline = await getWorkspaceInstructionPolicyBaseline(client.db, {
-      workspaceId: legacyOnly.workspaceId,
-      target,
-    });
-    expect(baseline.expectedActivationVersion).toBe(1);
+    const [head] = await owned!.admin<{ revisionId: string; activationVersion: string }[]>`
+      select revision_id as "revisionId", activation_version::text as "activationVersion"
+      from workspace_instruction_policy_heads
+      where workspace_id = ${legacyOnly.workspaceId} and kind = 'policy' and scope = 'global'`;
+    expect(head!.activationVersion).toBe("1");
+    const baseline = {
+      expectedCurrentRevisionId: head!.revisionId,
+      expectedActivationVersion: Number(head!.activationVersion),
+    };
     const next = await createWorkspaceInstructionPolicyDraft(client.db, {
       accountId: legacyOnly.accountId,
       workspaceId: legacyOnly.workspaceId,

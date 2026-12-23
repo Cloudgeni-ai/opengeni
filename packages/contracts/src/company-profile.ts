@@ -14,7 +14,7 @@ import {
   AGENT_AUTHORED_COMPANY_PROFILE_SCALAR_MAX_CHARS,
   AGENT_AUTHORED_COMPANY_PROFILE_TOO_LONG_MESSAGE,
 } from "./agent-authored-durable-text";
-import { HumanInputQuestion } from "./index";
+import { HumanInputQuestion } from "./sessions/human-input";
 
 export const COMPANY_PROFILE_SCALAR_MAX_CHARS = 2_048;
 export const COMPANY_PROFILE_ENTRY_MAX_CHARS = 1_024;
@@ -23,8 +23,6 @@ export const COMPANY_PROFILE_STABLE_KEY_MAX_CHARS = 96;
 export const COMPANY_PROFILE_REASON_MAX_CHARS = 4_096;
 export const COMPANY_PROFILE_SOURCE_ID_MAX_CHARS = 512;
 export const COMPANY_PROFILE_CONTENT_MAX_UTF8_BYTES = 28_672;
-export const COMPANY_PROFILE_PROMPT_MAX_UTF8_BYTES = 32_768;
-
 export const CompanyProfileStableKey = /* @__PURE__ */ defineSchema(() =>
   primitives.nonEmptyString
     .max(COMPANY_PROFILE_STABLE_KEY_MAX_CHARS)
@@ -326,9 +324,6 @@ export const CompanyProfileMutationResponse = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type CompanyProfileMutationResponse = z.infer<typeof CompanyProfileMutationResponse>;
-
-export const COMPANY_PROFILE_AGENT_APPROVE_OPTION = "activate" as const;
-export const COMPANY_PROFILE_AGENT_REJECT_OPTION = "skip" as const;
 
 export const CompanyProfileAgentPolicyMode = /* @__PURE__ */ defineSchema(() =>
   z.enum(["off", "suggest", "automatic"]),

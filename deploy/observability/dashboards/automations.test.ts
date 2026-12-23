@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { moduleSource } from "../../../packages/testing/src/module-source";
 import { testTool } from "../../helm/opengeni/test/queue-demand-tooling";
 
 describe("Automations dashboard", () => {
@@ -55,14 +56,9 @@ describe("Automations dashboard", () => {
       "opengeni_model_provider_cost_micros_total",
       "opengeni_model_tokens_total",
     ]);
-    const sources = (
-      await Promise.all(
-        [
-          "../../../apps/api/src/http/metrics-listener.ts",
-          "../../../apps/worker/src/observability-metrics.ts",
-        ].map((path) => readFile(new URL(path, import.meta.url), "utf8")),
-      )
-    ).join("\n");
+    const sources = ["apps/api/src/http/metrics-listener", "apps/worker/src/observability-metrics"]
+      .map(moduleSource)
+      .join("\n");
     for (const name of used) expect(sources).toContain(`"${name}"`);
   });
 

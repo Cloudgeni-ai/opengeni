@@ -46,7 +46,6 @@ export {
   type OrgAgentCredentialOutcome,
   type OrgAgentCredentialSource,
   type OrgAgentPublishMoveOutcome,
-  type OrgAgentResolveOutcome,
 } from "./org-agent-metrics";
 export { failureDiagnostic, fatalErrorLogCause } from "./failure-diagnostic";
 export { createLogThrottle, type LogThrottle } from "./log-throttle";
@@ -102,6 +101,14 @@ export {
   type CpuSamplingSummary,
 } from "./cpu-sampling";
 export * from "./default-metrics";
+export {
+  installEventLoopBlockLog,
+  markEventLoopStep,
+  runInEventLoopSlices,
+  trackEventLoopStep,
+  watchEventLoopBlocks,
+  type EventLoopBlock,
+} from "./event-loop-steps";
 export {
   type InteractionOperationMetricObservation,
   interactionOperationMetricObserver,

@@ -10,10 +10,8 @@ import {
 } from "@opengeni/contracts";
 import { and, desc, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import {
-  InteractionResourceStateError,
-  resolveInteractionInterventionInTransaction,
-} from "../browser-auth";
+import { InteractionResourceStateError } from "../browser-auth/operations";
+import { resolveInteractionInterventionInTransaction } from "../browser-auth/interventions";
 import { UUID_PATTERN } from "../column-values";
 import {
   boundedConnectorActionText,
@@ -26,7 +24,7 @@ import {
   SessionApprovalForbiddenError,
   pendingApprovalAccountOwner,
 } from "../personal-connection-approval";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import {
   mirrorSessionRealtimeContextInTransaction,
   renderRealtimeToolApprovalResponseContext,

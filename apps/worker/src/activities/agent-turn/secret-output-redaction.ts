@@ -15,6 +15,7 @@
  * could be the one seen here.
  * Entries are keyed fingerprints, never values, and nothing here is logged.
  */
+import { trackEventLoopStep } from "@opengeni/observability";
 import { collectReferencesDeep, referenceKey, type SecretResolver } from "@opengeni/contracts";
 import { listSessionSecretRedactions, type Database } from "@opengeni/db";
 import type {
@@ -186,7 +187,7 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
 
   async redact<T>(value: T, call: ToolOutputSecretRedactionCall): Promise<T> {
     await this.prepare(call);
-    return this.redactor.redact(value);
+    return trackEventLoopStep("tool output redaction", () => this.redactor.redact(value));
   }
 
   async redactError(error: unknown, call: ToolOutputSecretRedactionCall): Promise<unknown> {
@@ -217,7 +218,7 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
 
   /** Redacts with what is already known, without reading stored entries. */
   redactKnown<T>(value: T): T {
-    return this.redactor.redact(value);
+    return trackEventLoopStep("tool output redaction", () => this.redactor.redact(value));
   }
 }
 

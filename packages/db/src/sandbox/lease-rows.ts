@@ -243,57 +243,6 @@ export function archiveCaptureRemainingMs(
     : null;
 }
 
-export function providerlessLeaseBackendPredicateSql() {
-  const providerlessBackends = Object.entries(SANDBOX_PROVIDER_INSTANCE_ID_FIELDS_BY_BACKEND)
-    .filter(([, fields]) => fields.length === 0)
-    .map(([backend]) => backend);
-  if (providerlessBackends.length === 0) return sql`false`;
-  return sql`backend in (${sql.join(
-    providerlessBackends.map((backend) => sql`${backend}`),
-    sql`, `,
-  )})`;
-}
-
-function legacyLeaseProviderIdentityPredicateSql(predicate: "matches" | "conflicts") {
-  const providerState = sql`case
-    when pg_catalog.jsonb_typeof(coalesce(
-      resume_state #> '{sessionState,providerState}',
-      resume_state #> '{providerState}'
-    )) = 'object'
-    then coalesce(
-      resume_state #> '{sessionState,providerState}',
-      resume_state #> '{providerState}'
-    )
-    else '{}'::jsonb
-  end`;
-  const comparison = predicate === "matches" ? sql`=` : sql`<>`;
-  const branches = Object.entries(SANDBOX_PROVIDER_INSTANCE_ID_FIELDS_BY_BACKEND).flatMap(
-    ([backend, fields]) =>
-      fields.length === 0
-        ? []
-        : [
-            sql`when backend = ${backend} then exists (
-        select 1
-        from pg_catalog.jsonb_each_text(${providerState}) as provider_identity(key, value)
-        where provider_identity.key in (${sql.join(
-          fields.map((field) => sql`${field}`),
-          sql`, `,
-        )})
-          and provider_identity.value ${comparison} instance_id
-      )`,
-          ],
-  );
-  return sql`case ${sql.join(branches, sql` `)} else false end`;
-}
-
-export function legacyLeaseProviderIdentityMatchesSql() {
-  return legacyLeaseProviderIdentityPredicateSql("matches");
-}
-
-export function legacyLeaseProviderIdentityConflictsSql() {
-  return legacyLeaseProviderIdentityPredicateSql("conflicts");
-}
-
 export function hasCompleteWorkspaceArchive(row: LeaseRow): boolean {
   const workspaceGeneration = Number(row.workspace_generation);
   const archiveGeneration = row.archive_generation === null ? null : Number(row.archive_generation);

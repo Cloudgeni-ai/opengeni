@@ -244,7 +244,7 @@ test("mine checks for a matching prompt without hydrating a person's whole turn 
   const queries = captured.filter(
     (x) =>
       x.query.includes("mine_turn") &&
-      (x.query.includes("attention_roots as") || x.query.startsWith('select "sessions"."id",')),
+      (x.query.includes("root_attention as") || x.query.startsWith('select "sessions"."id",')),
   );
   expect(queries).toHaveLength(2);
   const turnVisits: number[] = [];

@@ -37,15 +37,15 @@ import {
   SpreadsheetSubmissionProvider,
   useSpreadsheetSubmissions,
 } from "./spreadsheet-submissions";
+import { SpreadsheetProjectionGrid } from "./spreadsheet-grid/projection-grid";
 import {
-  SpreadsheetProjectionGrid,
   type SpreadsheetCommit,
-  type SpreadsheetDimensionCommit,
   type SpreadsheetGridProjection,
   type SpreadsheetRangeCommit,
   type SpreadsheetSelection,
   type SpreadsheetViewport,
-} from "./spreadsheet-grid";
+} from "./spreadsheet-grid/types";
+import { type SpreadsheetDimensionCommit } from "./spreadsheet-grid";
 import { useOpenGeniText, type OpenGeniText } from "../../messages/runtime";
 
 const EXCEL_MAX_ROWS = 1_048_576;

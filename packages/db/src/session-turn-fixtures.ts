@@ -28,7 +28,7 @@ import { mapSessionTurn } from "./session-turn-mapping";
 import { parseAcceptedMcpAccountBindings } from "./mcp-account-bindings";
 import { assertActiveManagedHumanOrganizationMembership } from "./organization-membership-lifecycle";
 import * as schema from "./schema";
-import { evaluateSessionControl } from "./session-control";
+import { evaluateSessionControl } from "./session-control/effective-control";
 import {
   insertSessionTurn,
   type SessionTurnRow,

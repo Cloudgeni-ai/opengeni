@@ -19,12 +19,9 @@ import {
   type IntegrationViewModel,
 } from "@opengeni/react/app/components/capabilities/integration-view-model";
 import { capabilityStateChip } from "@opengeni/react/app/lib/capabilities";
-import {
-  apiIntegrationAccess,
-  fetchOAuthReturnRows,
-  integrationQuickConnect,
-  integrationRowBusy,
-} from "./capabilities";
+import { apiIntegrationAccess } from "./capabilities/catalog-access";
+import { fetchOAuthReturnRows } from "./capabilities/oauth-return";
+import { integrationQuickConnect, integrationRowBusy } from "./capabilities/service-list";
 
 test("OAuth return still completes its connection read when catalog lookup fails", async () => {
   let reads = 0;

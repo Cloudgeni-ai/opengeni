@@ -7,10 +7,9 @@ import {
   NotificationLink,
   NotificationUndeliveredReason,
   NotificationUrgency,
-  TurnUsage,
-  type TurnInitiator,
-  type TurnInitiatorContext,
-} from "./index";
+} from "./notifications/notifications";
+import { TurnUsage } from "./sessions/turns";
+import { type TurnInitiator, type TurnInitiatorContext } from "./access/principals";
 
 import {
   OPENGENI_WEBHOOK_TEST_EVENT_TYPE,
@@ -37,7 +36,7 @@ export const WorkspaceWebhookEventType = /* @__PURE__ */ defineSchema(() =>
 );
 export type WorkspaceWebhookEventType = z.infer<typeof WorkspaceWebhookEventType>;
 
-export const WORKSPACE_WEBHOOK_LIMIT_PER_WORKSPACE = 10;
+/** How many webhooks an organization may have. */
 export const ORGANIZATION_WEBHOOK_LIMIT_PER_ORGANIZATION = 10;
 
 /** Scoping convenience, never authority. Null means all non-personal workspaces. */

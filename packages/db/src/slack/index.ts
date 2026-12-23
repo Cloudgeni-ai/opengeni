@@ -9,8 +9,6 @@ export {
   SlackBotLifecycleSuccessAuditError,
   type PersistSlackBotInstallationInput,
   persistSlackBotInstallationWithSuccessAudit,
-  createConnectionWithSlackBotSuccessAudit,
-  updateConnectionWithSlackBotSuccessAudit,
   revokeConnectionWithSlackBotSuccessAudit,
   type SlackBotInstallCallbackFailureStage,
   type SlackBotInstallCallbackFailureReason,
@@ -37,7 +35,6 @@ export {
   releaseSlackBotDeleteOperationClaim,
   type CompleteSlackBotDeleteOperationResult,
   completeSlackBotDeleteOperation,
-  getSlackBotDeleteOperation,
 } from "./bot-message-operations";
 export {
   type SlackInstallationRoute,
@@ -76,7 +73,6 @@ export {
   enqueueSlackInteractionInbox,
   claimSlackInteractionInbox,
   settleSlackInteractionInbox,
-  saveSlackInteractionInboxReactionCheckpoint,
   releaseSlackInteractionInbox,
 } from "./interaction-inbox";
 export {
@@ -84,11 +80,9 @@ export {
   resolveSlackInteractionFirstTaskHint,
   getOrCreateSlackInteraction,
   getSlackInteractionByConnectionRoute,
-  getSlackInteractionByRoute,
   getSlackInteractionById,
   getSlackInteractionByClientEventId,
   getSlackInteractionForSession,
-  getSlackInteractionSessionAccess,
   getSlackPrivateSessionOwnerSubjectId,
   bindSlackInteractionSession,
   rekeySlackInteractionRoute,
@@ -100,4 +94,4 @@ export {
   compareSlackMessageTs,
   listSlackThreadMessagesSinceLastInvocation,
 } from "./interactions";
-export { saveSlackBotUserLink, getSlackBotUserLink, deleteSlackBotUserLink } from "./user-links";
+export { getSlackBotUserLink, deleteSlackBotUserLink } from "./user-links";

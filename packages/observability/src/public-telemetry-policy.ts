@@ -53,7 +53,11 @@ export const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   "cachedTokens",
   "cacheWriteTokens",
   "reasoningTokens",
-  "accountChangedFromPrevCall",
+  // A chat's subscription account changed between two model calls (worker
+  // "subscription account changed since previous model call"): whether the
+  // previous call's prompt cache was still warm, and milliseconds since it.
+  "promptCacheWarm",
+  "msSincePreviousCall",
   "rejectedFields",
   "dependency",
   "activity",
@@ -76,6 +80,11 @@ export const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   "cpuProfileBusyMs",
   "cpuProfileLongestBlockMs",
   "cpuProfileBlocksOver100Ms",
+  // Event loop blocks (event-loop-steps.ts): milliseconds only.
+  "eventLoopBlockedMs",
+  "eventLoopCpuMs",
+  "eventLoopStepMs",
+  "eventLoopStepBeforeMs",
   // Database password rotation events (packages/db database-credentials.ts):
   // candidate positions, counts and whether a refusal was stale. Never a
   // password or file contents.
@@ -189,6 +198,9 @@ export const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp
   ["cpuProfilePath", /^\/[\w./-]{1,255}$/],
   ["cpuProfileTopSelf", CPU_PROFILE_FRAMES_PATTERN],
   ["cpuProfileLongestBlockTopStack", CPU_PROFILE_FRAMES_PATTERN],
+  // Event loop blocks (event-loop-steps.ts): step names are code constants.
+  ["eventLoopStep", /^[a-z][A-Za-z0-9 _-]{0,63}$/],
+  ["eventLoopStepBefore", /^[a-z][A-Za-z0-9 _-]{0,63}$/],
   // Database query spans (packages/db database-spans.ts): the statement's
   // leading keyword and first table or routine name, read from the SQL text,
   // and the SQLSTATE of a failure. Never SQL text or bound parameters.

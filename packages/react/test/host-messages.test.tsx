@@ -214,7 +214,7 @@ describe("English catalog", () => {
     const used = new Set<string>();
     for (const root of roots) {
       for (const file of new Bun.Glob("**/*.{ts,tsx}").scanSync(root)) {
-        if (file === join("messages", "en.ts")) continue;
+        if (file.startsWith(join("messages", "en"))) continue;
         const source = readFileSync(join(root, file), "utf8");
         for (const match of source.matchAll(/["'`]([A-Za-z0-9_.]+)["'`]/g)) used.add(match[1]!);
       }

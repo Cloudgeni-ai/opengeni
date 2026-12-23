@@ -29,7 +29,6 @@ export {
   MachineRemovalRevisionConflictError,
   removeEnrollment,
   revokeEnrollment,
-  revokeEnrollmentByGeneration,
 } from "./enrollment-removal";
 export type {
   SandboxKind,
@@ -43,7 +42,6 @@ export type {
 } from "./enrollment-rows";
 export {
   touchEnrollmentLastSeen,
-  setEnrollmentWentOffline,
   recordEnrollmentExpiredCredentials,
   clearEnrollmentWentOffline,
   setEnrollmentDisplayState,
@@ -67,17 +65,13 @@ export {
 } from "./enrollments";
 export {
   type MachineMetricsSample,
-  upsertMachineMetricsLatest,
-  insertMachineMetricsSeries,
   MACHINE_METRICS_SERIES_INTERVAL_MS,
   ingestMachineMetricsSample,
   type MachineMetricsRow,
-  readMachineMetricsLatest,
   readMachineMetricsLatestForWorkspace,
   readMachineMetricsSeries,
 } from "./metrics";
 export {
-  assertPersonalMachineForAttempt,
   resolvePersonalMachineConnectionForAttempt,
   resolvePersonalMachineRouteForAttempt,
   authorizePersonalMachineForAttempt,

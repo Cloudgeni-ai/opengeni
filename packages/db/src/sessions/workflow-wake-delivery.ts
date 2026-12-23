@@ -8,14 +8,13 @@ import * as schema from "../schema";
 import { type Database, rawRows, withRlsContext } from "../database";
 import { runnableQueuedTurnExists } from "../machine-owner-wait";
 import { hasPendingSessionAttemptQuiescenceTx } from "../sandbox/workspace-mutation-authority";
-import {
-  GOAL_IDLE_BACKOFF_WAKE_REASON,
-  evaluateSessionWriteAdmissionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { GOAL_IDLE_BACKOFF_WAKE_REASON } from "../session-control/wakes";
+import { evaluateSessionWriteAdmissionControl } from "../session-control/write-admission";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
 import { sessionRealtimeIsActiveInTransaction } from "../session-realtime";
 import { sessionInputWaitStateTx } from "./input-wait-state";
+import { runnableAgentSteerUpdateIdTx } from "./pending-steer";
 import {
   armedGoalContinuationIsWorkTx,
   passiveCommandNoticeSql,
@@ -104,19 +103,15 @@ export async function markSessionWorkflowWakeDelivered(
           { workspaceControl: locks.control ?? undefined, lockedSession: session },
         );
         if (effectiveControl.state === "active" && !session.admissionBlock) {
-          const [pendingAgentSteer] = await tx
-            .select({ id: schema.sessionSystemUpdates.id })
-            .from(schema.sessionSystemUpdates)
-            .where(
-              and(
-                eq(schema.sessionSystemUpdates.workspaceId, input.workspaceId),
-                eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
-                eq(schema.sessionSystemUpdates.kind, "agent_steer_instruction"),
-                eq(schema.sessionSystemUpdates.state, "pending"),
-              ),
-            )
-            .limit(1);
-          if (pendingAgentSteer) {
+          // A Steer that a hold covers starts nothing, so it must not keep the
+          // wake pending.
+          if (
+            (await runnableAgentSteerUpdateIdTx(
+              tx as unknown as Database,
+              input.workspaceId,
+              input.sessionId,
+            )) !== null
+          ) {
             return {
               action: "pending_admission",
               blocker: "pending_agent_steer",
@@ -203,8 +198,7 @@ export async function markSessionWorkflowWakeDelivered(
                 input.sessionId,
                 session,
               );
-              // Input held by a terminal compaction failure is not admissible
-              // until newer truth arrives (see `peekSessionWork`); keeping the
+              // Held input is not admissible until newer truth arrives (see `peekSessionWork`); keeping the
               // wake open for it would only re-signal a workflow that has
               // nothing to claim, forever.
               const inputHold = await sessionInputHoldTx(

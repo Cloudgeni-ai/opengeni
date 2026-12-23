@@ -28,18 +28,20 @@ import {
   withWorkspaceSessionActivityRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
+import { GOAL_IDLE_BACKOFF_WAKE_REASON } from "../session-control/wakes";
+import { type SessionCommandActor } from "../session-control/types";
 import {
-  GOAL_IDLE_BACKOFF_WAKE_REASON,
-  type SessionCommandActor,
   SessionControlConflictError,
   SessionControlInvariantError,
-  assertAgentCommandAuthorityInTransaction,
+} from "../session-control/errors";
+import { assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
+import {
   canonicalSessionCommandHash,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
   reserveSessionCommandReceipt,
   updateSessionCommandReceiptResult,
-} from "../session-control";
+} from "../session-control/command-receipts";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { SESSION_GOAL_SUPPRESSION_CLEARED } from "../session-goal-pacing";
 import {
   GOAL_REPORT_REQUIREMENTS_KEY,
@@ -1015,57 +1017,6 @@ export async function upsertSessionGoalWithEvent(
         return { ...result, workflowWakeRevision, events: [mapEvent(event)] };
       }),
   );
-}
-
-/**
- * Low-level semantic goal revision. The established lifecycle version still
- * advances so stale continuation updates are cancelled, while the migration
- * trigger advances the separate objective revision. A semantic rewrite does
- * not synthesize or consume another continuation.
- */
-export async function updateSessionGoal(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  input: {
-    text?: string;
-    successCriteria?: string | null;
-    mutationPolicy?: SessionGoalMutationPolicy;
-  },
-): Promise<SessionGoal> {
-  if (input.text !== undefined) {
-    assertSessionGoalFieldBytes(input.text, SESSION_GOAL_TEXT_MAX_BYTES, "goal text");
-  }
-  if (input.successCriteria !== null && input.successCriteria !== undefined) {
-    assertSessionGoalFieldBytes(
-      input.successCriteria,
-      SESSION_GOAL_SUCCESS_CRITERIA_MAX_BYTES,
-      "goal success criteria",
-    );
-  }
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .update(schema.sessionGoals)
-      .set({
-        ...(input.text !== undefined ? { text: input.text } : {}),
-        ...(input.successCriteria !== undefined ? { successCriteria: input.successCriteria } : {}),
-        ...(input.mutationPolicy !== undefined ? { mutationPolicy: input.mutationPolicy } : {}),
-        version: sql`${schema.sessionGoals.version} + 1`,
-        ...SESSION_GOAL_SUPPRESSION_CLEARED,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(schema.sessionGoals.workspaceId, workspaceId),
-          eq(schema.sessionGoals.sessionId, sessionId),
-        ),
-      )
-      .returning();
-    if (!row) {
-      throw new Error(`Session goal not found: ${sessionId}`);
-    }
-    return mapSessionGoal(row);
-  });
 }
 
 /**

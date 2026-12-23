@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 import { rawRows, withRlsContext, withSessionRlsActorContext, type Database } from "../database";
 
 import { withSubscriptionCoreAcceptedTurn } from "../subscription-core-placement-world";
+import { sent } from "../sent-together";
 import {
   advanceSubscriptionBindingCacheClock,
   readSubscriptionSessionBinding,
@@ -58,13 +59,32 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
     operation: (tx: Database) => Promise<T>,
   ): Promise<T> {
     if (scope.kind === "turn") {
-      const result = await withSubscriptionCoreAcceptedTurn(db, scope.identity, async (tx) => {
-        await subscriptionCoreTurns(provider).authorizeSubscriptionCoreFrozenPersonal(
-          tx,
-          scope.identity,
-        );
-        return operation(tx);
-      });
+      const result = await withSubscriptionCoreAcceptedTurn(
+        db,
+        scope.identity,
+        async (tx) => {
+          // Grants personal access when the turn has it; the operation's own
+          // statements find the source or refuse, whatever it answers.
+          const authorizing = sent(
+            subscriptionCoreTurns(provider).authorizeSubscriptionCoreFrozenPersonal(
+              tx,
+              scope.identity,
+            ),
+          );
+          const operating = sent(operation(tx));
+          try {
+            await authorizing;
+          } catch (error) {
+            // The operation may be between two statements: let it end before the
+            // rollback, or its next one would follow the rollback.
+            await operating.catch(() => undefined);
+            throw error;
+          }
+          return operating;
+        },
+        // Every statement here finds its rows by the turn's or connection's id.
+        { planFamily: "agent-step" },
+      );
       if (result.status !== "completed") throw provider.errors.accessLost();
       return result.value;
     }
@@ -91,18 +111,27 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
     accountId: string,
     connectionId: string,
     quarantined: () => Error = provider.errors.accessLost,
-  ) {
+  ): Promise<void> {
     // Shared, as the admission guard takes it: a request orders itself against
     // disconnect and credential refresh (they hold the key exclusively), not
     // against the connection's other requests and leases.
-    await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended(
-    ${`subscription-refresh:${connectionId}`}, 0))`);
-    const [source] = await rawRows<{ status: string; disconnected_at: Date | null }>(
-      tx,
-      sql`select status, disconnected_at
+    const locking = sent(
+      rawRows(
+        tx,
+        sql`select pg_advisory_xact_lock_shared(hashtextextended(
+    ${`subscription-refresh:${connectionId}`}, 0))`,
+      ),
+    );
+    const reading = sent(
+      rawRows<{ status: string; disconnected_at: Date | null }>(
+        tx,
+        sql`select status, disconnected_at
       from subscription_connections
       where account_id = ${accountId}::uuid and id = ${connectionId}::uuid and provider = ${providerId}`,
+      ),
     );
+    await locking;
+    const [source] = await reading;
     if (!source || source.disconnected_at !== null) throw provider.errors.sourceDisconnected();
     if (source.status === "error" || source.status === "needs_relogin") throw quarantined();
     if (source.status !== "active") throw provider.errors.accessLost();
@@ -139,7 +168,8 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
     const turnId = scope.kind === "turn" ? scope.identity.turnId : null;
     // No ON CONFLICT: an old reservation never issues a second dispatch permit.
     // Request records live in the native operation seam, not a parallel ledger.
-    await tx.execute(sql`insert into subscription_operation_leases (
+    await sent(
+      tx.execute(sql`insert into subscription_operation_leases (
       account_id, workspace_id, operation_id, attempt_id, operation_kind,
       session_id, turn_id, provider, connection_id, holder_id, generation, leased_until,
       request_id, transport_attempt, request_reserved_at, request_outcome
@@ -147,7 +177,8 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
       ${input.attemptId}::uuid, ${input.operationKind}, ${sessionId}::uuid, ${turnId}::uuid,
       ${providerId}, ${connectionId}::uuid, ${input.holderId}, ${input.generation},
       clock_timestamp() + interval '5 minutes', ${input.requestId}, ${input.transportAttempt},
-      clock_timestamp(), 'reserved')`);
+      clock_timestamp(), 'reserved')`),
+    );
     return { operationId };
   }
 
@@ -181,15 +212,18 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
     return inScope(db, scope, async (tx) => {
       // Serialize admission with attempt replacement. A newer worker may neither
       // borrow this admission nor turn an old lease's expiry into replay proof.
-      const locked = await rawRows(
-        tx,
-        sql`select id from session_turns
+      // Every check below is sent at once and judged in this order; nothing is
+      // written before the last one passed.
+      const locking = sent(
+        rawRows(
+          tx,
+          sql`select id from session_turns
       where account_id = ${identity.accountId}::uuid and workspace_id = ${identity.workspaceId}::uuid
         and session_id = ${identity.sessionId}::uuid and id = ${identity.turnId}::uuid
         and active_attempt_id = ${request.attemptId}::uuid and execution_generation = ${request.executionGeneration}
         and status = 'running' for share`,
+        ),
       );
-      if (!locked.length) throw provider.errors.leaseLost();
       // The fence blocks replay of an ambiguous request: a resumed generation
       // (approval or capacity) or an attempt without a closed record never
       // treats an earlier unresolved request as settled. An earlier-generation
@@ -199,9 +233,10 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
       // generation on the SAME provider. Across providers the unresolved
       // outcome still fences recovery/reclaim, even if its source is no longer
       // registered (D-38). The request rows keep their outcome.
-      const [prior] = await rawRows<{ unresolved: boolean }>(
-        tx,
-        sql`select exists (
+      const fencing = sent(
+        rawRows<{ unresolved: boolean }>(
+          tx,
+          sql`select exists (
       select 1 from subscription_operation_leases request
       where request.account_id = ${identity.accountId}::uuid
         and request.workspace_id = ${identity.workspaceId}::uuid
@@ -220,32 +255,37 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
             and request.provider = ${providerId} and attempt.state = 'closed'
             and attempt.outcome in ('failed', 'interrupted_recoverable', 'lease_lost_recoverable'))
     ) as unresolved`,
+        ),
       );
-      if (operationKind === "model" && prior?.unresolved)
-        throw provider.errors.requestOutcomeUnknown();
       // The cache clock below is written under the binding row lock, taken
       // before the connection's lock: the order a pin and placement use, so a
       // pin of this account never deadlocks with a request on it.
       const advancesClock = operationKind === "model" && Boolean(identity.sessionOwnerSubjectId);
-      if (advancesClock)
-        await readSubscriptionSessionBinding(tx, {
-          ...identity,
-          provider: providerId,
-          forUpdate: true,
-        });
-      await lockRequestSource(
-        tx,
-        identity.accountId,
-        ref.connectionId,
-        provider.errors.sourceUnavailable,
+      const lockingBinding = advancesClock
+        ? sent(
+            readSubscriptionSessionBinding(tx, {
+              ...identity,
+              provider: providerId,
+              forUpdate: true,
+            }),
+          )
+        : undefined;
+      const lockingSource = sent(
+        lockRequestSource(
+          tx,
+          identity.accountId,
+          ref.connectionId,
+          provider.errors.sourceUnavailable,
+        ),
       );
       // KEY SHARE holds the lease until the reservation commits. Placement
       // releases a lease without the connection lock, so an unlocked check
       // could pass and the insert's lease guard then fail with a raw error
       // instead of lease_lost. Renewal (a non-key update) is not blocked.
-      const [lease] = await rawRows<{ current: boolean }>(
-        tx,
-        sql`select exists (
+      const holdingLease = sent(
+        rawRows<{ current: boolean }>(
+          tx,
+          sql`select exists (
       select 1 from subscription_leases lease join session_turns turn
         on turn.account_id = lease.account_id and turn.workspace_id = lease.workspace_id
         and turn.session_id = lease.session_id and turn.id = lease.turn_id
@@ -262,26 +302,42 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
         and turn.execution_generation = ${request.executionGeneration}
       for key share of lease
     ) as current`,
+        ),
       );
+      const locked = await locking;
+      if (!locked.length) throw provider.errors.leaseLost();
+      const [prior] = await fencing;
+      if (operationKind === "model" && prior?.unresolved)
+        throw provider.errors.requestOutcomeUnknown();
+      await lockingBinding;
+      await lockingSource;
+      const [lease] = await holdingLease;
       if (!lease?.current) throw provider.errors.leaseLost();
-      const reservation = await insertRequestReservation(tx, scope, ref.connectionId, {
-        ...request,
-        holderId: ref.holderId,
-        generation: request.executionGeneration,
-        operationKind,
-      });
+      const reserving = sent(
+        insertRequestReservation(tx, scope, ref.connectionId, {
+          ...request,
+          holderId: ref.holderId,
+          generation: request.executionGeneration,
+          operationKind,
+        }),
+      );
       // A model request on the bound account is the latest use of its prompt
       // cache (SUB-STICK-04), recorded in the same transaction as the
       // reservation: placement after a lost or crashed attempt still sees it.
       // Application time, as placement judges warmth by it.
-      if (advancesClock)
-        await advanceSubscriptionBindingCacheClock(tx, {
-          workspaceId: identity.workspaceId,
-          sessionId: identity.sessionId,
-          provider: providerId,
-          connectionId: ref.connectionId,
-          at: new Date(),
-        });
+      const advancing = advancesClock
+        ? sent(
+            advanceSubscriptionBindingCacheClock(tx, {
+              workspaceId: identity.workspaceId,
+              sessionId: identity.sessionId,
+              provider: providerId,
+              connectionId: ref.connectionId,
+              at: new Date(),
+            }),
+          )
+        : undefined;
+      const reservation = await reserving;
+      await advancing;
       return reservation;
     });
   }

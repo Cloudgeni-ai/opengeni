@@ -368,6 +368,10 @@ a security control: an agent that runs git another way is not stopped.
 - The helper stops after 15 seconds (with `timeout`, and the runtime stops
   waiting shortly after, or at once when the turn is stopped); then the command
   runs unchecked. Commands without `git commit` or `git push` run no helper.
+- The diff can be 8 MB and a long-lived ledger holds thousands of lines, so the
+  server matches it in slices of a few milliseconds and other work in the same
+  process continues meanwhile. The text is hashed once, and each length in the
+  ledger costs a few integer operations per character.
 
 Limits: not checked are git run from a script file or alias, with
 `--git-dir`/`--work-tree` or `GIT_DIR`-style variables, or in a directory named
@@ -666,7 +670,7 @@ markers.
 ## Agent-visible content
 
 Opengeni never rewrites what an agent sees to hide secrets. These rules are
-also in `AGENTS.md`:
+also in `docs/rules/content-and-secrets.md`:
 
 1. Model context is append-only: nothing already sent to a model is
    rewritten, re-masked or reordered later.

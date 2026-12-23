@@ -13,6 +13,7 @@ const sourceRoots = [
   ".agents",
   "README.md",
   "AGENTS.md",
+  "docs/rules",
   ".env.example",
 ];
 
@@ -126,7 +127,7 @@ function normalizeFileList(stdout: string): string[] {
 // and end-to-end tests (including personal API keys acting through it).
 // Child paths remain forbidden even in these files. See docs/mcp-surfaces.md.
 const organizationMcpSurfaceFiles = new Set([
-  "apps/api/src/mcp-oauth.ts",
+  "apps/api/src/http/oauth-paths.ts",
   // EU-only: the calling-workspace check covers the organization MCP endpoint too.
   "apps/api/src/mcp/workspace-content-flow.ts",
   "apps/api/src/organization-mcp.ts",
@@ -148,7 +149,7 @@ const organizationMcpSurfaceFiles = new Set([
   "apps/api/test/personal-api-keys.test.ts",
   "apps/api/test/workspace-content-flow-e2e.test.ts",
   "apps/api/test/workspace-content-flow-mcp.test.ts",
-  "apps/web/src/App.tsx",
+  "apps/web/src/app-routes/public.tsx",
   "apps/web/src/components/organization-access/auto-connect.test.tsx",
   "apps/web/src/components/organization-access/connected-agents.test.tsx",
   "apps/web/src/components/organization-access/organization-connected-agents.tsx",
@@ -231,6 +232,7 @@ export async function checkForbiddenProviderImports(
     if (
       ![
         "apps/api/src/routes/billing.ts",
+        "apps/api/src/routes/billing-stripe.ts",
         "apps/api/src/billing-stripe-customer.ts",
         "apps/api/src/billing-subscriptions.ts",
         "apps/api/src/billing-auto-top-up.ts",

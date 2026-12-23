@@ -444,7 +444,7 @@ compatibility never permits relaxing an old object's RLS or widening its grants.
 **Writer-protocol changes** (for example a trigger that rejects writes without
 a new advisory fence, as in 0345). First ship binaries that follow the old and
 the new protocol together, taking locks in application order (see the lock-order
-rule in `AGENTS.md`). Install the enforcing trigger in a later release, marked
+rule in `docs/rules/migrations.md`). Install the enforcing trigger in a later release, marked
 `-- contract-step:` with the release that first followed the new protocol. A
 trigger that rejects old writers in the same release as the code that satisfies
 it is a maintenance migration.

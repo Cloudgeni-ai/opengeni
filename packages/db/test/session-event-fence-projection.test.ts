@@ -30,7 +30,7 @@ import {
   recordConnectedCommandOutputRelease,
   returnConnectedCommandOutputCollection,
   settleConnectedCommandOutputReleaseClaim,
-} from "../src/session-background-commands";
+} from "../src/session-background-commands/connected-output";
 import { submitTestHumanPrompt } from "../../../test/integration/helpers/session-control";
 import type { SessionEventMutation } from "../src/index";
 

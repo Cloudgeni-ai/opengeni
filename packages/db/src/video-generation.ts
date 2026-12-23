@@ -380,27 +380,6 @@ export async function markVideoGenerationPrepared(
   });
 }
 
-/** Final authorization fence. Call only after the accepted function output is durable. */
-export async function markVideoGenerationAccepted(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    operationId: string;
-    requestDigest: string;
-  },
-): Promise<VideoGenerationOperation> {
-  return await mutateOperation(
-    db,
-    input,
-    async (tx, operation) =>
-      await markVideoGenerationAcceptedInTransaction(tx, {
-        workspaceId: input.workspaceId,
-        operation,
-      }),
-  );
-}
-
 /**
  * Transactional half of acceptance.  The pending function result and this
  * transition must commit together: the provider reconciler never observes an
@@ -1025,38 +1004,6 @@ export async function getGeneratedVideoArtifact(
       .limit(1);
     return row ?? null;
   });
-}
-
-export async function listSessionGeneratedVideoArtifacts(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-): Promise<
-  Array<{
-    artifact: GeneratedVideoArtifact;
-    file: typeof schema.files.$inferSelect;
-  }>
-> {
-  return await withWorkspaceRls(
-    db,
-    workspaceId,
-    async (scopedDb) =>
-      await scopedDb
-        .select({
-          artifact: schema.generatedVideoArtifacts,
-          file: schema.files,
-        })
-        .from(schema.generatedVideoArtifacts)
-        .innerJoin(schema.files, eq(schema.files.id, schema.generatedVideoArtifacts.primaryFileId))
-        .where(
-          and(
-            eq(schema.generatedVideoArtifacts.workspaceId, workspaceId),
-            eq(schema.generatedVideoArtifacts.sessionId, sessionId),
-            sql`${schema.generatedVideoArtifacts.deletedAt} is null`,
-          ),
-        )
-        .orderBy(schema.generatedVideoArtifacts.createdAt, schema.generatedVideoArtifacts.id),
-  );
 }
 
 /**

@@ -5,7 +5,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { waitFor } from "@opengeni/testing/process";
 import { createDb, rawRows, withRlsContext } from "../src/database";
 import { DatabaseTransactionError } from "../src/persistence-errors";
-import { postClaimDatabaseRecoveryFailure } from "../../../apps/worker/src/activities/agent-turn/errors";
+import { postClaimDatabaseRecoveryFailure } from "../../../apps/worker/src/activities/agent-turn/errors/database";
 
 let shared: SharedTestDatabase;
 beforeAll(async () => {

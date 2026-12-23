@@ -9,7 +9,7 @@ import {
   isProviderStreamFailure,
   observeProviderStream,
 } from "@opengeni/runtime";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { settlingTurnFailureOrigin } from "../src/activities/agent-turn/failure-attribution";
 import {
   logProviderStreamFailure,

@@ -11,28 +11,28 @@ import {
 
 import {
   automaticCompactionMinimumNewHistoryTokens,
-  CompactionNeededError,
   compactionThresholdTokens,
-  countModelInputImages,
+  historyTokensSinceCheckpoint,
+} from "./compaction/decision";
+import { CompactionNeededError, type HistoryFootprintCompactionSignal } from "./compaction/errors";
+import { countModelInputImages } from "./compaction/image-tokens";
+import {
   estimateCompleteModelInputTokens,
   estimateItemTokens,
   estimateSerializedValueTokens,
-  hasModelGeneratedItem,
-  historyTokensSinceCheckpoint,
-  type CompactionItem,
-  type HistoryFootprintCompactionSignal,
   type ProviderContextTokenSignal,
-} from "./context-compaction";
+} from "./compaction/token-estimates";
+import { hasModelGeneratedItem, type CompactionItem } from "./compaction/items";
 import {
   normalizeComputerCallAction,
   normalizeComputerCallActions,
   repairHistoryProtocolItems,
 } from "./history-sanitizer";
+import { expandInteractionFamilyDisclosures } from "./lazy-tool-transport/family-disclosures";
 import {
-  expandInteractionFamilyDisclosures,
   restoreGenericDispatchHistoryItem,
   restoreGenericDispatchHistoryItems,
-} from "./lazy-tool-transport";
+} from "./lazy-tool-transport/dispatch-history";
 
 export type ContextRobustnessFilterOptions = {
   contextCompactionSignal?: () => ProviderContextTokenSignal | null | undefined;

@@ -20,63 +20,6 @@ export type MemorySlackPublicationActor = {
   attemptId?: string | null;
 };
 
-export type WorkspaceMemorySlackPublicationSnapshot = {
-  accountId: string;
-  workspaceId: string;
-  id: string;
-  version: number;
-  status: string;
-  kind: string;
-  scopeType: string;
-  namespace: string;
-  labels: string[];
-  validFrom: string;
-  validUntil: string | null;
-  supersedesId: string | null;
-  supersededById: string | null;
-};
-
-export async function getWorkspaceMemorySlackPublicationSnapshot(
-  db: Database,
-  workspaceId: string,
-  memoryId: string,
-): Promise<WorkspaceMemorySlackPublicationSnapshot | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        accountId: schema.knowledgeMemories.accountId,
-        workspaceId: schema.knowledgeMemories.workspaceId,
-        id: schema.knowledgeMemories.id,
-        version: schema.knowledgeMemories.memoryVersion,
-        status: schema.knowledgeMemories.status,
-        kind: schema.knowledgeMemories.kind,
-        scopeType: schema.knowledgeMemories.scopeType,
-        namespace: schema.knowledgeMemories.namespace,
-        labels: schema.knowledgeMemories.labels,
-        validFrom: schema.knowledgeMemories.validFrom,
-        validUntil: schema.knowledgeMemories.validUntil,
-        supersedesId: schema.knowledgeMemories.supersedesId,
-        supersededById: schema.knowledgeMemories.supersededById,
-      })
-      .from(schema.knowledgeMemories)
-      .where(
-        and(
-          eq(schema.knowledgeMemories.workspaceId, workspaceId),
-          eq(schema.knowledgeMemories.id, memoryId),
-        ),
-      )
-      .limit(1);
-    return row
-      ? {
-          ...row,
-          labels: [...row.labels],
-          validFrom: row.validFrom.toISOString(),
-          validUntil: row.validUntil?.toISOString() ?? null,
-        }
-      : null;
-  });
-}
-
 export type MemorySlackPublicationConfigurationInput = {
   accountId: string;
   workspaceId: string;

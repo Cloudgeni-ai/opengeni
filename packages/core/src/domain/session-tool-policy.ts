@@ -48,7 +48,7 @@ import {
 } from "@opengeni/db";
 import { resolveWorkspaceCatalogSettings } from "../model-catalog";
 import { inferenceFeatureRegionAllowed } from "../side-feature-availability";
-import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "./capabilities/runtime-servers";
 
 const MANDATORY_SESSION_MCP_SERVER_IDS = ["opengeni"] as const;
 const PROJECTABLE_REGISTRY_ID = /^[A-Za-z0-9_-]+$/;

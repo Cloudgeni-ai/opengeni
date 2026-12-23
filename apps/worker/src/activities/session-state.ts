@@ -1,5 +1,5 @@
 import { isDependencyWait } from "./agent-turn/provider-recovery-policy";
-import { settleRecordedModelUsage } from "./agent-turn/model-usage";
+import { settleRecordedModelUsage } from "./agent-turn/model-usage/settlement";
 import {
   settleSessionAttemptInterruptions,
   appliedSessionAttemptInterruptionDecision,
@@ -37,15 +37,17 @@ import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { currentActivityContext } from "./streaming";
 import { deliverFailedChildTurnToParent, notifyParentOfChildIdle } from "./parent-wake";
 import { interactionInterventionMetricObserver } from "@opengeni/observability";
-import { recordTurnsQueuedGauge, recordWorkerDeathRecoveryMetrics } from "../observability-metrics";
+import { recordRefusedUpdate } from "../observability-metrics/refused-updates";
+import { recordTurnsQueuedGauge } from "../observability-metrics/turn-queue";
+import { recordWorkerDeathRecoveryMetrics } from "../observability-metrics/worker-outcomes";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
   PROVIDER_BACKPRESSURE_DELAY_MS,
-  SANDBOX_CAPACITY_UNAVAILABLE_CODE,
   providerRecoveryCountFromMetadata,
   providerRecoveryLimit,
   providerRecoveryJitterMs,
-} from "./agent-turn/errors";
+} from "./agent-turn/errors/provider-recovery";
+import { SANDBOX_CAPACITY_UNAVAILABLE_CODE } from "./agent-turn/errors/failure-codes";
 import {
   PROVIDER_OVERLOAD_RECOVERY_CODE,
   validProviderOverloadRecoveryDelay,
@@ -239,7 +241,13 @@ export function createSessionStateActivities(
         return { action: "terminal" };
       throw error;
     }
-    if (session.status === "failed" || session.status === "cancelled") {
+    // A refused update can also wake a chat that had already failed: only that
+    // update is settled then (`failSessionWorkBeforeAttemptClaim`).
+    const refusedUpdate =
+      input.preClaimFailure?.disposition === "permanent" && input.trigger
+        ? input.preClaimFailure.refusedUpdate
+        : undefined;
+    if ((session.status === "failed" && !refusedUpdate) || session.status === "cancelled") {
       // The activity may be retried after failure settlement committed but its
       // response or event fanout was lost. Preserve terminal session truth so
       // the workflow cannot interpret an idle peek as permission to synthesize
@@ -282,6 +290,7 @@ export function createSessionStateActivities(
             : {}),
           reason: input.preClaimFailure.reason,
           sqlState: input.preClaimFailure.sqlState ?? null,
+          ...(input.preClaimFailure.turnIds ? { turnIds: input.preClaimFailure.turnIds } : {}),
         });
         await publishDurableSessionEventsFn(
           bus,
@@ -309,10 +318,18 @@ export function createSessionStateActivities(
                 },
               }
             : {}),
+          ...(refusedUpdate ? { refusedUpdate } : {}),
         });
         if (failed.action === "terminal") return { action: "terminal" };
         if (failed.action === "stale") return { action: "stale" };
         await publishDurableSessionEventsFn(bus, input.workspaceId, input.sessionId, failed.events);
+        const dropped = failed.events.find((event) => event.type === "system.update.cancelled");
+        if (refusedUpdate && dropped) {
+          const errorClass = input.preClaimFailure?.errorClass ?? "unknown";
+          recordRefusedUpdate(observability, input, { ...refusedUpdate, errorClass });
+        }
+        // The chat goes on with its remaining work.
+        if (failed.action === "refused") return { action: "stale" };
         if (failed.turnId) {
           await deliverFailedChildTurnToParentFn(
             { db, bus, settings, observability, wakeSessionWorkflow },
@@ -548,7 +565,21 @@ export function createSessionStateActivities(
       input.attemptId,
     );
     if (applied.events.length > 0) {
-      await publishDurableSessionEventsFn(bus, input.workspaceId, input.sessionId, applied.events);
+      // The engine cancels the turn only once this activity returns, so it must
+      // not wait for a slow broker to confirm events that are already durable.
+      // The bus has them queued in order when the call returns.
+      void publishDurableSessionEventsFn(
+        bus,
+        input.workspaceId,
+        input.sessionId,
+        applied.events,
+      ).catch((error) => {
+        observability.warn("session interruption event fanout failed", {
+          "opengeni.session_id": input.sessionId,
+          "opengeni.attempt_id": input.attemptId,
+          error,
+        });
+      });
     }
     await refreshQueuedTurnsGauge(db, observability, countQueuedTurnsFn, recordTurnsQueuedGaugeFn);
     return { action: applied.action };

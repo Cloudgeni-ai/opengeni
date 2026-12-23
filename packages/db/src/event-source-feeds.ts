@@ -5,7 +5,7 @@ import {
   recordEventDeliveryInTransaction,
   type RecordEventDeliveryInput,
   type RecordEventDeliveryResult,
-} from "./event-triggers";
+} from "./event-triggers/deliveries";
 import * as schema from "./schema";
 
 // Migration 0935. A source whose events Opengeni reads from the app's change
@@ -323,22 +323,6 @@ export async function recordEventSourceFeedDelivery(
       return { ...recorded, feed: mapFeed(updated ?? row) };
     }),
   );
-}
-
-/** A source's feed, for its owner's view of how reading it goes. */
-export async function getEventSourceFeed(
-  db: Database,
-  workspaceId: string,
-  sourceId: string,
-): Promise<EventSourceFeedRecord | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scoped) => {
-    const [row] = await scoped
-      .select()
-      .from(schema.eventSourceFeeds)
-      .where(feedIs(workspaceId, sourceId))
-      .limit(1);
-    return row ? mapFeed(row) : null;
-  });
 }
 
 /**

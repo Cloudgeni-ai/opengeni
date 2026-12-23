@@ -221,13 +221,14 @@ describe("tool result follow-up", () => {
     } as never);
     agent.tools.push(attach as never);
     const argumentsJson = JSON.stringify({ repository: "acme/api" });
-    const output = await runtime.invokePreparedAgentTool({
+    const { output, eventOutput } = await runtime.invokePreparedAgentTool({
       agent,
       toolName: "opengeni__github_repository_attach",
       argumentsJson,
       callId: "call_attach",
     });
     expect(output).toBe("this turn");
+    expect(eventOutput).toBe("this turn");
     expect(seen).toEqual(["opengeni__github_repository_attach"]);
   });
 });

@@ -26,7 +26,7 @@ import {
   recordTurnStartupPhase,
   measureTurnStartupPhase,
   type TurnStartupPhase,
-} from "../../observability-metrics";
+} from "../../observability-metrics/turn-startup";
 import type { CapacityPhaseDeps, CapacityPhaseOutcome } from "./codex-capacity";
 import {
   subscriptionCoreCapacityFailure,
@@ -39,8 +39,8 @@ import type { SubscriptionCoreTurn } from "./turn-context";
 import {
   reconcileCoreCapacityWait,
   type CapacityWaitBinding,
-  type CoreWaitBinding,
 } from "../subscription-core-codex-waits";
+import { type CoreWaitBinding } from "../subscription-core-codex-wait-binding";
 import {
   subscriptionCapacityArmingDiagnostic,
   subscriptionCapacityArmingFailure,

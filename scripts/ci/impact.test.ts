@@ -296,6 +296,7 @@ describe("fail-closed change impact", () => {
     expect(plan.guards).toContain("migration-previous-release");
     expect(plan.guards).toContain("migration-test-budgets");
     expect(plan.guards).toContain("subscription-contract");
+    expect(plan.guards).toContain("path-rules");
     expect(plan.guards).toContain("public-api");
     expect(plan.guards).toContain("development-bootstrap");
     expect(plan.reasons.some((reason) => reason.path === path)).toBe(true);
@@ -397,6 +398,7 @@ describe("fail-closed change impact", () => {
       const plan = createImpactPlan([path]);
       expect(plan.mode, path).toBe("focused");
       expect(plan.guards, path).toContain("subscription-contract");
+      expect(plan.guards, path).toContain("path-rules");
     }
   });
 
@@ -425,6 +427,7 @@ describe("fail-closed change impact", () => {
       AI_GATEWAY_CONNECTION_E2E,
       "test/e2e/annotation-scroll.browser.e2e.ts",
       "test/e2e/appearance.browser.e2e.ts",
+      "test/e2e/approval-press.browser.e2e.ts",
       "test/e2e/approval-room.browser.e2e.ts",
       "test/e2e/archived-chat-status.browser.e2e.ts",
       "test/e2e/artifact-desktop.browser.e2e.ts",
@@ -1129,6 +1132,7 @@ describe("fail-closed change impact", () => {
       AI_GATEWAY_CONNECTION_E2E,
       "test/e2e/annotation-scroll.browser.e2e.ts",
       "test/e2e/appearance.browser.e2e.ts",
+      "test/e2e/approval-press.browser.e2e.ts",
       "test/e2e/approval-room.browser.e2e.ts",
       "test/e2e/archived-chat-status.browser.e2e.ts",
       "test/e2e/artifact-desktop.browser.e2e.ts",
@@ -1472,7 +1476,7 @@ describe("orchestrator fault-injection selection", () => {
       "packages/core/src/workflow-activity-options.ts",
       // Names an orchestrator table.
       "packages/db/src/orchestrator-jobs.ts",
-      "packages/db/src/provision-roles.ts",
+      "packages/db/src/provision-roles/job-queue.ts",
       "packages/db/src/scheduled-task-fire-state.ts",
       // A migration selected by what it touches, not its name.
       "packages/db/drizzle/1894_scheduled_task_fire_state.sql",

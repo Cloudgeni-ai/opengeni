@@ -31,19 +31,15 @@ import type { CodemodeTokenRenewalController } from "../codemode-token-renewal";
 import type { GitCredentialRenewalController } from "../git-credential-renewal";
 import type { RunCredentialRenewalController } from "../run-credential-renewal";
 import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
-import type { createRuntimeBatcher, startActivityHeartbeat } from "../streaming";
+import type { SessionLiveEvents } from "../session-live-events";
+import type { createRuntimeBatcher } from "../streaming";
+import { createTurnHeartbeat, type TurnHeartbeat } from "../turn-heartbeat";
 import type { RunAgentTurnResult } from "../types";
-import type {
-  ModelRequestPreDispatchStage,
-  TurnOutcome,
-  TurnRecoveryCause,
-} from "../../observability-metrics";
-import type {
-  ResumedTurnSandbox,
-  TurnSandboxLeaseHolderId,
-  WarmWorkspaceSnapshotPromise,
-} from "../../sandbox-resume";
-import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage";
+import type { ModelRequestPreDispatchStage } from "../../observability-metrics/streaming";
+import type { TurnOutcome, TurnRecoveryCause } from "../../observability-metrics/turn-lifecycle";
+import type { ResumedTurnSandbox, TurnSandboxLeaseHolderId } from "../../sandbox-resume/services";
+import type { WarmWorkspaceSnapshotPromise } from "../../sandbox-resume/workspace-snapshot";
+import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage/events";
 import type { TurnSandboxProvisioner } from "./sandbox-provision";
 import { InitialModelWireDispatchClock } from "./model-wire-dispatch";
 
@@ -214,9 +210,10 @@ export type RenewalState = {
 
 export type EventingState = {
   heartbeatDetails: TurnHeartbeatDetails | null;
-  heartbeatTimer: ReturnType<typeof startActivityHeartbeat> | undefined;
-  /** Cleanup released the attempt to recovery: nothing heartbeats again. */
-  heartbeatsReleased: boolean;
+  /** The activity's one heartbeat, from services start through cleanup. */
+  heartbeat: TurnHeartbeat;
+  /** The session's live events, shared by the turn's listeners. */
+  liveEvents: SessionLiveEvents | null;
   batcher: ReturnType<typeof createRuntimeBatcher<SessionEventMutation<"event">>> | null;
   preparedTools: Awaited<ReturnType<OpenGeniRuntime["prepareTools"]>> | null;
   toolPreparationReady: Promise<void> | null;
@@ -345,11 +342,6 @@ export type ProviderTurnState = {
    */
   xaiSubscriptionCore: SubscriptionCoreTurn | null;
   antigravitySubscriptionCore: SubscriptionCoreTurn | null;
-  // The session's Codex credential BEFORE this turn resolved its own — captured
-  // before recordSessionActiveCodexCredential overwrites the durable pointer, so
-  // a per-call usage log can report whether the serving account CHANGED since the
-  // session's previous call (the prompt-cache account-switch hypothesis).
-  priorSessionCodexCredentialId: string | null;
   // The latest usage-header snapshot scraped for free off this turn's
   // `/codex/responses` responses (a turn issues many model calls; latest wins).
   // Flushed ONCE into the P2 usage cache for the serving account in the turn
@@ -375,6 +367,8 @@ export type TurnContext = {
 export function createTurnContext(input: {
   settings: Settings;
   cancellationRequestedAt: number | null;
+  heartbeat?: TurnHeartbeat;
+  liveEvents?: SessionLiveEvents;
 }): TurnContext {
   return {
     control: {
@@ -442,8 +436,8 @@ export function createTurnContext(input: {
     },
     eventing: {
       heartbeatDetails: null,
-      heartbeatTimer: undefined,
-      heartbeatsReleased: false,
+      heartbeat: input.heartbeat ?? createTurnHeartbeat(null),
+      liveEvents: input.liveEvents ?? null,
       batcher: null,
       preparedTools: null,
       toolPreparationReady: null,
@@ -487,7 +481,6 @@ export function createTurnContext(input: {
       xaiRequestContext: null,
       xaiSubscriptionCore: null,
       antigravitySubscriptionCore: null,
-      priorSessionCodexCredentialId: null,
       latestCodexUsage: null,
       lastCodexRequestOpaqueArtifacts: [],
     },

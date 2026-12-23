@@ -12,7 +12,7 @@ import {
   CompanyBrainLearningStepFailure,
 } from "./company-brain-governed-writes";
 import { GovernedLearningActivationDestination } from "./governed-learning-activation";
-import { HumanInputQuestion } from "./index";
+import { HumanInputQuestion } from "./sessions/human-input";
 import {
   PREFERENCE_REGISTRY_DESCRIPTOR_DESCRIPTION_MAX_CHARS,
   PREFERENCE_REGISTRY_TITLE_MAX_CHARS,
@@ -112,18 +112,6 @@ export const RememberRequest = /* @__PURE__ */ defineSchema(() =>
   ]),
 );
 export type RememberRequest = z.infer<typeof RememberRequest>;
-
-/**
- * Bound structured human-input question that authorizes a confirmed remember.
- * The question id binds the exact confirmation target: the
- * `knowledge_change_proposals` id for Ways-of-working lanes, or the
- * `knowledge_claims` id for the Knowledge lane.
- */
-export const REMEMBER_HUMAN_INPUT_SAVE_OPTION = "save" as const;
-export const REMEMBER_HUMAN_INPUT_SKIP_OPTION = "skip" as const;
-export function rememberHumanInputQuestionId(targetId: string): string {
-  return `remember:${targetId}`;
-}
 
 // z.lazy: this module is re-exported from ./index, so resolve the question
 // schema at parse time instead of at import time.

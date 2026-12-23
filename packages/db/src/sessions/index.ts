@@ -61,7 +61,6 @@ export {
 export {
   countQueuedTurns,
   type SessionRecoveryBacklogState,
-  countSessionRecoveryBacklog,
   type SessionRecoveryBacklogStateSummary,
   summarizeSessionRecoveryBacklog,
   QUEUED_TURN_HOLDS,
@@ -134,7 +133,6 @@ export {
   isSessionCompactionRequested,
 } from "./compaction-requests";
 export {
-  orphanedResultRowIndicesForRepair,
   type ApplyContextCompactionResult,
   applyContextCompaction,
   recordStartedContextCompaction,
@@ -268,7 +266,6 @@ export {
   setSessionGoalStatus,
   type SetSessionGoalStatusEvent,
   setSessionGoalStatusWithEvent,
-  setSessionGoalLastContinuationTurn,
 } from "./goal-status";
 export {
   type CreateSessionGoalInput,
@@ -280,7 +277,6 @@ export {
   upsertSessionGoal,
   upsertScheduledSessionGoalForRun,
   upsertSessionGoalWithEvent,
-  updateSessionGoal,
   updateSessionGoalWithEvent,
   recordSessionGoalProgressWithEvent,
 } from "./goals";
@@ -358,7 +354,6 @@ export {
 export {
   SessionListCursorError,
   SessionListCursorExpiredError,
-  SESSION_LIST_SNAPSHOT_REDACTED_SESSION_ID,
   encodeSessionListCursor,
   decodeSessionListCursor,
   reapExpiredSessionListSnapshots,
@@ -392,7 +387,11 @@ export {
   listSessionMcpServersForRun,
   getSessionMcpMonitoringSummary,
 } from "./mcp-servers";
-export { listOwedModelUsageSettlements } from "./model-usage-settlements";
+export {
+  listModelUsageOwedSinceSettled,
+  listOwedModelUsageSettlements,
+  markModelUsageSettled,
+} from "./model-usage-settlements";
 export {
   type PendingSessionToolCallInput,
   registerPendingSessionToolCallInTransaction,
@@ -426,13 +425,15 @@ export {
   type FailSessionWorkBeforeAttemptClaimInput,
   type FailSessionWorkBeforeAttemptClaimResult,
   type InterruptedTurnRetirementProof,
-  type RecoverSessionWorkFailedBeforeAttemptClaimInput,
-  type RecoverSessionWorkFailedBeforeAttemptClaimResult,
   failSessionWorkBeforeAttemptClaim,
   retireInterruptedSessionTurn,
   recordRetiredChildNotice,
-  recoverSessionWorkFailedBeforeAttemptClaim,
 } from "./preclaim-failures";
+export {
+  namingRefusedUpdate,
+  type RefusedSystemUpdate,
+  refusedSystemUpdate,
+} from "./update-refusal";
 export {
   updateSessionTitle,
   updateSessionTitleWithEvent,
@@ -448,18 +449,7 @@ export {
   getSessionQueueMonitoringSummary,
   getSessionQueueSnapshot,
 } from "./queue";
-export {
-  type SessionRecordingState,
-  type SessionRecordingMode,
-  type SessionRecordingCodec,
-  type SessionRecordingRow,
-  insertRecording,
-  updateSessionRecording,
-  deleteRecording,
-  abandonRecordingForTurnAttempt,
-  getSessionRecording,
-  listSessionRecordings,
-} from "./recordings";
+export { deleteRecording } from "./recordings";
 export { retryFailedSessionInTransaction } from "./retry-failed";
 export type { SessionWithoutSkills, SessionSkillsRead } from "./row-types";
 export {
@@ -471,7 +461,6 @@ export {
   type ApprovalRunStateMaterializationLimits,
   type ApprovalRunStateLimitKind,
   ApprovalRunStateLimitExceededError,
-  getLatestRunState,
   saveRunState,
 } from "./run-state";
 export {
@@ -496,10 +485,8 @@ export {
   getSession,
   getSessionToolConfigs,
   getSessionModelGate,
-  countActiveSessionsForWorkspace,
   getSessionCreationExecutionPolicy,
   requireSession,
-  setTemporalWorkflowId,
 } from "./session-reads";
 export {
   parseStoredSessionAgentConfig,
@@ -513,9 +500,6 @@ export {
   type SessionSpawnDenial,
   type NestedAgentDepthDeploymentPolicy,
   getNestedAgentDepthDeploymentPolicy,
-  getSessionSpawnDenial,
-  getSessionSpawnDenialByIdempotencyKey,
-  listSessionSpawnDenials,
 } from "./spawn-depth";
 export {
   type SessionWorkTrigger,
@@ -561,14 +545,10 @@ export {
 } from "./tree-stats";
 export {
   getSessionTurnClaudeProviderAccountAuthoritySnapshot,
-  getSessionParentClaudeProviderAccountAuthority,
   getSessionTurnMcpAccountBindings,
   getSessionTurnConnectionAccountIntent,
-  getSessionParentMcpAccountBindings,
   getSessionTurnXaiProviderAccountAuthoritySnapshot,
   getSessionTurnPersonalConnectionDelegations,
-  getSessionParentPersonalConnectionDelegations,
-  getSessionParentXaiProviderAccountAuthority,
 } from "./turn-accounts";
 export {
   hasPendingSteerForTurn,

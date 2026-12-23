@@ -14,29 +14,27 @@ import {
   type EnabledMcpCapabilityServer,
 } from "@opengeni/db";
 import { CODEX_APPS_MCP_SERVER_ID } from "@opengeni/codex";
+import { buildCapabilityCatalog } from "../src/domain/capabilities/catalog";
 import {
-  buildCapabilityCatalog,
   carriedConnectorCandidateIds,
   settingsWithEnabledCapabilityMcpServers,
   settingsWithEnabledCapabilityMcpServersForTargets,
-} from "../src/domain/capabilities";
+} from "../src/domain/capabilities/runtime-servers";
 import { mcpAccountRouteId } from "../src/domain/mcp-account-bindings";
 import {
   freezeConnectionAccounts,
-  listOwnConnectionMetadata,
   personalWorkspaceOwnerOriginConnections,
 } from "../src/domain/personal-connection-delegations";
+import { listOwnConnectionMetadata } from "../src/domain/own-connection-metadata";
 import {
   listApiIntegrationsWithPersonalExtension,
   personalWorkspaceExtensionMcpServers,
 } from "../src/domain/personal-workspace-connectors";
 import { resolveContinuedConnectionAccounts } from "../src/domain/session-connection-accounts";
 import { getConnectorToolPermissions } from "../src/domain/connector-tool-permissions";
-import {
-  acceptSessionUserMessageWithOutcome,
-  createSessionForRequest,
-  updateSessionToolPolicy,
-} from "../src/domain/sessions";
+import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions/accept-message";
+import { createSessionForRequest } from "../src/domain/sessions/create";
+import { updateSessionToolPolicy } from "../src/domain/sessions/tool-policy";
 import { DEFAULT_FIRST_PARTY_MCP_TOOLS } from "@opengeni/contracts";
 
 // The Personal workspace is an extension of the organization for its one

@@ -5,7 +5,7 @@ import {
   toolPolicyActionName,
   toolReviewContextFromSchema,
 } from "@opengeni/contracts";
-import { isOfficialGmailMcpConfig } from "../gmail-rest-mcp";
+import { isOfficialGmailMcpConfig } from "../gmail-rest-mcp/tools";
 import type { McpAccountParameterChoiceError } from "../mcp-account-parameters";
 import {
   type McpInputExchange,

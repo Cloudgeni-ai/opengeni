@@ -21,7 +21,7 @@ import {
 } from "../../lib/workbench-layout";
 import { AppContext, type AppContextValue } from "../../app-context";
 import { consumeSessionComposerFocusIntent } from "../../lib/session-focus";
-import { isOpenToSideClick } from "./session-list";
+import { isOpenToSideClick } from "./session-list/open-to-side";
 import { PaneDivider, WorkbenchDropZone, useClosePane } from "./workbench-grid";
 
 beforeAll(() => {

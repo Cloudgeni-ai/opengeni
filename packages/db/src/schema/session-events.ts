@@ -59,6 +59,9 @@ export const sessionEventCursors = pgTable(
     // automation it is a run of), set when the cursor is created and copied
     // by a sessions trigger on every change. Never written directly.
     scheduledTaskId: text("scheduled_task_id"),
+    // Migration 2114: every model response up to this event has its ledger
+    // writes (see sessions/model-usage-settlements.ts).
+    usageSettledSequence: integer("usage_settled_sequence").notNull().default(0),
   },
   (table) => ({
     workspaceAccount: foreignKey({

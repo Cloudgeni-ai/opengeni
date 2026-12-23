@@ -5,7 +5,6 @@ import {
   createDb,
   createOrganizationInvitation,
   ensureManagedAccessForUserWithOrganizationMemberships,
-  ensureOrganizationUserSetupIntent,
   listSelfOrganizationMemberships,
   type DbClient,
 } from "@opengeni/db";
@@ -18,7 +17,9 @@ import {
   createManagedAuth,
   MANAGED_AUTH_NEW_SIGNUPS_PAUSED_MESSAGE,
 } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { deriveOrganizationUserSetupToken } from "../src/auth/organization-user-setup";
+import { ensureOrganizationUserSetupIntent } from "../../../packages/db/test/helpers/workspace-rows";
 
 // The launch-load safety switch must refuse every new account while existing
 // humans keep working. Each case runs twice: through the operator runtime
@@ -207,6 +208,8 @@ async function scenario(mode: PauseMode): Promise<{
 }
 
 afterEach(async () => {
+  // Signed-out reset and verification emails send after their answer.
+  await settleDeferredManagedAuthEmails();
   if (shared) await setRuntimeSwitch(true, "test cleanup: reopen sign-ups");
 });
 
@@ -416,6 +419,8 @@ describe("paused new account sign-ups", () => {
           body: JSON.stringify({ email, redirectTo: "http://opengeni.test/reset-password" }),
         });
         expect(resetRequest.status).toBe(200);
+        // The reset email is sent after the answer.
+        await settleDeferredManagedAuthEmails();
         const resetLink = linkIn(
           mail.findLast((message) => message.kind === "password_reset" && message.to === email),
         );
@@ -440,6 +445,7 @@ describe("paused new account sign-ups", () => {
           body: JSON.stringify({ email: unverifiedEmail }),
         });
         expect(resend.status).toBe(200);
+        await settleDeferredManagedAuthEmails();
         const verification = linkIn(
           mail.findLast(
             (message) => message.kind === "email_verification" && message.to === unverifiedEmail,

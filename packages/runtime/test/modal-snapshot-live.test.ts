@@ -14,7 +14,7 @@ import {
   deleteModalCheckpointSnapshot,
   modalSessionMatchesCheckpointProviderBinding,
   resolveModalCheckpointProviderBindingForSession,
-} from "../src/sandbox/providers/modal";
+} from "../src/sandbox/providers/modal/checkpoint-binding";
 import { admitSandboxCreate } from "@opengeni/config";
 
 const TEST_SANDBOX_CREATE_ADMISSION = {

@@ -3,10 +3,8 @@ import {
   controllerStreamRequest,
   parseControllerStreamResponse,
 } from "../src/sandbox/browser-control-stream";
-import {
-  BrowserControlClient,
-  BrowserControlTransportError,
-} from "../src/sandbox/browser-control-client";
+import { BrowserControlClient } from "../src/sandbox/browser-control-client";
+import { BrowserControlTransportError } from "../src/sandbox/browser-control-client/errors";
 
 const token = "synthetic." + "x".repeat(48);
 const frame = (headers: string, body: Uint8Array, exit = "0", marker = "end") =>

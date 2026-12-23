@@ -144,20 +144,12 @@ export {
 } from "./session-stop";
 export { SESSION_STOPPED_REASON, STOP_HOLD_NEW_INTENT_KINDS } from "./session-input-hold";
 export {
-  lockLiveNativeOriginalOriginTx,
-  type ModalNativeLiveOriginScope,
-  type ModalNativeLiveOriginProjection,
-  type ModalNativeLiveOriginResult,
-} from "./modal-native-live-origin";
-export { SubscriptionAccountChangedError } from "./subscription-account-conflict";
-export {
   abandonSubscriptionCapacityWakeDelivery,
   acquireSubscriptionOperationLease,
   acquireSubscriptionTurnLease,
   assertSubscriptionTurnLeaseCurrent,
   assertSubscriptionOperationLeaseCurrent,
   claimSubscriptionCapacityWakeDeliveries,
-  createSubscriptionConnection,
   listSubscriptionConnectionsForPlacement,
   listDueSubscriptionCapacityWaiters,
   markSubscriptionCapacityWakeDelivered,
@@ -195,12 +187,9 @@ export {
 } from "./subscription-core-placement-world";
 export {
   codexSubscriptionAuthorityV2ForAcceptanceInTransaction,
-  codexSubscriptionAuthorityV2ForScheduledTaskInTransaction,
   persistSubscriptionCodexRefresh,
-  persistSubscriptionCodexRefreshWithPlan,
   withSubscriptionCoreCodexRefreshLock,
   withSubscriptionCorePlacementWorld,
-  type SubscriptionCoreCodexRefreshResult,
 } from "./subscription-core-codex-bindings";
 export {
   getScheduledTaskSubscriptionAuthority,
@@ -280,7 +269,6 @@ export {
   listSubscriptionCoreServingConnections,
   subscriptionCoreConnectionAllowlist,
   subscriptionCoreConnectionAllowsModel,
-  subscriptionCoreWorkspaceReady,
   type SubscriptionCoreServingConnection,
 } from "./subscription-core/catalog";
 export { SubscriptionCoreError } from "./subscription-core/errors";
@@ -296,6 +284,14 @@ export * from "./subscription-core-antigravity-oauth";
 // Claude usage, readiness and admission on the core (design 5.3, Claude
 // track C2a); every caller reads the Claude provider route first.
 export * from "./subscription-core-claude-usage";
+export {
+  type SubscriptionCoreClaudeAdmissionCarrier,
+  type SubscriptionCoreClaudeCatalogReadiness,
+  readSubscriptionCoreClaudeCatalogReadiness,
+  subscriptionCoreClaudeAcceptedAuthorityAdmitsOrganization,
+  subscriptionCoreClaudeCustomModelAdmitted,
+  subscriptionCoreClaudeOrganizationModelAdmitted,
+} from "./subscription-core-claude-admission";
 export * from "./subscription-core-claude-reads";
 export * from "./subscription-core-claude-limit-resets";
 // Provider-neutral operations outside chat (media, transcription, realtime,
@@ -341,6 +337,15 @@ export {
 } from "./subscription-core/account-administrator";
 export * from "./subscription-core-xai-compat";
 export * from "./subscription-core-claude-adapter";
+export {
+  SUBSCRIPTION_CORE_CLAUDE_CLAIMABLE_WINDOW_IDS,
+  SUBSCRIPTION_CORE_CLAUDE_RATE_LIMIT_FALLBACK_MS,
+  SUBSCRIPTION_CORE_CLAUDE_UNKNOWN_RESET_MS,
+  SUBSCRIPTION_CORE_CLAUDE_WINDOW_ALIASES,
+  type SubscriptionCoreClaudeCredential,
+  decodeSubscriptionCoreClaudeQuota,
+  subscriptionCoreClaudeProductModelIds,
+} from "./subscription-core-claude-quota";
 export * from "./subscription-core-claude";
 export * from "./subscription-core-claude-compat";
 // Live usage reads outside a workspace pool: an organization administrator's
@@ -407,7 +412,6 @@ export {
   claimScheduledTaskFire,
   ObsoleteScheduledTaskFire,
   markScheduledTaskTemporalSpecSynced,
-  readScheduledTaskClockRevision,
   SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS,
   type ScheduledTaskFireClaim,
 } from "./scheduled-task-fire-state";
@@ -448,7 +452,6 @@ export * from "./site-publishing";
 export { withSiteRuntimeAdmission } from "./site-runtime-admission";
 export * from "./site-platform";
 export * from "./insights-site-usage";
-export * from "./scheduled-slack-bot-messages";
 export * from "./organization-signup-use-cases";
 export * from "./site-sql";
 export * from "./usage-analytics";
@@ -477,6 +480,7 @@ export {
 export { recordNativeDocumentInspection } from "./session-goal-reports";
 export * from "./connect-attempts";
 export * from "./external-identities";
+export * from "./external-membership-operations";
 export * from "./external-identity-links";
 export * from "./connection-setup-authority";
 export * from "./external-link-work";
@@ -556,11 +560,9 @@ export * from "./learning-refusals";
 export * from "./session-tool-results";
 export type { SkillSourceReleaseReceipt } from "./skill-source-release";
 export { SkillSourceRemovalAuthorityError } from "./skill-source-release";
-export * from "./memory-governance";
 export * from "./memory-slack-delivery";
 export * from "./scoped-knowledge";
 export * from "./company-brain";
-export * from "./company-brain-governed-writes";
 export * from "./company-brain-context-selection";
 export * from "./task-notes";
 export * from "./session-share-links";
@@ -577,7 +579,6 @@ export * from "./organization-membership-backfill";
 export * from "./connection-tenancy-backfill";
 export * from "./connection-oauth-client";
 export * from "./generated-images";
-export * from "./model-call-credit-holds";
 export * from "./slack-user-link-access";
 export * from "./slack-routing";
 export * from "./slack-routing-personal-workspace";
@@ -710,7 +711,6 @@ export {
   DATABASE_AUTHENTICATION_MAX_ATTEMPTS,
   DATABASE_CREDENTIAL_LOG_INTERVAL_MS,
   DATABASE_CREDENTIAL_METRICS,
-  DATABASE_CREDENTIAL_STALE_FAILURE_GRACE_MS,
   DATABASE_LOGIN_ATTEMPT,
   databaseCredentialEventAttributes,
   databaseCredentialEventMessage,
@@ -769,7 +769,7 @@ export {
   organizationUsageWindow,
 } from "./organization-usage";
 export { getScheduledTaskRevisionAuthority } from "./scheduled-task-revision-authority";
-export { GOAL_IDLE_BACKOFF_WAKE_REASON } from "./session-control";
+export { GOAL_IDLE_BACKOFF_WAKE_REASON } from "./session-control/wakes";
 export { definitivelyDeletedSessions, isSessionDefinitivelyDeleted } from "./session-deletion";
 export {
   buildCodexTokenResolver,
@@ -901,7 +901,7 @@ export * from "./subscription-core-claude-oauth";
 export {
   setWorkspacePauseTimerInTransaction,
   fireWorkspacePauseTimerInTransaction,
-} from "./session-control";
+} from "./session-control/pause-timer";
 export * from "./feedback";
 export * from "./console";
 export * from "./console-roles";

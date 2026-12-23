@@ -35,7 +35,6 @@ export {
   claimRetainedScreenshotMaintenance,
   promoteRetainedScreenshotMaintenanceCleanup,
   completeRetainedScreenshotMaintenance,
-  getWorkspaceScreenshotQuota,
 } from "./retained-screenshots";
 export {
   createFileUpload,
@@ -46,7 +45,6 @@ export {
   recordFileUploadObjectUploaded,
   getFileUpload,
   completeFileUpload,
-  markFileUploadFailed,
   type FileUploadCleanupClaimResult,
   claimFileUploadCleanup,
   type ExpiredFileUploadCleanupClaim,

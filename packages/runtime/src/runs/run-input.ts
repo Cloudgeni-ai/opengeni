@@ -8,7 +8,7 @@ import {
 } from "@opengeni/contracts";
 import { agentsNeedingGenesisTitleDirective } from "../agent/agent-state";
 import { GENESIS_TITLE_DIRECTIVE } from "../agent/turn-directives";
-import { TURN_OPERATIONAL_NOTICE_PREFIX } from "../context-compaction";
+import { TURN_OPERATIONAL_NOTICE_PREFIX } from "../compaction/constants";
 import { sanitizeHistoryItemsForModel } from "../history-sanitizer";
 import { lazyToolRuntimeForAgent } from "../lazy-tool-transport";
 import type { HistoryWithRepositorySkills } from "../repository-skills-context";

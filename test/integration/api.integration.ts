@@ -12,7 +12,6 @@ import {
   bootstrapWorkspace,
   bindAuthorizedGitHubInstallationRepositories,
   applyGitHubInstallationRepositoryObservation,
-  bindGitHubInstallationRepositories,
   buildConnectionTokenResolver,
   claimCodemodeOperation,
   claimSessionWorkForAttempt,
@@ -98,6 +97,7 @@ import { createAttemptToolEnvironment } from "@opengeni/codemode";
 import { buildTimeline } from "../../packages/react/src/timeline";
 import { createOpenGeniText } from "../../packages/react/src/messages/runtime";
 import { submitTestHumanPrompt } from "./helpers/session-control";
+import { bindGitHubInstallationRepositories } from "../../packages/db/test/helpers/workspace-rows";
 
 async function setSessionStatus(
   db: Database,

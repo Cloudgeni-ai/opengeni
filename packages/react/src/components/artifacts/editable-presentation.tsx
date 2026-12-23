@@ -18,8 +18,8 @@ import {
 } from "@opengeni/sdk/editable-artifacts";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
+import { PresentationProjectionArtifactSurface } from "./presentation-editor";
 import {
-  PresentationProjectionArtifactSurface,
   type PresentationCommit,
   type PresentationCommitHandler,
   type PresentationEditorProjection,
@@ -31,7 +31,7 @@ import {
   type PresentationProjectionRichText,
   type PresentationProjectionTextStyle,
   type PresentationSlideProjection,
-} from "./presentation-editor";
+} from "./presentation-editor/types";
 import { PresentationSlideViewer } from "./presentation-slide-viewer";
 import { cn } from "../../lib/cn";
 import { EditableArtifactDownloadButton, type EditableArtifactDownload } from "./artifact-download";

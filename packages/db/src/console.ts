@@ -153,21 +153,6 @@ export async function listManagedWorkspaceMarkers(
   );
 }
 
-export async function isManagedWorkspace(
-  db: Database,
-  accountId: string,
-  workspaceId: string,
-): Promise<boolean> {
-  const [row] = await withAccountRls(db, accountId, (tx) =>
-    rawRows<{ found: number }>(
-      tx,
-      sql`select 1 as found from organization_managed_workspaces
-        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`,
-    ),
-  );
-  return !!row;
-}
-
 /** Mark a workspace an organization API key created. Never fails the caller's request. */
 export async function markWorkspaceManagedByApiKey(
   db: Database,

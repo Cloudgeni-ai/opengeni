@@ -52,8 +52,8 @@ bun scripts/knowledge-retrieval-eval/run.ts --out results/2026-12-15-baseline
 
 It needs the shared test PostgreSQL that the database tests use
 (`acquireSharedTestDatabase`): Docker, or a prestarted pgvector-enabled server selected
-with `OPENGENI_TEST_PG_NATIVE=1` or `OPENGENI_TEST_PG_URL` (see "Verification" in
-`AGENTS.md`). A run takes about half a minute once the migrated template database
+with `OPENGENI_TEST_PG_NATIVE=1` or `OPENGENI_TEST_PG_URL` (see
+`docs/rules/testing.md`). A run takes about half a minute once the migrated template database
 exists; the first run on a machine builds it first. The eval creates its own database
 and drops it at the end.
 
@@ -164,8 +164,9 @@ What these numbers show about the mechanics:
 
 - For a long document, search usually finds the entry (72%) and returns up to three
   of its matching chunks; the text shown overlaps the answering sentence in 47% of the
-  questions. The model copy keeps the first 200 characters of the best chunk and 120 of
-  each other one, which reach the answering sentence in 6%.
+  questions. The model copy then kept the first 200 characters of the best chunk and 120
+  of each other one, which reach the answering sentence in 6%. The cards now show the
+  first results' best chunks whole: see [Card budgets](#card-budgets).
 - A query with punctuation (a hyphenated name, a question mark, a comma in a number)
   does not get hybrid's word alternatives, so every word must match. Entry recall is
   54% for those against 92% for words-only queries.
@@ -456,6 +457,50 @@ and the complete tool response 2.7%.
 Natural Questions was not run: without embeddings only keyword mode is meaningful, and
 the laptop's disk was too full to save 300,000 passages after the scale tiers.
 
+## Card budgets
+
+How much of a passage the model copy shows is a setting in
+`packages/runtime/src/knowledge-model-projection.ts` (`KNOWLEDGE_CARD_BUDGET`), and
+`card-budget.ts` compares settings without a database or a provider. Save the
+responses of a run, then reproject them once per candidate:
+
+```bash
+bun scripts/knowledge-retrieval-eval/run.ts --limit 10 --save-responses /tmp/synthetic.jsonl
+bun scripts/knowledge-retrieval-eval/beir.ts --dataset fiqa ... --save-responses /tmp/fiqa.jsonl
+bun scripts/knowledge-retrieval-eval/card-budget.ts --responses /tmp/synthetic.jsonl,/tmp/fiqa.jsonl \
+  --base origin/main [--page 5] [--candidate name=passage/snippet/more/response ...]
+```
+
+Each line of a responses file is one search: its complete response and the relevant
+entries it returned (with the expected range and answer for the synthetic corpus).
+A BEIR line also records the embedding size it searched, and the script reports each
+dataset, corpus size, mode and embedding size as its own group, so a query searched at
+three sizes is never counted three times in one row.
+For every candidate the script reports, among the queries whose relevant entry is in
+the first `--page` results, how often the cards show at least half and all of the
+relevant text (the expected range, or the whole BEIR passage), and the size of the
+projected copy in characters and o200k tokens (median, p95, max). `--base` adds the
+projection at a git revision; the complete response is listed for scale.
+
+On 2026-12-22, with the synthetic corpus, deterministic embeddings and the first five
+results (keyword 48, hybrid 37 queries with the entry returned):
+
+| Cards (passage / snippet / more, response budget) | Keyword: half shown | Keyword tokens, median / p95 | Hybrid: half shown | Hybrid tokens, median / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Before (200 / 200 / 120) | 27.1% | 1,127 / 1,301 | 35.1% | 540 / 1,197 |
+| 600 / 200 / 120, no budget | 52.1% | 1,500 / 1,760 | 45.9% | 706 / 1,663 |
+| 1,200 / 200 / 120, 1,200 | 91.7% | 1,378 / 1,558 | 67.6% | 748 / 1,454 |
+| **1,200 / 200 / 120, 2,400 (chosen)** | **91.7%** | **1,577 / 1,762** | **67.6%** | **929 / 1,651** |
+| 1,200 / 200 / 120, no budget | 91.7% | 1,965 / 2,345 | 67.6% | 943 / 2,241 |
+| Complete response | 91.7% | 5,511 / 6,419 | 75.7% | 3,056 / 6,321 |
+
+Showing the whole first passage is what moves coverage; a budget past the first two
+results, longer `more` snippets (300) and longer short snippets (300) added nothing
+here, because the expected entry is usually first. The 2,400 budget leaves room for a
+second-ranked entry. These are 50 questions with deterministic vectors: the choice has
+not been checked on BEIR or with a real embedding model. Saving responses at the next
+staging quality run and scoring them here checks it without loading anything again.
+
 ## Files
 
 - `corpus.ts`: the corpus and the questions. `corpus.test.ts` checks that every range
@@ -463,6 +508,8 @@ the laptop's disk was too full to save 300,000 passages after the scale tiers.
 - `scoring.ts`: pure scoring. `scoring.test.ts` covers it, including a pass through
   the exported model projection.
 - `report.ts`: the Markdown report.
+- `card-budget.ts`: reprojects saved search responses under candidate card budgets
+  and reports coverage next to size (see [Card budgets](#card-budgets)).
 - `indexing.ts`: the indexing loop. It claims one index job at a time and stops the run
   when a job cannot be read, embedded or completed. `indexing.test.ts` covers it with a
   stand-in queue.

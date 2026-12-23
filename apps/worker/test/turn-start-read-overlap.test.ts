@@ -147,9 +147,9 @@ test("runtime preparation joins each read where it was awaited before", () => {
 });
 
 const history = slice(
-  "stream-attempt.ts",
-  "      const workspaceRecoveryNoteRead = getSandboxRecoveryDiscontinuity(",
-  "      const prepared = await turnInput(",
+  "stream-attempt/model-input.ts",
+  "    const workspaceRecoveryNoteRead = getSandboxRecoveryDiscontinuity(",
+  "    const prepared = await turnInput(",
 );
 
 function historyStage(

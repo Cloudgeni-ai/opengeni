@@ -1,6 +1,6 @@
 import type { ChatClient, OpenGeniClient } from "@opengeni/sdk";
 import { ToolDetailsProvider, ToolRowsProvider, type ToolRows } from "./timeline/tool-details";
-import type { ToolDetails } from "./timeline/tool-presentation";
+import type { ToolDetails } from "./timeline/tool-presentation/types";
 import {
   OpenGeniApiContractMismatchError,
   OPENGENI_API_CONTRACT_REVISION,

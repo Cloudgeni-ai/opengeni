@@ -42,44 +42,6 @@ export async function touchEnrollmentLastSeen(
   );
 }
 
-// Record a CLEAN going-offline: the machine announced a typed GoingOffline
-// (user-stop / self-update / host-shutdown). Stamps went_offline_at = now() +
-// the typed reason so the liveness derivation reads the machine OFFLINE
-// immediately (an un-cleared marker beats last_seen aging), for the dashboard AND
-// for anything deciding whether to route work at it. Deliberately does NOT touch
-// last_seen — a shutdown must not look "more recently alive". An unknown enrollment
-// is a no-op (no row → no write).
-export async function setEnrollmentWentOffline(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    enrollmentId: string;
-    reason: string;
-  },
-): Promise<void> {
-  await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) => {
-      await scopedDb
-        .update(schema.enrollments)
-        .set({
-          wentOfflineAt: new Date(),
-          wentOfflineReason: input.reason,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(schema.enrollments.workspaceId, input.workspaceId),
-            eq(schema.enrollments.id, input.enrollmentId),
-            eq(schema.enrollments.status, "active"),
-          ),
-        );
-    },
-  );
-}
-
 /** An authenticated but expired bearer is diagnostic evidence, not live runner
  * authority. Never let an old credential or racing denial mark a healthy/newly
  * enrolled machine offline. Repeated denials do not repeatedly write the row. */

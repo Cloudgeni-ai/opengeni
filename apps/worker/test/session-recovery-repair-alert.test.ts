@@ -5,7 +5,7 @@ import {
   SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS,
   SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS,
 } from "@opengeni/db";
-import { SESSION_RECOVERY_MONITOR_INTERVAL_MS } from "../src/observability-metrics";
+import { SESSION_RECOVERY_MONITOR_INTERVAL_MS } from "../src/observability-metrics/session-recovery";
 
 async function source(path: string): Promise<string> {
   return await readFile(new URL(path, import.meta.url), "utf8");

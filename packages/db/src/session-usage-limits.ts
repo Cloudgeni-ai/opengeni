@@ -17,7 +17,7 @@ import {
 } from "./database";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 
 /**
  * Per-task (root session) API-equivalent usage limits.
@@ -177,12 +177,6 @@ function projectSessionUsageLimitWindow(raw: unknown): Pick<SessionUsageLimit, "
       resetsAt: value.resetsAt,
     },
   };
-}
-
-/** Diagnostic-only count of rejected conflicting receipts (never in the public projection). */
-export function sessionUsageLimitConflictCount(raw: unknown): number {
-  const value = (raw as RawState | null)?.conflicts;
-  return typeof value === "number" && Number.isSafeInteger(value) ? value : 0;
 }
 
 async function runCommand(

@@ -2,7 +2,7 @@ import { CheckIcon, CopyIcon } from "lucide-react";
 import { memo, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { cn } from "../lib/cn";
 import { copyTextToClipboard } from "../lib/clipboard";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
+import { TooltipButton } from "./tooltip-button";
 import { useOpenGeniText } from "../messages/runtime";
 
 const COPIED_MS = 1600;
@@ -23,8 +23,7 @@ export type CopyButtonProps = {
 /**
  * Ghost icon copy control — no chrome box, no "Copy code" label.
  * Copy → check flash. Hover-reveal via `group/copy` on a parent.
- * Keep unchanged controls out of parent message rerenders: mounting history
- * already has to commit each new tooltip, without redoing the retained suffix.
+ * Memoized, so a message that renders again leaves its unchanged controls alone.
  */
 export const CopyButton = memo(function CopyButton({
   text,
@@ -82,41 +81,36 @@ export const CopyButton = memo(function CopyButton({
   const tip = copied ? t("copyButton.copied") : label;
 
   return (
-    <Tooltip
+    <TooltipButton
+      tip={tip}
+      side="top"
       open={copied ? true : tipOpen}
       onOpenChange={(next) => {
         if (!copied) {
           setTipOpen(next);
         }
       }}
+      data-og-copy=""
+      data-state={copied ? "copied" : "idle"}
+      aria-label={tip}
+      onClick={onClick}
+      className={cn(
+        "inline-flex size-7 shrink-0 items-center justify-center rounded-og-sm pointer-coarse:size-11",
+        "text-og-fg-subtle transition-[opacity,color,background-color] duration-150",
+        "hover:bg-og-surface-2/80 hover:text-og-fg",
+        "focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
+        reveal === "group-hover" &&
+          "opacity-0 group-hover/copy:opacity-100 group-focus-within/copy:opacity-100 pointer-coarse:opacity-70",
+        copied && "opacity-100 text-og-accent",
+        className,
+      )}
     >
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          data-og-copy=""
-          data-state={copied ? "copied" : "idle"}
-          aria-label={tip}
-          onClick={onClick}
-          className={cn(
-            "inline-flex size-7 shrink-0 items-center justify-center rounded-og-sm pointer-coarse:size-11",
-            "text-og-fg-subtle transition-[opacity,color,background-color] duration-150",
-            "hover:bg-og-surface-2/80 hover:text-og-fg",
-            "focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
-            reveal === "group-hover" &&
-              "opacity-0 group-hover/copy:opacity-100 group-focus-within/copy:opacity-100 pointer-coarse:opacity-70",
-            copied && "opacity-100 text-og-accent",
-            className,
-          )}
-        >
-          {copied ? (
-            <CheckIcon className="size-3.5" aria-hidden />
-          ) : (
-            <CopyIcon className="size-3.5" aria-hidden />
-          )}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="top">{tip}</TooltipContent>
-    </Tooltip>
+      {copied ? (
+        <CheckIcon className="size-3.5" aria-hidden />
+      ) : (
+        <CopyIcon className="size-3.5" aria-hidden />
+      )}
+    </TooltipButton>
   );
 });
 

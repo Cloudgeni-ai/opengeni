@@ -7,7 +7,7 @@ import {
 import { OpenGeniApiError, type ClaudeSubscriptionOAuthStartResponse } from "@opengeni/sdk";
 import { useEffect, useId, useRef, useState } from "react";
 import { LoaderCircleIcon } from "lucide-react";
-import type { ProviderConnectionView } from "../ai-gateway-connection";
+import type { ProviderConnectionView } from "../ai-gateway-connection/providers";
 import { Button } from "@opengeni/react/ui/button";
 import { apiErrorDetails, userErrorTextWithoutReference } from "@opengeni/react/ui/api-error";
 import { ErrorMessage, type ErrorDetail } from "@opengeni/react/ui/error-message";

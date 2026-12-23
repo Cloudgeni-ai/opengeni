@@ -157,11 +157,11 @@ describe("workspace provider import guard", () => {
 describe("workspace and organization MCP route guard", () => {
   const organizationMcpPath = ["/v1", "mcp"].join("/");
   const organizationSurfaces = [
-    "apps/api/src/mcp-oauth.ts",
+    "apps/api/src/http/oauth-paths.ts",
     "apps/api/src/organization-mcp.ts",
     "apps/api/test/organization-mcp-e2e.test.ts",
     "apps/api/test/personal-api-keys.test.ts",
-    "apps/web/src/App.tsx",
+    "apps/web/src/app-routes/public.tsx",
     "apps/web/src/components/organization-access/organization-connected-agents.tsx",
     "apps/web/src/dev/ui-kit/sections/page-connected-agents.tsx",
     "packages/sdk/src/client/organization-connectors.ts",
@@ -269,7 +269,9 @@ describe("workspace and organization MCP route guard", () => {
     "github/app",
     "github/repositories",
   ])("still rejects every other deleted operational route in organization code: %s", (path) => {
-    expect(routeFindings("apps/api/src/mcp-oauth.ts", `app.get("/v1/${path}");`)).toHaveLength(1);
+    expect(
+      routeFindings("apps/api/src/http/oauth-paths.ts", `app.get("/v1/${path}");`),
+    ).toHaveLength(1);
   });
 
   test("does not mistake organization sign-in request routes for MCP gateway defaults", () => {

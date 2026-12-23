@@ -11,7 +11,11 @@ import {
   organizationCompatibleProviderId,
   organizationDirectModelIdPrefix,
 } from "@opengeni/config";
-import { ModelConnectionAccessPolicy, ModelConnectionAccessResponse } from "@opengeni/contracts";
+import {
+  ModelConnectionAccessPolicy,
+  ModelConnectionAccessResponse,
+  type AccessGrant,
+} from "@opengeni/contracts";
 import {
   requireAccessGrant,
   resolveWorkspaceCatalogSettings,
@@ -51,6 +55,7 @@ import {
   requireOrganizationSubscriptionAdministrator,
   requireOrganizationSubscriptionMutationOrigin,
 } from "./codex/authority";
+import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parsePathParam } from "../http/path-identifier";
 import { parseRequestBody } from "../http/request-body";
@@ -95,7 +100,13 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
     async function target(
       c: Context,
       mutate: boolean,
-    ): Promise<{ connection: ModelConnectionTarget; core: boolean; person: boolean }> {
+    ): Promise<{
+      connection: ModelConnectionTarget;
+      core: boolean;
+      person: boolean;
+      /** The workspace route's grant; the organization route authenticates without one. */
+      grant: AccessGrant | null;
+    }> {
       const kind = parsePathParam(c, "kind", Kind);
       if (kind === "claude_subscription" && !deps.settings.claudeSubscriptionEnabled)
         throw new HTTPException(404, { message: "Claude subscriptions are not enabled" });
@@ -133,6 +144,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
           },
           core: onSubscriptionCore(kind),
           person: human.accountAdministrator !== true,
+          grant: null,
         };
       }
       // Workspace OpenAI and Azure OpenAI connections are exact direct
@@ -173,6 +185,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
             ? sharedCore
             : onSubscriptionCore(kind),
         person: true,
+        grant,
       };
     }
     app.get(path, async (c) => {
@@ -346,7 +359,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
     });
     app.put(path, async (c) => {
       // Access of a provider on the shared core lives there; the frozen legacy row is never written.
-      const { connection, core } = await target(c, true);
+      const { connection, core, grant } = await target(c, true);
       const parsed = parseRequestBody(
         ModelConnectionAccessPolicy,
         await c.req.json().catch(() => null),
@@ -381,7 +394,9 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
       let updated;
       try {
         updated = core
-          ? await updateSubscriptionCoreProviderModelConnectionAccess(deps.db, connection, policy)
+          ? await updateSubscriptionCoreProviderModelConnectionAccess(deps.db, connection, policy, {
+              audit: disconnectAuditActor(c, { subjectId: connection.subjectId, grant }),
+            })
           : await updateModelConnectionAccess(deps.db, connection, policy);
       } catch (error) {
         if (error instanceof ModelConnectionWorkspaceNotInOrganizationError)
@@ -425,15 +440,16 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
       // A workspace another workspace's own subscription account serves can
       // stop using it here; only its owner changes it otherwise (D-52).
       app.delete(path, async (c) => {
-        const { connection, core } = await target(c, true);
+        const { connection, core, grant } = await target(c, true);
         if (!core || connection.workspaceId === null)
           throw new HTTPException(404, { message: "Connection not found" });
         let removed;
         try {
-          removed = await removeSubscriptionCoreProviderModelConnectionFromWorkspace(deps.db, {
-            ...connection,
-            workspaceId: connection.workspaceId,
-          });
+          removed = await removeSubscriptionCoreProviderModelConnectionFromWorkspace(
+            deps.db,
+            { ...connection, workspaceId: connection.workspaceId },
+            { audit: disconnectAuditActor(c, { subjectId: connection.subjectId, grant }) },
+          );
         } catch (error) {
           if (error instanceof ModelConnectionAccessForbiddenError)
             throw new HTTPException(403, { message: error.message, cause: error });

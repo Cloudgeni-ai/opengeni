@@ -37,7 +37,8 @@ import type { EmbeddedSessionMcpApprovalPolicyClientLike } from "../src/client";
 import { OpenGeniApiError, OpenGeniClient } from "@opengeni/sdk";
 import { useAvailableModels, useWorkspaceModelCatalog } from "../src/hooks/use-available-models";
 import { useBillingUsage } from "../src/hooks/use-billing-usage";
-import { FILE_ONLY_MESSAGE_TEXT, useComposer } from "../src/hooks/use-composer";
+import { FILE_ONLY_MESSAGE_TEXT } from "../src/hooks/use-composer/send-input";
+import { useComposer } from "../src/hooks/use-composer";
 import { useGoal } from "../src/hooks/use-goal";
 import { useLastStartedTurnPolicy } from "../src/hooks/use-last-started-turn-policy";
 
@@ -5954,6 +5955,12 @@ describe("useComposer durable draft and control binding", () => {
   });
 });
 
+/** Waits in real time until `reached`, for at most three seconds. The assertion
+ * after it says what is missing. */
+async function until(reached: () => boolean): Promise<void> {
+  for (let i = 0; i < 300 && !reached(); i++) await Bun.sleep(10);
+}
+
 describe("session hook concurrent target ownership", () => {
   test("a suspended target transition leaves the committed session fully interactive", async () => {
     // Preserve the native React scheduling window this test observes.
@@ -6038,17 +6045,19 @@ describe("session hook concurrent target ownership", () => {
           </Suspense>,
         );
       });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await until(
+        () => committed?.composer.value === "A draft" && committed.queue.queue.length > 0,
+      );
       expect(committed?.composer.value).toBe("A draft");
       expect(committed?.queue.queue.map((item) => item.prompt)).toEqual(["A queue item"]);
 
       startTransition(() => setTarget(sessionB));
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await until(() => renderedSessionB);
       expect(renderedSessionB).toBe(true);
       expect(container.textContent).toBe("A draft|A queue item");
 
       committed?.composer.setValue("A edited while B waits");
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(() => committed?.composer.value === "A edited while B waits");
       await committed?.queue.removeTurn(turn.id);
       await committed?.control.pause();
 
@@ -6078,7 +6087,7 @@ describe("session hook concurrent target ownership", () => {
       sourceTurnVersion: null,
       updatedAt: new Date().toISOString(),
     };
-    let resolveA!: (draft: ComposerDraft) => void;
+    let resolveA: ((draft: ComposerDraft) => void) | undefined;
     const client = fakeClient({
       getComposerDraft: async (_workspaceId, sessionId) => {
         if (sessionId !== sessionA) throw new Error("uncommitted B must not read");
@@ -6123,12 +6132,14 @@ describe("session hook concurrent target ownership", () => {
           </Suspense>,
         );
       });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await until(() => resolveA !== undefined);
       startTransition(() => setTarget(sessionB));
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await until(() => renderedB);
       expect(renderedB).toBe(true);
 
-      resolveA(draftA);
+      resolveA!(draftA);
+      await until(() => applied.length > 0);
+      // Time for a second, wrong one to arrive.
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(applied).toEqual([`${sessionA}:A draft`]);
     } finally {

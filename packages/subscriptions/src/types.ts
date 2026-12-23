@@ -356,20 +356,6 @@ export type PlacementSwitch =
   | "failover_cross_provider"
   | "return_to_preferred";
 
-/**
- * Reasons carried by `subscription.account.switched` (design 6.2). Placement
- * produces the switching subset of `PlacementSwitch`; `explicit_choice` comes
- * from a person changing the binding and `revoked` from lease renewal.
- */
-export type AccountSwitchReason =
-  | "initial"
-  | "reselected_cold"
-  | "failover_same_provider"
-  | "failover_cross_provider"
-  | "return_to_preferred"
-  | "explicit_choice"
-  | "revoked";
-
 export type WaitReason =
   | "pinned_account_unavailable"
   /** Allocation was explicitly switched off; a person must enable it or change the pin. */

@@ -104,13 +104,13 @@ These run inside or around the worker's `runAgentTurn` activity and the session 
 - **Claude and SuperGrok** freeze an opaque pool snapshot (`{scope: workspace | organization}` or `{scope: user, authorityGeneration}`) on every accepted row: `session_turns`, `sessions.initial_*`, `scheduled_tasks`, `session_system_updates`, `session_system_update_outbox` (Part 4, §4.2.2). The user-scope subject is not in the snapshot; it comes from `initiating_human_subject_id` (`packages/db/src/accepted-subscription-authority.ts:13` `subscriptionExecutionAuthorityFromTurn`).
 - The live resolver used at acceptance is `resolveSubscriptionProviderAccountAuthoritySnapshotForAcceptanceInTransaction` ([packages/db/src/subscription-account-repository.ts:775](https://github.com/Cloudgeni-ai/opengeni/blob/0d7075e46d7367331b799679ff73f195eb0b36f8/packages/db/src/subscription-account-repository.ts#L775)). Order: the caller's personal pool if its rotation row has an active pointer to an active user credential; else, if **no** workspace-scoped credential row exists and the org pool has an active pointer, `organization`; else `workspace`. A personal pool therefore wins automatically, and any workspace-owned row (any status) hides the organization pool.
 - **Codex** freezes nothing at acceptance. Its source and policy (`CodexCredentialPolicySnapshotV1`: source, active pointer, rotation, pin, last account) are written into `session_turns.metadata` at the turn's first lease and reused on recovery (`packages/db/src/index.ts:26291-26310` inside `acquireCodexCredentialLease`; sidecar `codex_turn_source_bindings`, migration 0492).
-- Many writers fall back to the **workspace** snapshot when no authority is supplied: `createScheduledTask` (`packages/db/src/index.ts:17747`), `createSessionInTransaction` for non-subject creators (`:34654`), `materializeGoalContinuation` with no causal turn (`:69781`), `enqueueSessionTurn` (`:70904`), the compaction turn in `claimSessionWorkForAttempt` (`:74039`), `settleSessionInputWaitInActivity` (`:77008`), `addSessionSystemUpdateWithSourceMutation` (`:84396`), `backgroundCommandTerminalMutation` (`:84969`). The read helpers `getAcceptedSubscriptionTurnAuthority`, `getAcceptedSubscriptionTaskAuthority` and `getAcceptedSubscriptionParentAuthority` also return workspace when the row is missing or not visible (`accepted-subscription-authority.ts:64`, `:102`, `:124`), so an RLS miss becomes a silent scope change rather than an error.
+- Many writers fall back to the **workspace** snapshot when no authority is supplied: `createScheduledTask` (`packages/db/src/index.ts:17747`), `createSessionInTransaction` for non-subject creators (`:34654`), `materializeGoalContinuation` with no causal turn (`:69781`), `enqueueSessionTurn` (`:70904`), the compaction turn in `claimSessionWorkForAttempt` (`:74039`), `settleSessionInputWaitInActivity` (`:77008`), `addSessionSystemUpdateWithSourceMutation` (`:84396`), `backgroundCommandTerminalMutation` (`:84969`). The read helpers `getAcceptedSubscriptionTurnAuthority`, `getAcceptedSubscriptionTaskAuthority` and the since removed `getAcceptedSubscriptionParentAuthority` also return workspace when the row is missing or not visible (`accepted-subscription-authority.ts:64`, `:102`, `:124`), so an RLS miss becomes a silent scope change rather than an error.
 
 #### EP-T01 — Turn claim: model policy, provider identification, run admission
 - Consumer: every turn (chat, API, schedule, child, goal continuation, agent update, compaction). Providers: all three.
 - Refs: `claim.ts:400-442` (`settingsForAcceptedSubscriptionTurn`, `assertTurnExecutionPolicyMatchesConfigV1`, `assertSessionAllowsProductModel` at `:434`, `turnExecutionPolicyBillingIdentity` sets `isCodexTurn`/`isXaiTurn` at `:440-441`; `isClaudeTurn` from provider kind `claude-subscription-workspace|organization` at `:442`); `ensureRunAllowed` (`claim.ts:485`, billing bypass via `packages/core/src/billing/limits.ts:65` `modelFundingForAdmission`, see EP-N19).
 - Authority/pool: none chosen here; the provider is fixed by the accepted turn execution policy. Claude has two registry provider kinds keyed by pool scope (`packages/config/src/index.ts:2657-2659`), so a Claude model id encodes workspace versus organization billing labels (`packages/config/src/index.ts:7466-7480` legacy accounting exception).
-- Failure: a non-Codex model on a `remote_v2` session throws `CodexCompactionV2ProviderLockedError` (`packages/core/src/domain/sessions.ts:1701`).
+- Failure: a non-Codex model on a `remote_v2` session throws `CodexCompactionV2ProviderLockedError` (`packages/core/src/domain/sessions/`).
 - Gaps: provider is decided before any account is looked at; there is no failover target list. Bypass: no.
 
 #### EP-T02 — Codex turn capacity phase (select, pin, lease)
@@ -185,7 +185,7 @@ These run inside or around the worker's `runAgentTurn` activity and the session 
 - Status: goal paused with a blocked reason.
 
 #### EP-T13 — Child agents and parent wakes
-- Refs: `packages/core/src/domain/sessions.ts:2778-2795` (child snapshot copied from the calling turn when created by an agent); `packages/db/src/child-outbox-authority.ts:8` `parentOutboxAuthorityTx` (child notices carry the parent turn's snapshots, workspace fallback when no parent turn); `apps/worker/src/activities/parent-wake.ts:87-119` (`getSessionParentXaiProviderAccountAuthority`, `getSessionParentClaudeProviderAccountAuthority`, which return workspace if the child row is not visible).
+- Refs: `packages/core/src/domain/sessions/` (child snapshot copied from the calling turn when created by an agent); `packages/db/src/child-outbox-authority.ts:8` `parentOutboxAuthorityTx` (child notices carry the parent turn's snapshots, workspace fallback when no parent turn); `apps/worker/src/activities/parent-wake.ts:87-119` (`getSessionParentXaiProviderAccountAuthority`, `getSessionParentClaudeProviderAccountAuthority`, both since removed, which return workspace if the child row is not visible).
 - Gaps: children have no API-side subscription usability check (EP-S19). Codex children pick their pool live at first lease. Session account stickiness across parent and child does not exist for any provider.
 
 #### EP-T14 — Agent messages, steer and batched internal updates
@@ -193,7 +193,7 @@ These run inside or around the worker's `runAgentTurn` activity and the session 
 - Gaps: receiver-owned batches do not compare provider snapshots (EP-S22); Codex carries nothing.
 
 #### EP-T15 — Scheduled tasks
-- Refs: create `packages/core/src/domain/scheduled-tasks.ts:525-550` (agent creator → creating turn snapshot; human → live resolver); fire `apps/worker/src/activities/scheduled-tasks.ts:945-1020` (reads the task's frozen snapshots, validates the user-scope subject: SuperGrok from `task.createdBy`, Claude from `task.ownerSubjectId`), then passes them to session create (`:1416`) or system updates (`:1716`, `:1848`); Codex compaction mode frozen per generated session (`:758-774`).
+- Refs: create `packages/core/src/domain/scheduled-tasks/` (agent creator → creating turn snapshot; human → live resolver); fire `apps/worker/src/activities/scheduled-tasks/` (reads the task's frozen snapshots, validates the user-scope subject: SuperGrok from `task.createdBy`, Claude from `task.ownerSubjectId`), then passes them to session create (`:1416`) or system updates (`:1716`, `:1848`); Codex compaction mode frozen per generated session (`:758-774`).
 - Gaps: no Codex authority on schedules; SuperGrok and Claude resolve the responsible person from different fields (EP-N27).
 
 #### EP-T16 — Context compaction (portable and Codex remote_v2)
@@ -230,7 +230,7 @@ Scope: every place outside the chat-turn path (`apps/worker/src/activities/agent
 
 ##### EP-N01 — Transcription service: provider selection and fallback
 - Consumer: voice input (one-shot and resumable recordings). Providers: Codex, SuperGrok (plus deployment-funded OpenAI/Azure, not subscriptions). No Claude.
-- Update: providers now come from the shared speech-to-text deployment (`packages/core/src/transcription-service/deployment.ts` `createSpeechToTextDeployment`), which meeting recordings also use, so the Codex and SuperGrok providers transcribe meetings too (worker `apps/worker/src/activities/recordings.ts`, one request per speaker span with a `${versionId}:${track}:${index}` request id). Line references below predate that change.
+- Update: providers now come from the shared speech-to-text deployment (`packages/core/src/transcription-service/deployment.ts` `createSpeechToTextDeployment`), which meeting recordings also use, so the Codex and SuperGrok providers transcribe meetings too (worker `apps/worker/src/activities/recordings/`, one request per speaker span with a `${versionId}:${track}:${index}` request id). Line references below predate that change.
 - Refs: `packages/core/src/transcription-service/service.ts:29` `createTranscriptionService`; `:416` `orderedProviders`; `:434` `firstAvailable`; `:231` exact `providerId` path; `:327-343` fallback on `fallbackSafe`; registry `packages/config/src/index.ts:1909` `resolveVoiceInputProviderRegistry` (allowed ids: `openai`, `azure-openai`, `azure-mai`, `codex-subscription`, `supergrok-subscription`, `:1966-1972`).
 - Authority/pool: none at this layer; each provider's `available(context)` decides (live lookups, see N02/N03).
 - DB subject / private session: passes `workspaceId`, `subjectId`, `accountId` (Opengeni billing account) through; not session-bound.
@@ -259,7 +259,7 @@ Scope: every place outside the chat-turn path (`apps/worker/src/activities/agent
 - Gaps: per-request shard means no stickiness; a dead credential stays `active` and keeps being selected. Uses shared selection but **bypasses the lease**.
 
 ##### EP-N04 — Transcription HTTP routes (one-shot)
-- Refs: `apps/api/src/routes/transcriptions.ts:20` POST `/transcriptions` (grant `sessions:create`, `requestId` from `x-opengeni-correlation-id` `:59`). Dictation recordings are transcribed by the recordings worker (`apps/worker/src/activities/recordings.ts`).
+- Refs: `apps/api/src/routes/transcriptions.ts:20` POST `/transcriptions` (grant `sessions:create`, `requestId` from `x-opengeni-correlation-id` `:59`). Dictation recordings are transcribed by the recordings worker (`apps/worker/src/activities/recordings/`).
 - Authority: request grant (`grant.subjectId`); recordings carry a durable `authority` (subject, attribution).
 - Pin: the **provider** (not account) is durably pinned per recording segment; the account is reselected on every attempt.
 - Durable wait/recovery: dictation recordings are durable recordings; retries re-run selection.
@@ -337,8 +337,8 @@ Scope: every place outside the chat-turn path (`apps/worker/src/activities/agent
 - Subject: `grant.subjectId` is recorded but the credential is workspace-designated; private-session not applicable.
 
 ##### EP-N16 — Turn-time Codex Apps registration and auth
-- Refs: `apps/worker/src/activities/agent-turn/claim.ts:371` `resolveCodexAppsCredentialIdForRun` (`packages/core/src/domain/capabilities.ts:991`: designation + active credential + owner still has `connections:write`; **does not check the workspace Codex source**); `apps/worker/src/activities/agent-turn/tool-environment.ts:561-583` same resolver pattern as N15; `packages/runtime/src/index.ts:7311` `codexAppsAuthFetch`.
-- Failure classification (verified in code): any error from `withAuthorization` — designation revoked (`CodexAppsAuthorizationRevokedError`, `packages/db/src/index.ts:24750`), credential outside the effective model pool, or a real refresh failure — is published as `reason: "refresh_failed"` (`runtime/src/index.ts:7325-7328`). 401 → `expired`, 403 → `insufficient_scope` (`:7342-7347`). Missing designation → `missing_connection`.
+- Refs: `apps/worker/src/activities/agent-turn/claim.ts:371` `resolveCodexAppsCredentialIdForRun` (`packages/core/src/domain/capabilities/codex-apps.ts`: designation + active credential + owner still has `connections:write`; **does not check the workspace Codex source**); `apps/worker/src/activities/agent-turn/tool-environment/` same resolver pattern as N15; `packages/runtime/src/index.ts:7311` `codexAppsAuthFetch`.
+- Failure classification (verified in code): any error from `withAuthorization` — designation revoked (then `CodexAppsAuthorizationRevokedError`, since removed), credential outside the effective model pool, or a real refresh failure — is published as `reason: "refresh_failed"` (`runtime/src/index.ts:7325-7328`). 401 → `expired`, 403 → `insufficient_scope` (`:7342-7347`). Missing designation → `missing_connection`.
 - Verified mechanism: `buildCodexTokenResolver` without authority → `loadCodexCredentialForRun` → `effectiveCodexCredentialPoolCondition`. If the workspace Codex source is `organization` or `disabled`, the designated workspace-owned Apps credential is outside the condition → `CodexReloginRequired("No Codex subscription is connected…")` → shown as `refresh_failed`. It goes through model **pool membership**, not through allocator selection/lease. A relogin during an Apps refresh also stamps `needs_relogin` on the shared model credential.
 - Durable wait: none. User sees: tool auth-needed card for `codex_apps`.
 
@@ -369,7 +369,7 @@ Scope: every place outside the chat-turn path (`apps/worker/src/activities/agent
 #### Quota observers and refreshers outside turns
 
 ##### EP-N21 — Codex usage/overview routes
-- Refs: `apps/api/src/routes/codex.ts:1740` GET `/codex/usage` (active account), `:1756` GET `/codex/accounts/:id/usage`, `:1776` POST `/codex/usage/refresh` (all accounts, concurrency 4), `:1819` GET `/codex/overview` (usage + reset details); `packages/db/src/index.ts:88453` `fetchCodexUsageForAccount` (→ `codex-token-resolver.ts` usage path), `:88497` `fetchCodexRateLimitResetCreditsForAccount`.
+- Refs: `apps/api/src/routes/codex.ts:1740` GET `/codex/usage` (active account), `:1756` GET `/codex/accounts/:id/usage`, `:1776` POST `/codex/usage/refresh` (all accounts, concurrency 4), `:1819` GET `/codex/overview` (usage + reset details); `packages/db/src/index.ts:88453` `fetchCodexUsageForAccount` (→ `codex-token-resolver.ts` usage path), `:88497` `fetchCodexRateLimitResetCreditsForAccount` (since removed).
 - Authority: grant `workspace:read`; workspace RLS (no subject). Explicit credential ids from `listCodexAccountStatuses`.
 - Side effects: may refresh tokens (and stamp `needs_relogin`), writes usage cache and can clear quota cooldowns; signals pending capacity wake targets (`signalPendingCodexCapacityTargets`). No lease.
 - Gap: whether a workspace reader can trigger refresh of another member's `user`-scope Codex account depends on RLS for `codex_subscription_credentials` under `withWorkspaceRls` — **uncertain** (not verified in SQL policies).
@@ -397,7 +397,7 @@ Scope: every place outside the chat-turn path (`apps/worker/src/activities/agent
 - Behaviour: metadata-only; xAI/Claude use the frozen snapshot when supplied, else the subject's live pool; Codex is workspace-level only.
 
 ##### EP-N27 — Scheduled-task and parent-wake authority re-establishment
-- Refs: `apps/worker/src/activities/scheduled-tasks.ts:945-1020` (frozen xAI and Claude snapshots per task; xAI causal human = `task.createdBy.subjectId`, Claude = `task.ownerSubjectId`; refuses mismatches); `apps/worker/src/activities/parent-wake.ts:87-119` (parent session's xAI/Claude authority carried to the wake).
+- Refs: `apps/worker/src/activities/scheduled-tasks/` (frozen xAI and Claude snapshots per task; xAI causal human = `task.createdBy.subjectId`, Claude = `task.ownerSubjectId`; refuses mismatches); `apps/worker/src/activities/parent-wake.ts:87-119` (parent session's xAI/Claude authority carried to the wake).
 - Asymmetry: no frozen Codex authority on schedules (Codex follows the live workspace source). There is **no scheduled token-refresh or quota-polling job** for any provider (no subscription references in `apps/worker/src/workflows/*` except Codex capacity wait).
 
 ##### EP-N28 — Codex fleet shadow telemetry
@@ -610,7 +610,7 @@ Background facts:
 - Subject for user-scope: `subscriptionExecutionAuthorityFromTurn` (`packages/db/src/accepted-subscription-authority.ts:13`) uses `initiatingHumanSubjectId` or the subject initiator; throws if a user-scope turn lost it.
 
 ##### EP-S18 — Top-level session create: default model + admission + initial snapshot
-- Consumer: API/Slack/MCP session create → `createSessionForRequestInFileScope` (`packages/core/src/domain/sessions.ts:2415`).
+- Consumer: API/Slack/MCP session create → `createSessionForRequestInFileScope` (`packages/core/src/domain/sessions/`).
 - Default model: `resolveDefaultSessionModel` (`packages/core/src/default-session-model.ts:558`) when no model and no parent (`sessions.ts:2711-2722`): saved default → selectable subscription model → credits → deployment default (`selectDefaultSessionModel`, `default-session-model.ts:194`).
 - Admission: `assertWorkspaceModelPolicyAllows` then, for fresh top-level creates only, `resolveCallerWorkspaceModelSelections` + `admissibleWorkspaceModel` → 422 "model is not selectable" (`sessions.ts:3119-3140`). This is the only API-side check that a subscription pool is "active" for the model.
 - What "selectable" means per provider (`loadWorkspaceModelSelectionInput`, `default-session-model.ts:415`):
@@ -662,15 +662,15 @@ Background facts:
 - Pattern: every path silently falls back to **workspace** when no causal authority is found. For a session that ran on organization or personal pools this is a scope change, not a failure.
 
 ##### EP-S24 — Scheduled tasks
-- Create: `createValidatedScheduledTask` (`packages/core/src/domain/scheduled-tasks.ts:271`, snapshot at `:525-548`): agent creator → copy from the creating turn; human → live acceptance snapshot. Only a custom-model commit guard runs (`workspaceCustomModelCommitGuard`, `:181`); no subscription usability check.
+- Create: `createValidatedScheduledTask` (`packages/core/src/domain/scheduled-tasks/agent.ts`, snapshot at `:525-548`): agent creator → copy from the creating turn; human → live acceptance snapshot. Only a custom-model commit guard runs (`workspaceCustomModelCommitGuard`, `:181`); no subscription usability check.
 - Update: `validatedScheduledTaskUpdate` (`:1232`) refuses a material change to a **user-scoped xAI** task by another human (`:1735-1749`). **No equivalent Claude check.**
-- Occurrence default model: `resolveScheduledTaskDefaultModel` (`default-session-model.ts:586`) under the task owner + frozen snapshots; worker caller `apps/worker/src/activities/scheduled-tasks.ts:556`.
+- Occurrence default model: `resolveScheduledTaskDefaultModel` (`default-session-model.ts:586`) under the task owner + frozen snapshots; worker caller `apps/worker/src/activities/scheduled-tasks/`.
 - Codex: nothing frozen on the task.
 
 ##### EP-S25 — Model availability surfaces
 - GET `/v1/config/client` (`apps/api/src/app.ts:1269`, selections at `:1326`): `resolveCallerWorkspaceModelSelections(..., observeAvailability: true)` under the caller's grant.
 - GET `/v1/workspaces/:id/model-catalog` (`apps/api/src/routes/workspaces.ts:553`): **re-implements** the same inputs inline instead of calling `loadWorkspaceModelSelectionInput` (`workspaces.ts:566-630`). Bypasses shared logic; drift risk.
-- Agent `list_models` tool: `createListModelsAttemptToolDefinition` (`apps/worker/src/activities/agent-turn/tool-environment.ts:935-951`) uses `loadWorkspaceModelSelectionInput` with the **turn's frozen** xAI/Claude snapshots and the turn's initiating human; Codex availability is live per workspace.
+- Agent `list_models` tool: `createListModelsAttemptToolDefinition` (`apps/worker/src/activities/agent-turn/tool-environment/`) uses `loadWorkspaceModelSelectionInput` with the **turn's frozen** xAI/Claude snapshots and the turn's initiating human; Codex availability is live per workspace.
 - Codex catalog via `/codex/status` (EP-S03) and SuperGrok via `/supergrok/status` (EP-S15); Claude has none.
 
 ---
@@ -846,7 +846,7 @@ Sources compared:
 
 Flags: **CONTRADICTION** = the doc says one thing and the code does another. **TARGET-CONFLICT** = current behaviour conflicts with the agreed target model. **uncertain** = not fully confirmed; reason given.
 
-Abbreviations: `db` = `packages/db/src/index.ts`; `rot.ts` = the removed legacy Codex rotation module; `cap.ts` = `apps/worker/src/activities/codex-capacity.ts`; `turncap.ts` = `apps/worker/src/activities/agent-turn/codex-capacity.ts`; `fs.ts` = `apps/worker/src/activities/agent-turn/failure-settlement.ts`.
+Abbreviations: `db` = `packages/db/src/index.ts`; `rot.ts` = the removed legacy Codex rotation module; `cap.ts` = `apps/worker/src/activities/codex-capacity.ts`; `turncap.ts` = `apps/worker/src/activities/agent-turn/codex-capacity.ts`; `fs.ts` = `apps/worker/src/activities/agent-turn/failure-settlement/`.
 
 ---
 
@@ -878,7 +878,7 @@ Abbreviations: `db` = `packages/db/src/index.ts`; `rot.ts` = the removed legacy 
 - Intended: `rot.md:47-56` (0492) and `rot.md:114-151`: the first allocator decision writes the accepted policy snapshot (including source) to the locked turn; legacy turns get an immutable sidecar binding before a source-changing mutation; source changes are new-work settings, not idle barriers.
 - Actual: `db:23935 codexSourceForTurn` reads `codexCredentialPolicySnapshotV1.source`, then `codex_turn_source_bindings`, then falls back to the live source. `db:26407-26440` writes the snapshot on the first decision, even when no credential is chosen. `db:23980 captureLegacyCodexTurnSources` (SQL in `0492...sql:95-131`) runs under the source advisory lock before every source or credential mutation (`db:24070`, `db:27374`).
 - Matches the rotation doc.
-- CONTRADICTION: `AGENTS.md:362` says an effective source transition "is a hard cutover boundary: the source advisory lock fences it while any Codex turn is running, awaiting action, recovering, waiting for capacity, or still holds a live lease". The code has no such fence: `CodexSubscriptionSourceChangeBlockedError` (`db:23966`) is defined but never thrown, and `setWorkspaceCodexSubscriptionModeInTransaction` (`db:24070`) only captures legacy bindings and writes the preference. The API still maps that error message to 409 (`apps/api/src/routes/codex.ts:914-921`); that handling is now dead. `rot.md:130-138` matches the code; `AGENTS.md:362` is stale.
+- CONTRADICTION: `AGENTS.md:362` says an effective source transition "is a hard cutover boundary: the source advisory lock fences it while any Codex turn is running, awaiting action, recovering, waiting for capacity, or still holds a live lease". The code has no such fence: `CodexSubscriptionSourceChangeBlockedError` (since removed) was defined but never thrown, and `setWorkspaceCodexSubscriptionModeInTransaction` (`db:24070`) only captures legacy bindings and writes the preference. The API still maps that error message to 409 (`apps/api/src/routes/codex.ts:914-921`); that handling is now dead. `rot.md:130-138` matches the code; `AGENTS.md:362` is stale.
 
 #### CA-05 Codex worker DB context never sets a subject (service visibility)
 
@@ -938,7 +938,7 @@ Abbreviations: `db` = `packages/db/src/index.ts`; `rot.ts` = the removed legacy 
 
 - Intended: `rot.md:202-206`: with `rotation_enabled=false`, new allocations use only the active account; capped or cooling → durable wait even when another account is healthy. `rot.md:434-437`: restoring a missing active pointer is a `mutation_only` wait.
 - Actual: `rot.ts:648-676`: missing pointer → `none`; disabled → `allocatorDisabled`; unhealthy → `allCapped` at `availableAt`; otherwise the pointer. Workspace pools behave this way (`turncap.ts:669-675`, reason `codex_active_pointer_unavailable`).
-- CONTRADICTION (org pools only): `db:26354-26356` replaces the org pool's `activeCredentialId`, including the frozen snapshot value, with `assignedConnectionDefault` (`packages/db/src/model-connection-access.ts:44-52`: keep it if present, else the first active, allocator-enabled row). A rotation-off org turn whose accepted pointer was disconnected therefore moves to another account instead of waiting.
+- CONTRADICTION (org pools only): `db:26354-26356` replaces the org pool's `activeCredentialId`, including the frozen snapshot value, with `assignedConnectionDefault` (since removed: keep it if present, else the first active, allocator-enabled row). A rotation-off org turn whose accepted pointer was disconnected therefore moves to another account instead of waiting.
 - Exception: `reconcileCodexCapacityWait` (`db:27806-27812`) and failure settlement (`fs.ts:1240`) do not apply this default. An org turn already waiting on a capped pointer that is then disconnected reconciles to `none` → `mutation_only` and keeps waiting, while a fresh acquisition would succeed on the defaulted pointer. Acquire and reconcile disagree.
 - TARGET-CONFLICT (D-13): the target replaces rotation off ("Primary only") with Primary first. The primary takes new work while it can serve it; when it cannot (capped, cooling, disconnected or missing), work moves to the next eligible account instead of waiting while an idle eligible account exists, and waits only when none can serve (SUB-SEL-03, SUB-WAIT-01). Both current behaviours change: the workspace-pool durable wait on an unavailable pointer becomes ordinary failover, and the organization-pool default becomes that same failover, recorded as a visible account switch (SUB-FAIL-06), with acquisition and reconciliation applying one rule.
 
@@ -1007,7 +1007,7 @@ Abbreviations: `db` = `packages/db/src/index.ts`; `rot.ts` = the removed legacy 
 | Failure | Code | Result |
 | --- | --- | --- |
 | First 401 | `packages/codex/src/fetch.ts:905-906`, one forced refresh and retry | no settlement |
-| 401 reaching settlement, or `CodexReloginRequired` | `apps/worker/src/activities/agent-turn/errors.ts:2132-2146,2202` `classifyCodexCredentialFailure` → `auth` | quarantine `needs_relogin` (`fs.ts:1081-1087`) |
+| 401 reaching settlement, or `CodexReloginRequired` | `apps/worker/src/activities/agent-turn/errors/codex-credentials.ts` `classifyCodexCredentialFailure` → `auth` | quarantine `needs_relogin` (`fs.ts:1081-1087`) |
 | 403 | `errors.ts:2205` → `forbidden` | quarantine `error` |
 | `usage_limit_reached`, `insufficient_quota`, `quota_exceeded`, `billing_hard_limit_reached` | `errors.ts:2158-2161,2195-2200` → `quota` | cooldown to the latest binding reset, or the 5-hour fallback (`errors.ts:2071,2080-2124`) |
 | Other 429 / rate-limit codes | `errors.ts:2208` → `rate_limit` | retry-after, or 60 s (`PROVIDER_BACKPRESSURE_DELAY_MS`, `errors.ts:116`) |

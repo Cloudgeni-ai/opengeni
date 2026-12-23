@@ -655,7 +655,6 @@ export {
   CONTROL_SIGNATURE_HEADER,
   controlSignatureMessage,
   controlVerificationKey,
-  controlVerificationKeyId,
   createControlRequestSigner,
   isAgentControlDelivery,
   verifyControlSignature,
@@ -1792,15 +1791,6 @@ export function boundWorkspaceControlHttpPage(
     nextSequence: selected.at(-1)?.sequence ?? null,
     bytes,
   };
-}
-
-/** Raw durable cursor covered by a possibly coalesced compact event. */
-export function sessionEventResumeSequence(event: SessionEvent): number {
-  return typeof event.coveredThrough === "number" &&
-    Number.isSafeInteger(event.coveredThrough) &&
-    event.coveredThrough >= event.sequence
-    ? event.coveredThrough
-    : event.sequence;
 }
 
 function boundSessionEventForSurface(

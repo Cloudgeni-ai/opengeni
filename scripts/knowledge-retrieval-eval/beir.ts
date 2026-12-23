@@ -103,6 +103,8 @@ const USAGE = `Knowledge retrieval eval on BEIR data (FiQA, Natural Questions).
   --cache-dir <dir>           Default ~/.cache/opengeni-knowledge-eval.
   --out <dir>                 Where report.md and results.json go: a new <dir>/runs/<run>/,
                               then <dir>/latest points at it.
+  --save-responses <file>     Also write every search response, with the relevant entries it
+                              returned, as JSON lines (input for card-budget.ts).
 
 Runs on a disposable database from the shared test harness only: indexing uses
 the worker's claim, which takes every organization's due jobs.`;
@@ -129,6 +131,7 @@ type Options = {
   embeddings: "configured" | "deterministic";
   cacheDir: string;
   out: string;
+  saveResponses: string | null;
 };
 
 function parseOptions(argv: string[]): Options {
@@ -160,6 +163,7 @@ function parseOptions(argv: string[]): Options {
     embeddings: "configured",
     cacheDir: join(homedir(), ".cache", "opengeni-knowledge-eval"),
     out: join(process.cwd(), `beir-eval-${Date.now()}`),
+    saveResponses: null,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index]!;
@@ -214,6 +218,7 @@ function parseOptions(argv: string[]): Options {
       options.embeddings = value;
     } else if (flag === "--cache-dir") options.cacheDir = value;
     else if (flag === "--out") options.out = value;
+    else if (flag === "--save-responses") options.saveResponses = value;
     else throw new Error(`unknown option ${flag}`);
   }
   if (!dataset) throw new Error("--dataset is required (fiqa or nq); see --help");
@@ -496,6 +501,7 @@ async function main() {
   for await (const batch of passagesAt(corpusPath, (position) => relevantSet.has(position)))
     for (const passage of batch) relevantContent.set(passage.id, passage.text);
 
+  let responses: Bun.FileSink | null = null;
   const target = await openTarget(`knowledge-beir-${options.dataset}`, {}, options.timeoutMs);
   // Saves and indexing; searches use their own connections, which stop at the timeout.
   const client = createDb(target.appUrl, {
@@ -509,6 +515,8 @@ async function main() {
   const runs: ModeRun[] = [];
   const loads: Record<string, unknown>[] = [];
   try {
+    // Opened here so a path that cannot be written still releases the target.
+    responses = options.saveResponses ? Bun.file(options.saveResponses).writer() : null;
     const accountId = crypto.randomUUID();
     const workspaceId = crypto.randomUUID();
     await target.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Knowledge BEIR eval')`;
@@ -702,6 +710,25 @@ async function main() {
                   shownCharacters(contractShownTexts(content, entry)) / content.length,
                 );
             }
+            if (responses && response)
+              await responses.write(
+                `${JSON.stringify({
+                  dataset: options.dataset,
+                  corpus: size,
+                  // Keyword search does not depend on the vector size.
+                  dimensions: mode === "keyword" ? null : dimensions,
+                  mode,
+                  query: id,
+                  relevant: entries.flatMap((entry) => {
+                    const docId = docByEntry.get(entry.id);
+                    const content = docId ? relevantContent.get(docId) : undefined;
+                    return docId && content && (judged.get(docId) ?? 0) > 0
+                      ? [{ entryId: entry.id, content }]
+                      : [];
+                  }),
+                  response,
+                })}\n`,
+              );
             shown.push({
               modelHasRelevant: modelHas,
               modelShownShare: modelShare,
@@ -732,10 +759,14 @@ async function main() {
       }
     }
   } finally {
-    await searchClient.close();
-    await client.close();
-    await target.release();
-    cache.close();
+    try {
+      await responses?.end();
+    } finally {
+      await searchClient.close();
+      await client.close();
+      await target.release();
+      cache.close();
+    }
   }
 
   const commit = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]).stdout.toString().trim();

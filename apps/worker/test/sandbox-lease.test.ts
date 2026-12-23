@@ -28,7 +28,7 @@
 // fns connect as opengeni_app (non-superuser → FORCE RLS applies; the global
 // sweep rides the SECURITY-DEFINER fn). Container torn down in afterAll.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import postgres from "postgres";
 import { dropScratchBypassRole, reapStaleBypassRoles } from "./scratch-bypass-role";
 import {
@@ -39,7 +39,7 @@ import {
   backgroundCommandActivityForSessions,
   getSessionBackgroundCommand,
   listSessionBackgroundCommands,
-} from "../../../packages/db/src/session-background-commands";
+} from "../../../packages/db/src/session-background-commands/commands";
 import { getSettings, type Settings, admitSandboxCreate } from "@opengeni/config";
 import {
   acquireLease,
@@ -110,14 +110,16 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   createSandboxLeaseActivities,
   sandboxLeaseTelemetryKey,
+} from "../src/activities/sandbox-lease";
+import {
   type SweepModalOrphansFn,
   type TerminateBoxFn,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/types";
 import {
   maybePersistWarmWorkspaceSnapshot,
   persistSandboxDeadlineRotationCheckpoint,
-  sandboxLeaseHolderIdForAttempt,
-} from "../src/sandbox-resume";
+} from "../src/sandbox-resume/workspace-snapshot";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import type { ActivityServices } from "../src/activities/types";
 
 const TEST_SANDBOX_CREATE_ADMISSION = {
@@ -572,6 +574,20 @@ afterAll(async () => {
 }, 180_000);
 
 describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, spied provider stop)", () => {
+  // The reaper is global, so it also sees the leases earlier tests left behind. On
+  // a slow machine their grace runs out while a later test is running, and that
+  // test's spies then record stops and probes that are not its own. Triggers and
+  // foreign keys stay off here: a few of those leases may only be ended by a real
+  // capture, and nothing reads the rows that pointed at them.
+  beforeEach(async () => {
+    if (!available) return;
+    await admin.begin(async (tx) => {
+      await tx`set local session_replication_role = 'replica'`;
+      await tx`delete from sandbox_lease_holders`;
+      await tx`delete from sandbox_leases`;
+    });
+  });
+
   test("ownership-off owner-death recovery attributes first, then ordinary draining stops the exact instance", async () => {
     if (!available) return;
     const ids = await freshWorkspace();

@@ -14,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -55,7 +56,9 @@ import {
   DecisionMark,
   decisionCardClass,
   decisionCardPad,
+  type DecisionButtonProps,
 } from "./decision-card";
+import { useDecisionPress } from "./decision-press";
 import { InlineMarkdown } from "./markdown";
 import { useOpenGeniText } from "../messages/runtime";
 
@@ -65,6 +68,30 @@ export {
   type HumanInputAnswerDraft,
   type HumanInputFormMessages,
 };
+
+/**
+ * A button that answers the request: only a press that began on it counts. A
+ * submit button leaves out `onDecide`; its form then sends.
+ */
+function AnswerButton({
+  decides,
+  onDecide,
+  focusOnMount = false,
+  ...button
+}: Omit<DecisionButtonProps, "onClick"> & {
+  decides: unknown;
+  onDecide?: (() => void) | undefined;
+  focusOnMount?: boolean | undefined;
+}) {
+  const press = useDecisionPress(decides, onDecide);
+  const { ref } = press;
+  const wantsFocus = useRef(focusOnMount);
+  useLayoutEffect(() => {
+    if (wantsFocus.current) ref.current?.focus({ preventScroll: true });
+    wantsFocus.current = false;
+  }, [ref]);
+  return <DecisionButton {...button} {...press} />;
+}
 
 class SkillReviewVerificationError extends Error {}
 
@@ -698,24 +725,26 @@ function HumanInputRequestForm({
         {messages.agentDeciding ?? t("humanInputModel.yourAgentIsDeciding")}
       </p>
     ) : (
-      <DecisionButton
+      <AnswerButton
         kind="quiet"
+        decides={["agent decides", request.id]}
         disabled={busy || delegating}
         busy={delegating}
         data-human-input-let-agent-decide=""
-        onClick={() => void letAgentDecide()}
+        onDecide={() => void letAgentDecide()}
       >
         {messages.letAgentDecide ?? t("humanInputModel.letTheAgentDecide")}
-      </DecisionButton>
+      </AnswerButton>
     )
   ) : request.allowSkip ? (
-    <DecisionButton
+    <AnswerButton
       kind="quiet"
+      decides={["skip", request.id]}
       disabled={busy}
-      onClick={() => void submitResponse({ outcome: "skipped" })}
+      onDecide={() => void submitResponse({ outcome: "skipped" })}
     >
       {resolvedSkipLabel}
-    </DecisionButton>
+    </AnswerButton>
   ) : null;
 
   if (collapsed) {
@@ -835,23 +864,15 @@ function HumanInputRequestForm({
                 const primary = option === decision.accept;
                 const chosen = busy && decisionChoice === option.id;
                 return (
-                  <DecisionButton
+                  <AnswerButton
                     key={option.id}
+                    decides={["answer", request.id, option.id]}
                     kind={primary ? "primary" : "secondary"}
                     disabled={busy}
                     busy={chosen}
-                    ref={
-                      !primary && autoFocus
-                        ? (node: HTMLButtonElement | null) => {
-                            if (node && !node.dataset.ogFocused) {
-                              node.dataset.ogFocused = "";
-                              node.focus({ preventScroll: true });
-                            }
-                          }
-                        : undefined
-                    }
+                    focusOnMount={!primary && autoFocus}
                     data-human-input-choice={option.id}
-                    onClick={() => {
+                    onDecide={() => {
                       setDecisionChoice(option.id);
                       void submitResponse({
                         outcome: "answered",
@@ -860,7 +881,7 @@ function HumanInputRequestForm({
                     }}
                   >
                     {chosen ? messages.submitting : option.label}
-                  </DecisionButton>
+                  </AnswerButton>
                 );
               })}
             </DecisionActions>
@@ -918,13 +939,21 @@ function HumanInputRequestForm({
                   {t("humanInputForm.back")}
                 </DecisionButton>
               ) : null}
-              <DecisionButton type="submit" kind="primary" disabled={busy} busy={busy}>
+              <AnswerButton
+                type="submit"
+                kind="primary"
+                decides={
+                  multi && step < lastStep ? ["next", request.id, step] : ["send", request.id]
+                }
+                disabled={busy}
+                busy={busy}
+              >
                 {busy
                   ? messages.submitting
                   : multi && step < lastStep
                     ? t("humanInputForm.next")
                     : resolvedSubmitLabel}
-              </DecisionButton>
+              </AnswerButton>
             </DecisionActions>
           </footer>
         </>
