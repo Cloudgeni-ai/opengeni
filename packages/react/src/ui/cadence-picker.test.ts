@@ -13,10 +13,10 @@ import {
   stepTime,
   toScheduleSpec,
   validateCadence,
-  withoutPassedEnd,
   zonedTimeToUtc,
   type CadenceRule,
 } from "./cadence-picker";
+import { withoutPassedEnd } from "./cadence-model";
 
 /** Saturday 26 September 2026, 13:48 in Oslo (CEST, UTC+2). */
 const NOW = new Date("2026-09-26T11:48:00Z");

@@ -80,6 +80,7 @@ import {
   validateCadence,
   nextRuns,
   parseCadence,
+  withoutPassedEnd,
 } from "./cadence-model";
 
 const SelectContainedPortal = containedPortal(SelectPrimitive.Portal);
@@ -307,14 +308,6 @@ function withTime(rule: CadenceRule, time: string): CadenceRule {
   if (rule.frequency === "hourly") return rule;
   if (rule.frequency === "once") return "at" in rule ? rule : { ...rule, time };
   return { ...rule, time };
-}
-
-/** An edited rule without an end that has passed: the person wants it to run again. */
-export function withoutPassedEnd(rule: CadenceRule, now: Date): CadenceRule {
-  if (rule.frequency !== "interval" || !rule.endAt) return rule;
-  if (new Date(rule.endAt).getTime() > now.getTime()) return rule;
-  const { endAt: _passed, ...running } = rule;
-  return running;
 }
 
 /** The typed form of a rule, without "Runs" or the zone: "every weekday at 08:00". */

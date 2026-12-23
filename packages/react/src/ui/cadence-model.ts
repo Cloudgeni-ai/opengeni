@@ -659,6 +659,14 @@ function onceRun(rule: Extract<CadenceRule, { frequency: "once" }>, timeZone: st
   return date && time ? [zonedTimeToUtc(date, time, timeZone)] : [];
 }
 
+/** An edited rule without an end that has passed: the person wants it to run again. */
+export function withoutPassedEnd(rule: CadenceRule, now: Date): CadenceRule {
+  if (rule.frequency !== "interval" || !rule.endAt) return rule;
+  if (new Date(rule.endAt).getTime() > now.getTime()) return rule;
+  const { endAt: _passed, ...running } = rule;
+  return running;
+}
+
 /**
  * The stored anchor, or null without one. A day interval whose `time` (or time
  * zone) was edited keeps the anchor's local date and moves to the new time.
