@@ -31,7 +31,8 @@ import { workspaceSessionToolPolicyDefaultServerIdsFor } from "./session-tool-po
 
 /** Freeze the authenticated request's eligible accounts before starting voice.
  * The resulting lease snapshot, not a later participant or ambient connection,
- * supplies authority to both live delegations and automatic transcript handoff.
+ * supplies authority to both live delegations and automatic transcript handoff,
+ * until the call's owner types a message, whose own accounts then apply.
  * A voice-first chat's creator keeps the account picks of their create request
  * until the chat has a turn; they are checked again here exactly as a
  * follow-up turn's are, against that person's own current accounts. A pick

@@ -5,14 +5,19 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import {
+  activateSessionRealtimeConnectionInTransaction,
   applySessionTurnSettlement,
   appendSessionEvents,
+  beginSessionRealtimeInTransaction,
   bootstrapWorkspace,
+  claimSessionRealtimeConnectionInTransaction,
   claimSessionWorkForAttempt,
+  completeSessionRealtimeConnectionInTransaction,
   createDb,
   createSession,
   deleteSessionQueueItemInTransaction,
   editQueuedTurnInTransaction,
+  endSessionRealtimeInTransaction,
   getSession,
   getSessionTurn,
   getSessionTurnSurfaces,
@@ -23,10 +28,12 @@ import {
   steerAgentSessionInTransaction,
   stopSessionWorkstreamInTransaction,
   submitHumanPromptInTransaction,
+  syncSessionRealtimeLedgerInTransaction,
   updateSessionCoordinationWithEvent,
   withWorkspaceSubjectSessionActivityRls,
   type DbClient,
 } from "../src";
+import { realtimeConnectionFixture } from "./realtime-connection-fixture";
 
 // Which message is a person's latest in a chat. A message's position is its
 // place in the queue, so one sent after a machine turn can have a lower one.
@@ -135,15 +142,20 @@ async function openChat(beside?: Scope, createdBy?: { agent: Agent; github: GitH
       surface?: SessionTurnSurface;
       turnMetadata?: Record<string, unknown>;
       expectedDraftRevision?: number;
+      other?: Awaited<ReturnType<typeof realtimeConnectionFixture>>;
     } = {},
   ): Promise<string> => {
-    const { from = subjectId, as, delivery = "send", source = "user", ...rest } = options;
+    const { from = subjectId, as, delivery = "send", source = "user", other, ...rest } = options;
     const accepted = await transaction((tx) =>
       submitHumanPromptInTransaction(tx, {
         ...inSession,
         subjectId: from,
         actor: as ?? { type: "human", subjectId: from },
-        personalConnectionDelegations: github ? [github] : [],
+        personalConnectionDelegations: [
+          ...(github ? [github] : []),
+          ...(other?.personalConnectionDelegations ?? []),
+        ],
+        ...(other ? { mcpAccountBindings: other.mcpAccountBindings } : {}),
         operationKey: crypto.randomUUID(),
         delivery,
         text: "Look at the repository",
@@ -671,6 +683,237 @@ describe("what a voice call leaves when it ends", () => {
     await message(github);
     await message(null, callEnd);
     expect(await machineTurn()).toEqual([]);
+  });
+});
+
+/** A voice call the chat's person begins with `github`, and other accounts. */
+async function startCall(
+  chat: Chat,
+  github: GitHub | null,
+  other?: Awaited<ReturnType<typeof realtimeConnectionFixture>>,
+) {
+  const { accountId, workspaceId, sessionId, subjectId, transaction } = chat;
+  const browser = {
+    browserInstanceId: `browser-${crypto.randomUUID()}`,
+    ownerKey: `owner-key-${crypto.randomUUID()}-${crypto.randomUUID()}`,
+  };
+  const { mode } = await transaction((tx) =>
+    beginSessionRealtimeInTransaction(tx, {
+      accountId,
+      workspaceId,
+      sessionId,
+      operationId: crypto.randomUUID(),
+      ownerSubjectId: subjectId,
+      ...browser,
+      model: "gpt-live-1-boulder-alpha",
+      personalConnectionDelegations: [
+        ...(github ? [github] : []),
+        ...(other?.personalConnectionDelegations ?? []),
+      ],
+      ...(other ? { mcpAccountBindings: other.mcpAccountBindings } : {}),
+    }),
+  );
+  const target = { workspaceId, sessionId, realtimeId: mode.id };
+  const proof = {
+    ...target,
+    ownerSubjectId: subjectId,
+    ...browser,
+    expectedVersion: mode.version,
+  };
+  const { connection } = await transaction((tx) =>
+    claimSessionRealtimeConnectionInTransaction(tx, {
+      ...proof,
+      operationId: crypto.randomUUID(),
+      expectedConnectionEpoch: 1,
+      rotate: false,
+      promotionMode: "staged",
+    }),
+  );
+  const { id: connectionId, operationId, connectionEpoch } = connection;
+  const connected = { connectionId, operationId, connectionEpoch };
+  await transaction((tx) =>
+    completeSessionRealtimeConnectionInTransaction(tx, {
+      ...target,
+      ...connected,
+      sdpAnswer: "v=0\r\na=answer:durable\r\n",
+    }),
+  );
+  await transaction((tx) =>
+    activateSessionRealtimeConnectionInTransaction(tx, {
+      ...proof,
+      ...connected,
+      expectedConnectionEpoch: mode.connectionEpoch,
+    }),
+  );
+  const sync = async (
+    input: Partial<Parameters<typeof syncSessionRealtimeLedgerInTransaction>[1]>,
+  ) =>
+    await transaction((tx) =>
+      syncSessionRealtimeLedgerInTransaction(tx, {
+        ...proof,
+        connectionId,
+        connectionEpoch,
+        ...input,
+      }),
+    );
+  await sync({
+    providerStarted: { providerSessionId: "provider-session", providerEventId: "started" },
+  });
+  const request = () => {
+    const id = crypto.randomUUID();
+    return {
+      operationId: id,
+      kind: "delegation_call" as const,
+      providerEventId: `created-${id}`,
+      delegationItemId: `item-${id}`,
+      text: `Look at the repository, request ${id}`,
+      payload: { offsetMs: 125, inputTranscript: `Request ${id}`, transcriptFenceTurnIds: [] },
+    };
+  };
+  const accept = async (entry = request()) => (await sync({ entries: [entry] })).accepted[0]!;
+  /** What a request the person speaks now runs with. */
+  const speak = async () => {
+    const { entry } = await accept();
+    const turn = await chat.run();
+    expect(turn.id).toBe(entry.turnId!);
+    return turn.personalConnectionDelegations;
+  };
+  /** Says something no request passed on, and hangs up. What the text left in the chat runs with. */
+  const hangUp = async () => {
+    const id = crypto.randomUUID();
+    await sync({
+      entries: [
+        {
+          operationId: id,
+          kind: "user_transcript",
+          role: "user",
+          providerEventId: `said-${id}`,
+          text: "One more thing about the repository",
+          payload: { turnId: id },
+        },
+      ],
+    });
+    await transaction((tx) =>
+      endSessionRealtimeInTransaction(tx, { ...proof, reason: "user_stop" }),
+    );
+    const turn = await chat.run();
+    expect(turn.metadata).toHaveProperty("realtimeTailFlush");
+    return turn.personalConnectionDelegations;
+  };
+  return { request, accept, speak, hangUp };
+}
+
+describe("a spoken request", () => {
+  test("runs with the access the call began with until the person types", async () => {
+    const { chat, github, message } = await repositoryChat();
+    await message(null);
+    const call = await startCall(chat, github);
+    expect(await call.speak()).toEqual([github]);
+    expect(await call.hangUp()).toEqual([github]);
+  });
+
+  test("leaves out the access a message typed during the call left out", async () => {
+    const { chat, github, machineTurn, message } = await repositoryChat();
+    await message(github);
+    const call = await startCall(chat, github);
+    expect(await call.speak()).toEqual([github]);
+    await message(null);
+    expect(await call.speak()).toEqual([]);
+    expect(await machineTurn()).toEqual([]);
+    // The request in between is not a choice of its own.
+    expect(await call.speak()).toEqual([]);
+    expect(await call.hangUp()).toEqual([]);
+    expect(await machineTurn()).toEqual([]);
+  });
+
+  test("has the access a message typed during the call added", async () => {
+    const { chat, github, machineTurn, message } = await repositoryChat();
+    await message(null);
+    const call = await startCall(chat, null);
+    expect(await call.speak()).toEqual([]);
+    await message(github);
+    expect(await call.speak()).toEqual([github]);
+    expect(await machineTurn()).toEqual([github]);
+    expect(await call.hangUp()).toEqual([github]);
+    expect(await machineTurn()).toEqual([github]);
+  });
+
+  test("follows the newest of several, also one still waiting", async () => {
+    const { chat, github, message } = await repositoryChat();
+    const call = await startCall(chat, github);
+    await message(null);
+    await message(github);
+    expect(await call.speak()).toEqual([github]);
+    await chat.send(null);
+    expect(await call.speak()).toEqual([]);
+  });
+
+  test("does not follow what another person or an agent sent", async () => {
+    const { chat, github, message } = await repositoryChat();
+    const other = await addMember(chat);
+    const call = await startCall(chat, github);
+    await message(null, { from: other });
+    await message(null, { as: await runningAgent(chat), surface: "site" });
+    expect(await call.speak()).toEqual([github]);
+  });
+
+  test("does not count a message the person deleted, and gets nothing from one they took back", async () => {
+    const { chat, github } = await repositoryChat();
+    const call = await startCall(chat, github);
+    await chat.remove(await chat.send(null));
+    expect(await call.speak()).toEqual([github]);
+    await chat.edit(await chat.send(github));
+    expect(await call.speak()).toEqual([]);
+  });
+
+  test("follows the message's other accounts too, and loses only Your GitHub to one taken back", async () => {
+    const { chat, github, message } = await repositoryChat();
+    const accounts = await realtimeConnectionFixture(client.db, {
+      ...chat,
+      ownerSubjectId: chat.subjectId,
+    });
+    const call = await startCall(chat, github, accounts);
+    const connector = accounts.personalConnectionDelegations[0]!;
+    expect(await call.speak()).toEqual([github, connector]);
+    await chat.edit(await chat.send(null));
+    expect(await call.speak()).toEqual([connector]);
+    await message(github);
+    expect(await call.speak()).toEqual([github]);
+    await message(null, { other: accounts });
+    const { entry } = await call.accept();
+    const spoken = await chat.run();
+    expect(spoken).toMatchObject({ id: entry.turnId, personalConnectionDelegations: [connector] });
+    const [bindings] = await shared.admin`
+      select spoken.mcp_account_bindings = typed.mcp_account_bindings
+        and jsonb_array_length(spoken.mcp_account_bindings) = 1 as same
+      from session_turns spoken, session_turns typed
+      where spoken.id = ${spoken.id} and typed.session_id = spoken.session_id
+        and typed.mcp_account_bindings is not null and typed.source = 'user'
+      order by typed.created_at desc limit 1`;
+    expect(bindings).toEqual({ same: true });
+  });
+
+  test("follows only what was typed during its own call", async () => {
+    const { chat, github, message } = await repositoryChat();
+    const earlier = await startCall(chat, github);
+    await message(null);
+    expect(await earlier.hangUp()).toEqual([]);
+    const call = await startCall(chat, github);
+    expect(await call.speak()).toEqual([github]);
+  });
+
+  test("accepted again after a later message keeps what it was given", async () => {
+    const { chat, github } = await repositoryChat();
+    const call = await startCall(chat, github);
+    const request = call.request();
+    const { entry } = await call.accept(request);
+    await chat.send(null);
+    expect(await call.accept(request)).toMatchObject({
+      replay: true,
+      entry: { id: entry.id, turnId: entry.turnId },
+    });
+    const turn = await chat.run();
+    expect(turn).toMatchObject({ id: entry.turnId, personalConnectionDelegations: [github] });
   });
 });
 

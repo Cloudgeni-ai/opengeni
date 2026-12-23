@@ -889,6 +889,11 @@ brought back. Scheduled runs keep exactly what their schedule was given.
   running for another reason (taken back for an edit or by a Stop, deleted by
   someone else) is still the latest, but gives no access. A message sent again
   after an edit counts as sent then.
-- The text a voice call leaves when it ends carries the access from the start of
-  the call. It keeps that access only when their own message before it gave it
-  too, or when there is none.
+- The text a voice call leaves when it ends carries the access of the call. It
+  keeps that access only when their own message before it gave it too, or when
+  there is none.
+
+A spoken request uses the accounts of the newest message its caller typed since
+the call began, or those the call began with when they typed none. The same
+messages count as above, without automatic work or spoken requests. A message
+that counts but gives no access leaves out Your GitHub and changes nothing else.
