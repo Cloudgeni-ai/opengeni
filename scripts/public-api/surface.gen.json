@@ -47846,6 +47846,7 @@
       "activeSegmentIndex": "value",
       "AddRecordingImageInput": "type",
       "defaultMeetingTitle": "value",
+      "defaultModelTranscription": "value",
       "defaultSpeakerName": "value",
       "formatClock": "value",
       "formatDuration": "value",

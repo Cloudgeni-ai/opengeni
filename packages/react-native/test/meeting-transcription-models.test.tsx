@@ -139,11 +139,7 @@ const timeline = {
 mock.module(new URL("../src/timeline/index.ts", import.meta.url).pathname, () => timeline);
 
 mock.module("expo-document-picker", () => ({ getDocumentAsync: async () => ({ canceled: true }) }));
-mock.module("expo-file-system", () => ({
-  Directory: class {},
-  File: class {},
-  Paths: {},
-}));
+mock.module("expo-file-system", () => ({ Directory: Object, File: Object, Paths: {} }));
 let recorder: unknown = null;
 const realRecorder = await import("../src/meetings/recorder");
 mock.module(new URL("../src/meetings/recorder.tsx", import.meta.url).pathname, () => ({
