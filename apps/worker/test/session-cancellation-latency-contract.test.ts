@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   RUNNING_TURN_CHECK_INTERVAL_MS,
   TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS,
+  TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS,
 } from "@opengeni/core";
+import { TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS } from "@opengeni/core/workflow-activity-options";
 import { NUMERIC_PERFORMANCE_BUDGETS } from "../../../scripts/workbench-acceptance-contract";
 import { turnCancellationHeartbeatThrottleOptions } from "../src";
 
@@ -22,6 +24,13 @@ describe("session control cancellation latency contract", () => {
     expect(
       RUNNING_TURN_CHECK_INTERVAL_MS + TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS,
     ).toBeLessThan(budget!.limit);
+  });
+
+  test("running turns survive an engine outage of 100 seconds, however it falls", () => {
+    // In the worst case the outage starts just before a beat was due.
+    expect(
+      TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS - TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS,
+    ).toBeGreaterThanOrEqual(105_000);
   });
 
   test("the SDK throttle never holds back a fast beat", () => {

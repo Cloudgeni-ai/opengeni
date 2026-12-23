@@ -211,3 +211,45 @@ test("the safety recheck reads by itself only while the shared check is not up t
   recheck!();
   expect(read).toHaveBeenCalledTimes(1);
 });
+
+test("once live events are lost the watch reads every 2 seconds, even beside a current check", async () => {
+  const read = spyOn(opengeniDb, "hasPendingSteerForTurn").mockImplementation(async () => false);
+  const realSetTimeout = globalThis.setTimeout;
+  const scheduled: Array<{ ms: number | undefined; run: () => void }> = [];
+  const timeouts = spyOn(globalThis, "setTimeout").mockImplementation(((
+    run: () => void,
+    ms?: number,
+  ) => {
+    if (ms !== 10_000 && ms !== 2_000) return realSetTimeout(run, ms);
+    scheduled.push({ ms, run });
+    return { unref() {} };
+  }) as unknown as typeof setTimeout);
+  restore = () => {
+    read.mockRestore();
+    timeouts.mockRestore();
+  };
+  let lose: (() => void) | undefined;
+  watch = await startSteerWatch({
+    db: {} as opengeniDb.Database,
+    events: {
+      connected: () => true,
+      subscribe: async (_listener: unknown, options: { onTerminated?: () => void }) => {
+        lose = options.onTerminated;
+        return () => {};
+      },
+    } as unknown as Parameters<typeof startSteerWatch>[0]["events"],
+    checks: {
+      watch: () => ({ current: () => true, close: () => undefined }),
+    } as unknown as RunningTurnChecks,
+    ...ids,
+    onPending: () => {},
+  });
+  expect(scheduled.at(-1)!.ms).toBe(10_000);
+  lose!();
+  expect(scheduled.at(-1)!.ms).toBe(2_000);
+  scheduled.at(-1)!.run();
+  await Bun.sleep(1);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(scheduled).toHaveLength(3);
+  expect(scheduled.at(-1)!.ms).toBe(2_000);
+});

@@ -59,13 +59,86 @@ test("an ended turn is reported once and no longer checked; the others are", asy
   other.close();
 });
 
-test("a turn whose claim has not committed is not taken for ended", async () => {
+test("a turn that ended is not also asked about a Steer", async () => {
+  reads(async (ids) => ids.map((attemptId) => ({ attemptId, ended: true, mayHaveSteer: true })));
+  const checks = new RunningTurnChecks(db);
+  const seen: string[] = [];
+  checks.watch(turn("a"), {
+    onEnded: () => seen.push("ended"),
+    onMayHaveSteer: () => seen.push("steer"),
+  });
+  await checks.check();
+  expect(seen).toEqual(["ended"]);
+});
+
+test("a workspace whose read hangs or fails delays no other, and is not read twice", async () => {
+  const errors: unknown[] = [];
+  let resume = () => {};
+  const read = spyOn(opengeniDb, "readRunningTurnSignals").mockImplementation(
+    async (_db, { workspaceId, attemptIds }) => {
+      if (workspaceId === "hangs") await new Promise<void>((resolve) => (resume = resolve));
+      if (workspaceId === "fails") throw new Error("no connection");
+      return attemptIds.map((id) => ({ ...running(id), ended: id === "stopped" }));
+    },
+  );
+  restores.push(() => read.mockRestore());
+  const checks = new RunningTurnChecks(db, { onError: (error) => errors.push(error) });
+  const hanging = checks.watch(turn("a", "hangs"), {});
+  const failing = checks.watch(turn("b", "fails"), {});
+  const healthy = checks.watch(turn("c", "works"), {});
+  const first = checks.check();
+  await Bun.sleep(1);
+  expect(healthy.current()).toBe(true);
+
+  // A Stop there arrives with the next check, though the first still hangs.
+  let ended = false;
+  checks.watch(turn("stopped", "works"), { onEnded: () => (ended = true) });
+  await checks.check();
+  expect(ended).toBe(true);
+  expect(hanging.current()).toBe(false);
+  expect(failing.current()).toBe(false);
+  // One report for the workspace that keeps failing.
+  expect(errors).toHaveLength(1);
+  const readsOf = (workspaceId: string) =>
+    read.mock.calls.filter(([, input]) => input.workspaceId === workspaceId).length;
+  expect([readsOf("hangs"), readsOf("fails"), readsOf("works")]).toEqual([1, 2, 2]);
+
+  resume();
+  await first;
+  expect(hanging.current()).toBe(true);
+  for (const check of [hanging, failing, healthy]) check.close();
+});
+
+test("reads that hang take at most four connections, and the rest is read once they end", async () => {
+  const waiting: Array<() => void> = [];
+  const read = reads(async (ids) => {
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    return ids.map(running);
+  });
+  const checks = new RunningTurnChecks(db);
+  const watched = Array.from({ length: 6 }, (_, i) => checks.watch(turn(`a${i}`, `ws${i}`), {}));
+  const first = checks.check();
+  await checks.check();
+  expect(read).toHaveBeenCalledTimes(4);
+  while (read.mock.calls.length < 6) {
+    waiting.shift()!();
+    await Bun.sleep(1);
+    expect(waiting.length).toBeLessThanOrEqual(4);
+  }
+  for (const resolve of waiting) resolve();
+  await first;
+  expect(watched.every((check) => check.current())).toBe(true);
+  for (const check of watched) check.close();
+});
+
+test("a turn whose claim has not committed is neither taken for ended nor vouched for", async () => {
   reads(async () => []);
   const checks = new RunningTurnChecks(db);
   let ended = false;
   const check = checks.watch(turn("claiming"), { onEnded: () => (ended = true) });
   await checks.check();
   expect(ended).toBe(false);
+  expect(check.current()).toBe(false);
   check.close();
 });
 
@@ -117,6 +190,8 @@ test("the timer runs only while turns are watched, outside the context of the tu
     seen.push(context.getStore());
     return ids.map(running);
   });
+  const cleared = spyOn(globalThis, "clearInterval");
+  restores.push(() => cleared.mockRestore());
   const realSetInterval = globalThis.setInterval;
   const intervals = spyOn(globalThis, "setInterval").mockImplementation(((
     callback: () => void,
@@ -132,10 +207,16 @@ test("the timer runs only while turns are watched, outside the context of the tu
   expect(intervals).toHaveBeenCalledTimes(1);
   while (seen.length < 2) await Bun.sleep(5);
   expect(seen.every((value) => value === undefined)).toBe(true);
+  const timer = intervals.mock.results[0]!.value;
   first.close();
+  expect(cleared).not.toHaveBeenCalledWith(timer);
   second.close();
+  expect(cleared).toHaveBeenCalledWith(timer);
   await Bun.sleep(10);
   const settled = seen.length;
   await Bun.sleep(30);
   expect(seen.length).toBe(settled);
+  // The next turn starts it again.
+  checks.watch(turn("c"), {}).close();
+  expect(intervals).toHaveBeenCalledTimes(2);
 });

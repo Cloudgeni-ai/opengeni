@@ -36,6 +36,8 @@ export const RUNNING_TURN_CHECK_INTERVAL_MS = 3_000;
 /**
  * How often a turn heartbeats while both its live events and the shared check
  * would find a cancellation. It then only shows the engine that the worker is
- * alive, four times within the turn activity's heartbeat timeout.
+ * alive. The last beat before an engine outage may be this old, and the turn is
+ * given up TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS after it, so a longer interval
+ * loses running turns, and the model calls they wait for, to shorter outages.
  */
-export const TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS = 30_000;
+export const TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS = 15_000;

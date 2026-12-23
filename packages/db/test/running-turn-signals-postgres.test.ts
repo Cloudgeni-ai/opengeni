@@ -163,6 +163,53 @@ test("an attempt whose turn was settled has ended", async () => {
   expect((await signals(ws, [chat.attemptId]))[chat.attemptId]?.ended).toBe(true);
 });
 
+test("each sign that an attempt ended is enough by itself", async () => {
+  // The product sets several signs together; here one row changes by hand.
+  const byHand = async (change: (sql: typeof shared.admin) => Promise<unknown>) =>
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = 'replica'`;
+      await change(tx as unknown as typeof shared.admin);
+    });
+  const ws = await workspace();
+  const ended = async (chat: { attemptId: string }) =>
+    (await signals(ws, [chat.attemptId]))[chat.attemptId]?.ended;
+
+  const closed = await runningChat(ws);
+  await byHand(
+    (sql) => sql`update session_turn_attempts
+        set state = 'closed', closed_at = now() where id = ${closed.attemptId}`,
+  );
+  expect(await ended(closed)).toBe(true);
+
+  const replaced = await runningChat(ws);
+  await byHand(
+    (sql) => sql`update session_turns
+        set active_attempt_id = gen_random_uuid() where id = ${replaced.turn.id}`,
+  );
+  expect(await ended(replaced)).toBe(true);
+
+  const interrupted = await runningChat(ws);
+  const interrupt = (state: string) =>
+    byHand(async (sql) => {
+      await sql`delete from session_attempt_interruptions
+          where attempt_id = ${interrupted.attemptId}`;
+      await sql`insert into session_attempt_interruptions
+          (account_id, workspace_id, session_id, operation_id, attempt_id, kind,
+           control_revision, state, delivered_at, acknowledged_at, settled_at)
+        values (${ws.accountId}, ${ws.workspaceId}, ${interrupted.sessionId}, gen_random_uuid(),
+          ${interrupted.attemptId}, 'session_pause', 1, ${state},
+          ${state === "pending" ? null : new Date()},
+          ${["acknowledged", "settled"].includes(state) ? new Date() : null},
+          ${state === "settled" ? new Date() : null})`;
+    });
+  for (const state of ["pending", "delivered", "acknowledged"]) {
+    await interrupt(state);
+    expect({ state, ended: await ended(interrupted) }).toEqual({ state, ended: true });
+  }
+  await interrupt("settled");
+  expect(await ended(interrupted)).toBe(false);
+});
+
 test("another workspace's turns are never answered for", async () => {
   const mine = await workspace();
   const theirs = await workspace();
