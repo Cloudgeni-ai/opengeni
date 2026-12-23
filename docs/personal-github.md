@@ -436,7 +436,7 @@ release rolls out, a box shared by chats on the old and the new worker can
 still see the old collision until the old worker's turns end.
 
 A turn that can't use the person's identity (the chat wasn't given their
-access, the connection needs reconnecting, or a repository is no longer theirs
+access, the connection needs reconnecting, even since before the turn, or a repository is no longer theirs
 to use) keeps running. Its binding is delivered without a bearer: the
 repositories are sent to a broker route that never exists, an earlier turn's
 bearer is removed from the chat's directory, and the reason is left in its

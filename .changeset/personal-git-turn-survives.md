@@ -1,4 +1,5 @@
 ---
+"@opengeni/contracts": patch
 "@opengeni/core": patch
 "@opengeni/runtime": patch
 ---

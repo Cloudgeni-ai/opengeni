@@ -53,6 +53,13 @@ export function personalGitHubGatewayProxyPass(
  * changed snapshot, an identity that doesn't match) are errors.
  */
 const ACCESS_GONE_REASONS: ReadonlySet<ConnectionUseDenialReason> = new Set([
+  // The connection had already lapsed when the turn was accepted, so the turn
+  // carries the selection without authority for it.
+  "accepted_attempt_authority_required",
+  "accepted_account_binding_required",
+  // The chat's access changed (for example it became private) after the
+  // selection was accepted. A lost attempt is session_identity_changed.
+  "session_authority_epoch_changed",
   "workspace_access_inactive",
   "connection_missing",
   "connection_generation_changed",

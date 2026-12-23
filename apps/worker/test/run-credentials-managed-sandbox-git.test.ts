@@ -405,8 +405,10 @@ describe("a managed-sandbox turn without the person's GitHub access", () => {
     ["connection_status_inactive", true],
     ["owner_membership_inactive", true],
     ["grant_status_inactive", true],
+    ["session_authority_epoch_changed", true],
     ["session_identity_changed", false],
     ["accepted_snapshot_digest_changed", false],
+    ["accepted_account_binding_changed", false],
     ["connection_identity_changed", false],
   ])("a %s denial keeps the turn running: %p", async (reason, survives) => {
     const { prepared, close } = await prepare();
