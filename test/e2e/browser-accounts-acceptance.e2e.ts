@@ -1455,7 +1455,13 @@ async function settlePendingRequestFailureChecks(problems: BrowserProblems): Pro
 }
 
 async function expectNoBrowserProblems(problems: BrowserProblems): Promise<void> {
-  await settlePendingRequestFailureChecks(problems);
+  // An idle page can start a routine read between the caller's own wait and
+  // this snapshot. Let it finish: one that fails is still reported below, and
+  // one that never finishes fails the wait.
+  do {
+    await waitForFiniteReadQuiescence(problems);
+    await settlePendingRequestFailureChecks(problems);
+  } while (problems.pendingFiniteReads.size > 0);
   expect({
     actorFenceResponses: problems.actorFenceResponses,
     actorTransitionResponses: problems.actorTransitionResponses,
@@ -2992,6 +2998,25 @@ async function captureResponsiveEvidence(
   }
 }
 
+/**
+ * Open the signed-in start page and wait until its own usage read is answered.
+ * Startup has gaps longer than the quiet window, so quiescence alone can pass
+ * before the page mounts. A menu opened then repeats the composer's usage read,
+ * which the app cancels once the first answer says there is no limit.
+ */
+async function openEvidenceStartPage(page: Page): Promise<void> {
+  const usageRead = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/v1/workspaces/${alpha.workspaceId}/usage/me`,
+  );
+  await Promise.all([
+    usageRead,
+    page.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
+      waitUntil: "domcontentloaded",
+    }),
+  ]);
+}
+
 async function captureResponsiveEvidenceInBrowser(
   browser: Browser,
   storageState: Awaited<ReturnType<BrowserContext["storageState"]>>,
@@ -3018,9 +3043,7 @@ async function captureResponsiveEvidenceInBrowser(
     const evidenceProblems = observeBrowser(evidencePage);
     setBrowserPhase(evidenceProblems, "responsive-evidence-bootstrap");
     try {
-      await evidencePage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-        waitUntil: "domcontentloaded",
-      });
+      await openEvidenceStartPage(evidencePage);
       await evidencePage.evaluate((theme) => {
         document.documentElement.setAttribute("data-og-theme", theme);
       }, capture.scheme);
@@ -3066,9 +3089,7 @@ async function captureResponsiveEvidenceInBrowser(
   const forcedColorsProblems = observeBrowser(forcedColorsPage);
   setBrowserPhase(forcedColorsProblems, "responsive-evidence-bootstrap");
   try {
-    await forcedColorsPage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-      waitUntil: "domcontentloaded",
-    });
+    await openEvidenceStartPage(forcedColorsPage);
     await forcedColorsPage.evaluate(() => {
       document.documentElement.setAttribute("data-og-theme", "light");
     });
@@ -3106,9 +3127,7 @@ async function captureResponsiveEvidenceInBrowser(
   const zoomPage = await zoom.newPage();
   const zoomProblems = observeBrowser(zoomPage);
   setBrowserPhase(zoomProblems, "responsive-evidence-bootstrap");
-  await zoomPage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await openEvidenceStartPage(zoomPage);
   await waitForFiniteReadQuiescence(zoomProblems);
   await openResponsiveAccountMenu(zoomPage, alpha.displayName, 384);
   await expectNoHorizontalOverflow(zoomPage);
@@ -3134,9 +3153,7 @@ async function captureResponsiveEvidenceInBrowser(
   const touchPage = await touch.newPage();
   const touchProblems = observeBrowser(touchPage);
   setBrowserPhase(touchProblems, "responsive-evidence-bootstrap");
-  await touchPage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await openEvidenceStartPage(touchPage);
   await waitForFiniteReadQuiescence(touchProblems);
   const touchTrigger = accountMenuTrigger(touchPage, alpha.displayName);
   await touchPage.getByRole("button", { name: "Open navigation" }).tap();
