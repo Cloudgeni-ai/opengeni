@@ -1401,16 +1401,16 @@ describe("compute sandbox client", () => {
     const result = await sweepComputeOrphans({
       control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
       gateway: GATEWAY,
-      inUse: async (workspaceId, identities) => {
-        expect(identities.every((identity) => identity.workspaceId === workspaceId)).toBe(true);
-        reads.push(identities.length);
-        return identities.map((identity) => identity.sandboxId).filter((id) => kept.includes(id));
+      inUse: async (workspaceId, boxes) => {
+        expect(boxes.every((box) => box.workspaceId === workspaceId)).toBe(true);
+        reads.push(boxes.length);
+        return boxes.map((box) => box.sandboxId).filter((id) => kept.includes(id));
       },
-      named: async (identity) => {
-        checked.push(identity.sandboxId);
-        return identity.sandboxId !== "sbx-orphan";
+      named: async (box) => {
+        checked.push(box.sandboxId);
+        return box.sandboxId !== "sbx-orphan";
       },
-      endIfUnused: async (identity) => identity.sandboxId === "sbx-archived",
+      endIfUnused: async (box) => box.sandboxId === "sbx-archived",
       revokeEnrollment: async () => {},
       progress,
     });
@@ -1434,8 +1434,8 @@ describe("compute sandbox client", () => {
         reads += 1;
         return ["sbx-only"];
       },
-      named: async (identity) => {
-        checked.push(identity.sandboxId);
+      named: async (box) => {
+        checked.push(box.sandboxId);
         return true;
       },
       revokeEnrollment: async () => {},
@@ -1458,9 +1458,9 @@ describe("compute sandbox client", () => {
           reads += 1;
           throw new Error("database unavailable");
         },
-        named: async (identity) => {
-          checked.push(identity.sandboxId);
-          return named(identity.sandboxId);
+        named: async (box) => {
+          checked.push(box.sandboxId);
+          return named(box.sandboxId);
         },
         revokeEnrollment: async () => {},
       });
@@ -1488,8 +1488,8 @@ describe("compute sandbox client", () => {
       control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
       gateway: GATEWAY,
       inUse: () => new Promise<string[]>(() => {}),
-      named: async (identity) => {
-        checked.push(identity.sandboxId);
+      named: async (box) => {
+        checked.push(box.sandboxId);
         return false;
       },
       revokeEnrollment: async () => {},
