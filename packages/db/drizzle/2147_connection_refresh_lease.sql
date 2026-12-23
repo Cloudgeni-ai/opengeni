@@ -30,7 +30,7 @@
 --
 -- pg_locks is read only for a row under a live lease. The schema owner passes:
 -- definer routines, backfills and account deletion never refresh a token.
--- After a rollback, a lease nobody settled ends within 20 seconds.
+-- After a rollback, a lease nobody settled ends within 60 seconds.
 --
 -- documents.indexing_run_id: the newest indexing run of a document. Parsing
 -- and embedding no longer hold a transaction either, so two runs of one
