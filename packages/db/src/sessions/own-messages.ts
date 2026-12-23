@@ -184,10 +184,10 @@ export async function callConnectionAccounts(
   if (latest?.delegations !== null) return accountsOf(latest);
   const accounts = accountsOf(await newest(and(typed, givesAccess)));
   return {
-    ...accounts,
     personalConnectionDelegations: accounts.personalConnectionDelegations.filter(
       ({ connectionType }) => connectionType !== "github_personal",
     ),
+    mcpAccountBindings: accounts.mcpAccountBindings,
     // The choice cannot say "without Your GitHub", so work that continues this
     // request copies its accounts instead of resolving the choice again.
     connectionAccountIntent: null,
