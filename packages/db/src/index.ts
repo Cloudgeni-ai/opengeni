@@ -555,7 +555,6 @@ export * from "./session-tool-results";
 export type { SkillSourceReleaseReceipt } from "./skill-source-release";
 export { SkillSourceRemovalAuthorityError } from "./skill-source-release";
 export * from "./memory-slack-delivery";
-export * from "./scoped-knowledge";
 export * from "./company-brain";
 export * from "./company-brain-context-selection";
 export * from "./task-notes";

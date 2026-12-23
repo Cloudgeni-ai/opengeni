@@ -84,14 +84,6 @@ export class RecursiveTextChunker implements DocumentChunker {
   }
 }
 
-export async function parseDocumentBytes(
-  bytes: Uint8Array,
-  file: FileAsset,
-  parser: DocumentParser = new LiteParseDocumentParser(),
-): Promise<ParsedDocument> {
-  return await parser.parse(bytes, file);
-}
-
 export function chunkText(
   text: string,
   maxChars = DEFAULT_DOCUMENT_CHUNK_SIZE,
