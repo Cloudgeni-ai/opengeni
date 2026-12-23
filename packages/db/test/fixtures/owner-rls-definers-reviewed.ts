@@ -102,7 +102,6 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.replace_task_note_for_attempt(uuid,uuid,uuid,uuid,uuid,integer,uuid,uuid,uuid,uuid,integer,text,text,integer,text)": TENANT,
   "<data>.replay_applied_session_fork(uuid,uuid,uuid,text,uuid,text,boolean,text,text,integer)": TENANT,
   "<data>.resolve_connection_use_authority_legacy_0256(uuid,uuid,uuid,jsonb)": SCOPE,
-  "<data>.resolve_workspace_writer_grant_identity(uuid,text)": TENANT,
   "<data>.revoke_self_user_resource_grant(uuid,uuid)": SCOPE,
   "<data>.scheduled_scoped_rig_version_metadata(uuid,uuid,text,uuid,uuid)": SCOPE,
   "<data>.scheduled_task_personal_resource_authority_subject(uuid,uuid,uuid,bigint)": SCOPE,
