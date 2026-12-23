@@ -47,6 +47,8 @@ export type DecisionDeckProps = {
   askedCardId?: string | undefined;
   /** What else waits, between the title and the cards. */
   above?: ReactNode;
+  /** Something in `above` needs the person too, so an empty stack isn't all done. */
+  moreWaiting?: boolean | undefined;
   /** Beside the title. */
   actions?: ReactNode;
 };
@@ -304,7 +306,12 @@ export function DecisionDeck(props: DecisionDeckProps) {
 
   const host = useMemo(() => ({ subjectId, wide }), [subjectId, wide]);
   const list = (
-    <DecisionCardList stack={stack} onShow={(card) => show(card.id)} onBringBack={bringBack} />
+    <DecisionCardList
+      stack={stack}
+      moreWaiting={props.moreWaiting}
+      onShow={(card) => show(card.id)}
+      onBringBack={bringBack}
+    />
   );
   const title = (
     <div className="min-w-0 flex-1">
@@ -412,7 +419,11 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 </Empty>
               ) : (
                 <Empty
-                  title={t("decisionCards.nothingIsWaiting")}
+                  title={t(
+                    props.moreWaiting
+                      ? "decisionCards.noCardsWaiting"
+                      : "decisionCards.nothingIsWaiting",
+                  )}
                   detail={[
                     stack.withAgents.length > 0 &&
                       t("decisionCards.withAgentsCount", { count: stack.withAgents.length }),

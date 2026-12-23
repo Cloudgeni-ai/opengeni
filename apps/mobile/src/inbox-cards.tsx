@@ -60,6 +60,7 @@ export function InboxCards(props: { store: DecisionStackStore; stack: DecisionSt
       router.push(appSessionPath(card.sessionId, card.workspaceId, card.eventSequence)),
     [],
   );
+  const moreWaiting = nativeInboxAttentionCount(useAppInbox().data) > 0;
   const webBaseUrl = account?.baseUrl ?? null;
   // One renderer per chat, so a card's text is not laid out again as it moves.
   const markdownFor = useMemo(() => {
@@ -99,6 +100,7 @@ export function InboxCards(props: { store: DecisionStackStore; stack: DecisionSt
         useVoice={useComposerVoice}
         leading={<ChatsMenuButton />}
         above={<MoreInInbox />}
+        moreWaiting={moreWaiting}
         keyboardBottomOffset={tabBarHeight(insets.bottom)}
         onFeedback={(event) => void FEEDBACK[event]().catch(() => undefined)}
       />

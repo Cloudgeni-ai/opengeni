@@ -64,7 +64,9 @@ const question: InboxItem = {
   resolvedAt: null,
 };
 
-function fixture(options: { items?: InboxItem[]; enabled?: boolean; offline?: boolean } = {}) {
+function fixture(
+  options: { items?: InboxItem[]; enabled?: boolean; offline?: boolean; empty?: boolean } = {},
+) {
   const cards = createDecisionCardsFixture({
     ...(options.offline ? { scenario: "offline" as const } : {}),
     pictures: { "usage-a": "a.webp", "usage-b": "b.webp" },
@@ -77,6 +79,7 @@ function fixture(options: { items?: InboxItem[]; enabled?: boolean; offline?: bo
       listDecisionCards: async () => {
         reads += 1;
         if (options.enabled === false) return { enabled: false, cards: [] };
+        if (options.empty) return { enabled: true, cards: [] };
         return await cards.client.listDecisionCards();
       },
       listInbox: async () => ({
@@ -153,7 +156,8 @@ async function open(
   const view = await render(cards.context, () => (
     <InboxRoute workspaceId={workspaceId} {...search} />
   ));
-  if (options.enabled !== false && !search.view) await until(() => current() !== null);
+  if (options.empty) await until(() => document.querySelector("h2")?.textContent !== undefined);
+  else if (options.enabled !== false && !search.view) await until(() => current() !== null);
   else await pass(400);
   return { ...cards, ...view };
 }
@@ -197,6 +201,21 @@ test("cards are the inbox, and what isn't a card stays one click away", async ()
   } finally {
     await more.unmount();
   }
+});
+
+test("an empty stack never says all is done while an approval waits", async () => {
+  const page = async (items: InboxItem[]) => {
+    const view = await open({ items, empty: true });
+    try {
+      return view.container.textContent ?? "";
+    } finally {
+      await view.unmount();
+    }
+  };
+  const waiting = await page([question]);
+  expect(waiting).toContain("No cards are waiting");
+  expect(waiting).not.toContain("Nothing");
+  expect(await page([])).toContain("Nothing is waiting on you");
 });
 
 test("in the macOS app the page's name is in the window bar, not over the card too", async () => {

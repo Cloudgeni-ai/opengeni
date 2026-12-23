@@ -101,6 +101,8 @@ function Section(props: { title: string; count?: number; children: ReactNode }) 
 
 export function DecisionCardList(props: {
   stack: DecisionStackSnapshot;
+  /** Something that isn't a card needs the person too. */
+  moreWaiting?: boolean | undefined;
   onShow: (card: DecisionCard) => void;
   /** Bring a card that was put away back now; rejects when it couldn't. */
   onBringBack: (card: DecisionCard) => Promise<void>;
@@ -128,34 +130,38 @@ export function DecisionCardList(props: {
 
   return (
     <View style={{ gap: 20 }}>
-      <Section title={t("decisionCards.waitingOnYou")} count={stack.waiting.length}>
-        {stack.waiting.length === 0 ? (
-          <Text
-            style={{
-              ...fontStyle(theme),
-              paddingHorizontal: 8,
-              paddingVertical: 4,
-              fontSize: 15,
-              lineHeight: 20,
-              color: c["fg-muted"],
-            }}
-          >
-            {t("decisionCards.nothing")}
-          </Text>
-        ) : (
-          stack.waiting.map((card) => (
-            <Row
-              key={card.id}
-              card={card}
-              current={card.id === stack.current?.id}
-              line={
-                card.kind === "fyi" ? t("decisionCards.goodToKnow") : (card.ifYouWait ?? card.body)
-              }
-              onPress={() => props.onShow(card)}
-            />
-          ))
-        )}
-      </Section>
+      {stack.waiting.length === 0 && props.moreWaiting ? null : (
+        <Section title={t("decisionCards.waitingOnYou")} count={stack.waiting.length}>
+          {stack.waiting.length === 0 ? (
+            <Text
+              style={{
+                ...fontStyle(theme),
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                fontSize: 15,
+                lineHeight: 20,
+                color: c["fg-muted"],
+              }}
+            >
+              {t("decisionCards.nothing")}
+            </Text>
+          ) : (
+            stack.waiting.map((card) => (
+              <Row
+                key={card.id}
+                card={card}
+                current={card.id === stack.current?.id}
+                line={
+                  card.kind === "fyi"
+                    ? t("decisionCards.goodToKnow")
+                    : (card.ifYouWait ?? card.body)
+                }
+                onPress={() => props.onShow(card)}
+              />
+            ))
+          )}
+        </Section>
+      )}
       {stack.withAgents.length > 0 ? (
         <Section title={t("decisionCards.withYourAgents")} count={stack.withAgents.length}>
           {stack.withAgents.map((card) => (

@@ -96,6 +96,8 @@ function Section(props: { title: string; count?: number | undefined; children: R
 
 export function DecisionCardList(props: {
   stack: DecisionStackSnapshot;
+  /** Something that isn't a card needs the person too. */
+  moreWaiting?: boolean | undefined;
   onShow: (card: DecisionCard) => void;
   /** Bring a card that was put away back now; rejects when it couldn't. */
   onBringBack: (card: DecisionCard) => Promise<void>;
@@ -116,25 +118,29 @@ export function DecisionCardList(props: {
   };
   return (
     <div className="flex flex-col gap-5">
-      <Section title={t("decisionCards.waitingOnYou")} count={stack.waiting.length}>
-        {stack.waiting.length === 0 ? (
-          <li className="px-2 py-1 text-[14px] leading-5 text-og-fg-muted">
-            {t("decisionCards.nothing")}
-          </li>
-        ) : (
-          stack.waiting.map((card) => (
-            <Row
-              key={card.id}
-              card={card}
-              current={card.id === stack.current?.id}
-              line={
-                card.kind === "fyi" ? t("decisionCards.goodToKnow") : (card.ifYouWait ?? card.body)
-              }
-              onShow={() => props.onShow(card)}
-            />
-          ))
-        )}
-      </Section>
+      {stack.waiting.length === 0 && props.moreWaiting ? null : (
+        <Section title={t("decisionCards.waitingOnYou")} count={stack.waiting.length}>
+          {stack.waiting.length === 0 ? (
+            <li className="px-2 py-1 text-[14px] leading-5 text-og-fg-muted">
+              {t("decisionCards.nothing")}
+            </li>
+          ) : (
+            stack.waiting.map((card) => (
+              <Row
+                key={card.id}
+                card={card}
+                current={card.id === stack.current?.id}
+                line={
+                  card.kind === "fyi"
+                    ? t("decisionCards.goodToKnow")
+                    : (card.ifYouWait ?? card.body)
+                }
+                onShow={() => props.onShow(card)}
+              />
+            ))
+          )}
+        </Section>
+      )}
       {stack.withAgents.length > 0 ? (
         <Section title={t("decisionCards.withYourAgents")} count={stack.withAgents.length}>
           {stack.withAgents.map((card) => (

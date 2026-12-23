@@ -1816,6 +1816,9 @@
 :where(.og-root).h-\[22px\],:where(.og-root) .h-\[22px\] {
     height: 22px;
   }
+:where(.og-root).h-\[42px\],:where(.og-root) .h-\[42px\] {
+    height: 42px;
+  }
 :where(.og-root).h-\[46px\],:where(.og-root) .h-\[46px\] {
     height: 46px;
   }
@@ -2077,9 +2080,6 @@
 :where(.og-root).min-h-\[9\.5rem\],:where(.og-root) .min-h-\[9\.5rem\] {
     min-height: 9.5rem;
   }
-:where(.og-root).min-h-\[18px\],:where(.og-root) .min-h-\[18px\] {
-    min-height: 18px;
-  }
 :where(.og-root).min-h-\[18rem\],:where(.og-root) .min-h-\[18rem\] {
     min-height: 18rem;
   }
@@ -2091,9 +2091,6 @@
   }
 :where(.og-root).min-h-\[28rem\],:where(.og-root) .min-h-\[28rem\] {
     min-height: 28rem;
-  }
-:where(.og-root).min-h-\[42px\],:where(.og-root) .min-h-\[42px\] {
-    min-height: 42px;
   }
 :where(.og-root).min-h-\[76px\],:where(.og-root) .min-h-\[76px\] {
     min-height: 76px;
@@ -12345,6 +12342,11 @@
 :where(.og-root).pointer-coarse\:grid-cols-6,:where(.og-root) .pointer-coarse\:grid-cols-6 {
     @media (pointer: coarse) {
       grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+  }
+:where(.og-root).pointer-coarse\:items-center,:where(.og-root) .pointer-coarse\:items-center {
+    @media (pointer: coarse) {
+      align-items: center;
     }
   }
 :where(.og-root).pointer-coarse\:items-start,:where(.og-root) .pointer-coarse\:items-start {

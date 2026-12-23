@@ -256,26 +256,27 @@ function CardsInbox(props: {
   askedCardId: string | undefined;
 }) {
   const { workspaceId } = props;
-  const { accessContext } = useAppContext();
+  const { accessContext, workspaces } = useAppContext();
   const { data } = useInbox({ pollMs: 10_000, workspaceId });
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const { count, updates } = inboxRailBadge(data, (group) =>
+    billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
+  );
   return (
     <DecisionDeck
       store={props.store}
       subjectId={accessContext.subjectId}
       askedCardId={props.askedCardId}
       actions={<InboxSettingsButton workspaceId={workspaceId} />}
-      above={<MoreInInbox workspaceId={workspaceId} data={data} />}
+      above={<MoreInInbox workspaceId={workspaceId} count={count} updates={updates} />}
+      moreWaiting={count > 0}
     />
   );
 }
 
 /** Approvals, questions and notes that are not cards; nothing shows when there are none. */
-function MoreInInbox(props: { workspaceId: string; data: ReturnType<typeof useInbox>["data"] }) {
-  const { workspaces } = useAppContext();
-  const showPurchasePrompts = useShowPurchasePrompts();
-  const { count, updates } = inboxRailBadge(props.data, (group) =>
-    billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
-  );
+function MoreInInbox(props: { workspaceId: string; count: number; updates: number }) {
+  const { count, updates } = props;
   if (count === 0 && updates === 0) return null;
   const Icon = count > 0 ? ShieldCheckIcon : BellIcon;
   return (

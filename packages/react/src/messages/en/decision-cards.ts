@@ -40,6 +40,7 @@ export const decisionCardsMessages = {
   "decisionCards.nextMonth": "Next month",
   "decisionCards.no": "No",
   "decisionCards.noAnswerYet": "Pick one first",
+  "decisionCards.noCardsWaiting": "No cards are waiting",
   "decisionCards.nothing": "Nothing.",
   "decisionCards.nothingIsWaiting": "Nothing is waiting on you",
   "decisionCards.notSentYet": "Not sent yet. It goes out when you're online.",

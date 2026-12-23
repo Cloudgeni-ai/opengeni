@@ -108,11 +108,13 @@ function DecisionCardRow({
           textAlign: "center",
           fontSize: theme.size.sm,
           color: theme.colors["fg-muted"],
-          textDecorationLine: open ? "underline" : "none",
         }}
       >
         {item.text}
       </LabelText>
+      {open ? (
+        <Icon scaleWithText name="chevron-right" size={14} color={theme.colors["fg-subtle"]} />
+      ) : null}
     </Pressable>
   );
 }

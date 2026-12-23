@@ -1,9 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
+import { MessageTimeline } from "../src";
 import { createOpenGeniText } from "../src/messages/runtime";
-import { answeredDecisionCardTitle } from "../src/timeline/decision-card-link";
+import {
+  answeredDecisionCardTitle,
+  DecisionCardLinkProvider,
+} from "../src/timeline/decision-card-link";
 import { buildTimeline } from "../src/timeline/projection";
 import { groupTimeline } from "../src/timeline/projection/grouping";
+import { actRun, flush, registerDom, renderComponent } from "./render-hook";
+
+registerDom();
 
 const text = createOpenGeniText();
 let sequence = 0;
@@ -89,5 +96,30 @@ describe("decision cards in a chat's history", () => {
     expect(answeredDecisionCardTitle("They are looking at “Search”.")).toBeNull();
     expect(answeredDecisionCardTitle(undefined)).toBeNull();
     expect(lines([event("session.card.posted", { title: "No id" })])).toEqual([]);
+  });
+
+  test("the line opens the card only while it waits for the person reading", async () => {
+    const events = [posted("Merge the new search?"), answer("Merge the old search?", "Merge")];
+    const shown = async (waiting: { id: string }[]) => {
+      const opened: string[] = [];
+      const view = await renderComponent(
+        <DecisionCardLinkProvider waiting={waiting} onOpen={(card) => opened.push(card)}>
+          <MessageTimeline events={events} />
+        </DecisionCardLinkProvider>,
+      );
+      await flush();
+      try {
+        const line = view.container.querySelector("[data-og-decision-card]");
+        expect(line?.textContent).toBe("Asked for a decision: Merge the new search?");
+        expect(view.container.textContent).toContain("Answer to: Merge the old search?");
+        const button = line?.querySelector("button");
+        if (button) await actRun(() => button.click());
+        return opened;
+      } finally {
+        await view.unmount();
+      }
+    };
+    expect(await shown([{ id: "card-1" }])).toEqual(["card-1"]);
+    expect(await shown([{ id: "another-card" }])).toEqual([]);
   });
 });

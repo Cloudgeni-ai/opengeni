@@ -617,6 +617,9 @@ function DecisionCardRow({ item, cardId }: { item: NoticeItem; cardId: string })
     <>
       <InboxIcon aria-hidden className="mt-[0.2em] size-3.5 shrink-0 text-og-fg-subtle" />
       <span className="line-clamp-2 text-center">{item.text}</span>
+      {open ? (
+        <ChevronRightIcon aria-hidden className="mt-[0.2em] size-3.5 shrink-0 text-og-fg-subtle" />
+      ) : null}
     </>
   );
   return (
@@ -630,7 +633,7 @@ function DecisionCardRow({ item, cardId }: { item: NoticeItem; cardId: string })
           onClick={open}
           className={cn(
             line,
-            "cursor-pointer rounded-og-sm underline-offset-2 hover:text-og-fg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent pointer-coarse:min-h-11 pointer-coarse:items-center",
+            "cursor-pointer rounded-og-sm transition-colors hover:text-og-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent pointer-coarse:min-h-11 pointer-coarse:items-center",
           )}
         >
           {inside}

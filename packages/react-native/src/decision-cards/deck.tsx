@@ -70,6 +70,8 @@ export type NativeDecisionDeckProps = DecisionCardHost & {
   leading?: ReactNode;
   /** Between the title and the cards. */
   above?: ReactNode;
+  /** Something in `above` needs the person too, so an empty stack isn't all done. */
+  moreWaiting?: boolean | undefined;
   /** How far the deck's bottom is from the window's, for the keyboard. */
   keyboardBottomOffset?: number | undefined;
   /** Haptics: a swipe is far enough to answer, a card was answered, or picked. */
@@ -396,7 +398,11 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             </Empty>
           ) : (
             <Empty
-              title={t("decisionCards.nothingIsWaiting")}
+              title={t(
+                props.moreWaiting
+                  ? "decisionCards.noCardsWaiting"
+                  : "decisionCards.nothingIsWaiting",
+              )}
               detail={[
                 stack.withAgents.length > 0 &&
                   t("decisionCards.withAgentsCount", { count: stack.withAgents.length }),
@@ -500,7 +506,12 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         <BottomSheetScrollView
           contentContainerStyle={{ paddingHorizontal: 12, paddingTop: 4, paddingBottom: 20 }}
         >
-          <DecisionCardList stack={stack} onShow={show} onBringBack={bringBack} />
+          <DecisionCardList
+            stack={stack}
+            moreWaiting={props.moreWaiting}
+            onShow={show}
+            onBringBack={bringBack}
+          />
         </BottomSheetScrollView>
       </BottomSheet>
       <NativeImageViewer
