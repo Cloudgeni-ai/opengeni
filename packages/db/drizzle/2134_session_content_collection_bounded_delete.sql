@@ -25,10 +25,11 @@
 -- transaction. Neither part would do alone: a place can be given again once
 -- its row is pruned, and a frozen row keeps its old transaction id, which a
 -- transaction 2^32 ids later gets once more. An unrelated open transaction
--- writes no row of the session, so it adds nothing. Then each remaining
--- candidate is deleted by its stored row, checking workspace, session, age and
--- that the row still holds the digest chosen there: about one row read per
--- candidate, whatever the statistics say and whatever row security adds.
+-- writes no row of the session, so it adds nothing. Then the remaining
+-- candidates are deleted by their stored rows, in one statement, checking
+-- workspace, session, age and that the row still holds the digest chosen
+-- there. It reads the candidates' rows, or at worst the session's blobs once,
+-- never once per candidate.
 --
 -- What is deleted does not change: the candidates are the same, a candidate is
 -- deleted only when its row still has the digest, session, workspace and age
@@ -158,8 +159,10 @@ BEGIN
     AS $body$
     DECLARE
       v_named jsonb;
-      v_candidate record;
-      v_deleted integer := 0;
+      v_digests text[];
+      v_rows tid[];
+      v_chosen jsonb;
+      v_deleted integer;
     BEGIN
       IF cardinality(p_candidates) IS DISTINCT FROM cardinality(p_candidate_rows) THEN
         RAISE EXCEPTION 'each candidate needs its row';
@@ -206,26 +209,29 @@ BEGIN
       $named$ INTO v_named
       USING p_workspace_id, p_session_id, p_snapshot_rows, p_catalog_rows;
 
-      -- The candidates nothing names now, each from the row it was chosen from
-      -- while that row is still the blob chosen there. One statement each: it
-      -- finds at most one row by its place, and by the primary key too, so no
-      -- estimate makes reading more of the session's blobs look cheaper. For
-      -- all of them at once it can, when row security checks every row.
-      FOR v_candidate IN
-        SELECT candidate.digest, candidate.row_id
-        FROM unnest(p_candidates, p_candidate_rows) AS candidate(digest, row_id)
-        WHERE NOT v_named ? candidate.digest
-      LOOP
-        DELETE FROM session_content_blobs blob
-        WHERE blob.ctid = v_candidate.row_id
-          AND blob.workspace_id = p_workspace_id
-          AND blob.session_id = p_session_id
-          AND blob.digest = v_candidate.digest
-          AND blob.created_at < p_before;
-        IF FOUND THEN
-          v_deleted := v_deleted + 1;
-        END IF;
-      END LOOP;
+      -- The candidates nothing names now, and the row each was chosen from.
+      SELECT coalesce(array_agg(candidate.digest), '{}'),
+        coalesce(array_agg(candidate.row_id), '{}'),
+        coalesce(jsonb_object_agg(candidate.digest, candidate.row_id::text), '{}'::jsonb)
+      INTO v_digests, v_rows, v_chosen
+      FROM unnest(p_candidates, p_candidate_rows) AS candidate(digest, row_id)
+      WHERE NOT v_named ? candidate.digest;
+      IF cardinality(v_rows) = 0 THEN
+        RETURN 0;
+      END IF;
+      -- In one statement: row security sets its policies up again for each. A
+      -- row is deleted only while it is the blob chosen there. The places and
+      -- the digests both bound what is read to the candidates; statistics that
+      -- show the session with next to no blobs can make the planner read all
+      -- of the session's instead, once.
+      DELETE FROM session_content_blobs blob
+      WHERE blob.ctid = ANY(v_rows)
+        AND blob.workspace_id = p_workspace_id
+        AND blob.session_id = p_session_id
+        AND blob.digest = ANY(v_digests)
+        AND blob.created_at < p_before
+        AND v_chosen->>blob.digest = blob.ctid::text;
+      GET DIAGNOSTICS v_deleted = ROW_COUNT;
       RETURN v_deleted;
     END
     $body$

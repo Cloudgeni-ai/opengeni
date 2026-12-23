@@ -1592,7 +1592,7 @@ describe("session content garbage under the content lock", () => {
     }
   });
 
-  test("without statistics, deleting a few candidates doesn't read all of a large session's blobs", async () => {
+  test("deleting a few candidates of a large session reads them, or its blobs once, whatever the statistics say", async () => {
     if (!shared) return;
     const blobs = 20_000;
     const unnamed = 100;
@@ -1635,7 +1635,8 @@ describe("session content garbage under the content lock", () => {
         grant execute on all functions in schema public, opengeni_private to content_garbage_restricted;
         grant select on all tables in schema public to content_garbage_restricted;
         grant delete on session_content_blobs to content_garbage_restricted`);
-      for (const restricted of [true, false]) {
+      const reads = async (restricted: boolean) => {
+        let blocks = Number.NaN;
         // Its own connection, whose counters start at zero.
         const own = postgres(shared.adminUrl, { max: 1 });
         const undone = new Error("undone");
@@ -1652,17 +1653,32 @@ describe("session content garbage under the content lock", () => {
               select coalesce(sum(pg_stat_get_xact_blocks_fetched(oid)), 0)::text as blocks
               from (${tx.unsafe(blobRelations)}) relation`;
             expect(deleted).toBe(unnamed);
-            // A few blocks per candidate. Reading the session's blobs through
-            // an index read more than one block for each of them.
-            expect(Number(read!.blocks)).toBeLessThan(10 * unnamed);
-            if (restricted) throw undone;
+            blocks = Number(read!.blocks);
+            throw undone;
           });
         } catch (error) {
           if (error !== undone) throw error;
         } finally {
           await own.end();
         }
+        return blocks;
+      };
+      // A few blocks per candidate. Reading the session's blobs through an
+      // index reads more than one block for each of them.
+      for (const restricted of [true, false]) {
+        expect(await reads(restricted)).toBeLessThan(10 * unnamed);
       }
+      // As if every session had one blob when the table was last analyzed.
+      await shared.admin`analyze session_content_blobs`;
+      await shared.admin`
+        update pg_statistic set stadistinct = -1, stakind1 = 0, stakind2 = 0, stakind3 = 0
+        where starelid = 'session_content_blobs'::regclass and staattnum in (
+          select attnum from pg_attribute where attrelid = 'session_content_blobs'::regclass
+            and attname in ('workspace_id', 'session_id'))`;
+      for (const restricted of [true, false]) {
+        expect(await reads(restricted)).toBeLessThan(2 * blobs);
+      }
+      expect(await deleteChosen(shared.admin, scope, found)).toBe(unnamed);
       expect(await blobDigests(scope)).toEqual(referenced);
     } finally {
       await shared.admin.unsafe(`

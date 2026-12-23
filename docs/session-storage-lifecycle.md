@@ -237,22 +237,23 @@ chooses its candidates without that lock, so writers and readers never wait
 while it reads the session's references: in one statement it lists the
 unreferenced blobs older than the cutoff (up to the batch), the row each is
 stored in, and the place and writing transaction of each of the session's
-snapshot and catalog rows it read. Only
-when there are candidates does it take the lock, exclusively and only if it is
-free (otherwise it returns 0 and tries again on a later pass), and then it
-deletes the candidates that no other snapshot or catalog row names (migration
-2134). A writer that found a blob present and referred to it after the
-candidates were chosen has committed a new row version by the time the lock is
-free, so its references are read and those blobs stay: even where it is stored
-in the place of a row the choice read, another transaction wrote it. Each
-candidate is deleted only from the row it was chosen from and only while that
-row still holds it. Under the lock the pass checks the place and transaction of
-the session's snapshot and catalog rows, reads what the ones written since the
-choice name, and then reads about one blob row per candidate, whatever the
-table statistics say, whether or not the owner is held to row security, and
-however long another transaction has been open. A session with nothing to collect never takes the lock. A reader
-never sees a snapshot whose blobs were deleted between two statements. Archived
-and archiving sessions are skipped; their blobs leave with the archive purge.
+snapshot and catalog rows it read. Only when there are candidates does it take
+the lock, exclusively and only if it is free (otherwise it returns 0 and tries
+again on a later pass), and then it deletes the candidates that no other
+snapshot or catalog row names (migration 2134). A writer that found a blob
+present and referred to it after the candidates were chosen has committed a new
+row version by the time the lock is free, so its references are read and those
+blobs stay: even where it is stored in the place of a row the choice read,
+another transaction wrote it. Each candidate is deleted only from the row it
+was chosen from and only while that row still holds it. Under the lock the pass
+checks the place and transaction of the session's snapshot and catalog rows,
+reads what the ones written since the choice name, and then finds the
+candidates' blobs by place or key. If the statistics show the session with next
+to no blobs it can read all the session's blobs instead, once, never once per
+candidate. How long another transaction has been open doesn't matter. A session
+with nothing to collect never takes the lock. A reader never sees a snapshot
+whose blobs were deleted between two statements. Archived and archiving
+sessions are skipped; their blobs leave with the archive purge.
 
 A pass reads what was written since an earlier one, not the whole session
 (migration 2117). Each recorded pass keeps the transaction horizon it ran at
