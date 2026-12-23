@@ -52,17 +52,12 @@ import {
   deriveBrowserControllerAdminToken,
   deriveComputerSessionControllerTokens,
 } from "../../browser-controller-authority";
-import {
-  agentCallerSessionId,
-  connectedInteractionRouteSession,
-} from "../../connected-interaction-route";
 import { connectedMachineComputerAccessError } from "../../connected-machine-computer-access";
 import {
   controllerCacheAllowsHostFetch,
   controllerCachedUrlIsUsable,
   controllerHasCacheableDataPlane,
 } from "../../controller-data-plane";
-import { ApiHttpError } from "../../http/api-error";
 import { interactionControlRequestFor } from "../../http/interaction-control-error";
 import { type ChannelAHandle, type ChannelAOperation } from "../../sandbox/channel-a/types";
 import { withChannelA, withChannelARead } from "../../sandbox/channel-a";
@@ -75,6 +70,7 @@ import {
   type ComputerPlacement,
   authorizeSourceSession,
   computerRouteError,
+  computerRouteSession,
   controllerAuthorityRoot,
   controllerRequestTracking,
   interactionHolderId,
@@ -293,6 +289,10 @@ export function createComputerPlacements(deps: ApiRouteDeps) {
           retryControllerTransport:
             operation === "computer.read" || operation === "computer.action",
           ...(expectedPlacement?.kind === "sandbox_group" ? { managedHome: true } : {}),
+          // A Desktop opens on its chat's machine, then stays reachable there.
+          ...(expectedPlacement?.kind === "connected_machine" && operation !== "computer.create"
+            ? { machineSandboxId: expectedPlacement.sandboxId }
+            : {}),
           ...(expectedPlacementInstanceId && expectedPlacement?.kind === "sandbox_group"
             ? { retainedInstanceId: expectedPlacementInstanceId }
             : {}),
@@ -328,10 +328,7 @@ export function createComputerPlacements(deps: ApiRouteDeps) {
                   message: wrongInteractionPlacementMessage(expectedPlacement.sandboxId),
                 });
               }
-              throw sourcePlacementElsewhereApiError(
-                "computer_session",
-                expectedPlacement.sandboxId,
-              );
+              throw new ComputerSessionStateError("ComputerSession machine is unavailable");
             }
           }
           let screenControlAllowed = false;
@@ -596,27 +593,14 @@ export function createActiveComputerControllers(
       if (authorized.status === "rejected") throw authorized.reason;
       if (sourceRead.status === "rejected") throw sourceRead.reason;
       let sourceSession: Session | null = sourceRead.value;
-      if (record.session.placement?.kind === "connected_machine") {
-        const machineId = record.session.placement.sandboxId;
-        // Another agent chat that works on the Desktop's machine (a child
-        // given the Desktop by its parent, say) reaches it by its own route,
-        // even while the chat that opened it works there too.
-        const callerId = agentCallerSessionId(grant);
-        const caller =
-          callerId !== null && callerId !== record.sourceSessionId
-            ? await requireSourceSession(deps, workspaceId, callerId)
-            : null;
-        const routed = connectedInteractionRouteSession(machineId, sourceSession, caller);
-        if (!routed) {
-          throw sourcePlacementElsewhereApiError(
-            "computer_session",
-            record.session.placement.sandboxId,
-          );
-        }
-        if (routed !== sourceSession) {
-          await authorizeSourceSession(deps, grant, routed.id, authorizationOperation);
-          sourceSession = routed;
-        }
+      if (sourceSession) {
+        sourceSession = await computerRouteSession(
+          deps,
+          grant,
+          record,
+          sourceSession,
+          authorizationOperation,
+        );
       }
       if (record.session.lifecycle !== "active" || !record.session.controller) {
         throw new ComputerSessionStateError("ComputerSession is not active");
@@ -748,23 +732,6 @@ export function createActiveComputerControllers(
 }
 
 export type ActiveComputerControllers = ReturnType<typeof createActiveComputerControllers>;
-
-function sourcePlacementElsewhereApiError(
-  interactionResource: "computer_session",
-  connectedSandboxId: string,
-): ApiHttpError {
-  return new ApiHttpError(409, {
-    code: "conflict",
-    message: `This Desktop runs on Connected Machine ${connectedSandboxId}, and this task now runs on another machine. It is kept running there: move this task back to that machine to use it, or open a Desktop here.`,
-    retryable: false,
-    outcomeUnknown: false,
-    details: {
-      interactionResource,
-      interactionFailureCode: "source_placement_elsewhere",
-      connectedSandboxId,
-    },
-  });
-}
 
 function assertPlacementInstance(expected: string | null, actual: string): void {
   if (expected !== null && expected !== actual) {

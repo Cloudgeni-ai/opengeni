@@ -207,19 +207,29 @@ test("automatic managed directory recovery preserves current authority and refus
         lost: 0,
         displays: [],
       })),
-      ...["token-changed", "generation-changed", "route-changed", "machine-moved"].map(
-        (scenario) => ({
-          scenario,
-          status: 409,
-          reads: 1,
-          creates: 0,
-          intent: null,
-          sourceChecks: 2,
-          touches: 1,
-          lost: 0,
-          displays: [],
-        }),
-      ),
+      ...["token-changed", "generation-changed", "route-changed"].map((scenario) => ({
+        scenario,
+        status: 409,
+        reads: 1,
+        creates: 0,
+        intent: null,
+        sourceChecks: 2,
+        touches: 1,
+        lost: 0,
+        displays: [],
+      })),
+      // The task works on another machine now: its browser still recovers here.
+      {
+        scenario: "machine-moved",
+        status: 200,
+        reads: 2,
+        creates: 1,
+        intent: true,
+        sourceChecks: 2,
+        touches: 2,
+        lost: 0,
+        displays: ["own:offscreen"],
+      },
       {
         scenario: "holder-lost",
         status: 409,
@@ -361,12 +371,12 @@ test("metadata-only open uses control authority, refuses stale bindings and pres
       },
       {
         scenario: "machine-moved",
-        status: 409,
-        opens: 0,
+        status: 201,
+        opens: 1,
         reads: 0,
         creates: 0,
         sourceChecks: 1,
-        touches: 0,
+        touches: 1,
         content: false,
       },
     ]);
@@ -470,7 +480,6 @@ async function automaticBrowserRecoveryFixture() {
       state.touches++;
       return !((state.missing || inventoryOnly) && state.scenario === "holder-lost");
     },
-    terminalizeStaleConnectedInteractionPlacement: async () => ({ sourcePlacementChanged: false }),
     markEphemeralBrowserSessionLost: async () => {
       state.lost++;
       return true;
@@ -898,15 +907,15 @@ test("held browsers are renewed on every pass while their agent sessions work or
         holds: [],
         unavailable: [],
       },
-      // The task moved to another machine: the browser left behind is not held.
+      // The task moved to another machine: the browser left behind is still held.
       {
         sweep: "machine-moved",
-        renewal: { listed: 1, held: 0, capped: false },
+        renewal: { listed: 1, held: 1, capped: false },
         records: ["machine"],
         leaseReads: [],
-        channels: [],
+        channels: [asPerson],
         viewers: [],
-        holds: [],
+        holds: [hold],
         unavailable: [],
       },
     ]);
@@ -1753,21 +1762,16 @@ describe("BrowserSession route discipline", () => {
     expect(source).toContain('operation === "browser.end" && expectedPlacementInstanceId');
   });
 
-  test("keeps a browser its task left on another machine, with a final 409 that says where it is", async () => {
+  test("reaches a browser on its own machine wherever its task works, except when opening it", async () => {
     const source = moduleSource("apps/api/src/routes/browser-sessions");
     const placement = sourceUnit(source, "async function withBrowserPlacement");
-    const active = sourceUnit(
-      source,
-      "async function withActiveBrowserController<",
-      "async function withActiveBrowserControllerReads<",
+    expect(placement).toContain(
+      'expectedPlacement?.kind === "connected_machine" && operation !== "browser.create"',
     );
-    // Using it while the task runs elsewhere must not end or retire it: the
-    // task gets it back when it returns to that machine.
-    expect(placement).toContain("sourcePlacementElsewhereApiError(");
-    expect(active).toContain("sourcePlacementElsewhereApiError(");
-    expect(source).not.toContain("terminalizeStaleConnectedInteractionPlacement");
-    expect(source).toContain('interactionFailureCode: "source_placement_elsewhere"');
-    expect(source).toContain("retryable: false");
+    expect(placement).toContain("machineSandboxId: expectedPlacement.sandboxId");
+    // Which machine a chat works on now decides nothing for an open browser.
+    expect(placement).not.toContain("sourceSession.activeSandboxId");
+    expect(source).not.toContain("source_placement_elsewhere");
   });
 
   test("admits every controller call through the durable generation fence", async () => {
@@ -2581,14 +2585,21 @@ test("working copy routes carry the browser record's exact authority, and only a
         ],
         phase: "reverted",
       },
-      ...["holder-lost", "machine-moved", "access-revoked"].map((scenario) => ({
-        scenario,
-        // A revoked source session hides the browser instead of refusing it.
-        status: scenario === "access-revoked" ? 404 : 409,
-        calls: [],
+      { scenario: "holder-lost", status: 409, calls: [], exactAuthority: true, audits: [] },
+      {
+        scenario: "machine-moved",
+        status: 200,
+        calls: ["POST /working-copy/adoptions"],
         exactAuthority: true,
-        audits: [],
-      })),
+        audits: [
+          "browserSession.working_copy.adoption_requested",
+          "controller",
+          "browserSession.working_copy.adoption_settled",
+        ],
+        phase: "adopted",
+      },
+      // A revoked source session hides the browser instead of refusing it.
+      { scenario: "access-revoked", status: 404, calls: [], exactAuthority: true, audits: [] },
       // A lost browser has no active binding. Its working copy is reached
       // through the generation its last launch retained, as resume reaches it,
       // with the same exact authority; a loss with no retained copy refuses.
@@ -2626,9 +2637,8 @@ test("working copy routes carry the browser record's exact authority, and only a
         provisioned: 0,
       },
       // The chat that opened the browser moved to another machine. An agent
-      // chat working on the browser's machine (a child given its parent's
-      // browser) reaches it by its own route, authorized as itself; one
-      // working anywhere else is refused as before.
+      // chat given that browser (a child given its parent's, say) reaches it
+      // on its own machine, authorized as itself, wherever it works.
       {
         scenario: "child-on-machine",
         status: 200,
@@ -2641,11 +2651,13 @@ test("working copy routes carry the browser record's exact authority, and only a
       },
       {
         scenario: "child-elsewhere",
-        status: 409,
-        calls: [],
+        status: 200,
+        calls: ["POST /working-copy/inspection"],
         exactAuthority: true,
         audits: [],
-        routedThroughChild: false,
+        adoptable: true,
+        explainsExclusions: true,
+        routedThroughChild: true,
       },
       {
         scenario: "lost-child-on-machine",
@@ -2659,7 +2671,7 @@ test("working copy routes carry the browser record's exact authority, and only a
         routedThroughChild: true,
       },
       // The chat that opened it still works there too: the child still goes
-      // by its own route, whose per-chat permission is its own.
+      // as itself, since its per-chat permission is its own.
       {
         scenario: "child-and-opener-on-machine",
         status: 200,
@@ -2774,7 +2786,6 @@ async function workingCopyRoutesFixture() {
     touchBrowserSessionController: async () => scenario !== "holder-lost",
     getExpiredBrowserSessionResume: async () =>
       scenario === "lost-no-copy" ? null : { controllerGeneration, settleable: false },
-    terminalizeStaleConnectedInteractionPlacement: async () => ({ sourcePlacementChanged: false }),
     getBrowserPrivateCheckpointAuthority: async () => null,
     recordAuditEvent: async (_db: unknown, event: { action: string }) => {
       audits.push(event.action);
@@ -3008,6 +3019,7 @@ async function workingCopyRoutesFixture() {
             entry !== "controller" ||
             next.startsWith("adopt") ||
             next === "revert" ||
+            next === "machine-moved" ||
             next === "lost-adopt",
         ),
       };

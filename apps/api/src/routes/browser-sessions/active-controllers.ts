@@ -48,7 +48,6 @@ import {
   requestOrigin,
   requireSourceSession,
   sameInteractionPlacement,
-  sourcePlacementElsewhereApiError,
 } from "./requests";
 import { resolveActiveBrowserNetworkRouteLaunch } from "./restore";
 
@@ -98,21 +97,6 @@ async function recoverActiveBrowserController(
       JSON.stringify(current.networkRouteAuthority) !== JSON.stringify(record.networkRouteAuthority)
     ) {
       throw new BrowserSessionStateError("BrowserSession controller authority changed");
-    }
-    if (record.session.placement.kind === "connected_machine") {
-      const source = await browserRouteSession(
-        routeDeps,
-        grant,
-        record,
-        await requireSourceSession(routeDeps, record.session.workspaceId, record.sourceSessionId),
-        authorizationOperation,
-      );
-      if (source.activeSandboxId !== record.session.placement.sandboxId) {
-        throw sourcePlacementElsewhereApiError(
-          "browser_session",
-          record.session.placement.sandboxId,
-        );
-      }
     }
   }
   const linkedComputer = await ensureLinkedComputerController(
@@ -253,22 +237,14 @@ export function createActiveBrowserControllers(deps: ApiRouteDeps, placements: B
       const sourceAuthorization = authorized.value;
       stages?.mark("authorize");
       let sourceSession: Session | null = sourceRead.value;
-      if (record.session.placement?.kind === "connected_machine") {
-        if (sourceSession) {
-          sourceSession = await browserRouteSession(
-            deps,
-            grant,
-            record,
-            sourceSession,
-            authorizationOperation,
-          );
-        }
-        if (sourceSession?.activeSandboxId !== record.session.placement.sandboxId) {
-          throw sourcePlacementElsewhereApiError(
-            "browser_session",
-            record.session.placement.sandboxId,
-          );
-        }
+      if (sourceSession) {
+        sourceSession = await browserRouteSession(
+          deps,
+          grant,
+          record,
+          sourceSession,
+          authorizationOperation,
+        );
       }
       stages?.mark("source_session");
       if (record.session.lifecycle !== "active" || !record.session.controller) {
