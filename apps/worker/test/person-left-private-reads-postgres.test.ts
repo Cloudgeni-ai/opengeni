@@ -175,35 +175,36 @@ async function organization(privateNotes = "BODY_OF_private-notes") {
     await change("reactivate");
     await addToWorkspace(person.subjectId, "member");
   };
-  const saveSkill = async (name: string, options: { personal: boolean; body?: string }) =>
-    expect(
-      await applySkillLifecycle(
-        client.db,
-        {
-          ...scope,
-          actor: { kind: "human", subjectId: person.subjectId, principalKind: "human_session" },
-        },
-        {
-          operation: "save",
-          operationId: crypto.randomUUID(),
-          skillId: crypto.randomUUID(),
-          expectedRevisionId: null,
-          expectedScopeVersion: 1,
-          scope: options.personal ? "user" : "workspace",
-          stableKey: name,
-          title: name,
-          description: `Use for ${name}`,
-          files: [
-            {
-              path: "SKILL.md",
-              content: `---\nname: ${name}\ndescription: Use for ${name}\n---\n${options.body ?? `BODY_OF_${name}`}`,
-            },
-          ],
-          reason: "Test",
-        },
-      ),
-    ).toMatchObject({ outcome: "applied" });
-  await saveSkill("private-notes", { personal: true, body: privateNotes });
+  const saveSkill = async (name: string, options: { personal: boolean; body?: string }) => {
+    const receipt = await applySkillLifecycle(
+      client.db,
+      {
+        ...scope,
+        actor: { kind: "human", subjectId: person.subjectId, principalKind: "human_session" },
+      },
+      {
+        operation: "save",
+        operationId: crypto.randomUUID(),
+        skillId: crypto.randomUUID(),
+        expectedRevisionId: null,
+        expectedScopeVersion: 1,
+        scope: options.personal ? "user" : "workspace",
+        stableKey: name,
+        title: name,
+        description: `Use for ${name}`,
+        files: [
+          {
+            path: "SKILL.md",
+            content: `---\nname: ${name}\ndescription: Use for ${name}\n---\n${options.body ?? `BODY_OF_${name}`}`,
+          },
+        ],
+        reason: "Test",
+      },
+    );
+    expect(receipt).toMatchObject({ outcome: "applied" });
+    return receipt;
+  };
+  const privateSkill = await saveSkill("private-notes", { personal: true, body: privateNotes });
   await saveSkill("shared-checklist", { personal: false });
   await savePersonalInstructions(client.db, {
     ...scope,
@@ -213,7 +214,7 @@ async function organization(privateNotes = "BODY_OF_private-notes") {
     source: "human",
     status: "applied",
   });
-  return { ...scope, colleague, person, change, comeBack, saveSkill };
+  return { ...scope, colleague, person, change, comeBack, privateSkill };
 }
 
 type Organization = Awaited<ReturnType<typeof organization>>;
@@ -239,6 +240,8 @@ async function openChat(
       kind: "subject",
       subjectId: whose === "their own" ? person.subjectId : o.colleague.subjectId,
     },
+    // Their own chat learns for them, so it may change their personal Skills.
+    ...(whose === "their own" ? { memoryScope: "user" as const } : {}),
     initialMessage: "FIRST_QUESTION",
     resources: [],
     tools: [],
@@ -635,6 +638,43 @@ describe("work that is left after the person lost access", () => {
       'Removed:\\n- {\\"name\\":\\"private-notes\\"}\\n</opengeni_skill_catalog_update>',
     );
     expect(tail).not.toContain("shared-checklist");
+  });
+
+  test("their own chat can't remove a Skill of theirs it knows the exact revision of", async () => {
+    const o = await organization();
+    const { skillId, revisionId } = o.privateSkill;
+    const stored = async () =>
+      await shared.admin<{ version: number }[]>`select scope_version::int as version
+        from preference_registry_preferences where id = ${skillId}`;
+    const [{ version }] = (await stored()) as [{ version: number }];
+    const remove = () =>
+      functionCall(
+        "skill_remove",
+        {
+          operationId: crypto.randomUUID(),
+          skillId,
+          expectedRevisionId: revisionId,
+          expectedScopeVersion: version,
+          reason: "No longer needed",
+        },
+        crypto.randomUUID(),
+      );
+    const c = await chat(o, "their own", [
+      { output: [remove()] },
+      { output: [assistantMessage("third done")] },
+      { output: [remove()] },
+      { output: [assistantMessage("fourth done")] },
+    ]);
+    await o.change("suspend");
+    await c.leftover("child result");
+    const [start, refused] = await c.run();
+    expect(appended(start!, refused!)).toContain("Nothing was saved: this Skill revision");
+    expect(await stored()).toHaveLength(1);
+    await o.comeBack();
+    await c.leftover("child result");
+    const [back, removed] = await c.run();
+    expect(appended(back!, removed!)).toContain('\\"outcome\\":\\"applied\\"');
+    expect(await stored()).toHaveLength(0);
   });
 
   test("a new chat in their name starts without anything private", async () => {
