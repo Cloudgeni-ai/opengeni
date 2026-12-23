@@ -579,6 +579,26 @@ describe("native recorder", () => {
     expect(fake.state.active).toBeNull();
   });
 
+  test("discarding a failed recording leaves one that is opening the microphone alone", async () => {
+    const { store } = await storeIn();
+    const fake = fakeNative((id) => store.directory(id));
+    let cancels = 0;
+    const cancel = fake.native.cancel;
+    fake.native.cancel = async () => {
+      cancels += 1;
+      await cancel();
+    };
+    const failed = recorderWith(fake, store);
+    await failed.start();
+    fake.emitError({ recordingId: RECORDING, code: "capture_failed", message: "No input" });
+    // Until the microphone is open, the module names no active recording.
+    await failed.discard();
+    expect(fake.state.active).toBeNull();
+    expect(cancels).toBe(0);
+    expect(failed.snapshot.state).toBe("idle");
+    expect(await store.getRecording(RECORDING)).toBeNull();
+  });
+
   test("a capture that fails while it resumes stays failed", async () => {
     const { store } = await storeIn();
     const fake = fakeNative((id) => store.directory(id));

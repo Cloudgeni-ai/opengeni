@@ -449,11 +449,14 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       release();
       live?.abort();
       live = null;
+      const ended = ending !== null;
       await ending;
       ending = null;
-      // While this waited, another recorder may have started: that one goes on.
+      // A failed capture has ended already, and another recorder may have started
+      // since or be opening the microphone right now: that one goes on.
       const active = native.activeRecordingId();
-      if (!active || active === recordingId) await native.cancel().catch(() => undefined);
+      if (active === recordingId || (!active && !ended))
+        await native.cancel().catch(() => undefined);
       await writes;
       if (recordingId) await uploader.discard(recordingId);
       emit({
