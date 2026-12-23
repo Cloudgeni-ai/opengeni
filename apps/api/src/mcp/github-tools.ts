@@ -49,6 +49,22 @@ import {
   connectingPersonGrant,
 } from "./tool-support";
 
+const githubRepositoriesListInput = { limit: z4.number().int().positive().optional() };
+
+const githubRepositoryAttachInput = {
+  repository: z4
+    .string()
+    .min(1)
+    .max(512)
+    .describe("owner/name, as listed by github_repositories_list"),
+  ref: z4
+    .string()
+    .min(1)
+    .max(255)
+    .optional()
+    .describe("Branch to check out; defaults to the repository's default branch."),
+};
+
 export function registerGitHubRepositoryTools(
   deps: ApiRouteDeps,
   grant: AccessGrant,
@@ -64,7 +80,7 @@ export function registerGitHubRepositoryTools(
       {
         description:
           "List GitHub App repositories available as scheduled task repository resources. Use the returned resource object in scheduled task agentConfig.resources.",
-        inputSchema: { limit: z4.number().int().positive().optional() },
+        inputSchema: githubRepositoriesListInput,
       },
       async ({ limit }) => {
         try {
@@ -96,19 +112,7 @@ export function registerGitHubRepositoryTools(
       {
         description:
           "Ask to attach a repository the workspace GitHub App offers to this chat. A person approves it in the chat; once approved it joins this chat's repositories, with this chat's GitHub App access. Find it with github_repositories_list.",
-        inputSchema: {
-          repository: z4
-            .string()
-            .min(1)
-            .max(512)
-            .describe("owner/name, as listed by github_repositories_list"),
-          ref: z4
-            .string()
-            .min(1)
-            .max(255)
-            .optional()
-            .describe("Branch to check out; defaults to the repository's default branch."),
-        },
+        inputSchema: githubRepositoryAttachInput,
       },
       async ({ repository, ref }) => {
         await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
