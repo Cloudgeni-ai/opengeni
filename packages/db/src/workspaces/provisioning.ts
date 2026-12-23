@@ -10,6 +10,7 @@ import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, rawRows, setRlsContext, setSubjectRlsContext } from "../database";
+import { transactionStartingWith } from "../database/transaction-starting-with";
 import { ensureManagedHumanPersonalWorkspace } from "../managed-human-provisioning";
 import { assertActiveManagedHumanOrganizationMembership } from "../organization-membership-lifecycle";
 import {
@@ -21,6 +22,7 @@ import {
   membershipOutsidePersonalWorkspace,
 } from "../personal-workspace-membership";
 import { managedPersonalWorkspacePermissions } from "../personal-workspace-permissions";
+import { sent } from "../sent-together";
 import { normalizeWorkspaceMembershipPermissions } from "../workspace-membership-permissions";
 import { allWorkspacePermissions } from "./authority";
 
@@ -325,8 +327,8 @@ async function projectManagedOrganizationAccess(
   // membership helper. The default organization's account-scoped privacy row
   // (0918: Personal workspaces off lands people in a shared workspace) rides
   // in the same read under that organization's scope.
-  await setRlsContext(db, { accountId: defaultAccountId, workspaceId: null });
-  const rows = await db
+  const scoped = sent(setRlsContext(db, { accountId: defaultAccountId, workspaceId: null }));
+  const read = db
     .select({
       accountId: schema.managedAccounts.id,
       accountName: schema.managedAccounts.name,
@@ -372,10 +374,15 @@ async function projectManagedOrganizationAccess(
       ),
     )
     .orderBy(desc(schema.workspaces.createdAt));
+  const grants = sent(read);
   // Preserve the final scope of the old per-organization loop.
-  if (finalAccountId !== defaultAccountId) {
-    await setRlsContext(db, { accountId: finalAccountId, workspaceId: null });
-  }
+  const finalScope =
+    finalAccountId === defaultAccountId
+      ? undefined
+      : sent(setRlsContext(db, { accountId: finalAccountId, workspaceId: null }));
+  await scoped;
+  const rows = await grants;
+  await finalScope;
   const defaultPersonalWorkspacesEnabled = rows[0]?.defaultPersonalWorkspacesEnabled ?? true;
   const workspaceGrants: AccessGrant[] = [];
   for (const organizationMembership of activeOrganizationMemberships) {
@@ -472,25 +479,39 @@ export async function ensureManagedAccessForUserWithOrganizationMemberships(
 ): Promise<ManagedAccessProvisioningResult> {
   const subjectId = `user:${input.userId}`;
   const subjectLabel = accountContactEmail(input.email) || input.name;
-  return await db.transaction(async (tx) => {
-    const txDb = tx as unknown as Database;
-    await setSubjectRlsContext(txDb, subjectId);
-    if (input.emailVerified === true && input.bindPendingInvitations !== false) {
+  const bindsPendingInvitations =
+    input.emailVerified === true && input.bindPendingInvitations !== false;
+  const readOrganizationMemberships = (scoped: Database) =>
+    sent(
+      rawRows<{ result: unknown }>(
+        scoped,
+        sql`select list_self_organization_memberships(${subjectId}) as result`,
+      ),
+    );
+  // The subject's scope leaves with BEGIN, and the read of the memberships right
+  // behind it. An invitation is bound, which writes, only once BEGIN succeeded.
+  const enterSubjectScope = async (scoped: Database) => {
+    const scope = sent(setSubjectRlsContext(scoped, subjectId));
+    const memberships = bindsPendingInvitations ? undefined : readOrganizationMemberships(scoped);
+    await scope;
+    return await memberships;
+  };
+  return await transactionStartingWith(db, enterSubjectScope, async (tx, alreadyRead) => {
+    if (bindsPendingInvitations) {
       await rawRows(
-        txDb,
+        tx,
         sql`select bind_pending_organization_invitations_for_verified_email(
           ${subjectId}::text, ${input.email}::text
         )`,
       );
     }
-    const [existingOrganizationMembershipResult] = await rawRows<{
-      result: unknown;
-    }>(txDb, sql`select list_self_organization_memberships(${subjectId}) as result`);
+    const [existingOrganizationMembershipResult] =
+      alreadyRead ?? (await readOrganizationMemberships(tx));
     const existingOrganizationMemberships = OrganizationMember.array().parse(
       existingOrganizationMembershipResult?.result ?? [],
     );
     if (existingOrganizationMemberships.some((membership) => membership.status === "active")) {
-      return await projectManagedOrganizationAccess(txDb, {
+      return await projectManagedOrganizationAccess(tx, {
         subjectId,
         subjectLabel,
         organizationMemberships: existingOrganizationMemberships,
@@ -516,7 +537,7 @@ export async function ensureManagedAccessForUserWithOrganizationMemberships(
       };
     }
     const [pendingInvitationResult] = await rawRows<{ result: boolean }>(
-      txDb,
+      tx,
       sql`select has_pending_organization_invitation_for_subject(
         ${subjectId}::text
       ) as result`,

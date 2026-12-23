@@ -671,7 +671,7 @@ function keepsPreparedPlans(db: Database): boolean {
   return $client?.options?.prepare !== false;
 }
 
-function takesTransactionOpening(db: Database): boolean {
+export function takesTransactionOpening(db: Database): boolean {
   return !isTransactionHandle(db) && dbBindingFor(db)?.transactionOpenings === true;
 }
 
@@ -680,7 +680,7 @@ function takesTransactionOpening(db: Database): boolean {
  * together with BEGIN. It is good for sending only until the callback that got
  * it returns; what follows uses the handle of the transaction.
  */
-function openingTransactionHandle(db: Database, driver: postgres.Sql): Database {
+export function openingTransactionHandle(db: Database, driver: postgres.Sql): Database {
   const { dialect, session } = db as unknown as {
     dialect: ConstructorParameters<typeof PostgresJsTransaction>[0];
     session: {
