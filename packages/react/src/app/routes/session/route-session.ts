@@ -10,6 +10,7 @@ import {
 } from "../../../session";
 import type { AppContextValue } from "../../app-context";
 import { observeSessionTurnEvents } from "../../lib/analytics-observer";
+import { useAnswerNotUsedToast } from "../../lib/answer-not-used-toast";
 import { useReportSessionState } from "../../lib/app-host";
 import { useSessionRouteMemory } from "../../lib/last-session-memory";
 import { type NavigateFunction, useRouterState } from "../../lib/navigation";
@@ -142,6 +143,7 @@ export function useRouteSession({
   const queue = useTurnQueue(sessionId, { events });
   const goal = useGoal(sessionId, { events });
   const humanInput = useHumanInputRequests(sessionId, { events });
+  useAnswerNotUsedToast(humanInput);
   // The handoff's session stays the seed until the detail read answers, also
   // after the app retires the handoff, unless that read failed.
   const handoffSeed = useCreationHandoffSeed(

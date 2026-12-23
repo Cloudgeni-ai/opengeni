@@ -1,5 +1,5 @@
 import { beforeEach, expect, mock, test } from "bun:test";
-import { createElement, type ReactNode } from "react";
+import { createElement, useCallback, useState, type ReactNode } from "react";
 import { actRun, registerDom, renderComponent } from "../../react/test/render-hook";
 
 /*
@@ -21,6 +21,7 @@ function host(tag: string) {
   };
 }
 
+const alerts: unknown[][] = [];
 mock.module("react-native", () => {
   function Pressable(props: {
     children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
@@ -57,7 +58,7 @@ mock.module("react-native", () => {
     Easing: { out: () => (value: number) => value, cubic: (value: number) => value },
     PanResponder: { create: () => ({ panHandlers: {} }) },
     ActionSheetIOS: { showActionSheetWithOptions: () => {} },
-    Alert: { alert: () => {} },
+    Alert: { alert: (...args: unknown[]) => void alerts.push(args) },
     AppState: { addEventListener: () => ({ remove: () => {} }), currentState: "active" },
     FlatList: host("div"),
     Image: host("img"),
@@ -144,6 +145,7 @@ const { NativeSessionScreen } = await import("../src/timeline/session-screen");
 const { OpenGeniContext } = await import("../../react/src/session-context");
 const { useSessionControl } = await import("../../react/src/hooks/use-session-control");
 const { flush } = await import("../../react/test/render-hook");
+const { AnswerNotUsedError } = await import("../../react/src/answer-not-used");
 
 const grantBlockedSession = {
   id: "session-a",
@@ -176,6 +178,7 @@ let session: Omit<typeof grantBlockedSession, "activeSandboxId" | "admissionBloc
   admissionBlock: Record<string, string>;
 } = grantBlockedSession;
 let machinesResponse: unknown = null;
+let answerError: Error | null = null;
 const client = new Proxy(
   {
     listMachines: async () => machinesResponse,
@@ -198,10 +201,14 @@ beforeEach(() => {
   timelineFailure = null;
   session = grantBlockedSession;
   machinesResponse = null;
+  answerError = null;
+  alerts.length = 0;
 });
 
 const noop = async () => {};
 function Screen() {
+  const [shownAnswerError, setShownAnswerError] = useState(answerError);
+  const clearMutationError = useCallback(() => setShownAnswerError(null), []);
   const control = useSessionControl("session-a", {
     client: client as never,
     workspaceId: "workspace-a",
@@ -244,7 +251,13 @@ function Screen() {
     attachments: { pickImages: noop, addFiles: noop, attachments: [] },
     approvals: [],
     control,
-    humanInput: { requests: [], respondingRequestId: null, respond: noop },
+    humanInput: {
+      requests: [],
+      respondingRequestId: null,
+      respond: noop,
+      mutationError: shownAnswerError,
+      clearMutationError,
+    },
     goal: { goal: null },
     lineage: { lineage: null },
     active: true,
@@ -575,4 +588,31 @@ test("a message sent for the owner's other machine names it and runs it there, w
   // Moved; the server starts it there by itself, so nothing is resent.
   expect(resumes).toHaveLength(0);
   await view.unmount();
+});
+
+test("an answer that came too late is said once, with what the person typed", async () => {
+  answerError = new AnswerNotUsedError("answered", ["blue"]);
+  const typed = await renderScreen();
+  await flush();
+  expect(alerts).toEqual([
+    ["This question was already answered. Your answer wasn't sent.", "You wrote: blue"],
+  ]);
+  await typed.view.unmount();
+
+  alerts.length = 0;
+  answerError = new AnswerNotUsedError("closed", []);
+  const picked = await renderScreen();
+  await flush();
+  expect(alerts).toEqual([
+    ["This question is no longer open. Your answer wasn't sent.", undefined],
+  ]);
+  await picked.view.unmount();
+
+  // Other failures stay on the question's card.
+  alerts.length = 0;
+  answerError = new Error("offline");
+  const other = await renderScreen();
+  await flush();
+  expect(alerts).toEqual([]);
+  await other.view.unmount();
 });

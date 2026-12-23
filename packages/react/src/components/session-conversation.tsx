@@ -57,6 +57,8 @@ import type {
 import { SessionChrome } from "./session-chrome";
 import { type SessionChromeProps } from "./session-chrome/types";
 import { HumanInputSurface, type HumanInputSurfaceProps } from "./human-input-surface";
+import { ANSWER_NOT_USED_MESSAGE, AnswerNotUsedError } from "../answer-not-used";
+import { Notice } from "../ui/notice";
 import { AuthNeededRow } from "./auth-needed-row";
 import { capabilityReconnectConnectionId } from "../auth-needed-presentation";
 import { MessageTimeline } from "./message-timeline";
@@ -503,6 +505,8 @@ function ConversationView({
     loadFailed,
   } = conversation;
   const context = conversation;
+  const answerNotUsed =
+    human.mutationError instanceof AnswerNotUsedError ? human.mutationError : null;
   // A dropped event stream shows the composer's one connection line while it
   // reconnects; it says "updating" only when Opengeni signals an update.
   const answerStore = useMemo(() => browserInteractiveAnswerStore(), []);
@@ -916,6 +920,22 @@ function ConversationView({
                 className="mx-auto w-full max-w-3xl px-1"
                 recovery={providerRecovery}
               />
+              {/* The question is gone by now, so this can't sit on its card. */}
+              {answerNotUsed ? (
+                <Notice
+                  className="mx-auto w-full max-w-3xl"
+                  tone="waiting"
+                  live="assertive"
+                  title={t(ANSWER_NOT_USED_MESSAGE[answerNotUsed.reason])}
+                  onDismiss={human.clearMutationError}
+                >
+                  {answerNotUsed.typed.length > 0 ? (
+                    <span className="block max-h-15 overflow-y-auto whitespace-pre-wrap">
+                      {t("humanInput.youWrote", { text: answerNotUsed.typed.join("\n") })}
+                    </span>
+                  ) : null}
+                </Notice>
+              ) : null}
               {/* Links in agent questions resolve like links in its replies. */}
               <OpenGeniLinkProvider
                 resolveLink={links}
@@ -941,7 +961,9 @@ function ConversationView({
                     }
                   }}
                   respondingRequestId={human.respondingRequestId}
-                  error={human.mutationError ? formatError(human.mutationError) : null}
+                  error={
+                    human.mutationError && !answerNotUsed ? formatError(human.mutationError) : null
+                  }
                 />
               </OpenGeniLinkProvider>
               <ConversationChrome

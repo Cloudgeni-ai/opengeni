@@ -35,6 +35,7 @@ import {
 import type { ApprovalSurfaceProps } from "../../../components/approval-surface";
 import { Button, buttonVariants } from "../../../ui/button";
 import { userErrorText } from "../../../ui/api-error";
+import { useAnswerNotUsedToast } from "../../lib/answer-not-used-toast";
 import {
   DESCENDANT_REQUEST_EVENT_LIMIT,
   DESCENDANT_REQUEST_EVENT_TYPES,
@@ -277,6 +278,7 @@ function DescendantRequestItem({
     events: NO_EVENTS,
     pollIntervalMs,
   });
+  useAnswerNotUsedToast(humanInput);
   // The SDK's event page read takes no abort signal; an unmounted item's
   // last read finishes and is dropped.
   const loadActivity = useCallback(async () => {

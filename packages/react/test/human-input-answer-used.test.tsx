@@ -1,0 +1,332 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import type {
+  HumanInputQuestion,
+  SessionEvent,
+  SessionHumanInputRequest,
+  SubmitHumanInputResponseRequest,
+} from "@opengeni/sdk";
+import type { ReactElement } from "react";
+import * as Sonner from "sonner";
+import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
+import {
+  actRun,
+  flush,
+  registerDom,
+  renderComponent,
+  renderHook,
+  type RenderedComponent,
+} from "./render-hook";
+
+registerDom();
+
+/*
+ * Two people can answer one question. The server keeps the first answer and
+ * replies to the second with the first one's event, as a success. The second
+ * person must learn that their answer was not used.
+ */
+
+const { SessionConversation, useHumanInputRequests } = await import("../src");
+const { useAnswerNotUsedToast } = await import("../src/app/lib/answer-not-used-toast");
+
+const ANSWERED = "This question was already answered. Your answer wasn't sent.";
+const CLOSED = "This question is no longer open. Your answer wasn't sent.";
+
+const color: HumanInputQuestion = {
+  id: "color",
+  kind: "text",
+  prompt: "Which color?",
+  options: [],
+  required: true,
+  allowOther: false,
+};
+const token = { ...color, id: "token", kind: "secret", prompt: "Token" } as HumanInputQuestion;
+
+function pending(questions = [color]): SessionHumanInputRequest {
+  return {
+    id: "request-1",
+    workspaceId: WORKSPACE_ID,
+    sessionId: SESSION_ID,
+    turnId: "turn-1",
+    turnGeneration: 1,
+    creationAttemptId: "attempt-1",
+    toolCallId: "call-1",
+    status: "pending",
+    questions,
+    allowSkip: true,
+    response: null,
+    respondedBy: null,
+    respondedAt: null,
+    expiresAt: null,
+    createdAt: "2026-12-01T10:00:00.000Z",
+    updatedAt: "2026-12-01T10:00:00.000Z",
+  } as SessionHumanInputRequest;
+}
+
+const answer = (value: string): SubmitHumanInputResponseRequest => ({
+  outcome: "answered",
+  answers: [{ questionId: "color", values: [value] }],
+});
+
+/** The event the server keeps for the request. `response` undefined: an older server. */
+function kept(clientEventId: string | null, response?: unknown): SessionEvent {
+  return {
+    id: "event-1",
+    workspaceId: WORKSPACE_ID,
+    sessionId: SESSION_ID,
+    sequence: 7,
+    type: "user.humanInputResponse",
+    clientEventId,
+    turnId: "turn-1",
+    occurredAt: "2026-12-01T10:01:00.000Z",
+    payload: { requestId: "request-1", ...(response ? { response } : {}) },
+  } as SessionEvent;
+}
+
+type Submit = (
+  response: SubmitHumanInputResponseRequest,
+  clientEventId: string,
+) => SessionEvent | Promise<SessionEvent>;
+
+function clientWith(submit: Submit, questions = [color]) {
+  const state = { open: true, reads: 0, ids: [] as string[] };
+  const client = fakeClient({
+    listHumanInputRequests: async () => {
+      state.reads += 1;
+      return state.open ? [pending(questions)] : [];
+    },
+    submitHumanInputResponse: async (
+      _workspace: string,
+      _session: string,
+      _request: string,
+      response: SubmitHumanInputResponseRequest,
+      options?: { clientEventId?: string },
+    ) => {
+      state.ids.push(options!.clientEventId!);
+      const event = await submit(response, options!.clientEventId!);
+      state.open = false;
+      return event;
+    },
+  } as never);
+  return { client, state };
+}
+
+async function mountHook(submit: Submit, questions = [color]) {
+  const { client, state } = clientWith(submit, questions);
+  const hook = await renderHook(
+    () => useHumanInputRequests(SESSION_ID, { client, workspaceId: WORKSPACE_ID, events: [] }),
+    undefined,
+  );
+  await flush(0);
+  const respond = async (response: SubmitHumanInputResponseRequest) => {
+    let event: SessionEvent | null = null;
+    await actRun(async () => {
+      event = await hook.result.current.respond("request-1", response);
+    });
+    return event as SessionEvent | null;
+  };
+  return { hook, state, respond };
+}
+
+describe("useHumanInputRequests", () => {
+  test("someone else's earlier answer is not this person's success", async () => {
+    const { hook, respond } = await mountHook(() => kept("ann", answer("red")));
+    expect(hook.result.current.requests).toHaveLength(1);
+    expect(await respond(answer("blue"))).toBeNull();
+    expect(hook.result.current.mutationError?.message).toBe(ANSWERED);
+    // The settled question leaves the list.
+    expect(hook.result.current.requests).toHaveLength(0);
+    await hook.unmount();
+  });
+
+  test("an answer after a skip, and a skip after an answer, are not used", async () => {
+    for (const [first, second] of [
+      [{ outcome: "skipped" }, answer("blue")],
+      [answer("red"), { outcome: "skipped" }],
+    ] as const) {
+      const { hook, respond } = await mountHook(() => kept(null, first));
+      expect(await respond(second)).toBeNull();
+      expect(hook.result.current.mutationError?.message).toBe(ANSWERED);
+      await hook.unmount();
+    }
+  });
+
+  test("a question that expired or was withdrawn is no longer open", async () => {
+    for (const outcome of ["expired", "cancelled"]) {
+      const { hook, respond } = await mountHook(() => kept(null, { outcome }));
+      expect(await respond(answer("blue"))).toBeNull();
+      expect(hook.result.current.mutationError?.message).toBe(CLOSED);
+      await hook.unmount();
+    }
+  });
+
+  test("a retry after a lost reply keeps its id and succeeds", async () => {
+    let first: string | null = null;
+    const { hook, state, respond } = await mountHook((response, id) => {
+      if (first === null) {
+        first = id;
+        throw new Error("connection lost");
+      }
+      return kept(first, response);
+    });
+    expect(await respond(answer("blue"))).toBeNull();
+    expect(await respond(answer("blue"))).not.toBeNull();
+    expect(state.ids[1]).toBe(state.ids[0]!);
+    expect(hook.result.current.mutationError).toBeNull();
+    await hook.unmount();
+  });
+
+  test("a changed answer after a failed send gets its own id", async () => {
+    let sends = 0;
+    const { hook, state, respond } = await mountHook((response, id) => {
+      sends += 1;
+      if (sends === 1) throw new Error("connection lost");
+      return kept(id, response);
+    });
+    await respond(answer("blue"));
+    expect(await respond(answer("green"))).not.toBeNull();
+    expect(state.ids[1]).not.toBe(state.ids[0]!);
+    await hook.unmount();
+  });
+
+  test("the same answer under another id, such as from another tab, is a success", async () => {
+    const { hook, respond } = await mountHook(() =>
+      kept("other-tab", {
+        outcome: "answered",
+        answers: [{ questionId: "color", values: ["blue"], other: null }],
+      }),
+    );
+    expect(await respond(answer("blue"))).not.toBeNull();
+    expect(hook.result.current.mutationError).toBeNull();
+    await hook.unmount();
+  });
+
+  test("a server that says too little keeps today's success", async () => {
+    const { hook, respond } = await mountHook(() => kept(null));
+    expect(await respond(answer("blue"))).not.toBeNull();
+    expect(hook.result.current.mutationError).toBeNull();
+    await hook.unmount();
+  });
+
+  test("a late secret answer is not used, and the error never holds the secret", async () => {
+    const secret = {
+      outcome: "answered",
+      answers: [{ questionId: "token", values: [] }],
+      secretAnswers: [{ questionId: "token", value: "hunter2" }],
+    } as unknown as SubmitHumanInputResponseRequest;
+    const recorded = { outcome: "answered", answers: [{ questionId: "token", values: [] }] };
+    const { hook, respond } = await mountHook(() => kept("ann", recorded), [token]);
+    expect(await respond(secret)).toBeNull();
+    const error = hook.result.current.mutationError!;
+    expect(error.message).toBe(ANSWERED);
+    expect(JSON.stringify({ ...error })).not.toContain("hunter2");
+    await hook.unmount();
+    // Without an id there is nothing to tell the two apart: as before.
+    const unknown = await mountHook(() => kept(null, recorded), [token]);
+    expect(await unknown.respond(secret)).not.toBeNull();
+    await unknown.hook.unmount();
+  });
+});
+
+describe("where the person sees it", () => {
+  let view: RenderedComponent | null = null;
+  afterEach(async () => {
+    await view?.unmount();
+    view = null;
+    Sonner.toast.dismiss();
+  });
+
+  test("the app shows a lasting toast with what they typed", async () => {
+    const { client } = clientWith(() => kept("ann", answer("red")));
+    const hook = await renderHook(() => {
+      const human = useHumanInputRequests(SESSION_ID, {
+        client,
+        workspaceId: WORKSPACE_ID,
+        events: [],
+      });
+      useAnswerNotUsedToast(human);
+      return human;
+    }, undefined);
+    await flush(0);
+    await actRun(async () => {
+      await hook.result.current.respond("request-1", answer("blue"));
+    });
+    await flush(0);
+    const shown = Sonner.toast.getToasts() as {
+      title?: unknown;
+      description?: ReactElement<{ children: string }>;
+      duration?: number;
+      action?: { label: string; onClick: (event: unknown) => void };
+    }[];
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({ title: ANSWERED, duration: Number.POSITIVE_INFINITY });
+    expect(shown[0]!.description!.props.children).toBe("You wrote: blue");
+
+    // Copying takes only what they typed, and leaves the toast in place.
+    const copied: string[] = [];
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void copied.push(text) },
+    });
+    let stays = false;
+    try {
+      shown[0]!.action!.onClick({ preventDefault: () => (stays = true) });
+      await flush(0);
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+    expect(copied).toEqual(["blue"]);
+    expect(stays).toBe(true);
+    expect(hook.result.current.mutationError).toBeNull();
+    await hook.unmount();
+  });
+
+  test("the embedded chat keeps the notice after the question is gone", async () => {
+    const { client } = clientWith(() => kept("ann", answer("red")));
+    Object.assign(client, {
+      getWorkspaceModelCatalog: async () => ({ models: [] }),
+      streamEvents: async function* (
+        _workspace: string,
+        _session: string,
+        options?: { signal?: AbortSignal },
+      ) {
+        await new Promise<void>((resolve) =>
+          options?.signal?.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        yield* [];
+      },
+    });
+    view = await renderComponent(
+      <SessionConversation sessionId={SESSION_ID} client={client} workspaceId={WORKSPACE_ID} />,
+    );
+    const root = view.container;
+    await flush(200);
+    const field = root.querySelector<HTMLTextAreaElement>(
+      '[data-human-input-question="color"] textarea',
+    )!;
+    const propsKey = Object.keys(field).find((key) => key.startsWith("__reactProps$"))!;
+    await actRun(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        field,
+        "blue",
+      );
+      (field as unknown as Record<string, { onChange: (event: unknown) => void }>)[
+        propsKey
+      ]!.onChange({ target: field });
+    });
+    const button = (label: string) =>
+      [...root.querySelectorAll("button")].find(
+        (each) => each.textContent?.trim() === label || each.getAttribute("aria-label") === label,
+      );
+    await actRun(() => button("Send answer")!.click());
+    await flush(200);
+    expect(root.querySelector('[data-human-input-question="color"]')).toBeNull();
+    const notice = [...root.querySelectorAll('[role="alert"]')].find((each) =>
+      each.textContent?.includes(ANSWERED),
+    );
+    expect(notice?.textContent).toContain("You wrote: blue");
+    await actRun(() => button("Dismiss")!.click());
+    expect(root.textContent).not.toContain(ANSWERED);
+  });
+});
