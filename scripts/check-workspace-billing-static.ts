@@ -226,13 +226,21 @@ export async function checkForbiddenProviderImports(
     out.push({ file, message: "imports Better Auth outside the managed auth module" });
   }
   if (
-    moduleSpecifiers.some((specifier) => specifier === "stripe" || specifier.startsWith("stripe/"))
+    moduleSpecifiers.some(
+      (specifier) =>
+        specifier === "stripe" ||
+        specifier.startsWith("stripe/") ||
+        // The lazy loader hands out the same SDK, so it stays in the same files.
+        /(?:^|\/)stripe-sdk(?:-loader)?(?:\.[jt]s)?$/u.test(specifier),
+    )
   ) {
     // Adapter tests exercise Stripe's real parameter and signature contracts.
     if (
       ![
         "apps/api/src/routes/billing.ts",
         "apps/api/src/routes/billing-stripe.ts",
+        "apps/api/src/stripe-sdk.ts",
+        "apps/api/src/stripe-sdk-loader.ts",
         "apps/api/src/billing-stripe-customer.ts",
         "apps/api/src/billing-subscriptions.ts",
         "apps/api/src/billing-auto-top-up.ts",
