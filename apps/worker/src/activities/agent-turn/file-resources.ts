@@ -81,7 +81,10 @@ export async function assertFileResourcesRemainAuthorized(
     fileIds,
   });
   if (authorized.length !== new Set(fileIds).size) {
-    throw new Error("One or more file resources are unavailable or no longer authorized");
+    // Shown to everyone in the chat: never name a file or say why it is missing.
+    throw new Error(
+      'A file in this message is no longer available to this chat. If it is set to "Only me", share it with the workspace and send the message again.',
+    );
   }
 }
 
