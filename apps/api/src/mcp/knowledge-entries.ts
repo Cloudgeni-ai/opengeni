@@ -34,8 +34,6 @@ import {
   archiveKnowledgeEntry,
   classifyLearningRefusal,
   learningSaveCorrection,
-  confirmLegacyKnowledge,
-  confirmLegacyInstruction,
   getKnowledgeEntry,
   KNOWLEDGE_SEARCH_MAX_PASSAGES,
   getSessionAgentMemoryState,
@@ -74,6 +72,9 @@ const InstructionToolTarget = z.union([
   WorkspaceInstructionPolicyTarget,
 ]);
 
+const REFERENCE_UNAVAILABLE =
+  "Nothing was saved: a referenced entry, revision or source is unavailable. Check the referenced IDs and current versions, then retry with a new operation ID.";
+
 const TELL_PERSON =
   "Tell the person in your reply that it was not saved, why, and what would make it work; your other work can continue.";
 
@@ -107,7 +108,7 @@ function refusalAgentMessage(
     case "source_not_shared":
       return "Nothing was saved: the source file or document is private to its owner, belongs to another workspace or isn't ready, so readers of this destination couldn't open it. A private file can back only its owner's personal Knowledge: in their private chat, save without scope. Otherwise use a file or document everyone in the destination can open, or save the finding without the file, with a new operation ID.";
     case "reference_unavailable":
-      return "Nothing was saved: a referenced entry, revision or source is unavailable. Check the referenced IDs and current versions, then retry with a new operation ID.";
+      return REFERENCE_UNAVAILABLE;
     case "scope_kept":
       return "Nothing was saved: a new entry goes where this chat learns, and an existing entry keeps its own scope. Retry without scope, or save a new entry instead of changing one outside this chat's scope, with a new operation ID.";
     case null:
@@ -428,8 +429,9 @@ export function registerKnowledgeEntryTools(
       throw new AgentMemoryReadOnlyError(agentMemoryUnreadableMessage(access), "agent_memory_off");
     }
   }
-  // Compatibility recovery for tool selections persisted before the cutover.
-  // This name is absent from new defaults. No legacy proposal writer is registered.
+  // Chats that saved this tool before the cutover still list it, so the name, text
+  // and input stay. Every question it could finish has been answered or has expired,
+  // so it answers what it answered for an unknown confirmation.
   server.registerTool(
     "remember_confirm",
     {
@@ -437,29 +439,15 @@ export function registerKnowledgeEntryTools(
         "Finish an existing pre-migration remember confirmation after its exact human answered Save. Knowledge publishes the migrated entry; instruction proposals retain their original authority. This tool never creates new proposals.",
       inputSchema: rememberConfirmInput,
     },
-    (input) =>
-      run(
-        async (context) => {
-          if (input.claimId && !input.proposalId && !input.decisionReceiptId) {
-            return confirmLegacyKnowledge(deps.db, context, {
-              operationId: input.operationId,
-              claimId: input.claimId,
-              humanInputRequestId: input.humanInputRequestId,
-            });
-          }
-          if (input.proposalId && input.decisionReceiptId && !input.claimId) {
-            return confirmLegacyInstruction(deps.db, context, {
-              operationId: input.operationId,
-              proposalId: input.proposalId,
-              decisionReceiptId: input.decisionReceiptId,
-              humanInputRequestId: input.humanInputRequestId,
-            });
-          }
-          throw new Error("Pass exactly one existing confirmation target");
+    () => ({
+      isError: true,
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify({ error: { code: "42501", message: REFERENCE_UNAVAILABLE } }),
         },
-        "knowledge",
-        "write",
-      ),
+      ],
+    }),
   );
   server.registerTool(
     "knowledge_prepare_save",

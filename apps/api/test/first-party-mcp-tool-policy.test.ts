@@ -1434,6 +1434,37 @@ describe("first-party MCP tool visibility policy", () => {
     expect(registeredToolNames(recovery)).toEqual(["remember_confirm"]);
   });
 
+  test("the old remember_confirm answers that nothing is left to confirm, without the database", async () => {
+    const recovery = buildOpenGeniMcpServer(
+      deps(),
+      grant([...Permission.options], ["remember_confirm"]),
+    ) as unknown as {
+      _registeredTools: Record<string, { handler: (input: unknown, extra: unknown) => unknown }>;
+    };
+    const id = "00000000-0000-4000-8000-000000000001";
+    for (const target of [{ claimId: id }, { proposalId: id, decisionReceiptId: id }])
+      expect(
+        await recovery._registeredTools.remember_confirm!.handler(
+          { operationId: id, humanInputRequestId: id, ...target },
+          {},
+        ),
+      ).toEqual({
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              error: {
+                code: "42501",
+                message:
+                  "Nothing was saved: a referenced entry, revision or source is unavailable. Check the referenced IDs and current versions, then retry with a new operation ID.",
+              },
+            }),
+          },
+        ],
+      });
+  });
+
   test("the download URL tool exists only on the dedicated files MCP server", () => {
     const broad = buildOpenGeniMcpServer(
       deps(),
