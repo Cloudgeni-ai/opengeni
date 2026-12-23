@@ -171,16 +171,31 @@ describe("Vite preload recovery", () => {
       const page = leavingTarget();
       page.target.dispatchEvent(new Event("beforeunload"));
       await expect(page.failLoad()).rejects.toThrow();
+      await macrotask();
       page.pass(2_000);
       expect(await page.failLoad()).toBeUndefined();
       expect(page.reloads()).toBe(1);
       expect(page.reports).toEqual(["chunk_load"]);
     });
 
+    test("time spent in a leave prompt does not count", async () => {
+      const page = leavingTarget();
+      page.target.dispatchEvent(new Event("beforeunload"));
+      // The open prompt holds timers back while the clock runs on.
+      page.pass(60_000);
+      await expect(page.failLoad()).rejects.toThrow();
+      await macrotask();
+      page.pass(1_999);
+      await expect(page.failLoad()).rejects.toThrow();
+      expect(page.reloads()).toBe(0);
+      expect(page.reports).toEqual([]);
+    });
+
     test("a page shown again from the back/forward cache recovers at once", async () => {
       const page = leavingTarget();
       page.target.dispatchEvent(new Event("beforeunload"));
       page.target.dispatchEvent(new Event("pageshow"));
+      await macrotask();
       expect(await page.failLoad()).toBeUndefined();
       expect(page.reloads()).toBe(1);
       expect(page.reports).toEqual(["chunk_load"]);
