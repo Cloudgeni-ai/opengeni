@@ -200,9 +200,9 @@ export function AccountAuthRoute({
       // every failed attempt. Preserve both the idempotency key and its exact
       // generation only when transport loss made the committed outcome
       // unknown. Definitive failures start a fresh command on the next submit.
-      if (!(
-        caught instanceof BrowserAccountsApiError && caught.code === "operation_outcome_unknown"
-      )) {
+      if (
+        !(caught instanceof BrowserAccountsApiError && caught.code === "operation_outcome_unknown")
+      ) {
         completionAttempt.current = null;
       }
       setPassword("");
@@ -256,9 +256,9 @@ export function AccountAuthRoute({
       socialStartAttempt.current = null;
       window.location.assign(result.url);
     } catch (caught) {
-      if (!(
-        caught instanceof BrowserAccountsApiError && caught.code === "operation_outcome_unknown"
-      )) {
+      if (
+        !(caught instanceof BrowserAccountsApiError && caught.code === "operation_outcome_unknown")
+      ) {
         socialStartAttempt.current = null;
       }
       setError(accountAuthFailureMessage(caught));
