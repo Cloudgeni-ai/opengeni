@@ -180,11 +180,30 @@ const REQUIRED_USAGE_CONTEXT_KEYS: ReadonlySet<string> = new Set([
   "model",
 ]);
 
-/** Bytes of a value as PostgreSQL prints jsonb: a space after each `,` and `:`. */
+/**
+ * Bytes of a value as PostgreSQL prints jsonb: a space after each `,` and `:`,
+ * and every number in plain decimal. JavaScript writes 1e21 as `1e+21` and
+ * 1e-7 as `1e-7`; jsonb keeps all the digits (`1000000000000000000000`,
+ * `0.0000001`).
+ */
 function jsonbTextBytes(value: unknown): number {
   const json = JSON.stringify(value);
-  const separators = json.replace(/"(?:[^"\\]|\\.)*"/g, "").match(/[,:]/g)?.length ?? 0;
-  return Buffer.byteLength(json) + separators;
+  const outsideStrings = json.replace(/"(?:[^"\\]|\\.)*"/g, "");
+  const separators = outsideStrings.match(/[,:]/g)?.length ?? 0;
+  let expanded = 0;
+  for (const number of outsideStrings.matchAll(/-?(\d+)(?:\.(\d+))?e([+-]?\d+)/g)) {
+    expanded += plainDecimalLength(number) - number[0].length;
+  }
+  return Buffer.byteLength(json) + separators + expanded;
+}
+
+/** Characters of `-?D[.F]eX` written without an exponent, as PostgreSQL's numeric prints it. */
+function plainDecimalLength([text, whole, fraction = "", exponent]: RegExpMatchArray): number {
+  const digits = whole!.length + fraction.length;
+  const scale = fraction.length - Number(exponent);
+  const sign = text.startsWith("-") ? 1 : 0;
+  if (scale <= 0) return sign + digits - scale;
+  return sign + Math.max(1, digits - scale) + 1 + scale;
 }
 
 /**
