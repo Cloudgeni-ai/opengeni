@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { moduleSource } from "../../../../../testing/src/module-source";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ChatSession as Session } from "@opengeni/sdk";
 import { act } from "react";
@@ -276,7 +277,7 @@ describe("session admission notice", () => {
   });
 
   test("route: the shared line follows the heads-up's rule, and the heads-up steps aside only for it", async () => {
-    const route = await Bun.file(`${import.meta.dir}/../../routes/session.tsx`).text();
+    const route = moduleSource("packages/react/src/app/routes/session.tsx");
     expect(route).toContain("sharedChat={sharedChat}");
     // While the owner is asked to allow the machine, the notice carries the
     // shared line, so the composer heads-up doesn't repeat it.
@@ -594,7 +595,7 @@ describe("session admission notice", () => {
   });
 
   test("route's Try again uses the fenced Resume; Allow issues only this chat's grant", async () => {
-    const route = await Bun.file(`${import.meta.dir}/../../routes/session.tsx`).text();
+    const route = moduleSource("packages/react/src/app/routes/session.tsx");
     const wiring = route.slice(
       route.indexOf("<SessionAdmissionNotice"),
       route.indexOf("<SessionChrome"),

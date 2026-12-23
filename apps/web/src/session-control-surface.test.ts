@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { moduleSource, sourceUnit } from "../../../packages/testing/src/module-source";
 
 async function source(path: string): Promise<string> {
-  return Bun.file(`${import.meta.dir}/${path}`).text();
+  return moduleSource(join("apps/web/src", path));
 }
 
 describe("session control surface architecture", () => {
@@ -290,26 +292,20 @@ describe("session control surface architecture", () => {
 
   test("keeps manual folder selection from retriggering launch selection", async () => {
     const route = await source("../../../packages/react/src/app/routes/sessions-index.tsx");
-    const selectionStart = route.indexOf("const selectedChannelIdRef = useRef(selectedChannelId);");
-    const selectionEnd = route.indexOf(
-      "useEffect(() => {\n    resetSessionView();",
-      selectionStart,
-    );
-    const selection = route.slice(selectionStart, selectionEnd);
+    const selection = sourceUnit(route, "const selectProject = useLatestCallback(");
 
-    expect(selectionStart).toBeGreaterThan(-1);
-    expect(selectionEnd).toBeGreaterThan(selectionStart);
     expect(selection).toContain("const selectProject = useLatestCallback(");
     expect(selection).toContain("const previousChannelId = selectedChannelIdRef.current;");
     expect(selection).toContain("setSelectedProjectChannelId(channelId);");
-    expect(selection).not.toContain("const selectProject = useCallback(");
-    expect(selection).not.toContain("[defaultSandboxBackend, selectedChannelId, selectionHistory]");
+    expect(route).toContain("const selectedChannelIdRef = useRef(selectedChannelId);");
+    expect(route).not.toContain("const selectProject = useCallback(");
+    expect(route).not.toContain("[defaultSandboxBackend, selectedChannelId, selectionHistory]");
     expect(route).toContain(
       "const previousLaunchChannelIdRef = useRef<string | null | undefined>(launchChannelId);",
     );
     expect(route).toContain("const launchProjectIntentRef = useRef(");
-    expect(route).toContain(
-      'const useCommitSynchronousEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;',
+    expect(route).toMatch(
+      /const useCommitSynchronousEffect =\s*typeof window === "undefined" \? useEffect : useLayoutEffect;/,
     );
     expect(route).toContain("useCommitSynchronousEffect(() => {");
     expect(route).toContain("nextNewSessionProjectLaunchIntent(");

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { moduleSource } from "../../../../../packages/testing/src/module-source";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import {
@@ -139,12 +140,7 @@ describe("RailTrailingMetadata", () => {
   });
 
   test("uses the shared active-work marker in both session action menus", async () => {
-    const source = await Bun.file(
-      new URL(
-        "../../../../../packages/react/src/app/components/rail/session-list.tsx",
-        import.meta.url,
-      ),
-    ).text();
+    const source = moduleSource("packages/react/src/app/components/rail/session-list.tsx");
 
     expect(source.match(/<ActiveWorkMark className="size-4" \/>/g)).toHaveLength(2);
     expect(source).not.toContain("CircleDashedIcon");

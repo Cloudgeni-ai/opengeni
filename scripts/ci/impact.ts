@@ -950,6 +950,7 @@ function fullPlan(
       "lint",
       "format",
       "workspace-billing",
+      "path-rules",
       "docs-refs",
       "doc-snippets",
       "generated-fonts",
@@ -1195,6 +1196,8 @@ export function createImpactPlan(
     "lint",
     "format",
     "workspace-billing",
+    // Any split or moved file can leave a rule naming its old path.
+    "path-rules",
     "docs-refs",
     // Any SDK or React change can break a docs sample; the check takes seconds.
     "doc-snippets",

@@ -330,7 +330,7 @@ function conversationCandidateRows(input: {
  * them: at most `limit` rows per type are read. The type list is one array
  * parameter, so the statement text does not grow with it.
  */
-function typedCandidateRows(input: {
+export function typedCandidateRows(input: {
   scope: readonly SQL[];
   includeTypes: readonly SessionEventType[];
   descending: boolean;

@@ -26,7 +26,7 @@ import {
   eagerSandboxIdentity,
 } from "./owned-sandbox-setup";
 import { waitForTurnOperation } from "./sandbox-provision";
-import type { TurnStreamAttemptDeps } from "./stream-attempt";
+import type { TurnStreamAttemptDeps } from "./stream-attempt/turn-stream";
 import type { EventingState } from "./turn-context";
 
 /** The files the turn's sandbox needs: its attached files and the generated videos it still lacks. */

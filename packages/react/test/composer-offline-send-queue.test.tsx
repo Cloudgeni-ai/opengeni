@@ -9,11 +9,9 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { OpenGeniApiError, type SessionEvent } from "@opengeni/sdk";
 
 import { conversationTimeline } from "../src/conversation-timeline";
-import {
-  listPendingComposerSendTargets,
-  subscribeComposerSends,
-  useComposer,
-} from "../src/hooks/use-composer";
+import { listPendingComposerSendTargets } from "../src/hooks/use-composer/stored-operations";
+import { subscribeComposerSends } from "../src/hooks/use-composer/send-notifications";
+import { useComposer } from "../src/hooks/use-composer";
 import { SERVICE_UPDATING_CALM_WINDOW_MS } from "../src/lib/transient-retry";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderHook } from "./render-hook";

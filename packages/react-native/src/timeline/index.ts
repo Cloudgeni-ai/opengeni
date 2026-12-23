@@ -2,7 +2,7 @@
 // primitives. Decisions come from @opengeni/react/timeline-model, styles from the
 // generated web tokens; hosts customize through theme overrides and slots.
 export { MessageTimeline } from "./message-timeline";
-export type { NativeMarkdownRenderer, NativeMessageTimelineProps } from "./message-timeline";
+export type { NativeMarkdownRenderer, NativeMessageTimelineProps } from "./message-timeline/types";
 export { ActivityRow, PresentedToolRow } from "./activity";
 export type {
   NativeActivityOptions,
@@ -73,13 +73,12 @@ export type { SessionAction, SessionActionsClient, SessionActionsProps } from ".
 export type { ModelPickerSheetProps } from "./model-picker";
 export type { ModelLevel, ModelLevelControlProps, ModelLevelFeedback } from "./model-level-control";
 export type { ComposerCall, SessionComposerProps } from "./composer";
-export {
-  ApprovalStrip,
-  defaultApprovalStripMessages,
-  HumanInputCard,
-  useApprovalStripCollapse,
-} from "./decisions";
-export type { ApprovalStripMessages, ApprovalStripProps, HumanInputCardProps } from "./decisions";
+export { ApprovalStrip } from "./decisions";
+export { defaultApprovalStripMessages } from "./decisions/messages";
+export { HumanInputCard } from "./decisions/question-card";
+export { useApprovalStripCollapse } from "./decisions/strip-parts";
+export type { ApprovalStripMessages, ApprovalStripProps } from "./decisions/messages";
+export type { HumanInputCardProps } from "./decisions/question-card";
 export type { ApprovalReviewLoader } from "./approval-reviews";
 export { Button, IconButton } from "./controls";
 export {

@@ -3,8 +3,8 @@ import {
   encodeCodexRealtimeV3DelegationContextAppend,
   encodeCodexRealtimeV3SessionContextAppend,
   parseCodexRealtimeV3Event,
-} from "./codex-realtime-v3-wire";
-import type { CodexRealtimeV3Event } from "./codex-realtime-v3-wire";
+} from "@opengeni/contracts/codex-realtime-v3";
+import type { CodexRealtimeV3Event } from "@opengeni/contracts/codex-realtime-v3";
 import type {
   SessionRealtimeInboundEntry,
   SessionRealtimeLedgerEntry,
@@ -21,7 +21,7 @@ export {
   encodeCodexRealtimeV3DelegationContextAppend,
   encodeCodexRealtimeV3SessionContextAppend,
   parseCodexRealtimeV3Event,
-} from "./codex-realtime-v3-wire";
+} from "@opengeni/contracts/codex-realtime-v3";
 export type {
   CodexRealtimeV3ContextAppendChannel,
   CodexRealtimeV3DelegationContextAppend,
@@ -29,7 +29,7 @@ export type {
   CodexRealtimeV3ParseFailure,
   CodexRealtimeV3ParseResult,
   CodexRealtimeV3SessionContextAppend,
-} from "./codex-realtime-v3-wire";
+} from "@opengeni/contracts/codex-realtime-v3";
 
 export const CODEX_REALTIME_V3_SYNC_MAX_ENTRIES = 64;
 export const CODEX_REALTIME_V3_PENDING_MAX_ENTRIES = 256;

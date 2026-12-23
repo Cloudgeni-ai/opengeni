@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS,
   type CodexRealtimeInitialItem,
-} from "@opengeni/codex";
+} from "@opengeni/contracts/codex-realtime-v3";
 import {
   MODEL_CONTEXT_LABEL,
   SESSION_GOAL_CONTEXT_LABEL,

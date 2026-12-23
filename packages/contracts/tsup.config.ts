@@ -18,6 +18,7 @@ export default defineConfig({
     "src/billing-origin.ts",
     "src/timeline-order.ts",
     "src/learning-refusal.ts",
+    "src/codex-realtime-v3.ts",
     "src/values.ts",
     "src/connection-card-notice.ts",
     "src/notification-origin.ts",

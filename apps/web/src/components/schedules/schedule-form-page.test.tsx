@@ -242,7 +242,7 @@ mock.module("@opengeni/react/ui/select-menu", () => ({
   ),
 }));
 const { ScheduleFormPage } = await import("./schedule-form-page");
-type ScheduleFormMode = import("./schedule-form-page").ScheduleFormMode;
+type ScheduleFormMode = import("./schedule-form-page/types").ScheduleFormMode;
 
 beforeEach(() => {
   document.body.replaceChildren();
@@ -948,7 +948,7 @@ test("an agent's own chat says when a change of agent started a new one", async 
 });
 
 test("a new automation opened from an agent's page goes back there on Cancel and Save", async () => {
-  const { scheduleFormReturnAgent } = await import("./schedule-form-page");
+  const { scheduleFormReturnAgent } = await import("./schedule-form-page/agent-trigger");
   expect(
     scheduleFormReturnAgent({ kind: "create", agentId: "agent-example", returnTo: "agent" }),
   ).toBe("agent-example");
@@ -958,7 +958,7 @@ test("a new automation opened from an agent's page goes back there on Cancel and
 });
 
 test("Open full form from a common trigger starts at its events, named for the agent", async () => {
-  const { agentTriggerTemplate } = await import("./schedule-form-page");
+  const { agentTriggerTemplate } = await import("./schedule-form-page/agent-trigger");
   const template = agentTriggerTemplate(
     { name: "Bug fixer", templateKey: null },
     [],

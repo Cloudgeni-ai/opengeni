@@ -494,7 +494,14 @@ function registerOrganizationCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
     );
     const admin = { accountId: organizationId, workspaceId: null, subjectId: human.subjectId };
 
-    return await coreCodexAllocator(c, deps, admin, c.req.param("accountId"), parsed);
+    return await coreCodexAllocator(
+      c,
+      deps,
+      admin,
+      c.req.param("accountId"),
+      parsed,
+      disconnectAuditActor(c, { subjectId: human.subjectId }),
+    );
   });
 
   app.patch(
@@ -860,6 +867,7 @@ function registerWorkspaceCodexAccountRoutes(app: Hono, deps: ApiRouteDeps): voi
       { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
       c.req.param("accountId"),
       parsed,
+      disconnectAuditActor(c, { subjectId: grant.subjectId, grant }),
     );
   });
 

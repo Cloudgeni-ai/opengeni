@@ -149,7 +149,7 @@ const { NativeToolRowsProvider } = (await import("../src/timeline/tool-rows")) a
   NativeToolRowsProvider: ComponentType<{ value: "expandable" | "static"; children: ReactNode }>;
 };
 const { OpenGeniReactNativeProvider } = await import("../src/environment");
-const { SessionToolCallRow } = await import("../src/session-view");
+const { SessionToolCallRow } = await import("../src/session-view/timeline-rows");
 const { DEFAULT_OPENGENI_NATIVE_LABELS, DEFAULT_OPENGENI_NATIVE_THEME } =
   await import("../src/presentation");
 const { useOpenGeniText } = await import("@opengeni/react/messages");

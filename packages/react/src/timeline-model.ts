@@ -71,23 +71,21 @@ export {
 export { formatClockTime } from "./lib/format";
 export {
   applyPatchPresentation,
-  askPresentation,
-  callStepPhase,
-  execPresentation,
-  genericToolIconKind,
-  genericToolPresentation,
   pathBasename,
   pathDirname,
+} from "./timeline/tool-presentation/patches";
+export { askPresentation, runOnPresentation } from "./timeline/tool-presentation/coordination";
+export { callStepPhase, genericToolPresentation } from "./timeline/tool-presentation/generic";
+export { execPresentation, writeStdinPresentation } from "./timeline/tool-presentation/commands";
+export { genericToolIconKind } from "./timeline/tool-presentation/step-icons";
+export {
   plainToolRow,
   presentedToolKind,
   presentsToolOutputPreview,
-  runOnPresentation,
   toolRowPresentation,
-  truncatePreview,
-  webSearchPresentation,
-  withComputePreview,
-  writeStdinPresentation,
 } from "./timeline/tool-presentation";
+export { truncatePreview, withComputePreview } from "./timeline/tool-presentation/text";
+export { webSearchPresentation } from "./timeline/tool-presentation/web-search";
 export type {
   PresentedToolKind,
   ToolBody,
@@ -100,10 +98,10 @@ export type {
   ToolPreview,
   ToolRowPresentation,
   WebSearchResult,
-} from "./timeline/tool-presentation";
+} from "./timeline/tool-presentation/types";
 export { isStaticToolRow } from "./timeline/tool-rows";
 export type { ToolRows } from "./timeline/tool-rows";
-export { knownSkillTitles } from "./timeline/tool-presentation";
+export { knownSkillTitles } from "./timeline/tool-presentation/skills";
 
 export {
   namedAgentTitle,

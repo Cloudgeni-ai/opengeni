@@ -28,6 +28,7 @@
  */
 import type { Tool } from "@openai/agents";
 import { isRecord } from "@opengeni/contracts/values";
+import { runInEventLoopSlices, trackEventLoopStep } from "@opengeni/observability";
 import { withLenientPatchFraming } from "./apply-patch-add-file";
 
 type FunctionTool = Extract<Tool<unknown>, { type: "function" }>;
@@ -134,62 +135,102 @@ const REGION_MARGIN = 5;
 const MAX_LINE_CHARS = 240;
 const MIN_MATCH_SCORE = 0.5;
 
-function bigrams(text: string): Map<string, number> {
-  const grams = new Map<string, number>();
+/** How often each pair of neighbouring characters (its two code units) occurs. */
+function bigrams(text: string): Map<number, number> {
+  const grams = new Map<number, number>();
   for (let index = 0; index < text.length - 1; index += 1) {
-    const gram = text.slice(index, index + 2);
+    const gram = text.charCodeAt(index) * 0x10000 + text.charCodeAt(index + 1);
     grams.set(gram, (grams.get(gram) ?? 0) + 1);
   }
   return grams;
 }
 
-/** Dice similarity of two lines, ignoring surrounding whitespace (0..1). */
-function lineSimilarity(left: string, right: string): number {
-  const a = left.trim();
-  const b = right.trim();
-  if (a === b) return 1;
-  if (a.length < 2 || b.length < 2) return 0;
-  const gramsA = bigrams(a);
+/** A line to compare: trimmed, with its bigrams counted at most once. */
+type ComparedLine = { text: string; grams: Map<number, number> | null };
+
+const comparedLine = (line: string): ComparedLine => ({ text: line.trim(), grams: null });
+
+/** Dice similarity of two trimmed lines (0..1). */
+function lineSimilarity(a: ComparedLine, b: ComparedLine): number {
+  if (a.text === b.text) return 1;
+  if (a.text.length < 2 || b.text.length < 2) return 0;
+  let fewer = (a.grams ??= bigrams(a.text));
+  let more = (b.grams ??= bigrams(b.text));
+  if (fewer.size > more.size) [fewer, more] = [more, fewer];
   let shared = 0;
-  for (const [gram, count] of bigrams(b)) shared += Math.min(count, gramsA.get(gram) ?? 0);
-  return (2 * shared) / (a.length - 1 + (b.length - 1));
+  for (const [gram, count] of fewer) {
+    const other = more.get(gram);
+    if (other !== undefined) shared += other < count ? other : count;
+  }
+  return (2 * shared) / (a.text.length - 1 + (b.text.length - 1));
 }
+
+/** The most `lineSimilarity` can be for two lines of these trimmed lengths. */
+function similarityLimit(left: number, right: number): number {
+  if (left === right) return 1;
+  if (left < 2 || right < 2) return 0;
+  return (2 * (Math.min(left, right) - 1)) / (left - 1 + (right - 1));
+}
+
+/** Larger than any rounding difference between two ways of adding up a score. */
+const SCORE_ROUNDING = 1e-6;
+/** Start lines compared between two chances to yield. */
+const STARTS_PER_YIELD = 32;
 
 /**
  * The region of `content` that best matches `context` (the lines a failed hunk
  * looked for), with a few lines around it, numbered from 1, or a one-line note
  * when nothing is reasonably close. Bounded to about 40 lines.
+ *
+ * Every line of the file is a possible start, so this yields for
+ * `runInEventLoopSlices`. A start whose line lengths alone rule out a close
+ * match, or a better one than the best so far, is never compared.
  */
-export function closestContextRegion(
+export function* closestContextRegion(
   content: string,
   context: readonly string[],
   path: string,
-): string {
+): Generator<void, string, void> {
   const fileLines = content.split("\n");
   if (fileLines.at(-1) === "") fileLines.pop();
   const probe = context.length > MAX_REGION_LINES ? context.slice(0, MAX_REGION_LINES) : context;
-  const scored = probe.filter((line) => line.trim() !== "");
-  if (!fileLines.length || !scored.length) {
+  if (!fileLines.length || probe.every((line) => line.trim() === "")) {
     return `No close match for these context lines in ${path}.`;
   }
   // Exact (trimmed) comparison only on very large inputs keeps this cheap.
   const fuzzy = fileLines.length * probe.length <= 400_000;
+  const expected = probe.map(comparedLine);
+  const actual = fileLines.map(comparedLine);
+  const compared = expected.flatMap((line, offset) => (line.text === "" ? [] : [offset]));
+  // possible[i]: the most the compared lines from the i-th on can still add.
+  const possible = new Float64Array(compared.length + 1);
   let best = -1;
   let bestScore = 0;
-  for (let start = 0; start < fileLines.length; start += 1) {
-    let score = 0;
-    for (let offset = 0; offset < probe.length; offset += 1) {
-      const expected = probe[offset]!;
-      if (expected.trim() === "") continue;
-      const actual = fileLines[start + offset];
-      if (actual === undefined) break;
-      score += fuzzy ? lineSimilarity(expected, actual) : expected.trim() === actual.trim() ? 1 : 0;
+  for (let start = 0; start < actual.length; start += 1) {
+    if (start % STARTS_PER_YIELD === STARTS_PER_YIELD - 1) yield;
+    const needed = Math.max(bestScore, MIN_MATCH_SCORE) * compared.length - SCORE_ROUNDING;
+    for (let index = compared.length - 1; index >= 0; index -= 1) {
+      const line = actual[start + compared[index]!];
+      const limit = line
+        ? similarityLimit(expected[compared[index]!]!.text.length, line.text.length)
+        : 0;
+      possible[index] = possible[index + 1]! + limit;
     }
-    score /= scored.length;
+    let score = 0;
+    for (let index = 0; index < compared.length; index += 1) {
+      if (score + possible[index]! < needed) break;
+      const line = actual[start + compared[index]!];
+      if (!line) break;
+      const wanted = expected[compared[index]!]!;
+      score += fuzzy ? lineSimilarity(wanted, line) : wanted.text === line.text ? 1 : 0;
+    }
+    score /= compared.length;
     if (score > bestScore) {
       bestScore = score;
       best = start;
     }
+    // No later start compares this line again.
+    actual[start]!.grams = null;
   }
   if (best < 0 || bestScore < MIN_MATCH_SCORE) {
     return `No close match for these context lines in ${path}.`;
@@ -348,7 +389,12 @@ export function withApplyPatchRobust(
           const failure = CONTEXT_FAILURE.exec(output);
           if (failure && operation.type === "update_file") {
             const content = await read(operation.path);
-            const reordered = content === null ? null : reorderHunksByFile(content, operation.diff);
+            const reordered =
+              content === null
+                ? null
+                : trackEventLoopStep("patch hunk order", () =>
+                    reorderHunksByFile(content, operation.diff),
+                  );
             const retried = reordered
               ? await applyOne(runContext, { ...operation, diff: reordered }, details)
               : null;
@@ -356,7 +402,11 @@ export function withApplyPatchRobust(
               output = APPLIED;
             } else if (content !== null) {
               const context = output.slice(failure[0].length).split("\n");
-              output = `${output.trimEnd()}\n${closestContextRegion(content, context, operation.path)}`;
+              const region = await runInEventLoopSlices(
+                "patch context search",
+                closestContextRegion(content, context, operation.path),
+              );
+              output = `${output.trimEnd()}\n${region}`;
             }
           }
           results.push({ operation, output: output || APPLIED });

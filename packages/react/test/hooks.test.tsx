@@ -37,7 +37,8 @@ import type { EmbeddedSessionMcpApprovalPolicyClientLike } from "../src/client";
 import { OpenGeniApiError, OpenGeniClient } from "@opengeni/sdk";
 import { useAvailableModels, useWorkspaceModelCatalog } from "../src/hooks/use-available-models";
 import { useBillingUsage } from "../src/hooks/use-billing-usage";
-import { FILE_ONLY_MESSAGE_TEXT, useComposer } from "../src/hooks/use-composer";
+import { FILE_ONLY_MESSAGE_TEXT } from "../src/hooks/use-composer/send-input";
+import { useComposer } from "../src/hooks/use-composer";
 import { useGoal } from "../src/hooks/use-goal";
 import { useLastStartedTurnPolicy } from "../src/hooks/use-last-started-turn-policy";
 
