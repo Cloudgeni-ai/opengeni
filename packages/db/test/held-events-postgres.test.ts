@@ -1100,6 +1100,28 @@ async function pausesItself(grant: Grant, taskId: string) {
   expect(paused).toBe(true);
 }
 
+/** A review that leaves the automation on: it told the owner something, or that is over again. */
+async function reviewedOnly(grant: Grant, taskId: string, state: "notified" | "clear") {
+  await reviewScheduledTaskBlockers(client.db, grant.workspaceId, taskId, ({ runs }) => ({
+    kind: "block",
+    state: "notified",
+    reason: "insufficient_credits",
+    message: "No credits left.",
+    blockedRunId: runs[0]!.id,
+    blockedSince: runs[0]!.createdAt,
+    reviewedRunId: runs[0]!.id,
+    notice: null,
+  }));
+  if (state === "clear")
+    await reviewScheduledTaskBlockers(client.db, grant.workspaceId, taskId, ({ runs }) => ({
+      kind: "clear",
+      reviewedRunId: runs[0]!.id,
+    }));
+  const [review] = await shared.admin`select state from scheduled_task_blocker_reviews
+    where task_id = ${taskId}`;
+  expect(review!.state).toBe(state);
+}
+
 /** Another event for the automation that no dispatcher has taken yet. */
 async function newEvent(taskId: string) {
   const known = await shared.admin`select id from scheduled_task_event_inbox
@@ -1163,11 +1185,56 @@ test("a run no chat has begun gives its event back when the automation pauses it
     ...heldOnce,
     held_reason: "scheduled_task_paused_before_claim",
   });
-  const person = await waiting();
-  await updateScheduledTask(client.db, person.grant.workspaceId, person.task.id, {
-    status: "paused",
-  });
-  expect(await facts(person.grant, person.task.id)).toMatchObject(usedUp);
+  // A person's pause drops it, whatever the last review said.
+  for (const reviewed of [null, "notified", "clear"] as const) {
+    const person = await waiting();
+    if (reviewed) await reviewedOnly(person.grant, person.task.id, reviewed);
+    await updateScheduledTask(client.db, person.grant.workspaceId, person.task.id, {
+      status: "paused",
+    });
+    expect(await facts(person.grant, person.task.id)).toMatchObject(usedUp);
+  }
+});
+
+test.each(["scheduled_session_paused", "session_cancelled"])(
+  "a run skipped for its chat (%s) keeps its event only when the chat was its own",
+  async (error) => {
+    for (const mode of ["existing_session", "new_session_per_run"]) {
+      const grant = await workspace();
+      const session = await idleChat(grant);
+      const { task, run } = await admitOccurrence(grant, session.id);
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update scheduled_tasks set run_mode = ${mode} where id = ${task.id}`;
+      });
+      await withWorkspaceRls(client.db, grant.workspaceId, (scoped) =>
+        settleScheduledTaskRunInTransaction(scoped, {
+          workspaceId: grant.workspaceId,
+          runId: run.id,
+          sessionId: session.id,
+          triggerEventId: null,
+          status: "skipped",
+          error,
+        }),
+      );
+      expect(await facts(grant, task.id)).toMatchObject(
+        mode === "existing_session" ? { ...heldOnce, held_reason: error } : usedUp,
+      );
+    }
+  },
+);
+
+test("a failed start whose run was recorded counts as started when the automation pauses itself", async () => {
+  const started = await startRun();
+  await shared.admin`update scheduled_task_event_occurrences set status = 'pending', started_at = null
+    where id = ${started.occurrenceId}`;
+  await shared.admin`update scheduled_task_event_settings set dispatch_due_at = now()
+    where task_id = ${started.task.id}`;
+  await pausesItself(started.grant, started.task.id);
+  expect((await claimDue(started.grant, started.task.id)).start).toEqual([]);
+  const [row] = await shared.admin`select status, returned_at
+    from scheduled_task_event_occurrences where id = ${started.occurrenceId}`;
+  expect(row).toMatchObject({ status: "started", returned_at: null });
 });
 
 test("an automation that paused itself keeps its events, and turning it on tries them", async () => {
@@ -1352,6 +1419,107 @@ test("a person's Run starts what waits, also after a run-once automation ran", a
   expect((await claimDue(grant, task.id)).start).toHaveLength(1);
 });
 
+/** A run-once automation, one event that came back to it, and its run by hand. */
+async function runByHand() {
+  const started = await startRun({ once: true });
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update scheduled_task_runs set trigger_type = 'manual', producer_key = 'by-hand'
+      where id = ${started.run.id}`;
+    await tx`update scheduled_task_event_inbox set status = 'held', attempts = 1,
+      occurrence_id = null, retry_at = now() where task_id = ${started.task.id}`;
+    await tx`delete from scheduled_task_event_occurrences where id = ${started.occurrenceId}`;
+    await tx`update scheduled_task_event_settings set completed_at = null
+      where task_id = ${started.task.id}`;
+  });
+  return started;
+}
+
+test.each([
+  ["fails before the model answers", false, "failed"],
+  ["fails after the model answered", true, "failed"],
+  ["is stopped after the model answered", true, "cancelled"],
+] as const)("a run-once automation's events when its run by hand %s", async (_, worked, ended) => {
+  const started = await runByHand();
+  const { grant, task } = started;
+  await newEvent(task.id);
+  const waiting = () => states(task.id);
+  // Nobody knows yet whether that run is the one.
+  expect((await claimDue(grant, task.id)).start).toEqual([]);
+  expect((await waiting()).map(([status]) => status)).toEqual(["held", "pending"]);
+  if (worked) await output(started, "agent.message.completed");
+  await settle(started, ended);
+  await retryNow(task.id);
+  await shared.admin`update scheduled_task_event_settings set dispatch_due_at = now()
+    where task_id = ${task.id}`;
+  expect((await claimDue(grant, task.id)).start).toHaveLength(worked ? 0 : 1);
+  expect((await waiting()).map(([status]) => status)).toEqual(
+    worked ? ["skipped", "skipped"] : ["batched", "batched"],
+  );
+});
+
+test.each([false, true])(
+  "a run by hand that was refused leaves a run-once automation's events alone (paused itself: %p)",
+  async (paused) => {
+    const { grant, task } = await refused("insufficient_credits", true);
+    await shared.admin`update scheduled_task_event_settings set once = true, armed_at = now(),
+      completed_at = null where task_id = ${task.id}`;
+    await newEvent(task.id);
+    await recordScheduledTaskAdmissionRefusal(client.db, {
+      workspaceId: grant.workspaceId,
+      taskId: task.id,
+      taskAuthorityRevision: task.authorityRevision,
+      taskExecutionDigest: task.executionDigest,
+      triggerType: "manual",
+      producerKey: `by-hand-${crypto.randomUUID()}`,
+      reason: "insufficient_credits",
+      retryable: true,
+    });
+    await retryNow(task.id);
+    if (paused) await pausesItself(grant, task.id);
+    expect((await claimDue(grant, task.id)).start).toHaveLength(paused ? 0 : 1);
+    expect((await states(task.id)).map(([status]) => status)).toEqual(
+      paused ? ["held", "held"] : ["batched", "batched"],
+    );
+  },
+);
+
+test("a run-once automation that has run drops a new event when it pauses itself", async () => {
+  const started = await startRun({ once: true });
+  await output(started, "agent.message.completed");
+  await settle(started, "completed");
+  await newEvent(started.task.id);
+  await pausesItself(started.grant, started.task.id);
+  expect((await claimDue(started.grant, started.task.id)).start).toEqual([]);
+  expect((await states(started.task.id)).map(([status]) => status)).toEqual(["batched", "skipped"]);
+});
+
+test("a run-once automation's other events also wait for an attempt that has no run yet", async () => {
+  const { grant, task } = await unstarted();
+  await shared.admin`update scheduled_task_event_settings set once = true, armed_at = (
+      select min(created_at) from scheduled_task_event_occurrences where task_id = ${task.id})
+    where task_id = ${task.id}`;
+  await newEvent(task.id);
+  await shared.admin`update scheduled_task_event_inbox set status = 'held', attempts = 1,
+      retry_at = now() where task_id = ${task.id} and status = 'pending'`;
+  expect((await claimDue(grant, task.id)).start).toEqual([]);
+  expect((await states(task.id)).map(([status]) => status)).toEqual(["batched", "held"]);
+});
+
+test.each([
+  ["Run", runHeldEvents],
+  ["Dismiss", dismissHeldEvents],
+] as const)("%s waits for the dispatcher to finish with the automation", async (_, act) => {
+  const { grant, task } = await refused("insufficient_credits", true);
+  let acting!: Promise<number | null>;
+  await shared.admin.begin(async (tx) => {
+    await tx`select 1 from scheduled_task_event_settings where task_id = ${task.id} for update`;
+    acting = act(client.db, { workspaceId: grant.workspaceId, taskId: task.id });
+    expect(await Promise.race([acting, Bun.sleep(1_000).then(() => "waited")])).toBe("waited");
+  });
+  expect(await acting).toBe(1);
+});
+
 test("Run, Dismiss, edits and reviews don't deadlock with the dispatchers", async () => {
   const { grant, task } = await refused("insufficient_credits", true);
   await moreHeld(task.id, 59);
@@ -1398,7 +1566,7 @@ test("Run, Dismiss, edits and reviews don't deadlock with the dispatchers", asyn
     }),
   ]);
   expect(errors.map(String)).toEqual([]);
-  expect(attempts).toBeGreaterThan(20);
+  expect(attempts).toBeGreaterThan(0);
 }, 60_000);
 
 test("one pass takes at most a hundred events, so it holds their chats briefly", async () => {

@@ -123,8 +123,9 @@ MCP source the trigger also holds the subscription arguments the server's
      told at the first refusal when the cause needs a person, and otherwise
      when the 24 hours are over; the automation pauses itself only when
      nothing is tried again any more and the same cause is still there. It
-     then keeps every event nobody worked on, also ones no run has begun, and
-     turning it on tries those of the last 24 hours. A person's own pause
+     then keeps every event nobody worked on, also ones no run has begun and
+     ones a worker was just given, and turning it on tries those of the last 24
+     hours. A person's own pause
      drops the events that were being tried. An automation that keeps a chat
      waits the same way while that chat is paused or ended. A run a person
      stopped, an overlap `skip`, and the rules that leave events out (chain
@@ -133,7 +134,9 @@ MCP source the trigger also holds the subscription arguments the server's
      is told that it may not have been handled.
    - *Once*: an automation can finish after its first run, whichever trigger
      fires first. That run takes every waiting event, however many attempts
-     it needs to begin. "Wake me when X, or at 17:00 anyway" is one once-automation
+     it needs to begin. A manual or scheduled run counts only if it did some
+     work: one that was refused, or failed before the model answered, leaves
+     the events to be tried, and they wait while such a run is open. "Wake me when X, or at 17:00 anyway" is one once-automation
      with an event trigger and a one-time (or manual) schedule. It is then
      exhausted like a spent one-time schedule and pauses itself. Repeating
      event triggers work the other way round: they keep an automation running

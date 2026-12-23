@@ -64,6 +64,33 @@ BEGIN
 END
 $$;
 
+-- Where in its chat the turn began that a run was for: the sequence of the
+-- turn's first event. Null: the run never reached the chat.
+CREATE OR REPLACE FUNCTION scheduled_run_began_at(
+  p_workspace_id uuid, p_run_id uuid, p_session_id uuid
+) RETURNS integer
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
+    AS $$
+DECLARE
+  delivered_turn uuid;
+  began integer;
+BEGIN
+  SELECT turn.id INTO delivered_turn FROM session_turns turn
+    WHERE turn.workspace_id = p_workspace_id AND turn.scheduled_task_run_id = p_run_id;
+  IF delivered_turn IS NULL THEN
+    SELECT delivered.delivered_turn_id INTO delivered_turn FROM session_system_updates delivered
+      WHERE delivered.workspace_id = p_workspace_id AND delivered.session_id = p_session_id
+        AND delivered.scheduled_task_run_id = p_run_id AND delivered.state = 'delivered'
+      LIMIT 1;
+  END IF;
+  IF delivered_turn IS NULL THEN RETURN NULL; END IF;
+  SELECT min(event.sequence) INTO began FROM session_events event
+    WHERE event.workspace_id = p_workspace_id AND event.turn_id = delivered_turn;
+  RETURN coalesce(began, 0);
+END
+$$;
+
 -- Give an attempt's events back unless somebody worked on them. Returns how
 -- many. p_run_id is the attempt's ended run; without one, nothing is given
 -- back if the attempt has a run, which then decides itself. Attempts that each
@@ -84,7 +111,6 @@ CREATE OR REPLACE FUNCTION return_unstarted_event_occurrence(
 DECLARE
   occurrence scheduled_task_event_occurrences%ROWTYPE;
   chat uuid;
-  delivered_turn uuid;
   began integer;
   worked boolean;
   returned integer;
@@ -106,20 +132,7 @@ BEGIN
       WHERE run.workspace_id = p_workspace_id AND run.id = p_run_id;
   END IF;
   IF chat IS NOT NULL THEN
-    -- The turn the events were for. None: they never reached the chat.
-    SELECT turn.id INTO delivered_turn FROM session_turns turn
-      WHERE turn.workspace_id = p_workspace_id AND turn.scheduled_task_run_id = p_run_id;
-    IF delivered_turn IS NULL THEN
-      SELECT delivered.delivered_turn_id INTO delivered_turn FROM session_system_updates delivered
-        WHERE delivered.workspace_id = p_workspace_id AND delivered.session_id = chat
-          AND delivered.scheduled_task_run_id = p_run_id AND delivered.state = 'delivered'
-        LIMIT 1;
-    END IF;
-    IF delivered_turn IS NOT NULL THEN
-      SELECT min(event.sequence) INTO began FROM session_events event
-        WHERE event.workspace_id = p_workspace_id AND event.turn_id = delivered_turn;
-      began := coalesce(began, 0);
-    END IF;
+    began := scheduled_run_began_at(p_workspace_id, p_run_id, chat);
     worked := event_chat_has_worked(p_workspace_id, chat, coalesce(began, 2147483647));
     IF worked IS NULL THEN
       UPDATE scheduled_task_event_occurrences SET undecided_at = now() WHERE id = occurrence.id;
@@ -129,7 +142,7 @@ BEGIN
       RETURN 0;
     END IF;
     -- A tool call still open in a chat the events never reached isn't theirs.
-    IF worked AND delivered_turn IS NOT NULL THEN RETURN 0; END IF;
+    IF worked AND began IS NOT NULL THEN RETURN 0; END IF;
   END IF;
   UPDATE scheduled_task_event_occurrences SET returned_at = now(),
     session_id = CASE WHEN began IS NOT NULL THEN chat END, after_sequence = began,

@@ -2,6 +2,7 @@ import type { AccessGrant, ScheduledTask } from "@opengeni/contracts";
 import {
   type Database,
   dismissHeldEvents,
+  getScheduledTask,
   markScheduledTaskApiBilled,
   runHeldEvents,
 } from "@opengeni/db";
@@ -28,8 +29,13 @@ export async function runHeldScheduledTaskEvents(
   if (task.ownerSubjectId === null && task.action.kind === "agent_turn")
     await assertOwnerlessRunsWithinMemberAllowance(db, grant, "run");
   const apiBilled = (await resolveTurnBillingOrigin(db, { grant })) === "api";
+  const paused = () =>
+    new HTTPException(409, { message: SCHEDULED_TASK_PAUSED_HELD_EVENTS_MESSAGE });
   await db.transaction(async (tx) => {
     await assertScheduledTaskMutationOwner(tx, grant, task.id);
+    // Refused before anything about the automation changes.
+    if ((await getScheduledTask(tx, grant.workspaceId, task.id))?.status !== "active")
+      throw paused();
     if (apiBilled)
       await markScheduledTaskApiBilled(tx, {
         accountId: grant.accountId,
@@ -40,8 +46,7 @@ export async function runHeldScheduledTaskEvents(
   const count = await db.transaction((tx) =>
     runHeldEvents(tx, { workspaceId: grant.workspaceId, taskId: task.id }),
   );
-  if (count === null)
-    throw new HTTPException(409, { message: SCHEDULED_TASK_PAUSED_HELD_EVENTS_MESSAGE });
+  if (count === null) throw paused();
   return count;
 }
 

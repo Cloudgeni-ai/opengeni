@@ -1258,10 +1258,20 @@ describe("dispatch", () => {
   test("a once-automation whose schedule ran first completes without an event run", async () => {
     const space = await workspace();
     const { source, automation } = await armed(space, { once: true });
-    await run(automation, "scheduled", `scheduled-${crypto.randomUUID()}`);
+    const scheduled = await run(automation, "scheduled", `scheduled-${crypto.randomUUID()}`);
     await deliver(space, source.id, [event("a")]);
-    const dispatch = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
-    expect(dispatch.start).toEqual([]);
+    const claimed = async () =>
+      (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id)).start;
+    // Until that run ends, it may still turn out to have done nothing.
+    expect(await claimed()).toEqual([]);
+    expect(await inboxStatuses(space, automation.id)).toEqual(["pending"]);
+    await shared!.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update scheduled_task_runs set status = 'succeeded' where id = ${scheduled.id}`;
+    });
+    await shared!.admin`update scheduled_task_event_settings set dispatch_due_at = now()
+      where task_id = ${automation.id}`;
+    expect(await claimed()).toEqual([]);
     expect(await inboxStatuses(space, automation.id)).toEqual(["skipped"]);
     expect((await settings(space, automation.id))?.completed_at).toBeTruthy();
   });

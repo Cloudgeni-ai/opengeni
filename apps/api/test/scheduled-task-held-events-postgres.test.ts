@@ -211,6 +211,9 @@ test("a paused automation says to turn it on first, and keeps the events", async
   const { status, body } = await request("run");
   expect(status).toBe(409);
   expect(body.message).toContain("Turn it on first");
+  const [refused] = await shared.admin`select billing_origin from scheduled_tasks
+    where id = ${task.id}`;
+  expect(refused!.billing_origin).toBeNull();
   await shared.admin`update scheduled_tasks set status = 'active' where id = ${task.id}`;
   expect((await request("run")).status).toBe(202);
   expect(await claim()).toBe(1);

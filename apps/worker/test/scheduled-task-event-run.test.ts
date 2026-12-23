@@ -511,6 +511,47 @@ describe("events of an automation that can't start", () => {
     expect((await inbox(task.id)).map((row) => row.status)).toEqual(["batched", "batched"]);
   }, 300_000);
 
+  test.each(["before the worker looks", "while the start keeps failing", "by a person"])(
+    "an event already handed to a worker when the automation is paused %s",
+    async (pause) => {
+      const grant = await workspace();
+      const { source, task } = await deployWatcher(grant);
+      await setModel(task.id, "openai/retired-scheduled-model");
+      await deliver(grant, source.id, [deployEvent("d-1", 1)]);
+      do await dispatchDue(grant, task.id);
+      while ((await passUntilRetry(task.id)) !== null);
+      await deliver(grant, source.id, [deployEvent("d-2", 0)]);
+      const { start } = await claimEventTriggerDispatch(client.db, grant.workspaceId!, task.id);
+      await markEventOccurrenceStarted(client.db, grant.workspaceId!, start[0]!.id);
+      if (pause === "by a person")
+        await updateScheduledTask(client.db, grant.workspaceId!, task.id, { status: "paused" });
+      else expect(await reviewed(grant, task.id)).toMatchObject({ status: "paused" });
+      const input = {
+        workspaceId: grant.workspaceId!,
+        taskId: task.id,
+        triggerType: "event" as const,
+        producerKey: eventOccurrenceProducerKey(start[0]!.id),
+      };
+      if (pause === "while the start keeps failing")
+        await activities().recordScheduledTaskDispatchFailure(input);
+      else expect((await activities().dispatchScheduledTaskRun(input)).action).toBe("blocked");
+      const statuses = async () => (await inbox(task.id)).map((row) => row.status).sort();
+      expect(await statuses()).toEqual(
+        pause === "by a person" ? ["batched", "held"] : ["held", "held"],
+      );
+      if (pause === "by a person") return;
+      await setModel(task.id, null);
+      await updateScheduledTask(client.db, grant.workspaceId!, task.id, { status: "active" });
+      expect(await dispatchDue(grant, task.id)).toBe(1);
+      expect(await dispatchDue(grant, task.id)).toBe(0);
+      // Delivered late, the attempt that gave its event back starts nothing.
+      expect((await activities().dispatchScheduledTaskRun(input)).action).toBe("blocked");
+      const runs = await listScheduledTaskRuns(client.db, grant.workspaceId!, task.id, 10);
+      expect(runs.filter((run) => run.status === "dispatched")).toHaveLength(1);
+    },
+    300_000,
+  );
+
   test("once its chat is resumed, a waiting event runs there", async () => {
     const grant = await workspace();
     const chat = await keptChat(grant);

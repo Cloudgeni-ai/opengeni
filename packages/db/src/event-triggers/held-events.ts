@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
-import { EVENT_OWNER_ONLY_REASON } from "./dispatch";
+import { EVENT_OWNER_ONLY_REASON, selfPauseReason } from "./dispatch";
 import { eventOccurrenceIdFromProducerKey } from "./occurrences";
 
 /**
@@ -45,6 +45,31 @@ export async function holdEventForListedCause(
     await tx.execute(sql`select return_unstarted_event_occurrence(
       ${input.workspaceId}, ${occurrenceId}, ${input.reason})`);
     return await gaveBack(tx, input.workspaceId, occurrenceId);
+  });
+}
+
+/**
+ * An event attempt finds its automation paused before it has a run: when the
+ * automation paused itself, its events go back to wait until it is turned on
+ * again. A person's own pause drops them, as it does every event.
+ */
+export async function holdEventOfSelfPausedTask(
+  db: Database,
+  input: { workspaceId: string; taskId: string; producerKey: string },
+): Promise<void> {
+  const occurrenceId = eventOccurrenceIdFromProducerKey(input.producerKey);
+  if (!occurrenceId) return;
+  await withWorkspaceRls(db, input.workspaceId, async (tx) => {
+    const paused = await rawRows(
+      tx,
+      sql`select 1 from scheduled_tasks where workspace_id = ${input.workspaceId}
+        and id = ${input.taskId} and status = 'paused' and deleted_at is null for share`,
+    );
+    const reason =
+      paused.length > 0 ? await selfPauseReason(tx, input.workspaceId, input.taskId) : null;
+    if (reason === null) return;
+    await tx.execute(sql`select return_unstarted_event_occurrence(
+      ${input.workspaceId}, ${occurrenceId}, ${reason})`);
   });
 }
 

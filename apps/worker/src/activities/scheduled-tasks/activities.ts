@@ -64,6 +64,7 @@ import {
   getSessionEvent,
   getSlackInteractionForSession,
   holdEventForListedCause,
+  holdEventOfSelfPausedTask,
   initializeSessionStartAtomically,
   isWorkspaceAgentActivityPaused,
   keptChatBlockedReason,
@@ -235,6 +236,13 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         return { action: "blocked", reason: "scheduled_execution_unrepresentable" };
       }
       if (task.status !== "active") {
+        if (input.triggerType === "event") {
+          await holdEventOfSelfPausedTask(db, {
+            workspaceId: task.workspaceId,
+            taskId: task.id,
+            producerKey: stableProducerKey,
+          });
+        }
         return { action: "blocked", reason: "scheduled_task_paused" };
       }
       const structuredAlertOccurrence = scheduledAlertOccurrenceIdentity({
@@ -1829,7 +1837,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         return;
       }
       try {
-        await recordScheduledTaskAdmissionRefusal(db, {
+        const receipt = await recordScheduledTaskAdmissionRefusal(db, {
           ...(input.triggerType === "scheduled" ? { clockRevision: input.clockRevision ?? 0 } : {}),
           workspaceId: input.workspaceId,
           taskId: input.taskId,
@@ -1869,6 +1877,14 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             );
           },
         });
+        // No receipt: the automation was paused or deleted meanwhile.
+        if (!receipt && input.triggerType === "event") {
+          await holdEventOfSelfPausedTask(db, {
+            workspaceId: input.workspaceId,
+            taskId: input.taskId,
+            producerKey: scheduledTaskRunProducerKey(input),
+          });
+        }
       } catch (error) {
         if (error instanceof ObsoleteScheduledTaskFire) return;
         // A workspace deleted while dispatch was retrying has no run history.

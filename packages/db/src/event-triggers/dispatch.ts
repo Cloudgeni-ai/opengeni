@@ -100,10 +100,15 @@ type DispatchFacts = {
   armed_at: Date | string;
   throttled_since: Date | string | null;
   throttle_notified: boolean;
-  /** Something ran since `once` was armed, attempts that gave their events back aside. */
+  /**
+   * A run-once automation has had its run since it was armed: an event attempt
+   * that didn't give its events back, or another run that did some work.
+   */
   consumed_since_armed: boolean;
   /** An event attempt since then has not ended yet, so it may still give its events back. */
   attempt_open: boolean;
+  /** A manual or scheduled run since then has not ended yet, so it may still have been the one. */
+  other_run_open: boolean;
   recent_occurrences: number;
   oldest_recent_occurrence_at: Date | string | null;
   task_owner: string | null;
@@ -407,7 +412,7 @@ function noEventTriggerDispatch(): EventTriggerDispatch {
 }
 
 /** Why an automation paused itself, or null when a person paused it. */
-async function selfPauseReason(
+export async function selfPauseReason(
   tx: Database,
   workspaceId: string,
   taskId: string,
@@ -462,11 +467,17 @@ async function claimLockedEventTriggerDispatch(
             settings.max_runs_per_hour, settings.once, settings.completed_at, settings.armed_at,
             settings.run_per_subject, settings.quiet_seconds, now() as now,
             settings.throttled_since, settings.throttle_notified,
-            (exists (select 1 from scheduled_task_runs run
+            settings.once and (exists (select 1 from scheduled_task_runs run
                 where run.workspace_id = task.workspace_id and run.task_id = task.id
                   and run.created_at >= settings.armed_at
                   and run.error is distinct from ${EVENT_DUPLICATE_AGENT_RUN_REASON}
                   and run.error is distinct from ${EVENT_OWNER_ONLY_REASON}
+                  and (run.trigger_type = 'event' or run.status = 'succeeded'
+                    or (run.status in ('failed', 'skipped') and run.session_id is not null
+                      and scheduled_run_began_at(run.workspace_id, run.id, run.session_id) is not null
+                      and event_chat_has_worked(run.workspace_id, run.session_id,
+                        scheduled_run_began_at(run.workspace_id, run.id, run.session_id))
+                        is not false))
                   and not exists (select 1 from scheduled_task_event_occurrences given_back
                     where given_back.workspace_id = run.workspace_id
                       and given_back.task_id = run.task_id and given_back.returned_at is not null
@@ -482,6 +493,10 @@ async function claimLockedEventTriggerDispatch(
                 and attempt.returned_at is null and attempt.created_at >= settings.armed_at
                 and (run.id is null or run.status not in ('succeeded', 'failed', 'skipped'))
               ) as attempt_open,
+            settings.once and exists (select 1 from scheduled_task_runs run
+              where run.workspace_id = task.workspace_id and run.task_id = task.id
+                and run.trigger_type <> 'event' and run.created_at >= settings.armed_at
+                and run.status not in ('succeeded', 'failed', 'skipped')) as other_run_open,
             (select count(*)::int from scheduled_task_event_occurrences occurrence
               where occurrence.workspace_id = task.workspace_id and occurrence.task_id = task.id
                 and (occurrence.returned_at is null or occurrence.session_id is not null)
@@ -579,11 +594,12 @@ async function claimLockedEventTriggerDispatch(
     startAttempts: row.startAttempts,
   }));
   const ranOnce = facts.once && facts.consumed_since_armed;
-  if (ranOnce) {
-    // Its one run has the others' place. Until that run ends it may still give
-    // its events back, and then they all go into the next attempt.
+  const undecidedRun = !ranOnce && facts.other_run_open;
+  if (ranOnce || undecidedRun) {
+    // Its one run has the others' place. Until that run ends it may still turn
+    // out to have done nothing, and then they all go into the next attempt.
     await tx.execute(
-      facts.attempt_open
+      undecidedRun || facts.attempt_open
         ? sql`update scheduled_task_event_inbox set retry_at = now() + interval '10 minutes'
               where workspace_id = ${workspaceId} and task_id = ${taskId}
                 and attempts > 0 and status = 'held' and retry_at <= now()`
@@ -595,15 +611,16 @@ async function claimLockedEventTriggerDispatch(
   // The dispatcher acts for no person, so it sees every chat of the workspace,
   // also an Only me one an earlier attempt left the events in. A
   // once-automation takes every event into its one run.
-  const heldIds = ranOnce
-    ? []
-    : (
-        await rawRows<{ id: string }>(
-          tx,
-          sql`select id from take_held_events(${workspaceId}, ${taskId}, ${facts.once}) as id`,
-        )
-      ).map((row) => row.id);
-  const finished = facts.completed_at !== null || (facts.once && facts.consumed_since_armed);
+  const heldIds =
+    ranOnce || undecidedRun
+      ? []
+      : (
+          await rawRows<{ id: string }>(
+            tx,
+            sql`select id from take_held_events(${workspaceId}, ${taskId}, ${facts.once}) as id`,
+          )
+        ).map((row) => row.id);
+  const finished = facts.completed_at !== null || ranOnce;
   if (finished) {
     await skipPending();
     if (facts.completed_at === null) {
@@ -612,6 +629,16 @@ async function claimLockedEventTriggerDispatch(
               where workspace_id = ${workspaceId} and task_id = ${taskId}`,
       );
     }
+  }
+  if (undecidedRun) {
+    await tx.execute(
+      sql`update scheduled_task_event_settings set updated_at = now(),
+            dispatch_due_at = case when exists (select 1 from scheduled_task_event_inbox waiting
+              where waiting.workspace_id = ${workspaceId} and waiting.task_id = ${taskId}
+                and waiting.status = 'pending') then now() + interval '10 minutes' end
+            where workspace_id = ${workspaceId} and task_id = ${taskId}`,
+    );
+    return { ...none, start: retry };
   }
   const queued = await tx
     .select({

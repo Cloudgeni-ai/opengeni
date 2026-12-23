@@ -21,6 +21,7 @@ export {
   dismissHeldEvents,
   eventOccurrenceGaveBack,
   holdEventForListedCause,
+  holdEventOfSelfPausedTask,
   retryHeldEvents,
   runHeldEvents,
 } from "./event-triggers/held-events";
