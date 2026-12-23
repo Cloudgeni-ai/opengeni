@@ -4554,7 +4554,7 @@ and label; its names are thin bindings of the shared code):
 
 | Codex-named (M3) | Provider-neutral |
 | --- | --- |
-| `failOverCoreCodexTurn`, `coreCodexFailoverDisposition`, `SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT` (`codex-core-failover.ts`) | `failOverCoreSubscriptionTurn`, `coreFailoverDisposition`, `SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT` with a `CoreFailoverBinding` (display name, lease, refusal count, recovery reason and provider label, metrics) in `subscription-core-failover.ts` |
+| `failOverCoreCodexTurn`, `SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT` (`codex-core-failover.ts`) | `failOverCoreSubscriptionTurn`, `coreFailoverDisposition`, `SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT` with a `CoreFailoverBinding` (display name, lease, refusal count, recovery reason and provider label, metrics) in `subscription-core-failover.ts` |
 | `parkCoreCodexTurn` | `parkCoreSubscriptionTurn` (`subscription-core-capacity.ts`) |
 | wake delivery, blocked-turn evaluation, health recovery with wake, and reconcile in `subscription-core-codex-waits.ts` | the same steps over a `CoreWaitBinding`: `wakeSubscriptionCoreWaitersAndDeliver`, `evaluateCoreBlockedTurn`, `recoverCoreHealthAndWake`, `reconcileCoreCapacityWait` |
 | `armSubscriptionCoreCodexCapacityWait`, `reconcileSubscriptionCoreCodexCapacityWait` | `armSubscriptionCoreCapacityWait(db, provider, input)` and `reconcileSubscriptionCoreCapacityWait` (which uses the waiter's own provider), with one session-event vocabulary per provider |

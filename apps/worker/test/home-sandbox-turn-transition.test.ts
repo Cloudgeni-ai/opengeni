@@ -5,7 +5,6 @@ import {
   RoutingWorkspaceRootChangedError,
 } from "@opengeni/runtime";
 import {
-  isHomeSandboxTurnTransitionError,
   sandboxLifecycleTransitionDiagnostic,
   sandboxRouteTransitionCode,
 } from "../src/activities/agent-turn/errors/sandbox-failures";
@@ -353,38 +352,38 @@ describe("Connected Machine to managed-home turn transition", () => {
       "home is available to the next attempt",
     );
 
-    expect(isHomeSandboxTurnTransitionError(transition)).toBe(true);
+    expect(sandboxRouteTransitionCode(transition)).toBe("home_unavailable_this_turn");
     expect(
-      isHomeSandboxTurnTransitionError(
+      sandboxRouteTransitionCode(
         new Error("function tool batch failed", {
           cause: new AggregateError([new Error("peer failed"), transition], "tool failures"),
         }),
       ),
-    ).toBe(true);
+    ).toBe("home_unavailable_this_turn");
     expect(
-      isHomeSandboxTurnTransitionError(
+      sandboxRouteTransitionCode(
         Object.assign(new Error("cross-package typed error"), {
           name: "ActiveBackendUnresolvableError",
           code: "home_unavailable_this_turn",
         }),
       ),
-    ).toBe(true);
+    ).toBe("home_unavailable_this_turn");
 
     expect(
-      isHomeSandboxTurnTransitionError(
+      sandboxRouteTransitionCode(
         new Error("ActiveBackendUnresolvableError: home_unavailable_this_turn"),
       ),
-    ).toBe(false);
+    ).toBeNull();
     expect(
       sandboxRouteTransitionCode(
         new RoutingWorkspaceRootChangedError("/workspace", "/home/user/project"),
       ),
     ).toBe("workspace_root_changed_this_turn");
     expect(
-      isHomeSandboxTurnTransitionError(
+      sandboxRouteTransitionCode(
         new ActiveBackendUnresolvableError("stale_pointer", "sandbox row disappeared"),
       ),
-    ).toBe(false);
+    ).toBeNull();
   });
 
   test.each([

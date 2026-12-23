@@ -171,12 +171,6 @@ export function registerPersonalGitHubGitBrokerRoutes(
   );
 }
 
-export function isPersonalGitHubGitBrokerPath(pathname: string): boolean {
-  return /^\/v1\/git\/personal\/[A-Za-z0-9_-]{43}\/(?:info\/refs|git-upload-pack|git-receive-pack)$/u.test(
-    pathname,
-  );
-}
-
 export function isPersonalGitHubGitBrokerRequest(method: string, pathname: string): boolean {
   const normalizedMethod = method.toUpperCase();
   if (

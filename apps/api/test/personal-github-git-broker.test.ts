@@ -30,7 +30,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   handlePersonalGitHubGitBrokerRequest,
-  isPersonalGitHubGitBrokerPath,
   isPersonalGitHubGitBrokerRequest,
   personalGitHubWorkflowScopeHint,
   registerPersonalGitHubGitBrokerRoutes,
@@ -993,11 +992,11 @@ describe("personal GitHub Git broker", () => {
     const infoPath = `/v1/git/personal/${routeId}/info/refs`;
     const uploadPath = `/v1/git/personal/${routeId}/git-upload-pack`;
     const receivePath = `/v1/git/personal/${routeId}/git-receive-pack`;
-    expect(isPersonalGitHubGitBrokerPath(infoPath)).toBe(true);
-    expect(isPersonalGitHubGitBrokerPath(uploadPath)).toBe(true);
-    expect(isPersonalGitHubGitBrokerPath(receivePath)).toBe(true);
-    expect(isPersonalGitHubGitBrokerPath(`/v1/git/personal/${routeId}/anything-else`)).toBe(false);
+    const otherPath = `/v1/git/personal/${routeId}/anything-else`;
+    expect(isPersonalGitHubGitBrokerRequest("GET", otherPath)).toBe(false);
+    expect(isPersonalGitHubGitBrokerRequest("POST", otherPath)).toBe(false);
     expect(isPersonalGitHubGitBrokerRequest("GET", infoPath)).toBe(true);
+    expect(isPersonalGitHubGitBrokerRequest("POST", uploadPath)).toBe(true);
     expect(isPersonalGitHubGitBrokerRequest("POST", receivePath)).toBe(true);
     expect(isPersonalGitHubGitBrokerRequest("PUT", receivePath)).toBe(false);
     expect(routeLabel(infoPath)).toBe("/v1/git/personal/:routeId/info/refs");

@@ -1,5 +1,7 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
+// Radix picks its layout effect when it loads, so the DOM exists first.
+if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
+import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -7,10 +9,12 @@ import {
   INTEGRATION_LOCKED_SENTENCE,
   type IntegrationViewModel,
 } from "@opengeni/react/app/components/capabilities/integration-view-model";
-import { IntegrationPage, integrationDisclosureElementId } from "./integration-page";
 
-beforeAll(() => {
-  GlobalRegistrator.register();
+let IntegrationPage: typeof import("./integration-page").IntegrationPage;
+let integrationDisclosureElementId: typeof import("./integration-page").integrationDisclosureElementId;
+
+beforeAll(async () => {
+  ({ IntegrationPage, integrationDisclosureElementId } = await import("./integration-page"));
   (
     globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -65,8 +69,12 @@ async function click(node: HTMLElement) {
 async function openMenu(container: HTMLElement, label: string): Promise<HTMLElement[]> {
   const trigger = container.querySelector<HTMLElement>(`button[aria-label="${label}"]`)!;
   await act(async () => {
-    trigger.focus();
-    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    trigger.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+    );
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
   });
   return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 }
