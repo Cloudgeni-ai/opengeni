@@ -352,16 +352,23 @@ export async function dismissInboxNotification(
 
 /**
  * What the inbox made of a posted notification (2144): it opened (again) and
- * alerts, opened without a new alert (a schedule's repeated or late note),
- * changed an open item in place, or repeated one the person had dismissed.
+ * alerts, opened without a new alert (a schedule's repeated note), changed an
+ * open item in place, repeated one the person had dismissed, or was filed at
+ * once under the note of a schedule's newer run, where nobody sees it.
  */
-export type InboxNoticeOutcome = "opened" | "opened_quietly" | "updated" | "still_dismissed";
+export type InboxNoticeOutcome =
+  | "opened"
+  | "opened_quietly"
+  | "updated"
+  | "still_dismissed"
+  | "filed_late";
 
 const INBOX_NOTICE_OUTCOMES: ReadonlySet<string> = new Set<InboxNoticeOutcome>([
   "opened",
   "opened_quietly",
   "updated",
   "still_dismissed",
+  "filed_late",
 ]);
 
 /**

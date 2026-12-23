@@ -17,11 +17,14 @@
 --
 -- The projection leaves a posted notification's outcome in the
 -- transaction-local setting `opengeni_inbox.notice_outcome`, which the
--- posting tool reads before it commits. App notices, which have no chat,
--- follow the same rule. Notices Opengeni keeps in step with a state by
--- itself (sign-in needed, subscription running out, blocked schedules, setup
--- requests) have one item per episode and are not posted again by anyone;
--- they stay as they are.
+-- posting tool reads before it commits; a schedule's note that is filed at
+-- once under a newer run's note says so (`filed_late`), because nobody sees
+-- it. App notices, which have no chat, follow the same rule. Notices Opengeni
+-- keeps in step with a state by itself (sign-in needed, subscription running
+-- out, blocked schedules, setup requests) have one item per episode and stay
+-- as they are. Its notice of a chat waiting for capacity is posted again when
+-- what it says changes: a new reason follows the rule, but one that only
+-- names another time (`onlyTimeChanged`) never reopens a dismissed item.
 --
 -- Bodies are the latest definitions (inbox projection 1957, app notices
 -- 1543) plus the 2144 hunks; same signatures, so owners and grants stay.
@@ -42,7 +45,8 @@ $$;
 
 -- An invoker: only the inbox's owner-run writers call it. `p_details` holds
 -- subtitle, facts, link, serverQuestion and replySequence; a key it leaves
--- out keeps what the item has.
+-- out keeps what the item has. `onlyTimeChanged` says the post tells nothing
+-- new, though its text names another time.
 CREATE FUNCTION opengeni_private.open_inbox_item_v2(
   p_account_id uuid, p_workspace_id uuid, p_session_id uuid, p_recipient text, p_kind text,
   p_source_key text, p_title text, p_body text, p_urgency text, p_choices jsonb,
@@ -63,6 +67,8 @@ DECLARE
   v_server_question jsonb := nullif(v_details -> 'serverQuestion', 'null'::jsonb);
   v_reply_sequence integer := (v_details ->> 'replySequence')::integer;
   v_prior opengeni_private.inbox_items%ROWTYPE;
+  v_content jsonb;
+  v_prior_content jsonb;
   v_opens boolean;
 BEGIN
   INSERT INTO opengeni_private.inbox_items (
@@ -86,19 +92,21 @@ BEGIN
   IF NOT v_details ? 'serverQuestion' THEN
     v_server_question := v_prior.server_question;
   END IF;
-  v_opens := opengeni_private.inbox_item_reopens_v1(
-    v_prior.status, v_prior.urgency, v_urgency,
-    jsonb_build_object(
+  v_content := jsonb_build_object(
+    'title', v_title, 'body', v_body, 'choices', v_choices,
+    'subtitle', v_subtitle, 'facts', v_facts, 'link', v_link,
+    'serverQuestion', v_server_question, 'replySequence', v_reply_sequence);
+  v_prior_content := CASE WHEN v_details @> '{"onlyTimeChanged": true}' THEN v_content
+    ELSE jsonb_build_object(
       'title', v_prior.title, 'body', v_prior.body, 'choices', v_prior.choices,
       'subtitle', v_prior.subtitle, 'facts', v_prior.facts, 'link', v_prior.link,
       -- A question that went away leaves nothing new to read.
       'serverQuestion', CASE WHEN v_server_question IS NOT NULL
         THEN v_prior.server_question END,
-      'replySequence', CASE WHEN v_reply_sequence IS NOT NULL THEN v_prior.event_sequence END),
-    jsonb_build_object(
-      'title', v_title, 'body', v_body, 'choices', v_choices,
-      'subtitle', v_subtitle, 'facts', v_facts, 'link', v_link,
-      'serverQuestion', v_server_question, 'replySequence', v_reply_sequence));
+      'replySequence', CASE WHEN v_reply_sequence IS NOT NULL
+        THEN v_prior.event_sequence END) END;
+  v_opens := opengeni_private.inbox_item_reopens_v1(
+    v_prior.status, v_prior.urgency, v_urgency, v_prior_content, v_content);
   UPDATE opengeni_private.inbox_items item SET
     title = v_title,
     body = v_body,
@@ -161,6 +169,7 @@ DECLARE
   v_approval jsonb;
   v_new boolean;
   v_outcome text;
+  v_only_time_changed boolean;
   v_choices jsonb;
   v_sub_agent boolean;
   v_reply text;
@@ -604,6 +613,21 @@ BEGIN
           AND item.source_key = NEW.payload ->> 'key'
           AND item.recipient_subject_id = v_target;
       END IF;
+      -- 2144: the capacity notice records the facts its text is built from.
+      -- When they differ from its last post's only in the reset, the wait is
+      -- the one the person already knows about.
+      v_only_time_changed := false;
+      IF NEW.payload @> '{"origin": {"kind": "platform", "type": "capacity_wait"}}' THEN
+        SELECT (posted.payload -> 'origin') #- '{facts,resetsAt}'
+            IS NOT DISTINCT FROM (NEW.payload -> 'origin') #- '{facts,resetsAt}'
+          INTO v_only_time_changed
+        FROM opengeni_private.inbox_items item
+        JOIN session_events posted ON posted.workspace_id = item.workspace_id
+          AND posted.session_id = item.session_id AND posted.sequence = item.event_sequence
+        WHERE item.session_id = NEW.session_id AND item.kind = 'notification'
+          AND item.source_key = NEW.payload ->> 'key'
+          AND item.recipient_subject_id = v_target;
+      END IF;
       v_outcome := opengeni_private.open_inbox_item_v2(
         NEW.account_id, NEW.workspace_id, NEW.session_id, v_target, 'notification',
         NEW.payload ->> 'key', NEW.payload ->> 'title', NEW.payload ->> 'body',
@@ -614,7 +638,8 @@ BEGIN
             AND jsonb_array_length(NEW.payload -> 'facts') <= 4
             THEN NEW.payload -> 'facts' ELSE '[]'::jsonb END,
           'link', CASE WHEN jsonb_typeof(NEW.payload -> 'link') = 'object'
-            THEN NEW.payload -> 'link' END));
+            THEN NEW.payload -> 'link' END,
+          'onlyTimeChanged', coalesce(v_only_time_changed, false)));
       v_new := v_outcome = 'opened';
       UPDATE opengeni_private.inbox_items item SET
         event_sequence = NEW.sequence,
@@ -888,7 +913,8 @@ BEGIN
       -- 2144: what became of this post, for the poster to read in this
       -- transaction: '<event id>:<outcome>'.
       PERFORM set_config('opengeni_inbox.notice_outcome', NEW.id::text || ':'
-        || CASE WHEN v_new AND NOT v_push THEN 'opened_quietly' ELSE v_outcome END, true);
+        || CASE WHEN v_late THEN 'filed_late'
+          WHEN v_new AND NOT v_push THEN 'opened_quietly' ELSE v_outcome END, true);
     WHEN 'session.notification.withdrawn' THEN
       -- 1957: a thread's note is withdrawn under its thread's lock, taken
       -- before the note's row as when posting, so a withdrawal and another

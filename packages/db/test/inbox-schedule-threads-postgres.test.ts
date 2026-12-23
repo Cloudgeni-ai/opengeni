@@ -11,11 +11,13 @@ import {
   createScheduledTask,
   createSession,
   listInboxEntries,
+  readInboxNoticeOutcome,
   registerNativePushDevice,
   updateInboxItemAttention,
   type DbClient,
   type InboxItemRow,
 } from "../src/index";
+import { capacityWaitNotificationPayload } from "../src/capacity-wait-attention";
 import type { ScheduledTaskRunMode } from "@opengeni/contracts";
 import {
   ensureCanonicalHumanIdentityForAuthUser,
@@ -1333,6 +1335,73 @@ describe("an inbox item posted again after the person dismissed it", () => {
     }
     // Less urgent is nothing new to read.
     expect(await post({ ...content, urgency: "normal" })).toEqual({ open: 0, alerts });
+  });
+
+  test("a schedule's note filed at once under a newer run's says so, posted new or again", async () => {
+    if (!client) return;
+    const owner = await person("filed-late");
+    const task = await schedule(owner, "new_session_per_run");
+    const older = await run(owner, task.id, "older");
+    const newer = await run(owner, task.id, "newer");
+    const outcome = async (from: typeof older, title: string, urgency = "normal") =>
+      await db().transaction(async (tx) => {
+        const [event] = await appendSessionEvents(
+          tx as never,
+          owner.scope.workspaceId,
+          from.chat.id,
+          [
+            {
+              type: "session.notification.posted",
+              payload: { key: "r", title, body: "", urgency },
+              turnId: from.turnId,
+            },
+          ],
+        );
+        return await readInboxNoticeOutcome(tx as never, event!.id);
+      });
+    expect(await outcome(newer, "Deploy OK")).toBe("opened");
+    expect(await outcome(older, "Deploy failed")).toBe("filed_late");
+    expect(await outcome(older, "Deploy failed twice")).toBe("filed_late");
+    expect((await openItems(owner)).map((item) => item.title)).toEqual(["Deploy OK"]);
+    expect(await agentPushes(owner)).toHaveLength(1);
+    expect(await outcome(older, "Outage", "time_sensitive")).toBe("opened");
+  });
+
+  test("a dismissed capacity notice comes back for a new reason, not for another time", async () => {
+    if (!client) return;
+    const owner = await person("capacity");
+    const { id } = await chat(owner, "capacity");
+    const turnId = crypto.randomUUID();
+    const post = async (waitReason: string, resetsAt: Date | null, label = "Team") => {
+      await appendSessionEvents(db(), owner.scope.workspaceId, id, [
+        {
+          type: "session.notification.posted",
+          payload: capacityWaitNotificationPayload({
+            turnId,
+            provider: "codex",
+            resetsAt,
+            waitReason,
+            waitAccount: { label, personal: false } as never,
+          }),
+        },
+      ]);
+      return { open: (await openItems(owner)).length, alerts: (await agentPushes(owner)).length };
+    };
+    const hours = (count: number) => new Date(Date.now() + count * 3_600_000);
+    expect(await post("no_eligible_capacity", hours(1))).toEqual({ open: 1, alerts: 1 });
+    expect(await post("no_eligible_capacity", hours(2))).toEqual({ open: 1, alerts: 1 });
+    await dismiss(owner);
+    // Another reset, none, and one again: the same wait.
+    for (const reset of [hours(3), null, hours(4)])
+      expect(await post("no_eligible_capacity", reset)).toEqual({ open: 0, alerts: 1 });
+    expect(await post("pinned_account_unavailable", hours(4))).toEqual({ open: 1, alerts: 2 });
+    await dismiss(owner);
+    expect(await post("pinned_account_unavailable", hours(5))).toEqual({ open: 0, alerts: 2 });
+    // The account it waits for is part of the reason.
+    expect(await post("pinned_account_unavailable", hours(5), "Spare")).toEqual({
+      open: 1,
+      alerts: 3,
+    });
   });
 
   test("an item that opens again drops the snooze it was dismissed with", async () => {

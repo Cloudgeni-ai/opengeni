@@ -213,7 +213,7 @@ export function agentNotificationKey(key: string): string {
   return parsed;
 }
 
-/** Why a post reached nobody, for the agent that made it; empty when it did. */
+/** Why a post reached nobody, for the agent that made it; null when it did reach someone. */
 function undelivered(target: string | null, outcome: InboxNoticeOutcome | null) {
   if (target === null) return { undeliveredReason: "no_human_recipient" };
   if (outcome === "still_dismissed") {
@@ -222,13 +222,19 @@ function undelivered(target: string | null, outcome: InboxNoticeOutcome | null) 
       note: "They dismissed this notification and nothing in it changed, so it stays dismissed and they were not alerted.",
     };
   }
+  if (outcome === "filed_late") {
+    return {
+      undeliveredReason: "newer_run_posted",
+      note: "A newer run of this schedule has already notified them, so this notification was filed under that one and they were not alerted.",
+    };
+  }
   if (outcome === null) {
     return {
       undeliveredReason: "not_in_inbox",
       note: "It is in this session's timeline, but it did not reach their inbox.",
     };
   }
-  return {};
+  return null;
 }
 
 const notifyUserInput = {
@@ -424,6 +430,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
               eventId: postedEventId,
             })) > 0
           : false;
+      const missed = undelivered(target, outcome);
       return json({
         ok: true,
         key: resolvedKey,
@@ -434,8 +441,8 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
               note: "No person owns this session, so no one was notified directly. The notification was handed to the integration that delivers this workspace's notifications; don't retry it or report it as failed.",
             }
           : {
-              delivered: outcome !== null && outcome !== "still_dismissed",
-              ...undelivered(target, outcome),
+              delivered: missed === null,
+              ...missed,
             }),
         ...(member ? { recipient: member.label, recipientId: member.personId } : {}),
         updatedInPlace: outcome === "updated",
