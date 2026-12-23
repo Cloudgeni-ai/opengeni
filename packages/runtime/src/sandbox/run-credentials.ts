@@ -423,9 +423,10 @@ const RUN_CREDENTIALS_DIRECTORY = "/tmp/opengeni-run-credentials";
 /**
  * True when the shared parent belongs to the user running the command. `/tmp`
  * is world-writable, so on a computer with several users someone else could
- * have placed the parent, or a link to one. Root may use any owner's.
+ * have placed the parent, or a link to one. This holds for root too: it would run
+ * what the other user wrote.
  */
-const RUN_CREDENTIALS_DIRECTORY_IS_TRUSTED = `{ [ ! -L ${RUN_CREDENTIALS_DIRECTORY} ] && [ -O ${RUN_CREDENTIALS_DIRECTORY} ]; } || [ "$(id -u)" = 0 ]`;
+const RUN_CREDENTIALS_DIRECTORY_IS_TRUSTED = `[ ! -L ${RUN_CREDENTIALS_DIRECTORY} ] && [ -O ${RUN_CREDENTIALS_DIRECTORY} ]`;
 
 export function runCredentialRoot(sessionId: string): string {
   return `${RUN_CREDENTIALS_DIRECTORY}/${assertPathIdentity(sessionId, "sessionId")}`;

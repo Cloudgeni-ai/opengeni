@@ -29,6 +29,7 @@ import {
   packBoundary,
   parseReceivePackRequest,
   readPackCommits,
+  eventLoopYielder,
   receivePackRejection,
   type ReceivePackCommand,
 } from "../integrations/git-receive-pack";
@@ -448,6 +449,9 @@ export async function readBodyPrefix(
 }
 
 export const PUSH_INSPECTION_MAX_BYTES = 64 * 1024 * 1024;
+/** Most commits read for one branch of a push, and for all of its branches together. */
+const BRANCH_WALK_MAX_COMMITS = 100_000;
+const PUSH_WALK_MAX_COMMITS = 10 * BRANCH_WALK_MAX_COMMITS;
 /** Enough of a push for its first command line, which carries the capabilities. */
 const PUSH_HEAD_BYTES = 4096;
 
@@ -576,9 +580,19 @@ export async function inspectPersonalGitHubPush(input: {
   if (updates.length > 0) {
     // Past the inspection limit the commits before the cut still count.
     const pack =
-      request.packOffset < raw.length ? readPackCommits(raw.subarray(request.packOffset)) : null;
+      request.packOffset < raw.length
+        ? await readPackCommits(raw.subarray(request.packOffset))
+        : null;
+    const walks = { remaining: PUSH_WALK_MAX_COMMITS };
+    const yieldIfDue = eventLoopYielder();
     for (const update of updates) {
-      const fastForward = await isFastForward(update, pack?.commits ?? null, input.isAncestor);
+      await yieldIfDue();
+      const fastForward = await isFastForward(
+        update,
+        pack?.commits ?? null,
+        input.isAncestor,
+        walks,
+      );
       if (!fastForward) forced.push(update);
     }
   }
@@ -673,9 +687,16 @@ async function isFastForward(
   update: ReceivePackCommand,
   commits: Map<string, string[]> | null,
   isAncestor: GitHubAncestryCheck,
+  walks: { remaining: number },
 ): Promise<boolean> {
   if (commits?.has(update.newOid)) {
-    const walk = packBoundary(commits, update.newOid, update.oldOid);
+    const walk = packBoundary(
+      commits,
+      update.newOid,
+      update.oldOid,
+      Math.min(BRANCH_WALK_MAX_COMMITS, walks.remaining),
+    );
+    walks.remaining -= walk.visited;
     if (walk.reachedOld) return true;
     // The new history joins existing history at these commits; the old tip
     // must be an ancestor of one of them.

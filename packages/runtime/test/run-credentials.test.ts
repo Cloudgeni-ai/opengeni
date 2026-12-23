@@ -420,12 +420,12 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
 
       expect(read(own, "1000")).toBe("yes");
       expect(read(link, "1000")).toBe("unset");
-      expect(read(link, "0")).toBe("yes");
+      expect(read(link, "0")).toBe("unset");
       // Another owner's directory; only root can make one here.
       if (process.getuid?.() === 0) {
         chownSync(own, 1234, 1234);
         expect(read(own, "1000")).toBe("unset");
-        expect(read(own, "0")).toBe("yes");
+        expect(read(own, "0")).toBe("unset");
       }
     } finally {
       rmSync(parent, { recursive: true, force: true });

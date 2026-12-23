@@ -82,6 +82,51 @@ test("an email whose HTML part says something else shows both parts", () => {
     ["Message", "Hello"],
     ["HTML message", "No readable text"],
   ]);
+  // Words split differently read differently.
+  expect(email("Send 1 0 items", "<p>Send 10 items</p>")).toEqual([
+    ["Message", "Send 1 0 items"],
+    ["HTML message", "Send 10 items"],
+  ]);
+  // Markup that only lays the words out adds nothing to read.
+  for (const html of [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><div dir="ltr">Do <b>not</b> pay</div></body></html>',
+    '<div class="gmail_default" style="font-family:arial,sans-serif;margin:0 0 8px">Do not<br>pay</div>',
+    "<table cellpadding=0><tr><td>Do not</td></tr><tr><td>pay</td></tr></table>",
+  ])
+    expect(email("Do not pay", html)).toEqual([["Message", "Do not pay"]]);
+  // The same words can still look different: the row says so.
+  for (const html of [
+    'Do <span style="display:none">not</span> pay',
+    'Do <span style="display&#58;none">not</span> pay',
+    'Do <span style="font-size:0">not</span> pay',
+    'Do <span style="margin-left:-999px">not</span> pay',
+    "Do <span hidden>not</span> pay",
+    "Do <del>not</del> pay",
+    'Do <font color="white">not</font> pay',
+    'Do not pay<img src="https://pay.example/offer.png">',
+    "Do not pay<!--[if mso]>Pay account 999<![endif]-->",
+    "<style>p::after{content:'Pay account 999'}</style><p>Do not pay</p>",
+    '<p>Do not pay</p><input value="Pay account 999">',
+    '<p dir="rtl">Do not pay</p>',
+  ])
+    expect(email("Do not pay", html)).toEqual([
+      ["Message", "Do not pay"],
+      [
+        "HTML message",
+        "Same words, but pictures, styling or hidden parts can make it look different.\n\nDo not pay",
+      ],
+    ]);
+  // Broken or crafted markup still builds its card quickly.
+  for (const html of [
+    '<p style="'.repeat(18_000),
+    "<p ".repeat(60_000),
+    `<p ${"class=1 ".repeat(20_000)}>Hi</p>`,
+    `<p style="margin:${" ".repeat(150_000)}(">Hi</p>`,
+  ]) {
+    const started = performance.now();
+    email("Hi", html);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  }
 });
 
 test("a wrapped message, HTML text, events and places read plainly", () => {

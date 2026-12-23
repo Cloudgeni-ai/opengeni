@@ -4,4 +4,4 @@
 "@opengeni/db": patch
 ---
 
-Git views refuse a ref that starts with a dash. Database error messages no longer repeat the values of the failed query. Pushes through Your GitHub are read within fixed memory bounds, restored workspaces with an oversized file header are refused before anything is read into memory, and a machine shared by several users keeps each user's run credentials in a private folder.
+Git views refuse a ref that starts with a dash and never read a ref as a file path. In Opengeni's own builds, database error messages no longer repeat the values of the failed query. Reading a push through Your GitHub has fixed limits on memory and work, and other requests keep running meanwhile. Restored workspaces with an oversized file header are refused before the header is read into memory. On a computer with several users, run credentials load only from a folder that belongs to the user running the command.

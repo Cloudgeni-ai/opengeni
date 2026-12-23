@@ -135,7 +135,7 @@ afterAll(() => {
 });
 
 describe("receive-pack reading", () => {
-  test("reads commands and the commits of the pack", () => {
+  test("reads commands and the commits of the pack", async () => {
     const body = pushBody(
       [{ old: commits.main!, next: commits.feature!, ref: "refs/heads/main" }],
       [commits.feature!, `^${commits.main!}`],
@@ -145,7 +145,7 @@ describe("receive-pack reading", () => {
       { oldOid: commits.main!, newOid: commits.feature!, ref: "refs/heads/main" },
     ]);
     expect(request.capabilities).toContain("report-status");
-    const pack = readPackCommits(body.subarray(request.packOffset))!;
+    const pack = (await readPackCommits(body.subarray(request.packOffset)))!;
     expect(pack.commits.get(commits.feature!)).toEqual([commits.main!]);
     expect(packBoundary(pack.commits, commits.feature!, commits.main!).reachedOld).toBe(true);
   });
@@ -154,7 +154,7 @@ describe("receive-pack reading", () => {
     expect(parseReceivePackRequest(Buffer.from("garbage"))).toBeNull();
   });
 
-  test("a pack cut short still gives the commits before the cut", () => {
+  test("a pack cut short still gives the commits before the cut", async () => {
     writeFileSync(join(root, "large.bin"), randomBytes(256 * 1024));
     git(["add", "large.bin"]);
     const tree = git(["write-tree"]).toString().trim();
@@ -166,11 +166,11 @@ describe("receive-pack reading", () => {
     );
     const request = parseReceivePackRequest(body)!;
     rmSync(join(root, "large.bin"));
-    const cut = readPackCommits(body.subarray(request.packOffset, body.byteLength - 1024))!;
+    const cut = (await readPackCommits(body.subarray(request.packOffset, body.byteLength - 1024)))!;
     expect(cut.commits.get(large)).toEqual([commits.main!]);
   });
 
-  test("only the parent lines right after the tree are parents, as in Git", () => {
+  test("only the parent lines right after the tree are parents, as in Git", async () => {
     // Git accepts this header (`git fsck --strict` too) but reads one
     // parent: a `parent` line after `author` is not one.
     const tree = git(["write-tree"]).toString().trim();
@@ -189,7 +189,7 @@ describe("receive-pack reading", () => {
       [crafted, `^${commits.main!}`],
     );
     const request = parseReceivePackRequest(body)!;
-    const pack = readPackCommits(body.subarray(request.packOffset))!;
+    const pack = (await readPackCommits(body.subarray(request.packOffset)))!;
     expect(pack.commits.get(crafted)).toEqual([commits.rewritten!]);
     expect(packBoundary(pack.commits, crafted, commits.main!).reachedOld).toBe(false);
   });
@@ -206,7 +206,7 @@ const CAPTURED_SHALLOW_NEW_BRANCH_PUSH = Buffer.from(
 );
 
 describe("pushes from a shallow clone", () => {
-  test("read the capabilities from the first command, after the shallow lines", () => {
+  test("read the capabilities from the first command, after the shallow lines", async () => {
     const request = parseReceivePackRequest(CAPTURED_SHALLOW_NEW_BRANCH_PUSH)!;
     expect(request.commands).toEqual([
       {
@@ -222,7 +222,9 @@ describe("pushes from a shallow clone", () => {
       "object-format=sha1",
       "agent=git/2.47.3",
     ]);
-    const pack = readPackCommits(CAPTURED_SHALLOW_NEW_BRANCH_PUSH.subarray(request.packOffset))!;
+    const pack = (await readPackCommits(
+      CAPTURED_SHALLOW_NEW_BRANCH_PUSH.subarray(request.packOffset),
+    ))!;
     expect(pack.commits.get("b6674de7df51622182a90822bb600cac900e3596")).toEqual([
       "46edb29909ad5537f0d67bc316793363b07bdbff",
     ]);
@@ -901,7 +903,7 @@ describe("pushes the gateway cannot read", () => {
     ["files", 3, 63, 17],
   ])(
     "a pack of large compressible %s is read only up to a total",
-    (_name, type, mebibytes, repeats) => {
+    async (_name, type, mebibytes, repeats) => {
       const small = (name: string) =>
         Buffer.concat([
           Buffer.from([0x10]),
@@ -916,13 +918,13 @@ describe("pushes the gateway cannot read", () => {
           ]),
         ),
       ]);
-      const read = (count: number) => {
+      const read = async (count: number) => {
         const header = Buffer.alloc(12);
         header.write("PACK");
         header.writeUInt32BE(2, 4);
         header.writeUInt32BE(count + 2, 8);
         const objects = Array.from({ length: count }, () => large);
-        const pack = readPackCommits(
+        const pack = await readPackCommits(
           Buffer.concat([header, small("first"), ...objects, small("last")]),
         );
         const oid = (name: string) => {
@@ -931,8 +933,8 @@ describe("pushes the gateway cannot read", () => {
         };
         return { first: pack!.commits.has(oid("first")), last: pack!.commits.has(oid("last")) };
       };
-      expect(read(1)).toEqual({ first: true, last: true });
-      expect(read(repeats)).toEqual({ first: true, last: false });
+      expect(await read(1)).toEqual({ first: true, last: true });
+      expect(await read(repeats)).toEqual({ first: true, last: false });
     },
     60_000,
   );
@@ -950,6 +952,123 @@ describe("pushes the gateway cannot read", () => {
     expect(result.kind).toBe("forward");
     expect(calls).toEqual([]);
   });
+
+  const packOf = (count: number, objects: Buffer[]) => {
+    const header = Buffer.alloc(12);
+    header.write("PACK");
+    header.writeUInt32BE(2, 4);
+    header.writeUInt32BE(count, 8);
+    return Buffer.concat([header, ...objects]);
+  };
+  const varint = (value: number) => {
+    const bytes: number[] = [];
+    do {
+      bytes.push((value % 128) | (value >= 128 ? 0x80 : 0));
+      value = Math.floor(value / 128);
+    } while (value > 0);
+    return bytes;
+  };
+  const commitObject = (body: Buffer) => Buffer.concat([Buffer.from([0x10]), deflateSync(body)]);
+  const deltaObject = (base: Buffer, delta: Buffer) =>
+    Buffer.concat([Buffer.from([0x70]), Buffer.from(commitOid(base), "hex"), deflateSync(delta)]);
+  const commitOid = (body: Buffer) =>
+    createHash("sha1").update(`commit ${body.length}\0`).update(body).digest("hex");
+  /** Reads a pack while counting how often other work got a turn. */
+  const readWithOtherWork = async (pack: Buffer) => {
+    let turns = 0;
+    const timer = setInterval(() => {
+      turns += 1;
+    }, 1);
+    try {
+      return { read: (await readPackCommits(pack))!, turns };
+    } finally {
+      clearInterval(timer);
+    }
+  };
+  const lastCommit = Buffer.from(`tree ${"a".repeat(40)}\n\nlast`);
+
+  test("deltas that fail count toward the total, and other work goes on meanwhile", async () => {
+    const mebibyte = 1024 * 1024;
+    const base = Buffer.concat([
+      Buffer.from(`tree ${"a".repeat(40)}\n`),
+      Buffer.alloc(16 * mebibyte),
+    ]);
+    // Declares 63 MB, copies most of it, then ends with an invalid instruction.
+    const copy = [0xf0, 0xff, 0xff, 0xff];
+    const failing = deltaObject(
+      base,
+      Buffer.from([...varint(base.length), ...varint(63 * mebibyte), ...copy, ...copy, ...copy, 0]),
+    );
+    const count = 60;
+    const { read, turns } = await readWithOtherWork(
+      packOf(count + 2, [
+        commitObject(base),
+        ...Array.from({ length: count }, () => failing),
+        commitObject(lastCommit),
+      ]),
+    );
+    expect(read.commits.has(commitOid(base))).toBe(true);
+    expect(read.unresolvedDeltas).toBeLessThan(5);
+    expect(read.commits.has(commitOid(lastCommit))).toBe(false);
+    expect(turns).toBeGreaterThan(0);
+  }, 60_000);
+
+  test("many empty objects count toward the total, and other work goes on meanwhile", async () => {
+    const empty = Buffer.concat([Buffer.from([0x30]), deflateSync(Buffer.alloc(0))]);
+    const count = 270_000;
+    const { read, turns } = await readWithOtherWork(
+      packOf(count + 1, [Buffer.alloc(count * empty.length, empty), commitObject(lastCommit)]),
+    );
+    expect(read.commits.has(commitOid(lastCommit))).toBe(false);
+    expect(turns).toBeGreaterThan(10);
+  }, 60_000);
+
+  test("a delta whose size never ends is refused", async () => {
+    const base = Buffer.from(`tree ${"a".repeat(40)}\n\nbase`);
+    const endless = Buffer.from([...varint(base.length), ...Buffer.alloc(400, 0x80), 0]);
+    expect(applyDelta(base, endless)).toBeNull();
+    const read = (await readPackCommits(
+      packOf(3, [commitObject(base), deltaObject(base, endless), commitObject(lastCommit)]),
+    ))!;
+    expect(read.unresolvedDeltas).toBe(1);
+    expect(read.commits.has(commitOid(lastCommit))).toBe(true);
+  });
+
+  test("the history read for many branches in one push is limited in all", async () => {
+    // One long history, and many branches that each move to its tip.
+    const start = "b".repeat(40);
+    const bodies: Buffer[] = [];
+    let parent = start;
+    for (let index = 0; index < 60_000; index += 1) {
+      const body = Buffer.from(`tree ${"a".repeat(40)}\nparent ${parent}\n\n${index}`);
+      bodies.push(body);
+      parent = commitOid(body);
+    }
+    const branches = 20;
+    const lines = Array.from({ length: branches }, (_value, index) => {
+      const line = `${start} ${parent} refs/heads/b${index}${index === 0 ? "\0report-status" : ""}\n`;
+      return (line.length + 4).toString(16).padStart(4, "0") + line;
+    });
+    const { calls, decide } = recordingDecider({ kind: "allow" });
+    await inspectPersonalGitHubPush({
+      body: stream(
+        Buffer.concat([
+          Buffer.from(`${lines.join("")}0000`),
+          packOf(bodies.length, bodies.map(commitObject)),
+        ]),
+      ),
+      gzip: false,
+      repositoryFullName: "acme/widgets",
+      isAncestor: async () => false,
+      identity,
+      decide,
+    });
+    // Past the limit a branch is not known to be a fast-forward: the person decides.
+    const asked = (calls[0]!.reviewArguments as { updates: { ref: string }[] }).updates;
+    expect(asked.map((update) => update.ref)).toEqual(
+      ["b16", "b17", "b18", "b19"].map((name) => `refs/heads/${name}`),
+    );
+  }, 60_000);
 });
 
 describe("request digests", () => {

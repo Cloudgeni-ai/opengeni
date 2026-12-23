@@ -4539,6 +4539,31 @@ describe("P4.4 SandboxChannelAService — Git (real local box)", () => {
     expect(log.commits[1]!.subject).toBe("baseline");
     expect(log.commits[0]!.author.name).toBe("t");
   });
+
+  test("git reads never take a ref as a file path", async () => {
+    const { svc } = await makeRepoWithStagedChange();
+    const outside = mkdtempSync(join(tmpdir(), "opengeni-git-ref-"));
+    try {
+      writeFileSync(join(outside, "a"), "same");
+      writeFileSync(join(outside, "b"), "same");
+      // Identical files used to answer with an empty diff.
+      await expect(
+        svc.gitDiff({
+          path: "",
+          staged: false,
+          includeUntracked: false,
+          mergeBase: false,
+          pathspec: [],
+          contextLines: 3,
+          maxBytesPerFile: 512 * 1024,
+          fromRef: join(outside, "a"),
+          toRef: join(outside, "b"),
+        }),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("P4.4 SandboxChannelAService — Terminal exec (real local box)", () => {

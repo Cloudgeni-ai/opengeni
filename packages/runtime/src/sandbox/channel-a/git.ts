@@ -300,6 +300,8 @@ export class ChannelAGit extends ChannelATransfers {
       }
     } else if (req.staged) range = "--cached";
     const pathspec = req.pathspec.length ? ` -- ${req.pathspec.map(shellQuote).join(" ")}` : "";
+    // The diffs below always end their revisions with "--", so a ref is never
+    // read as a file path.
     const gitCommand = (command: string) => scoped(`${rangeSetup}${command}`);
 
     // Capture tracked metadata, the complete ordinary patch, and all untracked
@@ -309,14 +311,14 @@ export class ChannelAGit extends ChannelATransfers {
       this.readConfinedCommandBytes(
         repo,
         gitCommand(
-          `git -c core.quotePath=false diff --no-color -z --numstat ${range}${pathspec}`.trim(),
+          `git -c core.quotePath=false diff --no-color -z --numstat ${range}${pathspec || " --"}`,
         ),
         GIT_METADATA_MAX_BYTES,
       ),
       this.readConfinedCommandBytes(
         repo,
         gitCommand(
-          `git -c core.quotePath=false diff --no-color -U${ctx} ${range}${pathspec}`.trim(),
+          `git -c core.quotePath=false diff --no-color -U${ctx} ${range}${pathspec || " --"}`,
         ),
         GIT_COMBINED_DIFF_MAX_BYTES,
       ),
@@ -570,7 +572,7 @@ export class ChannelAGit extends ChannelATransfers {
     const fmt = `%H${US}%h${US}%P${US}%an${US}%ae${US}%at${US}%cn${US}%ce${US}%ct${US}%s${US}%b${RS}`;
     const pathspec = req.pathspec.length ? ` -- ${req.pathspec.map(shellQuote).join(" ")}` : "";
     const { stdout, exitCode } = await this.runInConfinedDirectory(repo, {
-      cmd: `git log --format=${shellQuote(fmt)} -n${req.maxCount + 1} --skip=${req.skip} ${shellQuote(req.ref)}${pathspec}`,
+      cmd: `git log --format=${shellQuote(fmt)} -n${req.maxCount + 1} --skip=${req.skip} ${shellQuote(req.ref)}${pathspec || " --"}`,
     });
     if (exitCode !== null && exitCode !== 0) {
       return { commits: [], hasMore: false };

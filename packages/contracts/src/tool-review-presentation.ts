@@ -701,10 +701,57 @@ function plainText(content: string, contentType: unknown): ApiReading {
   };
 }
 
+// Markup that only lays words out. Anything else (pictures, style sheets, form
+// fields, hidden or struck text, comments that some mail apps show) can make a
+// message read differently from its words.
+const PLAIN_HTML_TAG =
+  /^(html|head|body|meta|p|div|span|br|hr|a|b|strong|i|em|u|h[1-6]|ul|ol|li|dl|dt|dd|blockquote|pre|code|table|thead|tbody|tfoot|tr|td|th|font|center|small)$/;
+const PLAIN_HTML_ATTRIBUTE =
+  /^(href|target|rel|lang|class|id|align|valign|border|cellpadding|cellspacing|colspan|rowspan|charset|role|face)$/;
+const PLAIN_HTML_STYLE =
+  /^(font-family|font-weight|font-style|text-align|vertical-align|margin(-\w+)?|padding(-\w+)?|border-collapse)\s*:[\w\s.,%"'-]*$/i;
+// A negative or very large length can move text out of sight or over other text.
+const MOVING_LENGTH = /-[\d.]|\d{4}/;
+const HTML_DOCTYPE = /<!doctype html>/iy;
+
+/** Whether nothing but the words of an HTML message decides how it reads. */
+function plainHtml(html: string): boolean {
+  for (let index = html.indexOf("<"); index >= 0; index = html.indexOf("<", index)) {
+    HTML_DOCTYPE.lastIndex = HTML_TAG.lastIndex = index;
+    const doctype = HTML_DOCTYPE.exec(html);
+    if (doctype) {
+      index += doctype[0].length;
+      continue;
+    }
+    const tag = HTML_TAG.exec(html);
+    if (!tag || !PLAIN_HTML_TAG.test(tag[2]!.toLowerCase())) return false;
+    index += tag[0].length;
+    for (const [, rawName = "", rawValue = ""] of tag[3]!.matchAll(HTML_ATTRIBUTE)) {
+      const name = rawName.toLowerCase();
+      const value = /^["']/.test(rawValue) ? rawValue.slice(1, -1) : rawValue;
+      if (name === "style") {
+        const declarations = decodeHTMLAttribute(value)
+          .split(";")
+          .map((declaration) => declaration.trim())
+          .filter(Boolean);
+        if (
+          !declarations.every(
+            (declaration) => PLAIN_HTML_STYLE.test(declaration) && !MOVING_LENGTH.test(declaration),
+          )
+        )
+          return false;
+      } else if (name === "dir" ? !/^(ltr|auto)$/i.test(value) : !PLAIN_HTML_ATTRIBUTE.test(name))
+        return false;
+    }
+  }
+  return true;
+}
+
 /**
- * What an email's HTML part says when that differs from its plain text part.
- * Most mail apps show the HTML part, so a person approving the email must see
- * it; a link whose address the plain text leaves out counts as a difference.
+ * What an email's HTML part says, unless it surely reads like its plain text
+ * part. Most mail apps show the HTML part, so a person approving the email
+ * must see it; a link whose address the plain text leaves out counts as a
+ * difference, and so does markup that can change how the same words read.
  */
 function differingHtmlMessage(email: {
   textBody: string;
@@ -712,15 +759,18 @@ function differingHtmlMessage(email: {
 }): { preview: string; truncated: boolean } | undefined {
   if (!email.htmlBody.trim()) return undefined;
   const reading = plainText(email.htmlBody, "html");
-  const words = (value: string) => value.replace(INVISIBLE, "").replace(/\s+/g, "");
-  if (
+  const words = (value: string) => value.replace(INVISIBLE, "").replace(/\s+/g, " ").trim();
+  const sameWords =
     email.htmlBody.length <= HTML_READ_LIMIT &&
     words(reading.whole ?? "") === words(email.textBody) &&
-    (reading.targets ?? []).every((target) => showsTarget(email.textBody, target))
-  )
-    return undefined;
+    (reading.targets ?? []).every((target) => showsTarget(email.textBody, target));
+  if (sameWords && plainHtml(email.htmlBody)) return undefined;
+  const text = reading.text || "No readable text";
   return {
-    preview: reading.text || "No readable text",
+    // Said first, because the words alone would look like a repeat.
+    preview: sameWords
+      ? `Same words, but pictures, styling or hidden parts can make it look different.\n\n${text}`
+      : text,
     truncated: reading.truncated === true || email.htmlBody.length > HTML_READ_LIMIT,
   };
 }
