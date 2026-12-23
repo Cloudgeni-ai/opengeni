@@ -416,7 +416,7 @@ async function layOut(
   const root = container.firstElementChild!;
   const layout = new Layout(root, size.width, size.height);
   const region = root.children[1]!;
-  const dock = region.children[1]!;
+  const dock = region.children[1]!.firstElementChild!;
   const cards = approvals.map((entry) => {
     const card = container.querySelector(
       `[aria-label="${reviews.get(entry.id)?.title ?? "Send this message?"}"]`,

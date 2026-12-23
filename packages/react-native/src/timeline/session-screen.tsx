@@ -465,6 +465,8 @@ function SessionScreenBody({
   );
   const status = controller.sessionStatus;
   const paused = queue.effectiveControl?.state === "paused";
+  // Known without a layout, so the composer makes the card's room at once.
+  const approvalsShown = approvals.length > 0 && approvalsDecidable(status);
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";
   const busy =
     composer.sending || composer.pausing || composer.resuming || composer.stopping === true;
@@ -632,6 +634,7 @@ function SessionScreenBody({
         />
         {(renderComposer ?? renderSharedComposer)({
           floating: true,
+          aboveVisible: approvalsShown,
           // The timeline draws the scroll-edge fade under its floating controls.
           scrollEdge: false,
           // The lifted room already clears the keyboard.
@@ -758,7 +761,7 @@ function SessionScreenBody({
                 onReviewAnnotations={setQueuedReview}
               />
               {/* The pause's other approvals stay up while a decision resumes the turn. */}
-              {approvals.length > 0 && approvalsDecidable(status) ? (
+              {approvalsShown ? (
                 <ApprovalStrip
                   approvals={approvals}
                   collapsed={approvalsFolded}

@@ -121,6 +121,13 @@ export interface SessionComposerProps {
    * the keyboard), and a child styled `flexShrink: 1` gives up height first.
    */
   above?: ReactNode;
+  /**
+   * `above` shows something now (a waiting approval). The composer then keeps
+   * the room over its surface from the paint that shows it. Without it, a
+   * floating composer learns this by measuring `above`, and on a busy device
+   * the content can paint once before it moves up to make that room.
+   */
+  aboveVisible?: boolean | undefined;
   bottomInset?: number | undefined;
   /** Distance from the composer's container bottom to the window bottom (tab bars). */
   keyboardBottomOffset?: number | undefined;
@@ -306,13 +313,14 @@ export function SessionComposer(props: SessionComposerProps) {
   // squeezed by the keyboard can't flip it back and forth.
   const [aboveEmpty, setAboveEmpty] = useState(true);
   // Without an `above` at all (the home screen), the dock keeps its padding.
-  const roomless = props.above != null && aboveEmpty;
+  const roomless = props.above != null && aboveEmpty && !props.aboveVisible;
   const aboveView = useRef<ComponentRef<typeof View>>(null);
   const settleAbove = (height: number) =>
     setAboveEmpty((wasEmpty) => composerAboveEmpty(wasEmpty, height));
-  // `onLayout` comes after a paint: a chat opened on a waiting approval would
-  // show its card without the dock's room and then move it. The size is known
-  // before the paint, so read it there.
+  // `onLayout` comes after a paint: content would show without the dock's room
+  // and then move. The size is known as soon as React commits, so read it
+  // there. The room is still a second commit, which a slow JS thread can leave
+  // a paint behind; a host that knows better says so with `aboveVisible`.
   useLayoutEffect(() => {
     if (!roomless) return;
     aboveView.current?.measure((_x, _y, _width, height) => settleAbove(height));
@@ -445,7 +453,7 @@ export function SessionComposer(props: SessionComposerProps) {
       ) : null}
     </View>
   );
-  return (
+  const dock = (
     <Dock
       restingBottom={restingBottom}
       keyboardBottomOffset={props.keyboardBottomOffset ?? 0}
@@ -460,9 +468,7 @@ export function SessionComposer(props: SessionComposerProps) {
           ...composerDockRoom(roomless),
           backgroundColor: seeThrough ? "transparent" : c.bg,
         },
-        // Never taller than the room under the chat header: the keyboard's
-        // padding comes out of it, and `above` gives up height to fit.
-        floating ? { position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "100%" } : null,
+        floating ? { flexShrink: 1, minHeight: 0 } : null,
       ]}
     >
       {seeThrough ? <ScrollEdgeFade color={c.bg} band={props.scrollEdge ?? true} /> : null}
@@ -575,6 +581,28 @@ export function SessionComposer(props: SessionComposerProps) {
         )}
       </ComposerSurface>
     </Dock>
+  );
+  if (!floating) return dock;
+  // Never taller than the room under the chat header: the keyboard's padding
+  // comes out of it, and `above` gives up height to fit. The dock shrinks in a
+  // box as tall as the room. As a `maxHeight: "100%"` of its own, a room that
+  // shrank with the keyboard on the UI thread left it at its old height, its
+  // top under the header, until something in it rendered again: Yoga reuses a
+  // measured height without checking what a percentage was a percentage of.
+  return (
+    <View
+      pointerEvents="box-none"
+      style={{
+        position: "absolute",
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        justifyContent: "flex-end",
+      }}
+    >
+      {dock}
+    </View>
   );
 }
 
