@@ -30,6 +30,9 @@ use super::RelayTransport;
 /// rather than elapsed time, so a sleep, or a pump that was busy elsewhere,
 /// counts as one.
 const STEP: Duration = Duration::from_secs(5);
+/// The most handed to the socket at once. Windows takes a write of any size into
+/// its buffer, which would hide whether a large message is still moving.
+const WRITE_BYTES: usize = 256 << 10;
 
 /// Steps between pings.
 const STEPS_BETWEEN_PINGS: u32 = 3;
@@ -311,6 +314,7 @@ impl AsyncWrite for Counted {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
+        let buf = &buf[..buf.len().min(WRITE_BYTES)];
         let written = Pin::new(&mut self.tcp).poll_write(cx, buf);
         self.count_sent(written)
     }
