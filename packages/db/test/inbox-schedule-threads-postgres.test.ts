@@ -1421,6 +1421,29 @@ describe("an inbox item posted again after the person dismissed it", () => {
     expect(await openItems(owner)).toMatchObject([{ title: "Failed", snoozedUntil: null }]);
   });
 
+  test("a finished turn's reply opens a dismissed reply again, even in the same words", async () => {
+    if (!client) return;
+    const owner = await person("same-reply");
+    await owned!.admin`
+      insert into opengeni_private.inbox_settings (account_id, subject_id, replies)
+      values (${owner.scope.accountId}, ${owner.subjectId}, true)
+      on conflict (account_id, subject_id) do update set replies = true`;
+    const { id } = await chat(owner, "same-reply");
+    const answer = async () => {
+      const turnId = await turn(owner, id, null);
+      await appendSessionEvents(db(), owner.scope.workspaceId, id, [
+        { type: "agent.message.completed", payload: { text: "Done." }, turnId },
+        { type: "turn.completed", payload: { output: "Done." }, turnId },
+      ]);
+    };
+    await answer();
+    expect(await openItems(owner)).toMatchObject([{ kind: "reply", title: "Done." }]);
+    await dismiss(owner);
+    expect(await openItems(owner)).toEqual([]);
+    await answer();
+    expect(await openItems(owner)).toMatchObject([{ kind: "reply", title: "Done.", unread: true }]);
+  });
+
   test("a reply is new even in the same words; a paused goal and a question follow the rule", async () => {
     if (!client) return;
     const owner = await person("kinds");
