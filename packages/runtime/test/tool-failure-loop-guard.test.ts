@@ -357,6 +357,15 @@ async function fixture(
                 },
               },
               {
+                name: "artifact_list",
+                annotations: { readOnlyHint: true },
+                inputSchema: {
+                  type: "object",
+                  properties: { path: { type: "string" } },
+                  additionalProperties: false,
+                },
+              },
+              {
                 name: "command_read",
                 inputSchema: {
                   type: "object",
@@ -986,19 +995,39 @@ describe("tool failure loop guard: a real turn", () => {
     }
   });
 
-  test("an identical call repeated past the repeat guard's notice stops the turn", async () => {
+  test("an identical read repeated past the repeat guard's notice stops the turn", async () => {
     // Runs REPEATED_CALL_LIMIT times with the same result, then the model
     // ignores the notice; each notice is a failed call.
     const f = await fixture(() => ({ content: [{ type: "text", text: "Published." }] }));
     try {
       const model = new ScriptedModel([
-        { output: [functionCall("opengeni__sandbox_file_publish", { path: "r.md" }, "c")] },
+        { output: [functionCall("opengeni__artifact_list", { path: "r.md" }, "c")] },
       ]);
       const stream = await run(f, model);
       expect(stream.error).toBeNull();
       expect(f.calls).toHaveLength(REPEATED_CALL_LIMIT);
       expect(model.calls).toBe(REPEATED_CALL_LIMIT + SAME_TOOL_FAILURE_LIMIT);
       expect(f.prepared.inputWaitYield!.toolFailureStop?.rule).toBe("same_tool");
+    } finally {
+      await f.prepared.close();
+    }
+  });
+
+  test("an identical action with the same result runs every time", async () => {
+    const f = await fixture(() => ({ content: [{ type: "text", text: "Published." }] }));
+    const times = REPEATED_CALL_LIMIT * 2;
+    try {
+      const model = new ScriptedModel([
+        ...Array.from({ length: times }, (_, index) => ({
+          output: [functionCall("opengeni__sandbox_file_publish", { path: "r.md" }, `c${index}`)],
+        })),
+        { output: [assistantMessage("Done.")] },
+      ]);
+      const stream = await run(f, model);
+      expect(stream.error).toBeNull();
+      expect(f.calls).toHaveLength(times);
+      expect(stream.finalOutput).toBe("Done.");
+      expect(JSON.stringify(model.requests.at(-1)!.input)).not.toContain(REPEATED_CALL_NOTICE);
     } finally {
       await f.prepared.close();
     }

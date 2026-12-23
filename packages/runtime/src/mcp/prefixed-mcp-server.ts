@@ -799,6 +799,12 @@ export class PrefixedMcpServer implements MCPServer {
     }
   }
 
+  /** Whether the listed tool the model calls `modelName` says it only reads. */
+  modelToolOnlyReads(modelName: string): boolean {
+    const toolName = this.originalToolNames.get(modelName);
+    return toolName !== undefined && this.readOnlyTools.has(toolName);
+  }
+
   /**
    * True when Opengeni's own in-process bridge (trusted code, for example
    * Gmail, Calendar or a Nango integration) lists `toolName` (unprefixed) as

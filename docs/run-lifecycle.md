@@ -6050,17 +6050,25 @@ prevent delivery; this recovery contract does not claim to remove that outage.
 
 ### Repeated identical tool calls
 
-A model can get stuck calling one tool with the same arguments over and over
+A model can get stuck making one read with the same arguments over and over
 while nothing changes. `installRepeatedToolCallGuard`
-(`packages/runtime/src/repeated-tool-call-guard.ts`) wraps every function tool
-of the turn's agent, its clones, and tools bound by name. Once one exact call
-(same tool, same arguments in any key order) has returned the same result 8
-times in a row, an identical call started within 30 seconds of the last one
-that ran returns a short notice as its result instead of running, and the run
-continues. A changed result restarts the count, so calls whose results change
+(`packages/runtime/src/repeated-tool-call-guard.ts`) wraps the function tools
+of the turn's agent, its clones, and tools bound by name, and acts only on
+tools declared read-only: `readOnlyHint: true` without `destructiveHint: true`
+in the server's listing, or Opengeni's own `tool_list`, `tool_search`,
+`skill_read` and `tool_result_read`. Once one exact call (same tool, same
+arguments in any key order) has returned exactly the same result 8 times in a
+row, an identical call started within 30 seconds of the last one that ran
+returns a short notice as its result instead of running, and the run
+continues. A changed result restarts the count, so reads whose results change
 are never affected; polling slower than 30 seconds always runs. The notice is
 the call's ordinary tool result, so it is recorded with the turn's other
 results; there is no separate event.
+
+An action always runs, however often it repeats with the same result: pressing
+Tab again moves to the next field although each press returns the same text.
+Shell commands declare nothing, so they count as actions. A model that repeats
+one succeeding command is therefore not stopped by this guard.
 
 ### Failing tool-call loops
 
