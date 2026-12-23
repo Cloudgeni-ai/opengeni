@@ -50,10 +50,7 @@ BEGIN
     project_list_key
   )
   -- A session row must exist before any event can reference it, so a newly
-  -- inserted session has no durable event history yet. Some lifecycle
-  -- functions pre-seed sessions.last_sequence for events they insert later in
-  -- the same transaction; copying that future projection here would make the
-  -- first real event look like a duplicate.
+  -- inserted session has no durable event history yet.
   -- 1878: the cursor starts with the session's activity.
   -- 1924: and with the automation it is a run of.
   -- 2141: and with the project list that shows it.
