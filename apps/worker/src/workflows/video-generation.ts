@@ -11,10 +11,6 @@ export type VideoGenerationWorkflowInput = {
 
 const CONTINUE_AS_NEW_AFTER = 100;
 
-export function videoGenerationWorkflowId(operationId: string): string {
-  return `video-generation:${operationId}`;
-}
-
 /** Small deterministic orchestration; all private/provider state remains in Postgres. */
 export async function videoGenerationWorkflow(input: VideoGenerationWorkflowInput): Promise<void> {
   const activity = videoGenerationActivityForTaskQueue(input.baseTaskQueue);

@@ -63,7 +63,7 @@ const PINS: Record<string, string> = {
   "file-upload-reaper.ts": "f435ecb129e474042b67b2accfb2695a79f233d349d150f2eaf454e105c28221",
   "knowledge-indexing.ts": "c4492d5d9f96c573ce501e881801b573ea52c532fe3927c6b12667a0967283da",
   "org-agent-publish-move.ts": "d3b8d4c5f1bde8f0d6c9a22f8c85725b7093dacf66898340fb133eacd6ec5d97",
-  "recordings.ts": "5f65ba49245ee508d16ab5440034ffd2061bc8d4ef6d47adee2f09175bb349a1",
+  "recordings.ts": "49424954fac6df22f35aa2a3430da5219396bd5b6e40cab053170ad50cf3ba64",
   "rig-verification.ts": "f95eca4cb0749bed2073e8318e8e5dddca2c96676b0ddb8e796eba6f4fef7157",
   "sandbox-reaper.ts": "762431005f7ea46f68c576cbfc45bcaa29058071f08be987fa339e7fe73cb1d7",
   "scheduled-tasks.ts": "184e536994b71d5ce374d7b21abd67b093337159aa6b06ac07551c416af4ccae",
@@ -73,7 +73,7 @@ const PINS: Record<string, string> = {
   "site-auth-maintenance.ts": "7fd9c866e5a782418da5747d6981523429f7a4645fc2b046c6c365d8a9289d44",
   "transient-object-deletion.ts":
     "2879edc9ff3a7221f0ce8ed959c5d427e44f829d190e72e2b2abe067a694db05",
-  "video-generation.ts": "08760d4b42ea6c5796a98c4db9e26292e1a542e680d492d1f09333717855cf30",
+  "video-generation.ts": "a2d8e07e9b181deeb3f6b774184f35f5f6305d7a2e5c5eee047d8d0028ee00de",
   "workflow-wake.ts": "55c224e4a4d4ec7d77330fad646fd15c36b997b393b3d3b104ceb4a113483616",
 };
 

@@ -35,19 +35,6 @@ type ExclusionAccount = {
   planEntitlementExclusion?: CodexPlanEntitlementExclusion | null | undefined;
 };
 
-/** jsonb value for storage (ISO timestamps, stable model order). */
-export function serializeCodexPlanEntitlementExclusion(exclusion: CodexPlanEntitlementExclusion): {
-  planType: string;
-  models: { modelId: string; excludedAt: string }[];
-} {
-  return {
-    planType: exclusion.planType,
-    models: [...exclusion.models]
-      .sort((left, right) => left.modelId.localeCompare(right.modelId))
-      .map((entry) => ({ modelId: entry.modelId, excludedAt: entry.excludedAt.toISOString() })),
-  };
-}
-
 function exclusionEntry(
   account: ExclusionAccount,
   modelId: string | null | undefined,
