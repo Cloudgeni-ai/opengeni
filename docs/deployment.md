@@ -95,9 +95,12 @@ the API and both workers must reach Azure's instance metadata endpoint
 (`169.254.169.254`); sandboxes must not, because a process that reaches it gets
 tokens for every role the host's identity holds. Block it on every network
 attached to Docker sandbox containers (verify from a sandbox) or use a remote
-sandbox backend, keep the identity's roles minimal,
-and on an install serving more than one organization set
-`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES`
+sandbox backend, and keep the identity's roles minimal. A Docker sandbox that
+can reach the endpoint is refused with the firewall rule to add. With
+`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true`, whichever identity it
+uses, the API and workers start only when
+`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` names the
+resources or is `*`, except in local access mode
 ([Sign in without keys](azure-foundry.md#sign-in-without-keys-managed-identity)).
 
 ## Organization instructions (2077)

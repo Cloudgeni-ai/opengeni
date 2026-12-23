@@ -3,16 +3,49 @@ import type {
   SandboxSessionLike,
   SandboxSessionState,
 } from "@openai/agents/sandbox";
+import { assertDockerMetadataBlocked, removeRefusedDockerContainer } from "./docker-metadata-guard";
 import type { ExposedPortEndpoint } from "./stream-port";
 
+/**
+ * Attaches sandbox containers to the operator's Docker network, and with
+ * `requireMetadataBlocked` refuses any container that can reach the host's
+ * instance metadata service. A refused new container is removed; an existing
+ * one, and the workspace of a resumed one, are left as they were.
+ */
 export function withDockerNetwork(
   client: SandboxClient,
   network: string | undefined,
+  options: {
+    requireMetadataBlocked?: boolean;
+    assertMetadataBlocked?: typeof assertDockerMetadataBlocked;
+    removeContainer?: typeof removeRefusedDockerContainer;
+  } = {},
 ): SandboxClient {
-  const trimmed = network?.trim();
-  if (!trimmed) {
+  const trimmed = network?.trim() || undefined;
+  const requireMetadataBlocked = options.requireMetadataBlocked === true;
+  if (!trimmed && !requireMetadataBlocked) {
     return client;
   }
+  const assertMetadataBlocked = options.assertMetadataBlocked ?? assertDockerMetadataBlocked;
+  const removeContainer = options.removeContainer ?? removeRefusedDockerContainer;
+  const containerIdOf = (state: unknown): string | null => {
+    const id = (state as { containerId?: unknown } | null | undefined)?.containerId;
+    return typeof id === "string" && id.length > 0 ? id : null;
+  };
+  const guard = async (
+    session: SandboxSessionLike,
+    discard: (containerId: string) => Promise<void>,
+  ): Promise<void> => {
+    if (!requireMetadataBlocked) return;
+    const containerId = containerIdOf((session as { state?: unknown }).state);
+    if (!containerId) return;
+    try {
+      await assertMetadataBlocked(containerId, ["bridge", ...(trimmed ? [trimmed] : [])]);
+    } catch (error) {
+      await discard(containerId);
+      throw error;
+    }
+  };
   const exactResume = (
     client as SandboxClient & {
       resumeExact?: (state: SandboxSessionState) => Promise<SandboxSessionLike>;
@@ -20,7 +53,7 @@ export function withDockerNetwork(
   ).resumeExact;
   const wrapSession = async <T extends SandboxSessionLike>(session: T): Promise<T> => {
     const containerId = (session as { state?: { containerId?: unknown } }).state?.containerId;
-    if (typeof containerId === "string" && containerId.length > 0) {
+    if (trimmed && typeof containerId === "string" && containerId.length > 0) {
       await connectDockerNetwork(trimmed, containerId);
       const portResolver = (
         session as T & {
@@ -50,14 +83,29 @@ export function withDockerNetwork(
       : {}),
     ...(client.create
       ? {
-          create: async (...args: any[]) =>
-            await wrapSession(await (client.create as any)(...args)),
+          create: async (...args: any[]) => {
+            const session = await wrapSession<SandboxSessionLike>(
+              await (client.create as any)(...args),
+            );
+            await guard(session, async (containerId) => {
+              // Also removes the new, still empty workspace directory.
+              await (session as { close?: () => Promise<void> }).close?.().catch(() => undefined);
+              await removeContainer(containerId);
+            });
+            return session;
+          },
         }
       : {}),
     ...(client.resume
       ? {
-          resume: async (state: SandboxSessionState) =>
-            await wrapSession(await client.resume!(state)),
+          resume: async (state: SandboxSessionState) => {
+            const previous = containerIdOf(state);
+            const session = await wrapSession(await client.resume!(state));
+            await guard(session, async (containerId) => {
+              if (containerId !== previous) await removeContainer(containerId);
+            });
+            return session;
+          },
         }
       : {}),
     ...(exactResume
@@ -66,8 +114,11 @@ export function withDockerNetwork(
           // container is absent. Preserve Opengeni's non-replacing attach path
           // through the network decorator; dropping it would turn an exact
           // recovery probe into a provider mutation.
-          resumeExact: async (state: SandboxSessionState) =>
-            await wrapSession(await exactResume.call(client, state)),
+          resumeExact: async (state: SandboxSessionState) => {
+            const session = await wrapSession(await exactResume.call(client, state));
+            await guard(session, async () => undefined);
+            return session;
+          },
         }
       : {}),
     ...("attachWorkspaceForDrain" in client && typeof client.attachWorkspaceForDrain === "function"

@@ -5,6 +5,7 @@ import {
   deploymentSandboxBackend,
   hostSandboxBackendRefused,
   parseExposedPorts,
+  usesHostManagedAzureIdentity,
 } from "@opengeni/config";
 import {
   BROWSER_CONTROL_PORT,
@@ -138,7 +139,9 @@ export function createSandboxClientForBackend(
   const raw = withProviderExactResumeContract(registration, built);
   // Docker network decoration stays backend-specific (only docker).
   return registration.backend === "docker"
-    ? withDockerNetwork(raw as SandboxClient, settings.dockerNetwork)
+    ? withDockerNetwork(raw as SandboxClient, settings.dockerNetwork, {
+        requireMetadataBlocked: usesHostManagedAzureIdentity(settings),
+      })
     : raw;
 }
 
