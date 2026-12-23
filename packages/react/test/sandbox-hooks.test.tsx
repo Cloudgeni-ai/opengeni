@@ -4,9 +4,9 @@ import type { ChatClient } from "@opengeni/sdk";
    rendering; 409 (consent) and 429 (viewer cap) surface as typed signals; the
    terminal/files/git hooks project Channel-A data; stream.url.rotated folds in.
    -------------------------------------------------------------------------- */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { OpenGeniApiError, type AttachViewerRequest, type SessionEvent } from "@opengeni/sdk";
-import { actRun, registerDom, renderHook, flush } from "./render-hook";
+import { actRun, registerDom, renderHook, flush, withVirtualClock } from "./render-hook";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import {
   fakeAttachResponse,
@@ -442,6 +442,7 @@ describe("useSessionCapabilities", () => {
       terminal: true,
       files: false,
       lastInteractionAgeMs: expect.any(Number),
+      renewsStreamTokens: true,
     });
     expect(hook.result.current.capabilities?.Terminal).toMatchObject({
       transport: "pty-ws",
@@ -2287,6 +2288,233 @@ describe("useSessionCapabilities viewer interaction reporting", () => {
     await flush(40);
     expect(attaches).toBe(2);
     expect(hook.result.current.viewerId).not.toBeNull();
+    await hook.unmount();
+  });
+});
+
+describe("useSessionCapabilities stream renewal", () => {
+  const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+  const LIFETIME_MS = 120_000;
+  const relayCapabilities = () =>
+    fakeCapabilities({
+      Terminal: {
+        ...fakeCapabilities().Terminal,
+        transport: "relay-pty",
+        ptyCapable: true,
+        reason: null,
+      },
+    });
+  const relayHolder = () =>
+    fakeAttachResponse({
+      transport: "relay-frames",
+      client: "frames",
+      dataPlaneUrl: "wss://relay.example/stream?port=6080",
+      streamToken: "desktop-0",
+      streamExpiresAt: at(LIFETIME_MS),
+      terminalUrl: "wss://relay.example/stream?port=7681",
+      terminalToken: "terminal-0",
+      terminalExpiresAt: at(LIFETIME_MS),
+      terminalTransport: "relay-pty",
+    });
+
+  /** Runs `body` on the virtual clock against a server whose renewals `answer` gives. */
+  async function withRenewal(
+    answer: (renewal: number) => "ok" | Error,
+    body: (view: {
+      hook: Rendered;
+      server: Server;
+      advance: (ms: number) => Promise<void>;
+    }) => Promise<void>,
+  ) {
+    await withVirtualClock(async () => {
+      const server = new Server(answer);
+      const hook = await render(server);
+      const advance = async (ms: number) => {
+        // In steps, so that a timer set by an answered request also runs.
+        for (let left = ms; left > 0; left -= 1_000) {
+          await actRun(async () => {
+            jest.advanceTimersByTime(Math.min(left, 1_000));
+            for (let i = 0; i < 10; i += 1) await Promise.resolve();
+          });
+        }
+      };
+      await advance(10);
+      try {
+        await body({ hook, server, advance });
+      } finally {
+        await hook.unmount();
+      }
+    });
+  }
+
+  class Server {
+    attaches: AttachViewerRequest[] = [];
+    renewals: { streamToken?: string | undefined; terminalToken?: string | undefined }[] = [];
+    renewed = 0;
+    constructor(readonly answer: (renewal: number) => "ok" | Error) {}
+    client = fakeClient({
+      getStreamCapabilities: async () => relayCapabilities(),
+      attachViewer: async (_workspaceId, _sessionId, request) => {
+        this.attaches.push(request!);
+        return relayHolder();
+      },
+      renewViewerStreams: async (_workspaceId, _sessionId, _viewerId, held) => {
+        this.renewals.push(held);
+        const answer = this.answer(this.renewals.length);
+        if (answer !== "ok") throw answer;
+        this.renewed += 1;
+        return {
+          streamToken: `desktop-${this.renewed}`,
+          streamExpiresAt: at(LIFETIME_MS),
+          terminalToken: `terminal-${this.renewed}`,
+          terminalExpiresAt: at(LIFETIME_MS),
+        };
+      },
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async () => {},
+    });
+  }
+
+  const render = async (server: Server) => {
+    const states: string[] = [];
+    const hook = await renderHook(() => {
+      const caps = useSessionCapabilities(SESSION_ID, {
+        ...ctx,
+        client: server.client,
+        attachDesktop: true,
+        attachTerminal: true,
+      });
+      states.push(caps.state);
+      return caps;
+    }, undefined);
+    return Object.assign(hook, { states });
+  };
+  type Rendered = Awaited<ReturnType<typeof render>>;
+  const tokens = (hook: Rendered) => [
+    hook.result.current.capabilities?.DesktopStream.token,
+    hook.result.current.capabilities?.Terminal.token,
+  ];
+
+  test("the streams get new tokens well before each expiry, without attaching again", async () => {
+    await withRenewal(
+      () => "ok",
+      async ({ hook, server, advance }) => {
+        expect(server.attaches[0]?.renewsStreamTokens).toBe(true);
+        expect(hook.result.current.state).toBe("ready");
+        const desktopUrl = hook.result.current.capabilities?.DesktopStream.url;
+        hook.states.length = 0;
+        await advance(5 * LIFETIME_MS);
+        expect(server.renewed).toBeGreaterThanOrEqual(5);
+        expect(server.attaches).toHaveLength(1);
+        expect(new Set(hook.states)).toEqual(new Set(["ready"]));
+        expect(hook.result.current.capabilities?.DesktopStream.url).toBe(desktopUrl);
+        expect(tokens(hook)).toEqual([`desktop-${server.renewed}`, `terminal-${server.renewed}`]);
+        // Each renewal presents the token the previous one gave.
+        expect(server.renewals.map((held) => held.terminalToken)).toEqual(
+          server.renewals.map((_, index) => `terminal-${index}`),
+        );
+        expect(
+          Date.parse(hook.result.current.capabilities!.Terminal.expiresAt!) - Date.now(),
+        ).toBeGreaterThanOrEqual(LIFETIME_MS / 2 - 1_000);
+      },
+    );
+  });
+
+  for (const [label, failure] of [
+    ["an API that is briefly away", new TypeError("fetch failed")],
+    ["a machine that is briefly away", new OpenGeniApiError(503, "not connected")],
+    ["a replica without the renewal route", new OpenGeniApiError(404, "not found")],
+  ] as const) {
+    test(`${label} when a renewal is due is asked again before the token expires`, async () => {
+      await withRenewal(
+        (renewal) => (renewal === 1 || renewal > 4 ? "ok" : failure),
+        async ({ hook, server, advance }) => {
+          await advance(LIFETIME_MS / 2 + 1_000);
+          expect(server.renewed).toBe(1);
+          hook.states.length = 0;
+          await advance(LIFETIME_MS / 2 + 1_000);
+          expect(server.renewed).toBe(1);
+          // The terminal asking for a new grant meanwhile does not disturb the desktop.
+          await actRun(() => hook.result.current.refreshStreams());
+          await advance(20_000);
+          expect(server.renewed).toBe(2);
+          expect(tokens(hook)).toEqual(["desktop-2", "terminal-2"]);
+          expect(server.attaches).toHaveLength(1);
+          expect(new Set(hook.states)).toEqual(new Set(["ready"]));
+        },
+      );
+    });
+  }
+
+  test("an API away past the expiry recovers by itself once it is back", async () => {
+    let away = true;
+    await withRenewal(
+      () =>
+        away
+          ? new TypeError("fetch failed")
+          : new OpenGeniApiError(409, "the stream has to be opened again"),
+      async ({ hook, server, advance }) => {
+        await advance(2 * LIFETIME_MS);
+        expect(server.attaches).toHaveLength(1);
+        away = false;
+        await advance(6_000);
+        expect(server.attaches).toHaveLength(2);
+        expect(hook.result.current.state).toBe("ready");
+        expect(tokens(hook)).toEqual(["desktop-0", "terminal-0"]);
+      },
+    );
+  });
+
+  test("lost access ends the renewals", async () => {
+    await withRenewal(
+      () => new OpenGeniApiError(403, "forbidden"),
+      async ({ hook, server, advance }) => {
+        await advance(3 * LIFETIME_MS);
+        expect(server.renewals).toHaveLength(1);
+        expect(server.attaches).toHaveLength(1);
+        expect(tokens(hook)).toEqual(["desktop-0", "terminal-0"]);
+      },
+    );
+  });
+
+  test("a stream that asked for a credential during the retries still gets an answer", async () => {
+    await withRenewal(
+      (renewal) =>
+        renewal === 1 ? new TypeError("fetch failed") : new OpenGeniApiError(403, "forbidden"),
+      async ({ hook, server, advance }) => {
+        await advance(LIFETIME_MS / 2 + 1_000);
+        await actRun(() => hook.result.current.refreshStreams());
+        expect(server.attaches).toHaveLength(1);
+        await advance(6_000);
+        // Negotiating again is what shows the person why.
+        expect(server.attaches).toHaveLength(2);
+      },
+    );
+  });
+
+  test("a client without renewal does not claim it", async () => {
+    let request: AttachViewerRequest | undefined;
+    const scripted = fakeClient({
+      getStreamCapabilities: async () => relayCapabilities(),
+      attachViewer: async (_workspaceId, _sessionId, sent) => {
+        request = sent;
+        return relayHolder();
+      },
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async () => {},
+    });
+    // A host's own client from before renewal existed.
+    const client = new Proxy(scripted, {
+      get: (target, name) =>
+        name === "renewViewerStreams" ? undefined : Reflect.get(target, name, target),
+    });
+    const hook = await renderHook(
+      () => useSessionCapabilities(SESSION_ID, { ...ctx, client, attachTerminal: true }),
+      undefined,
+    );
+    await flush();
+    expect(request).toBeDefined();
+    expect(request).not.toHaveProperty("renewsStreamTokens");
     await hook.unmount();
   });
 });

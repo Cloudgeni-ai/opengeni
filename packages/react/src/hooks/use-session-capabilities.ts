@@ -2,6 +2,8 @@ import type { ChatClient } from "@opengeni/sdk";
 import {
   OpenGeniApiError,
   applyUrlRotation,
+  type AttachViewerResponse,
+  type RenewViewerStreamsRequest,
   type SessionCapabilities,
   type SessionEvent,
   type StreamUrlRotatedPayload,
@@ -103,7 +105,24 @@ export type UseSessionCapabilitiesResult = {
   viewerId: string | null;
   /** Force a re-negotiation (after acknowledging, a resolution change, etc.). */
   renegotiate: () => void;
+  /** Ask for a fresh stream credential after a stream could not reconnect. While a
+   * renewal is being retried this does nothing, because the retry recovers the
+   * stream; otherwise it re-negotiates. */
+  refreshStreams: () => void;
 };
+
+const STREAM_RENEWAL_MAX_DELAY_MS = 60_000;
+const STREAM_RENEWAL_MIN_DELAY_MS = 10_000;
+const STREAM_RENEWAL_RETRY_MS = 5_000;
+
+/** When to renew: halfway to the expiry, so a renewal that fails has as long again to
+ * be retried. The bounds hold when this clock and the server's disagree. */
+function streamRenewalDelayMs(expiresAt: number): number {
+  return Math.min(
+    STREAM_RENEWAL_MAX_DELAY_MS,
+    Math.max(STREAM_RENEWAL_MIN_DELAY_MS, (expiresAt - Date.now()) / 2),
+  );
+}
 
 /**
  * Whether a desktop attach (POST /viewers) is worth attempting for this cell.
@@ -256,6 +275,14 @@ export function useSessionCapabilities(
     setNonce((n) => n + 1);
   }, []);
 
+  // While a renewal is being retried, and whether a stream asked for a credential
+  // meanwhile: that is answered when the retries end without one.
+  const renewalRetryRef = useRef({ active: false, wanted: false });
+  const refreshStreams = useCallback(() => {
+    if (renewalRetryRef.current.active) renewalRetryRef.current.wanted = true;
+    else renegotiate();
+  }, [renegotiate]);
+
   // Refused for a missing card (card verification gate): attach again once a
   // card is verified (app/lib/card-verification.tsx raises the event).
   const cardRefusedRef = useRef(false);
@@ -337,6 +364,8 @@ export function useSessionCapabilities(
     let idleDrainMs: number | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+    let renewalTimer: ReturnType<typeof setTimeout> | null = null;
+    renewalRetryRef.current = { active: false, wanted: false };
     let localViewerId: string | null = null;
     // Named before the attach is sent, so cleanup can release this exact holder
     // even when the attach is still waiting or its answer is lost.
@@ -349,8 +378,10 @@ export function useSessionCapabilities(
     const clearTimers = () => {
       if (pollTimer !== null) clearTimeout(pollTimer);
       if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
+      if (renewalTimer !== null) clearTimeout(renewalTimer);
       pollTimer = null;
       heartbeatTimer = null;
+      renewalTimer = null;
     };
 
     const settle = (caps: SessionCapabilities) => {
@@ -411,6 +442,85 @@ export function useSessionCapabilities(
         }, intervalMs);
       };
       schedule();
+    };
+
+    // Keep the open relay streams on a valid token. The new tokens are for the same
+    // channels, so the stream hooks present them on their open connections: `state`
+    // and the urls do not change.
+    const startStreamRenewal = (holder: AttachViewerResponse) => {
+      const renew = client.renewViewerStreams?.bind(client);
+      const held: RenewViewerStreamsRequest = {};
+      let expiresAt = Infinity;
+      if (holder.transport === "relay-frames" && holder.streamToken && holder.streamExpiresAt) {
+        held.streamToken = holder.streamToken;
+        expiresAt = Math.min(expiresAt, Date.parse(holder.streamExpiresAt));
+      }
+      if (
+        holder.terminalTransport === "relay-pty" &&
+        holder.terminalToken &&
+        holder.terminalExpiresAt
+      ) {
+        held.terminalToken = holder.terminalToken;
+        expiresAt = Math.min(expiresAt, Date.parse(holder.terminalExpiresAt));
+      }
+      if (!renew || !Number.isFinite(expiresAt)) return;
+
+      const schedule = (delayMs: number) => {
+        renewalTimer = setTimeout(() => {
+          renewalTimer = null;
+          void renew(
+            workspaceId,
+            sessionId,
+            holder.viewerId,
+            { ...held },
+            { signal: requestAbort.signal },
+          )
+            .then((renewed) => {
+              if (cancelled) return;
+              renewalRetryRef.current = { active: false, wanted: false };
+              const { streamToken, streamExpiresAt, terminalToken, terminalExpiresAt } = renewed;
+              if (streamToken) held.streamToken = streamToken;
+              if (terminalToken) held.terminalToken = terminalToken;
+              setCapabilities((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      DesktopStream: streamToken
+                        ? { ...prev.DesktopStream, token: streamToken, expiresAt: streamExpiresAt }
+                        : prev.DesktopStream,
+                      Terminal: terminalToken
+                        ? { ...prev.Terminal, token: terminalToken, expiresAt: terminalExpiresAt }
+                        : prev.Terminal,
+                    }
+                  : prev,
+              );
+              const expiries = [streamExpiresAt, terminalExpiresAt].flatMap((at) =>
+                at ? [Date.parse(at)] : [],
+              );
+              expiresAt = Math.min(...expiries);
+              schedule(streamRenewalDelayMs(expiresAt));
+            })
+            .catch((cause) => {
+              if (cancelled) return;
+              const status = cause instanceof OpenGeniApiError ? cause.status : null;
+              if (status === 409) {
+                reacquire();
+                return;
+              }
+              // No access, or a server without renewal. The latter may be one replica
+              // during its update, so ask again for as long as the token lasts.
+              if (status === 401 || status === 403 || (status === 404 && Date.now() >= expiresAt)) {
+                const { wanted } = renewalRetryRef.current;
+                renewalRetryRef.current = { active: false, wanted: false };
+                if (wanted) renegotiate();
+                return;
+              }
+              renewalRetryRef.current.active = true;
+              schedule(STREAM_RENEWAL_RETRY_MS);
+            });
+        }, delayMs);
+      };
+      schedule(streamRenewalDelayMs(expiresAt));
     };
 
     const pollUntilWarm = () => {
@@ -510,6 +620,9 @@ export function useSessionCapabilities(
                 desktop: wantDesktopAttach,
                 terminal: wantTerminalAttach,
                 files: wantFilesAttach,
+                ...(client.renewViewerStreams && (wantDesktopAttach || wantTerminalAttach)
+                  ? { renewsStreamTokens: true }
+                  : {}),
                 lastInteractionAgeMs: Math.max(0, Date.now() - lastInteractionRef.current),
               },
               { signal: requestAbort.signal },
@@ -547,6 +660,7 @@ export function useSessionCapabilities(
                 : null;
             setViewerId(holder.viewerId);
             epochRef.current = holder.leaseEpoch;
+            startStreamRenewal(holder);
             // Fold the freshly-minted live address(es) into the doc the components
             // read. Desktop fields fold only when a desktop attach was wanted;
             // terminal fields fold the minted ttyd pty-ws url+token when present.
@@ -801,6 +915,7 @@ export function useSessionCapabilities(
     viewerCapReason: identityMatches && viewerCapReached ? viewerCapReason : null,
     viewerId: identityMatches ? viewerId : null,
     renegotiate,
+    refreshStreams,
   };
 }
 

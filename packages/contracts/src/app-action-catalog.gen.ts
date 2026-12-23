@@ -9884,6 +9884,23 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "renewViewerStreams",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/viewers/:viewerId/renew-streams",
+    "request": [
+      "RenewViewerStreamsRequest"
+    ],
+    "response": [
+      "RenewViewerStreamsResponse"
+    ],
+    "secretFields": [
+      "request.streamToken",
+      "request.terminalToken",
+      "response.streamToken",
+      "response.terminalToken"
+    ]
+  },
+  {
     "id": "reorderChannels",
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/channels/order",

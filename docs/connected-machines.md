@@ -1869,6 +1869,18 @@ control through its own request below; neither needs a reconnect. Updated
 credentials load into the existing process. Renewal of the same credential family
 updates login/relay tokens without replacing its live NATS connections; changes
 to authority or other connection settings still reconcile through link replacement.
+The relay ends a machine's stream connection when its relay token expires, so an open
+stream presents the renewed token on the same connection and carries on.
+
+A viewer's stream token lasts two minutes. The web client asks for a new one halfway
+(`POST .../viewers/:viewerId/renew-streams`), which runs the same access check as opening
+the stream, and presents it on the open connection: nothing reconnects, and no output or
+input is lost. Someone who lost access gets no new token, and the relay ends their
+connection when the last one expires. While the API cannot be reached the client keeps
+asking; if the token expires first, the stream returns by itself once the API answers.
+This applies to clients that send `renewsStreamTokens` when they attach. The relay does
+not end the connections of other clients at expiry.
+
 The signed `/v1/enrollments/renew` and `/v1/enrollments/remove` machine protocol
 is outside the browser API contract-revision fence, like device polling and token
 exchange. Its install-key, enrollment-generation and revocation checks still apply

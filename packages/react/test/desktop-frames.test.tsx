@@ -212,4 +212,65 @@ describe("DesktopViewer — relay-frames (self-hosted PNG stream)", () => {
 
     await r.unmount();
   });
+
+  test("a renewed token continues the picture on the same socket and canvas", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const factory: DesktopWebSocketFactory = (url) => {
+      sockets.push(new FakeWebSocket(url));
+      return sockets.at(-1)!;
+    };
+    const view = (token: string) => (
+      <DesktopViewer capability={{ ...relayCapability(), token }} webSocketFactory={factory} />
+    );
+    const ack = datagram(
+      TAG_OPENACK,
+      StreamOpenAck.encode({ accepted: true, error: undefined, resumeFromSeq: "0" }).finish(),
+    );
+    const frame = (seq: number) =>
+      datagram(
+        TAG_FRAME,
+        StreamFrame.encode({
+          channelId: "C1",
+          seq: String(seq),
+          data: PNG_1x1,
+          producedAtMs: "0",
+        }).finish(),
+      ).buffer;
+    const r = await renderComponent(view("first"));
+    await flush(5);
+    await dispatch(sockets[0]!, "open");
+    // Renewed before the relay answered: presented once it has.
+    await r.rerender(view("second"));
+    expect(sockets[0]!.sent).toHaveLength(1);
+    await dispatch(sockets[0]!, "message", { data: ack.buffer });
+    await dispatch(sockets[0]!, "message", { data: frame(1) });
+    await flush(5);
+    const canvas = r.container.querySelector("[data-opengeni-desktop-frames]");
+    const surface = r.container.querySelector("[data-opengeni-desktop]")!;
+    for (const [index, token] of ["third", "fourth", "fifth"].entries()) {
+      await r.rerender(view(token));
+      expect(surface.getAttribute("data-state")).toBe("connected");
+      await dispatch(sockets[0]!, "message", { data: frame(index + 2) });
+      await flush(5);
+    }
+    expect(decoded).toBe(4);
+    expect(sockets).toHaveLength(1);
+    expect(r.container.querySelector("[data-opengeni-desktop-frames]")).toBe(canvas);
+    expect(
+      sockets[0]!.sent.map((sent) => StreamOpen.decode(new Uint8Array(sent).subarray(1)).token),
+    ).toEqual(["first", "second", "third", "fourth", "fifth"]);
+
+    // A stream that ended comes back with the next token.
+    await dispatch(sockets[0]!, "close");
+    expect(surface.getAttribute("data-state")).toBe("error");
+    await r.rerender(view("sixth"));
+    await flush(5);
+    expect(sockets).toHaveLength(2);
+    await dispatch(sockets[1]!, "open");
+    await dispatch(sockets[1]!, "message", { data: ack.buffer });
+    await dispatch(sockets[1]!, "message", { data: frame(9) });
+    await flush(5);
+    expect(surface.getAttribute("data-state")).toBe("connected");
+    await r.unmount();
+  });
 });

@@ -179,6 +179,27 @@ struct LiveChannel {
     last_touch: Instant,
 }
 
+impl LiveChannel {
+    /// Apply the epoch fences: `false` when either claim is below its floor, and
+    /// then no floor moves. Otherwise the floors advance to the claims.
+    fn pass_epoch_fences(&mut self, viewer: ViewerEpochs) -> bool {
+        let authority_stale = viewer
+            .authority
+            .is_some_and(|epoch| epoch < self.authority_floor);
+        let lease_stale = viewer.lease.is_some_and(|epoch| epoch < self.epoch_floor);
+        if authority_stale || lease_stale {
+            return false;
+        }
+        if let Some(epoch) = viewer.authority {
+            self.authority_floor = self.authority_floor.max(epoch);
+        }
+        if let Some(epoch) = viewer.lease {
+            self.epoch_floor = self.epoch_floor.max(epoch);
+        }
+        true
+    }
+}
+
 /// The registry of live channels.
 pub struct ChannelRegistry {
     channels: Mutex<HashMap<ChannelKey, LiveChannel>>,
@@ -267,11 +288,7 @@ impl ChannelRegistry {
         // the session authority epoch when the token carries the claim. Both
         // rejections are evaluated BEFORE either floor advances, so a rejected
         // attach never moves a floor.
-        let authority_stale = viewer
-            .authority
-            .is_some_and(|epoch| epoch < chan.authority_floor);
-        let lease_stale = viewer.lease.is_some_and(|epoch| epoch < chan.epoch_floor);
-        if authority_stale || lease_stale {
+        if !chan.pass_epoch_fences(viewer) {
             self.metrics.record_open_rejected();
             // Drop the channel entry if it was created fresh just for this
             // rejected attach and is otherwise empty.
@@ -286,13 +303,6 @@ impl ChannelRegistry {
             }
             return Err(AttachError::StaleEpoch);
         }
-        if let Some(authority_epoch) = viewer.authority {
-            chan.authority_floor = chan.authority_floor.max(authority_epoch);
-        }
-        if let Some(epoch) = viewer.lease {
-            chan.epoch_floor = chan.epoch_floor.max(epoch);
-        }
-
         let gen = ConnGen(
             self.gen_counter
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -327,6 +337,33 @@ impl ChannelRegistry {
             replay,
             gen,
         })
+    }
+
+    /// Apply a renewed token's epoch claims for the live connection `gen`, with the
+    /// same fences as [`attach`](Self::attach). The connection keeps its queue, its
+    /// cursors and its rate budget.
+    ///
+    /// # Errors
+    ///
+    /// [`AttachError::StaleEpoch`] when an epoch is below the floor or a newer
+    /// connection has taken this side over. Nothing changes then.
+    pub fn renew(
+        &self,
+        key: &ChannelKey,
+        role: Role,
+        gen: ConnGen,
+        viewer: ViewerEpochs,
+    ) -> Result<(), AttachError> {
+        let renewed = self
+            .channels()
+            .get_mut(key)
+            .is_some_and(|chan| owns_connection(chan, role, gen) && chan.pass_epoch_fences(viewer));
+        if renewed {
+            Ok(())
+        } else {
+            self.metrics.record_open_rejected();
+            Err(AttachError::StaleEpoch)
+        }
     }
 
     /// Pass a frame or a typed `DesktopInput` from the live `from_role` connection
@@ -1272,5 +1309,30 @@ mod tests {
             now,
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_renewal_passes_the_same_epoch_fences_as_an_attach() {
+        let reg = registry();
+        let (_agent, _agent_rx, _client_rx) = attach_pair(&reg, &key(), 4);
+        let client = live_gen(&reg, &key(), Role::Client);
+        let renew =
+            |gen, epoch| reg.renew(&key(), Role::Client, gen, ViewerEpochs::lease_only(epoch));
+        renew(client, 3).expect("a newer epoch");
+        assert_eq!(renew(client, 2), Err(AttachError::StaleEpoch));
+        renew(client, 3).expect("the refused renewal changed nothing");
+
+        // A connection that was replaced cannot renew.
+        let (tx, _rx) = channel(4, 1024);
+        reg.attach(
+            &key(),
+            Role::Client,
+            ViewerEpochs::lease_only(3),
+            0,
+            tx,
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(renew(client, 9), Err(AttachError::StaleEpoch));
     }
 }
