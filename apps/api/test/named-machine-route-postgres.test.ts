@@ -16,6 +16,7 @@ import {
   type DbClient,
   ensureManagedAccessForUser,
   issueSelfUserResourceGrant,
+  revokeSelfUserResourceGrant,
   setActiveSandbox,
   submitHumanPromptInTransaction,
   withWorkspaceSubjectSessionActivityRls,
@@ -277,10 +278,11 @@ async function reach(
   );
 }
 
-async function allowEverywhere(f: Fixture, machine: Machine) {
+/** The owner lets every chat of theirs in this workspace use the machine. */
+async function turnOn(f: Fixture, machine: Machine) {
   const [row] = await shared.admin`
     select authority_id from enrollments where id = ${machine.enrollmentId}`;
-  await issueSelfUserResourceGrant(client.db, {
+  return await issueSelfUserResourceGrant(client.db, {
     accountId: f.accountId,
     workspaceId: f.workspaceId,
     subjectId: f.owner,
@@ -289,6 +291,17 @@ async function allowEverywhere(f: Fixture, machine: Machine) {
     mode: "always",
     context: "workspace_shared",
     workspaceSharedAcknowledged: true,
+  });
+}
+
+/** The owner turns the machine off in this workspace, where it starts on. */
+async function turnOff(f: Fixture, machine: Machine) {
+  const { grantId } = await turnOn(f, machine);
+  await revokeSelfUserResourceGrant(client.db, {
+    accountId: f.accountId,
+    workspaceId: f.workspaceId,
+    subjectId: f.owner,
+    grantId,
   });
 }
 
@@ -335,13 +348,14 @@ describe("a request that names its Connected Machine", () => {
     const [first, second] = [await f.machine("First"), await f.machine("Second")];
     const session = await chat(f, f.owner);
     await move(f, session, first);
+    await turnOff(f, second);
     const turn = await startTurn(f, session, f.owner, { allow: false });
     await expect(reach(f, session, turn.grant, { named: second })).rejects.toMatchObject({
       status: 422,
       message: wrongInteractionPlacementMessage(second.sandboxId),
     });
-    // Allowed for all chats, it is reached.
-    await allowEverywhere(f, second);
+    // Turned on again, it is reached.
+    await turnOn(f, second);
     expect(await reach(f, session, turn.grant, { named: second })).toBe(second.sandboxId);
   }, 120_000);
 
