@@ -257,7 +257,55 @@ describe.skipIf(!realDatabase)("2141-2146 session_event_cursors.project_list_key
     expect(ready.projects[0]!.sessions.map((session) => session.id)).toEqual([onlyMe, shared]);
     expect(ready.projects[1]!.sessions).toHaveLength(5);
 
-    // Every column the key is derived from.
+    // Each column the key is derived from, changed alone and then back. Rolled
+    // back, with the table's other triggers and owner references out of the way.
+    const mirrored = async (id: string, change: string, back: string) => {
+      const seen: (string | null)[] = [];
+      const undo = new Error("undo");
+      await write(async (tx) => {
+        await tx.unsafe(`
+          alter table sessions disable trigger user;
+          alter table sessions enable trigger sessions_mirror_project_list_key_to_event_cursor;
+          alter table sessions drop constraint sessions_owner_organization_membership_fk;
+          alter table sessions drop constraint sessions_owner_subject_account_fk`);
+        for (const values of [change, back]) {
+          await tx.unsafe(`update sessions set ${values} where id = '${id}'`);
+          const [row] = await tx<{ key: string | null }[]>`
+            select project_list_key as key from session_event_cursors where session_id = ${id}`;
+          seen.push(row!.key);
+        }
+        throw undo;
+      }).catch((error: unknown) => {
+        if (error !== undo) throw error;
+      });
+      return seen;
+    };
+    for (const [change, back] of [
+      ["channel_id = null", `channel_id = '${first}'`],
+      [`parent_session_id = '${between}'`, "parent_session_id = null"],
+      ["archived_at = now()", "archived_at = null"],
+      [
+        "content_archive_state = 'archiving', content_archive_started_at = now(), content_archive = '{}'",
+        "content_archive_state = null, content_archive_started_at = null, content_archive = null",
+      ],
+      [`site_access_root_id = '${between}'`, "site_access_root_id = null"],
+    ] as const)
+      expect([change, ...(await mirrored(shared, change, back))]).toEqual([change, null, first]);
+    const [, membershipId, owner] = /^[^:]+:([^:]+):(.+)$/.exec(filled.get(onlyMe)!)!;
+    const otherId = crypto.randomUUID();
+    expect(
+      await mirrored(
+        onlyMe,
+        `owner_organization_membership_id = '${otherId}'`,
+        `owner_organization_membership_id = '${membershipId}'`,
+      ),
+    ).toEqual([`${first}:${otherId}:${owner}`, filled.get(onlyMe)!]);
+    expect(
+      await mirrored(onlyMe, "owner_subject_id = 'user:other'", `owner_subject_id = '${owner}'`),
+    ).toEqual([`${first}:${membershipId}:user:other`, filled.get(onlyMe)!]);
+    expect(
+      await mirrored(onlyMe, "visibility = 'workspace_shared'", "visibility = 'user_private'"),
+    ).toEqual([first, filled.get(onlyMe)!]);
     await write(async (tx) => {
       await tx`update sessions set channel_id = ${second} where id = ${shared}`;
       await tx`update sessions set archived_at = null where id = ${archived}`;

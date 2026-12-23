@@ -2586,7 +2586,7 @@ describe("OpenGeniClient", () => {
       }),
     );
     const read = await client.listProjectChats(WORKSPACE_ID, {
-      channelIds: [...ids, ids[0]!],
+      channelIds: [...ids, ids[0]!, ids[1]!.toUpperCase()],
       limit: 4,
     });
     expect(read.available).toBe(true);

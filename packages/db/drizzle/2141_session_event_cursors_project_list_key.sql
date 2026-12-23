@@ -133,8 +133,11 @@ WHEN (
   OR OLD.content_archive_state IS DISTINCT FROM NEW.content_archive_state
   OR OLD.site_access_root_id IS DISTINCT FROM NEW.site_access_root_id
   OR OLD.visibility IS DISTINCT FROM NEW.visibility
-  OR OLD.owner_organization_membership_id IS DISTINCT FROM NEW.owner_organization_membership_id
-  OR OLD.owner_subject_id IS DISTINCT FROM NEW.owner_subject_id
+  -- A shared chat's key does not name its owner.
+  OR (NEW.visibility <> 'workspace_shared' AND (
+    OLD.owner_organization_membership_id IS DISTINCT FROM NEW.owner_organization_membership_id
+    OR OLD.owner_subject_id IS DISTINCT FROM NEW.owner_subject_id
+  ))
 )
 EXECUTE FUNCTION mirror_session_project_list_key_to_event_cursor();
 

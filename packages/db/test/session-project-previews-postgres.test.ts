@@ -96,16 +96,32 @@ async function chat(
             createdBy: { kind: "subject" as const, subjectId: options.onlyMe },
           }
         : {}),
-      ...(options.taskId
+      ...(options.taskId && !options.onlyMe
         ? {
             createdBy: { kind: "service" as const, subjectId: "scheduler", label: "Scheduler" },
             createdByContext: { scheduledTaskId: options.taskId },
           }
         : {}),
     });
-  return options.onlyMe
-    ? (await withSessionRlsActorContext({ subjectId: options.onlyMe }, create)).id
-    : (await create()).id;
+  if (!options.onlyMe) return (await create()).id;
+  const { id } = await withSessionRlsActorContext({ subjectId: options.onlyMe }, create);
+  // Only a person can create a private chat; give a run the scheduler's provenance directly.
+  const taskId = options.taskId;
+  if (taskId)
+    await shared!.admin.begin(async (tx) => {
+      await tx`
+        select set_config('opengeni.account_id', ${workspace.accountId}, true),
+          set_config('opengeni.workspace_id', ${workspace.workspaceId}, true),
+          pg_advisory_xact_lock_shared(hashtextextended('session-tenancy:' || ${workspace.workspaceId}, 0))`;
+      await tx`set local session_replication_role = replica`;
+      await tx`
+        update sessions set created_by_kind = 'service', created_by_subject_id = 'scheduler',
+          created_by_context = jsonb_build_object('scheduledTaskId', ${taskId}::text),
+          scheduled_task_id = ${taskId}
+        where id = ${id}`;
+      await tx`update session_event_cursors set scheduled_task_id = ${taskId} where session_id = ${id}`;
+    });
+  return id;
 }
 
 /** Many chats at once; `automations` x `runs` when given, else ordinary chats. */
@@ -278,6 +294,76 @@ describe("newest chats of several projects in one read (real PostgreSQL + FORCE 
     const moved = await expectParity(workspace, { subjectId: owner }, all, 5);
     expect(moved[0]).not.toContain(newest);
     expect(moved[2]).toEqual([newest]);
+  }, 180_000);
+
+  test("orders tied chats and folds an automation's shared and Only me runs like the list", async () => {
+    if (!shared) return;
+    const { workspace, owner } = await ownerWorkspace();
+    const viewer = `user:previews-viewer-${crypto.randomUUID()}`;
+    await grantWorkspaceAccess(db, {
+      ...workspace,
+      subjectId: viewer,
+      permissions: ["sessions:read"],
+    });
+    const tied = await project(workspace, "Tied");
+    await bulk(workspace, tied, { chats: 12 });
+    const folded = await project(workspace, "Folded");
+    const [first, second] = [crypto.randomUUID(), crypto.randomUUID()];
+    const firstShared = await chat(workspace, folded, { taskId: first });
+    const firstOnlyMe = await chat(workspace, folded, { taskId: first, onlyMe: owner });
+    await chat(workspace, folded, { taskId: second, onlyMe: owner });
+    const secondShared = await chat(workspace, folded, { taskId: second });
+    for (const limit of [1, 2, 5]) {
+      await expectParity(workspace, { subjectId: owner }, [tied, folded], limit);
+      await expectParity(workspace, { subjectId: viewer }, [tied, folded], limit);
+    }
+    expect((await expectParity(workspace, { subjectId: owner }, [folded], 5))[0]).toEqual([
+      secondShared,
+      firstOnlyMe,
+    ]);
+    expect((await expectParity(workspace, { subjectId: viewer }, [folded], 5))[0]).toEqual([
+      secondShared,
+      firstShared,
+    ]);
+  }, 180_000);
+
+  test("keeps an automation whose newest run moves away while it is read", async () => {
+    if (!shared) return;
+    const { workspace, owner } = await ownerWorkspace();
+    const channelId = await project(workspace, "Read");
+    const elsewhere = await project(workspace, "Elsewhere");
+    const taskId = crypto.randomUUID();
+    const oldest = await chat(workspace, channelId);
+    const earlierRun = await chat(workspace, channelId, { taskId });
+    const newestRun = await chat(workspace, channelId, { taskId });
+    const newest = await chat(workspace, channelId);
+    // The ids are read in the first transaction and the chats in the second.
+    let transactions = 0;
+    const moving = new Proxy(db, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target);
+        if (property !== "transaction") return value;
+        return async (...input: Parameters<Database["transaction"]>) => {
+          transactions += 1;
+          if (transactions === 2)
+            await setSessionChannel(db, {
+              workspaceId: workspace.workspaceId,
+              sessionId: newestRun,
+              channelId: elsewhere,
+            });
+          return await target.transaction(...input);
+        };
+      },
+    });
+    const { projects } = await listSessionProjectPreviewsForSubject(moving, workspace.workspaceId, {
+      subjectId: owner,
+      channelIds: [channelId],
+      limit: 2,
+    });
+    expect(transactions).toBeGreaterThan(2);
+    expect(projects[0]!.sessions.map((session) => session.id)).toEqual([newest, earlierRun]);
+    expect(place(projects[0]!.nextCursor)).toMatchObject({ id: earlierRun });
+    expect(oldest).not.toBe(earlierRun);
   }, 180_000);
 
   test("a project's cursor continues its own list without gaps or repeats", async () => {

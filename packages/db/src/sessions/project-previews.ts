@@ -74,10 +74,32 @@ export async function listSessionProjectPreviewsForSubject(
     throw new RangeError(
       `Project previews return 1 to ${SESSION_PROJECT_PREVIEW_MAX_CHATS} chats per project`,
     );
+  const input = { workspaceId, channelIds, limit, authority };
+  let read = await readPreviews(db, input);
+  // A chat moved or archived between the two steps leaves a gap, and the
+  // cursor would step over the run that now stands for its automation.
+  if (read && !read.complete) read = await readPreviews(db, input);
+  return read ? { available: true, projects: read.projects } : { available: false, projects: [] };
+}
+
+async function readPreviews(
+  db: Database,
+  {
+    workspaceId,
+    channelIds,
+    limit,
+    authority,
+  }: {
+    workspaceId: string;
+    channelIds: readonly string[];
+    limit: number;
+    authority: Omit<SessionProjectPreviewOptions, "channelIds" | "limit">;
+  },
+): Promise<{ complete: boolean; projects: SessionProjectPreview[] } | null> {
   const picked = await withWorkspaceSubjectRls(
     db,
     workspaceId,
-    options.subjectId,
+    authority.subjectId,
     async (tx) => {
       await requireSessionListReadAuthorityInScope(tx, workspaceId, authority);
       // An agent also sees app chats of its own tree, which the index leaves out.
@@ -87,7 +109,7 @@ export async function listSessionProjectPreviewsForSubject(
       const matching = and(
         eq(schema.sessions.workspaceId, workspaceId),
         ...sessionFilters({ ...authority, parentSessionId: null }),
-        withoutPinnedSessions(workspaceId, options.subjectId),
+        withoutPinnedSessions(workspaceId, authority.subjectId),
       )!;
       const scoped = authority.authorizationScope?.kind === "scoped";
       const input = { workspaceId, channelIds, matching, rowsPerProject: limit + 1 };
@@ -102,7 +124,7 @@ export async function listSessionProjectPreviewsForSubject(
     },
     { isolationLevel: "read committed", planFamily: "session-list" },
   );
-  if (!picked) return { available: false, projects: [] };
+  if (!picked) return null;
   const pages = previewsByProject(picked.rows, limit);
   const sessionIds = [...pages.values()].flatMap((page) => page.rows.map((row) => row.id));
   const entries = new Map<string, SessionListEntry>();
@@ -117,7 +139,9 @@ export async function listSessionProjectPreviewsForSubject(
     for (const entry of page.sessions) entries.set(entry.id, entry);
   }
   return {
-    available: true,
+    complete: [...pages].every(([channelId, page]) =>
+      page.rows.every((row) => entries.get(row.id)?.channelId === channelId),
+    ),
     projects: channelIds.map((channelId) => {
       const page = pages.get(channelId);
       const last = page?.rows.at(-1);

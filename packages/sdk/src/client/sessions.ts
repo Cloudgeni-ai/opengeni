@@ -617,7 +617,8 @@ export class SessionsApi extends SessionSharingApi {
     workspaceId: string,
     options: { channelIds: readonly string[]; limit?: number; signal?: AbortSignal },
   ): Promise<SessionProjectChatsResponse> {
-    const channelIds = [...new Set(options.channelIds)];
+    // As the server returns them, so one project in two spellings is asked for once.
+    const channelIds = [...new Set(options.channelIds.map((id) => id.toLowerCase()))];
     const projects: SessionProjectChatsResponse["projects"] = [];
     for (let start = 0; start < channelIds.length; start += PROJECT_CHATS_MAX_PROJECTS) {
       const response = await this.requestJson<SessionProjectChatsResponse | Session[]>(
