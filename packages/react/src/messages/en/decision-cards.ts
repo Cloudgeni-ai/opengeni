@@ -55,6 +55,7 @@ export const decisionCardsMessages = {
   "decisionCards.speak": "Speak your answer",
   "decisionCards.sayWhatYouWant": "Say what you want",
   "decisionCards.subject": "Subject",
+  "decisionCards.suggested": "Suggested",
   "decisionCards.swipeHint": "Swipe right for “{yes}”, left for “{no}”",
   "decisionCards.swipeHintShort": "Swipe right for yes, left for no",
   "decisionCards.swipeHintYes": "Swipe right for “{yes}”",

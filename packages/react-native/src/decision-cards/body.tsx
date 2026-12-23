@@ -388,18 +388,22 @@ function Radio({ on }: { on: boolean }) {
 
 function ChoiceRow(props: {
   choice: DecisionCardChoice;
+  /** It is what the agent suggests. */
+  suggested: boolean;
   on: boolean;
   boxed: boolean;
   onPick: () => void;
 }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
+  const t = useOpenGeniText();
   const { choice, on, boxed } = props;
+  const suggested = props.suggested ? t("decisionCards.suggested") : null;
   return (
     <Pressable
       accessibilityRole="radio"
       accessibilityState={{ checked: on }}
-      accessibilityLabel={[choice.label, choice.note].filter(Boolean).join(", ")}
+      accessibilityLabel={[choice.label, suggested, choice.note].filter(Boolean).join(", ")}
       onPress={props.onPick}
       style={({ pressed }) => ({
         minHeight: 48,
@@ -424,8 +428,12 @@ function ChoiceRow(props: {
         <Text style={{ ...fontStyle(theme, 500), fontSize: 15, lineHeight: 20, color: c.fg }}>
           {choice.label}
         </Text>
-        {choice.note ? (
+        {suggested || choice.note ? (
           <Text style={{ ...fontStyle(theme), fontSize: 13, lineHeight: 18, color: c["fg-muted"] }}>
+            {suggested ? (
+              <Text style={{ ...fontStyle(theme, 500), color: c["fg-label"] }}>{suggested}</Text>
+            ) : null}
+            {suggested && choice.note ? " · " : null}
             {choice.note}
           </Text>
         ) : null}
@@ -531,6 +539,7 @@ export function DecisionCardBody(props: {
                   ) : null}
                   <ChoiceRow
                     choice={choice}
+                    suggested={choice.id === card.suggestedChoiceId}
                     boxed={false}
                     on={choice.id === choiceId}
                     onPick={() => props.onPick(choice.id)}
@@ -544,6 +553,7 @@ export function DecisionCardBody(props: {
                 <ChoiceRow
                   key={choice.id}
                   choice={choice}
+                  suggested={choice.id === card.suggestedChoiceId}
                   boxed
                   on={choice.id === choiceId}
                   onPick={() => props.onPick(choice.id)}

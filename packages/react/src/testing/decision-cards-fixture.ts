@@ -14,6 +14,8 @@ import type { DecisionCardsClient } from "../decision-cards-model";
 export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "stack",
   "one",
+  // Two choices, and the agent suggests neither.
+  "choose",
   "long",
   "empty",
   "loading",
@@ -328,9 +330,13 @@ export function createDecisionCardsFixture(options: {
       ? samples().filter((card) => card.state !== "waiting")
       : scenario === "one"
         ? samples().slice(0, 1)
-        : scenario === "long"
-          ? [long(), ...samples()]
-          : samples();
+        : scenario === "choose"
+          ? samples().flatMap((card) =>
+              card.id === "move" ? [{ ...card, suggestedChoiceId: null, suggestion: null }] : [],
+            )
+          : scenario === "long"
+            ? [long(), ...samples()]
+            : samples();
   let firstRead = true;
   let failures = scenario === "error" ? 1 : 0;
   const answers: AnswerDecisionCardRequest[] = [];

@@ -406,6 +406,29 @@ describe("the stack of decision cards on a phone", () => {
     expect(text()).toContain(MERGE);
   });
 
+  test("a choice picked beforehand says it is the agent's suggestion", async () => {
+    await open();
+    await tap("Merge");
+    expect(button("What's left, Suggested, One number")!.dataset.checked).toBe("");
+    expect(text()).toContain("Suggested · One number");
+    expect(button("Day by day, A chart")!.dataset.checked).toBeUndefined();
+  });
+
+  test("without a suggestion nothing is picked, and the button waits for a choice", async () => {
+    await open("choose");
+    const night = "Tonight at 03:00";
+    expect(text()).not.toContain("Suggested");
+    expect(buttons().filter((each) => each.dataset.checked === "")).toEqual([]);
+    expect(button("Pick one first")!.disabled).toBe(true);
+    expect(text()).not.toContain("Swipe right");
+    // Dragged right, it comes back instead of leaving.
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    await tap(`${night}, About 30 people online`);
+    expect(button(`Pick ${night}`)!.disabled).toBe(false);
+  });
+
   test("the picked choice is what the button, the swipe and the answer say", async () => {
     await open();
     await tap("Merge");
