@@ -2006,11 +2006,34 @@ before external bytes are touched. The operator then deletes only those
 prepared objects and records separate content-free completion receipts; a
 provider failure retries only unfinished obligations, and every resume must
 present the same frozen bucket before deletion. The closed inventory
-covers Files, session recordings, browser-state uploads/artifacts,
-transcription and video staging objects, workspace artifact/editable blobs, and
-workspace-capture manifest/tree/blob payloads. Provider-native sandbox
+covers Files, session and other recordings, browser-state uploads/artifacts,
+video staging objects, app pages with their source, assets and server files,
+app uploads and exports, Site Data files, editable-document blobs, feedback
+screenshots, and workspace-capture manifest/tree/blob payloads. Account
+deletion reads the same inventory (`workspace_stored_objects_v1`). An archived
+chat's objects go through the archive deletion queue. Provider-native sandbox
 checkpoints remain under their surviving global GC authority. Unknown resource
-kinds or malformed/unrepresentable storage facts fail closed. Membership,
+kinds or malformed/unrepresentable storage facts fail closed.
+
+Outside the personal workspace the deletion takes the member's documents,
+connections (with the authority snapshots issued for them), vaults, including a
+vault synced through one of those connections, and sandbox environments. It
+revokes and clears their machines, and empties their subscriptions the way a
+disconnect does: the row stays, because usage, limits and turns of the whole
+organization refer to it. A file in a shared workspace goes only when it belongs
+to one of the member's documents and nothing else refers to it. An
+editable-document object that another workspace stored under the same content
+key stays. Turns, usage and billing records are not changed.
+
+The preview, the claim, the deletion and the check afterwards read the same
+lists, with access to every row they name whether or not the database owner has
+`BYPASSRLS`. After deleting, the lists are read again. If anything is left,
+finalization is undone and fails with constraint `retention_deletion_incomplete`,
+and the sweep reports the kinds and numbers; fix the cause and run it again. A
+deletion that an earlier release finalized is checked the same way before it
+completes, and a new run continues it.
+
+Membership,
 lifecycle, grant/authority, cleanup-obligation, deletion-receipt, and event
 evidence is retained.
 
