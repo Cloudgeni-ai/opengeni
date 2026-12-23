@@ -1287,6 +1287,22 @@ describe("what a call's hand-off may do (routes, real PostgreSQL)", () => {
     expect(await grantOf(handedOff)).toBeNull();
     expect(await owner.actsAs(handedOff)).not.toMatchObject({ kind: "full_access" });
   });
+
+  test("nothing from the same person's earlier call in the chat", async () => {
+    const { call, turnId } = await requested();
+    expect(await grantOf(turnId)).toBe(call.subjectId);
+    await call.hangUp();
+    const before = await lastTurn(call);
+    await call.start();
+    await call.sync({ started: true });
+    await refuseNext(call);
+    await call.sync(rest(call));
+    await call.runOut();
+    const handedOff = await lastTurn(call);
+    expect(handedOff).not.toBe(before);
+    expect(await grantOf(handedOff)).toBeNull();
+    expect(await call.actsAs(handedOff)).not.toMatchObject({ kind: "full_access" });
+  });
 });
 
 describe("a voice request counts as one run (sync route, real PostgreSQL)", () => {
