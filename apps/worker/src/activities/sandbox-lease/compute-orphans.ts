@@ -1,6 +1,7 @@
 import { errorMessage } from "@opengeni/contracts/values";
 import {
   computeSandboxNamed,
+  computeSandboxesInUse,
   endComputeGroupOfArchivedChats,
   listStaleComputeSandboxEnrollments,
   revokeSandboxEnrollment,
@@ -116,6 +117,10 @@ export async function sweepComputeOrphansForConfiguredBackend(
       signal,
     }),
     gateway: settings.computeLinkUrl,
+    // One read per batch passes over the sandboxes plainly in use; the checks
+    // below decide the rest, each at the moment it is acted on.
+    inUse: async (workspaceId, sandboxes) =>
+      await computeSandboxesInUse(db, { workspaceId, sandboxes }, itemBound(bound)),
     named: async (identity) => await computeSandboxNamed(db, identity, itemBound(bound)),
     // A sandbox every chat of which is archived has no use left: end its
     // group, and the drain deletes it as it does for a deleted chat.

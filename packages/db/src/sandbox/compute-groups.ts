@@ -1,6 +1,10 @@
-import { type SQL, sql } from "drizzle-orm";
+import { Param, type SQL, sql } from "drizzle-orm";
 import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
-import { type DatabaseWorkBound, withinWorkBound } from "../machines/sandbox-agent-links";
+import {
+  computeSandboxNamedSql,
+  type DatabaseWorkBound,
+  withinWorkBound,
+} from "../machines/sandbox-agent-links";
 import { ARCHIVED_CHAT_SANDBOX_KEPT_SECONDS } from "../session-archive";
 import { sessionArchivedSql } from "../sessions/session-rows";
 import type { LeaseRow } from "./lease-types";
@@ -257,6 +261,60 @@ export async function endComputeGroupOfArchivedChats(
 }
 
 /**
+ * Of one workspace's listed compute sandboxes, the ids the orphan sweep can
+ * pass over: the records name the sandbox ({@link computeSandboxNamed}) and it
+ * is not one whose chats are all archived ({@link endComputeGroupOfArchivedChats}).
+ * One read for a page of sandboxes, so the exact checks run only for the rest.
+ *
+ * A read only, and never evidence of an orphan: a sandbox missing from the
+ * answer (unnamed, unused, or in a deleted workspace) is for the exact checks
+ * to decide.
+ */
+export async function computeSandboxesInUse(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sandboxes: readonly { sandboxId: string; sandboxGroupId: string; enrollmentId: string }[];
+  },
+  bound?: DatabaseWorkBound,
+): Promise<string[]> {
+  if (input.sandboxes.length === 0) return [];
+  const candidate = {
+    workspaceId: input.workspaceId,
+    sandboxGroupId: sql`candidate.sandbox_group_id`,
+    enrollmentId: sql`candidate.enrollment_id`,
+    sandboxId: sql`candidate.sandbox_id`,
+  };
+  const scoped = withinWorkBound(db, bound, (boundedDb, limit) =>
+    withWorkspaceRls(boundedDb, input.workspaceId, async (scopedDb) => {
+      // The tenancy lock is held: the statement below gets only the time left.
+      await limit(scopedDb);
+      const rows = await rawRows<{ sandbox_id: string }>(
+        scopedDb,
+        sql`select candidate.sandbox_id
+          from unnest(
+            ${new Param(input.sandboxes.map((sandbox) => sandbox.sandboxId))}::text[],
+            ${new Param(input.sandboxes.map((sandbox) => sandbox.sandboxGroupId))}::uuid[],
+            ${new Param(input.sandboxes.map((sandbox) => sandbox.enrollmentId))}::text[]
+          ) as candidate(sandbox_id, sandbox_group_id, enrollment_id)
+          where ${computeSandboxNamedSql(candidate)}
+            and not ${sandboxGroupOnlyOfArchivedChatsSql(candidate)}`,
+      );
+      return rows.map((row) => row.sandbox_id);
+    }),
+  );
+  try {
+    return await scoped;
+  } catch (error) {
+    // A deleted workspace uses nothing.
+    if (error instanceof Error && error.message === `Workspace not found: ${input.workspaceId}`) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+/**
  * Whether a sandbox group is named by chats that are all archived (the rule
  * of {@link endComputeGroupOfArchivedChats}): each archived by the Archive
  * action at least {@link ARCHIVED_CHAT_SANDBOX_KEPT_SECONDS} ago or stored by
@@ -265,7 +323,7 @@ export async function endComputeGroupOfArchivedChats(
  */
 function sandboxGroupOnlyOfArchivedChatsSql(input: {
   workspaceId: string;
-  sandboxGroupId: string;
+  sandboxGroupId: string | SQL;
 }): SQL {
   const chat = sql`chat`;
   const root = sql`root`;

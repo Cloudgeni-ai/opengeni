@@ -1,0 +1,421 @@
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  acquireLease,
+  bootstrapWorkspace,
+  commitWarmingToWarm,
+  computeSandboxNamed,
+  computeSandboxesInUse,
+  createDb,
+  createSandboxEnrollment,
+  createSession,
+  endComputeGroupOfArchivedChats,
+  releaseLeaseHolder,
+  revokeSandboxEnrollment,
+} from "@opengeni/db";
+import {
+  createComputeOrphanSweepProgress,
+  sweepComputeOrphans,
+  type ComputeSandboxIdentity,
+} from "@opengeni/runtime/sandbox";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { testSettings } from "@opengeni/testing/settings";
+import { sweepComputeOrphansForConfiguredBackend } from "../src/activities/sandbox-lease/compute-orphans";
+
+// The orphan sweep against real records, as opengeni_app under FORCE RLS: the
+// batch read may only pass sandboxes over, so with it and without it the sweep
+// must end, revoke and delete exactly the same ones.
+setDefaultTimeout(180_000);
+
+const GATEWAY = "wss://sweep.test/v1/compute/agent-link";
+const HOUR_MS = 3_600_000;
+
+let shared: SharedTestDatabase | null = null;
+let client: ReturnType<typeof createDb>;
+
+beforeAll(async () => {
+  shared = await acquireSharedTestDatabase("compute-orphan-sweep");
+  if (!shared) return;
+  client = createDb(shared.appUrl);
+}, 600_000);
+
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+}, 60_000);
+
+type Workspace = { accountId: string; workspaceId: string; subjectId: string };
+type Box = ComputeSandboxIdentity & { accountId: string; sessionId: string };
+
+async function workspace(): Promise<Workspace> {
+  const id = crypto.randomUUID();
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "compute-orphan-sweep",
+    accountExternalId: id,
+    accountName: "Compute orphan sweep",
+    workspaceExternalSource: "compute-orphan-sweep",
+    workspaceExternalId: id,
+    workspaceName: "Compute orphan sweep",
+    subjectId: `user:${id}`,
+  });
+  const grant = access.workspaceGrants[0]!;
+  return {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId!,
+    subjectId: grant.subjectId,
+  };
+}
+
+/** A chat with an idle warm sandbox its lease and enrollment name. */
+async function liveBox(of: Workspace, options: { held?: boolean } = {}): Promise<Box> {
+  const session = await createSession(client.db, {
+    accountId: of.accountId,
+    workspaceId: of.workspaceId,
+    initialMessage: "",
+    createdBy: { kind: "subject", subjectId: of.subjectId },
+    resources: [],
+    metadata: {},
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "compute",
+  });
+  const group = {
+    accountId: of.accountId,
+    workspaceId: of.workspaceId,
+    sandboxGroupId: session.sandboxGroupId,
+  };
+  const holder = { kind: "turn" as const, holderId: "turn-1" };
+  const sandboxId = `sbx-${crypto.randomUUID()}`;
+  const enrollmentId = crypto.randomUUID();
+  await acquireLease(client.db, {
+    computePolicy: "unbounded_test_fixture",
+    ...group,
+    ...holder,
+    backend: "compute",
+    leaseTtlMs: 45_000,
+  });
+  await commitWarmingToWarm(client.db, {
+    ...group,
+    expectedEpoch: 0,
+    instanceId: sandboxId,
+    leaseTtlMs: 45_000,
+  });
+  if (!options.held) {
+    await releaseLeaseHolder(client.db, { ...group, ...holder, idleGraceMs: 0 });
+  }
+  await createSandboxEnrollment(client.db, {
+    ...group,
+    enrollmentId,
+    hasDisplay: false,
+    workspaceRoot: "/workspace",
+  });
+  return { ...group, sandboxId, enrollmentId, sessionId: session.id };
+}
+
+async function setLease(box: Box, change: Record<string, unknown>) {
+  const admin = shared!.admin;
+  await admin`update sandbox_leases set ${admin(change)}
+    where workspace_id = ${box.workspaceId} and sandbox_group_id = ${box.sandboxGroupId}`;
+}
+
+async function setChat(box: Box, change: Record<string, unknown>) {
+  const admin = shared!.admin;
+  await admin`update sessions set ${admin(change)}
+    where workspace_id = ${box.workspaceId} and id = ${box.sessionId}`;
+}
+
+type Listed = { identity: ComputeSandboxIdentity; createdMs: number };
+
+/** The control service's inventory; a delete of a sandbox already gone succeeds. */
+class Inventory {
+  readonly boxes = new Map<string, Listed>();
+  readonly deletes: string[] = [];
+
+  add(identity: ComputeSandboxIdentity, ageMs = HOUR_MS) {
+    this.boxes.set(identity.sandboxId, { identity, createdMs: Date.now() - ageMs });
+  }
+
+  views() {
+    return [...this.boxes.values()].map(({ identity, createdMs }) => ({
+      id: identity.sandboxId,
+      created_ms: createdMs,
+      metadata: {
+        opengeni_gateway: GATEWAY,
+        opengeni_workspace_id: identity.workspaceId,
+        opengeni_sandbox_group_id: identity.sandboxGroupId,
+        opengeni_enrollment_id: identity.enrollmentId,
+      },
+    }));
+  }
+
+  readonly control = {
+    list: async () => this.views() as never,
+    delete: async (sandboxId: string) => {
+      this.deletes.push(sandboxId);
+      this.boxes.delete(sandboxId);
+    },
+  };
+}
+
+type SweepInput = Parameters<typeof sweepComputeOrphans>[0];
+
+/** The worker's wiring; `batched: false` is the sweep before the batch read. */
+async function sweep(
+  inventory: Inventory,
+  options: { batched: boolean } & Partial<Pick<SweepInput, "inUse" | "named" | "signal">>,
+) {
+  const { batched, ...overrides } = options;
+  return await sweepComputeOrphans({
+    control: inventory.control,
+    gateway: GATEWAY,
+    ...(batched ? { inUse: readInUse } : {}),
+    named: (identity) => computeSandboxNamed(client.db, identity),
+    endIfUnused: (identity) => endComputeGroupOfArchivedChats(client.db, identity),
+    revokeEnrollment: async (input) => {
+      await revokeSandboxEnrollment(client.db, input);
+    },
+    progress: createComputeOrphanSweepProgress(),
+    ...overrides,
+  });
+}
+
+const readInUse = (workspaceId: string, sandboxes: readonly ComputeSandboxIdentity[]) =>
+  computeSandboxesInUse(client.db, { workspaceId, sandboxes });
+
+/** One sandbox of every kind the sweep has to tell apart, by label. */
+async function world() {
+  const inventory = new Inventory();
+  const labels = new Map<string, string>();
+  const boxes = new Map<string, Box>();
+  const home = await workspace();
+  const other = await workspace();
+  const place = (label: string, box: Box, ageMs?: number) => {
+    labels.set(box.sandboxId, label);
+    boxes.set(label, box);
+    inventory.add(box, ageMs);
+  };
+  const dayOld = new Date(Date.now() - 25 * HOUR_MS);
+  const make = async (
+    label: string,
+    change?: (box: Box) => Promise<unknown>,
+    options: { held?: boolean; ageMs?: number } = {},
+  ) => {
+    const box = await liveBox(home, options);
+    await change?.(box);
+    place(label, box, options.ageMs);
+  };
+  await make("live");
+  await make("live-held", undefined, { held: true });
+  await make("resuming", (box) => setLease(box, { liveness: "warming", instance_id: null }));
+  await make("orphan-lease-moved-on", (box) => setLease(box, { instance_id: "another-box" }));
+  await make("orphan-revoked", (box) => revokeSandboxEnrollment(client.db, box));
+  await make("orphan-just-created", (box) => setLease(box, { instance_id: "another-box" }), {
+    ageMs: 60_000,
+  });
+  await make("archived", (box) => setChat(box, { archived_at: dayOld }));
+  await make("archived-held", (box) => setChat(box, { archived_at: dayOld }), { held: true });
+  await make("archived-today", (box) => setChat(box, { archived_at: new Date() }));
+  await make("archived-working", (box) =>
+    setChat(box, { archived_at: dayOld, status: "requires_action" }),
+  );
+  await make("check-fails");
+  place("other-workspace-live", await liveBox(other));
+  // The other workspace's live records, claimed under this workspace.
+  const foreign = await liveBox(other);
+  place("orphan-claims-foreign-records", { ...foreign, workspaceId: home.workspaceId });
+  place("orphan-of-deleted-workspace", {
+    ...foreign,
+    sandboxId: `sbx-${crypto.randomUUID()}`,
+    workspaceId: crypto.randomUUID(),
+  });
+  const failing = boxes.get("check-fails")!.sandboxId;
+  const named = async (identity: ComputeSandboxIdentity) => {
+    if (identity.sandboxId === failing) throw new Error("database unavailable");
+    return await computeSandboxNamed(client.db, identity);
+  };
+  /** What the records say of each sandbox after a sweep. */
+  const records = async () => {
+    const state: Record<string, unknown> = {};
+    for (const [label, box] of boxes) {
+      const [row] = await shared!.admin`
+        select e.status, lease.liveness, lease.group_end_requested_at is not null as ending
+        from enrollments e
+        left join sandbox_leases lease on lease.workspace_id = e.workspace_id
+          and lease.sandbox_group_id = e.sandbox_group_id
+        where e.id = ${box.enrollmentId}`;
+      state[label] = { ...row, listed: inventory.boxes.has(box.sandboxId) };
+    }
+    return state;
+  };
+  const label = (identities: readonly ComputeSandboxIdentity[]) =>
+    identities.map((identity) => labels.get(identity.sandboxId)).sort();
+  return { inventory, boxes, named, records, label, home };
+}
+
+describe("the compute orphan sweep over real records", () => {
+  test("ends, revokes and deletes exactly what it did before the batch read", async () => {
+    if (!shared) return;
+    const before = await world();
+    const after = await world();
+    const failedRead = await world();
+    const run = async (
+      of: Awaited<ReturnType<typeof world>>,
+      options: Parameters<typeof sweep>[1],
+    ) => {
+      const result = await sweep(of.inventory, options);
+      return {
+        examined: result.examined,
+        failed: result.failed,
+        deleted: of.label(result.deleted),
+        ended: of.label(result.ended),
+        records: await of.records(),
+      };
+    };
+    const old = await run(before, { batched: false, named: before.named });
+    // The batch vouches for a sandbox only the exact check would fail on, so
+    // the failing one is withheld from its answer here.
+    const failing = after.boxes.get("check-fails")!.sandboxId;
+    const batched = await run(after, {
+      batched: true,
+      named: after.named,
+      inUse: async (workspaceId, sandboxes) =>
+        (await readInUse(workspaceId, sandboxes)).filter((id) => id !== failing),
+    });
+    const withoutAnswer = await run(failedRead, {
+      batched: true,
+      named: failedRead.named,
+      inUse: async () => {
+        throw new Error("database unavailable");
+      },
+    });
+    expect(batched).toEqual(old);
+    expect(withoutAnswer).toEqual(old);
+    expect(old).toMatchObject({
+      failed: 1,
+      ended: ["archived"],
+      deleted: [
+        "orphan-claims-foreign-records",
+        "orphan-lease-moved-on",
+        "orphan-of-deleted-workspace",
+        "orphan-revoked",
+      ],
+    });
+    // Claiming another workspace's enrollment never revokes it.
+    expect(old.records["orphan-claims-foreign-records"]).toMatchObject({ status: "active" });
+  });
+
+  test("a sandbox that changes between the batch read and its turn is judged on what is true then", async () => {
+    if (!shared) return;
+    const home = await workspace();
+    const inventory = new Inventory();
+    const revived = await liveBox(home);
+    const restored = await liveBox(home);
+    const abandoned = await liveBox(home);
+    await setLease(revived, { instance_id: "another-box" });
+    await setChat(restored, { archived_at: new Date(Date.now() - 25 * HOUR_MS) });
+    for (const box of [revived, restored, abandoned]) inventory.add(box);
+    const result = await sweep(inventory, {
+      batched: true,
+      inUse: async (workspaceId, sandboxes) => {
+        const answer = await readInUse(workspaceId, sandboxes);
+        await setLease(revived, { instance_id: revived.sandboxId });
+        await setChat(restored, { archived_at: null });
+        await setLease(abandoned, { instance_id: "another-box" });
+        return answer;
+      },
+    });
+    // Live again: kept. Abandoned since: left for the next pass, which takes it.
+    expect(result).toMatchObject({ deleted: [], ended: [], failed: 0 });
+    expect(inventory.deletes).toEqual([]);
+    const next = await sweep(inventory, { batched: true });
+    expect(next.deleted.map((box) => box.sandboxId)).toEqual([abandoned.sandboxId]);
+    expect([...inventory.boxes.keys()].sort()).toEqual(
+      [revived.sandboxId, restored.sandboxId].sort(),
+    );
+  });
+
+  test("two workers at once, one still on the old sweep, do what one does", async () => {
+    if (!shared) return;
+    const one = await world();
+    const two = await world();
+    await sweep(one.inventory, { batched: true });
+    const results = await Promise.all([
+      sweep(two.inventory, { batched: true }),
+      sweep(two.inventory, { batched: false }),
+    ]);
+    expect(await two.records()).toEqual(await one.records());
+    expect(results.map((result) => result.failed)).toEqual([0, 0]);
+    // The group's end is asked for once, whoever gets there first.
+    expect(results.flatMap((result) => two.label(result.ended))).toEqual(["archived"]);
+  });
+
+  test("a worker that hangs in its batch read is stopped, and the next one does its work", async () => {
+    if (!shared) return;
+    const of = await world();
+    const before = await of.records();
+    const stop = new AbortController();
+    const hung = sweep(of.inventory, {
+      batched: true,
+      inUse: () => new Promise<string[]>(() => {}),
+      signal: stop.signal,
+    });
+    // Another worker's pass does not wait for the hung one.
+    const other = await sweep(of.inventory, { batched: true });
+    expect(other.deleted).toHaveLength(4);
+    expect(of.label(other.ended)).toEqual(["archived"]);
+    stop.abort();
+    expect(await hung).toMatchObject({ deleted: [], ended: [], failed: 0 });
+    expect(before.live).toEqual((await of.records()).live);
+  });
+
+  test("the worker's own sweep reads the sandboxes in use together", async () => {
+    if (!shared) return;
+    const home = await workspace();
+    const inventory = new Inventory();
+    const live = await Promise.all(Array.from({ length: 12 }, () => liveBox(home)));
+    const orphan = await liveBox(home);
+    await setLease(orphan, { instance_id: "another-box" });
+    for (const box of [...live, orphan]) inventory.add(box);
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        const { pathname } = new URL(request.url);
+        if (request.method === "DELETE") {
+          await inventory.control.delete(pathname.split("/").at(-1)!);
+          return Response.json({});
+        }
+        return Response.json(inventory.views());
+      },
+    });
+    let transactions = 0;
+    const counted = new Proxy(client.db, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (key !== "transaction") return typeof value === "function" ? value.bind(target) : value;
+        return (...args: unknown[]) => {
+          transactions += 1;
+          return (value as (...values: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+    const quiet = { info: () => {}, warn: () => {} };
+    try {
+      const deleted = await sweepComputeOrphansForConfiguredBackend(
+        testSettings({
+          computeApiUrl: `http://127.0.0.1:${server.port}`,
+          computeApiKey: "control-key",
+          computeLinkUrl: GATEWAY,
+        }),
+        counted,
+        quiet as never,
+      );
+      expect(deleted).toBe(1);
+    } finally {
+      await server.stop(true);
+    }
+    expect(inventory.deletes).toEqual([orphan.sandboxId]);
+    // The stale inventory, one batch read, then the orphan's check and revoke.
+    // Checking the twelve live ones singly would take 24 more.
+    expect(transactions).toBeLessThanOrEqual(6);
+  });
+});
