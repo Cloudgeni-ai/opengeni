@@ -10,7 +10,6 @@ export {
   SessionAgentAccess,
   SessionScopeSubjectId,
   SessionMemoryScope,
-  storedSessionMemoryScope,
   SessionAgentAccessViewer,
   SessionAuthorizationListScope,
   type ResolveSessionAuthorizationListScopeInput,

@@ -3,26 +3,10 @@ import {
   UpdateWorkspaceSettingsRequest,
   WorkspaceSettingsSchema,
   resolveWorkspaceAgentHumanInputEnabled,
-  resolveWorkspaceMemoryEnabled,
-  resolveWorkspaceMemoryPromptMode,
 } from "../src";
 
 describe("workspace Memory V1 prompt mode", () => {
-  test("enables Workspace Memory by default while preserving explicit and malformed opt-outs", () => {
-    expect(resolveWorkspaceMemoryEnabled()).toBe(true);
-    expect(resolveWorkspaceMemoryEnabled({})).toBe(true);
-    expect(resolveWorkspaceMemoryEnabled({ memoryEnabled: true })).toBe(true);
-    expect(resolveWorkspaceMemoryEnabled({ memoryEnabled: false })).toBe(false);
-    expect(resolveWorkspaceMemoryEnabled(null)).toBe(false);
-    expect(resolveWorkspaceMemoryEnabled({ memoryEnabled: "yes" })).toBe(false);
-  });
-
-  test("defaults to retrieval-only composition when the setting is absent or invalid", () => {
-    expect(resolveWorkspaceMemoryPromptMode()).toBe("retrieval_only");
-  });
-
   test("a stored legacy_standing is ignored without poisoning the settings bag", () => {
-    expect(resolveWorkspaceMemoryPromptMode()).toBe("retrieval_only");
     // The value must still PARSE. `.passthrough()` rescues unknown keys, not a
     // known key holding a rejected value, so narrowing the enum would fail the
     // whole bag and silently revert every other setting to its default. These
@@ -31,7 +15,8 @@ describe("workspace Memory V1 prompt mode", () => {
     expect(WorkspaceSettingsSchema.safeParse(stored).success).toBe(true);
     expect(resolveWorkspaceAgentHumanInputEnabled(stored)).toBe(false);
     expect(
-      resolveWorkspaceMemoryEnabled({ memoryPromptMode: "legacy_standing", memoryEnabled: true }),
+      WorkspaceSettingsSchema.parse({ memoryPromptMode: "legacy_standing", memoryEnabled: true })
+        .memoryEnabled,
     ).toBe(true);
     expect(
       UpdateWorkspaceSettingsRequest.safeParse({ memoryPromptMode: "legacy_standing" }).success,
@@ -46,6 +31,5 @@ describe("workspace Memory V1 prompt mode", () => {
     expect(
       UpdateWorkspaceSettingsRequest.safeParse({ memoryPromptMode: "retrieval_only" }).success,
     ).toBe(true);
-    expect(resolveWorkspaceMemoryPromptMode()).toBe("retrieval_only");
   });
 });

@@ -67,6 +67,20 @@ function result(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
 }
 
+const secretSearchInput = SecretSearchInput.shape;
+
+const secretSaveInput = SecretSaveInput.shape;
+
+const secretGetInput = SecretGetInput.shape;
+
+const secretMoveInput = SecretMoveInput.shape;
+
+const secretDeleteInput = SecretDeleteInput.shape;
+
+const secretProfileGetInput = SecretProfileGetInput.shape;
+
+const secretProfileSetInput = SecretProfileSetInput.shape;
+
 export function registerSecretTools(
   server: McpServer,
   deps: ApiRouteDeps,
@@ -143,7 +157,7 @@ export function registerSecretTools(
     {
       description:
         "Find saved logins, API keys and other secrets you can use. Returns items with their vault, website, username, field names and ready references such as {{secret:Vault/Item/password}} and {{secret:Vault/Item/otp}}; never values. Search by name, website (for example the login page's domain) or type before signing in or asking anyone for a secret. With no filters it lists everything you can use. The first page also lists every vault you can reach with its item count; when `nextCursor` is set, call again with the same filters and that `cursor` for the next page.",
-      inputSchema: SecretSearchInput.shape,
+      inputSchema: secretSearchInput,
     },
     (input) =>
       run((principal, service) =>
@@ -156,7 +170,7 @@ export function registerSecretTools(
     {
       description:
         'Save or update a secret item (login, API key, note) and get its references back. For a new password use a field with `generate` (for example {name: "password", generate: {length: 24}}) and save it before typing it anywhere; copy an existing secret with `fromReference`. Put a username in `username`. saveTo picks the vault: user (Only me), task (this task) or workspace; it defaults to Only me when a person started this work, otherwise the workspace. Values are never echoed; avoid putting a literal `value` here unless the task gave you that exact value.',
-      inputSchema: SecretSaveInput.shape,
+      inputSchema: secretSaveInput,
     },
     (input) =>
       run(
@@ -171,7 +185,7 @@ export function registerSecretTools(
       {
         description:
           "Read one secret's plaintext value. This is a high-trust, audited read: use it only when the task needs the value itself and a {{secret:...}} reference cannot be used where it runs.",
-        inputSchema: SecretGetInput.shape,
+        inputSchema: secretGetInput,
       },
       (input) =>
         run((principal, service) =>
@@ -185,7 +199,7 @@ export function registerSecretTools(
     {
       description:
         "Move or copy a saved item to another vault you can write (for example from this task's vault to Only me or the workspace). Returns the item's new references.",
-      inputSchema: SecretMoveInput.shape,
+      inputSchema: secretMoveInput,
     },
     (input) =>
       run(
@@ -198,7 +212,7 @@ export function registerSecretTools(
     "secret_delete",
     {
       description: SECRET_DELETE_DESCRIPTION,
-      inputSchema: SecretDeleteInput.shape,
+      inputSchema: secretDeleteInput,
     },
     (input) =>
       run(
@@ -234,7 +248,7 @@ export function registerSecretTools(
     {
       description:
         "Show the credential profile: environment variables (such as GH_TOKEN or AZURE_CLIENT_SECRET) that are filled from saved secrets in every command you run, without putting them in the command. scope session (default) lists this conversation's own additions and every variable your commands receive, including inherited ones; scope workspace lists the shared profile. Names and references only, never values.",
-      inputSchema: SecretProfileGetInput.shape,
+      inputSchema: secretProfileGetInput,
     },
     (input) =>
       runProfile(async (callerSessionId) => {
@@ -253,7 +267,7 @@ export function registerSecretTools(
     {
       description:
         'Replace the credential profile so every command gets these environment variables from saved secrets, for example {name: "GH_TOKEN", reference: "{{secret:Vault/Item/value}}"}. Write references as you would in a command; they are stored as references and resolved for each command. Variables a command sets itself win, and an entry that cannot be resolved is skipped with a note. gitHelper true lets git use GH_TOKEN for github.com over HTTPS. scope session (default) applies to this chat and the chats it starts; scope workspace applies to every chat and needs workspace admin. An empty entries list with no gitHelper clears that level.',
-      inputSchema: SecretProfileSetInput.shape,
+      inputSchema: secretProfileSetInput,
     },
     (input) =>
       runProfile(async (callerSessionId) => {
