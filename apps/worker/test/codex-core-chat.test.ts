@@ -2789,7 +2789,7 @@ describe("run and finalization wiring for core turns", () => {
       "codexEntitlementPreparation ??= prepareCoreCodexTurnEntitlements(",
     );
     const learning = source.indexOf(
-      "const [learningResult, attachmentResult] = await Promise.allSettled(",
+      "const [capabilitySettings, learning, attachment] = await settledInOrder([",
     );
     const actor = source.indexOf("return await withSessionRlsActorContext(", learning);
     expect(prepare).toBeGreaterThan(0);

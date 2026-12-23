@@ -4,13 +4,12 @@ import {
   RunToolCallOutputItem,
   ToolCallError,
 } from "@openai/agents-core";
-import { type SessionEventMutation, sessionTurnHasFinalReplyNudge } from "@opengeni/db";
+import { type SessionEventMutation } from "@opengeni/db";
 import { recordBatchFlush } from "../../observability-metrics/streaming";
 import { createRuntimeBatcher, nextStreamEvent } from "../streaming";
 import type { RunAgentTurnResult } from "../types";
 import { PostCompactionContinuationEmptyError } from "./errors/compaction";
 import { safeErrorDiagnostic } from "./errors/diagnostics";
-import { finalReplyNudge } from "./final-reply";
 import { followsResponseUsageCommit, responseSettlementOverlaps } from "./model-call-admission";
 import { assertAgentStreamNotCancelled, assertSuccessfulAgentStreamCompletion } from "./quiescence";
 import { startSteerWatch } from "./steer-watch";
@@ -266,7 +265,6 @@ export async function runTurnStreamAttempt(
   const {
     input,
     db,
-    bus,
     runtime,
     observability,
     runtimeCancellationSignal,
@@ -294,7 +292,7 @@ export async function runTurnStreamAttempt(
     if (run.yieldsToSteer) {
       run.steerWatch = await startSteerWatch({
         db,
-        bus,
+        events: eventing.liveEvents,
         accountId: input.accountId,
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,
@@ -310,13 +308,7 @@ export async function runTurnStreamAttempt(
       });
     }
     let retriedAfterCompaction = false;
-    run.finalReplyNudged = await sessionTurnHasFinalReplyNudge(
-      db,
-      input.workspaceId,
-      input.sessionId,
-      run.activeTurnId,
-      finalReplyNudge(run.activeTurnId).content[0]!.text,
-    );
+    run.finalReplyNudged = await deps.storedWorkReads.finalReplyNudged.take();
     while (true) {
       try {
         const result = await runStreamAttempt(run, {

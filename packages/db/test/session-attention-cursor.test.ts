@@ -10,10 +10,8 @@ import {
   type AppendEventInput,
 } from "../src";
 import { sessionEventCursors } from "../src/schema";
-import {
-  MEANINGFUL_SESSION_EVENT_TYPES,
-  meaningfulSessionSequenceSql,
-} from "../src/session-meaningful-events";
+import { MEANINGFUL_SESSION_EVENT_TYPES } from "../src/session-meaningful-events";
+import { meaningfulSessionSequenceSql } from "./helpers/meaningful-session-sequence";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;

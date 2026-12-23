@@ -34,10 +34,21 @@
 //! - **Running disks** are read on a thread of their own each sample,
 //!   after the disk reading and before their writes are settled, as
 //!   [`HostAgent::disk_growth_readings`] needs. A sample waits for that
-//!   reading [`READ_WITHIN`] at most and takes the disks read by then:
-//!   the others book all they may take for that sample, as a disk that
-//!   cannot be read always did, and no sample reads them again until that
-//!   reading ends.
+//!   reading [`READ_WITHIN`] at most and takes the disks read by then; no
+//!   sample reads them again until that reading ends, and the first one
+//!   after takes what came late.
+//! - **A running disk not read in time books its latest reading**, and
+//!   what it gave up since, which one `stat` bounds (see
+//!   [`Allocated::given_up`]). One disk in a hundred thousand pieces takes
+//!   longer to read than a sample waits, every time, and a pressed host
+//!   takes longer for all of them: booked whole, disks that were nearly
+//!   full of their own blocks took the room of every wake and create, and
+//!   disk relief threw out images and copies that were then fetched again
+//!   onto the same pressed disk. Only a disk never read since a step or a
+//!   copy may have changed what it shares, or that is not the file it
+//!   was, books all it may take, as one that cannot be read always did.
+//!   The disks that take longest to read are read last, so they hold up
+//!   no others.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -46,11 +57,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use compute_core::{Input, Level, SandboxId};
-use compute_engine::Engine;
+use compute_engine::{Engine, Writes};
 use tokio::task::JoinHandle;
 
 use super::{Event, HostAgent};
-use crate::disk_growth::{self, Headroom};
+use crate::disk_growth::{self, Allocated, Headroom};
 use crate::protocol::Id;
 use crate::store::Store;
 
@@ -122,6 +133,49 @@ pub(super) struct Measured {
     ends: bool,
 }
 
+/// A running disk to read: its file, and what its VM had written before.
+pub(super) struct RunningDisk {
+    pub id: SandboxId,
+    pub path: PathBuf,
+    pub wrote: Writes,
+}
+
+/// What a running disk may still grow by, as a sample finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Growth {
+    /// The most it may take.
+    pub bound: u64,
+    /// What it may still grow by, besides what its VM wrote after `since`.
+    pub left: u64,
+    /// What its VM had written before the disk was read, or before this
+    /// sample where an earlier reading stands for it.
+    pub since: Writes,
+    /// The reading it comes from, where that is a new one, to keep once
+    /// what the VM wrote meanwhile is counted.
+    fresh: Option<(u64, Headroom)>,
+}
+
+/// The latest reading of a running disk, for samples that find none.
+#[derive(Clone, Copy, Debug)]
+struct Kept {
+    /// The sandbox's generation it was read in.
+    generation: u64,
+    /// The disk as it was read, with `left` widened by what its VM wrote
+    /// while it was read: a block seen written may have been freed again
+    /// before the reading ended.
+    headroom: Headroom,
+}
+
+/// A reading of the running disks, under way or ended and not yet taken.
+#[derive(Debug)]
+struct Round {
+    task: JoinHandle<()>,
+    /// What it read so far, and how long each disk took.
+    read: Arc<Mutex<HashMap<SandboxId, (Headroom, Duration)>>>,
+    /// Each disk's generation, and what its VM had written, as it began.
+    began: HashMap<SandboxId, (u64, Writes)>,
+}
+
 /// The agent's readings of its disks.
 #[derive(Debug, Default)]
 pub(super) struct DiskMeter {
@@ -140,11 +194,18 @@ pub(super) struct DiskMeter {
     measuring: Option<Instant>,
     /// Whether that one was warned of as slow.
     measuring_warned: bool,
+    /// The latest reading of each running disk.
+    kept: HashMap<SandboxId, Kept>,
+    /// How long each running disk last took to read.
+    took: HashMap<SandboxId, Duration>,
     /// A reading of running disks that a sample stopped waiting for, until
-    /// it ends.
-    running: Option<JoinHandle<()>>,
+    /// a sample finds it ended.
+    running: Option<Round>,
     /// Whether that was warned of.
     running_warned: bool,
+    /// What each running disk has allocated, still being asked, by a
+    /// sample that stopped waiting for it.
+    allocated: Option<JoinHandle<HashMap<SandboxId, Allocated>>>,
     /// A read the loop needed at once and stopped waiting for, until it
     /// ends.
     now: Option<Arc<AtomicBool>>,
@@ -161,12 +222,15 @@ impl DiskMeter {
         self.drawn += 1;
         self.generations.insert(id, self.drawn);
         self.resting.remove(&id);
+        self.kept.remove(&id);
     }
 
     /// Forgets sandbox `id`, gone from the host.
     pub(super) fn forget(&mut self, id: SandboxId) {
         self.generations.remove(&id);
         self.resting.remove(&id);
+        self.kept.remove(&id);
+        self.took.remove(&id);
     }
 
     fn generation(&self, id: SandboxId) -> u64 {
@@ -199,6 +263,74 @@ impl DiskMeter {
         }
         self.resting.insert(id, reading);
         true
+    }
+
+    /// What `round` read of the disks that are still as it found them, each
+    /// with what its VM had written before it.
+    fn take(&mut self, round: &Round) -> HashMap<SandboxId, Growth> {
+        let read = std::mem::take(&mut *round.read.lock().unwrap_or_else(PoisonError::into_inner));
+        read.into_iter()
+            .filter_map(|(id, (headroom, took))| {
+                let (generation, since) = *round.began.get(&id)?;
+                self.took.insert(id, took);
+                (generation != 0 && generation == self.generation(id)).then_some((
+                    id,
+                    Growth {
+                        bound: headroom.bound,
+                        left: headroom.left,
+                        since,
+                        fresh: Some((generation, headroom)),
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// What disk `id`, now `file`, may grow by going by its latest reading,
+    /// if one stands for it; `since` is what its VM had written before this
+    /// sample.
+    fn by_latest(&self, id: SandboxId, file: Allocated, since: Writes) -> Option<Growth> {
+        let kept = self.kept.get(&id)?;
+        if kept.generation != self.generation(id) {
+            return None;
+        }
+        let given_up = kept.headroom.file.given_up(file)?;
+        Some(Growth {
+            bound: kept.headroom.bound,
+            left: kept.headroom.left.saturating_add(given_up),
+            since,
+            fresh: None,
+        })
+    }
+
+    /// Keeps the reading `growth` came from, if it is a new one, for
+    /// samples that find none: `wrote` is what the disk's VM may have added
+    /// to it while it was read. An earlier one that leaves less stays, both
+    /// being bounds: one read late counts all its VM wrote until then.
+    pub(super) fn keep_running(&mut self, id: SandboxId, growth: &Growth, wrote: u64) {
+        let Some((generation, mut headroom)) = growth.fresh else {
+            return;
+        };
+        headroom.left = headroom.left.saturating_add(wrote).min(headroom.bound);
+        let tighter = self.kept.get(&id).is_some_and(|kept| {
+            kept.generation == generation
+                && kept
+                    .headroom
+                    .file
+                    .given_up(headroom.file)
+                    .is_some_and(|given_up| {
+                        kept.headroom.left.saturating_add(given_up) < headroom.left
+                    })
+        });
+        if !tighter && generation == self.generation(id) {
+            self.kept.insert(
+                id,
+                Kept {
+                    generation,
+                    headroom,
+                },
+            );
+        }
     }
 }
 
@@ -455,41 +587,125 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         }
     }
 
-    /// Reads what each running disk of `disks` may still grow by, on a
-    /// thread of its own, waiting [`READ_WITHIN`] at most, and answers
-    /// those read by then. None are read while an earlier reading still
-    /// runs.
+    /// What each running disk of `disks` may still grow by: read on a
+    /// thread of its own, waiting [`READ_WITHIN`] at most, or else by its
+    /// latest reading and what it gave up since. None are read while an
+    /// earlier reading still runs; one that ended since the last sample is
+    /// taken first. Each answer bounds what the disk may grow by, and a
+    /// disk with none is left out. Asked after the disk reading, so what a
+    /// disk gave up before that is found given up here.
     pub(super) async fn read_running_disks(
         &mut self,
-        disks: Vec<(SandboxId, PathBuf)>,
-    ) -> HashMap<SandboxId, Headroom> {
+        mut disks: Vec<RunningDisk>,
+    ) -> HashMap<SandboxId, Vec<Growth>> {
         if disks.is_empty() {
             return HashMap::new();
         }
-        if self
+        let deadline = tokio::time::Instant::now() + READ_WITHIN;
+        let late = match self.disks.running.take() {
+            Some(round) if round.task.is_finished() => self.disks.take(&round),
+            Some(round) => {
+                self.disks.running = Some(round);
+                HashMap::new()
+            }
+            None => HashMap::new(),
+        };
+        // One still asked by an earlier sample asked before this sample's
+        // disk reading: what it finds says nothing of what the disks gave
+        // up by then, and no other is asked while it waits.
+        let asks = self
             .disks
-            .running
+            .allocated
             .as_ref()
-            .is_some_and(|reading| !reading.is_finished())
-        {
-            return HashMap::new();
+            .is_none_or(JoinHandle::is_finished);
+        if asks {
+            let paths: Vec<(SandboxId, PathBuf)> = disks
+                .iter()
+                .map(|disk| (disk.id, disk.path.clone()))
+                .collect();
+            self.disks.allocated = Some(tokio::task::spawn_blocking(move || {
+                paths
+                    .into_iter()
+                    .filter_map(|(id, path)| Some((id, Allocated::of(&path).ok()?)))
+                    .collect()
+            }));
         }
+        let written: HashMap<SandboxId, Writes> =
+            disks.iter().map(|disk| (disk.id, disk.wrote)).collect();
+        let mut found = HashMap::new();
+        if self.disks.running.is_none() {
+            disks.sort_by_key(|disk| self.disks.took.get(&disk.id).copied());
+            for (id, growth) in self.read_round(disks, deadline).await {
+                found.insert(id, vec![growth]);
+            }
+        }
+        let allocated = match self.disks.allocated.as_mut().filter(|_| asks) {
+            Some(asked) => match tokio::time::timeout_at(deadline, asked).await {
+                Ok(answer) => {
+                    self.disks.allocated = None;
+                    answer.unwrap_or_default()
+                }
+                Err(_) => HashMap::new(),
+            },
+            None => HashMap::new(),
+        };
+        for (id, since) in written {
+            if found.contains_key(&id) {
+                continue;
+            }
+            let Some(file) = allocated.get(&id).copied() else {
+                continue;
+            };
+            let late = late.get(&id).copied().and_then(|mut growth| {
+                let (_, headroom) = growth.fresh?;
+                growth.left = growth.left.saturating_add(headroom.file.given_up(file)?);
+                Some(growth)
+            });
+            let bounds: Vec<Growth> = late
+                .into_iter()
+                .chain(self.disks.by_latest(id, file, since))
+                .collect();
+            if !bounds.is_empty() {
+                found.insert(id, bounds);
+            }
+        }
+        found
+    }
+
+    /// Starts a reading of `disks` and answers those read by `deadline`;
+    /// what comes later is there for the first sample after it ends.
+    async fn read_round(
+        &mut self,
+        disks: Vec<RunningDisk>,
+        deadline: tokio::time::Instant,
+    ) -> HashMap<SandboxId, Growth> {
         let (unit, shares) = (self.allocation_unit, self.save_copies == 1);
+        let began = disks
+            .iter()
+            .map(|disk| (disk.id, (self.disks.generation(disk.id), disk.wrote)))
+            .collect();
         let read_so_far = Arc::new(Mutex::new(HashMap::new()));
         let into = Arc::clone(&read_so_far);
-        let mut task = tokio::task::spawn_blocking(move || {
-            for (id, path) in disks {
-                if let Some(headroom) = read(&path, unit, shares) {
+        let task = tokio::task::spawn_blocking(move || {
+            for disk in disks {
+                let started = Instant::now();
+                if let Some(headroom) = read(&disk.path, unit, shares) {
                     into.lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .insert(id, headroom);
+                        .insert(disk.id, (headroom, started.elapsed()));
                 }
             }
         });
-        let finished = tokio::time::timeout(READ_WITHIN, &mut task).await.is_ok();
-        let read = std::mem::take(&mut *read_so_far.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut round = Round {
+            task,
+            read: read_so_far,
+            began,
+        };
+        let finished = tokio::time::timeout_at(deadline, &mut round.task)
+            .await
+            .is_ok();
+        let read = self.disks.take(&round);
         if finished {
-            self.disks.running = None;
             if std::mem::take(&mut self.disks.running_warned) {
                 tracing::info!("running disks are read in time again");
             }
@@ -498,10 +714,10 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 tracing::warn!(
                     within_ms = READ_WITHIN.as_millis(),
                     read = read.len(),
-                    "running disks could not all be read in time: until they are, each not read books all it may take"
+                    "running disks could not all be read in time: until they are, each not read books what its latest reading left and what it gave up since, or all it may take where it has none"
                 );
             }
-            self.disks.running = Some(task);
+            self.disks.running = Some(round);
         }
         read
     }
@@ -565,6 +781,77 @@ mod tests {
         meter.forget(id);
         meter.changed(id);
         assert!(!meter.keep(id, earlier));
+    }
+
+    /// The file a disk was, `bytes` of it allocated.
+    fn file(bytes: u64) -> Allocated {
+        Allocated::test(1, bytes)
+    }
+
+    /// A reading of a disk that may still grow by `left` of 100 bytes,
+    /// with `allocated` of it allocated.
+    fn fresh(generation: u64, left: u64, allocated: u64) -> Growth {
+        let headroom = Headroom {
+            bound: 100,
+            left,
+            file: file(allocated),
+        };
+        Growth {
+            bound: 100,
+            left,
+            since: Writes::default(),
+            fresh: Some((generation, headroom)),
+        }
+    }
+
+    /// What `id`'s disk, `file` now, may grow by going by its latest
+    /// reading.
+    fn left(meter: &DiskMeter, id: SandboxId, file: Allocated) -> Option<u64> {
+        let growth = meter.by_latest(id, file, Writes::default())?;
+        assert_eq!(growth.fresh, None, "it is no new reading");
+        Some(growth.left)
+    }
+
+    /// The latest reading of a running disk stands for it, with what its
+    /// VM wrote as it was read and what it gave up since, until its disk
+    /// may have changed otherwise or is another file.
+    #[test]
+    fn a_running_disk_goes_by_its_latest_reading_and_what_it_gave_up_since() {
+        let mut meter = DiskMeter::default();
+        let id = SandboxId(7);
+        meter.changed(id);
+        assert_eq!(left(&meter, id, file(90)), None, "never read");
+        meter.keep_running(id, &fresh(meter.generation(id), 10, 90), 5);
+        assert_eq!(left(&meter, id, file(90)), Some(15));
+        assert_eq!(left(&meter, id, file(95)), Some(15), "it took more");
+        assert_eq!(left(&meter, id, file(60)), Some(45), "it gave up 30");
+        let other = Allocated::test(2, 90);
+        assert_eq!(left(&meter, id, other), None, "another file");
+        let late = fresh(meter.generation(id), 10, 90);
+        meter.changed(id);
+        assert_eq!(left(&meter, id, file(90)), None, "a step may change it");
+        meter.keep_running(id, &late, 0);
+        assert_eq!(left(&meter, id, file(90)), None, "nor is a late one kept");
+        meter.keep_running(id, &fresh(meter.generation(id), 10, 90), 0);
+        meter.forget(id);
+        assert_eq!(left(&meter, id, file(90)), None, "it left the host");
+    }
+
+    /// Of two readings, both bounds, the one that leaves the disk less
+    /// stays: one that came late counts all its VM wrote until then.
+    #[test]
+    fn a_reading_that_came_late_replaces_none_that_leaves_less() {
+        let mut meter = DiskMeter::default();
+        let id = SandboxId(7);
+        meter.changed(id);
+        let generation = meter.generation(id);
+        meter.keep_running(id, &fresh(generation, 10, 90), 0);
+        meter.keep_running(id, &fresh(generation, 8, 92), 80);
+        assert_eq!(left(&meter, id, file(92)), Some(10));
+        // It gave up 50: the later reading now leaves less than the
+        // earlier with that added.
+        meter.keep_running(id, &fresh(generation, 40, 40), 5);
+        assert_eq!(left(&meter, id, file(40)), Some(45));
     }
 
     /// The loop waits for reads it needs at once no more than the budget,

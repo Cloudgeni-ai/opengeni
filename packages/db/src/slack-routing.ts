@@ -379,28 +379,6 @@ export async function deleteSlackChannelRoute(
   });
 }
 
-/** Clear one Slack human's stored DM answer; DMs fall back to the derived personal workspace. */
-export async function deleteSlackUserDmRoute(
-  db: Database,
-  home: SlackRouteHome,
-  input: { connectionId: string; slackUserId: string },
-): Promise<boolean> {
-  return await withRlsContext(db, home, async (scopedDb) => {
-    const removed = await scopedDb
-      .delete(schema.slackUserDmRoutes)
-      .where(
-        and(
-          eq(schema.slackUserDmRoutes.accountId, home.accountId),
-          eq(schema.slackUserDmRoutes.workspaceId, home.workspaceId),
-          eq(schema.slackUserDmRoutes.connectionId, input.connectionId),
-          eq(schema.slackUserDmRoutes.slackUserId, input.slackUserId),
-        ),
-      )
-      .returning({ id: schema.slackUserDmRoutes.id });
-    return removed.length > 0;
-  });
-}
-
 /**
  * THE workspaces one subject may start Slack work in, within one organization.
  *

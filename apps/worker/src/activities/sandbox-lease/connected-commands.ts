@@ -28,6 +28,7 @@ import {
   type NatsRequestConnection,
   OpStreamExecClient,
   SelfhostedControlError,
+  agentNotAnsweredReason,
   cancelSelfhostedOp,
   connectedCommandExitProof,
   connectedCommandFailureReason,
@@ -173,9 +174,9 @@ export async function connectedCommandRunnerRetirement(
   error: unknown,
   lookups: ConnectedRunnerLookups,
 ): Promise<ConnectedRunnerRetirement | null> {
-  if (!(error instanceof SelfhostedControlError) || !error.agentOffline || !error.neverSent) {
-    return null;
-  }
+  if (!(error instanceof SelfhostedControlError) || !error.agentOffline) return null;
+  // A no-wake request names the missing responder as its reason instead.
+  if (!error.neverSent && agentNotAnsweredReason(error) !== "no_responders") return null;
   const key = JSON.stringify([
     claim.controlWorkspaceId,
     claim.enrollmentId,

@@ -33,8 +33,6 @@ export const CALENDAR_DAY_ORDER = [
 
 const SCHEDULE_DESCRIPTION_METADATA_KEY = "scheduleDescription";
 
-export type ScheduledTaskCadence = "once" | "hourly" | "daily" | "weekly" | "interval";
-
 /**
  * Deduplicated selection in canonical order. Every day fact in this module -
  * the label, the form state, and the spec written back - goes through here, so
@@ -353,78 +351,6 @@ export function taskMetadataFromFormState(
     delete metadata[SCHEDULE_DESCRIPTION_METADATA_KEY];
   }
   return metadata;
-}
-
-/** The clean preset that exactly describes the current wire schedule. */
-export function scheduledTaskCadence(form: ScheduledTaskFormState): ScheduledTaskCadence {
-  if (form.scheduleType === "once") return "once";
-  if (form.scheduleType === "interval") {
-    return form.intervalMinutes === 60 ? "hourly" : "interval";
-  }
-  const days = normalizeCalendarDays(form.calendarDaysOfWeek);
-  if (days.length === 0 || days.length === CALENDAR_DAY_ORDER.length) return "daily";
-  return "weekly";
-}
-
-/** Apply one preset without discarding unrelated form or execution settings. */
-export function applyScheduledTaskCadence(
-  form: ScheduledTaskFormState,
-  cadence: ScheduledTaskCadence,
-): ScheduledTaskFormState {
-  if (cadence === "once") return { ...form, scheduleType: "once" };
-  if (cadence === "hourly") {
-    return { ...form, scheduleType: "interval", intervalMinutes: 60 };
-  }
-  if (cadence === "daily") {
-    return { ...form, scheduleType: "calendar", calendarDaysOfWeek: [] };
-  }
-  if (cadence === "weekly") {
-    const selected = normalizeCalendarDays(form.calendarDaysOfWeek);
-    return {
-      ...form,
-      scheduleType: "calendar",
-      calendarDaysOfWeek:
-        selected.length > 0 && selected.length < CALENDAR_DAY_ORDER.length ? selected : ["MONDAY"],
-    };
-  }
-  return {
-    ...form,
-    scheduleType: "interval",
-    intervalMinutes: form.scheduleType === "interval" ? form.intervalMinutes : 30,
-  };
-}
-
-/**
- * Whole form state in, one spec out. Deliberately not a positional argument
- * list: the calendar branch quietly lost `daysOfWeek` while the caller kept
- * passing the same five values, and every field a schedule carries has to be
- * visible here for that to stay impossible.
- */
-export function scheduleFromFormState(form: ScheduledTaskFormState): ScheduledTaskScheduleSpec {
-  if (form.scheduleType === "interval") {
-    return {
-      type: "interval",
-      everySeconds: Math.max(60, Math.round(form.intervalMinutes * 60)),
-    };
-  }
-  if (form.scheduleType === "calendar") {
-    const [hourRaw, minuteRaw] = form.calendarTime.split(":");
-    const daysOfWeek = normalizeCalendarDays(form.calendarDaysOfWeek);
-    return {
-      type: "calendar",
-      timeZone: form.timeZone,
-      hour: Number(hourRaw ?? 9),
-      minute: Number(minuteRaw ?? 0),
-      // Omitted rather than sent empty: the contract requires at least one day
-      // when the field is present, and no filter is exactly "every day".
-      ...(daysOfWeek.length > 0 ? { daysOfWeek } : {}),
-    };
-  }
-  return {
-    type: "once",
-    runAt: new Date(form.runAt).toISOString(),
-    timeZone: form.timeZone,
-  };
 }
 
 export function agentConfigFromFormState(

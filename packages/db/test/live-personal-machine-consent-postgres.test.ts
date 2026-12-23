@@ -8,6 +8,7 @@ import postgres from "postgres";
 import { sql } from "drizzle-orm";
 import {
   acceptOrganizationInvitation,
+  appendSessionEventsForTurnAttempt,
   applySessionTurnSettlement,
   armSubscriptionCoreCapacityWait,
   blockSessionWorkBeforeAttemptClaim,
@@ -47,6 +48,7 @@ import {
   withRlsContext,
   type DbClient,
 } from "../src/index";
+import { deadlockCount, raceBehindRowLock } from "./helpers/lock-race";
 
 // This suite must exercise the production posture: a non-superuser migration
 // owner, FORCE RLS, a named schema, and the restricted runtime login.
@@ -496,6 +498,40 @@ async function recover(workspaceId: string, sessionId: string, attemptId: string
 }
 
 describe("live personal machine consent under FORCE RLS", () => {
+  test("an agent moving its streaming turn to another machine does not deadlock with its append", async () => {
+    const { f, other, session, first, grant } = await agentMovedTurn();
+    const before = await deadlockCount(shared.admin);
+    const [moved, appended] = await raceBehindRowLock(shared.admin, {
+      // The move reads this grant after it has locked the turn and attempt.
+      hold: async (holder) =>
+        await holder`
+          select 1 from organization_user_resource_grants where id = ${grant.grantId} for update`,
+      first: async () =>
+        await setActiveSandbox(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          sessionId: session.id,
+          subjectId: f.owner,
+          expectedEpoch: session.activeEpoch + 1,
+          targetSandboxId: other.sandboxId,
+          personalMachineAttempt: { ...first, initiatingHumanSubjectId: f.owner },
+        }),
+      second: async () =>
+        await appendSessionEventsForTurnAttempt(
+          client.db,
+          f.workspaceId,
+          session.id,
+          first.turnId,
+          first.executionGeneration,
+          first.attemptId,
+          [{ type: "agent.message.delta", payload: { text: "streamed delta" } }],
+        ),
+    });
+    expect(await deadlockCount(shared.admin)).toBe(before);
+    expect(moved).toMatchObject({ ok: true, value: { swapped: true } });
+    expect(appended).toMatchObject({ ok: true, value: { accepted: true } });
+  }, 120_000);
+
   test("machine explanation follows chat visibility, not machine discovery or a foreign tenant", async () => {
     const f = await fixture();
     const session = await createSession(client.db, {

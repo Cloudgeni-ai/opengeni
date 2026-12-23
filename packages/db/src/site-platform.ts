@@ -232,19 +232,6 @@ export async function recordSitePlatformUsageInTransaction(
   return toUsage(after!);
 }
 
-/** Record platform usage for one workspace in its own transaction. */
-export async function recordSitePlatformUsage(
-  db: Database,
-  scope: SitePlatformScope,
-  change: SitePlatformUsageChange,
-): Promise<SitePlatformUsageRecord> {
-  return await withRlsContext(
-    db,
-    scope,
-    async (tx) => await recordSitePlatformUsageInTransaction(tx, scope, change),
-  );
-}
-
 /**
  * Count gateway requests of one report once: the usage event keyed by
  * `idempotencyKey` is inserted with the counters, and a replayed report

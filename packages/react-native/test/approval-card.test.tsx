@@ -116,15 +116,22 @@ mock.module("react-native", () => {
     useWindowDimensions: () => ({ width: 390, height: 844 }),
   };
 });
+/** The icon paths drawn since the last reset. */
+const drawnPaths = new Set<string>();
 mock.module("react-native-svg", () => {
   const nothing = () => null;
+  const Svg = (props: { children?: ReactNode }) => createElement("i", null, props.children);
+  const Path = (props: { d?: string }) => {
+    if (props.d) drawnPaths.add(props.d);
+    return null;
+  };
   return {
-    default: nothing,
+    default: Svg,
     Circle: nothing,
     Defs: nothing,
     Line: nothing,
     LinearGradient: nothing,
-    Path: nothing,
+    Path,
     Polyline: nothing,
     Rect: nothing,
     Stop: nothing,
@@ -153,6 +160,7 @@ mock.module("react-native-reanimated", () => ({
 
 registerDom();
 
+const { iconNodes } = await import("../src/timeline/icon-nodes.generated");
 const { ApprovalStrip } = await import("../src/timeline/decisions");
 
 let mounted: RenderedComponent | null = null;
@@ -282,6 +290,27 @@ describe("the standard approval card on React Native", () => {
     expect([...order].sort((left, right) => left - right)).toEqual(order);
     // No warning colour on the buttons: Approve keeps the host's own label.
     expect(button("Archive")).toBeDefined();
+  });
+
+  test("a request that can only be declined has a plain note, not a warning icon", async () => {
+    const paths = (name: keyof typeof iconNodes) =>
+      iconNodes[name].flatMap(([, attrs]) => ("d" in attrs ? [String(attrs.d)] : []));
+    const draws = async (overrides: Partial<ToolActionReview>) => {
+      drawnPaths.clear();
+      mounted = await renderComponent(strip([item("a")], { overrides }));
+      // Only what the loaded review draws.
+      await flush();
+      await mounted.unmount();
+      mounted = null;
+      return (name: keyof typeof iconNodes) => paths(name).every((path) => drawnPaths.has(path));
+    };
+    const consequence = "Nothing is sent or changed.";
+    for (const consequenceKind of ["external", "irreversible"] as const) {
+      const shows = await draws({ consequence, consequenceKind, availableActions: ["reject"] });
+      expect(shows("info")).toBe(true);
+      expect(shows("send")).toBe(false);
+    }
+    expect((await draws({ consequenceKind: "external" }))("send")).toBe(true);
   });
 
   test("Decline and Approve sit side by side, Approve on the trailing side", async () => {

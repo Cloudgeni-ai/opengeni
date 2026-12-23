@@ -558,6 +558,13 @@ export type NoticeItem = {
    * one, that the sandbox is unavailable.
    */
   cardRequired?: true;
+  /**
+   * An internal update (an agent's result, an automation run, a command
+   * result, ...) that this chat could not take in, so its agent never reads
+   * it. `text` keeps the plain sentence; `MessageTimeline` also names the
+   * agent and opens its chat.
+   */
+  refusedUpdate?: MachineInputMember;
   occurredAt: string;
 };
 

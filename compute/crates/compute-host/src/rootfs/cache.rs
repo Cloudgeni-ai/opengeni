@@ -287,6 +287,24 @@ impl Cache {
             .contains(&image)
     }
 
+    /// What the fetch of `image` under way has taken of the disk so far:
+    /// what its staging files have allocated. Nothing without one, nor
+    /// once its file is in place.
+    pub fn fetched(&self, image: ImageId) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+
+        let staging = format!("{image}{FETCHING}");
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&staging))
+            .filter_map(|entry| entry.metadata().ok())
+            .map(|found| found.blocks().saturating_mul(512))
+            .fold(0, u64::saturating_add)
+    }
+
     fn locks(&self, image: ImageId) -> Locks {
         self.locks
             .lock()

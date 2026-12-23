@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import type { ToolActionReview } from "@opengeni/sdk";
 import { ApprovalSurface, OpenGeniMessagesProvider } from "../src";
 import type { PendingApproval } from "../src/approvals";
-import { reviewFacts } from "../src/approval-review-model";
+import { approveAllOffered, reviewFacts } from "../src/approval-review-model";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 
 /*
@@ -114,6 +114,50 @@ describe("the standard approval card", () => {
       expect(sent).toEqual(["a"]);
     });
   }
+
+  test("a request that can only be declined has a plain note, not a warning icon", async () => {
+    const kinds = async (overrides: Partial<ToolActionReview>) => {
+      mounted = await renderComponent(
+        createElement(ApprovalSurface, {
+          approvals: [item("a")],
+          loadReview: async () => hostReview("a", overrides),
+          onApprove: noDecision,
+          onReject: noDecision,
+        }),
+      );
+      await settle();
+      const kind = root()
+        .querySelector("[data-og-review-consequence]")
+        ?.getAttribute("data-og-review-consequence");
+      await mounted.unmount();
+      mounted = null;
+      return kind;
+    };
+    for (const consequenceKind of ["external", "irreversible"] as const) {
+      const consequence = "Nothing is sent or changed.";
+      expect(await kinds({ consequence, consequenceKind, availableActions: ["reject"] })).toBe(
+        "note",
+      );
+      expect(await kinds({ consequenceKind })).toBe(consequenceKind);
+      // The account's owner can still approve it, so what it does stays true.
+      expect(
+        await kinds({
+          consequenceKind,
+          availableActions: ["reject"],
+          approvedBy: "account_owner",
+        }),
+      ).toBe(consequenceKind);
+    }
+    // The kind itself is kept: such an action still counts against Approve all.
+    expect(
+      approveAllOffered([
+        {
+          kind: "review",
+          review: hostReview("a", { consequenceKind: "external", availableActions: ["reject"] }),
+        },
+      ]),
+    ).toBe(false);
+  });
 
   test("the six-field summary still opens the full details when available", async () => {
     const opened: string[] = [];

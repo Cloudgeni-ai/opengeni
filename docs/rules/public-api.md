@@ -1,0 +1,8 @@
+# Public API: rules
+
+Read this before you change this area. Background: `docs/design/api-compatibility-policy.md`.
+
+## Rules
+
+- **Never break the public API.** Existing customer integrations must keep working across every production update. SDK-reachable `/v1` routes (including every route a published SDK calls), their request/response shapes, session event types, documented behaviour, and SDK/React exports never lose or narrow anything. A major release, changeset or deprecation period does not permit a break: make the change additive (a new optional field whose absence keeps the old behaviour, a new field, route or event type), or add a new version beside the old one with version-specific adapters over shared `packages/core` logic. Only an emergency security fix or a recorded owner approval is an exception. Refresh the surface snapshot with `bun run public-api:refresh`; `bun run check:public-api` and the major-changeset guard in `scripts/ci/changeset-plan.ts` gate CI; record each newly published stable SDK with `bun run public-api:published-refresh`. `x-opengeni-api-contract` only guards stale first-party browser tabs and must never break a bearer (API key) caller. See `docs/design/api-compatibility-policy.md`.
+- **Test pinned customer SDKs against today's server.** `test/integration/sdk-compatibility.integration.ts` runs the committed npm version matrix and current SDK through real HTTP integration paths. Add known customer pins to `test/integration/sdk-compatibility/versions.json`; never drop a failing version to pass CI. A new package major or deprecation period does not retire a hosted API contract. `docs/api-compatibility-testing.md` maps coverage and its integration-tier CI selection.

@@ -45,9 +45,18 @@ export function reviewSampleIcon(
       : "record";
 }
 
+/**
+ * A request that can only be declined does nothing, so its line is a plain
+ * note whatever kind of action it was. One the account's owner decides can
+ * still happen, and keeps its kind. The review's own `consequenceKind` is
+ * untouched: it still keeps the action out of Approve all.
+ */
 export function reviewConsequenceIcon(
-  review: Pick<ToolActionReview, "consequenceKind">,
+  review: Pick<ToolActionReview, "consequenceKind" | "availableActions" | "approvedBy">,
 ): ReviewConsequenceIcon {
+  const declineOnly =
+    review.availableActions.includes("reject") && !review.availableActions.includes("approve");
+  if (declineOnly && review.approvedBy !== "account_owner") return "note";
   return review.consequenceKind ?? "note";
 }
 

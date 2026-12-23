@@ -6,7 +6,13 @@ import type {
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { effectiveCapabilityOwnerSql } from "../capability-components";
-import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
+import {
+  type Database,
+  rawRows,
+  withRlsContext,
+  withWorkspaceRls,
+  readInWorkspace,
+} from "../database";
 import { decryptEnvironmentValue } from "../environment-crypto";
 import {
   type OrganizationConnectorRow,
@@ -129,7 +135,7 @@ async function listEnabledMcpCapabilityRows(
   only?: { capabilityIds: readonly string[]; serverIds: readonly string[] },
 ): Promise<EnabledMcpCapabilityRow[]> {
   if (only && only.capabilityIds.length === 0 && only.serverIds.length === 0) return [];
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const rows = await scopedDb
       .select({
         item: schema.capabilityCatalogItems,

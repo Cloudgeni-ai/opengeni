@@ -294,7 +294,9 @@ same two failure modes for any future kind: the outbox reaper dead-letters one
 unparseable row (`status = failed`, bounded `last_error`) and keeps delivering
 the rest, and the claim path marks a pending row whose kind or payload it
 cannot parse `failed` with a visible `system.update.cancelled{reason:
-"unrecognized_kind"}` instead of throwing.
+"unrecognized_kind"}` instead of throwing. A row the claim can parse but can
+never admit is dropped the same way with `reason: "admission_refused"` (see
+[run-lifecycle.md](run-lifecycle.md)).
 
 Those hardened images drop, rather than defer, a row they cannot parse, so a
 release that changes what a gated notice looks like still enables the flag

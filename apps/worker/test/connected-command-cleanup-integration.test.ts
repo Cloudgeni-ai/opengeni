@@ -768,6 +768,85 @@ test("output whose runner was retired settles once instead of retrying forever",
   await parkSession(fixture.identity.sessionId);
 });
 
+/** Finished commands of one Connected Machine runner whose output was never
+ * captured, all due now, and a bus whose requests to that runner reach no
+ * responder, as NATS reports it for a connection nobody holds. */
+async function outputsWithoutResponder(count: number) {
+  const sessionId = await seed(count);
+  const commands = await shared.admin`select * from session_background_commands
+    where session_id=${sessionId}`;
+  for (const command of commands) {
+    await settleConnectedMachineSessionBackgroundCommand(client.db, {
+      accountId: command.account_id,
+      workspaceId: command.workspace_id,
+      sessionId,
+      commandId: command.id,
+      controlWorkspaceId: command.control_workspace_id,
+      enrollmentId: command.enrollment_id,
+      connectionInstanceId: command.connection_instance_id,
+      opId: command.op_id,
+      outcome: "exited",
+      exitCode: 0,
+      reason: "op_exit",
+    });
+  }
+  await shared.admin`update session_background_commands set
+    reconcile_after='2000-01-01T00:00:00Z' where session_id=${sessionId}`;
+  let requests = 0;
+  const connection: NatsRequestConnection = {
+    supportsHeaders: true,
+    async request() {
+      requests++;
+      throw Object.assign(new Error("503"), { code: "503" });
+    },
+  };
+  return {
+    sessionId,
+    enrollmentId: commands[0]!.enrollment_id as string,
+    requests: () => requests,
+    // No transport override: the sweep builds its own, as in production.
+    bus: {
+      ...bus,
+      getRequestConnection: async () => connection,
+      getOpStreamConnection: () => opStreamConnectionFor(new InMemoryOpStreamTransport()),
+    } as Parameters<typeof releaseOutput>[3],
+    outcomes: async () =>
+      await shared.admin`select last_reconcile_outcome outcome, count(*)::int n,
+          count(output_unavailable_at)::int unavailable
+        from session_background_commands where session_id=${sessionId}
+        group by 1`,
+  };
+}
+
+test("one sweep settles every output of a replaced runner without waiting for it to reconnect", async () => {
+  // More than one claim batch: waiting out the transport's reconnect window for
+  // each would hold the maintenance pass past its activity timeout.
+  const fixture = await outputsWithoutResponder(45);
+  try {
+    await shared.admin`update enrollments set connection_instance_id='successor' where id=${fixture.enrollmentId}`;
+    await releaseOutput(client.db, settings, observability, fixture.bus);
+    expect([...(await fixture.outcomes())]).toEqual([
+      { outcome: "output_unavailable", n: 45, unavailable: 45 },
+    ]);
+    expect(fixture.requests()).toBe(45);
+  } finally {
+    await parkSession(fixture.sessionId);
+  }
+}, 20_000);
+
+test("one sweep defers the outputs of a silent runner whose connection is still its own", async () => {
+  const fixture = await outputsWithoutResponder(25);
+  try {
+    await releaseOutput(client.db, settings, observability, fixture.bus);
+    expect([...(await fixture.outcomes())]).toEqual([
+      { outcome: "output_retry", n: 25, unavailable: 0 },
+    ]);
+    expect(fixture.requests()).toBe(25);
+  } finally {
+    await parkSession(fixture.sessionId);
+  }
+}, 20_000);
+
 test("offline output is neither due nor claimed until reconnect, without changing custody", async () => {
   for (const captured of [false, true]) {
     const fixture = await terminalOutputFixture();

@@ -77,18 +77,27 @@ const SURFACE_MIX: Record<ResolvedHostTheme, Record<string, number>> = {
   },
 };
 
-/** Secondary text steps that must stay readable on every blended text surface. */
-const SECONDARY_TEXT_TOKENS = [
-  "--og-color-fg-label",
-  "--og-color-fg-muted",
-  "--og-color-fg-subtle",
-] as const;
-/** The blended surfaces text sits on (as checked for the stock palette). */
+/** Percent of the theme's text color in the translucent hover wash (tokens.css). */
+const HOVER_WASH: Record<ResolvedHostTheme, number> = { light: 6, dark: 8 };
+
+/** The surfaces every text step sits on. */
 const TEXT_GROUND_TOKENS = [
   "--og-color-canvas",
   "--og-color-bg",
   "--og-color-surface-1",
   "--og-color-surface-2",
+] as const;
+/**
+ * Raised fills: these two, and the hover wash over any surface above. Subtle
+ * text becomes muted there (the raised surface rule in styles/index.css), so
+ * muted and label have to read on them and subtle does not.
+ */
+const RAISED_GROUND_TOKENS = ["--og-color-surface-3", "--og-color-selection"] as const;
+/** Secondary text steps, and whether each is shown on raised fills. */
+const SECONDARY_TEXT_TOKENS = [
+  ["--og-color-fg-label", true],
+  ["--og-color-fg-muted", true],
+  ["--og-color-fg-subtle", false],
 ] as const;
 /** WCAG AA for normal-size text. */
 const AA_TEXT_CONTRAST = 4.5;
@@ -371,7 +380,9 @@ export function hostSurfaceStyle(
  * background. The stock steps meet 4.5:1 on the stock surfaces; a lighter dark
  * host (or a darker light one) brings the blended surfaces closer to them, so
  * a step that would fall short moves toward the theme's text color just far
- * enough to read again. Steps the host customized are its own choice and stay.
+ * enough to read again. On a mid-grey host not even that color reaches 4.5:1
+ * on every surface; the step then takes it, the most readable one the theme
+ * has. Steps the host customized are its own choice and stay.
  */
 export function hostTextContrastStyle(
   theme: ResolvedHostTheme,
@@ -385,23 +396,27 @@ export function hostTextContrastStyle(
   };
   const fg = read("--og-color-fg");
   if (!fg) return {};
-  const grounds = TEXT_GROUND_TOKENS.map((token) =>
-    mixSrgb(fg, SURFACE_MIX[theme][token] ?? 0, background),
-  );
+  const blend = (token: string) => mixSrgb(fg, SURFACE_MIX[theme][token] ?? 0, background);
+  const grounds = TEXT_GROUND_TOKENS.map(blend);
+  const raisedGrounds = [
+    ...grounds,
+    ...RAISED_GROUND_TOKENS.map(blend),
+    ...grounds.map((ground) => mixSrgb(fg, HOVER_WASH[theme], ground)),
+  ];
   const style: Record<`--${string}`, string> = {};
-  const readable = (color: Pick<Rgba, "r" | "g" | "b">) =>
-    grounds.every((ground) => contrastRatio(color, ground) >= AA_TEXT_CONTRAST);
-  for (const token of SECONDARY_TEXT_TOKENS) {
+  for (const [token, onRaised] of SECONDARY_TEXT_TOKENS) {
     if (token in hostTokens) continue;
     const color = read(token);
-    if (!color || readable(color)) continue;
-    for (let percent = 1; percent <= 100; percent += 1) {
-      const raised = mixSrgb(fg, percent, color);
-      if (readable(raised)) {
-        style[token] = `rgb(${raised.r} ${raised.g} ${raised.b})`;
-        break;
-      }
-    }
+    if (!color) continue;
+    const readable = (ink: Pick<Rgba, "r" | "g" | "b">) =>
+      (onRaised ? raisedGrounds : grounds).every(
+        (ground) => contrastRatio(ink, ground) >= AA_TEXT_CONTRAST,
+      );
+    if (readable(color)) continue;
+    let percent = 1;
+    while (percent < 100 && !readable(mixSrgb(fg, percent, color))) percent += 1;
+    const raised = mixSrgb(fg, percent, color);
+    style[token] = `rgb(${raised.r} ${raised.g} ${raised.b})`;
   }
   return style;
 }

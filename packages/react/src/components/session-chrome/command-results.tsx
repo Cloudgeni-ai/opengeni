@@ -25,7 +25,7 @@ export function CommandResultsRow({
   const t = useOpenGeniText();
   return (
     <li
-      className="group flex items-start gap-1.5 rounded-og-sm px-1.5 py-1 transition-colors hover:bg-[var(--_og-session-chrome-row-hover)]"
+      className="group flex items-start gap-1.5 rounded-og-sm px-1.5 py-1 transition-colors hover:bg-[var(--_og-session-chrome-row-hover)] hover:og-raised"
       data-og-session-chrome-command-results={inputs.length}
     >
       <span className="mt-px shrink-0 rounded-og-md bg-og-status-waiting/12 px-1 py-px text-[10px] font-medium leading-4 text-og-status-waiting">

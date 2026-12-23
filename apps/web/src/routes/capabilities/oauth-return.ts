@@ -224,10 +224,6 @@ export function useOAuthReturns({
     const params = new URLSearchParams(search);
     const outcome = params.get("integration_oauth");
     if (!outcome) return;
-    // Provider-definition API integrations have their own immutable preview/install
-    // continuation. Leave those callback parameters intact for the control
-    // center instead of treating them as a legacy MCP catalog connection.
-    if (params.has("api_integration_definition")) return;
     oauthHandled.current = search;
 
     const itemId = params.get("connect_item");

@@ -20,6 +20,7 @@ import {
   withRlsContext,
   withSessionRlsActorContext,
   withWorkspaceRls,
+  readInWorkspace,
 } from "./database";
 import { privateFileReadable } from "./file-read-authority";
 import * as schema from "./schema";
@@ -81,7 +82,7 @@ export async function getWorkspaceVideoGenerationPolicy(
   db: Database,
   workspaceId: string,
 ): Promise<VideoGenerationPolicyValue> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select()
       .from(schema.workspaceVideoGenerationPolicies)
@@ -379,27 +380,6 @@ export async function markVideoGenerationPrepared(
       .returning();
     return requireRow(updated, "seal video generation references");
   });
-}
-
-/** Final authorization fence. Call only after the accepted function output is durable. */
-export async function markVideoGenerationAccepted(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    operationId: string;
-    requestDigest: string;
-  },
-): Promise<VideoGenerationOperation> {
-  return await mutateOperation(
-    db,
-    input,
-    async (tx, operation) =>
-      await markVideoGenerationAcceptedInTransaction(tx, {
-        workspaceId: input.workspaceId,
-        operation,
-      }),
-  );
 }
 
 /**

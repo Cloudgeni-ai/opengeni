@@ -20,10 +20,6 @@ import { cn } from "../../../lib/cn";
 
 import { useAppContext } from "../../app-context";
 import { desktopBridge, desktopCapability } from "../../lib/desktop";
-import {
-  useComputerUse,
-  type ComputerUseControl,
-} from "../../../components/this-computer/computer-use";
 import { ComputerUseNotice, ComputerUseRow, type ComputerUseOptions } from "./computer-use";
 
 export interface DesktopThisComputer {
@@ -133,23 +129,6 @@ function useContinueAskingAfterRelaunch(computer: UseThisComputerResult): void {
   }, [allowPermissions, status]);
 }
 
-/**
- * The computer-use switch's state and actions for this computer, for any page
- * in the desktop app (e.g. a permissions page around the switch); null
- * outside the desktop app.
- */
-export function useDesktopComputerUse(
-  options: ComputerUseOptions = {},
-): (ComputerUseControl & { machineName: string }) | null {
-  const desktop = useDesktopThisComputer();
-  const control = useComputerUse(desktop?.computer ?? null, {
-    onAllowPermissions: options.onAllowPermissions ?? desktop?.allowPermissions,
-    onSignIn: desktop?.signIn ?? undefined,
-  });
-  if (!desktop || control.state.kind === "hidden") return null;
-  return { ...control, machineName: desktop.computer.status?.machineName ?? "" };
-}
-
 /** Above the account row, only while computer use turns on or needs something. */
 export function DesktopThisComputerOffer({
   className,
@@ -158,16 +137,6 @@ export function DesktopThisComputerOffer({
   const desktop = useDesktopThisComputer();
   if (!desktop) return null;
   return <ComputerUseNotice desktop={desktop} className={className} {...options} />;
-}
-
-/** The computer-use switch as a settings row, e.g. on a permissions page or in a dialog. */
-export function DesktopComputerUseRow({
-  className,
-  ...options
-}: ComputerUseOptions & { className?: string | undefined }) {
-  const desktop = useDesktopThisComputer();
-  if (!desktop) return null;
-  return <ComputerUseRow desktop={desktop} className={className} {...options} />;
 }
 
 /**

@@ -2456,6 +2456,17 @@ repeated. Verification and password reset emails are sent once per request;
 the person asks again. With Resend these notices keep their existing retries,
 which its idempotency key makes safe.
 
+A signed-out password reset or verification email request gets its answer
+before the account is looked up, the same answer and in the same time whether
+or not the account exists and however long the provider takes. The lookup and
+the send then run in the API process after the answer. A rolling restart waits
+for them with what is left of its HTTP drain budget; a crash, or sends still
+running when that budget ends, lose those emails, and the person asks again.
+With 1,000 such sends already running in one API process, a new request gets
+503 `EMAIL_REQUESTS_BUSY` with `Retry-After: 5` instead, decided before the
+lookup. A signed-in verification resend still sends before answering and gets
+the coded delivery errors.
+
 ### Durable invited-user email delivery (0351)
 
 Migration 0351 is rolling and additive. Before inviting users, configure
@@ -3669,7 +3680,7 @@ PRs. First require the exact-head trusted full CI, `PR CI` (which
 `open-version-pr.yml` dispatches on the exact head), current-base source
 admission and release-head retention evidence described above. Also run the
 full relevant VM tests, obtain independent review, and post the genuine exact-head
-evidence comment required by `AGENTS.md`; bot-created PRs have no exemption.
+evidence comment; bot-created PRs have no exemption.
 The existing workflows create/update and validate Version PRs, but do not merge
 them automatically or fabricate that comment. The batcher tests it in a batch of
 its own and lands it as a merge commit; observe the actual landed merge SHA. A
@@ -6842,8 +6853,7 @@ adoption writers remain compatible. New writers stamp the existing accepted
 attempt; terminal commands use that receipt without creating a personal grant.
 Historical managed rows may derive it from their exact retained process, while
 unattributed Connected Machine rows remain service-owned. Deploy the new API and
-worker together to enable command and wait-timeout causal admission; this source
-change does not itself deploy or authorize pre-claim recovery.
+worker together to enable command and wait-timeout causal admission.
 
 ### Connection access policies (migration 0424)
 

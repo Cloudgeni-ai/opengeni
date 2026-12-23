@@ -1,12 +1,8 @@
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
+import { type Database, withRlsContext } from "../database";
 import { measureJsonObjectText } from "../json-object-text-measurement";
-import {
-  fromPostgresLosslessJson,
-  fromPostgresLosslessText,
-  withLosslessContentWriteVersion,
-} from "../lossless-json";
+import { withLosslessContentWriteVersion } from "../lossless-json";
 import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 
 export const APPROVAL_RUN_STATE_MAX_JSON_BYTES = 3 * 1024 * 1024;
@@ -84,26 +80,6 @@ type ApprovalRunStateMeasurement = {
   pendingApprovalItems: number;
 };
 
-function approvalRunStateLimits(
-  overrides: Partial<ApprovalRunStateMaterializationLimits>,
-): ApprovalRunStateMaterializationLimits {
-  const limits = { ...DEFAULT_APPROVAL_RUN_STATE_LIMITS, ...overrides };
-  for (const [name, value] of Object.entries(limits)) {
-    if (!Number.isSafeInteger(value) || value < 1) {
-      throw new Error(`${name} must be a positive safe integer`);
-    }
-  }
-  return limits;
-}
-
-function safeEnvelopeInteger(value: string, label: string): number {
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    throw new Error(`${label} is not a non-negative safe integer: ${String(value)}`);
-  }
-  return parsed;
-}
-
 function approvalRunStateMeasurementViolation(
   measured: ApprovalRunStateMeasurement,
   limits: ApprovalRunStateMaterializationLimits,
@@ -149,14 +125,6 @@ function approvalRunStateMeasurementViolation(
   return null;
 }
 
-function assertApprovalRunStateMeasurement(
-  measured: ApprovalRunStateMeasurement,
-  limits: ApprovalRunStateMaterializationLimits,
-): void {
-  const violation = approvalRunStateMeasurementViolation(measured, limits);
-  if (violation) throw violation;
-}
-
 /**
  * Validate and count RunState text in-process (linear, no decoding). Counts are
  * reported as at most limit + 1, the bounded measurement callers already see.
@@ -176,131 +144,6 @@ function boundedApprovalRunStateTextMeasurement(
     actualNodes: Math.min(measured.nodes, limits.maximumJsonNodes + 1),
     actualProperties: Math.min(measured.properties, limits.maximumJsonProperties + 1),
   };
-}
-
-function approvalRunStateNullableDate(value: Date | string | null): Date | null {
-  if (value === null) return null;
-  const parsed = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    throw new Error("Approval run state has a malformed provider artifact invalidation timestamp");
-  }
-  return parsed;
-}
-
-/**
- * Read the one approval/human-input RunState through a bounded envelope: the
- * database withholds text over the byte bound, and the JSON shape of the rest
- * is measured in one linear pass before anything decodes it.
- * Ordinary turns never call this path; they use canonical history items only.
- */
-export async function getLatestRunState(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  limitOverrides: Partial<ApprovalRunStateMaterializationLimits> = {},
-): Promise<{
-  id: string;
-  turnId: string | null;
-  serializedRunState: string;
-  pendingApprovals: unknown[];
-  providerArtifactInvalidatedAt: Date | null;
-} | null> {
-  const limits = approvalRunStateLimits(limitOverrides);
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await rawRows<{
-      id: string;
-      turn_id: string | null;
-      serialized_run_state: string | null;
-      serialized_run_state_codec_version: number | null;
-      pending_approvals: unknown[] | null;
-      pending_approvals_codec_version: number | null;
-      provider_artifact_invalidated_at: Date | string | null;
-      actual_bytes: string;
-      pending_approval_bytes: string;
-      pending_approval_items: string;
-    }>(
-      scopedDb,
-      sql`
-        with latest as materialized (
-          select id, turn_id, serialized_run_state, serialized_run_state_codec_version,
-                 pending_approvals, pending_approvals_codec_version,
-                 provider_artifact_invalidated_at, state_version, created_at
-          from agent_run_states
-          where workspace_id = ${workspaceId}
-            and session_id = ${sessionId}
-          order by created_at desc, state_version desc
-          limit 1
-        ), measured as materialized (
-          select latest.*,
-                 octet_length(serialized_run_state)::bigint as actual_bytes,
-                 octet_length(pending_approvals::text)::bigint as pending_approval_bytes,
-                 case when jsonb_typeof(pending_approvals) = 'array'
-                   then jsonb_array_length(pending_approvals)::bigint
-                   else ${limits.maximumPendingApprovalItems + 1}::bigint
-                 end as pending_approval_items
-          from latest
-        )
-        select id,
-               turn_id,
-               case
-                 when actual_bytes <= ${limits.maximumJsonBytes}
-                 then serialized_run_state
-                 else null
-               end as serialized_run_state,
-               case
-                 when pending_approval_bytes <= ${limits.maximumPendingApprovalBytes}
-                   and pending_approval_items <= ${limits.maximumPendingApprovalItems}
-                 then pending_approvals
-                 else null
-               end as pending_approvals,
-               serialized_run_state_codec_version,
-               pending_approvals_codec_version,
-               provider_artifact_invalidated_at,
-               actual_bytes::text as actual_bytes,
-               pending_approval_bytes::text as pending_approval_bytes,
-               pending_approval_items::text as pending_approval_items
-        from measured
-      `,
-    );
-    if (!row) return null;
-    // Only text within the byte bound leaves the database. Its JSON shape is
-    // measured here in one linear pass, before anything decodes it.
-    const actualBytes = safeEnvelopeInteger(row.actual_bytes, "approval run-state bytes");
-    assertApprovalRunStateMeasurement(
-      {
-        ...(row.serialized_run_state === null
-          ? { actualBytes, validJsonObject: false, actualNodes: 0, actualProperties: 0 }
-          : boundedApprovalRunStateTextMeasurement(row.serialized_run_state, actualBytes, limits)),
-        pendingApprovalBytes: safeEnvelopeInteger(
-          row.pending_approval_bytes,
-          "pending-approval JSON bytes",
-        ),
-        pendingApprovalItems: safeEnvelopeInteger(
-          row.pending_approval_items,
-          "pending approval items",
-        ),
-      },
-      limits,
-    );
-    if (row.serialized_run_state === null || row.pending_approvals === null) {
-      throw new Error("Approval run-state envelope passed without materialized bounded values");
-    }
-    return {
-      id: row.id,
-      turnId: row.turn_id ?? null,
-      serializedRunState: fromPostgresLosslessText(
-        row.serialized_run_state,
-        row.serialized_run_state_codec_version,
-      ),
-      pendingApprovals: fromPostgresLosslessJson(
-        row.pending_approvals,
-        row.pending_approvals_codec_version,
-      ),
-      providerArtifactInvalidatedAt: approvalRunStateNullableDate(
-        row.provider_artifact_invalidated_at,
-      ),
-    };
-  });
 }
 
 export async function saveRunState(

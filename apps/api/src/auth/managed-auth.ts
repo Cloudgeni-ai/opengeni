@@ -80,6 +80,11 @@ import {
   createManagedAuthEmailThrottleHook,
   MANAGED_AUTH_BETTER_AUTH_RATE_LIMIT_RULES,
 } from "./managed-auth-rate-limits";
+import {
+  deferSignedOutManagedAuthEmail,
+  handleManagedAuthRequest,
+  managedAuthDeferredEmailStandInActive,
+} from "./managed-auth-deferred-email";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
 import { managedAuthSecretOptions } from "./managed-auth-secret-rotation";
 import { managedAppleProviderOptions } from "./apple-sign-in";
@@ -433,6 +438,9 @@ export async function verifyManagedAuthPassword(password: string, hash: string):
 type ManagedAuthPoolObservability = Pick<Observability, "warn" | "incrementCounter">;
 type ManagedAuthObservability = Pick<Observability, "warn" | "incrementCounter" | "info">;
 
+/** Better Auth 1.7's warning when a password reset names no account. */
+export const BETTER_AUTH_RESET_USER_NOT_FOUND = "Reset Password: User not found";
+
 /**
  * Better Auth's console output with every argument projected through
  * `betterAuthLogArguments`, so request bodies, tokens, links and addresses
@@ -446,6 +454,15 @@ export function logBetterAuthMessage(
   ...args: unknown[]
 ): void {
   if (level === "error") recordManagedAuthLoggedFailure(args);
+  // A deferred signed-out reset is answered for an address no account has
+  // (managed-auth-deferred-email.ts); that lookup is not a missing account.
+  if (
+    level === "warn" &&
+    message === BETTER_AUTH_RESET_USER_NOT_FOUND &&
+    managedAuthDeferredEmailStandInActive()
+  ) {
+    return;
+  }
   const line = `${new Date().toISOString()} ${level.toUpperCase()} [Better Auth]: ${betterAuthLogText(String(message))}`;
   const logged = betterAuthLogArguments(args);
   if (level === "error") console.error(line, ...logged);
@@ -715,7 +732,13 @@ export function createManagedAuth(
       before: createManagedAuthEmailThrottleHook(
         db,
         settings.betterAuthSecret ?? MANAGED_AUTH_EMAIL_THROTTLE_FALLBACK_KEY,
-        async ({ path, body, query }) => {
+        async (ctx) => {
+          const { path, body, query } = ctx;
+          // Signed-out reset and resend answer without the account
+          // (managed-auth-deferred-email.ts); nothing else applies to them.
+          if (path === "/request-password-reset" || path === "/send-verification-email") {
+            return await deferSignedOutManagedAuthEmail(ctx);
+          }
           if (path === "/verify-email") {
             refuseChangeEmailVerificationLink((query as { token?: unknown } | undefined)?.token);
             return;
@@ -1050,13 +1073,14 @@ export function createManagedAuth(
             emailVerificationMessage(user.email, url.toString()),
           );
         } catch (error) {
-          // Signed out, Better Auth reaches this send only for an existing
-          // unverified account and passes any error on, while an unknown or
-          // verified address gets `{ status: true }` after the same minimum
-          // time. Answering an undelivered email the same way keeps the
-          // response from telling whether the account exists; the transport
-          // has already logged the failure. Signed in as this account, the
-          // person gets the coded error.
+          // Signed out, this runs in the background replay of a request that
+          // was already answered (managed-auth-deferred-email.ts), so an
+          // undelivered email ends here; the transport has already logged
+          // it. Better Auth would pass the error on, and should a signed-out
+          // request ever reach this inside the request again, answering it
+          // like an unknown address keeps the existence of the account
+          // hidden. Signed in as this account, the person gets the coded
+          // error.
           if (
             error instanceof ManagedAuthEmailUndeliveredError &&
             !(await managedAuthRequestSignedInAs(request, user.id, (headers) =>
@@ -1369,6 +1393,35 @@ export function createManagedAuth(
   }) as ManagedAuth;
   configureManagedUserAdmission(auth, settings.allowedUserEmails);
   configureManagedUserDomainAdmission(auth, settings.allowedUserEmailDomains);
+  // Every HTTP request reaches Better Auth here, so a signed-out reset or
+  // resend can be answered first and replayed in the background.
+  const handleRequest = auth.handler;
+  auth.handler = (request) =>
+    handleManagedAuthRequest(
+      request,
+      handleRequest,
+      async (deferred) => {
+        if (deferred.path === "/request-password-reset") {
+          return await auth.api.requestPasswordReset({
+            body: deferred.body as { email: string; redirectTo?: string },
+            headers: deferred.headers,
+          });
+        }
+        // Signed out, Better Auth holds every resend to 500 ms. Nobody waits
+        // for the replay, so an address with nothing to send ends here
+        // instead of holding an in-flight place for that time.
+        const context = await auth.$context;
+        const found = await context.internalAdapter.findUserByEmail(
+          (deferred.body as { email: string }).email,
+        );
+        if (!found || found.user.emailVerified) return;
+        return await auth.api.sendVerificationEmail({
+          body: deferred.body as { email: string; callbackURL?: string },
+          headers: deferred.headers,
+        });
+      },
+      options.observability,
+    );
   return auth;
 }
 

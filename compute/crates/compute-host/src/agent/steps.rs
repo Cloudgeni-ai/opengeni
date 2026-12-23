@@ -108,7 +108,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 self.filled(host, *filled);
                 self.refill();
             }
-            Event::ImageSized { image, length } => self.image_sized(image, length),
+            Event::ImageSized { image, size } => self.image_sized(image, size),
             Event::ImageFetched { image, result } => self.fetch_ended(image, &result),
             Event::ReliefMeasured(measured) => self.relief_measured(*measured),
             Event::DisksMeasured(measured) => self.disks_measured(*measured),

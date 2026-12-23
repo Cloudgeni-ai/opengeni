@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withAccountRls, type Database } from "./database";
+import { listOrganizationJoinActorCandidates } from "./organization-auto-join";
 import { listSelfOrganizationMemberships } from "./organization-membership-lifecycle";
 
 /**
@@ -316,6 +317,9 @@ export async function recordEntraSsoJoinActor(
   await db.execute(sql`update entra_sso_connections set updated_by_subject_id = ${subjectId}
     where account_id = ${accountId}::uuid`);
 }
+
+/** @deprecated Use {@link listOrganizationJoinActorCandidates}. */
+export const listEntraSsoJoinActorCandidates = listOrganizationJoinActorCandidates;
 
 /** The SSO that covers an email address, if its organization turned SSO on. */
 export type EntraSsoPolicy = {

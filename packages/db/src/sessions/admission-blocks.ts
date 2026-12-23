@@ -18,7 +18,6 @@ import { registerSessionWorkflowWakeInTransaction } from "../session-control/wak
 import { CLAIM_REFUSAL_METADATA_KEY } from "../steer-order";
 import { mapEvent } from "./event-rows";
 import { markSteersRefused, selectQueuedSessionClaimBatch } from "./system-update-batches";
-import { pendingAgentSteerUpdateId } from "./pending-steer";
 
 /**
  * Park only the exact pre-dispatch snapshot; late failures cannot block new work.
@@ -117,8 +116,7 @@ export async function blockSessionWorkBeforeAttemptClaim(
         if (failed.size > 0) {
           const txDb = tx as unknown as Database;
           await markSteersRefused(txDb, workspaceId, [...failed]);
-          const agentSteerId = await pendingAgentSteerUpdateId(txDb, workspaceId, input.sessionId);
-          const { batch } = await selectQueuedSessionClaimBatch(txDb, session, agentSteerId);
+          const { batch, agentSteerId } = await selectQueuedSessionClaimBatch(txDb, session);
           const untried =
             batch.length > 0
               ? batch.some(

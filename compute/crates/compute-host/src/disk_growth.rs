@@ -88,6 +88,64 @@ pub(crate) struct Headroom {
     pub bound: u64,
     /// What it may still take as its guest writes to it.
     pub left: u64,
+    /// The file, as it was just before its extents were read.
+    pub file: Allocated,
+}
+
+/// Which file a disk is, and what it has allocated: one `stat`, which
+/// takes none of the locks reading its extents may wait for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Allocated {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    bytes: u64,
+}
+
+impl Allocated {
+    /// The file at `path`.
+    pub(crate) fn of(path: &Path) -> io::Result<Self> {
+        std::fs::metadata(path).map(|found| Self::from(&found))
+    }
+
+    /// The most a disk may grow by more than when it was `self`, now that
+    /// it is `now`: nothing says so of another file, or one of another
+    /// length.
+    ///
+    /// What a disk may grow by rises only as it gives up blocks it held
+    /// alone, as a guest's trim does, or as another file comes to share
+    /// them, which only the agent does. A block given up is allocated no
+    /// longer; one allocated since is held alone, and so takes as much off
+    /// what the disk may grow by as it hides of what was given up. So the
+    /// fall of what is allocated bounds the rise, whatever the guest wrote
+    /// and freed meanwhile, in whatever order.
+    pub(crate) fn given_up(self, now: Self) -> Option<u64> {
+        ((self.dev, self.ino, self.len) == (now.dev, now.ino, now.len))
+            .then(|| self.bytes.saturating_sub(now.bytes))
+    }
+
+    /// File `ino`, with `bytes` allocated.
+    #[cfg(test)]
+    pub(crate) fn test(ino: u64, bytes: u64) -> Self {
+        Self {
+            dev: 1,
+            ino,
+            len: 100,
+            bytes,
+        }
+    }
+}
+
+impl From<&std::fs::Metadata> for Allocated {
+    fn from(found: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: found.dev(),
+            ino: found.ino(),
+            len: found.len(),
+            bytes: found.blocks().saturating_mul(512),
+        }
+    }
 }
 
 /// What the disk file at `path` may still take as its guest writes to it:
@@ -111,6 +169,7 @@ pub(crate) fn headroom(path: &Path, unit: u64, shares: bool) -> io::Result<Headr
     Ok(Headroom {
         bound,
         left: bound.saturating_sub(held),
+        file: Allocated::from(&metadata),
     })
 }
 
@@ -310,6 +369,36 @@ mod tests {
             freed_by_removing(&dir.path().join("missing"), 4096).unwrap(),
             (0, 0)
         );
+    }
+
+    /// What a file gave up since shows in what it has allocated, whatever
+    /// it took meanwhile; nothing tells so of another file.
+    #[test]
+    fn what_a_disk_gave_up_shows_in_what_it_has_allocated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("disk");
+        std::fs::write(&path, vec![1_u8; 1 << 20]).unwrap();
+        std::fs::File::open(&path).unwrap().sync_all().unwrap();
+        let before = Allocated::of(&path).unwrap();
+        assert_eq!(before.given_up(before), Some(0));
+        let less = Allocated {
+            bytes: before.bytes - 4096,
+            ..before
+        };
+        assert_eq!(before.given_up(less), Some(4096));
+        assert_eq!(less.given_up(before), Some(0), "it only took more");
+        let other = dir.path().join("other");
+        std::fs::write(&other, vec![1_u8; 1 << 20]).unwrap();
+        let other = Allocated::of(&other).unwrap();
+        assert_eq!(before.given_up(other), None, "another file");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(2 << 20)
+            .unwrap();
+        let longer = Allocated::of(&path).unwrap();
+        assert_eq!(before.given_up(longer), None, "another length");
     }
 
     /// Where extents are shared, a copy takes nothing until its guest

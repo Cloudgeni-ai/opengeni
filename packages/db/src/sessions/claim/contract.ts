@@ -8,6 +8,7 @@ import type {
 import type { Database } from "../../database";
 import type { SessionWorkTrigger } from "../system-update-batches";
 import type { SessionTurnForExecution } from "../turns";
+import type { RefusedSystemUpdate } from "../update-refusal";
 
 export type ClaimSessionWorkForAttemptInput = {
   /** Internal worker-build declaration, never request-derived or universally
@@ -76,7 +77,12 @@ export type ClaimSessionWorkForAttemptInput = {
 };
 
 export type ClaimSessionWorkForAttemptResult =
-  | { action: "claimed"; turn: SessionTurnForExecution }
+  | {
+      action: "claimed";
+      turn: SessionTurnForExecution;
+      /** Pending messages this running turn did not take in, dropped for good. */
+      refusedUpdates?: Array<RefusedSystemUpdate & { errorClass: string }>;
+    }
   | {
       action: "unclaimed";
       reason: "gate-closed" | "no-work" | "stale-approval" | "control-pending" | "dispatch-expired";

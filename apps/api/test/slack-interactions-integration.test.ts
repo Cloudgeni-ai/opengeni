@@ -58,7 +58,6 @@ import {
   grantWorkspaceAccess,
   listInboundEvents,
   upsertSlackChannelRoute,
-  saveSlackBotUserLink,
   setWorkspaceAllowance,
   setMemberAllowance,
   settleSessionAttemptInterruptions,
@@ -120,6 +119,7 @@ import {
   openSlackAgentGrant,
   openSlackAgentSubjectId,
 } from "../src/integrations/slack-open-agents";
+import { saveSlackBotUserLink } from "../../../packages/db/test/helpers/slack-rows";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const signingMaterial = ["slack", "interaction", crypto.randomUUID()].join("-");
@@ -2833,6 +2833,13 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       select request_digest,status from slack_bot_post_operations
       where connection_id=${value.connectionId} and operation_id=${before!.message_operation_id}`;
     expect(after).toMatchObject({ request_digest: before!.request_digest, status: "completed" });
+    // The first event is still waiting for its own retry. Run it here, or it comes
+    // due during the next test; the card is already posted, so no second one follows.
+    await shared!.admin`
+      update slack_interaction_inbox set retry_at = null
+      where provider_event_id = ${event.eventId} and status = 'pending'`;
+    expect(await drainAll(value.deps)).toBe(1);
+    expect(value.slack.posts).toHaveLength(1);
     expect(await interactions(value.owner.workspaceId)).toHaveLength(0);
     expect(await interactions(value.routed!.workspaceId)).toHaveLength(0);
   });

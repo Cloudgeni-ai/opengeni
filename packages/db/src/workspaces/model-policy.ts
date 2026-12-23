@@ -1,7 +1,7 @@
 import { type ModelAllowlist, workspaceSettingsAllowCreditModels } from "@opengeni/contracts";
 import { eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withRlsContext, withWorkspaceRls } from "../database";
+import { type Database, withRlsContext, readInWorkspace } from "../database";
 import { workspaceModelAllowlists } from "../workspace-model-allowlists";
 
 /**
@@ -86,7 +86,7 @@ export async function getWorkspaceModelPolicyLayers(
   /** The workspace's credit switch; true unless its setting is explicitly false. */
   allowCreditModels: boolean;
 }> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select({
         workspaceSettings: schema.workspaces.settings,
