@@ -5,25 +5,20 @@ import {
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { GlassView } from "expo-glass-effect";
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ComponentRef,
   type ReactNode,
   type Ref,
 } from "react";
 import {
   ActivityIndicator,
-  Keyboard,
   Platform,
   Pressable,
-  StatusBar,
   Text,
   TextInput,
-  TurboModuleRegistry,
   useWindowDimensions,
   View,
   type ViewProps,
@@ -34,6 +29,7 @@ import Animated, {
   useAnimatedKeyboard,
   useAnimatedStyle,
 } from "react-native-reanimated";
+import { useAndroidKeyboardOverlap, useKeyboardMetrics } from "./android-keyboard";
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
@@ -717,48 +713,23 @@ function AndroidComposerDock({
   onLayout,
   ...viewProps
 }: ComposerDockProps) {
-  // The activity's Reanimated observer can keep an OPEN height after its last
-  // subscriber unmounts. React Native's Keyboard keeps observing the root view.
-  const visible = liftWithKeyboard && keyboardTop !== undefined;
-  const view = useRef<ComponentRef<typeof View>>(null);
-  const [measuredBottom, setMeasuredBottom] = useState<number>();
-  const measure = useCallback(() => {
-    view.current?.measureInWindow((_x, y, width, height) => {
-      if (width > 0 && height > 0) setMeasuredBottom(y + height);
-    });
-  }, []);
-  useLayoutEffect(() => {
-    if (visible) measure();
-  }, [measure, visible, keyboardTop, windowHeight]);
-  // If the host has already resized its container above the keyboard, there
-  // is no overlap to pad. A host can also reserve space below the composer.
-  const expectedBottom = windowHeight - keyboardBottomOffset;
-  const bottom = Math.min(expectedBottom, measuredBottom ?? expectedBottom);
-  const overlap = visible ? bottom - (keyboardTop - androidKeyboardCoordinateOffset()) : 0;
+  const { ref, measure, overlap } = useAndroidKeyboardOverlap({
+    enabled: liftWithKeyboard,
+    keyboardTop,
+    windowHeight,
+    keyboardBottomOffset,
+  });
   return (
     <View
       {...viewProps}
-      ref={view}
+      ref={ref}
       onLayout={(event) => {
-        if (liftWithKeyboard) measure();
+        measure();
         onLayout?.(event);
       }}
       style={[style, { paddingBottom: overlap > 0 ? overlap + 8 : restingBottom }]}
     />
   );
-}
-
-function androidKeyboardCoordinateOffset(): number {
-  // Keyboard.screenY is screen-relative. On RN 0.86+ measureInWindow uses
-  // the same origin in edge-to-edge activities; earlier RN versions and
-  // non-edge-to-edge activities subtract the top system inset.
-  const version = Platform.constants.reactNativeVersion;
-  const deviceInfo = TurboModuleRegistry.get("DeviceInfo");
-  const constants = deviceInfo?.getConstants?.() as { readonly isEdgeToEdge?: boolean } | undefined;
-  if ((version.major > 0 || version.minor >= 86) && constants?.isEdgeToEdge) {
-    return 0;
-  }
-  return StatusBar.currentHeight ?? 0;
 }
 
 /**
@@ -1391,21 +1362,4 @@ function CallAction({ call, messages }: { call: ComposerCall; messages: NativeTi
       )}
     </Pressable>
   );
-}
-
-function subscribeToKeyboardMetrics(onChange: () => void) {
-  const shown = Keyboard.addListener("keyboardDidShow", onChange);
-  const hidden = Keyboard.addListener("keyboardDidHide", onChange);
-  return () => {
-    shown.remove();
-    hidden.remove();
-  };
-}
-
-const getKeyboardMetrics = () => Keyboard.metrics();
-
-function useKeyboardMetrics() {
-  // Read the same snapshot before and after subscribing so a keyboard hide
-  // between rendering and subscription cannot leave the composer lifted.
-  return useSyncExternalStore(subscribeToKeyboardMetrics, getKeyboardMetrics);
 }

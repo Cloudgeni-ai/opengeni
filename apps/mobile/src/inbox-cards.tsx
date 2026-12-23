@@ -14,7 +14,7 @@ import { createWebMarkdownRenderer } from "@opengeni/react-native/timeline/markd
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard } from "@opengeni/sdk";
 import * as Haptics from "expo-haptics";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useIsFocused, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -44,6 +44,7 @@ export function InboxCards(props: { store: DecisionStackStore; stack: DecisionSt
   const theme = useNativeTimelineTheme();
   const insets = useSafeAreaInsets();
   const { account, client, workspaceId } = useAccount();
+  const focused = useIsFocused();
 
   // A tapped notification names its card: bring it on screen once it is read.
   const { card: asked } = useLocalSearchParams<{ card?: string }>();
@@ -100,6 +101,7 @@ export function InboxCards(props: { store: DecisionStackStore; stack: DecisionSt
         leading={<ChatsMenuButton />}
         above={<MoreInInbox />}
         keyboardBottomOffset={tabBarHeight(insets.bottom)}
+        focused={focused}
         onFeedback={(event) => void FEEDBACK[event]().catch(() => undefined)}
       />
     </View>

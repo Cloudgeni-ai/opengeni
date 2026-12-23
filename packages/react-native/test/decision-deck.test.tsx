@@ -39,12 +39,18 @@ type HostProps = {
   accessibilityLabel?: string;
   accessibilityRole?: string;
   accessibilityElementsHidden?: boolean;
+  style?: unknown;
 };
 
 /** The gesture of each card on screen, by the element around it. */
 const pans = new WeakMap<Element, Pan>();
 /** What typing in the field on screen calls. */
 let typed: ((text: string) => void) | undefined;
+const bottomPadding = (style: unknown): number | undefined =>
+  [style]
+    .flat(3)
+    .map((each) => (each as { paddingBottom?: number } | null)?.paddingBottom)
+    .findLast((each) => each !== undefined);
 function host(tag: string) {
   return function Host(props: HostProps) {
     return createElement(
@@ -53,12 +59,32 @@ function host(tag: string) {
         "aria-label": props.accessibilityLabel,
         "data-role": props.accessibilityRole,
         "aria-hidden": props.accessibilityElementsHidden ? "true" : undefined,
+        "data-bottom": bottomPadding(props.style),
       },
       props.children,
     );
   };
 }
 const announced: string[] = [];
+/** The phone under the deck; every test starts on an iPhone with the keyboard down. */
+let platform: "ios" | "android" = "ios";
+const WINDOW = { width: 390, height: 844 };
+let keyboard: { screenY: number; height: number } | undefined;
+const keyboardListeners = new Set<() => void>();
+const backs: (() => boolean)[] = [];
+/** Android's Back button: true when something on the screen took it. */
+const pressBack = async () => {
+  let taken = false;
+  await actRun(() => {
+    taken = backs.at(-1)?.() ?? false;
+  });
+  return taken;
+};
+const setKeyboard = (shown: typeof keyboard) =>
+  actRun(() => {
+    keyboard = shown;
+    for (const each of keyboardListeners) each();
+  });
 
 mock.module("react-native", () => {
   function Pressable(props: {
@@ -112,20 +138,40 @@ mock.module("react-native", () => {
       timing: () => ({ start: () => {} }),
     },
     AppState: { addEventListener: () => none, currentState: "active" },
-    BackHandler: { addEventListener: () => none },
+    BackHandler: {
+      addEventListener: (_name: string, onBack: () => boolean) => {
+        backs.push(onBack);
+        return { remove: () => void backs.splice(backs.indexOf(onBack), 1) };
+      },
+    },
     Dimensions: { get: () => ({ width: 390, height: 844 }) },
     Easing: { out: () => (value: number) => value, cubic: (value: number) => value },
     FlatList: host("div"),
     Image: host("img"),
-    Keyboard: { dismiss: () => {}, addListener: () => none, metrics: () => undefined },
+    Keyboard: {
+      dismiss: () => {},
+      addListener: (_name: string, onChange: () => void) => {
+        keyboardListeners.add(onChange);
+        return { remove: () => void keyboardListeners.delete(onChange) };
+      },
+      metrics: () => keyboard,
+    },
     KeyboardAvoidingView: host("div"),
     Linking: { openURL: async () => {} },
     Modal: host("div"),
     PixelRatio: { get: () => 3, getFontScale: () => 1, roundToNearestPixel: (n: number) => n },
-    Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
+    Platform: {
+      get OS() {
+        return platform;
+      },
+      constants: { reactNativeVersion: { major: 0, minor: 87 } },
+      select: (options: Record<string, unknown>) => options[platform] ?? options.default,
+    },
     Pressable,
     ScrollView: host("div"),
     Share: { share: async () => ({}) },
+    StatusBar: { currentHeight: 24 },
+    TurboModuleRegistry: { get: () => ({ getConstants: () => ({ isEdgeToEdge: true }) }) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
     Text: host("span"),
     TextInput,
@@ -257,6 +303,8 @@ const SILENT = {
 
 let mounted: RenderedComponent;
 let fixture: DecisionCardsFixture;
+let voice: Partial<Record<keyof typeof SILENT, unknown>>;
+let focused: boolean;
 let storage: Map<string, string>;
 const opened: string[] = [];
 
@@ -269,7 +317,8 @@ function Deck() {
     subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
     markdownFor: () => (text: string) => text,
     onOpenChat: (card: { id: string }) => void opened.push(card.id),
-    useVoice: () => SILENT,
+    useVoice: () => ({ ...SILENT, ...voice }),
+    focused,
   } as never);
 }
 async function open(scenario?: Parameters<typeof createDecisionCardsFixture>[0]["scenario"]) {
@@ -339,6 +388,10 @@ const drag = async (
 
 beforeEach(() => {
   storage = new Map();
+  platform = "ios";
+  keyboard = undefined;
+  voice = {};
+  focused = true;
   opened.length = 0;
   announced.length = 0;
 });
@@ -459,6 +512,77 @@ describe("the stack of decision cards on a phone", () => {
     expect(fixture.answers).toMatchObject([
       { answer: "words", text: "Merge it, but tell support first" },
     ]);
+  });
+
+  test("on Android, Back closes what is open on the card, one step at a time", async () => {
+    platform = "android";
+    await open();
+    // Nothing is open: Back belongs to the screen.
+    expect(await pressBack()).toBe(false);
+    await tap("Later");
+    await tap("Another day");
+    expect(text()).not.toContain("Bring it back");
+    expect(await pressBack()).toBe(true);
+    expect(text()).toContain("Bring it back");
+    expect(await pressBack()).toBe(true);
+    expect(button("Merge")).toBeDefined();
+    expect(await pressBack()).toBe(false);
+    // What was written stays on the card.
+    await tap("Say what you want");
+    await actRun(() => typed!("After lunch"));
+    expect(await pressBack()).toBe(true);
+    expect(button("Merge")).toBeDefined();
+    await tap("Say what you want");
+    expect(text()).toContain("After lunch");
+    expect(fixture.answers).toHaveLength(0);
+  });
+
+  test("another screen in front keeps Android's Back to itself", async () => {
+    platform = "android";
+    focused = false;
+    await open();
+    await tap("Later");
+    expect(await pressBack()).toBe(false);
+  });
+
+  test("Back stops a recording, but one that couldn't be written down is kept", async () => {
+    platform = "android";
+    const calls: string[] = [];
+    voice = {
+      available: true,
+      status: "recording",
+      cancel: () => void calls.push("cancel"),
+      start: () => void calls.push("start"),
+    };
+    await open();
+    await tap("Speak your answer");
+    calls.length = 0;
+    expect(await pressBack()).toBe(true);
+    expect(calls).toEqual(["cancel"]);
+    await close();
+    calls.length = 0;
+    voice = { ...voice, status: "error", hasSavedRecording: true };
+    await open();
+    await tap("Speak your answer");
+    expect(button("Try again")).toBeDefined();
+    expect(await pressBack()).toBe(true);
+    await tap("Speak your answer");
+    expect(button("Try again")).toBeDefined();
+    // Neither thrown away nor recorded over.
+    expect(calls).toEqual([]);
+  });
+
+  test("the card ends above Android's keyboard while it is up", async () => {
+    platform = "android";
+    await open();
+    // The innermost padded box around every card is the column that holds them.
+    const room = () =>
+      Number(topCard().closest<HTMLElement>("[data-bottom]")?.getAttribute("data-bottom"));
+    expect(room()).toBe(4);
+    await setKeyboard({ screenY: 534, height: 310 });
+    expect(room()).toBe(WINDOW.height - 534 + 8);
+    await setKeyboard(undefined);
+    expect(room()).toBe(4);
   });
 
   test("Later puts the card away without telling the agent anything", async () => {
