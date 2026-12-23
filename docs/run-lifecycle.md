@@ -2234,7 +2234,8 @@ requires an authorized account change; time or a deploy cannot override it.
 
 The chat Archive action needs `sessions:control`, regardless of the chat
 creator, and applies to everyone. It refuses while something keeps the chat live
-on purpose (keep-live, a repeating automation in it, a site sign-in). Otherwise
+on purpose (keep-live unless the request confirms it, a repeating automation in it, a site
+sign-in). Otherwise
 it marks the tree archived at once: new messages, steers and agent sends are
 refused, and machine inputs are settled like input to a cancelled chat. Running
 work is left alone for the ten-second Undo window, so Undo returns the chat

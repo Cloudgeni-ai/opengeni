@@ -156,6 +156,12 @@ export async function requestSessionArchive(
      * refuses while any sub-chat in use is not listed here.
      */
     confirmActiveSubChats?: readonly string[];
+    /**
+     * Chats marked keep-live that the caller chose to archive anyway. The
+     * mark stays stored while Undo is possible and ends when the chat is
+     * stored or restored. Archive refuses while any other one is marked.
+     */
+    confirmKeepLive?: readonly string[];
   },
   now: Date = new Date(),
 ): Promise<SessionArchiveRequest | null> {
@@ -169,6 +175,7 @@ export async function requestSessionArchive(
         const rows = await tx
           .select({
             id: schema.sessions.id,
+            title: schema.sessions.title,
             keepLive: schema.sessions.keepLive,
             imported: schema.sessions.importedArchiveImportId,
             archivedAt: schema.sessions.archivedAt,
@@ -199,8 +206,10 @@ export async function requestSessionArchive(
         }
         const live = rows.filter((row) => row.contentArchiveState === null);
         const blockers: SessionArchiveBlocker[] = [];
+        const confirmedKeepLive = new Set(scope.confirmKeepLive ?? []);
         for (const row of live) {
-          if (row.keepLive) blockers.push({ kind: "keep_live", sessionId: row.id });
+          if (row.keepLive && !confirmedKeepLive.has(row.id))
+            blockers.push({ kind: "keep_live", sessionId: row.id, title: row.title });
           if (row.imported !== null) blockers.push({ kind: "imported", sessionId: row.id });
         }
         const liveIds = live.map((row) => row.id);

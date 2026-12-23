@@ -324,6 +324,7 @@ function inMemoryArchive(
   objects: Map<string, Uint8Array>,
   idleDays = 30,
   warnings: Record<string, unknown>[] = [],
+  maxIdleDays?: number,
 ) {
   return createSessionArchiveActivities(
     async () =>
@@ -336,7 +337,11 @@ function inMemoryArchive(
           warn: (message: string, details: Record<string, unknown>) =>
             void warnings.push({ message, ...details }),
         } as never,
-        settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: idleDays }),
+        settings: testSettings({
+          sessionArchiveEnabled: true,
+          sessionArchiveIdleDays: idleDays,
+          sessionArchiveMaxIdleDays: maxIdleDays,
+        }),
       }) as unknown as ActivityServices,
     {
       upload: async (_storage, key, spool) => {
@@ -369,6 +374,39 @@ async function contentState(sessionId: string) {
 }
 
 describe("idle-session archive worker", () => {
+  test("each workspace's own idle time decides, and a lowered maximum takes effect", async () => {
+    // Every chat has been idle for 40 days.
+    const [standard, shorter, longer] = [
+      await idleSession(),
+      await idleSession(),
+      await idleSession(),
+    ];
+    const chooseDays = async (scope: { workspaceId: string }, days: number) =>
+      await shared.admin`update workspaces
+        set settings = settings || jsonb_build_object('sessionArchiveIdleDays', ${days}::int)
+        where id = ${scope.workspaceId}`;
+    await chooseDays(shorter, 20);
+    await chooseDays(longer, 90);
+    const states = async () =>
+      await Promise.all(
+        [standard, shorter, longer].map(
+          async (scope) => (await contentState(scope.sessionId)).content_archive_state,
+        ),
+      );
+    const objects = new Map<string, Uint8Array>();
+
+    expect((await inMemoryArchive(objects, 50, [], 365).archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual([null, "archived", null]);
+
+    // The standard shortens: only the workspace that follows it is affected.
+    expect((await inMemoryArchive(objects, 30, [], 365).archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual(["archived", "archived", null]);
+
+    // No maximum set: the standard is the most any workspace gets.
+    expect((await inMemoryArchive(objects, 30).archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual(["archived", "archived", "archived"]);
+  });
+
   /**
    * The transcript as the archive wrote it before making it from the bundle's
    * rows (a second read of every kept event, 500 at a time), decompressed.
@@ -1111,6 +1149,7 @@ describe("restoring an archived chat from long-term storage", () => {
 
     const candidates = await listSessionArchiveCandidates(client.db, {
       idleSeconds: 14 * 24 * 60 * 60,
+      maxIdleSeconds: 14 * 24 * 60 * 60,
       limit: 100,
     });
     expect(candidates.map(({ sessionId }) => sessionId)).toContain(commandOnly.sessionId);

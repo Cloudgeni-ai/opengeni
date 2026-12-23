@@ -122,7 +122,8 @@ export async function unarchiveSession(
         if (live.length > 0) {
           await tx
             .update(schema.sessions)
-            .set({ archivedAt: null, archiveRequestedBy: null })
+            // Past Undo, the Archive has ended the chat's keep-live mark.
+            .set({ archivedAt: null, archiveRequestedBy: null, keepLive: false })
             .where(
               and(
                 eq(schema.sessions.workspaceId, scope.workspaceId),

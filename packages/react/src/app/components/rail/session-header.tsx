@@ -1,5 +1,9 @@
 import { useOptionalAppContext } from "../../app-context";
-import { archiveActionLabel } from "../../lib/archive-session";
+import {
+  archiveActionLabel,
+  NEVER_ARCHIVE_LABEL,
+  neverArchivedAutomatically,
+} from "../../lib/archive-session";
 import { useWaitingOnLabel } from "../../lib/waiting-on";
 // The session header bar — the slim canvas top strip's contents on a session
 // route. Split out of the session shell as a PURE, presentational component: it takes
@@ -36,6 +40,7 @@ import {
 import { SessionAgentChip } from "../agents/session-agent-chip";
 import {
   ArchiveIcon,
+  ArchiveXIcon,
   BellIcon,
   BellOffIcon,
   BotIcon,
@@ -97,6 +102,7 @@ import {
 import { copyTitle } from "../../lib/copy-link";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -371,6 +377,7 @@ export function SessionHeader({
     session.parentSessionId === null &&
     !session.archived &&
     (context ? archiveActionLabel(context, session) !== null : true);
+  const neverArchived = context !== null && neverArchivedAutomatically(context, session);
   // An archived chat cannot be pinned.
   const canPin = !session.archived;
   const [grantAdminOpen, setGrantAdminOpen] = useState(false);
@@ -403,6 +410,7 @@ export function SessionHeader({
     action();
   };
   const chatOps = useChatOperations();
+  const neverArchive = chatOps.neverArchive?.(session) ?? null;
   const findKeys = useActionShortcut("chat.find");
   const copyLinkKeys = useActionShortcut("chat.copyLink");
   const pinKeys = useActionShortcut("chat.pin");
@@ -456,6 +464,8 @@ export function SessionHeader({
           return agent !== null;
         case "accessKey":
           return keyAuthRequired;
+        case "neverArchive":
+          return neverArchived;
         default:
           return true;
       }
@@ -680,6 +690,19 @@ export function SessionHeader({
               className="flex min-w-6 shrink-[100000] items-center pointer-coarse:min-w-11"
             >
               <AutomationWaitChip session={session} onOpen={onOpenAutomations} />
+            </span>
+          ) : null}
+          {/* With no room for it, the "…" menu's check mark says the same. */}
+          {neverArchived && !inMenu("neverArchive") ? (
+            <span
+              ref={part("neverArchive")}
+              data-session-never-archive=""
+              role="img"
+              aria-label="Never archived automatically"
+              title="Never archived automatically"
+              className="flex shrink-0 items-center text-og-fg-subtle"
+            >
+              <ArchiveXIcon className="size-3.5" aria-hidden />
             </span>
           ) : null}
         </div>
@@ -1137,20 +1160,27 @@ export function SessionHeader({
                 Give full access…
               </DropdownMenuItem>
             ) : null}
+            {canArchive || neverArchive !== null ? <DropdownMenuSeparator /> : null}
             {canArchive ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  aria-keyshortcuts={archiveKeys?.ariaKeys}
-                  onSelect={() => void onArchive?.(session, true)}
-                >
-                  <ArchiveIcon />
-                  Archive
-                  {archiveKeys ? (
-                    <DropdownMenuShortcut>{archiveKeys.label}</DropdownMenuShortcut>
-                  ) : null}
-                </DropdownMenuItem>
-              </>
+              <DropdownMenuItem
+                aria-keyshortcuts={archiveKeys?.ariaKeys}
+                onSelect={() => void onArchive?.(session, true)}
+              >
+                <ArchiveIcon />
+                Archive
+                {archiveKeys ? (
+                  <DropdownMenuShortcut>{archiveKeys.label}</DropdownMenuShortcut>
+                ) : null}
+              </DropdownMenuItem>
+            ) : null}
+            {neverArchive !== null ? (
+              <DropdownMenuCheckboxItem
+                checked={neverArchive}
+                onCheckedChange={(next) => void chatOps.setNeverArchive?.(session, next === true)}
+              >
+                <ArchiveXIcon />
+                {NEVER_ARCHIVE_LABEL}
+              </DropdownMenuCheckboxItem>
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>

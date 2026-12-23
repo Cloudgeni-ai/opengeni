@@ -29,6 +29,7 @@ export {
   paidHostedToolsChargeCredits,
   agentConfigDeploymentPolicy,
   codeSearchDeploymentPolicy,
+  sessionArchiveMaxIdleDays,
 } from "./deployment-policies";
 export {
   SMTP_DELIVERY_ENV_NAMES,
