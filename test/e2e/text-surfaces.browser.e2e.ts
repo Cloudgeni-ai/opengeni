@@ -64,7 +64,10 @@ describe("text on raised surfaces", () => {
       reducedMotion: "reduce",
     });
     await page.goto(`${baseUrl}/text-surfaces.html?${query}`);
-    await page.getByText("Water the office plants").waitFor();
+    await page
+      .getByText(/^(Water the office plants|Cancelled)$/)
+      .first()
+      .waitFor();
     return page;
   }
 
@@ -140,6 +143,28 @@ describe("text on raised surfaces", () => {
         for (let step = 0; step < 3; step += 1) {
           await page.keyboard.press("ArrowDown");
           expectReadable(await read(page), `menu, ${step + 1} down`);
+        }
+      } finally {
+        await page.close();
+      }
+    }, 60_000);
+  }
+
+  // Text on a wash of a tone, whose own colour eats into the contrast.
+  for (const theme of ["dark", "light"]) {
+    test(`${theme}: text on a tinted fill`, async () => {
+      const page = await open(`theme=${theme}&tinted=1`);
+      try {
+        const rest = await read(page);
+        expect(rest.filter(({ text }) => text === "12")).toHaveLength(3);
+        expectReadable(rest, "at rest");
+        for (const label of [/Open/, /Run/]) {
+          const targets = await page.locator("button").filter({ hasText: label }).all();
+          expect(targets).toHaveLength(3);
+          for (const target of targets) {
+            await target.hover();
+            expectReadable(await read(page), `hovering ${label}`);
+          }
         }
       } finally {
         await page.close();

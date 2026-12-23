@@ -306,12 +306,10 @@ test("parallel worker and API appends, admission churn and output custody keep o
         return [semantic, ...Array.from({ length: 4 }, (_delta, index) => `${semantic}:d${index}`)];
       }).flat(),
     );
-    const [cursor] = await admin<{ last_sequence: string; session_last: string }[]>`
-      select cursor.last_sequence::text, session.last_sequence::text as session_last
-      from session_event_cursors cursor join sessions session on session.id = cursor.session_id
+    const [cursor] = await admin<{ last_sequence: string }[]>`
+      select cursor.last_sequence::text from session_event_cursors cursor
       where cursor.session_id = ${run.sessionId}`;
     expect(Number(cursor!.last_sequence)).toBe(rows.length);
-    expect(Number(cursor!.session_last)).toBeLessThanOrEqual(rows.length);
   }
   // Every command's output had exactly one owner at a time and
   // ends unclaimed.

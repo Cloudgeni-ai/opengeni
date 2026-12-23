@@ -64,6 +64,21 @@ export function publicationAnswer(publication: SitePublication) {
   };
 }
 
+const appPublicationGetInput = { siteId: SiteIdInput };
+
+const appPublicationUpdateInput = contractToolInput(
+  z4.object({ siteId: SiteIdInput, ...UpsertSitePublicationRequest.shape }),
+);
+
+const appPublicationApplyFixInput = contractToolInput(
+  z4.object({ siteId: SiteIdInput, fix: SitePublishWarningFix }),
+);
+
+const appHostnameCheckInput = {
+  label: z4.string().min(1).max(63).describe("Hostname label, e.g. team-crm."),
+  siteId: SiteIdInput.optional().describe("The app that would use it (its own label is free)."),
+};
+
 /**
  * First-party tools for publishing a Site on its own hostname. They act with
  * the agent's own authority: only a Site's managers (its owner, a workspace
@@ -101,7 +116,7 @@ export function registerSitePublicationTools(
     {
       description:
         "Read how an app is published on its own hostname: its URL, access (members, invited, public), status, embedded agent, limits, open abuse reports, usage and readiness warnings (what won't work for its audience, each with a suggestion and an optional safe fix). Returns published: false for an app that has never been published. Only the app's managers can use it.",
-      inputSchema: { siteId: SiteIdInput },
+      inputSchema: appPublicationGetInput,
     },
     call(async ({ siteId }: { siteId: string }) => {
       requireSitesDomain(deps.settings);
@@ -124,9 +139,7 @@ export function registerSitePublicationTools(
     {
       description:
         "Publish an app on its own hostname (https://<label>.<sites domain>/), or change its publication. The app must be shared with the workspace. access: members (workspace members sign in), invited (members and invitedEmails), public (anyone; may be off on this deployment). status: \"unpublished\" stops serving it and keeps its hostname. Audience rules: people outside the workspace (invited and public) get only the app's own data (app data, app SQL named queries and the page), never workspace tools or subscription models; for invited or public apps build on app data, app SQL and the page, and set collection guest access and query audiences to match. The answer lists readiness warnings: fix them before sharing (app_publication_apply_fix applies a safe fix). The agent's use by people outside the workspace counts toward the app limit ($10 a month by default); members are never limited. Changing limitProfile or giving the agent workspace tools (agent.tools, for members only) needs a workspace admin; agent.guestTools is retired and ignored. Public puts the app on the internet; make an app public only when the person asked for it.",
-      inputSchema: contractToolInput(
-        z4.object({ siteId: SiteIdInput, ...UpsertSitePublicationRequest.shape }),
-      ),
+      inputSchema: appPublicationUpdateInput,
     },
     call(async ({ siteId, ...rest }: { siteId: string } & Record<string, unknown>) => {
       const request = UpsertSitePublicationRequest.safeParse(rest);
@@ -153,9 +166,7 @@ export function registerSitePublicationTools(
     {
       description:
         "Apply the safe fix of an app publication readiness warning (the warning's fix object): set an app data collection's guest access, or an app SQL named query's audience. Everything else about the collection or query stays as it is. Returns the publication with fresh warnings. Only the app's managers can use it.",
-      inputSchema: contractToolInput(
-        z4.object({ siteId: SiteIdInput, fix: SitePublishWarningFix }),
-      ),
+      inputSchema: appPublicationApplyFixInput,
     },
     call(async ({ siteId, fix }: { siteId: string; fix: unknown }) => {
       requireSitesDomain(deps.settings);
@@ -196,12 +207,7 @@ export function registerSitePublicationTools(
     {
       description:
         "Check whether a hostname label is valid and free for an app (labels are unique across all workspaces; a released label is held for 30 days).",
-      inputSchema: {
-        label: z4.string().min(1).max(63).describe("Hostname label, e.g. team-crm."),
-        siteId: SiteIdInput.optional().describe(
-          "The app that would use it (its own label is free).",
-        ),
-      },
+      inputSchema: appHostnameCheckInput,
     },
     call(async ({ label, siteId }: { label: string; siteId?: string | undefined }) => {
       requireSitesDomain(deps.settings);

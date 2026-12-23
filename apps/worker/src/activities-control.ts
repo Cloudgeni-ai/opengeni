@@ -23,6 +23,7 @@ import { createSessionArchiveActivities } from "./activities/session-archive";
 import { createSessionStorageActivities } from "./activities/session-storage";
 import { createTurnTimingProfileActivities } from "./activities/turn-timing-profiles";
 import type { ActivityDependencies, ControlActivityServices } from "./activities/types";
+import { startOnce } from "./start-once";
 import { createWorkflowWakeActivities } from "./activities/workflow-wake";
 
 function createControlActivityServices(
@@ -66,15 +67,12 @@ export function createControlActivitiesFromServices(
 
 export function createControlActivities(dependencies: ActivityDependencies = {}) {
   const services = createControlActivityServices(dependencies);
-  let documentServicesPromise: Promise<import("@opengeni/documents").DocumentServices> | null =
-    null;
-  const resolveDocumentServices = async () => {
-    documentServicesPromise ??= dependencies.documentServices
-      ? Promise.resolve(dependencies.documentServices)
-      : import("@opengeni/documents").then(async ({ createDocumentServices }) =>
-          createDocumentServices((await services()).settings),
-        );
-    return await documentServicesPromise;
-  };
+  const resolveDocumentServices = startOnce(
+    async (): Promise<import("@opengeni/documents").DocumentServices> => {
+      if (dependencies.documentServices) return dependencies.documentServices;
+      const { createDocumentServices } = await import("@opengeni/documents");
+      return createDocumentServices((await services()).settings);
+    },
+  );
   return createControlActivitiesFromServices(services, resolveDocumentServices);
 }

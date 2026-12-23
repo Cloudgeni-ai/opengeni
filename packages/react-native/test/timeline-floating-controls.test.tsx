@@ -412,17 +412,18 @@ async function render(options: {
   /** A taller leading control, as at the largest text sizes. */
   chipHeight?: number;
   trailing?: ReactNode;
+  events?: SessionEvent[];
 }) {
   promptLayout = undefined;
   laneLayout = undefined;
   scrolledTo.length = 0;
   const View = host("view");
-  const rendered = await renderComponent(
+  const tree = (events: SessionEvent[]) =>
     createElement(
       View,
       { style: { width: SCREEN.width, height: SCREEN.height } },
       createElement(MessageTimeline, {
-        events: conversation(),
+        events,
         contentInsetBottom: COMPOSER + 20,
         overlayInsetBottom: COMPOSER,
         floatingLeading: options.chips
@@ -430,8 +431,8 @@ async function render(options: {
           : null,
         trailing: options.trailing,
       }),
-    ),
-  );
+    );
+  const rendered = await renderComponent(tree(options.events ?? conversation()));
   unmount = rendered.unmount;
   await flush();
   if (options.reading) {
@@ -474,6 +475,14 @@ async function render(options: {
   const button = (label: string) => query(`[data-kind="button"][aria-label="${label}"]`);
   return {
     container: rendered.container,
+    /** Show another event window, laid out `contentHeight` tall. */
+    show: async (events: SessionEvent[], contentHeight: number, promptTop: number) => {
+      await rendered.rerender(tree(events));
+      await act(async () => {
+        promptLayout?.({ nativeEvent: { layout: { y: promptTop, height: 100 } } });
+        scrollProps.onContentSizeChange(SCREEN.width, contentHeight);
+      });
+    },
     scroll: box(query('[data-kind="scroll"]')),
     contentPadding: JSON.parse(content!.getAttribute("data-style")!).paddingBottom as number,
     lane: options.chips ? box(query('[data-testid="timeline-floating-lane"]')) : null,
@@ -697,5 +706,48 @@ describe("phone chat: floating controls", () => {
     // what makes the target whole, and the floating lane still holds it.
     expect(chip.minHeight + 2 * SIGNAL_SHADOW_ROOM_PX).toBeGreaterThanOrEqual(44);
     expect(chip.minHeight + 2 * SIGNAL_SHADOW_ROOM_PX).toBeLessThanOrEqual(FLOATING_LANE_PX);
+  });
+});
+
+describe("phone chat: a new window of history", () => {
+  const exchange = (turn: string, prompt: string, answer: string) => [
+    event("user.message", { text: prompt }, null),
+    event("turn.started", {}, turn),
+    event("agent.message.completed", { messageId: `m-${turn}`, text: answer }, turn),
+    event("turn.completed", {}, turn),
+  ];
+
+  test("a window with nothing of the old one left opens at the latest message", async () => {
+    // Reading back mid-way when the app went to the background; the return
+    // replaced everything that was loaded with the newest messages.
+    const screen = await render({ chips: false, reading: true });
+    const newest = exchange("turn-9", "What changed since?", "Two fixes landed.");
+    await screen.show(newest, 2000, 1600);
+    expect(scrolledTo.length).toBeGreaterThan(0);
+    // The latest question is on screen, near the top of the 500pt viewport.
+    expect(scrolledTo.at(-1)!).toBeGreaterThan(1600 - 500);
+    expect(scrolledTo.at(-1)!).toBeLessThanOrEqual(1600);
+  });
+
+  test("older messages arriving above, or old ones leaving, keep the reader's place", async () => {
+    sequence = 0;
+    const [first, second, third] = [
+      exchange("turn-1", "One", "First."),
+      exchange("turn-2", "Two", "Second."),
+      exchange("turn-3", "Three", "Third."),
+    ];
+    const screen = await render({
+      chips: false,
+      reading: true,
+      events: [...second!, ...third!],
+    });
+    scrolledTo.length = 0;
+    // 400pt of older rows: the offset moves with them and nothing else.
+    await screen.show([...first!, ...second!, ...third!], 3400, 3000);
+    expect(scrolledTo).toEqual([1400]);
+    // The oldest rows leave: the timeline doesn't jump to the latest.
+    scrolledTo.length = 0;
+    await screen.show([...third!], 2600, 2200);
+    expect(scrolledTo).toEqual([]);
   });
 });
