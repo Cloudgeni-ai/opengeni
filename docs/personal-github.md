@@ -443,9 +443,10 @@ bearer is removed from the chat's directory, and the reason is left in its
 place. Git and `gh` for those repositories stop with that reason, the same one
 a [Connected Machine](#git-on-connected-machines) gives, and never use the
 workspace's GitHub app instead. Setup doesn't clone or update them, says so,
-and leaves existing folders alone; other repositories work as usual. Losing
-access during a turn replaces the bearer the same way at the next renewal, and
-getting it back restores it. A turn that starts without access gets it in a
+and leaves existing folders alone, including the person as their commit
+author; other repositories work as usual, also ones attached during the turn.
+Losing access during a turn replaces the bearer the same way at the next
+renewal, and getting it back restores it. A turn that starts without access gets it in a
 later turn. This is decided per credential binding, so all repositories used
 through one connection stop together.
 

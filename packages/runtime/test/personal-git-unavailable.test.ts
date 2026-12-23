@@ -189,6 +189,55 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
     });
   }, 60_000);
 
+  test("commits in the person's folder keep the person as author", async () => {
+    await withBox(async (box) => {
+      const folder = join(box.workspace, "repos/octocat/private");
+      const author = async () => {
+        const result = await box.exec({
+          cmd: `git -C '${folder}' commit -q --allow-empty -m work && git -C '${folder}' log -1 --format='%an <%ae> %cn <%ce>'`,
+        });
+        return result.stdout.trim();
+      };
+      await box.exec({
+        cmd: `git init -q '${folder}' && git -C '${folder}' remote add origin ${PERSONAL_REMOTE} && git -C '${folder}' -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m first`,
+      });
+      const appWithIdentity = {
+        ...appBinding,
+        identity: { name: "app[bot]", email: "bot@example.test" },
+      };
+      const person = "Octo Person <person@example.test> Octo Person <person@example.test>";
+      for (const [resources, other] of [
+        [[personal, app], [appWithIdentity]],
+        [[personal], []],
+      ] as const) {
+        const setup = async (binding: typeof personalBinding | typeof unavailableBinding) =>
+          await runRepositoryCloneHook(box.session, [...resources], {
+            environment: {},
+            gitCredentialBindings: [binding, ...other],
+          });
+        await setup({
+          ...personalBinding,
+          identity: { name: "Octo Person", email: "person@example.test" },
+        } as never);
+        expect(await author()).toBe(person);
+        await setup(unavailableBinding);
+        expect(await author()).toBe(person);
+      }
+    });
+  }, 60_000);
+
+  test("a reason that can't be written still removes the pass and fails the write", async () => {
+    await withBox(async (box) => {
+      await refreshGitCredentialBindingTokenFiles(box.session, [personalBinding]);
+      // A full disk, as the shell sees it.
+      writeFileSync(join(box.workspace, "../realbin/mv"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      await expect(
+        refreshGitCredentialBindingTokenFiles(box.session, [unavailableBinding]),
+      ).rejects.toThrow();
+      expect(existsSync(box.tokenFile)).toBe(false);
+    });
+  }, 60_000);
+
   test("a pass takes the reason's place, and the reason takes the pass's", async () => {
     await withBox(async (box) => {
       await runRepositoryCloneHook(box.session, [personal], {

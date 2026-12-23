@@ -15,14 +15,23 @@ import type { GitCredentialBindingSeed, GitRepositoryIdentity } from "./credenti
  * config for repositories the agent creates itself. A repository whose
  * identity was set by someone else (no `opengeni.managedIdentity` marker) is
  * left alone; a managed identity whose binding no longer carries one is
- * cleared so the box-wide default applies again.
+ * cleared so the box-wide default applies again. A repository whose binding is
+ * unavailable in this turn keeps its identity: a commit in the person's folder
+ * must not get the box-wide default's author.
  */
 export function repositoryIdentityCommandLines(
   resources: Extract<ResourceRef, { kind: "repository" }>[],
   bindings: GitCredentialBindingSeed[],
 ): string[] {
   const identityByBinding = new Map<string, GitRepositoryIdentity>();
+  const unavailableBindings = new Set<string>();
   for (const binding of bindings) {
+    if (binding.unavailable) {
+      unavailableBindings.add(
+        gitCredentialBindingKey(binding.provider, binding.credentialBindingId),
+      );
+      continue;
+    }
     if (binding.identity?.name && binding.identity.email) {
       identityByBinding.set(
         gitCredentialBindingKey(binding.provider, binding.credentialBindingId),
@@ -47,14 +56,18 @@ export function repositoryIdentityCommandLines(
       .join(" ");
   };
   let defaultIsPersonal = true;
+  let keepsIdentity = false;
   for (const resource of resources) {
     if (resource.subpath) continue;
     const provider = gitCredentialProviderForRepository(resource);
     const bindingId = provider ? gitCredentialBindingIdForRepository(resource, provider) : null;
-    const identity =
-      provider && bindingId
-        ? identityByBinding.get(gitCredentialBindingKey(provider, bindingId))
-        : undefined;
+    const bindingKey =
+      provider && bindingId ? gitCredentialBindingKey(provider, bindingId) : undefined;
+    if (bindingKey && unavailableBindings.has(bindingKey)) {
+      keepsIdentity = true;
+      continue;
+    }
+    const identity = bindingKey ? identityByBinding.get(bindingKey) : undefined;
     const target = shellQuote(posixPath.join("/workspace", resourceMountPath(resource)));
     if (identity) {
       calls.push(
@@ -71,7 +84,7 @@ export function repositoryIdentityCommandLines(
       calls.push(`clear_repository_identity ${target} || true`);
     }
   }
-  if (calls.length === 0) return [];
+  if (calls.length === 0 && !keepsIdentity) return [];
   return [
     "repository_identity_root() {",
     '  [ -d "$1" ] || return 1',

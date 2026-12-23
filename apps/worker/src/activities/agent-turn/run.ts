@@ -1169,6 +1169,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             transientExecEnvironment,
             initialGitCredentials,
             startRunGitCredentialsMint,
+            stopGitCredentialRenewal,
             attachGitCredentialRenewal,
             mintGitCredentialsForAttachedRepository,
             prepareCodemodeTokenSeed,
@@ -1356,6 +1357,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             sandboxEnvironment,
             commandFence: () => eventing.toolCancellationFenceRef.current,
             mintGitCredentials: mintGitCredentialsForAttachedRepository,
+            stopGitCredentialRenewal,
             attachGitCredentialRenewal,
             runWorkspaceMutationForSandbox,
             publish: async (event) => {

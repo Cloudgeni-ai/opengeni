@@ -51,9 +51,10 @@ export function gitCredentialTokenWriterCommandLines(
     const lines = [
       binding.unavailable
         ? // No credential in this turn: leave the reason for the credential
-          // helper and the CLI wrappers, and drop an earlier turn's pass. They
-          // read the reason only without a pass, so a later pass wins.
-          `token_file="$git_session_dir/${hash}-token"; printf '%s\\n' ${shellQuote(binding.unavailable)} > "$token_file.tmp.$$" && mv -f "$token_file.tmp.$$" "$token_file-missing"; rm -f "$token_file"`
+          // helper and the CLI wrappers, after dropping an earlier turn's
+          // pass: a reason that can't be written fails the step without one.
+          // They read the reason only without a pass, so a later pass wins.
+          `token_file="$git_session_dir/${hash}-token"; rm -f "$token_file"; printf '%s\\n' ${shellQuote(binding.unavailable)} > "$token_file.tmp.$$"; mv -f "$token_file.tmp.$$" "$token_file-missing"`
         : stagedPath
           ? `write_git_binding_token_file ${shellQuote(hash)} ${shellQuote(stagedPath)}`
           : `write_git_binding_token ${shellQuote(hash)} "\${${seedEnv}:-}"`,

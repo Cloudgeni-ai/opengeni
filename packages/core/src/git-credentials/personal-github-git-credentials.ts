@@ -147,7 +147,7 @@ export function buildPersonalGitHubGitCredentials(
     if (resolution.status !== "authorized") {
       const message = "personal GitHub Git connection authority is no longer current";
       throw ACCESS_GONE_REASONS.has(resolution.reason)
-        ? new PersonalGitHubUnavailableError(message)
+        ? new PersonalGitHubUnavailableError(`${message}: ${resolution.reason}`)
         : new Error(message);
     }
     if (

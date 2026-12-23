@@ -318,6 +318,13 @@ describe("a managed-sandbox turn without the person's GitHub access", () => {
             readFileSync(join(directory, name), "utf8"),
           ]);
       const minted = await prepared.startRunGitCredentialsMint();
+      let loseResponse = false;
+      const exec = session.exec;
+      session.exec = async (args) => {
+        const result = await exec(args);
+        if (loseResponse) throw new Error("the write's response was lost");
+        return result;
+      };
       await prepared.attachGitCredentialRenewal(session as never, minted, {} as never);
       const renew = async () =>
         await Promise.all(
@@ -340,6 +347,22 @@ describe("a managed-sandbox turn without the person's GitHub access", () => {
       await renew();
       // The reason file may stay: it is read only without a pass.
       expect(files()).toContainEqual(["token", "person-pass-3"]);
+
+      // A pass whose write lands but reports an error gives way to the reason too.
+      const gone = [
+        ["token-missing", expect.stringContaining("connection needs to be reconnected")],
+      ];
+      broker.state.error = "personal GitHub Git connection is unavailable";
+      await renew();
+      expect(files()).toEqual(gone);
+      broker.state.error = null;
+      loseResponse = true;
+      await renew();
+      loseResponse = false;
+      expect(files()).toContainEqual(["token", "person-pass-3"]);
+      broker.state.error = "personal GitHub Git connection is unavailable";
+      await renew();
+      expect(files()).toEqual(gone);
     } finally {
       await close();
       rmSync(root, { recursive: true, force: true });
@@ -377,18 +400,26 @@ describe("a managed-sandbox turn without the person's GitHub access", () => {
     }
   });
 
-  test("attaching a repository while the person's access is briefly gone keeps its renewal", async () => {
+  test("attaching another repository while the person's access is briefly gone works, and renewal restores access", async () => {
     const broker = personalBroker();
-    const { prepared, close } = await prepare({
+    const { prepared, context, close } = await prepare({
       resources: [personalRepo],
       personal: broker.credentials,
     });
     try {
-      const before = await prepared.startRunGitCredentialsMint();
+      await prepared.startRunGitCredentialsMint();
       attached = [personalRepo, otherRepo];
       broker.state.error = "personal GitHub Git connection is unavailable";
-      expect(await prepared.mintGitCredentialsForAttachedRepository(otherRepo)).toBeUndefined();
-      expect(await prepared.startRunGitCredentialsMint()).toBe(before!);
+      // Again too: the kept routes survive a second attach.
+      for (let attach = 0; attach < 2; attach += 1) {
+        const minted = await prepared.mintGitCredentialsForAttachedRepository(otherRepo);
+        expect(minted?.bindings.map((binding) => binding.token)).toEqual(["", "app-token"]);
+        const personal = minted!.bindings[0]!;
+        expect(personal.unavailable).toContain("connection needs to be reconnected");
+        expect(personal.transport!.repositories.map((route) => route.brokerUri)).toEqual([ROUTE]);
+        await prepared.attachGitCredentialRenewal({} as never, minted, {} as never);
+        expect(context.renewals.gitCredentialRenewals).toHaveLength(2);
+      }
 
       broker.state.error = null;
       const minted = await prepared.mintGitCredentialsForAttachedRepository(otherRepo);
@@ -402,26 +433,26 @@ describe("a managed-sandbox turn without the person's GitHub access", () => {
   });
 
   test.each([
-    ["connection_status_inactive", true],
-    ["owner_membership_inactive", true],
-    ["grant_status_inactive", true],
-    ["session_authority_epoch_changed", true],
-    ["session_identity_changed", false],
-    ["accepted_snapshot_digest_changed", false],
-    ["accepted_account_binding_changed", false],
-    ["connection_identity_changed", false],
-  ])("a %s denial keeps the turn running: %p", async (reason, survives) => {
+    ["connection_status_inactive", "connection needs to be reconnected"],
+    ["grant_status_inactive", "connection needs to be reconnected"],
+    ["owner_membership_inactive", "access to this workspace changed"],
+    ["session_authority_epoch_changed", "who can use this chat changed"],
+    ["session_identity_changed", null],
+    ["accepted_snapshot_digest_changed", null],
+    ["accepted_account_binding_changed", null],
+    ["connection_identity_changed", null],
+  ])("a %s denial keeps the turn running with the reason: %p", async (reason, shown) => {
     const { prepared, close } = await prepare();
     try {
       delegations = [personalDelegation];
       denial = reason;
       const mint = prepared.startRunGitCredentialsMint();
-      if (survives) {
+      if (shown) {
         const personal = (await mint)!.bindings.find(
           (binding) => binding.credentialBindingId === PERSONAL_BINDING,
         );
         expect(personal?.token).toBe("");
-        expect(personal?.unavailable).toContain("connection needs to be reconnected");
+        expect(personal?.unavailable).toContain(shown);
       } else {
         await expect(mint).rejects.toThrow("connection authority is no longer current");
       }

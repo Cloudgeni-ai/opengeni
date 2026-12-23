@@ -614,29 +614,48 @@ async function prepareRunCredentialsObserved(
     );
     return runGitCredentialsMint;
   };
+  // Bindings this attempt had a pass for. One that is unavailable now keeps its
+  // routes and its renewal, which restores the pass when access comes back.
+  const heldGitBindings = new Set<string>();
+  const heldGitBindingKey = (binding: { provider: string; credentialBindingId: string }): string =>
+    `${binding.provider}\u0000${binding.credentialBindingId}`;
+
+  /** Stop renewal and wait for its writes, before a setup writes other credentials. */
+  const stopGitCredentialRenewal = async (): Promise<void> => {
+    // Listed until stopped, so a turn that ends meanwhile waits for them too.
+    const previous = renewals.gitCredentialRenewals;
+    await Promise.all(previous.map(async (controller) => await controller.stop()));
+    if (renewals.gitCredentialRenewals === previous) renewals.gitCredentialRenewals = [];
+  };
+
   const attachGitCredentialRenewal = async (
     tokenSession: GitCredentialTokenWriterSession,
     initial: MintedRunGitCredentials | undefined,
     initialSandbox?: ResumedTurnSandbox,
+    /** `refreshNow`: the setup may not have written `initial`, so write it all now. */
+    options: { refreshNow?: boolean } = {},
   ): Promise<void> => {
     initial = latestGitCredentials ?? initial;
     if (!initial || initial.bindings.length === 0) return;
-    const previous = renewals.gitCredentialRenewals;
-    renewals.gitCredentialRenewals = [];
-    await Promise.all(previous.map(async (controller) => await controller.stop()));
+    await stopGitCredentialRenewal();
     if (renewals.gitCredentialRenewalClosed) return;
 
-    // An unavailable binding has nothing to renew; the next turn tries again.
-    const renewable = initial.bindings.filter((binding) => !binding.unavailable);
+    // A binding unavailable since the turn started has nothing to renew; the
+    // next turn tries again.
+    const renewable = initial.bindings.filter(
+      (binding) => !binding.unavailable || heldGitBindings.has(heldGitBindingKey(binding)),
+    );
     const controllers = renewable.map((initialBinding) => {
       let pendingBinding: typeof initialBinding | undefined;
-      let writtenUnavailable: string | undefined;
+      let writtenUnavailable = options.refreshNow ? undefined : initialBinding.unavailable;
+      // Without a pass there is no expiry: try again soon.
+      const initialExpiresAt = initialBinding.unavailable
+        ? new Date(0).toISOString()
+        : initialBinding.expiresAt;
       return startGitCredentialRenewalLoop({
         expectedProviders: [initialBinding.provider],
         ...(initialBinding.transport?.kind === "http_broker" ? { expiryLeadMs: 60_000 } : {}),
-        initialExpiresAt: initialBinding.expiresAt
-          ? { [initialBinding.provider]: initialBinding.expiresAt }
-          : {},
+        initialExpiresAt: initialExpiresAt ? { [initialBinding.provider]: initialExpiresAt } : {},
         mint: async () => {
           const binding = await mintRunGitCredentialBinding(
             runSettings,
@@ -675,6 +694,8 @@ async function prepareRunCredentialsObserved(
           if (!targetSandbox) {
             throw new Error("Git credential renewal has no exact sandbox lease target");
           }
+          // A write that reports an error may still have landed.
+          writtenUnavailable = undefined;
           await runWorkspaceMutationForSandbox(
             targetSandbox,
             "gitCredentialRenewal",
@@ -730,6 +751,9 @@ async function prepareRunCredentialsObserved(
       return;
     }
     renewals.gitCredentialRenewals = controllers;
+    if (options.refreshNow) {
+      for (const controller of controllers) void controller.refreshNow();
+    }
   };
 
   /**
@@ -752,21 +776,25 @@ async function prepareRunCredentialsObserved(
         await attachedRepositoryResources(liveSession, resources),
         managedGitCredentialOptions,
       );
-      // Without access to this repository the turn keeps what it has. Also when
-      // an account it had is unavailable just now: replacing that binding would
-      // end its renewal, which restores access as soon as it is back.
+      // Without access to this repository the turn keeps what it has.
       const denied = credentials?.bindings.some(
         (binding) =>
           binding.unavailable &&
-          (binding.transport?.repositories.some((route) => route.repositoryUri === resource.uri) ||
-            held?.bindings.some(
-              (earlier) =>
-                !earlier.unavailable &&
-                earlier.provider === binding.provider &&
-                earlier.credentialBindingId === binding.credentialBindingId,
-            )),
+          binding.transport?.repositories.some((route) => route.repositoryUri === resource.uri),
       );
-      return denied ? undefined : credentials;
+      if (!credentials || denied) return undefined;
+      const bindings = credentials.bindings.map((binding) => {
+        if (!binding.unavailable) return binding;
+        const key = heldGitBindingKey(binding);
+        const earlier = held?.bindings.find((candidate) => heldGitBindingKey(candidate) === key);
+        if (!earlier?.transport || (earlier.unavailable && !heldGitBindings.has(key))) {
+          return binding;
+        }
+        // Its access is gone just now: keep its real routes for the renewal.
+        heldGitBindings.add(key);
+        return { ...binding, transport: earlier.transport };
+      });
+      return { ...credentials, bindings };
     });
     // Nothing minted keeps the credentials this attempt already holds.
     if (!minted) return undefined;
@@ -1155,6 +1183,7 @@ async function prepareRunCredentialsObserved(
     transientExecEnvironment,
     initialGitCredentials,
     startRunGitCredentialsMint,
+    stopGitCredentialRenewal,
     attachGitCredentialRenewal,
     mintGitCredentialsForAttachedRepository,
     prepareCodemodeTokenSeed,

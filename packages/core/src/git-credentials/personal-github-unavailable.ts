@@ -89,6 +89,13 @@ function classifyUnavailable(text: string): [reason: string, link: boolean] {
   ) {
     return ["this repository is no longer one this chat may use as the person", true];
   }
+  // Reconnecting fixes neither of these two.
+  if (/: session_authority_epoch_changed$/u.test(text)) {
+    return ["who can use this chat changed after it was given the person’s access", false];
+  }
+  if (/: owner_membership_inactive$/u.test(text)) {
+    return ["the person’s access to this workspace changed", false];
+  }
   if (/connection is unavailable|connection authority is no longer current/iu.test(text)) {
     return ["the person’s GitHub connection needs to be reconnected", true];
   }
