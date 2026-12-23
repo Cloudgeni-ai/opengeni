@@ -1,0 +1,213 @@
+// One tool call through the API's workspace tool gateway uses one account from
+// start to finish, on real connection rows and the real credential resolver.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import type { Settings } from "@opengeni/config";
+import {
+  accessGrantAuthorizationFromContext,
+  mcpAccountRouteId,
+  type ApiRouteDeps,
+} from "@opengeni/core";
+import {
+  createConnection,
+  createDb,
+  deleteWorkspace,
+  encryptEnvironmentValue,
+  ensureManagedAccessForUser,
+  updateConnection,
+  type DbClient,
+} from "@opengeni/db";
+import { startTestMcpServer } from "@opengeni/testing/mcp";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { testSettings } from "@opengeni/testing/settings";
+import { callWorkspaceToolGateway } from "../src/workspace-tool-gateway/call";
+import { prepareWorkspaceToolGatewayForGrant } from "../src/workspace-tool-gateway/prepare";
+import { invokeWorkspaceToolTarget } from "../src/workspace-tool-target";
+
+const CALENDAR_URL = "https://calendarmcp.googleapis.com/mcp/v1";
+const SCOPES = [
+  "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/calendar.events.freebusy",
+];
+
+let shared: SharedTestDatabase | null = null;
+let client: DbClient | null = null;
+const realFetch = globalThis.fetch;
+
+beforeAll(async () => {
+  shared = await acquireSharedTestDatabase("workspace-tool-gateway-reconnect");
+  if (!shared && process.env.OPENGENI_REQUIRE_REAL_DB === "1")
+    throw new Error("Real PostgreSQL required");
+  if (shared) client = createDb(shared.appUrl, { max: 4 });
+}, 180_000);
+afterAll(async () => {
+  globalThis.fetch = realFetch;
+  await client?.close();
+  await shared?.release();
+}, 180_000);
+
+// A person's connection runs the built-in Calendar tools, which read several
+// pages. A workspace connection runs a remote MCP server, where the tool list
+// and the call are separate requests.
+describe("a reconnect while one tool call is running", () => {
+  for (const route of ["complete", "targeted"] as const)
+    for (const owner of ["workspace", "person"] as const)
+      for (const reconnect of ["another account", "the same account"] as const)
+        test(`${route} gateway, ${owner} connection, ${reconnect}`, async () => {
+          if (!client) return;
+          const db = client.db;
+          const sent: string[] = [];
+          let reconnectOnce: (() => Promise<void>) | undefined;
+          const remote =
+            owner === "workspace"
+              ? startTestMcpServer({
+                  validateAuthorization: async (header) => {
+                    const method = remote!.requests.at(-1)?.jsonRpcMethod;
+                    if (method === "tools/call") sent.push(header ?? "none");
+                    if (method === "tools/list") {
+                      const run = reconnectOnce;
+                      reconnectOnce = undefined;
+                      await run?.();
+                    }
+                    return true;
+                  },
+                })
+              : null;
+          const mcpUrl = remote?.url ?? CALENDAR_URL;
+          const domain = new URL(mcpUrl).hostname;
+          const key = randomBytes(32);
+          const userId = `gateway-reconnect-${crypto.randomUUID()}`;
+          const access = await ensureManagedAccessForUser(db, {
+            userId,
+            email: `${userId}@example.test`,
+            name: "Person",
+          });
+          const grant = access.workspaceGrants[0]!;
+          const authorization = accessGrantAuthorizationFromContext(access, grant);
+          authorization.canonicalManagedHumanSession = true;
+          const subjectId = owner === "person" ? grant.subjectId : null;
+          const credential = (token: string) =>
+            encryptEnvironmentValue(
+              key,
+              JSON.stringify({ access_token: token, token_type: "Bearer", mcp_url: mcpUrl }),
+            );
+          const connection = await createConnection(db, {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId,
+            subjectId,
+            providerDomain: domain,
+            kind: "oauth2",
+            credentialEncrypted: credential("first-token"),
+            grantedScopes: SCOPES,
+            accountIdentityKey: "1".repeat(64),
+            expiresAt: new Date(Date.now() + 3_600_000),
+            metadata: { mcpUrl },
+            createdBySubjectId: grant.subjectId,
+          });
+          reconnectOnce = async () => {
+            await updateConnection(db, {
+              workspaceId: grant.workspaceId,
+              connectionId: connection.id,
+              visibleToSubjectId: grant.subjectId,
+              credentialEncrypted: credential("second-token"),
+              grantedScopes: SCOPES,
+              accountIdentityKey:
+                reconnect === "the same account" ? "1".repeat(64) : "2".repeat(64),
+              updatedBySubjectId: grant.subjectId,
+            });
+          };
+          const settings = testSettings({
+            environmentsEncryptionKey: key.toString("base64"),
+            mcpServers: [
+              {
+                id: "calendar",
+                url: mcpUrl,
+                cacheToolsList: false,
+                connectionRef: {
+                  providerDomain: domain,
+                  kind: "oauth2",
+                  accountSelection: "all_eligible",
+                },
+              },
+            ],
+          }) as Settings;
+          const deps = { db, settings } as ApiRouteDeps;
+          const identity = {
+            serverId: mcpAccountRouteId("calendar", connection.id),
+            toolName: remote ? "search_documents" : "list_calendars",
+          };
+          const toolArguments: Record<string, unknown> = remote ? { query: "test" } : {};
+          globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            if (url.hostname !== "www.googleapis.com") return await realFetch(input, init);
+            if (!url.pathname.endsWith("/calendarList"))
+              return Response.json({ timeZone: "UTC", items: [] });
+            sent.push(new Headers(init?.headers).get("authorization") ?? "none");
+            if (url.searchParams.has("pageToken"))
+              return Response.json({ items: [{ id: "second", summary: "Second page" }] });
+            // The account is reconnected after the first page was read.
+            await reconnectOnce?.();
+            return Response.json({
+              items: [{ id: "first", summary: "First page", primary: true, timeZone: "UTC" }],
+              nextPageToken: "next",
+            });
+          }) as typeof fetch;
+          const call = async () => {
+            if (route === "targeted")
+              return (
+                await invokeWorkspaceToolTarget(
+                  deps,
+                  authorization,
+                  {
+                    identity,
+                    target: { identity },
+                    operationId: crypto.randomUUID(),
+                    arguments: toolArguments,
+                  },
+                  { reauthorize: async () => undefined },
+                )
+              ).result;
+            const prepared = await prepareWorkspaceToolGatewayForGrant(deps, grant, [identity]);
+            try {
+              return (
+                await callWorkspaceToolGateway(
+                  prepared,
+                  grant,
+                  {
+                    catalogDigest: prepared.toolGatewayCatalog.digest,
+                    identity,
+                    arguments: toolArguments,
+                  },
+                  db,
+                )
+              ).result;
+            } finally {
+              await prepared.close();
+            }
+          };
+          try {
+            const outcome = await call().then(
+              (result) => ({ result, failed: result.isError === true }),
+              (error: unknown) => ({ result: String(error), failed: true }),
+            );
+            if (reconnect === "the same account") {
+              expect(outcome.failed).toBe(false);
+              expect(sent).toEqual(
+                remote ? ["Bearer second-token"] : ["Bearer first-token", "Bearer second-token"],
+              );
+              if (!remote) expect(JSON.stringify(outcome.result)).toContain("Second page");
+              return;
+            }
+            // Nothing is sent with the other account, and the first page is
+            // not returned alone.
+            expect(sent).toEqual(remote ? [] : ["Bearer first-token"]);
+            expect(outcome.failed).toBe(true);
+            expect(JSON.stringify(outcome.result)).not.toContain("First page");
+          } finally {
+            globalThis.fetch = realFetch;
+            remote?.close();
+            await deleteWorkspace(db, grant.workspaceId);
+          }
+        }, 60_000);
+});

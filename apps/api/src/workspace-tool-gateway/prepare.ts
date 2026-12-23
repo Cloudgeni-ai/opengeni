@@ -657,11 +657,21 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
   const callerConnectionRequest = (
     input: ResolveConnectionCredentialInput,
   ): ResolveConnectionCredentialInput => {
-    if (input.connectionRef.subjectScope !== "subject") return input;
+    // One gateway request uses one account from start to finish. A connection
+    // keeps its id when a different account is connected to it, so its
+    // generation is what says that the account is still the routed one.
+    const generation = accountBindings.find(
+      (binding) => binding.connectionId === input.connectionRef.connectionId,
+    )?.connectionAuthorityGeneration;
+    const pinned: ResolveConnectionCredentialInput =
+      generation === undefined || input.expectedAuthorityGeneration !== undefined
+        ? input
+        : { ...input, expectedAuthorityGeneration: generation };
+    if (pinned.connectionRef.subjectScope !== "subject") return pinned;
     const home = input.connectionRef.connectionId
       ? ownAccountHomes.get(input.connectionRef.connectionId)
       : undefined;
-    return { ...input, subjectId: grant.subjectId, ...(home ? { workspaceId: home } : {}) };
+    return { ...pinned, subjectId: grant.subjectId, ...(home ? { workspaceId: home } : {}) };
   };
   const resolveConnection = fence
     ? withTargetFenceConnectionAuthorization(nativeResolveConnection, fence, {
