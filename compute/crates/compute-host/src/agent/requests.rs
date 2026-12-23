@@ -787,7 +787,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         if let Some(image) = config.image.filter(|image| !self.rootfs.has(*image)) {
             // Back from a disk reading, the image may have gone meanwhile:
             // the room is checked again, its own hold given back, before
-            // it is held for the fetch.
+            // it is held for the fetch. How long its disk will be is only
+            // known once the store told the image's size; the fetch checks
+            // that before it starts (see [`Self::image_sized`]).
             if let Err(error) = self.room_for(
                 id,
                 self.size(&config, None),

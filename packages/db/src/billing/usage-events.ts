@@ -8,7 +8,7 @@ import {
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, rlsContextForWorkspace, withRlsContext } from "../database";
-import { initiatorColumns } from "../turn-initiator";
+import { usageInitiatorColumns } from "../turn-initiator";
 import { VOICE_TRANSCRIPTION_SOURCE_TYPE } from "../voice-transcription-settlement";
 
 /** The residency claim a side-feature usage event records (never evidence). */
@@ -54,7 +54,7 @@ export async function recordUsageEvent(
     throw new Error("recordUsageEvent: initiatorContext requires initiator");
   }
   const attribution = input.initiator
-    ? initiatorColumns({
+    ? usageInitiatorColumns({
         initiator: input.initiator,
         context: input.initiatorContext ?? {},
       })

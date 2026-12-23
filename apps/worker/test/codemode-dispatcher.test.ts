@@ -38,6 +38,7 @@ import {
   type SessionActivityDatabase,
   persistAttemptToolCatalog,
   submitCodemodeOperation,
+  listTurnCodemodeApprovals,
 } from "@opengeni/db";
 import { appendAndPublishTurnEventsFenced } from "@opengeni/events";
 import { McpAccountParameterChoiceError } from "@opengeni/runtime";
@@ -243,6 +244,7 @@ describe("CodemodeAttemptDispatcher", () => {
         scope,
         caller,
         undefined,
+        () => listTurnCodemodeApprovals(client.db, scope),
         async () => {
           prepared.startDeferredPreparation?.();
           await prepared.ready;
@@ -259,14 +261,22 @@ describe("CodemodeAttemptDispatcher", () => {
   test("first-request recovery joins lazy tool preparation only when stored work must resume", async () => {
     const { scope, environment } = await fixture(async () => "unused");
     const caller = `sandbox:${scope.attemptId}`;
+    const unfinished = () => listTurnCodemodeApprovals(client.db, scope);
     let preparedReads = 0;
     // A lazy MCP server that never finishes connecting must not delay a turn
     // with nothing unfinished in its journal.
     const ordinary = await Promise.race([
-      CodemodeAttemptDispatcher.resumeApproved(client.db, scope, caller, undefined, () => {
-        preparedReads++;
-        return new Promise<never>(() => undefined);
-      }),
+      CodemodeAttemptDispatcher.resumeApproved(
+        client.db,
+        scope,
+        caller,
+        undefined,
+        unfinished,
+        () => {
+          preparedReads++;
+          return new Promise<never>(() => undefined);
+        },
+      ),
       Bun.sleep(5_000).then(() => "timed_out" as const),
     ]);
     expect(ordinary).toEqual([]);
@@ -289,6 +299,7 @@ describe("CodemodeAttemptDispatcher", () => {
       scope,
       caller,
       undefined,
+      unfinished,
       () => new Promise((resolve) => (ready = resolve)),
     );
     expect(await Promise.race([pending, Bun.sleep(200).then(() => "waiting" as const)])).toBe(

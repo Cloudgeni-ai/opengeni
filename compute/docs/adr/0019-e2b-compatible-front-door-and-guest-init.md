@@ -155,7 +155,11 @@ an init system of its own.
   for the host's answer, inside the ten a create may take. A create
   waiting for its image's fetch keeps its first wake's memory and
   processor time booked, so nothing the host takes meanwhile gets its
-  room. An E2B
+  room. The fetch starts only if the create also fits beside the image,
+  with its first files and its first wake at the image's real length, and
+  all of that stays booked while the image comes. A create that does not
+  fit is refused before anything is downloaded, so another host can take
+  it at once. An E2B
   template id names one of these images.
 - **Images that follow releases.** The service can be told the OCI image,
   pinned by digest, that a release's sandboxes of an image name start

@@ -13,11 +13,6 @@ const source = moduleSource("apps/worker/src/activities/agent-turn/tool-environm
 const start = source.indexOf("const canUseChainRead =");
 const end = source.indexOf("const selectedFirstPartyMcpTools", start);
 if (start < 0 || end < 0) throw new Error("Missing startup metadata stage");
-// The stage reads the personal Skill index under this module-level bound.
-const personalSkillBound = /^(?:export )?const PERSONAL_SKILL_MARKDOWN_MAX_BYTES = [^;\n]+;$/mu
-  .exec(source)?.[0]
-  .replace(/^export /u, "");
-if (!personalSkillBound) throw new Error("Missing personal Skill index bound");
 
 type StageOptions = {
   skills: false | "read";
@@ -38,16 +33,25 @@ type StageResult = {
   metadata: unknown[];
   canUseChainRead: Promise<unknown>;
   toolRouterHistoryRead: Promise<unknown>;
+  firstRequestToolsRevisionRead: Promise<unknown>;
 };
+// Every chat records it, whatever its tools.
+const everyChat = "settleSessionFirstRequestToolsRevision";
 const stage = new Function(
   "ports",
   "options",
   `
-  const { requireWorkspace, getWorkspaceVideoGenerationPolicy, listSkillDescriptors,
-    getSessionCanUseChain, sessionHasToolRouterHistory, resolveInitiatingHuman } = ports;
-  ${personalSkillBound}
+  const { videoGenerationPolicy, skillDescriptors, getSessionCanUseChain, toolRouterHistory,
+    settleSessionFirstRequestToolsRevision, resolveInitiatingHuman } = ports;
+  // Started when the turn was claimed (turn-start-reads.ts); the stage takes their answers.
+  const turnStartReads = {
+    videoGenerationPolicy: { take: () => videoGenerationPolicy() },
+    skillDescriptors: { take: () => skillDescriptors() },
+    toolRouterHistory: { take: () => toolRouterHistory() },
+  };
   const db = {};
-  const input = { accountId: "account", workspaceId: "workspace", sessionId: "session" };
+  const input = { accountId: "account", workspaceId: "workspace", sessionId: "session",
+    attemptId: "attempt" };
   const turn = { id: "turn", initiatingHumanSubjectId: "human" };
   const deps = {
     fileAuthoritySubjectId: "human",
@@ -68,9 +72,10 @@ const stage = new Function(
   return (async () => {
     ${source.slice(start, end)}
     return {
-      metadata: [workspaceResult.value, skillConfiguration, sharedSkillDescriptors],
+      metadata: [skillConfiguration, sharedSkillDescriptors],
       canUseChainRead,
       toolRouterHistoryRead,
+      firstRequestToolsRevisionRead,
     };
   })();
 `,
@@ -89,14 +94,14 @@ function deferred() {
   void promise.catch(() => undefined);
   return { promise, resolve, reject };
 }
-const metadataReaders = [
-  "requireWorkspace",
-  "getWorkspaceVideoGenerationPolicy",
-  "listSkillDescriptors",
-];
+const metadataReaders = ["videoGenerationPolicy", "skillDescriptors"];
 // Read once per attempt further down; started here because nothing between
 // this stage and their use writes what they read.
-const earlyReaders = ["getSessionCanUseChain", "sessionHasToolRouterHistory"];
+const earlyReaders = [
+  "getSessionCanUseChain",
+  "toolRouterHistory",
+  "settleSessionFirstRequestToolsRevision",
+];
 const readers = [...metadataReaders, ...earlyReaders];
 // The initiating human is read under the turn's cancellation wait, after this
 // stage. The stage is still handed the reader, so a start here would be seen.
@@ -142,26 +147,19 @@ for (const first of readers.keys()) {
     expect(settled).toBe(false);
     for (const [i, read] of reads.entries()) read.resolve(i);
     const result = await running;
-    expect(result.metadata).toEqual([0, 1, 2]);
-    expect(await result.canUseChainRead).toBe(3);
-    expect(await result.toolRouterHistoryRead).toBe(4);
+    expect(result.metadata).toEqual([0, 1]);
+    expect(await result.canUseChainRead).toBe(2);
+    expect(await result.toolRouterHistoryRead).toBe(3);
+    expect(await result.firstRequestToolsRevisionRead).toBe(4);
     const argsOf = (name: string) => calls.find((call) => call.name === name)!.args;
-    expect(argsOf("requireWorkspace")[1]).toBe("workspace");
-    expect(argsOf("getWorkspaceVideoGenerationPolicy")[1]).toBe("workspace");
-    expect(argsOf("listSkillDescriptors")[1]).toEqual({
-      accountId: "account",
-      workspaceId: "workspace",
-      subjectId: "human",
-    });
-    expect(argsOf("listSkillDescriptors")[2]).toEqual({ personalSkillMarkdownMaxBytes: 8 * 1024 });
     expect(argsOf("getSessionCanUseChain")[1]).toEqual({
       workspaceId: "workspace",
       sessionId: "session",
     });
-    expect(argsOf("sessionHasToolRouterHistory")[1]).toEqual({
-      accountId: "account",
+    expect(argsOf("settleSessionFirstRequestToolsRevision")[1]).toEqual({
       workspaceId: "workspace",
       sessionId: "session",
+      attemptId: "attempt",
     });
   });
 }
@@ -213,8 +211,12 @@ for (const failed of earlyReaders.keys()) {
     for (const read of reads) read.resolve("value");
     // The stage itself succeeds: an earlier step's failure would still win.
     const result = await running;
-    expect(result.metadata).toEqual(["value", "value", "value"]);
-    const early = [result.canUseChainRead, result.toolRouterHistoryRead];
+    expect(result.metadata).toEqual(["value", "value"]);
+    const early = [
+      result.canUseChainRead,
+      result.toolRouterHistoryRead,
+      result.firstRequestToolsRevisionRead,
+    ];
     for (const [i, read] of early.entries()) {
       if (i === failed) await expect(read).rejects.toBe(failure);
       else expect(await read).toBe("value");
@@ -261,7 +263,7 @@ test("a held initiating-human read cannot take the pool's last connection from t
   const result = await running;
   expect(result.metadata).toEqual(metadataReaders);
   expect(await result.canUseChainRead).toBe("getSessionCanUseChain");
-  expect(await result.toolRouterHistoryRead).toBe("sessionHasToolRouterHistory");
+  expect(await result.toolRouterHistoryRead).toBe("toolRouterHistory");
   expect(pool.started).not.toContain(attributionReader);
   // The read starts where it is awaited, and there Stop ends the wait even
   // though it holds the connection and never answers.
@@ -313,15 +315,14 @@ test("scheduled and disabled metadata branches remain absent", async () => {
   );
   expect((await stage(ports, { skills: false, video: false, scheduled: true })).metadata).toEqual([
     null,
-    null,
     [],
   ]);
-  expect(calls).toEqual([]);
+  expect(calls).toEqual([everyChat]);
   calls.length = 0;
   expect((await stage(ports, { skills: "read", video: false, scheduled: false })).metadata).toEqual(
-    [metadataReaders[0], null, metadataReaders[2]],
+    [null, "skillDescriptors"],
   );
-  expect(calls.sort()).toEqual([metadataReaders[0]!, metadataReaders[2]!].sort());
+  expect(calls.sort()).toEqual([everyChat, "skillDescriptors"].sort());
 });
 
 test("a chat without an agent reads no agent chain and no router history", async () => {
@@ -338,7 +339,7 @@ test("a chat without an agent reads no agent chain and no router history", async
   const plain = await stage(ports, { skills: false, video: false, scheduled: true });
   expect(await plain.canUseChainRead).toEqual({ agents: [], setups: [] });
   expect(await plain.toolRouterHistoryRead).toBe(false);
-  expect(calls).toEqual([]);
+  expect(calls).toEqual([everyChat]);
   for (const chained of [
     { agentId: "agent" },
     { child: true },
@@ -354,7 +355,7 @@ test("a chat without an agent reads no agent chain and no router history", async
     });
     expect(await result.canUseChainRead).toBe("getSessionCanUseChain");
     expect(await result.toolRouterHistoryRead).toBe(false);
-    expect(calls).toEqual(["getSessionCanUseChain"]);
+    expect(calls).toEqual(["getSessionCanUseChain", everyChat]);
   }
   calls.length = 0;
   const configured = await stage(ports, {
@@ -364,11 +365,11 @@ test("a chat without an agent reads no agent chain and no router history", async
     agent: true,
   });
   expect(await configured.canUseChainRead).toEqual({ agents: [], setups: [] });
-  expect(await configured.toolRouterHistoryRead).toBe("sessionHasToolRouterHistory");
-  expect(calls).toEqual(["sessionHasToolRouterHistory"]);
+  expect(await configured.toolRouterHistoryRead).toBe("toolRouterHistory");
+  expect(calls).toEqual(["toolRouterHistory", everyChat]);
 });
 
-test("workspace error retains precedence and no independent read escapes the join", async () => {
+test("the first metadata error retains precedence and no independent read escapes the join", async () => {
   const failures = metadataReaders.map((name) => new Error(name));
   await expect(
     stage(
@@ -387,8 +388,15 @@ test("workspace error retains precedence and no independent read escapes the joi
 });
 
 test("each early read is made once and joined where it was read before", () => {
-  for (const name of [...earlyReaders, attributionReader]) {
-    expect(source.match(new RegExp(`\\b${name}\\(`, "g"))).toHaveLength(1);
+  for (const name of [
+    "getSessionCanUseChain\\(",
+    "settleSessionFirstRequestToolsRevision\\(",
+    "resolveInitiatingHuman\\(",
+    "turnStartReads\\.toolRouterHistory\\.take\\(",
+    "turnStartReads\\.videoGenerationPolicy\\.take\\(",
+    "turnStartReads\\.skillDescriptors\\.take\\(",
+  ]) {
+    expect(source.match(new RegExp(`\\b${name}`, "g"))).toHaveLength(1);
   }
   const at = (text: string, from = 0) => {
     const index = source.indexOf(text, from);
@@ -398,10 +406,9 @@ test("each early read is made once and joined where it was read before", () => {
   // The agent chain still follows the title operation read.
   const agentChainJoin = at("const canUseChain = await canUseChainRead;");
   expect(at("await getSessionTitleOperation(")).toBeLessThan(agentChainJoin);
-  // The router fact is still joined before the session's tools revision is recorded.
   const routerJoin = at("const toolRouterInHistory = await toolRouterHistoryRead;");
   expect(agentChainJoin).toBeLessThan(routerJoin);
-  const revision = at("await settleSessionFirstRequestToolsRevision(");
+  const revision = at("const firstRequestToolsRevision = await firstRequestToolsRevisionRead;");
   expect(routerJoin).toBeLessThan(revision);
   // The initiating human is not started early: it is still read, cancellably,
   // after the tools phase starts and before any tool is prepared.
@@ -427,6 +434,6 @@ test("linked authority precedes metadata; catalog history and live video checks 
     agent.indexOf("await ensureSessionTurnContextSnapshots("),
   );
   expect(agent.indexOf("await ensureSessionTurnContextSnapshots(")).toBeLessThan(
-    agent.indexOf("await getExternalLinkTurnAuthorization("),
+    agent.indexOf("await authorizeExternalLinkTurnSnapshot("),
   );
 });

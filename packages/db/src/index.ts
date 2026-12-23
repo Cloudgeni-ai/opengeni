@@ -148,12 +148,9 @@ export {
   acquireSubscriptionOperationLease,
   acquireSubscriptionTurnLease,
   assertSubscriptionTurnLeaseCurrent,
-  assertSubscriptionOperationLeaseCurrent,
   claimSubscriptionCapacityWakeDeliveries,
   listSubscriptionConnectionsForPlacement,
-  listDueSubscriptionCapacityWaiters,
   markSubscriptionCapacityWakeDelivered,
-  observeSubscriptionCapacityWaiterWake,
   readSubscriptionEffectiveSettings,
   readSubscriptionSessionBinding,
   resolveSubscriptionConnectionId,
@@ -162,12 +159,8 @@ export {
   renewSubscriptionOperationLease,
   renewSubscriptionTurnLease,
   retrySubscriptionCapacityWakeDelivery,
-  upsertSubscriptionCapacityWaiter,
-  wakeSubscriptionCapacityWaiter,
   writeSubscriptionSessionBinding,
-  type SubscriptionCapacityWaiter,
   type SubscriptionCapacityWakeDelivery,
-  type DueSubscriptionCapacityWaiter,
   type SubscriptionOperationKind,
   type SubscriptionOperationLease,
   type SubscriptionOperationLeaseIdentity,
@@ -189,12 +182,8 @@ export {
   codexSubscriptionAuthorityV2ForAcceptanceInTransaction,
   persistSubscriptionCodexRefresh,
   withSubscriptionCoreCodexRefreshLock,
-  withSubscriptionCorePlacementWorld,
 } from "./subscription-core-codex-bindings";
-export {
-  getScheduledTaskSubscriptionAuthority,
-  receiverCodexSubscriptionAuthorityV2InTransaction,
-} from "./accepted-subscription-authority";
+export { getScheduledTaskSubscriptionAuthority } from "./accepted-subscription-authority";
 export {
   OrganizationApiKeyChangedError,
   OrganizationApiKeyWorkspaceScopeError,
@@ -272,6 +261,11 @@ export {
   type SubscriptionCoreServingConnection,
 } from "./subscription-core/catalog";
 export { SubscriptionCoreError } from "./subscription-core/errors";
+export {
+  SUBSCRIPTION_MODEL_CATALOG_KNOWN_MODEL_MS,
+  subscriptionModelListNames,
+  subscriptionTurnCatalogEntries,
+} from "./subscription-core/known-model-list";
 export * from "./subscription-usage-pool";
 export * from "./subscription-pool-notices";
 export type { SubscriptionCoreProvider } from "./subscription-core/provider";
@@ -561,7 +555,6 @@ export * from "./session-tool-results";
 export type { SkillSourceReleaseReceipt } from "./skill-source-release";
 export { SkillSourceRemovalAuthorityError } from "./skill-source-release";
 export * from "./memory-slack-delivery";
-export * from "./scoped-knowledge";
 export * from "./company-brain";
 export * from "./company-brain-context-selection";
 export * from "./task-notes";
@@ -704,6 +697,7 @@ export {
   withSiteViewerRlsContext,
   currentSessionRlsActorInitiatingHumanSubjectId,
   withSessionRlsActorContext,
+  withSharedReads,
 } from "./database";
 export { withDatabaseTimingObserver, type DatabaseTimingObservation } from "./database-timing";
 export {
@@ -778,7 +772,6 @@ export {
   type CodexAuthDeps,
   type CodexCredentialCooldownKind,
   type CodexCredentialForRun,
-  type CodexCredentialPlanRecheck,
   type CodexCredentialTokens,
   type CodexRateLimitResetCreditsAccountResult,
   type CodexTokenDeadlineClock,

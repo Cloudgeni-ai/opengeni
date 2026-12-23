@@ -381,7 +381,8 @@ pick a VM.
     it (ext4 maps 340 data blocks per 4 KiB of extent tree), less what the
     disk already holds alone. Until a VM is first measured it books the
     whole bound. The agent measures every sample, after its free-space
-    reading with the concurrent-write allowance from ADR 6: on ext4 every
+    reading with the concurrent-write allowance from ADR 6, and a disk it
+    cannot read in time goes by its latest reading: on ext4 every
     allocated block counts; on XFS, where a disk
     copied from its template or the base image shares their blocks and a
     write to a shared block takes a new one, only blocks the disk holds

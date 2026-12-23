@@ -5,18 +5,22 @@ import {
   getSessionFromCtx,
   requestPasswordReset,
   sendVerificationEmail,
+  signUpEmail,
 } from "better-auth/api";
+import * as z from "zod";
 
 /**
- * Signed-out password reset and verification resend answer without touching
- * the account the address names.
+ * Signed-out password reset, verification resend and email sign-up answer
+ * without touching the account the address names.
  *
- * Both endpoints must not reveal whether an account exists, and their timing
+ * These endpoints must not reveal whether an account exists, and their timing
  * did: Better Auth looks the address up and, only for an account, writes a
  * token and calls the email provider before answering (verification pads
  * that to 500 ms, so a provider slower than that showed; password reset has
- * no padding at all). Tuning a floor can't close that, because the provider
- * can always be slower.
+ * no padding at all). Sign-up did different work for each case: a new address
+ * created the account (with Heedeo scoring) and sent its email, an unverified
+ * one replaced its password and sent a new link, a verified one sent nothing.
+ * Tuning a floor can't close that, because the provider can always be slower.
  *
  * Instead, a signed-out request with a valid body is handed to Better Auth
  * with the address replaced by {@link MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN},
@@ -29,6 +33,12 @@ import {
  * through Better Auth in the background, outside the request, where it looks
  * the account up and sends as before.
  *
+ * A sign-up for the stand-in is refused just before the account would be
+ * created, which Better Auth answers with its generic "check your email"
+ * success; the answer names the real address. Only deployments that require
+ * email verification defer sign-up: elsewhere a sign-up signs the person in
+ * and an existing address is refused openly.
+ *
  * Signed-in verification resends keep running in the request: the person
  * already proved who they are, and they get the coded delivery errors.
  *
@@ -36,10 +46,13 @@ import {
  * (`settleDeferredManagedAuthEmails`); a crash loses the ones running then,
  * which the person sees as an email that never came and can ask for again. A
  * durable queue would instead store addresses for every request, including
- * people who have no account, and reset links at rest.
+ * people who have no account, reset links and sign-up passwords at rest.
  */
 
-export type ManagedAuthDeferredEmailPath = "/request-password-reset" | "/send-verification-email";
+export type ManagedAuthDeferredEmailPath =
+  | "/request-password-reset"
+  | "/send-verification-email"
+  | "/sign-up/email";
 
 export type ManagedAuthDeferredEmailRequest = {
   path: ManagedAuthDeferredEmailPath;
@@ -47,6 +60,13 @@ export type ManagedAuthDeferredEmailRequest = {
   body: Record<string, unknown>;
   /** The request headers without cookies or credentials. */
   headers: Headers;
+  /** The request's URL (set once the request is answered). */
+  url?: string;
+  /**
+   * Runs the replay inside the request's own contexts it needs (for
+   * sign-up, its signup challenge proof and Heedeo request).
+   */
+  runIn?: <T>(operation: () => Promise<T>) => Promise<T>;
 };
 
 type DeferredEmailScope =
@@ -67,9 +87,11 @@ const scopes = new AsyncLocalStorage<DeferredEmailScope>();
 export const MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN = `deferred-${randomUUID()}@account-lookup.invalid`;
 
 /**
- * Replays running at once in one process. Past it, a signed-out request is
- * refused with a retryable 503 before any lookup, so the refusal says nothing
- * about the account and no email is lost after a success.
+ * Replays of one endpoint running at once in one process. Past it, a
+ * signed-out request to that endpoint is refused with a retryable 503 before
+ * any lookup, so the refusal says nothing about the account and no email is
+ * lost after a success. Each endpoint has its own, so a burst of sign-ups
+ * can't hold up password resets.
  */
 export const MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT = 1_000;
 
@@ -92,7 +114,7 @@ export class ManagedAuthDeferredEmailBusyError extends APIError {
 
 export const MANAGED_AUTH_DEFERRED_EMAILS_METRIC = {
   name: "opengeni_managed_auth_deferred_email_requests_total",
-  help: "Signed-out password reset and verification email requests sent after the answer, or refused while too many were in flight, by outcome.",
+  help: "Signed-out password reset, verification email and email sign-up requests completed after the answer, or refused while too many were in flight, by outcome.",
 } as const;
 
 export type ManagedAuthDeferredEmailObservability = {
@@ -106,9 +128,17 @@ const BODY_SCHEMAS: Record<
 > = {
   "/request-password-reset": requestPasswordReset.options.body,
   "/send-verification-email": sendVerificationEmail.options.body,
+  "/sign-up/email": signUpEmail().options.body,
+};
+
+const ENDPOINT_LABELS: Record<ManagedAuthDeferredEmailPath, string> = {
+  "/request-password-reset": "request_password_reset",
+  "/send-verification-email": "send_verification_email",
+  "/sign-up/email": "sign_up_email",
 };
 
 const inFlight = new Set<Promise<void>>();
+const inFlightByPath = new Map<ManagedAuthDeferredEmailPath, number>();
 
 // Bound at module load, outside any request: a replay must not inherit the
 // request's Better Auth state or sign-up, session and attempt contexts.
@@ -126,25 +156,57 @@ export function managedAuthDeferredEmailStandInActive(): boolean {
 }
 
 /**
+ * The address a deferred sign-up was made for, as Better Auth stores it
+ * (lower case), while its request is answered for the stand-in; otherwise
+ * null.
+ */
+export function managedAuthDeferredSignUpEmail(): string | null {
+  const scope = scopes.getStore();
+  if (scope?.kind !== "request" || scope.deferred?.path !== "/sign-up/email") return null;
+  const email = scope.deferred.body.email;
+  return typeof email === "string" ? email.toLowerCase() : null;
+}
+
+/**
  * For Better Auth's before hook. When the request should be deferred, records
  * it and returns the body change that answers it for the stand-in address;
  * otherwise returns undefined and the request runs as before. Only requests
- * that arrived through {@link handleManagedAuthRequest} are deferred.
+ * that arrived through {@link handleManagedAuthRequest} are deferred. The
+ * caller decides whether a sign-up is deferred and calls this for it only
+ * after its own refusals.
  */
-export async function deferSignedOutManagedAuthEmail(ctx: {
-  path: string;
-  body: unknown;
-  headers?: Headers | undefined;
-}): Promise<{ context: { body: Record<string, unknown> } } | undefined> {
+export async function deferSignedOutManagedAuthEmail(
+  ctx: {
+    path: string;
+    body: unknown;
+    headers?: Headers | undefined;
+  },
+  options: Pick<ManagedAuthDeferredEmailRequest, "runIn"> = {},
+): Promise<{ context: { body: Record<string, unknown> } } | undefined> {
   const scope = scopes.getStore();
   if (scope?.kind !== "request" || scope.deferred) return undefined;
-  if (ctx.path !== "/request-password-reset" && ctx.path !== "/send-verification-email") {
+  if (
+    ctx.path !== "/request-password-reset" &&
+    ctx.path !== "/send-verification-email" &&
+    ctx.path !== "/sign-up/email"
+  ) {
     return undefined;
   }
   const path: ManagedAuthDeferredEmailPath = ctx.path;
   // A body Better Auth would refuse is refused before any lookup, as before.
   const parsed = BODY_SCHEMAS[path].safeParse(ctx.body);
   if (!parsed.success || !parsed.data || typeof parsed.data !== "object") return undefined;
+  // Sign-up checks the address in the endpoint, which only sees the stand-in.
+  // A reserved `.invalid` address reaches no one, and the user-create hook
+  // refuses it as before (only a passkey account's random placeholder has
+  // one), so it isn't deferred either.
+  if (path === "/sign-up/email") {
+    const email = (parsed.data as { email?: unknown }).email;
+    if (!z.email().safeParse(email).success) return undefined;
+    if (typeof email === "string" && email.trim().toLowerCase().endsWith(".invalid")) {
+      return undefined;
+    }
+  }
   // A signed-in resend stays in the request. Managed auth carries sessions
   // only in the cookie; the session read here is the one the endpoint reuses.
   if (
@@ -154,10 +216,13 @@ export async function deferSignedOutManagedAuthEmail(ctx: {
   ) {
     return undefined;
   }
-  if (inFlight.size >= MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT) {
+  if ((inFlightByPath.get(path) ?? 0) >= MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT) {
     scope.busy = path;
     throw new ManagedAuthDeferredEmailBusyError();
   }
+  // Take the place now, so requests answered meanwhile can't pass the limit;
+  // handleManagedAuthRequest gives it back unless the replay starts.
+  inFlightByPath.set(path, (inFlightByPath.get(path) ?? 0) + 1);
   const headers = new Headers(ctx.headers);
   headers.delete("cookie");
   headers.delete("authorization");
@@ -165,6 +230,7 @@ export async function deferSignedOutManagedAuthEmail(ctx: {
     path,
     body: parsed.data as Record<string, unknown>,
     headers,
+    ...(options.runIn ? { runIn: options.runIn } : {}),
   };
   return {
     context: {
@@ -188,11 +254,23 @@ export async function handleManagedAuthRequest(
   observability?: ManagedAuthDeferredEmailObservability,
 ): Promise<Response> {
   const scope: DeferredEmailScope = { kind: "request", deferred: null, busy: null };
-  const response = await scopes.run(scope, () => handler(request));
+  let response: Response;
+  try {
+    response = await scopes.run(scope, () => handler(request));
+  } catch (error) {
+    if (scope.deferred) releaseInFlightPlace(scope.deferred.path);
+    throw error;
+  }
   if (scope.busy) recordDeferredEmail(observability, scope.busy, "refused");
-  if (scope.deferred && response.status === 200) {
+  if (scope.deferred && response.status !== 200) releaseInFlightPlace(scope.deferred.path);
+  else if (scope.deferred) {
+    scope.deferred.url = request.url;
+    // A sign-up is replayed with a request at this URL, as its endpoint and
+    // links read the request; the others with headers only.
     startDeferredManagedAuthEmail(
-      withRequestOrigin(scope.deferred, request),
+      scope.deferred.path === "/sign-up/email"
+        ? scope.deferred
+        : withRequestOrigin(scope.deferred, request),
       replay,
       observability,
     );
@@ -231,8 +309,7 @@ function recordDeferredEmail(
   outcome: "completed" | "failed" | "refused",
   errorClass?: string,
 ): void {
-  const endpoint =
-    path === "/request-password-reset" ? "request_password_reset" : "send_verification_email";
+  const endpoint = ENDPOINT_LABELS[path];
   try {
     observability?.incrementCounter({
       ...MANAGED_AUTH_DEFERRED_EMAILS_METRIC,
@@ -265,7 +342,7 @@ function startDeferredManagedAuthEmail(
       outsideRequest(() =>
         scopes.run({ kind: "replay" }, async () => {
           try {
-            await replay(deferred);
+            await (deferred.runIn ?? ((operation) => operation()))(() => replay(deferred));
             record("completed");
           } catch (error) {
             // Name the class only: a message may hold the address. The
@@ -277,8 +354,14 @@ function startDeferredManagedAuthEmail(
     )
     .finally(() => {
       inFlight.delete(task);
+      releaseInFlightPlace(deferred.path);
     });
   inFlight.add(task);
+}
+
+/** Gives back the place a deferred request took when it was deferred. */
+function releaseInFlightPlace(path: ManagedAuthDeferredEmailPath): void {
+  inFlightByPath.set(path, Math.max(0, (inFlightByPath.get(path) ?? 0) - 1));
 }
 
 function replayErrorClass(error: unknown): string {

@@ -98,13 +98,13 @@ export function createPromptEpochBinding(input: {
   /** The content versions of the turn's Skills (`promptEpochSkillVersions`). */
   skills: readonly SkillContentVersion[];
   onError?: (error: unknown) => void;
+  /** Reads the stored epoch where the attempt already has it. */
+  read?: () => Promise<SessionPromptEpoch | null>;
   /** Test seams. */
   settle?: typeof settleSessionPromptEpoch;
-  read?: typeof readSessionPromptEpoch;
   extend?: typeof extendSessionPromptEpochTools;
 }): PromptEpochBinding {
   const settle = input.settle ?? settleSessionPromptEpoch;
-  const read = input.read ?? readSessionPromptEpoch;
   const extend = input.extend ?? extendSessionPromptEpochTools;
   const scope = {
     accountId: input.accountId,
@@ -112,6 +112,7 @@ export function createPromptEpochBinding(input: {
     sessionId: input.sessionId,
     modelKey: input.modelKey,
   };
+  const read = input.read ?? (() => readSessionPromptEpoch(input.db, scope));
   const fence = {
     turnId: input.turnId,
     expectedExecutionGeneration: input.executionGeneration,
@@ -180,7 +181,7 @@ export function createPromptEpochBinding(input: {
     },
     stored: async () => {
       try {
-        return await read(input.db, scope);
+        return await read();
       } catch (error) {
         input.onError?.(error);
         return null;

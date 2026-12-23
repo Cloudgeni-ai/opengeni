@@ -23,4 +23,14 @@ import type { PgTransactionConfig } from "drizzle-orm/pg-core";
  */
 export type PlanFamily = "session-list" | "agent-step";
 
-export type RlsTransactionConfig = PgTransactionConfig & { planFamily?: PlanFamily };
+export type RlsTransactionConfig = PgTransactionConfig & {
+  planFamily?: PlanFamily;
+  /**
+   * The callback only reads, a few rows by their keys, and nothing it does
+   * depends on having the transaction to itself: no settings, no locks, no
+   * savepoints. A read others would have to wait for stays out. Inside
+   * `withSharedReads` it may then share one with other such reads of the same
+   * scope (see database/shared-reads.ts).
+   */
+  sharedRead?: boolean;
+};

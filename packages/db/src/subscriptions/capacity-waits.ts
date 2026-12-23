@@ -299,21 +299,6 @@ export async function readSubscriptionCoreWaiterInTransaction(
   return row ? mapSubscriptionCoreCodexWaiter(row) : null;
 }
 
-/** The session's waiting core Codex waiter, if any (workflow peek and recovery). */
-export async function getSubscriptionCoreCodexCapacityWaitForSession(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-): Promise<SubscriptionCoreCodexCapacityWait | null> {
-  return await withWorkspaceRls(db, workspaceId, (scopedDb) =>
-    readSubscriptionCoreWaiterInTransaction(scopedDb, {
-      workspaceId,
-      sessionId,
-      provider: "codex",
-    }),
-  );
-}
-
 /** Same lookup by the exact waiter id a workflow history recorded. */
 export async function getSubscriptionCoreCodexCapacityWaitById(
   db: Database,

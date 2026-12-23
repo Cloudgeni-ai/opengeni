@@ -3997,7 +3997,7 @@ describe("lazy sandbox provisioner single-flight", () => {
     expect(lazyProvisionerPrefix).toContain("initialRunCredentialMaterial");
   });
 
-  test("runtime preparation overlaps independent workspace reads after the personal-resource fence", async () => {
+  test("runtime preparation overlaps independent workspace reads; the rig waits for the personal-resource fence", async () => {
     const governanceSource = await Bun.file(
       new URL("../src/activities/agent-turn/governance-model.ts", import.meta.url),
     ).text();
@@ -4007,15 +4007,12 @@ describe("lazy sandbox provisioner single-flight", () => {
     const credentialsSource = await Bun.file(
       new URL("../src/activities/agent-turn/run-credentials.ts", import.meta.url),
     ).text();
-    const authorize = governanceSource.indexOf("await resolveSessionAttemptPersonalResources(db");
-    const overlappedReads = governanceSource.indexOf(
-      "Independent workspace reads after the personal-resource fence",
-      authorize,
-    );
-    const rigRead = governanceSource.indexOf(
-      "await materializeRigVersionForAttempt(db",
-      overlappedReads,
-    );
+    const authorize = governanceSource.indexOf("resolveSessionAttemptPersonalResources(db");
+    const overlappedReads = governanceSource.indexOf("await settledInOrder([", authorize);
+    // The frozen rig is a personal resource's content: it alone waits for the
+    // fence, and the fence comes first among the steps whose failure is reported.
+    const rigWait = governanceSource.indexOf("await personalResourcesResolved;", overlappedReads);
+    const rigRead = governanceSource.indexOf("await materializeRigVersionForAttempt(db", rigWait);
     const policyRead = governanceSource.indexOf(
       "getWorkspaceModelPolicy(db, input.workspaceId)",
       overlappedReads,
@@ -4031,7 +4028,11 @@ describe("lazy sandbox provisioner single-flight", () => {
     const gitAssert = credentialsSource.indexOf("assertGitHubResourcesRemainAuthorized(");
     expect(authorize).toBeGreaterThan(0);
     expect(overlappedReads).toBeGreaterThan(authorize);
-    expect(rigRead).toBeGreaterThan(overlappedReads);
+    expect(governanceSource.slice(overlappedReads)).toMatch(
+      /^await settledInOrder\(\[\s*personalResourcesResolved,/,
+    );
+    expect(rigWait).toBeGreaterThan(overlappedReads);
+    expect(rigRead).toBeGreaterThan(rigWait);
     expect(policyRead).toBeGreaterThan(rigRead);
     expect(governanceCall).toBeGreaterThan(-1);
     expect(credentialsCall).toBeGreaterThan(governanceCall);

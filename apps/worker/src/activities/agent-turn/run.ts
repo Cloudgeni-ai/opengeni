@@ -13,11 +13,10 @@ import {
   getWorkspaceCredentialProvider,
   markSessionTurnModelTransportHttpOnly,
   readActiveSandbox,
-  readSessionAgentPrompt,
-  readSessionOrgAgentVersion,
   recoverLegacyKnowledgeConfirmations,
   setSessionLastInputTokensForTurnAttempt,
   withSessionRlsActorContext,
+  withSharedReads,
 } from "@opengeni/db";
 import {
   sandboxOperationMetricObserver,
@@ -89,7 +88,9 @@ import type { TurnEventPublisher } from "./model-usage/events";
 import { dropUnavailableOptionalRepositories } from "./optional-repositories";
 import { orgAgentEndUserSubject, resolveOrgAgentToolLogins } from "./org-agent-tool-logins";
 import { createEagerOwnedSandboxSetup, hasEagerOwnedSandboxSetup } from "./owned-sandbox-setup";
+import { settledInOrder } from "./early-reads";
 import { createPromptEpochBinding, promptEpochSkillVersions } from "./prompt-epoch";
+import { startStoredWorkReads, startTurnStartReads } from "./turn-start-reads";
 import {
   ActiveRouteDispatchBoundary,
   activeRouteSessionForBoundary,
@@ -521,17 +522,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       // against the worker's own settings, before any phase below can build a
       // box, run a clone/setup/Rig/hydration hook or materialize credentials.
       assertTurnSandboxBackendServed(settings, turn.sandboxBackend);
-      // EU-ONLY INFERENCE — read the workspace's setting again on every
-      // attempt, before any model call: a setting turned on after the claim
-      // still applies. Every later phase uses these settings, so resolution,
-      // run settings and every client carry the requirement, and this
-      // attempt's transport context is bound to it (never widened).
-      const capabilitySettings = await settingsWithTurnInferenceResidency({
-        db,
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        settings: claimedCapabilitySettings,
-      });
       if (!attempt.turnId) {
         throw new Error("Turn id was not initialized");
       }
@@ -542,9 +532,21 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         attemptId: input.attemptId,
         executionGeneration: attempt.executionGeneration,
       };
-      // Both use the accepted attempt, but neither depends on the other.
-      // Finish both before installing the file-access context below.
-      const [learningResult, attachmentResult] = await Promise.allSettled([
+      // All three use the accepted attempt, but none depends on another. All
+      // finish before the file-access context below is installed; the policy
+      // write must not outlive this stage if an independent read fails.
+      const [capabilitySettings, learning, attachment] = await settledInOrder([
+        // EU-ONLY INFERENCE — read the workspace's setting again on every
+        // attempt, before any model call: a setting turned on after the claim
+        // still applies. Every later phase uses these settings, so resolution,
+        // run settings and every client carry the requirement, and this
+        // attempt's transport context is bound to it (never widened).
+        settingsWithTurnInferenceResidency({
+          db,
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          settings: claimedCapabilitySettings,
+        }),
         measureTurnStartupPhase(
           observability,
           {
@@ -573,12 +575,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             ]),
         ),
       ]);
-      // Observe both operations before failure handling; the policy write
-      // must not outlive this stage if the independent authority read fails.
-      if (learningResult.status === "rejected") throw learningResult.reason;
-      if (attachmentResult.status === "rejected") throw attachmentResult.reason;
-      const learning = learningResult.value;
-      const [attachmentAuthority, slackPrivateOwnerSubjectId] = attachmentResult.value;
+      const [attachmentAuthority, slackPrivateOwnerSubjectId] = attachment;
       if (!attachmentAuthority) throw new Error("Session attachment authority unavailable");
       return await withSessionRlsActorContext(
         {
@@ -694,6 +691,17 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             // by the shared core or failed by its route before this point.
             throw new Error("Claude turn was not placed on the shared subscription core");
           }
+          const turnStartReads = startTurnStartReads({
+            db,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            session,
+            turnId: attempt.turnId!,
+            executionGeneration: attempt.executionGeneration!,
+            attemptId: input.attemptId,
+            modelKey: promptEpochModelKey(turnExecutionPolicy),
+            skillSubjectId: fileAuthoritySubjectId,
+          });
           const governance = await prepareGovernanceAndModel({
             learningPolicy: learning,
             input,
@@ -735,6 +743,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             workspaceCreditModelsAllowed,
             hostedToolsBillCredits,
             recordingMediaRetention,
+            workspaceSettings,
             workspaceMemory,
             buildCompanyBrainContributionReceiptFor,
             logicalSandboxSettings,
@@ -906,26 +915,8 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           // turn's first attempt records it, so retries build the same prompt.
           // The organization agent version this chat runs, frozen for every
           // attempt of the turn (null for every other chat).
-          const orgAgentVersion = await readSessionOrgAgentVersion(db, {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            turn: {
-              turnId: attempt.turnId!,
-              expectedExecutionGeneration: attempt.executionGeneration!,
-              expectedAttemptId: input.attemptId,
-            },
-          });
-          const agentPrompt = await readSessionAgentPrompt(db, {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            turn: {
-              turnId: attempt.turnId!,
-              expectedExecutionGeneration: attempt.executionGeneration!,
-              expectedAttemptId: input.attemptId,
-            },
-          });
+          const orgAgentVersion = await turnStartReads.orgAgentVersion.take();
+          const agentPrompt = await turnStartReads.agentPrompt.take();
           const compactionPrep = await prepareCompaction({
             entitlements,
             input,
@@ -977,6 +968,21 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             settleDeferredSteerAfterCompaction,
           } = compactionPrep.ok;
 
+          // An already-answered pre-cutover confirmation is human-authorized
+          // protocol recovery, independent of new tool selection or learning mode,
+          // so it runs beside the tool policy; its receipts are published after it.
+          const knowledgeRecovery = recoverLegacyKnowledgeConfirmations(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            actor: {
+              kind: "agent",
+              sessionId: input.sessionId,
+              turnId: turn.id,
+              attemptId: input.attemptId,
+              executionGeneration: attempt.executionGeneration,
+            },
+          });
+          knowledgeRecovery.catch(() => undefined);
           const toolPolicy = await prepareTurnToolPolicy({
             input,
             db,
@@ -999,19 +1005,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
 
           let knowledgeRecoveryNote: string | undefined;
           try {
-            // An already-answered pre-cutover confirmation is human-authorized
-            // protocol recovery, independent of new tool selection or learning mode.
-            const recovered = await recoverLegacyKnowledgeConfirmations(db, {
-              accountId: input.accountId,
-              workspaceId: input.workspaceId,
-              actor: {
-                kind: "agent",
-                sessionId: input.sessionId,
-                turnId: turn.id,
-                attemptId: input.attemptId,
-                executionGeneration: attempt.executionGeneration,
-              },
-            });
+            const recovered = await knowledgeRecovery;
             if (
               recovered.receipts.length ||
               recovered.instructionReceipts.length ||
@@ -1283,6 +1277,8 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             },
           });
           const toolRuntime = await prepareTurnToolRuntime({
+            turnStartReads,
+            workspaceSettings,
             independentSessionTitles: !!startSessionTitleWorkflow,
             learningModes: learning.effective,
             vaultAccess,
@@ -1367,7 +1363,15 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             },
             warn: (message, fields) => observability.warn(message, fields),
           });
+          const storedWorkReads = startStoredWorkReads({
+            db,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: attempt.turnId!,
+          });
           const builtAgent = await buildTurnAgent({
+            turnStartReads,
             toolResultFollowUp: sameTurnRepositoryAttach,
             vaultAccess,
             skillCatalog: toolRuntime.skillCatalog,
@@ -1473,6 +1477,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             modelKey: promptEpochModelKey(turnExecutionPolicy),
             sessionInstructions: session.instructions?.trim() ?? "",
             skills: promptEpochSkillVersions(toolRuntime.skillCatalog),
+            read: async () => (await turnStartReads.promptEpochs.take()).current,
             onError: (error) =>
               observability.warn("Prompt epoch unavailable; sending the request as rendered", {
                 sessionId: input.sessionId,
@@ -1607,6 +1612,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             settleDeferredSteerAfterCompaction,
             agent,
             promptEpoch,
+            compactionRequest: turnStartReads.compactionRequest,
           });
           if ("exit" in postAgentCompaction) return postAgentCompaction.exit;
           const { compactSummarizer } = postAgentCompaction.ok;
@@ -1744,6 +1750,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               attachPendingUpdatesAfterOpenSuffix,
               agent,
               promptEpoch,
+              storedWorkReads,
               resolvedModel,
               modelRouteFallback,
               providerApi,
@@ -1935,14 +1942,17 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           }
           // EU-only inference: model requests are refused until the claim
           // binds this context to the turn's settings.
+          // Its reads of a few rows share transactions (see shared-reads.ts).
           return withInferenceResidency(null, () =>
-            runAgentTurn(
-              input,
-              resolvedServices,
-              span,
-              servicesDurationSeconds * 1_000,
-              heartbeat,
-              liveEvents,
+            withSharedReads(() =>
+              runAgentTurn(
+                input,
+                resolvedServices,
+                span,
+                servicesDurationSeconds * 1_000,
+                heartbeat,
+                liveEvents,
+              ),
             ),
           );
         }),

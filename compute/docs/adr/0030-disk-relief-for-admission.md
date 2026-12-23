@@ -33,7 +33,10 @@ had the equivalent for long: idle saved VMs a wake may end count as room
   measured every half minute: only the blocks a file holds alone, nothing
   of a file with another link. Copies only saved locally, awake sandboxes,
   anything in use and what has not been measured count for nothing, so
-  nothing is promised twice.
+  nothing is promised twice. A cached image that a local sandbox's disk
+  was copied from counts only if removing it frees at least half of what
+  it holds: it mostly shares its blocks with that disk, so removing it
+  would free little and cost the next create of it the whole download.
 - **Admission counts it.** A create, adopt or wake that fits only with
   relief is taken as one that fits after the next reading is: it books
   what it needs (`Wants`), so nothing else takes that room, and waits.

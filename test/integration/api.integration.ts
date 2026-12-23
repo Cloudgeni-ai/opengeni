@@ -67,6 +67,7 @@ import {
   type ScheduledTask,
 } from "@opengeni/contracts";
 import { createApp, type SessionWorkflowClient } from "../../apps/api/src/app";
+import { settleDeferredManagedAuthEmails } from "../../apps/api/src/auth/managed-auth-deferred-email";
 import { buildOpenGeniMcpServer } from "../../apps/api/src/mcp/server";
 import { createTemporalScheduleSynchronizer } from "../../apps/api/src/temporal-schedule-sync";
 import { drainTemporalScheduleCleanupOutbox } from "../../apps/api/src/temporal-schedule-cleanup";
@@ -1513,6 +1514,8 @@ describe("API component integration", () => {
     });
     expect(signup.status).toBeGreaterThanOrEqual(200);
     expect(signup.status).toBeLessThan(300);
+    // The account is created just after the answer.
+    await settleDeferredManagedAuthEmails();
     await dbClient.db.execute(
       dbSql`update auth_users set email_verified = true where email = ${email}`,
     );

@@ -32,7 +32,9 @@ export async function settingsWithSessionMcpServersForRun(
   const encryptionKey = environmentsEncryptionKeyBytes(settings);
   let policies: Awaited<ReturnType<typeof getSessionAttemptMcpApprovalPolicies>>;
   let resolvedServers: SessionMcpServerForRun[] | undefined;
-  if (encryptionKey && typeof (db as Database & { rollback?: unknown }).rollback !== "function") {
+  let metadata: Awaited<ReturnType<typeof listSessionMcpServerMetadata>> | undefined;
+  const onRootPool = typeof (db as Database & { rollback?: unknown }).rollback !== "function";
+  if (encryptionKey && onRootPool) {
     // Both readers independently fence this exact active attempt. The server
     // read must remain fresh for credential renewal; it does not consume the
     // policy read's result. Root-pool RLS transactions may overlap, whereas
@@ -49,6 +51,17 @@ export async function settingsWithSessionMcpServersForRun(
     if (serverResult.status === "rejected") throw serverResult.reason;
     policies = policyResult.value;
     resolvedServers = serverResult.value;
+  } else if (onRootPool) {
+    // Without a key the servers' metadata decides whether any can be read.
+    const [policyResult, metadataResult] = await Promise.allSettled([
+      (async () =>
+        await getSessionAttemptMcpApprovalPolicies(db, workspaceId, sessionId, attemptId))(),
+      (async () => await listSessionMcpServerMetadata(db, workspaceId, sessionId))(),
+    ]);
+    if (policyResult.status === "rejected") throw policyResult.reason;
+    if (metadataResult.status === "rejected") throw metadataResult.reason;
+    policies = policyResult.value;
+    metadata = metadataResult.value;
   } else {
     policies = await getSessionAttemptMcpApprovalPolicies(db, workspaceId, sessionId, attemptId);
   }
@@ -61,7 +74,7 @@ export async function settingsWithSessionMcpServersForRun(
     ),
   };
   if (!encryptionKey) {
-    const metadata = await listSessionMcpServerMetadata(db, workspaceId, sessionId);
+    metadata ??= await listSessionMcpServerMetadata(db, workspaceId, sessionId);
     if (metadata.length === 0) {
       return policySettings;
     }

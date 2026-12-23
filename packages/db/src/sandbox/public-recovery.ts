@@ -19,6 +19,7 @@ import {
   withRlsContext,
   withWorkspaceRls,
   withWorkspaceSubjectRls,
+  readInWorkspace,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import {
@@ -1119,7 +1120,7 @@ export async function getSandboxRecoveryDiscontinuity(
   sessionId: string,
   projection: "all" | "legacy_instructions" | "explicit_notice" = "all",
 ): Promise<string | null> {
-  return withWorkspaceRls(db, workspaceId, async (tx) => {
+  return readInWorkspace(db, workspaceId, async (tx) => {
     const rows = await tx
       .select({
         action: schema.sessionCommandReceipts.action,

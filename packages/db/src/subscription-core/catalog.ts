@@ -13,6 +13,11 @@
  *   is never seen. Fallback consent applies to private work outside the
  *   owner's Personal workspace, which this catalog reader does not represent.
  *
+ * Work that runs on an authority frozen earlier (a scheduled task's run)
+ * passes it as `acceptedPersonalAuthority`: a personal connection then counts
+ * only when that authority names its provider, because placement refuses the
+ * run otherwise (SUB-ELIG-05).
+ *
  * A connection's model policy is what placement intersects: the connection
  * allowlist and exclusions. Nothing here returns credential material.
  *
@@ -21,6 +26,7 @@
  * connections. Who manages a connection never decides which models exist
  * (docs/design/subscription-model-ids-without-pools.md).
  */
+import type { SubscriptionPersonalAuthorityV2 } from "@opengeni/contracts";
 import { providerSwitchesFor, withSubscriptionCoreModelIdForms } from "@opengeni/subscriptions";
 import { sql } from "drizzle-orm";
 import { rawRows, withRlsContext, type Database } from "../database";
@@ -99,6 +105,33 @@ function liveModelCooldowns(quota: ReturnType<typeof decodeSubscriptionQuota>, n
 }
 
 /**
+ * Whose work a readiness read answers for: the acting person (null: shared
+ * capacity only) in one workspace, on their current authority, or on
+ * `acceptedPersonalAuthority` when the work runs on one frozen earlier.
+ */
+export type SubscriptionCoreServingScope = {
+  accountId: string;
+  workspaceId: string;
+  subjectId: string | null;
+  acceptedPersonalAuthority?: SubscriptionPersonalAuthorityV2 | undefined;
+};
+
+/**
+ * Whether new work may use the person's own accounts of this provider at all.
+ * An entry restricted to one shared session never covers another session.
+ */
+function personalAccountsAuthorized(
+  provider: SubscriptionCoreProvider,
+  accepted: SubscriptionPersonalAuthorityV2 | undefined,
+): boolean {
+  if (accepted === undefined) return true;
+  const providerId = subscriptionCoreProviderId(provider);
+  return accepted.personal.some(
+    (entry) => entry.provider === providerId && entry.sharedSessionChoice === undefined,
+  );
+}
+
+/**
  * The core connections of this provider that can serve new work of
  * `subjectId` in this workspace (see the module comment). A null or
  * non-human subject sees shared capacity only.
@@ -106,7 +139,7 @@ function liveModelCooldowns(quota: ReturnType<typeof decodeSubscriptionQuota>, n
 export async function listSubscriptionCoreServingConnections(
   db: Database,
   provider: SubscriptionCoreProvider,
-  input: { accountId: string; workspaceId: string; subjectId: string | null },
+  input: SubscriptionCoreServingScope,
   now: Date = new Date(),
 ): Promise<SubscriptionCoreServingConnection[]> {
   const providerId = subscriptionCoreProviderId(provider);
@@ -205,6 +238,7 @@ export async function listSubscriptionCoreServingConnections(
             input.subjectId?.startsWith("user:")
           )) ||
         !providerSwitchesFor(effective.values, providerId).enabled ||
+        !personalAccountsAuthorized(provider, input.acceptedPersonalAuthority) ||
         !effective.values.personalConnectionsAllowed
       ) {
         return servingShared;
