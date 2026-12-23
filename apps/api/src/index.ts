@@ -883,8 +883,9 @@ export async function startApi(options: StartApiOptions = {}) {
       await Promise.all([
         settleSlackEventRecordings(httpDrainDeadline),
         githubWebhookIntake?.settle(httpDrainDeadline),
-        // Signed-out reset and verification emails answered during the drain
-        // send after their answer; they need the database pools below. They
+        // Signed-out reset, verification email and email sign-up requests
+        // answered during the drain finish after their answer (lookup,
+        // account creation, send); they need the database pools below. They
         // get what is left of the drain budget, so the process still exits
         // within its shutdown grace.
         settleDeferredManagedAuthEmails(httpDrainDeadline - (Date.now() - httpDrainStartedAt)),

@@ -13,6 +13,7 @@ import {
   settleSessionInputWait,
 } from "@opengeni/db";
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 test("managed HTTP session retains personal authority across command and timeout successors", async () => {
   const shared = await acquireSharedTestDatabase("api-command-causal-authority");
@@ -58,6 +59,7 @@ test("managed HTTP session retains personal authority across command and timeout
       email,
       password,
     });
+    await settleDeferredManagedAuthEmails();
     expect(signup.status).toBeLessThan(300);
     await shared.admin`update auth_users set email_verified=true where email=${email}`;
     const signin = await request("/v1/auth/sign-in/email", { email, password, rememberMe: true });

@@ -50,16 +50,19 @@ without contacting the provider and log one warning, with
 Operator-disabled delivery (`delivery_disabled`) is configured behaviour and is
 not logged.
 
-A signed-out password reset or verification email request is answered before
-the account is looked up and sent in the background
+A signed-out password reset or verification email request, and an email
+sign-up when verification is required, is answered before the account is
+looked up and completed in the background
 (`apps/api/src/auth/managed-auth-deferred-email.ts`), so its delivery failures
 are logged after the HTTP request has completed. Each such request counts
 once in
 `opengeni_managed_auth_deferred_email_requests_total{endpoint,outcome}`
-(`endpoint`: `request_password_reset` or `send_verification_email`;
+(`endpoint`: `request_password_reset`, `send_verification_email` or
+`sign_up_email`;
 `outcome`: `completed`, `failed` or `refused`). A `failed` send also logs
-`Deferred managed auth email request failed`. A `refused` request (1,000
-already in flight in one API process) was answered 503 `EMAIL_REQUESTS_BUSY`
+`Deferred managed auth email request failed`. A `refused` request (1,000 of
+its endpoint already in flight in one API process) was answered 503
+`EMAIL_REQUESTS_BUSY`
 with `Retry-After: 5` before any lookup, and logs
 `Deferred managed auth email request refused: too many in flight`. Both
 warnings keep only `endpoint` and a bounded `errorClass`, never the address or
