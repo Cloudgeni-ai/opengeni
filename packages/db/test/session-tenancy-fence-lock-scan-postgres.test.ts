@@ -21,7 +21,7 @@ let b: Target;
 const MISSING = "session tenancy mutation requires the workspace fence";
 const key = (target: Target) => `session-tenancy:${target.workspaceId}`;
 
-async function target(): Promise<Target> {
+async function newTarget(): Promise<Target> {
   const identity = crypto.randomUUID();
   const access = await bootstrapWorkspace(pool.db, {
     accountExternalSource: "test",
@@ -53,8 +53,8 @@ beforeAll(async () => {
   shared = acquired;
   pool = createDb(shared.appUrl, { max: 1 });
   app = postgres(shared.appUrl, { max: 2 });
-  a = await target();
-  b = await target();
+  a = await newTarget();
+  b = await newTarget();
 }, 180_000);
 
 afterAll(async () => {
@@ -105,7 +105,7 @@ const heldFences = async (tx: Tx, of: Target) =>
       where locktype = 'advisory' and pid = pg_backend_pid() and granted
         and ((classid::bigint << 32) | objid::bigint) = hashtextextended(${key(of)}, 0)`
   )[0]!.n as number;
-async function tokens(of: Target): Promise<number> {
+async function storedTokens(of: Target): Promise<number> {
   const [row] = await shared.admin`select last_input_tokens as n from sessions
     where id = ${of.sessionId}`;
   return row!.n;
@@ -135,7 +135,7 @@ test("scoped writes never search the server's locks", async () => {
       }
     });
   });
-  expect(await tokens(a)).toBe(3);
+  expect(await storedTokens(a)).toBe(3);
 });
 
 test("a lock taken without the setting is searched for once per transaction", async () => {
@@ -147,7 +147,7 @@ test("a lock taken without the setting is searched for once per transaction", as
     expect(await marker(tx)).toBe(key(a));
     await write(tx, a, 2);
   });
-  expect(await tokens(a)).toBe(2);
+  expect(await storedTokens(a)).toBe(2);
   // The setting ends with its transaction.
   expect(
     await refused(async (tx) => {
@@ -218,7 +218,7 @@ test("an exclusive holder keeps writing while others wait for the fence", async 
     await write(tx, a, 2);
   });
   await waiter;
-  expect(await tokens(a)).toBe(2);
+  expect(await storedTokens(a)).toBe(2);
 });
 
 test("a rolled back savepoint takes its fence and the setting with it", async () => {
@@ -247,7 +247,7 @@ test("a scope nested in another workspace leaves both able to write", async () =
     });
     await outer.execute(sql`update sessions set last_input_tokens = 8 where id = ${a.sessionId}`);
   });
-  expect([await tokens(a), await tokens(b)]).toEqual([8, 7]);
+  expect([await storedTokens(a), await storedTokens(b)]).toEqual([8, 7]);
 });
 
 test("the function keeps its owner's rights, pinned path and grants", async () => {
