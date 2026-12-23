@@ -8,13 +8,13 @@ import {
   type OrganizationMembershipFence,
   type RlsContext,
   type RlsScopeLock,
-  assertRlsContextApplied,
   isTransactionHandle,
   sessionTenancyLock,
   withRlsContext,
   withRlsScope,
   withWorkspaceRls,
 } from "./rls-context";
+import { proveTenant } from "./tenant-proof";
 
 /** Session activity is stamped by the row trigger; retain the scoped writer API. */
 export async function withSessionActivityRlsContext<T>(
@@ -74,13 +74,10 @@ async function withSessionActivityRlsScope<T>(
       workspaceId: scope.workspaceId,
       ...(scope.subjectId !== undefined ? { subjectId: scope.subjectId } : {}),
       locks,
-    },
-    async (scopedDb, context) => {
-      const value = await fn(scopedDb as SessionActivityDatabase);
       // Keep the tenant proof; removing the activity gate must not weaken RLS.
-      await assertRlsContextApplied(scopedDb, context);
-      return value;
+      proveTenantAtEnd: true,
     },
+    (scopedDb) => fn(scopedDb as SessionActivityDatabase),
     transactionConfig,
   );
 }
@@ -123,7 +120,7 @@ export async function withRestoredSessionActivityRlsContext<T>(
   }
   return await withRlsContext(db, context, async (scopedDb) => {
     const value = await fn(scopedDb as SessionActivityDatabase);
-    await assertRlsContextApplied(scopedDb, context);
+    await proveTenant(scopedDb, context);
     return value;
   });
 }

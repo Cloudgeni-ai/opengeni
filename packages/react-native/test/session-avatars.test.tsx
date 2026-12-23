@@ -20,17 +20,18 @@ type HostProps = {
   children?: ReactNode;
   testID?: string;
   accessibilityLabel?: string;
-  style?: { backgroundColor?: string } | unknown;
+  style?: { backgroundColor?: string; borderTopWidth?: number } | unknown;
 };
 function host(tag: string) {
   return function Host(props: HostProps) {
-    const style = props.style as { backgroundColor?: string } | undefined;
+    const style = props.style as { backgroundColor?: string; borderTopWidth?: number } | undefined;
     return createElement(
       tag,
       {
         "data-testid": props.testID,
         "aria-label": props.accessibilityLabel,
         "data-bg": typeof style === "object" && style ? style.backgroundColor : undefined,
+        "data-hairline": style?.borderTopWidth ? "" : undefined,
       },
       props.children,
     );
@@ -111,7 +112,8 @@ registerDom();
 
 const { SessionAvatar: NativeAvatar, useNativeSessionIdentity } =
   await import("../src/timeline/session-avatar");
-const { SessionHeaderTitle, SessionRow } = await import("../src/timeline/session-list");
+const { SessionHeaderTitle, SessionRow, SessionRowList } =
+  await import("../src/timeline/session-list");
 
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "22222222-2222-4222-8222-222222222222";
@@ -394,4 +396,18 @@ test("a search row says which chat a sub-agent chat is in, and that an archived 
   expect(archived.container.textContent).toContain("Archived");
   expect(archived.container.textContent).not.toContain("in ");
   await archived.unmount();
+});
+
+test("a list separates its rows with hairlines unless its rows are plain", async () => {
+  const sessions = ["a", "b", "c"].map((id) => session({ id } as Partial<Session>));
+  const hairlines = async (variant?: "plain") => {
+    const view = await renderComponent(
+      createElement(SessionRowList, { sessions, models: [], onOpen: () => {}, variant }),
+    );
+    const count = view.container.querySelectorAll("[data-hairline]").length;
+    await view.unmount();
+    return count;
+  };
+  expect(await hairlines()).toBe(2);
+  expect(await hairlines("plain")).toBe(0);
 });

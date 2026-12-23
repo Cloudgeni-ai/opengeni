@@ -182,6 +182,20 @@ describe("editable artifact materializer", () => {
     expect(fixture.store.succeeded).toHaveLength(0);
   });
 
+  test("storage that cannot be read back right now leaves the job to be retried", async () => {
+    const fixture = createFixture({
+      verify: async () => {
+        throw new BoundedObjectReadError("backend_failure");
+      },
+    });
+
+    const summary = await fixture.service().dispatchOnce();
+
+    expect(summary).toMatchObject({ deadLettered: 0, retryDeferred: 1 });
+    expect(fixture.store.failed).toHaveLength(0);
+    expect(fixture.store.succeeded).toHaveLength(0);
+  });
+
   test("one poisoned manifest does not block a healthy job in the same batch", async () => {
     const poisoned = makeJob({
       jobId: "22222222222222222222222222222222",
