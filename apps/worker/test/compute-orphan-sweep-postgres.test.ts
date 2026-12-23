@@ -486,7 +486,7 @@ describe("the compute orphan sweep over real records", () => {
     // A loop kept busy past the budget from the first batch read on: the
     // time is up before the signal's timer has had a chance to run.
     const busy = onTransaction(() => {
-      while (listed && Date.now() < endsAtMs + 200);
+      if (listed) Bun.sleepSync(Math.max(1, endsAtMs + 200 - Date.now()));
     });
     const warnings: string[] = [];
     let completed: Record<string, unknown> | undefined;
