@@ -246,7 +246,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "summarize_automation_inventory_v1()",
-  "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "list_due_event_trigger_tasks_v2(integer)",
   "check_usage_allowance_balances_v1(integer, integer)",
