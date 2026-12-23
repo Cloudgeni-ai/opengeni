@@ -388,6 +388,50 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
     }
   });
 
+  test("a later turn without the person's access sets up in one command", async () => {
+    await withBox(async (box) => {
+      const kits = join(box.workspace, "../home/.opengeni/bin");
+      for (const turn of [1, 2]) {
+        const commands: string[] = [];
+        const session = {
+          ...(box.session as object),
+          exec: async (args: { cmd: string }) => {
+            commands.push(args.cmd);
+            return await box.exec(args);
+          },
+        };
+        await runRepositoryCloneHook(session as never, [personal], {
+          environment: {},
+          gitCredentialBindings: [{ ...unavailableBinding, providerBindingCount: 1 }],
+        });
+        if (turn > 1) expect(commands).toHaveLength(1);
+        // The gateway kit still arrives, for `gh` once access is back.
+        const installed = readdirSync(kits).filter((name) => name.startsWith("gh-gateway-"));
+        expect(installed).toHaveLength(1);
+        rmSync(join(kits, installed[0]!));
+      }
+    });
+  }, 60_000);
+
+  test("gh gives the reason on a box without Node.js or Bun", async () => {
+    await withBox(async (box) => {
+      await runRepositoryCloneHook(box.session, [personal], {
+        environment: {},
+        gitCredentialBindings: [{ ...unavailableBinding, providerBindingCount: 1 }],
+      });
+      const gh = await box.exec({
+        cmd: [
+          'tools="$HOME/tools"; mkdir -p "$tools"',
+          'for tool in sh cat git readlink sed cut tr mkdir touch dirname basename sha256sum; do ln -s "$(command -v "$tool")" "$tools/$tool"; done',
+          'printf \'#!/bin/sh\\nexit 0\\n\' > "$tools/gh"; chmod 755 "$tools/gh"',
+          'PATH="$HOME/.opengeni/bin:$tools" gh api user',
+        ].join("\n"),
+      });
+      expect(gh.stderr).toContain(REASON);
+      expect(gh.exitCode).toBe(2);
+    });
+  }, 60_000);
+
   test("the same repository attached twice is covered by its one route", () => {
     const script = repositoryCloneCommand(
       [personal, { ...personal, mountPath: "repos/octocat/second" }, app],

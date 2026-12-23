@@ -120,15 +120,16 @@ const GH_GATEWAY_WRAPPER_LINES = [
   "  return 1",
   "}",
   "run_gh_gateway() {",
+  // The pass of the chat this command runs for (set by the wrapper on PATH).
+  '  gw_pass="$opengeni_git_session_dir/$gh_gateway_binding-token"',
+  // No access: the reason is in the pass's place, and comes before anything
+  // the box may lack.
+  '  [ -s "$gw_pass" ] || ! cat "$gw_pass-missing" >&2 2>/dev/null || return 2',
   '  gw_gh="$(real_tool_path)" || { printf \'%s\\n\' "gh: real command not found on PATH" >&2; return 127; }',
   "  if command -v node >/dev/null 2>&1; then gw_js=node",
   "  elif command -v bun >/dev/null 2>&1; then gw_js=bun",
   "  else printf '%s\\n' 'gh: Node.js or Bun is needed to use gh as you' >&2; return 127",
   "  fi",
-  // The pass of the chat this command runs for (set by the wrapper on PATH).
-  '  gw_pass="$opengeni_git_session_dir/$gh_gateway_binding-token"',
-  // Access lost during the turn: the reason took the pass's place.
-  '  [ -s "$gw_pass" ] || ! cat "$gw_pass-missing" >&2 2>/dev/null || return 2',
   '  gw_dir="$(mktemp -d "${TMPDIR:-/tmp}/opengeni-gh.XXXXXX")"',
   '  gw_sock="$gw_dir/gateway.sock"',
   "  cat > \"$gw_dir/proxy.cjs\" <<'GH_GATEWAY_PROXY_EOF'",

@@ -377,8 +377,8 @@ export function repositoryCloneCommand(
   stagedSeeds: StagedGitCredentialBindingSeed[] = [],
   options: {
     optionalCloneTimeoutSeconds?: number;
-    /** Staged private file holding GH_GATEWAY_KIT_SCRIPT, if any. */
-    ghGatewayKitSeed?: string | null;
+    /** Staged private file holding GH_GATEWAY_KIT_SCRIPT, if any, or the variable naming it. */
+    ghGatewayKitSeed?: string | { env: string } | null;
   } = {},
 ): string {
   // Shallow clones are network- and filesystem-bound, not CPU-bound: nine

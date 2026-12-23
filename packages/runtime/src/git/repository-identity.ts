@@ -16,8 +16,9 @@ import type { GitCredentialBindingSeed, GitRepositoryIdentity } from "./credenti
  * identity was set by someone else (no `opengeni.managedIdentity` marker) is
  * left alone; a managed identity whose binding no longer carries one is
  * cleared so the box-wide default applies again. A repository whose binding is
- * unavailable in this turn keeps its identity: a commit in the person's folder
- * must not get the box-wide default's author.
+ * unavailable in this turn keeps the identity it has, so commits there don't
+ * switch to the box-wide default's author. A folder that never got one still
+ * uses that default.
  */
 export function repositoryIdentityCommandLines(
   resources: Extract<ResourceRef, { kind: "repository" }>[],

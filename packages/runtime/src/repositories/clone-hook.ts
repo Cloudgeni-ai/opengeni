@@ -45,6 +45,8 @@ import {
   repositoryRecoveryNoticeToken,
 } from "./recovered-folders";
 
+const GH_GATEWAY_KIT_SEED_ENV = "OPENGENI_GH_GATEWAY_KIT_SEED";
+
 /**
  * The optional repositories the clone script reported as skipped, as their
  * workspace-relative mount paths. Only this hook's own optional resources
@@ -152,7 +154,11 @@ export async function runRepositoryCloneHook(
     }
     // Per run, inline with the seeds, so the staged program stays reusable.
     const noticeToken = repositoryRecoveryNoticeToken();
+    // With no broker seed to name, the program is reusable: only the kit's
+    // random path changes per run, so it goes inline too.
+    const kitSeedInline = stagedBrokerSeeds.staged.length === 0 && stagedBrokerSeeds.ghGatewayKit;
     const seedPrefix = [
+      ...(kitSeedInline ? [`export ${GH_GATEWAY_KIT_SEED_ENV}=${shellQuote(kitSeedInline)}`] : []),
       gitTokenSeedExportPrefix(gitTokenSeeds),
       gitCredentialBindingSeedExportPrefix(gitCredentialBindings),
       `export OPENGENI_REPOSITORY_NOTICE_TOKEN=${noticeToken}`,
@@ -165,7 +171,12 @@ export async function runRepositoryCloneHook(
       resources,
       gitCredentialBindings,
       stagedBrokerSeeds.staged,
-      { ...options, ghGatewayKitSeed: stagedBrokerSeeds.ghGatewayKit },
+      {
+        ...options,
+        ghGatewayKitSeed: kitSeedInline
+          ? { env: GH_GATEWAY_KIT_SEED_ENV }
+          : stagedBrokerSeeds.ghGatewayKit,
+      },
     );
     const runClone = (cmd: string) =>
       runSandboxLifecycleCommand(

@@ -77,7 +77,8 @@ export function gitCredentialHelperCommandLines(
   resources: Extract<ResourceRef, { kind: "repository" }>[] = [],
   bindings: GitCredentialBindingSeed[] = [],
   stagedSeeds: StagedGitCredentialBindingSeed[] = [],
-  ghGatewayKitSeed: string | null = null,
+  /** The staged kit's path, or the environment variable that names it. */
+  ghGatewayKitSeed: string | { env: string } | null = null,
 ): string[] {
   const brokerRoutes = runtimeGitHttpBrokerRouteDescriptors(resources, bindings);
   const hostProviderCases = gitAskpassHostProviderCaseLines(resources, brokerRoutes);
@@ -308,7 +309,9 @@ export function gitCredentialHelperCommandLines(
     // still serves, and otherwise `gh` keeps its non-gateway behaviour.
     ...(personalGateway && ghGatewayKitSeed
       ? [
-          `gh_gateway_kit_seed=${shellQuote(ghGatewayKitSeed)}`,
+          typeof ghGatewayKitSeed === "string"
+            ? `gh_gateway_kit_seed=${shellQuote(ghGatewayKitSeed)}`
+            : `gh_gateway_kit_seed="\${${ghGatewayKitSeed.env}:-}"`,
           `gh_gateway_kit_file="$wrapper_dir/"${shellQuote(GH_GATEWAY_KIT_FILE_NAME)}`,
           'if [ -f "$gh_gateway_kit_seed" ]; then',
           '  if mv -f "$gh_gateway_kit_seed" "$gh_gateway_kit_file.tmp.$$" && chmod 0644 "$gh_gateway_kit_file.tmp.$$" && mv -f "$gh_gateway_kit_file.tmp.$$" "$gh_gateway_kit_file"; then',

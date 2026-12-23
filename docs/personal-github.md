@@ -442,7 +442,9 @@ repositories are sent to a broker route that never exists, an earlier turn's
 bearer is removed from the chat's directory, and the reason is left in its
 place. Git and `gh` for those repositories stop with that reason, the same one
 a [Connected Machine](#git-on-connected-machines) gives, and never use the
-workspace's GitHub app instead. Setup doesn't clone or update them, says so,
+workspace's GitHub app instead. (Without an https broker origin Git stops on a
+host name that never resolves; `gh` and the setup notice still give the
+reason.) Setup doesn't clone or update them, says so,
 and leaves existing folders alone, including the person as their commit
 author; other repositories work as usual, also ones attached during the turn.
 Losing access during a turn replaces the bearer the same way at the next
