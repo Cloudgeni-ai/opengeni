@@ -572,6 +572,10 @@ them are compatible with the release right before. If you skip releases,
 Opengeni can stop answering partway through, until the new version has
 started. Upgrade at a quiet moment, or one release at a time.
 
+An upgrade that changes the bundled PostgreSQL, as the one that adds its
+startup probe does, also restarts it. Opengeni has no database until it is
+ready again, usually a short interruption.
+
 To roll back:
 
 ```bash
