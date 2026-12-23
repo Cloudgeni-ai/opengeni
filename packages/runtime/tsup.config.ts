@@ -36,6 +36,8 @@ export default defineConfig({
     "slack-rest-mcp": "src/slack-rest-mcp.ts",
     "workspace-tool-gateway": "src/workspace-tool-gateway.ts",
     "web-search/index": "src/web-search/index.ts",
+    // Not a public entry point: modal-sdk-loader requires it on first use.
+    "modal-sdk": "src/modal-sdk.ts",
   },
   format: ["esm"],
   target: "es2022",
@@ -49,7 +51,12 @@ export default defineConfig({
     /^debug$/,
     /^openai(?:$|\/)/,
     /^ws$/,
+    /^\.\/modal-sdk\.js$/,
   ],
+  // The Modal wrapper is loaded with a literal require, also under Node.
+  banner: {
+    js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+  },
   // The OpenAI Agents packages require Zod 4 as a peer. Bundle that complete
   // implementation boundary so an embedding host can use another Zod major
   // without changing Agents' runtime schema identity underneath it.

@@ -157,6 +157,61 @@ test("a request is reserved and settled in few waits and in lock order", async (
   expect(settling.flights).toBeLessThanOrEqual(5);
 });
 
+test("a reservation settles the answered request before it in the same commit and waits", async () => {
+  const { work, lease, attempt } = await placedTurn();
+  const requests = subscriptionCoreRequests(home);
+  const reserve = (answeredOperationIds?: string[], ref = lease) =>
+    requests.reserveSubscriptionCoreRequest(client.db, work.identity, ref, {
+      requestId: crypto.randomUUID(),
+      transportAttempt: 1,
+      ...attempt,
+      ...(answeredOperationIds ? { answeredOperationIds } : {}),
+    });
+  const outcomes = async () =>
+    Object.fromEntries(
+      (
+        await shared.admin<{ operation_id: string; request_outcome: string }[]>`
+          select operation_id, request_outcome from subscription_operation_leases
+          where turn_id = ${work.identity.turnId} and request_id is not null`
+      ).map((row) => [row.operation_id, row.request_outcome]),
+    );
+  const first = (await reserve()).operationId;
+  const second = (await reserve([first])).operationId;
+  expect(await outcomes()).toEqual({ [first]: "response_received", [second]: "reserved" });
+
+  proxy.reset();
+  const third = (await reserve([second])).operationId;
+  expect(order().slice(-5)).toEqual([
+    "hold the lease",
+    "settle",
+    "reserve",
+    "advance the cache clock",
+    "commit",
+  ]);
+  expect(order().filter((step) => step === "begin")).toHaveLength(1);
+  expect(proxy.flights()).toBeLessThanOrEqual(6);
+
+  // A refused reservation settles nothing: the answer stays the attempt's own.
+  await expect(reserve([third], { ...lease, holderId: "someone-else" })).rejects.toThrow(
+    home.errors.leaseLost().message,
+  );
+  expect(await outcomes()).toEqual({
+    [first]: "response_received",
+    [second]: "response_received",
+    [third]: "reserved",
+  });
+
+  // An outcome already decided is never overwritten by a later request.
+  await requests.settleSubscriptionCoreRequest(client.db, work.identity, lease, {
+    operationId: third,
+    ...attempt,
+    outcome: "refused",
+  });
+  const fourth = (await reserve([third])).operationId;
+  expect((await outcomes())[third]).toBe("refused");
+  expect((await outcomes())[fourth]).toBe("reserved");
+});
+
 test("a refused request writes nothing, and the connection serves the next one", async () => {
   const { work, lease, attempt } = await placedTurn();
   const requests = subscriptionCoreRequests(home);
