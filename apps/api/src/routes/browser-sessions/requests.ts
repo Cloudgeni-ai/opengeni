@@ -354,7 +354,9 @@ export async function ensureInteractionHolder(
     throw sandboxComputeRefusal(error) ?? error;
   });
   if (acquired.role === "blocked" || acquired.role === "fenced") {
-    throw new BrowserSessionStateError("BrowserSession placement is transitioning; retry");
+    throw new BrowserSessionStateError("BrowserSession placement is transitioning; retry", {
+      rejectionReason: "controller_stale",
+    });
   }
   if (
     acquired.role === "spawner" ||
@@ -368,7 +370,9 @@ export async function ensureInteractionHolder(
       browserSessionId,
       placement.controllerHostSandboxGroupId,
     ).catch(() => undefined);
-    throw new BrowserSessionStateError("BrowserSession placement fence changed; retry");
+    throw new BrowserSessionStateError("BrowserSession placement fence changed; retry", {
+      rejectionReason: "controller_stale",
+    });
   }
   await renewSandboxProviderExpiration({
     backend: acquired.lease.backend as ApiRouteDeps["settings"]["sandboxBackend"],

@@ -97,7 +97,9 @@ async function recoverActiveBrowserController(
       current.session.networkRouteId !== record.session.networkRouteId ||
       JSON.stringify(current.networkRouteAuthority) !== JSON.stringify(record.networkRouteAuthority)
     ) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+      throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+        rejectionReason: "controller_stale",
+      });
     }
     if (record.session.placement.kind === "connected_machine") {
       const source = await browserRouteSession(
@@ -143,7 +145,9 @@ async function recoverActiveBrowserController(
         controllerGeneration: binding.controllerGeneration,
       }))
     ) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+      throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+        rejectionReason: "controller_stale",
+      });
     }
     const recovered = await client.createSession({
       browserSessionId: record.session.id,
@@ -272,7 +276,9 @@ export function createActiveBrowserControllers(deps: ApiRouteDeps, placements: B
       }
       stages?.mark("source_session");
       if (record.session.lifecycle !== "active" || !record.session.controller) {
-        throw new BrowserSessionStateError("BrowserSession is not active");
+        throw new BrowserSessionStateError("BrowserSession is not active", {
+          rejectionReason: "browser_session_not_active",
+        });
       }
       const binding = record.session.controller;
       const admitted = await touchBrowserSessionController(deps.db, {
@@ -282,7 +288,9 @@ export function createActiveBrowserControllers(deps: ApiRouteDeps, placements: B
         controllerGeneration: binding.controllerGeneration,
       });
       if (!admitted) {
-        throw new BrowserSessionStateError("BrowserSession controller authority changed");
+        throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+          rejectionReason: "controller_stale",
+        });
       }
       stages?.mark("control");
       const safelyReplayable =
@@ -422,7 +430,9 @@ export function createActiveBrowserControllers(deps: ApiRouteDeps, placements: B
                   controllerGeneration: binding.controllerGeneration,
                 }))
               ) {
-                throw new BrowserSessionStateError("BrowserSession controller authority changed");
+                throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+                  rejectionReason: "controller_stale",
+                });
               }
             },
             recover: async () => {

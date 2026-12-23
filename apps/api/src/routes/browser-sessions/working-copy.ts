@@ -174,7 +174,9 @@ export function registerBrowserWorkingCopyRoutes(
     if (
       retained ? retained.controllerGeneration !== expired.controllerGeneration : expired.settleable
     ) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+      throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+        rejectionReason: "controller_stale",
+      });
     }
     const sourceSession = await browserRouteSession(
       deps,

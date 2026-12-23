@@ -109,7 +109,9 @@ export function registerBrowserDownloadRoutes(
       const retained = await retainedDownloadsFor(grant, workspaceId, browserSessionId);
       if (retained.notRunning) {
         if (retained.downloads.length === 0) {
-          throw new BrowserSessionStateError("BrowserSession is not active");
+          throw new BrowserSessionStateError("BrowserSession is not active", {
+            rejectionReason: "browser_session_not_active",
+          });
         }
         return context.json(
           BrowserDownloadListResponse.parse({
@@ -156,7 +158,10 @@ export function registerBrowserDownloadRoutes(
       if (kept && (retained.notRunning || kept.download.status === "completed")) {
         return context.json(BrowserDownload.parse(kept.download));
       }
-      if (retained.notRunning) throw new BrowserSessionStateError("BrowserSession is not active");
+      if (retained.notRunning)
+        throw new BrowserSessionStateError("BrowserSession is not active", {
+          rejectionReason: "browser_session_not_active",
+        });
       const result = await withActiveBrowserController(
         context,
         grant,

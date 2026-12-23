@@ -702,10 +702,10 @@ spec:
             (
               sum(increase(opengeni_turn_recoveries_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},cause!~"provider|route_change|organization_limit|customer_tool_server"}[10m]))
               /
-              clamp_min(sum(increase(opengeni_turns_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
+              clamp_min(sum(increase(opengeni_turns_total{outcome!="waiting_capacity",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
             ) > 0.2
             and on()
-            sum(increase(opengeni_turns_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
+            sum(increase(opengeni_turns_total{outcome!="waiting_capacity",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
           for: 5m
           labels:
             severity: warning
@@ -715,7 +715,7 @@ spec:
             value: '{{ "{{ $value | humanizePercentage }}" }} of turns retried (10 min)'
             user_impact: 'Replies are slower and may pause briefly while turns retry automatically; no work is lost.'
             next_step: 'Split opengeni_turn_recoveries_total by cause (sandbox, tool, worker, database, control, other) and follow the matching sandbox, MCP, worker or Postgres evidence.'
-            description: Recovery is preserving logical turns but consuming capacity and adding latency. Provider-caused retries (outages, rate limits, subscription capacity and lease changes) are excluded; OpenGeniModelCallFailureRatioHigh covers the provider per model route. Retries because a tool server a customer attached failed setup (cause customer_tool_server) are excluded and covered by OpenGeniCustomerMcpStrictConnectFailed. Deliberate active-sandbox moves mid-turn (cause route_change) continue on the new route by design and are excluded too, as are turns parked because their organization already runs as many boxes as its plan allows (cause organization_limit), which wait a minute for one of its own boxes with no retry budget. Inspect the dominant remaining cause.
+            description: Recovery is preserving logical turns but consuming capacity and adding latency. Provider-caused retries (outages, rate limits and lease changes) are excluded; OpenGeniModelCallFailureRatioHigh covers the provider per model route. Retries because a tool server a customer attached failed setup (cause customer_tool_server) are excluded and covered by OpenGeniCustomerMcpStrictConnectFailed. Deliberate active-sandbox moves mid-turn (cause route_change) continue on the new route by design and are excluded too, as are turns parked because their organization already runs as many boxes as its plan allows (cause organization_limit), which wait a minute for one of its own boxes with no retry budget. A turn that parks until a subscription has capacity is a wait, not a retry (outcome="waiting_capacity"), and counts on neither side. Inspect the dominant remaining cause.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniTurnWorkerRestarted
           expr: |
@@ -1082,25 +1082,27 @@ spec:
         # session the agent handed them. This is the 2026-10-05 Personal
         # workspace stream:view incident class.
         - alert: OpenGeniHandoffAttachRefused
+          # mode="human" leaves out programs (agents, API keys) and
+          # outcome="stale" (the browser moved to a new controller; reopening works).
           expr: |
             (
-              sum by (route) (increase(opengeni_http_requests_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",route=~"/v1/workspaces/:workspaceId/(browser|computer)-sessions/:[A-Za-z]+/attachments",status=~"4.."}[30m]))
+              sum by (resource) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},operation="attach",mode="human",outcome=~"failed|denied"}[30m]))
               /
-              clamp_min(sum by (route) (increase(opengeni_http_requests_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",route=~"/v1/workspaces/:workspaceId/(browser|computer)-sessions/:[A-Za-z]+/attachments"}[30m])), 1)
+              clamp_min(sum by (resource) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},operation="attach",mode="human",outcome!="stale"}[30m])), 1)
             ) > 0.25
-            and on (route)
-            sum by (route) (increase(opengeni_http_requests_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",route=~"/v1/workspaces/:workspaceId/(browser|computer)-sessions/:[A-Za-z]+/attachments",status=~"4.."}[30m])) >= 3
+            and on (resource)
+            sum by (resource) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},operation="attach",mode="human",outcome=~"failed|denied"}[30m])) >= 3
           for: 5m
           labels:
             severity: warning
             notification_policy: investigate
           annotations:
-            summary: 'People cannot open the live browser or computer view the agent handed them ({{ "{{ $labels.route }}" }}).'
+            summary: 'People cannot open the live browser or computer view the agent handed them ({{ "{{ $labels.resource }}" }}).'
             headline: 'Browser/computer handoff: people cannot join'
             value: '{{ "{{ $value | humanizePercentage }}" }} of join attempts refused (30 min)'
             user_impact: 'When the agent asks a person to sign in or confirm something in its browser or computer, the person cannot open the live view, so the handoff expires and the agent reports that the human interaction was dismissed or expired.'
-            next_step: 'Check the API logs for this route: rejectionReason permission:stream:view means the viewer''s grant lacks stream:view; other reasons point at Connected Machine consent or a stale session. Fix the grant before users retry.'
-            description: 'More than 25% of POST .../attachments requests on the browser or computer session route failed with a 4xx over 30 minutes, with at least 3 failures.'
+            next_step: 'Split opengeni_interaction_operations_total{operation="attach",mode="human"} by reason, then read the API logs for the attachments route: rejectionReason permission:stream:view means the viewer''s grant lacks stream:view; other reasons point at Connected Machine consent or a stale session. Fix the grant before users retry.'
+            description: 'More than 25% of the attempts by people to join a live browser or computer view failed or were refused over 30 minutes, with at least 3 failures. Attempts by programs (agents, API keys; mode="automated") and refusals because the browser or computer had just moved to a new controller (outcome="stale"; opening the view again works) do not count.'
         - alert: OpenGeniInteractionOperationFailureRatio
           # A website that does not answer or cannot be reached
           # (reason="destination_*") is the website's failure, not ours: it is
@@ -1110,14 +1112,16 @@ spec:
           # that matched nothing or several elements (reason="locator_*") or an
           # action the page cannot take (reason="invalid_action") means the
           # browser answered correctly; the agent re-observes and retries.
+          # A program that attaches to a live view (mode="automated") has nobody
+          # waiting for the picture; its refusals are not people's failures.
           expr: |
             (
-              sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action"}[15m]))
+              sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action",mode!="automated"}[15m]))
               /
-              clamp_min(sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},reason!~"destination_.+|locator_.+|invalid_action"}[15m])), 1)
+              clamp_min(sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},reason!~"destination_.+|locator_.+|invalid_action",mode!="automated"}[15m])), 1)
             ) > 0.25
             and on (resource, operation)
-            sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action"}[15m])) >= 5
+            sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action",mode!="automated"}[15m])) >= 5
           for: 10m
           labels:
             severity: warning
@@ -1128,7 +1132,7 @@ spec:
             value: '{{ "{{ $value | humanizePercentage }}" }} failed or refused (15 min)'
             user_impact: 'The agent (or a person) cannot drive the browser or computer: pages do not open, observations fail, or actions are refused, so tasks that need a browser stall.'
             next_step: 'Split opengeni_interaction_operations_total by reason in Grafana: permission_denied/access_denied is an authorization bug, control_* is a Connected Machine problem, timeout/controller_lost/driver_failed/tab_* point at the browser or its controller, stale is usually benign churn.'
-            description: 'Counts every Browser/Computer control route (including observe, tab, and attach routes) plus receipt outcomes; denied means a 401/403 refusal. Websites that did not answer or could not be reached (reason destination_*) are excluded; if every site fails that way at once, check the browser''s network. The agent''s own addressing mistakes (reason locator_* or invalid_action) are excluded too.'
+            description: 'Counts every Browser/Computer control route (including observe, tab, and attach routes) plus receipt outcomes; denied means a 401/403 refusal. Websites that did not answer or could not be reached (reason destination_*) are excluded; if every site fails that way at once, check the browser''s network. The agent''s own addressing mistakes (reason locator_* or invalid_action) are excluded too, as are programs attaching to a live view (mode="automated").'
         - alert: OpenGeniHandoffsExpiringUnanswered
           expr: |
             (
