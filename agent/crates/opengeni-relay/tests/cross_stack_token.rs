@@ -74,3 +74,43 @@ fn rust_rejects_a_ts_token_under_a_wrong_secret() {
         TokenError::BadSignature
     );
 }
+
+#[test]
+fn rust_verifies_ts_tokens_signed_before_kinds_were_added() {
+    let f = load_fixture();
+    let (secret, now) = (&f["secret"], 1_700_000_000);
+    assert_eq!(
+        verify_relay_token(secret, &f["unlabelledOgr"], now),
+        verify_relay_token(secret, &f["ogr"], now)
+    );
+    assert_eq!(
+        verify_stream_token(secret, &f["unlabelledOgs"], now),
+        verify_stream_token(secret, &f["ogs"], now)
+    );
+    verify_relay_token(secret, &f["unlabelledOgr"], now).expect("producer");
+    verify_stream_token(secret, &f["unlabelledOgs"], now).expect("viewer");
+}
+
+#[test]
+fn each_ts_token_verifies_only_as_the_kind_it_was_signed_as() {
+    let f = load_fixture();
+    let (secret, now) = (&f["secret"], 1_700_000_000);
+    for name in ["ogs", "unlabelledOgs"] {
+        let relabelled = f[name].replacen("ogs_", "ogr_", 1);
+        assert_eq!(
+            verify_relay_token(secret, &relabelled, now).unwrap_err(),
+            TokenError::WrongKind,
+            "{name}"
+        );
+    }
+    let relabelled = f["ogr"].replacen("ogr_", "ogs_", 1);
+    assert_eq!(
+        verify_stream_token(secret, &relabelled, now).unwrap_err(),
+        TokenError::WrongKind
+    );
+    let relabelled = f["unlabelledOgr"].replacen("ogr_", "ogs_", 1);
+    assert_eq!(
+        verify_stream_token(secret, &relabelled, now).unwrap_err(),
+        TokenError::BadClaims
+    );
+}

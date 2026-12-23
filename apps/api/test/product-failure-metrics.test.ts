@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { BrowserSessionStateError } from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
+import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { httpRejectionFactsFromEnvelope } from "../src/http/rejection-telemetry";
 import {
   boundedConnectReason,
   classifyOAuthCallback,
@@ -10,6 +14,7 @@ import {
 import {
   interactionRouteFailureReason,
   interactionRouteOperation,
+  markAutomatedInteractionAttachment,
   observeInteractionRouteOutcome,
 } from "../src/interaction-metrics";
 
@@ -61,6 +66,50 @@ describe("Browser/Computer route outcomes", () => {
     expect(
       lines.some((line) => line.includes('outcome="completed"') && line.includes('reason="none"')),
     ).toBe(true);
+  });
+
+  test("a program's refused attachment never counts as a person's", async () => {
+    const observed = observability();
+    const program = {} as Context;
+    markAutomatedInteractionAttachment(program);
+    for (const context of [program, undefined])
+      observeInteractionRouteOutcome(observed, {
+        ...(context ? { context } : {}),
+        method: "POST",
+        route: attachments,
+        status: context ? 201 : 409,
+        durationMs: 12,
+      });
+    const lines = await series(observed, "opengeni_interaction_operations_total");
+    expect(lines).toHaveLength(2);
+    expect(lines.filter((line) => line.includes('mode="automated"'))).toHaveLength(1);
+    expect(lines.filter((line) => line.includes('mode="human"'))).toHaveLength(1);
+  });
+
+  test.each([
+    ["the browser moved to a new controller", "controller_stale", "stale", "controller_stale"],
+    ["the browser is not running", "browser_session_not_active", "failed", "conflict"],
+  ])("a conflict because %s says so", async (_case, rejectionReason, outcome, reason) => {
+    const refusal = new HTTPException(409, {
+      cause: new BrowserSessionStateError("not now", { rejectionReason }),
+    });
+    const facts = httpRejectionFactsFromEnvelope(
+      { error: { code: "conflict", message: "not now" } },
+      "conflict",
+      { status: 409, thrown: refusal },
+    );
+    expect(facts.reason).toBe(rejectionReason);
+    const observed = observability();
+    observeInteractionRouteOutcome(observed, {
+      method: "POST",
+      route: attachments,
+      status: 409,
+      durationMs: 12,
+      rejectionReason: facts.reason,
+    });
+    const [line] = await series(observed, "opengeni_interaction_operations_total");
+    expect(line).toContain(`outcome="${outcome}"`);
+    expect(line).toContain(`reason="${reason}"`);
   });
 
   test("routes whose handler records success are counted here only on failure", async () => {
