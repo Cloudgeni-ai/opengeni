@@ -62,6 +62,8 @@ export class ToolCatalog {
     readonly tools: readonly Tool[],
     readonly functionTools: ReadonlyMap<string, Tool>,
     readonly searchableToolNames: ReadonlySet<string>,
+    /** The searchable tools another took the place of: only their exact name reaches them. */
+    readonly replacedToolNames: ReadonlySet<string> = new Set(),
   ) {}
 
   /** This catalog's searchable pool's index, built on first use. */

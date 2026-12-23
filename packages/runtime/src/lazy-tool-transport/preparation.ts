@@ -100,9 +100,19 @@ export abstract class LazyToolPreparation extends LazyToolState {
     const modelServerIds = this.modelMcpServerIds();
     const firstRequestMcpToolNames = this.firstRequestMcpToolNames();
     const repositorySkillReaderSearchable = this.repositorySkillReaderSearchable;
+    // Tools another took the place of: off every request and out of search,
+    // whatever the chat's eager list says, but still run by name.
+    const replacedToolNames = new Set<string>();
+    for (const [name, { unlisted }] of this.mcpToolReferences())
+      if (unlisted) replacedToolNames.add(name);
     for (const tool of tools) {
       if (!isFunctionTool(tool)) continue;
       functionTools.set(tool.name, tool);
+      if (replacedToolNames.has(tool.name)) {
+        tool.deferLoading = false;
+        searchableToolNames.add(tool.name);
+        continue;
+      }
       if (
         ALWAYS_VISIBLE_BASE_TOOL_NAMES.has(tool.name) &&
         !(repositorySkillReaderSearchable && tool.name === REPOSITORY_SKILL_READ_TOOL_NAME)
@@ -146,7 +156,7 @@ export abstract class LazyToolPreparation extends LazyToolState {
     }
     // A new catalog object, never the old one changed in place: a search
     // already running keeps answering from the catalog it started with.
-    this.catalog = new ToolCatalog(tools, functionTools, searchableToolNames);
+    this.catalog = new ToolCatalog(tools, functionTools, searchableToolNames, replacedToolNames);
   }
 
   resolveFunctionTool(name: string): Tool | undefined {

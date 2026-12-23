@@ -293,6 +293,13 @@ export const TOOL_DISCOVERY_CARD_META_KEY = "opengeni/toolDiscoveryCard";
  */
 export const FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY = "opengeni/argumentRejected";
 
+/**
+ * Set to true in a first-party tool's `_meta` when another tool took its place
+ * in this chat. The runtime then neither sends nor ranks it, but a call from
+ * earlier text, or from a Skill that names it, still runs.
+ */
+export const FIRST_PARTY_TOOL_UNLISTED_META_KEY = "opengeni/unlisted";
+
 const attemptToolCatalogOf = (entry: z.ZodType<AttemptToolCatalogEntry>) =>
   z
     .object({

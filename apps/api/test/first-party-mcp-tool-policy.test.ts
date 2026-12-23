@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+  FIRST_PARTY_TOOL_UNLISTED_META_KEY,
   DEFAULT_FIRST_PARTY_MCP_TOOLS,
   GoalSpec,
   FIRST_PARTY_MCP_TOOL_NAMES,
@@ -193,6 +194,15 @@ function registeredToolNames(server: unknown): string[] {
   )
     .filter((name) => !name.startsWith("__opengeni_empty_"))
     .sort();
+}
+
+/** The tools a chat's requests and searches show: not those another took the place of. */
+function shownToolNames(server: unknown): string[] {
+  const tools = (server as { _registeredTools: Record<string, { _meta?: object }> })
+    ._registeredTools;
+  return registeredToolNames(server).filter(
+    (name) => !(FIRST_PARTY_TOOL_UNLISTED_META_KEY in (tools[name]?._meta ?? {})),
+  );
 }
 
 function registeredToolInputSchema(
@@ -778,8 +788,11 @@ describe("first-party MCP tool visibility policy", () => {
       },
     );
 
-    const broad = registeredToolNames(server);
-    // Its cards stand in for these two.
+    const broad = shownToolNames(server);
+    // Its cards stand in for these two, which still run when they are called.
+    expect(registeredToolNames(server)).toEqual(
+      broadServerTools(DEFAULT_FIRST_PARTY_MCP_TOOLS).sort(),
+    );
     const listed = DEFAULT_FIRST_PARTY_MCP_TOOLS.filter(
       (name) => !TOOLS_DECISION_CARDS_REPLACE.has(name),
     );
@@ -796,7 +809,7 @@ describe("first-party MCP tool visibility policy", () => {
         workspaceMemoryEnabled: true,
         decisionCards,
       });
-      const has = registeredToolNames(server).filter((name) =>
+      const has = shownToolNames(server).filter((name) =>
         ["decision_card", "notify_user", "notification_withdraw", "inbox_tidy"].includes(name),
       );
       const call = (

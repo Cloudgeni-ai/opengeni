@@ -12,6 +12,7 @@ import {
   initializeSessionStartAtomically,
   listInboxItems,
   listScheduledTaskRuns,
+  readDecisionStack,
   getSessionInboxRecipient,
   registerNativePushDevice,
   type SessionCommandActor,
@@ -20,6 +21,7 @@ import {
   acquireOwnerMigratedTestDatabase,
   type OwnerMigratedTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import * as z from "zod/v4";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { migrate } from "../../../packages/db/src/migrate";
@@ -31,6 +33,7 @@ import {
   synchronizeCanonicalHumanLoginBindings,
 } from "../../../packages/db/src/canonical-human-identities";
 import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
+import { registerDecisionCardTool } from "../../api/src/mcp/decision-card-tool";
 import { registerNotificationTools } from "../../api/src/mcp/notification-tools";
 import type { ActivityServices } from "../src/activities/types";
 
@@ -61,6 +64,8 @@ async function fixture(
     runMode?: "existing_session" | "reusable_session" | "new_session_per_run";
     ownerless?: boolean;
     permissions?: Permission[];
+    /** The workspace has decision cards, which replace notifications in these chats. */
+    cards?: boolean;
   } = {},
 ) {
   const owner = `user:${crypto.randomUUID()}`;
@@ -84,6 +89,9 @@ async function fixture(
   }
   await owned.admin`insert into workspace_memberships (account_id,workspace_id,subject_id,permissions)
     values (${accountId},${workspaceId},${other},'["sessions:read"]')`;
+  if (options.cards)
+    await owned.admin`update workspaces set settings = settings || '{"decisionCardsEnabled":true}'::jsonb
+      where id = ${workspaceId}`;
   const permissions = options.permissions ?? ["sessions:read", "sessions:control"];
   const makeSession = (subjectId: string, intent: "workspace_default" | "explicit") =>
     createSession(client.db, {
@@ -200,31 +208,45 @@ async function fixture(
       permissions,
       permissionMode: "explicit",
     };
-    registerNotificationTools({
+    const surface = {
       server: {
-        registerTool: (name: string, _schema: unknown, handler: Handler) =>
-          handlers.set(name, handler),
+        registerTool: (name: string, config: { inputSchema: z.ZodRawShape }, handler: Handler) =>
+          handlers.set(name, async (args) => handler(z.object(config.inputSchema).parse(args))),
       } as never,
-      deps: { db: client.db, bus } as never,
+      deps: { db: client.db, bus, settings } as never,
       grant,
       sessionId: result.sessionId,
       authorize: async () => {
         requirePermission(grant, "sessions:control");
       },
       attempt: () => ({
+        accountId,
+        workspaceId,
+        subjectId: owner,
+        callerSessionId: result.sessionId,
         callerTurnId: claim.turn.id,
         callerAttemptId: attemptId,
         callerExecutionGeneration: claim.turn.executionGeneration,
       }),
-      json: (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }] }),
-    });
+      json: (value: unknown) => ({
+        content: [{ type: "text" as const, text: JSON.stringify(value) }],
+      }),
+    };
+    if (options.cards) {
+      const cards = registerDecisionCardTool({ ...surface, replacesNotices: true });
+      registerNotificationTools({ ...surface, cards: () => cards });
+    } else registerNotificationTools(surface);
     const call = async (name: string, args: Record<string, unknown>) =>
-      JSON.parse(
-        (await handlers.get(name)!({ message: "", urgency: "normal", ...args })).content[0]!.text,
-      );
+      JSON.parse((await handlers.get(name)!(args)).content[0]!.text);
     return { call, claim };
   }
   const inbox = (subjectId: string) => listInboxItems(client.db, { accountId, subjectId });
+  /** The keys of the cards that wait for them, from the top. */
+  const stack = async (subjectId: string) =>
+    (await readDecisionStack(client.db, { accountId, subjectId })).entries.map((card) => ({
+      key: card.key,
+      sessionId: card.sessionId,
+    }));
   return {
     accountId,
     workspaceId,
@@ -235,6 +257,7 @@ async function fixture(
     dispatch,
     notifier,
     inbox,
+    stack,
     settings,
     activities,
   };
@@ -347,4 +370,90 @@ test("tool intent does not grant notification permission", async () => {
   const f = await fixture({ permissions: ["sessions:read"] });
   const { call } = await f.notifier((await f.dispatch()).result);
   await expect(call("notify_user", { title: "Ready" })).rejects.toThrow();
+});
+
+const question = (title: string) => ({ title, ifYouWait: "Nothing is ordered" });
+
+test("a run's cards go to the schedule's owner, whether it posts a card or still notifies", async () => {
+  const f = await fixture({ cards: true });
+  const run = await f.dispatch();
+  const { call } = await f.notifier(run.result);
+  await call("decision_card", { action: "post", key: "order", card: question("Order more?") });
+  expect(await call("notify_user", { title: "Stock is low", key: "stock" })).toMatchObject({
+    delivered: true,
+  });
+  const sessionId = run.session.id;
+  expect(await f.stack(f.owner)).toEqual([
+    { key: "order", sessionId },
+    { key: "stock", sessionId },
+  ]);
+  expect(await f.stack(f.other)).toEqual([]);
+  expect((await f.inbox(f.owner)).filter((item) => item.kind === "notification")).toEqual([]);
+});
+
+test("a daily note is one card: a newer run's takes the place of the unread one", async () => {
+  const f = await fixture({ cards: true });
+  const runs = [await f.dispatch(), await f.dispatch()];
+  const [monday, tuesday] = [await f.notifier(runs[0]!.result), await f.notifier(runs[1]!.result)];
+  const [mondayChat, tuesdayChat] = runs.map((run) => run.session.id);
+  expect(mondayChat).not.toBe(tuesdayChat);
+  const note = (title: string, key = "report") => ({
+    action: "post",
+    key,
+    card: { kind: "fyi", title },
+  });
+  await monday!.call("decision_card", { action: "post", key: "ask", card: question("Order?") });
+  await monday!.call("decision_card", note("Monday"));
+  await monday!.call("decision_card", note("Something else", "other"));
+  await tuesday!.call("notify_user", { title: "Tuesday", key: "report" });
+  const now = [
+    { key: "ask", sessionId: mondayChat },
+    { key: "other", sessionId: mondayChat },
+    { key: "report", sessionId: tuesdayChat },
+  ];
+  expect(await f.stack(f.owner)).toEqual(now as never);
+  const withdrawn = await owned.admin`select payload from session_events
+    where session_id = ${mondayChat!} and type = 'session.card.withdrawn'`;
+  expect(withdrawn).toHaveLength(1);
+  // A run that reports late doesn't take a newer one's place.
+  await monday!.call("decision_card", note("Monday, late"));
+  expect(await f.stack(f.owner)).toContainEqual({ key: "report", sessionId: tuesdayChat! });
+});
+
+test("a question of an earlier run still waits when a newer run asks it again", async () => {
+  const f = await fixture({ cards: true });
+  for (const run of [await f.dispatch(), await f.dispatch()]) {
+    const { call } = await f.notifier(run.result);
+    await call("decision_card", { action: "post", key: "order", card: question("Order more?") });
+  }
+  expect((await f.stack(f.owner)).map((card) => card.key)).toEqual(["order", "order"]);
+});
+
+test("a run in another person's chat asks the schedule's owner, not that person", async () => {
+  const f = await fixture({ cards: true, runMode: "existing_session" });
+  const run = await f.dispatch();
+  const { call } = await f.notifier(run.result);
+  await call("decision_card", { action: "post", key: "order", card: question("Order more?") });
+  expect((await f.stack(f.owner)).map((card) => card.key)).toEqual(["order"]);
+  expect(await f.stack(f.other)).toEqual([]);
+});
+
+test("a turn that works for no person refuses a card, and its notification says nobody got it", async () => {
+  const f = await fixture({ cards: true, ownerless: true, runMode: "existing_session" });
+  const { call } = await f.notifier((await f.dispatch()).result);
+  await expect(
+    call("decision_card", { action: "post", key: "order", card: question("Order more?") }),
+  ).rejects.toThrow("This chat works for no person, so there is nobody to ask.");
+  expect(await call("notify_user", { title: "Ready" })).toMatchObject({
+    delivered: false,
+    undeliveredReason: "no_human_recipient",
+  });
+  expect(await f.stack(f.other)).toEqual([]);
+});
+
+test("a chat of its own for a schedule nobody owns has neither cards nor notifications", async () => {
+  const f = await fixture({ cards: true, ownerless: true });
+  const run = await f.dispatch();
+  for (const tool of ["decision_card", "notify_user", "notification_withdraw"] as const)
+    expect(run.accepted.resolvedFirstPartyMcpTools).not.toContain(tool);
 });

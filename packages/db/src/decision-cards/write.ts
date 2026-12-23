@@ -334,6 +334,46 @@ async function closePlaces(
   await syncPushes(tx, [cardId]);
 }
 
+/**
+ * Takes back the FYIs that earlier runs of this chat's schedule left unread
+ * under the same key, so a daily note is one card and not a pile. Nothing for
+ * a chat no schedule started. Decisions stay: each still needs its answer.
+ */
+export async function withdrawEarlierRunCards(
+  db: Database,
+  input: DecisionCardScope & { sessionId: string; subjectId: string; key: string },
+): Promise<{ cardId: string; sessionId: string; title: string }[]> {
+  const asPerson = <T>(run: (tx: Database) => Promise<T>) =>
+    withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, run);
+  const earlier = await asPerson((tx) =>
+    rawRows<{ card_id: string; session_id: string; title: string }>(
+      tx,
+      sql`select distinct card.id as card_id, card.session_id, card.title
+        from scheduled_task_runs mine
+        join scheduled_task_runs before
+          on before.workspace_id = mine.workspace_id and before.task_id = mine.task_id
+            and before.created_at < mine.created_at and before.session_id <> mine.session_id
+            and before.trigger_type in ('scheduled', 'manual', 'initial')
+        join decision_cards card
+          on card.workspace_id = before.workspace_id and card.session_id = before.session_id
+            and card.card_key = ${input.key} and card.kind = 'fyi' and card.state = 'waiting'
+        where mine.workspace_id = ${input.workspaceId}::uuid
+          and mine.session_id = ${input.sessionId}::uuid
+          and mine.trigger_type in ('scheduled', 'manual', 'initial')
+          and not exists (select 1 from decision_card_places place
+            where place.workspace_id = card.workspace_id and place.card_id = card.id
+              and place.subject_id <> ${input.subjectId})`,
+    ),
+  );
+  const withdrawn: { cardId: string; sessionId: string; title: string }[] = [];
+  // One transaction each: a stack is locked after its card, never before another.
+  for (const { card_id: cardId, session_id: sessionId, title } of earlier) {
+    if (await asPerson((tx) => withdrawDecisionCardInTransaction(tx, { ...input, cardId })))
+      withdrawn.push({ cardId, sessionId, title });
+  }
+  return withdrawn;
+}
+
 export type SettleDecisionCardInput = DecisionCardScope & {
   cardId: string;
   /** The revision the person saw; a card that changed since is not answered. */

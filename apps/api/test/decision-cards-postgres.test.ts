@@ -15,6 +15,7 @@ import {
   type DbClient,
   ensureCanonicalHumanIdentityForAuthUser,
   getCanonicalHumanExactLoginBindingForAuthUser,
+  listInboxItems,
   initializeSessionStartAtomically,
   listSessionEvents,
   registerNativePushDevice,
@@ -28,6 +29,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import * as z from "zod/v4";
 import { createApp } from "../src/app";
 import { registerDecisionCardTool } from "../src/mcp/decision-card-tool";
+import { registerNotificationTools } from "../src/mcp/notification-tools";
 
 const PERSON: Permission[] = ["workspace:read", "sessions:read", "sessions:control"];
 setDefaultTimeout(60_000);
@@ -238,7 +240,10 @@ async function team() {
 
   /** A chat of Ada's with its agent at work, and that agent's tool. */
   const agent = async (
-    options: { workspaceId?: string; visibility?: "workspace_shared" | "user_private" } = {},
+    options: {
+      workspaceId?: string;
+      visibility?: "workspace_shared" | "user_private";
+    } = {},
   ) => {
     const workspaceId = options.workspaceId ?? main;
     const scope = { accountId, workspaceId };
@@ -274,13 +279,14 @@ async function team() {
     });
     if (claimed.action !== "claimed") throw new Error(`expected a claim, got ${claimed.action}`);
     let replaced = false;
-    let handler: (input: Record<string, unknown>) => Promise<{ content: { text: string }[] }>;
-    registerDecisionCardTool({
+    type Handler = (input: Record<string, unknown>) => Promise<{ content: { text: string }[] }>;
+    const handlers = new Map<string, Handler>();
+    const surface = {
       server: {
-        registerTool: (_name: string, config: unknown, given: typeof handler) => {
+        registerTool: (name: string, config: unknown, given: Handler) => {
           // As the MCP server does: arguments are checked and defaulted first.
           const schema = z.object((config as { inputSchema: z.ZodRawShape }).inputSchema);
-          handler = async (input) => await given(schema.parse(input));
+          handlers.set(name, async (input) => await given(schema.parse(input)));
         },
       } as never,
       deps,
@@ -295,17 +301,33 @@ async function team() {
         callerExecutionGeneration: claimed.turn.executionGeneration,
         callerAttemptId: replaced ? crypto.randomUUID() : attemptId,
       }),
-      json: (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }] }),
-    });
-    const tool = async (input: Record<string, unknown>) =>
-      JSON.parse((await handler(input)).content[0]!.text) as Record<string, any>;
+      json: (value: unknown) => ({
+        content: [{ type: "text" as const, text: JSON.stringify(value) }],
+      }),
+    };
+    const cards = registerDecisionCardTool({ ...surface, replacesNotices: true });
+    registerNotificationTools({ ...surface, cards: () => cards });
+    const call = async (name: string, input: Record<string, unknown>) =>
+      JSON.parse((await handlers.get(name)!(input)).content[0]!.text) as Record<string, any>;
+    const tool = (input: Record<string, unknown>) => call("decision_card", input);
+    const notify = (input: Record<string, unknown>) => call("notify_user", input);
     const messages = async () =>
       (await listSessionEvents(client.db, workspaceId, session.id, 0, 500)).filter(
         (event) => event.type === "user.message" && event.sequence > 2,
       );
     /** From here on another attempt has taken the turn over. */
     const replace = () => void (replaced = true);
-    return { session, workspaceId, tool, messages, replace, turnId: claimed.turn.id, attemptId };
+    return {
+      session,
+      workspaceId,
+      call,
+      tool,
+      notify,
+      messages,
+      replace,
+      turnId: claimed.turn.id,
+      attemptId,
+    };
   };
   const stack = async (subjectId = ada) => {
     const listed = await http(subjectId, "GET", "/v1/decision-cards");
@@ -908,6 +930,154 @@ describe("what the tool returns and refuses", () => {
     } finally {
       await admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
     }
+  });
+});
+
+describe("notify_user in a chat whose cards replace it", () => {
+  const inboxOf = async (accountId: string, subjectId: string) =>
+    (await listInboxItems(client.db, { accountId, subjectId })).filter(
+      (item) => item.kind === "notification",
+    );
+
+  test("posts an FYI card with everything the notification said", async () => {
+    const { accountId, ada, agent, stack } = await team();
+    const release = await agent();
+    expect(
+      await release.notify({
+        title: "2.4 is live",
+        subtitle: "Billing service",
+        message: "No errors so far.",
+        facts: [{ label: "Tests", value: "412 passed" }],
+        link: { url: "https://example.test/pr/1", label: "Pull request" },
+        key: "release",
+      }),
+    ).toEqual({
+      ok: true,
+      key: "release",
+      delivered: true,
+      note: expect.stringContaining("decision_card"),
+      updatedInPlace: false,
+    });
+    expect(await stack()).toEqual([
+      expect.objectContaining({
+        kind: "fyi",
+        title: "2.4 is live",
+        body: "Billing service\n\nNo errors so far.",
+        facts: [{ label: "Tests", value: "412 passed" }],
+        link: { url: "https://example.test/pr/1", label: "Pull request" },
+        state: "waiting",
+      }),
+    ]);
+    // One place to look, not two.
+    expect(await inboxOf(accountId, ada)).toEqual([]);
+    const own = await release.tool({ action: "list" });
+    expect(own.yourCards).toEqual([expect.objectContaining({ key: "release" })]);
+  });
+
+  test("the longest notification fits on a card", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    await release.notify({
+      title: "t".repeat(80),
+      subtitle: "s".repeat(80),
+      message: "m".repeat(1_000),
+      facts: Array.from({ length: 4 }, () => ({ label: "l".repeat(24), value: "v".repeat(80) })),
+      link: { url: "https://example.test/", label: "k".repeat(40) },
+      key: "k".repeat(120),
+    });
+    expect((await stack())[0]!.body).toHaveLength(1_082);
+    await expect(
+      release.notify({ title: "x", link: { url: "http://example.test/", label: "x" } }),
+    ).rejects.toThrow(/Invalid notification \(link/);
+  });
+
+  test("the same key updates the card; read and unchanged it stays read, changed it returns", async () => {
+    const { agent, answer, stack } = await team();
+    const release = await agent();
+    const progress = (title: string) => release.notify({ title, key: "p" });
+    await progress("7 of 10 done");
+    expect(await progress("8 of 10 done")).toMatchObject({ delivered: true, updatedInPlace: true });
+    const [card] = await stack();
+    expect(card).toMatchObject({ title: "8 of 10 done", revision: 2 });
+    expect((await answer(release, card!.id, { answer: "seen", revision: 2 })).status).toBe(200);
+    expect(await progress("8 of 10 done")).toMatchObject({
+      delivered: false,
+      undeliveredReason: "dismissed_unchanged",
+    });
+    expect((await stack())[0]).toMatchObject({ state: "done", revision: 2 });
+    expect(await progress("10 of 10 done")).toMatchObject({ delivered: true });
+    expect(await stack()).toEqual([
+      expect.objectContaining({ title: "10 of 10 done", state: "waiting" }),
+    ]);
+  });
+
+  test("a time-sensitive one still notifies them, and takes the card's place", async () => {
+    const { accountId, ada, agent, stack } = await team();
+    const release = await agent();
+    await release.notify({ title: "Rolling out", key: "release" });
+    expect(
+      await release.notify({ title: "Rollout failed", key: "release", urgency: "time_sensitive" }),
+    ).toMatchObject({ ok: true, delivered: true });
+    expect(await inboxOf(accountId, ada)).toEqual([
+      expect.objectContaining({ title: "Rollout failed", urgency: "time_sensitive" }),
+    ]);
+    expect((await stack())[0]).toMatchObject({ title: "Rolling out", state: "withdrawn" });
+    // What follows under the key changes the notification that is still open.
+    await release.notify({ title: "Rolled back", key: "release" });
+    expect((await inboxOf(accountId, ada)).map((item) => item.title)).toEqual(["Rolled back"]);
+    expect((await stack()).filter((each) => each.state === "waiting")).toEqual([]);
+  });
+
+  test("withdrawing takes back the card or the notification, never a decision", async () => {
+    const { accountId, ada, agent, stack } = await team();
+    const release = await agent();
+    await release.notify({ title: "Building", key: "build" });
+    await release.notify({ title: "Disk is full", key: "disk", urgency: "time_sensitive" });
+    await release.tool({ action: "post", key: "ship", card: card("Ship?") });
+    for (const key of ["build", "disk", "ship"])
+      expect(await release.call("notification_withdraw", { key })).toEqual({ ok: true, key });
+    expect(await inboxOf(accountId, ada)).toEqual([]);
+    expect((await stack()).map((each) => [each.title, each.state])).toEqual([
+      ["Ship?", "waiting"],
+      ["Building", "withdrawn"],
+    ]);
+  });
+
+  test("it never takes the place of a decision that waits", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    await release.tool({ action: "post", key: "ship", card: card("Ship?") });
+    await expect(release.notify({ title: "Shipping", key: "ship" })).rejects.toThrow(
+      /ship is your decision card, which still waits/,
+    );
+    expect(await stack()).toEqual([
+      expect.objectContaining({ title: "Ship?", kind: "decision", revision: 1 }),
+    ]);
+  });
+
+  test("a teammate is still notified, not given a card of a chat they may not see", async () => {
+    const { accountId, main, bea, agent, stack } = await team();
+    await setMemberNotificationsAllowed(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: bea,
+      allowed: true,
+    });
+    const release = await agent({ visibility: "user_private" });
+    await release.notify({ title: "Your review is done", recipient: "Bea" });
+    expect((await inboxOf(accountId, bea)).map((item) => item.title)).toEqual([
+      "Your review is done",
+    ]);
+    expect(await stack()).toEqual([]);
+    expect(await stack(bea)).toEqual([]);
+  });
+
+  test("an attempt that lost its turn posts nothing", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    release.replace();
+    await expect(release.notify({ title: "Done" })).rejects.toThrow(/turn was replaced/);
+    expect(await stack()).toEqual([]);
   });
 });
 
