@@ -74,6 +74,7 @@ import {
 import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
 import { registerSiteDataTools } from "../../api/src/mcp/site-data-tools";
 import { registerSiteSqlTools } from "../../api/src/mcp/site-sql-tools";
+import { registerScheduledTaskTools } from "../../api/src/mcp/scheduled-task-tools";
 import beforeAudiencesDefinitions from "./fixtures/app-data-tools-before-audiences.json";
 
 /**
@@ -178,6 +179,48 @@ function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]>
   registerSiteDataTools(server, deps, grant, async () => {}, json);
   registerSiteSqlTools(server, deps, grant, async () => {}, json);
   return configs;
+}
+
+/** The configs the API registers its automation tools with, as a chat's agent gets them. */
+function scheduleToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]> {
+  const configs = new Map<string, Parameters<McpServer["registerTool"]>[1]>();
+  registerScheduledTaskTools(
+    {
+      registerTool: (name: string, config: Parameters<McpServer["registerTool"]>[1]) =>
+        configs.set(name, config),
+      holdsSelectableTool: () => true,
+    } as never,
+    { settings: testSettings() } as never,
+    {} as never,
+    {} as never,
+    () => true,
+    "33333333-3333-4333-8333-333333333333",
+    (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }] }),
+  );
+  return configs;
+}
+
+/** How the schedule tools describe the choice this release adds to overlapPolicy. */
+const INTERRUPT_CHOICE = "interrupt: like steer, but whoever started the busy turn";
+const SCHEDULE_TOOLS_WITH_INTERRUPT = [
+  "opengeni__scheduled_tasks_create",
+  "opengeni__scheduled_tasks_update",
+];
+
+/** An automation tool as the release before overlapPolicy interrupt listed it. */
+function beforeInterrupt<T extends { parameters?: unknown }>(tool: T): T {
+  const parameters = structuredClone(tool.parameters) as {
+    properties: { overlapPolicy: { enum: string[]; description: string } };
+  };
+  const { overlapPolicy } = parameters.properties;
+  expect(overlapPolicy.enum.at(-1)).toBe("interrupt");
+  expect(overlapPolicy.description).toContain(INTERRUPT_CHOICE);
+  overlapPolicy.enum = overlapPolicy.enum.slice(0, -1);
+  overlapPolicy.description = overlapPolicy.description.replace(
+    /interrupt: .*?instead\. (?=buffer_one)/u,
+    "",
+  );
+  return { ...tool, parameters };
 }
 
 /** A tool's definition as this release's API registers it and the model gets it. */
@@ -1416,6 +1459,58 @@ for (const wire of WIRES) {
       const audienceLoad = added(loaded!, refused!);
       expect(audienceLoad).toContain("app_data_set_audience");
       expect(audienceLoad).toContain("widening to app only while the target is empty");
+    }, 60_000);
+    test("automations that interrupt: a chat whose tools are listed repeats its prefix across the release", async () => {
+      // One more value for a field they have only widens the tools, so the
+      // epoch keeps sending what the release before sent.
+      const listed = { lazyToolSearch: false, firstPartyToolConfigs: scheduleToolConfigs() };
+      const [key, epoch] = await epochFor(wire, listed);
+      const stored = JSON.parse(epoch.tools) as PromptEpochTool[];
+      const earlier = stored.map((tool) =>
+        SCHEDULE_TOOLS_WITH_INTERRUPT.includes(tool.name) ? beforeInterrupt(tool) : tool,
+      );
+      // No other tool carries it.
+      expect(JSON.stringify(earlier)).not.toContain(INTERRUPT_CHOICE);
+      const chat = prefixChat(wire, {
+        ...listed,
+        epochs: new Map([[key, { ...epoch, tools: JSON.stringify(earlier) }]]),
+      });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("tasks-list-1", "scheduled_tasks_list", '{"tasks":[]}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      for (const name of SCHEDULE_TOOLS_WITH_INTERRUPT) {
+        expect(sentTool(first!, name)).toBeDefined();
+        expect(sentTool(first!, name)).not.toContain(INTERRUPT_CHOICE);
+      }
+      // The next epoch, after compaction, lists the choice.
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      for (const name of SCHEDULE_TOOLS_WITH_INTERRUPT)
+        expect(sentTool(chat.requests.at(-1)!, name)).toContain(INTERRUPT_CHOICE);
+    }, 60_000);
+    test("automations that interrupt: with tool search, tools loaded before the release replay as loaded", async () => {
+      const configs = scheduleToolConfigs();
+      const now = (name: string) => firstPartyDefinition(name, configs.get(name)!);
+      const chat = prefixChat(wire, { firstPartyToolConfigs: configs });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolLoad("load-create-before", [
+        beforeInterrupt(await now("scheduled_tasks_create")),
+      ]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolLoad("load-update-now", [await now("scheduled_tasks_update")]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const requests = chat.requests;
+      for (let at = 1; at < requests.length; at++)
+        expect(prefixBreaks(requests[at - 1]!, requests[at]!)).toEqual([]);
+      const [first, before, loaded] = requests;
+      expect(first!.prefix.tools.join("\n")).not.toContain(INTERRUPT_CHOICE);
+      expect(before!.prefix.items.join("\n")).not.toContain(INTERRUPT_CHOICE);
+      expect(loaded!.prefix.items.slice(before!.prefix.items.length).join("\n")).toContain(
+        INTERRUPT_CHOICE,
+      );
     }, 60_000);
     test("file transfer progress and failure results append after delivered items", async () => {
       // Each result is built from the texts the tools really send.

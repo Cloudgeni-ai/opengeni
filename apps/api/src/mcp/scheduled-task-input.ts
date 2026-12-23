@@ -15,20 +15,38 @@ import { ToolArgumentError } from "./tool-refusal";
 const SCHEDULE_TIME_ZONE_DESCRIPTION =
   "IANA time zone the schedule's clock times are in, for example Europe/Oslo. Omit it to use the time zone of the message that asked for the schedule (an edited schedule keeps its current zone); UTC when there is none.";
 
-const OVERLAP_POLICY_DESCRIPTION =
-  "What a run does when the chat it continues is still busy. Runs in a new chat never wait, so this only matters for runs into a chat. steer (the default): when the busy turn is this automation's own earlier run, the new run reaches it at its next step, so the agent sees the new run together with the work so far; a turn anyone else started finishes first, then the run starts. buffer_one (allow_concurrent is the same in a chat): the run always waits and starts after the current turn. skip: the run is dropped.";
+/** The overlap choice an agent gives for an automation that interrupts its chat. */
+export const SCHEDULED_TASK_INTERRUPT = "interrupt";
 
-/** The overlap choice for agent tools, explained so its values can't be misread. */
+const OVERLAP_POLICY_DESCRIPTION =
+  "What a run does when the chat it continues is still busy. Runs in a new chat never wait, so this only matters for runs into a chat. steer (the default): when the busy turn is this automation's own earlier run, the new run reaches it at its next step, so the agent sees the new run together with the work so far; a turn anyone else started finishes first, then the run starts. interrupt: like steer, but whoever started the busy turn, as session_steer does: running tool calls finish, the work so far is kept, and a pending approval or question is closed. Use it only when the user wants the run to reach the chat at once, for example on an incoming message; runs caused only by the chat's own events wait instead. buffer_one (allow_concurrent is the same in a chat): the run always waits and starts after the current turn. skip: the run is dropped.";
+
+/**
+ * The overlap choice for agent tools, explained so its values can't be misread.
+ * `interrupt` exists only here: `steersAnyTurn` in the contract. As a value of
+ * a field the tools already have, it only widens them, so a running chat keeps
+ * the tool text it was sent (`widenedPromptEpochSchema`); a new property would
+ * change it.
+ */
 export function scheduledTaskOverlapPolicyToolInput() {
-  return ScheduledTaskOverlapPolicy.optional().describe(OVERLAP_POLICY_DESCRIPTION);
+  return z
+    .enum([...ScheduledTaskOverlapPolicy.options, SCHEDULED_TASK_INTERRUPT])
+    .optional()
+    .describe(OVERLAP_POLICY_DESCRIPTION);
 }
 
-const STEERS_ANY_TURN_DESCRIPTION =
-  "Set true, together with overlapPolicy steer, to let a run interrupt the chat it continues whoever started the running turn: like session_steer, it reaches the chat at its next step, after running tool calls finish and with the work so far kept, and it closes a pending approval or question. Use it only when the user wants to be reached at once, for example on an incoming message. Runs caused only by this chat's own events wait instead. Omitted or false: a turn someone else started finishes first.";
-
-/** Whether a run also takes over from a turn the automation didn't start. */
-export function scheduledTaskSteersAnyTurnToolInput() {
-  return z.boolean().optional().describe(STEERS_ANY_TURN_DESCRIPTION);
+/**
+ * A tool call's overlap choice as the contract stores it. Any other choice
+ * also ends interrupting, since the contract keeps a `steersAnyTurn` that is
+ * left out.
+ */
+export function withScheduledTaskOverlapChoice<T extends Record<string, unknown>>(
+  input: T,
+): Record<string, unknown> {
+  if (input.overlapPolicy === undefined) return input;
+  return input.overlapPolicy === SCHEDULED_TASK_INTERRUPT
+    ? { ...input, overlapPolicy: "steer", steersAnyTurn: true }
+    : { ...input, steersAnyTurn: false };
 }
 
 /**
@@ -62,9 +80,10 @@ function hasEventTriggers(input: Record<string, unknown>): boolean {
 
 /** The calling session is supplied by the signed grant, never by model text. */
 export function resolveScheduledTaskCreateInput(
-  input: Record<string, unknown>,
+  call: Record<string, unknown>,
   sessionId: string | null,
 ) {
+  const input = withScheduledTaskOverlapChoice(call);
   const runMode =
     input.runMode ?? (input.targetSessionId || sessionId ? "existing_session" : undefined);
   const targetSessionId =
@@ -259,7 +278,7 @@ export function scheduledTaskUpdateToolValidation() {
         candidate = { ...input, agentConfigPatch: { ...rest, agentId: null } };
       }
     }
-    const parsed = UpdateScheduledTaskRequest.safeParse(candidate);
+    const parsed = UpdateScheduledTaskRequest.safeParse(withScheduledTaskOverlapChoice(candidate));
     if (!parsed.success) for (const issue of parsed.error.issues) context.addIssue({ ...issue });
   });
 }
@@ -273,7 +292,6 @@ export function scheduledTaskCreateToolInput(options: { events: boolean } = { ev
           "Omit to schedule a message in this chat. Choose reusable_session or new_session_per_run only when the user requests a separate agent.",
         ),
         overlapPolicy: scheduledTaskOverlapPolicyToolInput(),
-        steersAnyTurn: scheduledTaskSteersAnyTurnToolInput(),
         targetSessionId: z
           .string()
           .uuid()
@@ -314,6 +332,8 @@ export function scheduledTaskCreateToolInput(options: { events: boolean } = { ev
         pinnedAccountsRequired: true,
         // Runs as: The workspace is a signed-in person's choice.
         runAs: true,
+        // Agents choose overlapPolicy interrupt.
+        steersAnyTurn: true,
         ...(options.events ? {} : { events: true as const }),
       })
       .strict()

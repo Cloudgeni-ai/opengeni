@@ -77,7 +77,8 @@ to the chat, both for the person saving and for the identity the runs act as
 they can't see). Each run checks its identity again when it is dispatched; if it
 no longer may, the run waits for the turn and its `steerOutcome` says
 `waits_no_access`. The option ends by itself when the automation stops steering
-a chat, for example when it moves to a new chat per run.
+a chat, for example when it moves to a new chat per run. In the agent schedule
+tools the choice is `overlapPolicy: "interrupt"`, which stands for both fields.
 
 With `overlapPolicy: "skip"`, a `new_session_per_run` occurrence is skipped
 (`scheduled_session_not_idle`) while the chat of the task's previous run is

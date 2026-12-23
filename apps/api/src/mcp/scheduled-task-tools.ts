@@ -69,6 +69,7 @@ import {
   resolveScheduledTaskCreateInput,
   scheduledTaskAgentNameRefusal,
   withResolvedScheduledTaskAgent,
+  withScheduledTaskOverlapChoice,
 } from "./scheduled-task-input";
 import {
   scheduleTimeZoneReceiptFacts,
@@ -492,7 +493,7 @@ export function registerScheduledTaskTools(
         },
         "agentConfigPatch",
       );
-      const payload = UpdateScheduledTaskRequest.parse(raw);
+      const payload = UpdateScheduledTaskRequest.parse(withScheduledTaskOverlapChoice(raw));
       const patchWarnings = (task: ScheduledTask) =>
         (payload.agentConfigPatch?.model !== undefined ||
           payload.agentConfigPatch?.reasoningEffort !== undefined) &&

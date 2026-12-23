@@ -45,7 +45,9 @@ export async function requireScheduledTaskMaySteerAnyTurn(input: {
   if (!scheduledTaskCanSteerAnyTurn(input))
     throw new HTTPException(422, {
       message:
-        "steersAnyTurn requires overlapPolicy=steer and a chat the runs continue (runMode existing_session or reusable_session)",
+        input.overlapPolicy === "steer"
+          ? "Only runs that continue a chat can interrupt it: set runMode to existing_session or reusable_session."
+          : "steersAnyTurn requires overlapPolicy=steer",
     });
   requirePermission(input.grant, "sessions:control");
   if (input.sessionId !== null) {
@@ -85,6 +87,6 @@ export async function requireScheduledTaskMaySteerAnyTurn(input: {
   if (!allowed)
     throw new HTTPException(403, {
       message:
-        "This automation can't interrupt the chat: the identity its runs act as doesn't have permission to control it. Leave steersAnyTurn off, or have someone with that permission create the automation.",
+        "This automation can't interrupt the chat: the identity its runs act as doesn't have permission to control it. Choose what else a run does while the chat is busy, or have someone with that permission create the automation.",
     });
 }
