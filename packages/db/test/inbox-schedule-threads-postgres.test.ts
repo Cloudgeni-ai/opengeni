@@ -1365,6 +1365,22 @@ describe("an inbox item posted again after the person dismissed it", () => {
     expect((await openItems(owner)).map((item) => item.title)).toEqual(["Deploy OK"]);
     expect(await agentPushes(owner)).toHaveLength(1);
     expect(await outcome(older, "Outage", "time_sensitive")).toBe("opened");
+
+    // A note outside the thread (posted by hand in the older run's chat after a
+    // newer run) stays open beside the newer run's note, until the older run
+    // itself updates it.
+    const slow = await run(owner, task.id, "slow");
+    const fast = await run(owner, task.id, "fast");
+    expect(await outcome(fast, "All clear")).toBe("opened");
+    await note(owner, slow.chat.id, null, { key: "r", title: "Still checking" });
+    expect((await openItems(owner)).map((item) => item.title).sort()).toEqual([
+      "All clear",
+      "Still checking",
+    ]);
+    const alerts = (await agentPushes(owner)).length;
+    expect(await outcome(slow, "Checked late")).toBe("filed_late");
+    expect((await openItems(owner)).map((item) => item.title)).toEqual(["All clear"]);
+    expect(await agentPushes(owner)).toHaveLength(alerts);
   });
 
   test("a dismissed capacity notice comes back for a new reason, not for another time", async () => {

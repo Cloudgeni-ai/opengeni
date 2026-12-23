@@ -225,7 +225,7 @@ function undelivered(target: string | null, outcome: InboxNoticeOutcome | null) 
   if (outcome === "filed_late") {
     return {
       undeliveredReason: "newer_run_posted",
-      note: "A newer run of this schedule has already notified them, so this notification was filed under that one and they were not alerted.",
+      note: "A newer run of this schedule has already posted its notification, so this one was filed under it and they were not alerted.",
     };
   }
   if (outcome === null) {
