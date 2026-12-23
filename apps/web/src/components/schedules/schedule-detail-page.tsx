@@ -1106,9 +1106,9 @@ function durationLabel(run: ScheduledTaskRun): string | null {
 
 /** Why a run that should interrupt its chat waited instead; short, since a phone's row is one line. */
 const WAITED_IN_CHAT: Partial<Record<NonNullable<ScheduledTaskRun["steerOutcome"]>, string>> = {
-  waits_no_access: "Didn't interrupt: no longer has access to the chat.",
-  waits_personal_machine: "Didn't interrupt: the chat uses a personal computer.",
-  waits_own_event: "Didn't interrupt: the chat caused this event itself.",
+  waits_no_access: "Didn't interrupt: no access to the chat.",
+  waits_personal_machine: "Didn't interrupt a personal computer.",
+  waits_own_event: "Didn't interrupt: the chat's own event.",
 };
 
 function runOutcome(run: ScheduledTaskRun): string | undefined {
