@@ -965,6 +965,35 @@ organization while enforcement is off. Only an operator denies: the automatic
 rules only hold, so a paid, Enterprise or embedded organization is affected only
 when an operator denies it explicitly. An unreadable decision admits (fail open).
 
+## Replaying the rules
+
+Before a rule or its settings change, replay the rules on the stored signups to
+see how many real customers they stop:
+
+```sh
+OPENGENI_MIGRATIONS_DATABASE_URL=<owner url> bun scripts/operator/signup-replay.ts
+```
+
+It prints counts only: no organization, address or mail domain. Everything is read
+in one owner transaction that is rolled back, so nothing changes. It uses the
+settings in force now and covers what is still stored: signup networks for 90 days,
+mail domains for 45 days. The rules are `packages/db/src/signup-rules.ts` (network
+velocity, denied network and email clusters) with the mail domain lists in
+`signup-mail-domains.ts`. The database routines still decide for the service; a
+test requires both to give the same evidence and holds. Additional-organization
+holds, farm signals and the shared-machine rule are not replayed.
+
+- `held` and `heldByRule`: organizations an enforced rule holds. `realCustomers`
+  among them pay, bought credit or were released by an operator, and are not
+  denied: those holds were wrong. Compare with `all`. A held organization can
+  seldom become a customer, so the count is a lower bound.
+- `observedByRule`: matches of a rule that does not hold.
+- `comparedWithStored`: the replay against the first hold these rules placed.
+  Differences come from changed settings (`underOtherSettings`), records that
+  expired since, and later sign-ins.
+- `withCardClearing`: how many of them stay held once automatic holds ask for a
+  card and an unanswered request no longer counts against others.
+
 ## Free credit signup cutoff
 
 `1119_free_credit_signup_cutoff.sql` adds an owner-only cutoff for **new** Free
