@@ -2014,6 +2014,13 @@
           "legendFormat": "programs ended",
           "editorMode": "code",
           "range": true
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (compute_ended_by, compute_commands) (increase(compute_memory_vms_ended_total{host_name=~\"$host\"}[$__rate_interval]))",
+          "legendFormat": "VMs ended by {{compute_ended_by}}, commands {{compute_commands}}",
+          "editorMode": "code",
+          "range": true
         }
       ],
       "gridPos": {

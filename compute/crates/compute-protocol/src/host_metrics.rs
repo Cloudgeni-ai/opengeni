@@ -138,6 +138,11 @@ pub const ALARMS: [&str; 9] = [
 ];
 /// How a guest asked to shrink for host memory answered.
 pub const SHRINK_OUTCOMES: [&str; 3] = ["freed", "spent", "failed"];
+/// What ended a VM for host memory: pressure, which takes idle sandboxes,
+/// or the rule for those in use.
+pub const ENDED_BY: [&str; 2] = ["pressure", "busy_rule"];
+/// Whether a VM ran a command as far as its guest said.
+pub const COMMANDS: [&str; 3] = ["running", "none", "unknown"];
 /// Whether a running sandbox counts as idle or in use.
 pub const ACTIVITIES: [&str; 2] = ["idle", "busy"];
 /// How much of the last ten seconds all of a running sandbox's threads
@@ -222,7 +227,7 @@ const fn by(metric: Metric, labels: &'static [Label]) -> Metric {
 
 /// Every metric a host exports: its own, and its process's as
 /// OpenTelemetry's semantic conventions name them.
-pub const METRICS: [Metric; 46] = [
+pub const METRICS: [Metric; 47] = [
     by(
         sum(
             "compute.step.count",
@@ -566,6 +571,24 @@ pub const METRICS: [Metric; 46] = [
         "compute.memory.processes.ended",
         "{process}",
         "Processes guests ended to shrink for host memory.",
+    ),
+    by(
+        sum(
+            "compute.memory.vms.ended",
+            "{vm}",
+            "VMs ended for host memory without their memory saved, by what ended them and \
+             whether a command was known to run. Pressure ends none that runs one.",
+        ),
+        &[
+            Label {
+                name: "compute.ended.by",
+                values: &ENDED_BY,
+            },
+            Label {
+                name: "compute.commands",
+                values: &COMMANDS,
+            },
+        ],
     ),
     by(
         sum("process.cpu.time", "s", "Processor time the agent used."),

@@ -20,7 +20,9 @@ use compute_host::protocol::{
     HostStatus, Id, LevelName, PriorityName, Reply, Request, SandboxConfig, SandboxStatus,
     SleepConfig,
 };
-use compute_host::{BusyRule, Handle, HostAgent, HostConfig, NoStore, PagerConfig, Store, serve};
+use compute_host::{
+    BusyRule, CommandAsks, Handle, HostAgent, HostConfig, NoStore, PagerConfig, Store, serve,
+};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::sync::watch;
@@ -30,6 +32,7 @@ use tokio::time::{Instant, sleep};
 mod admission;
 mod capture;
 mod checkpoint;
+mod commands;
 mod disk_lengths;
 mod disk_reading;
 mod disk_relief;
@@ -228,6 +231,14 @@ struct World {
     /// While set, a guest asked how many commands its agent runs never
     /// answers, as one wedged.
     running_unanswered: AtomicBool,
+    /// While set, a guest asked how many commands keep it awake never
+    /// answers, as one whose helper hangs.
+    activity_unanswered: AtomicBool,
+    /// While set, a guest asked so ends the connection without a word, as
+    /// one of an earlier release that does not know the question.
+    activity_unknown: AtomicBool,
+    /// Times guests were asked so.
+    activity_asks: AtomicUsize,
     /// While set, a paused VM's guest takes no connection, as with a real
     /// VMM, whose guest's processors do not run while it is paused.
     paused_take_nothing: AtomicBool,
@@ -585,6 +596,15 @@ async fn guest(listener: UnixListener, state: GuestState) {
                 }
                 if line == "running" && state.world.running_unanswered.load(Ordering::SeqCst) {
                     std::future::pending::<()>().await;
+                }
+                if line == "activity" {
+                    state.world.activity_asks.fetch_add(1, Ordering::SeqCst);
+                    if state.world.activity_unanswered.load(Ordering::SeqCst) {
+                        std::future::pending::<()>().await;
+                    }
+                    if state.world.activity_unknown.load(Ordering::SeqCst) {
+                        break;
+                    }
                 }
                 let Some(reply) = state.answer(&line, &mut flood) else {
                     break;
@@ -1388,6 +1408,13 @@ impl Lab {
             guest_ports: Vec::new(),
             restore_notice_port: None,
             guest_checks: compute_host::GuestChecks::DEFAULT,
+            // As often as a lab's readings ask for.
+            command_asks: CommandAsks {
+                every: Duration::from_millis(100),
+                quiet: Duration::from_millis(50),
+                answer: Duration::from_secs(1),
+                misses: 5,
+            },
             first_uid: 1 << 30,
             network: None,
             busy: Some(BusyRule {

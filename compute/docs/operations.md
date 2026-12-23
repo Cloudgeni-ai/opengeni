@@ -1597,6 +1597,12 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     while the host was short, and `oom_killed`, the kernel ending VM
     processes at the VMs' wall. Either should be rare; repeated ones mean
     requests too low for the work or a host packed too tightly.
+  - any increase of `compute.memory.vms.ended` with `compute.ended.by`
+    `pressure` and `compute.commands` `running`: memory pressure ended a VM
+    whose guest had said it runs a command, which it does only to one put
+    to sleep on request
+    ([ADR 4](adr/0004-memory-pressure-evicts.md)). Each VM ended is also in
+    the log, with its sandbox.
 - **Tune requests and packing from the memory metrics.** With the memory
   rule on (4 KiB pages, zswap and a swap device), each host reports what
   running sandboxes requested, borrowed above that, compressed and keep
