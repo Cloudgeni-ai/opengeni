@@ -25,11 +25,18 @@
 -- naming a blob, and almost always one written during its attempt: what it
 -- named from before, an earlier attempt's row still names. Without a recorded
 -- horizon that old, a pass judges everything as before. It also does once a
--- week, for the few blobs this rule or a wrong clock left behind.
+-- week, for the few blobs this rule or a wrong clock left behind; discovery
+-- lists a quiet session for that once more.
 --
 -- Transaction ids mean nothing in another database cluster. The record names
 -- the transaction that wrote it, so a dumped and restored record doesn't match
 -- its own row version and the next pass judges everything.
+--
+-- A blob keeps its transaction id until its table is rewritten (pg_repack, an
+-- ALTER TABLE that rewrites) or its row is updated. The record therefore also
+-- names the table's file: after a rewrite the next pass judges everything.
+-- Nothing updates a blob. Whoever changes or inserts blobs by hand deletes the
+-- session's row in session_content_collections afterwards.
 --
 -- The delete under the content lock works as since 1988: rows written since
 -- the candidates were chosen are read again, now found by the same horizon
@@ -37,7 +44,6 @@
 --
 -- Rolling: nullable columns on an owner-only table, and the collector keeps
 -- its signature, owner and grants, so the previous release uses it unchanged.
-SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE opengeni_private.session_content_collections
   -- Horizons of earlier passes, oldest first: {"at", "xmin", "xmax"}.
@@ -45,11 +51,16 @@ ALTER TABLE opengeni_private.session_content_collections
   -- When a pass last judged every blob against every row.
   ADD COLUMN IF NOT EXISTS complete_at timestamptz,
   -- The transaction that wrote the horizons.
-  ADD COLUMN IF NOT EXISTS written_by xid8;
+  ADD COLUMN IF NOT EXISTS written_by xid8,
+  -- The file of session_content_blobs whose transaction ids the horizons are.
+  ADD COLUMN IF NOT EXISTS blobs_file oid;
 
 DO $session_content_collection_since_last_pass$
 DECLARE
   data_schema text := current_schema();
+  definition text;
+  condition constant text := $condition$
+          AND collection.collected_before < pg_catalog.now() - interval '20 minutes')$condition$;
 BEGIN
   -- The unreferenced blobs a pass may delete, and the horizon it chose them
   -- at. NULL p_since, p_rows_from and p_blobs_from judge everything.
@@ -219,6 +230,7 @@ BEGIN
       v_batch integer := least(greatest(p_limit, 1), 10000);
       v_before timestamptz := pg_catalog.now() - interval '10 minutes';
       v_known record;
+      v_blobs_file oid;
       v_snapshot pg_snapshot;
       v_horizon jsonb;
       v_since timestamptz;
@@ -239,6 +251,9 @@ BEGIN
         RETURN 0;
       END IF;
 
+      -- Held to the end, so the table is not rewritten during the pass.
+      LOCK TABLE session_content_blobs IN ACCESS SHARE MODE;
+      v_blobs_file := pg_relation_filenode('session_content_blobs'::regclass);
       v_snapshot := pg_current_snapshot();
       -- Read after the snapshot was taken, so whatever starts later than this
       -- time is past its xmax.
@@ -251,7 +266,8 @@ BEGIN
       FROM opengeni_private.session_content_collections collection
       WHERE collection.data_schema = %1$L AND collection.session_id = p_session_id
         AND collection.xmin::text::bigint
-          = (collection.written_by::text::bigint & 4294967295);
+          = (collection.written_by::text::bigint & 4294967295)
+        AND collection.blobs_file = v_blobs_file;
       IF FOUND THEN
         v_kept := v_known.horizons;
         -- How far back a blob can have lost its last reference since the last
@@ -316,21 +332,34 @@ BEGIN
         WHERE kept.from_oldest = 1 OR kept.from_newest <= 14;
         INSERT INTO opengeni_private.session_content_collections AS collection
           (data_schema, session_id, workspace_id, collected_before, horizons, complete_at,
-            written_by)
+            written_by, blobs_file)
         VALUES (%1$L, p_session_id, p_workspace_id, v_before, v_kept || v_horizon,
           CASE WHEN v_from IS NULL THEN pg_catalog.now() ELSE v_known.complete_at END,
-          pg_current_xact_id())
+          pg_current_xact_id(), v_blobs_file)
         ON CONFLICT (data_schema, session_id) DO UPDATE
           SET collected_before = greatest(collection.collected_before, EXCLUDED.collected_before),
             horizons = EXCLUDED.horizons,
             complete_at = EXCLUDED.complete_at,
             written_by = EXCLUDED.written_by,
+            blobs_file = EXCLUDED.blobs_file,
             updated_at = pg_catalog.now();
       END IF;
       RETURN v_deleted;
     END
     $body$
   $definition$, data_schema);
+
+  -- Discovery also lists a session whose last complete pass is a week old and
+  -- from before its last capture. That pass leaves nothing behind, so a
+  -- session that stays quiet is not listed again.
+  definition := pg_catalog.pg_get_functiondef(
+    'opengeni_private.session_content_garbage_candidates_v1(integer)'::regprocedure);
+  IF (length(definition) - length(replace(definition, condition, ''))) <> length(condition) THEN
+    RAISE EXCEPTION 'session_content_garbage_candidates_v1 is not the expected definition';
+  END IF;
+  EXECUTE replace(definition, condition, condition || $condition$
+        OR (changed.last_capture > collection.complete_at
+          AND collection.complete_at < pg_catalog.now() - interval '7 days')$condition$);
 END
 $session_content_collection_since_last_pass$;
 
