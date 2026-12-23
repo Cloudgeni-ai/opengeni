@@ -284,7 +284,7 @@ const FATAL_CAUSE_CODES = new Set([
 
 /** A closed runtime/driver code or the driver's SQLSTATE, from the error or what
  * it wraps (a query builder's error has none of its own). Never text. */
-function driverCode(error: unknown): string | undefined {
+function fatalDriverCode(error: unknown): string | undefined {
   const seen = new Set<unknown>();
   let current = error;
   while (current && typeof current === "object" && !seen.has(current) && seen.size < 4) {
@@ -313,7 +313,7 @@ export function fatalErrorLogCause(
   const code =
     typeof rawCode === "number" && Number.isInteger(rawCode) && rawCode >= 0 && rawCode <= 16
       ? String(rawCode)
-      : (driverCode(error) ?? "unknown");
+      : (fatalDriverCode(error) ?? "unknown");
   const frames: string[] = [];
   for (const { location, source, line, column } of stackLocations(error)) {
     const reviewed = source ?? bundleSources.get(location);
