@@ -393,6 +393,11 @@ async function controlRecordFromRows(
     (association) => association.relationship === "created",
   );
   if (createdAssociations.length !== 1) {
+    // Row security hides the association when the chat that opened the browser
+    // is private to someone else, so to this caller the browser doesn't exist.
+    if (associations.length === 0) {
+      throw new BrowserSessionNotFoundError("BrowserSession not found");
+    }
     throw new Error("BrowserSession must have exactly one creation association");
   }
   return {

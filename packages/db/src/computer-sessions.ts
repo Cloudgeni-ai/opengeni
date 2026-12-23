@@ -381,6 +381,10 @@ async function controlRecordFromRows(
   const associations = await loadAssociations(db, workspaceId, [row.id]);
   const created = associations.filter((association) => association.relationship === "created");
   if (created.length !== 1) {
+    // Hidden by row security, as for a BrowserSession of someone's private chat.
+    if (associations.length === 0) {
+      throw new ComputerSessionNotFoundError("ComputerSession not found");
+    }
     throw new Error("ComputerSession must have exactly one creation association");
   }
   return {
