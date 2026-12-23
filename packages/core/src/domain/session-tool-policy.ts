@@ -46,6 +46,7 @@ import {
   sessionsWithSearchableRarelyUsedTools,
   sessionsWithToolRouterHistory,
   type Database,
+  ownPrivateSubject,
 } from "@opengeni/db";
 import { resolveWorkspaceCatalogSettings } from "../model-catalog";
 import { inferenceFeatureRegionAllowed } from "../side-feature-availability";
@@ -388,7 +389,7 @@ export async function workspaceSessionEffectiveToolsContext(
       ? hasWorkspaceManagedSkill(deps.db, {
           accountId: configured[0]!.accountId,
           workspaceId,
-          subjectId,
+          subjectId: ownPrivateSubject(subjectId),
         })
       : Promise.resolve(false),
     deps.settings.sandboxSelfhostedEnabled

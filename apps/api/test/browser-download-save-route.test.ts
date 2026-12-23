@@ -120,7 +120,6 @@ async function downloadSaveRouteFixture() {
     getSessionAuthorityProjection: async () => null,
     getBrowserDownloadPrivateOwner: async () => null,
     touchBrowserSessionController: async () => true,
-    terminalizeStaleConnectedInteractionPlacement: async () => ({ sourcePlacementChanged: false }),
     // Saves are found by their own operation id; a save that asks to join
     // finds the running one by its request.
     findBrowserDownloadSave: async (

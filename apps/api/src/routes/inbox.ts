@@ -66,7 +66,8 @@ async function sessionReadable(
 /**
  * The items another member's agent sent from a session the person cannot
  * open (such as that member's private session). Those show no session: no
- * title and no link. The person's own items are never checked here.
+ * title and no link. The person's own items are never checked here; reading
+ * their titles as that person finds a session that became private since.
  */
 export async function itemsWithUnavailableSession(
   rows: readonly InboxItemRow[],
@@ -180,8 +181,10 @@ export function registerInboxRoutes(app: Hono, deps: ApiRouteDeps): void {
           deps.db,
           workspaceId,
           ids.map((row) => row.sessionId),
+          subjectId,
         );
         for (const [id, title] of found) titles.set(id, title);
+        for (const row of ids) if (!found.has(row.sessionId)) unavailable.add(row.id);
       }),
     );
     const now = Date.now();

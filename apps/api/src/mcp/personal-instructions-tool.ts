@@ -6,10 +6,10 @@ import {
   freezeAgentLearningPolicy,
   getPersonalInstructions,
   isSubjectOwnPersonalWorkspace,
-  namedSubjectLeftWorkspace,
   savePersonalInstructions,
   type Database,
   type KnowledgeContext,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 
 /**
@@ -31,7 +31,13 @@ export class PersonalInstructionToolError extends Error {
   }
 }
 
-type Person = { accountId: string; workspaceId: string; subjectId: string | null };
+/** `left`: the person the turn works for no longer has access to the workspace. */
+type Person = {
+  accountId: string;
+  workspaceId: string;
+  subjectId: PrivateSubjectId | null;
+  left: boolean;
+};
 
 /**
  * In the person's own personal workspace the workspace instructions are
@@ -55,7 +61,12 @@ export const PERSONAL_WORKSPACE_POLICY_TARGET = {
   roleKey: null,
 } as const;
 
-async function requirePerson(db: Database, person: Person): Promise<string> {
+async function requirePerson(db: Database, person: Person): Promise<PrivateSubjectId> {
+  if (person.left)
+    throw new PersonalInstructionToolError(
+      "personal_instructions_unavailable",
+      "The person this task works for no longer has access to this workspace, so their personal instructions can't be read or changed.",
+    );
   if (!person.subjectId)
     throw new PersonalInstructionToolError(
       "personal_instructions_unavailable",
@@ -66,11 +77,6 @@ async function requirePerson(db: Database, person: Person): Promise<string> {
     workspaceId: person.workspaceId,
     subjectId: person.subjectId,
   };
-  if (await namedSubjectLeftWorkspace(db, key))
-    throw new PersonalInstructionToolError(
-      "personal_instructions_unavailable",
-      "The person this task works for no longer has access to this workspace, so their personal instructions can't be read or changed.",
-    );
   if (await isSubjectOwnPersonalWorkspace(db, key))
     throw new PersonalInstructionToolError(
       "personal_instructions_unavailable",
