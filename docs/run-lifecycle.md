@@ -1118,6 +1118,11 @@ finished and not reported yet, or otherwise as failed. A refused goal
 continuation fails the chat instead, because the goal would otherwise produce
 the same refusal again.
 
+A turn that already runs can meet one such update too: an agent's message or
+Steer whose sender has left the workspace since. There is no claim to repeat,
+so the running turn drops it, event included, in the transaction that takes in
+the other updates, and goes on. The outcome, log line and count are the same.
+
 Only a failure that is final for that update drops it. Database failures and
 anything the claim cannot attribute never name one. That includes every
 comparison with the receiving chat's own data and everything the authority check

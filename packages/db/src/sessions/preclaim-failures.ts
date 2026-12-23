@@ -20,7 +20,6 @@ import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
-import { UPDATE_ADMISSION_REFUSED_REASON } from "../session-meaningful-events";
 import { projectSessionRealtimeDelegationTerminalInTransaction } from "../session-realtime-ledger";
 import {
   mirrorSessionRealtimeContextInTransaction,
@@ -43,8 +42,7 @@ import {
 import { mapEvent } from "./event-rows";
 import {
   type SessionWorkTrigger,
-  automationNamesForUpdatesInTransaction,
-  internalUpdateEventMember,
+  refusePendingUpdateInTransaction,
   selectQueuedSessionClaimBatch,
 } from "./system-update-batches";
 import { isPauseResponseTriggerOf, sessionEventPayloadRecord } from "./turn-metadata";
@@ -323,22 +321,14 @@ async function refusePendingUpdateTx(
   session: typeof schema.sessions.$inferSelect & { lastSequence: number },
   input: { refusedUpdate: RefusedSystemUpdate; errorClass?: string },
 ): Promise<{ event: SessionEvent; failsSession: boolean } | null> {
-  const [refused] = await tx
-    .update(schema.sessionSystemUpdates)
-    .set({ state: "failed" })
-    .where(
-      and(
-        eq(schema.sessionSystemUpdates.workspaceId, session.workspaceId),
-        eq(schema.sessionSystemUpdates.sessionId, session.id),
-        eq(schema.sessionSystemUpdates.id, input.refusedUpdate.id),
-        eq(schema.sessionSystemUpdates.state, "pending"),
-      ),
-    )
-    .returning();
-  if (!refused) return null;
-  const automationNames = await automationNamesForUpdatesInTransaction(tx, session.workspaceId, [
-    refused,
-  ]);
+  const refusal = await refusePendingUpdateInTransaction(
+    tx,
+    session,
+    input.refusedUpdate.id,
+    input.errorClass,
+  );
+  if (!refusal) return null;
+  const { refused, payload } = refusal;
   const [event] = await tx
     .insert(schema.sessionEvents)
     .values(
@@ -350,13 +340,7 @@ async function refusePendingUpdateTx(
             sessionId: session.id,
             sequence: session.lastSequence + 1,
             type: "system.update.cancelled" as const,
-            payload: {
-              updateIds: [refused.id],
-              count: 1,
-              reason: UPDATE_ADMISSION_REFUSED_REASON,
-              ...(input.errorClass ? { errorClass: input.errorClass } : {}),
-              members: [internalUpdateEventMember(refused, automationNames)],
-            },
+            payload,
             occurredAt: new Date(),
           },
         ]),

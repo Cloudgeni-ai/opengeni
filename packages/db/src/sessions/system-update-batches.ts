@@ -23,6 +23,7 @@ import { sessionMachineOwnerSubject, waitsForMachineOwnerSql } from "../machine-
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
 import { SessionControlInvariantError } from "../session-control/errors";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { UPDATE_ADMISSION_REFUSED_REASON } from "../session-meaningful-events";
 import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger/delegation";
 import {
   CLAIM_REFUSAL_METADATA_KEY,
@@ -35,7 +36,7 @@ import { subscriptionAuthorityCompatForCarriersInTransaction } from "../subscrip
 import { namedSubjectLeftWorkspace } from "../workspaces/authority";
 import { agentSteerGivenAfter, runnableAgentSteerUpdateIdTx } from "./pending-steer";
 import { readTurnDispatchMetadata } from "./turn-metadata";
-import { namingRefusedUpdate, whileAdmitting } from "./update-refusal";
+import { whileAdmitting } from "./update-refusal";
 
 export type SessionWorkTrigger = { kind: "next" } | { kind: "approval"; triggerEventId: string };
 
@@ -679,12 +680,12 @@ export class MessageSenderLeftWorkspaceError extends Error {
  * message they sent themselves (`turnsWhoseSenderLeft`). Results and goals are
  * not direction from them, so they still run.
  */
-export async function refuseMessageOfPersonWhoLeft(
+export async function refusalOfMessageFromPersonWhoLeft(
   tx: Database,
   session: Pick<typeof schema.sessions.$inferSelect, "accountId" | "workspaceId">,
   update: Pick<BoundedSystemUpdate, "id" | "kind" | "lineage">,
-): Promise<void> {
-  if (update.kind !== "agent_message" && update.kind !== "agent_steer_instruction") return;
+): Promise<MessageSenderLeftWorkspaceError | null> {
+  if (update.kind !== "agent_message" && update.kind !== "agent_steer_instruction") return null;
   // The sender's frozen person, else the person of the turn that sent it.
   let person = update.lineage?.connectionAuthoritySubjectId;
   const actor = typeof person === "string" ? null : agentCommandCausalActor(update);
@@ -706,10 +707,50 @@ export async function refuseMessageOfPersonWhoLeft(
       .limit(1);
     person = turn && turnHuman(turn);
   }
-  if (typeof person !== "string") return;
-  if ((await peopleWhoLeft(tx, session, [person.trim()])).size > 0) {
-    throw namingRefusedUpdate(update, new MessageSenderLeftWorkspaceError());
-  }
+  if (typeof person !== "string") return null;
+  return (await peopleWhoLeft(tx, session, [person.trim()])).size > 0
+    ? new MessageSenderLeftWorkspaceError()
+    : null;
+}
+
+/**
+ * Drop one pending update that can never be admitted and say so on the
+ * timeline: the payload of its `system.update.cancelled` event, which the
+ * caller writes in the same transaction. Null when it is no longer pending.
+ * The caller holds the session lock every claim takes.
+ */
+export async function refusePendingUpdateInTransaction(
+  tx: Database,
+  session: Pick<typeof schema.sessions.$inferSelect, "id" | "workspaceId">,
+  updateId: string,
+  errorClass: string | undefined,
+) {
+  const [refused] = await tx
+    .update(schema.sessionSystemUpdates)
+    .set({ state: "failed" })
+    .where(
+      and(
+        eq(schema.sessionSystemUpdates.workspaceId, session.workspaceId),
+        eq(schema.sessionSystemUpdates.sessionId, session.id),
+        eq(schema.sessionSystemUpdates.id, updateId),
+        eq(schema.sessionSystemUpdates.state, "pending"),
+      ),
+    )
+    .returning();
+  if (!refused) return null;
+  const automationNames = await automationNamesForUpdatesInTransaction(tx, session.workspaceId, [
+    refused,
+  ]);
+  return {
+    refused,
+    payload: {
+      updateIds: [refused.id],
+      count: 1,
+      reason: UPDATE_ADMISSION_REFUSED_REASON,
+      ...(errorClass ? { errorClass } : {}),
+      members: [internalUpdateEventMember(refused, automationNames)],
+    },
+  };
 }
 
 /** Which of these turns' senders provably left. A bare refusal does not name

@@ -1,21 +1,28 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import type { McpPersonalConnectionDelegation } from "@opengeni/contracts";
+import {
+  OPEN_SUFFIX_RUN_STATE_BLOB,
+  type McpPersonalConnectionDelegation,
+} from "@opengeni/contracts";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import {
+  acceptSessionApprovalDecision,
   addSessionSystemUpdate,
   appendSessionEvents,
   applySessionTurnSettlement,
+  attachOpenSuffixToPendingToolCalls,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
   createSession,
   failSessionWorkBeforeAttemptClaim,
   listSessionEvents,
+  listSessionSystemUpdatesForTurn,
   materializeGoalContinuation,
   refusedSystemUpdate,
+  registerPendingSessionToolCall,
   sendAgentMessageInTransaction,
   steerAgentSessionInTransaction,
   submitHumanPromptInTransaction,
@@ -261,7 +268,7 @@ async function idleChat(
     ).toMatchObject({ action: "continue" });
   };
   /** A child chat that the person's turn in this chat created has ended. */
-  const childResult = async () => {
+  const childResult = async (parent = chat.first.turn) => {
     const childSessionId = crypto.randomUUID();
     await addSessionSystemUpdate(client.db, {
       ...scope,
@@ -275,11 +282,111 @@ async function idleChat(
       lineage: {
         parentSessionId: chat.sessionId,
         childSessionId,
-        parentTurnId: chat.first.turn.id,
+        parentTurnId: parent.id,
       },
-      personalConnectionDelegations: chat.first.turn.personalConnectionDelegations,
+      personalConnectionDelegations: parent.personalConnectionDelegations,
     });
   };
+  /** The colleague writes in their chat. */
+  const colleagueWrites = async () =>
+    await withWorkspaceSubjectSessionActivityRls(
+      client.db,
+      scope.workspaceId,
+      owner.subjectId,
+      (db) =>
+        db.transaction((tx) =>
+          submitHumanPromptInTransaction(tx as unknown as Transaction, {
+            ...scope,
+            sessionId: chat.sessionId,
+            subjectId: owner.subjectId,
+            actor: { type: "human", subjectId: owner.subjectId },
+            personalConnectionDelegations: [],
+            operationKey: crypto.randomUUID(),
+            delivery: "send",
+            text: "Prepare the release",
+            resources: [],
+            reasoningEffortFallback: "medium",
+            source: "user",
+          }),
+        ),
+    );
+  /** The colleague's turn waits for an approval; `resume` approves and claims
+   * it, and `attach` takes in what is pending, as the worker does once the
+   * approved call has its result. */
+  const colleagueTurnWaits = async () => {
+    await colleagueWrites();
+    const { turn, attemptId } = await chat.claim();
+    const { sessionId } = chat;
+    const callId = `call-${crypto.randomUUID()}`;
+    const identity = { ...scope, sessionId, turnId: turn.id, attemptId };
+    const callItem = {
+      type: "function_call",
+      name: "gated",
+      callId,
+      status: "completed",
+      arguments: "{}",
+    };
+    await registerPendingSessionToolCall(client.db, {
+      ...identity,
+      executionGeneration: turn.executionGeneration,
+      callId,
+      callType: "function_call",
+      callItem,
+    });
+    await attachOpenSuffixToPendingToolCalls(client.db, {
+      ...identity,
+      executionGeneration: turn.executionGeneration,
+      members: [{ callId, interruptionKind: "approval", reasoningItems: [] }],
+    });
+    const approval = { id: callId, name: "gated", rawItem: callItem };
+    await applySessionTurnSettlement(client.db, scope.workspaceId, {
+      sessionId,
+      turnId: turn.id,
+      triggerEventId: turn.triggerEventId,
+      attemptId,
+      turnStatus: "requires_action",
+      sessionStatus: "requires_action",
+      activeTurnId: turn.id,
+      events: [{ type: "session.requiresAction", payload: { approvals: [approval] } }],
+      runState: { serializedRunState: OPEN_SUFFIX_RUN_STATE_BLOB, pendingApprovals: [approval] },
+    });
+    const resume = async () => {
+      const accepted = await acceptSessionApprovalDecision(client.db, {
+        ...scope,
+        sessionId,
+        subjectId: owner.subjectId,
+        payload: { approvalId: callId, decision: "approve" },
+      });
+      if (accepted.action !== "accepted") throw new Error(`Not approved: ${accepted.action}`);
+      const input = {
+        sessionId,
+        workflowId: `session-${sessionId}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId: crypto.randomUUID(),
+        dispatchId: crypto.randomUUID(),
+        trigger: { kind: "approval" as const, triggerEventId: accepted.event.id },
+      };
+      expect(await claimSessionWorkForAttempt(client.db, scope.workspaceId, input)).toMatchObject({
+        action: "claimed",
+        turn: { id: turn.id },
+      });
+      const attach = async () =>
+        await claimSessionWorkForAttempt(client.db, scope.workspaceId, {
+          ...input,
+          attachPendingUpdatesToRunningAttempt: true,
+        });
+      const received = async () =>
+        (
+          await listSessionSystemUpdatesForTurn(client.db, scope.workspaceId, sessionId, turn.id)
+        ).map(({ kind }) => kind);
+      return { turnId: turn.id, attach, received };
+    };
+    return { turn, resume };
+  };
+  const dropped = async () =>
+    (await listSessionEvents(client.db, scope.workspaceId, chat.sessionId))
+      .filter((event) => event.type === "system.update.cancelled")
+      .map((event) => ({ payload: event.payload, turnId: event.turnId }));
   const suspend = async () =>
     expect(
       await updateOrganizationMember(client.db, {
@@ -321,6 +428,13 @@ async function idleChat(
       ...(refusedUpdate ? { refusedUpdate } : {}),
     });
   };
+  /** The chat fails while an agent's Steer waits, which holds the Steer until
+   * a person has written. */
+  const heldSteer = async () => {
+    const steerId = await direct("Steer");
+    expect(await settle(new Error("The chat can't be read"))).toMatchObject({ action: "failed" });
+    return steerId;
+  };
   return {
     ...chat,
     ...scope,
@@ -328,8 +442,12 @@ async function idleChat(
     subjectId,
     github: own,
     direct,
+    heldSteer,
     childResult,
     continueGoal,
+    colleagueWrites,
+    colleagueTurnWaits,
+    dropped,
     suspend,
     blocked,
     updates,
@@ -458,17 +576,123 @@ describe("machine input for a person who is then suspended", () => {
   }
 });
 
-test("a private chat's owner who is not the person an update names doesn't blame the update", async () => {
-  const chat = await idleChat("a colleague's", "without");
-  await chat.childResult();
-  await shared.admin.begin(async (tx) => {
-    await tx`set local session_replication_role = replica`;
-    await tx`update sessions set visibility = 'user_private',
+describe("an agent's message for a suspended person reaches a colleague's turn", () => {
+  const refusal = (id: string) => ({
+    payload: {
+      reason: "admission_refused",
+      errorClass: "MessageSenderLeftWorkspaceError",
+      updateIds: [id],
+    },
+    turnId: null,
+  });
+
+  for (const kind of ["message", "Steer"] as const) {
+    test(`a turn that already runs drops the ${kind}, takes in the rest and goes on`, async () => {
+      const chat = await idleChat("a colleague's", "without");
+      // A Steer ends a waiting turn, so only one held since before is still
+      // pending when that turn goes on.
+      const held = kind === "Steer" ? await chat.heldSteer() : null;
+      const { turn, resume } = await chat.colleagueTurnWaits();
+      const id = held ?? (await chat.direct(kind));
+      await chat.childResult(turn);
+      await chat.suspend();
+      const running = await resume();
+      const refused = {
+        id,
+        kind: kind === "Steer" ? "agent_steer_instruction" : "agent_message",
+        errorClass: "MessageSenderLeftWorkspaceError",
+      };
+      expect(await running.attach()).toMatchObject({
+        action: "claimed",
+        turn: { id: running.turnId },
+        refusedUpdates: [refused],
+      });
+      expect(await running.received()).toEqual(["child_terminal_result"]);
+      expect(await chat.dropped()).toMatchObject([refusal(id)]);
+      // The same attempt again changes nothing.
+      const again = await running.attach();
+      expect(again).toMatchObject({ action: "claimed", turn: { id: running.turnId } });
+      expect(again).not.toHaveProperty("refusedUpdates");
+      expect(await running.received()).toEqual(["child_terminal_result"]);
+      expect(await chat.dropped()).toHaveLength(1);
+      expect(await chat.blocked()).toEqual([]);
+    });
+  }
+
+  test("a turn that already runs drops a held Steer when nothing else is pending", async () => {
+    const chat = await idleChat("a colleague's", "without");
+    const id = await chat.heldSteer();
+    const { resume } = await chat.colleagueTurnWaits();
+    await chat.suspend();
+    const running = await resume();
+    expect(await running.attach()).toMatchObject({
+      action: "claimed",
+      turn: { id: running.turnId },
+      refusedUpdates: [{ id, kind: "agent_steer_instruction" }],
+    });
+    expect(await running.received()).toEqual([]);
+    expect(await chat.dropped()).toMatchObject([refusal(id)]);
+    expect(await chat.blocked()).toEqual([]);
+  });
+
+  test("the sender's update ends the same way whether or not the turn already runs", async () => {
+    const endings: unknown[] = [];
+    for (const runs of [true, false]) {
+      const chat = await idleChat("a colleague's", "without");
+      const waiting = runs ? await chat.colleagueTurnWaits() : null;
+      const id = await chat.direct("message");
+      await chat.suspend();
+      if (waiting) await (await waiting.resume()).attach();
+      else await chat.settle(await failureOf(chat.claim()));
+      const [ending] = await chat.dropped();
+      const { members, updateIds, ...rest } = ending!.payload as {
+        members: Array<Record<string, unknown>>;
+        updateIds: string[];
+      };
+      expect(updateIds).toEqual([id]);
+      endings.push({
+        ...rest,
+        turnId: ending!.turnId,
+        member: Object.keys(members[0]!).sort(),
+        states: (await chat.updates()).map(({ state }) => state),
+      });
+    }
+    expect(endings[0]).toEqual(endings[1]);
+  });
+
+  test("a colleague's queued message runs once the claim has dropped it", async () => {
+    const chat = await idleChat("a colleague's", "without");
+    const id = await chat.direct("message");
+    await chat.colleagueWrites();
+    await chat.suspend();
+    const error = await failureOf(chat.claim());
+    expect(await chat.settle(error)).toMatchObject({ action: "refused" });
+    expect((await chat.claim()).turn).toMatchObject({
+      source: "user",
+      initiatingHumanSubjectId: chat.owner.subjectId,
+    });
+    expect(await chat.dropped()).toMatchObject([refusal(id)]);
+    expect(await chat.blocked()).toEqual([]);
+  });
+});
+
+test.each([
+  ["after", true],
+  ["without", false],
+] as const)(
+  "a private chat's owner who is not the person an update names doesn't blame the update, %s their last message",
+  async (_, receiving) => {
+    const chat = await idleChat("a colleague's", "without", receiving);
+    await chat.childResult();
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set visibility = 'user_private',
         owner_subject_id = ${chat.owner.subjectId},
         owner_organization_membership_id = ${chat.owner.membershipId}
       where id = ${chat.sessionId}`;
-  });
-  const error = await failureOf(chat.claim());
-  expect(String((error as Error).message)).toContain("does not match the session owner");
-  expect(refusedSystemUpdate(error)).toBeNull();
-});
+    });
+    const error = await failureOf(chat.claim());
+    expect(String((error as Error).message)).toContain("does not match the session owner");
+    expect(refusedSystemUpdate(error)).toBeNull();
+  },
+);

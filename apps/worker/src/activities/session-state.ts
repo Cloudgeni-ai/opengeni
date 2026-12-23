@@ -37,6 +37,7 @@ import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { currentActivityContext } from "./streaming";
 import { deliverFailedChildTurnToParent, notifyParentOfChildIdle } from "./parent-wake";
 import { interactionInterventionMetricObserver } from "@opengeni/observability";
+import { recordRefusedUpdate } from "../observability-metrics/refused-updates";
 import { recordTurnsQueuedGauge } from "../observability-metrics/turn-queue";
 import { recordWorkerDeathRecoveryMetrics } from "../observability-metrics/worker-outcomes";
 import {
@@ -325,18 +326,7 @@ export function createSessionStateActivities(
         const dropped = failed.events.find((event) => event.type === "system.update.cancelled");
         if (refusedUpdate && dropped) {
           const errorClass = input.preClaimFailure?.errorClass ?? "unknown";
-          observability.warn("Dropped a pending update that could not be admitted", {
-            sessionId: input.sessionId,
-            workspaceId: input.workspaceId,
-            updateId: refusedUpdate.id,
-            updateKind: refusedUpdate.kind,
-            errorClass,
-          });
-          observability.incrementCounter({
-            name: "opengeni_worker_refused_system_updates_total",
-            help: "Pending updates dropped because their claim was refused for good.",
-            labels: { kind: refusedUpdate.kind, error_class: errorClass },
-          });
+          recordRefusedUpdate(observability, input, { ...refusedUpdate, errorClass });
         }
         // The chat goes on with its remaining work.
         if (failed.action === "refused") return { action: "stale" };

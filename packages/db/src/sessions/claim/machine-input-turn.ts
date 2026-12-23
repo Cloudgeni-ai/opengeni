@@ -717,13 +717,29 @@ async function acceptConnectionAccounts({
     ),
   );
   let connectionAccountGaps: ConnectionAccountGap[] = [];
+  let personLeft: Promise<boolean> | undefined;
+  const initiatingPersonLeft = async () =>
+    initiatingHumanSubjectId !== null &&
+    (await (personLeft ??= namedSubjectLeftWorkspace(tx, {
+      accountId: session.accountId,
+      workspaceId,
+      subjectId: initiatingHumanSubjectId,
+    })));
   if (continuedConnectionAccountIntent && input.resolveContinuedConnectionAccounts) {
     // Continuing work uses the person's current accounts, resolved
     // exactly as their next message with the same picks would be. A
     // carried principal that is not this turn's initiating person
     // (for example a private session's owner) never lends its personal
-    // accounts: the turn resolves shared accounts only.
+    // accounts: the turn resolves shared accounts only. Nor does a person who
+    // has left, whose repositories the resolution would refuse as a whole;
+    // without repositories it lends nothing of theirs by itself.
     const principal = continuedConnectionAccountIntent.principal;
+    const mayLend =
+      principal.kind === "none" ||
+      (principal.subjectId === initiatingHumanSubjectId &&
+        !(
+          lacksPersonalGitHubForResources([], session.resources) && (await initiatingPersonLeft())
+        ));
     const connectorMetadata = await sessionMcpServerMetadataForSessions(tx, workspaceId, [
       sessionId,
     ]);
@@ -734,10 +750,9 @@ async function acceptConnectionAccounts({
         serializeEffectiveSessionControl(effectiveControl),
         connectorMetadata.get(sessionId) ?? [],
       ),
-      intent:
-        principal.kind === "subject" && principal.subjectId !== initiatingHumanSubjectId
-          ? { ...continuedConnectionAccountIntent, principal: { kind: "none" } }
-          : continuedConnectionAccountIntent,
+      intent: mayLend
+        ? continuedConnectionAccountIntent
+        : { ...continuedConnectionAccountIntent, principal: { kind: "none" } },
     });
     acceptedPersonalConnectionDelegations = parsedPersonalConnectionDelegations(
       resolved.personalConnectionDelegations,
@@ -749,19 +764,14 @@ async function acceptConnectionAccounts({
   // Work already accepted for a person who has left since (suspended,
   // offboarded or removed), such as a child's result or a goal, still starts,
   // without their own connections. An agent's message or Steer for them never
-  // gets here (`refuseMessageOfPersonWhoLeft`).
+  // gets here (`refusalOfMessageFromPersonWhoLeft`), and a receiving context
+  // that carries such connections is not used for them (`planInboxBatch`).
   // The database refuses to accept those for them, which would hold up
-  // the whole chat. A receiving context and a scheduled run copy
-  // connections that were accepted before.
+  // the whole chat. A scheduled run copies connections accepted before.
   if (
     !scheduledTaskRunId &&
-    initiatingHumanSubjectId &&
     acceptedPersonalConnectionDelegations.length > 0 &&
-    (await namedSubjectLeftWorkspace(tx, {
-      accountId: session.accountId,
-      workspaceId,
-      subjectId: initiatingHumanSubjectId,
-    }))
+    (await initiatingPersonLeft())
   ) {
     acceptedPersonalConnectionDelegations = [];
     acceptedMcpAccountBindings =
