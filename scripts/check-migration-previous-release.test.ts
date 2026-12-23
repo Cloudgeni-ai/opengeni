@@ -121,6 +121,52 @@ describe("migration previous-release guard", () => {
     ).toEqual([]);
   });
 
+  test("a declaration of runtime access is read wherever it stands, in the order it is written", () => {
+    const fn = `opengeni_private.${COMPACT_INVENTORY}`;
+    const take = `opengeni_private.declare_runtime_access('routine', '${fn}', '{}')`;
+    const keep = `opengeni_private.declare_runtime_access('routine', '${fn}', '{EXECUTE}')`;
+    const other = "opengeni_private.declare_runtime_access('table', 'things', '{SELECT}')";
+    for (const body of [
+      `SELECT ${other}, ${take};`,
+      `SELECT * FROM ${take};`,
+      `SELECT 1 AS one, ${take};`,
+      `SELECT ${take.replace("opengeni_private.declare_runtime_access", '"opengeni_private"."declare_runtime_access"')};`,
+      `SELECT ${take.replace("opengeni_private.declare_runtime_access", "DECLARE_RUNTIME_ACCESS")};`,
+      `DO $$ DECLARE v jsonb; BEGIN v := ${take}; END $$;`,
+      `CREATE FUNCTION pg_temp.helper() RETURNS void LANGUAGE sql AS $$ SELECT ${take} $$;\nSELECT pg_temp.helper();`,
+      // What the last statement about the object says counts.
+      `DO $$ BEGIN PERFORM ${keep}; REVOKE EXECUTE ON FUNCTION ${fn} FROM opengeni_app; END $$;`,
+      `DO $$ BEGIN PERFORM ${keep}; PERFORM ${take}; END $$;`,
+      `SELECT ${keep}, ${take};`,
+    ])
+      expect({ body, kinds: kinds(rolling(body)) }).toEqual({
+        body,
+        kinds: ["previous-release-dependency"],
+      });
+    for (const body of [
+      `DO $$ BEGIN REVOKE EXECUTE ON FUNCTION ${fn} FROM opengeni_app; PERFORM ${keep}; END $$;`,
+      `SELECT ${take}, ${keep};`,
+      // A routine nothing calls while the migration runs.
+      `CREATE FUNCTION opengeni_private.later() RETURNS void LANGUAGE sql AS $$ SELECT ${take} $$;`,
+      // The function itself, not a call of it.
+      "REVOKE ALL ON FUNCTION opengeni_private.declare_runtime_access(text, text, text[], text[]) FROM PUBLIC;",
+      "COMMENT ON FUNCTION opengeni_private.declare_runtime_access(text, text, text[], text[]) IS 'text';",
+    ])
+      expect({ body, kinds: kinds(rolling(body)) }).toEqual({ body, kinds: [] });
+    // Forms whose object or rights the guard can't read need a reviewed reason.
+    for (const body of [
+      `DO $x$ BEGIN EXECUTE 'SELECT opengeni_private.declare_runtime_access(''routine'', ''${fn}'', ''{}'')'; END $x$;`,
+      "DO $x$ BEGIN EXECUTE format('SELECT %I.declare_runtime_access(%L, %L, %L)', 'opengeni_private', 'routine', 'f()', '{}'); END $x$;",
+      `SELECT opengeni_private.declare_runtime_access(object_kind => 'routine', object_name => '${fn}', rights => '{}');`,
+      `SELECT opengeni_private.declare_runtime_access('routine', '${fn}', ARRAY[]::text[]);`,
+      "CREATE FUNCTION pg_temp.helper(name text) RETURNS void LANGUAGE sql AS $$ SELECT opengeni_private.declare_runtime_access('routine', name, '{}') $$;\nSELECT pg_temp.helper('x()');",
+    ])
+      expect({ body, kinds: kinds(rolling(body)) }).toEqual({
+        body,
+        kinds: ["unannotated-removal"],
+      });
+  });
+
   test("removals the migration undoes before it commits are not removals", () => {
     const fn = `opengeni_private.${COMPACT_INVENTORY}`;
     expect(

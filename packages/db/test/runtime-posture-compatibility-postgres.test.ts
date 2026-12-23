@@ -735,6 +735,55 @@ realTest(
 );
 
 realTest(
+  "a declared definer that a temporary table can fool is refused",
+  async () => {
+    const { sql } = await import("drizzle-orm");
+    const admin = database!.admin;
+    const signature = "opengeni_private.future_definer(text)";
+    const violations = async () =>
+      evaluateRuntimeDatabasePosture(
+        await inspectRuntimeDatabasePosture(client!.db, options),
+        options,
+      );
+    // Whether the runtime gets a yes for a name it only wrote into its own temporary table.
+    const fooled = async () =>
+      await client!.db.transaction(async (tx) => {
+        await tx.execute(sql`CREATE TEMPORARY TABLE future_allowed (name text) ON COMMIT DROP`);
+        await tx.execute(sql`GRANT SELECT ON pg_temp.future_allowed TO PUBLIC`);
+        await tx.execute(sql`INSERT INTO pg_temp.future_allowed VALUES ('mallory')`);
+        const [answer] = await tx.execute<{ allowed: boolean }>(
+          sql`SELECT opengeni_private.future_definer('mallory') AS allowed`,
+        );
+        return answer!.allowed;
+      });
+    try {
+      await admin.unsafe(`
+        SET ROLE "${database!.ownerRole}";
+        CREATE TABLE future_allowed (name text);
+        REVOKE ALL ON future_allowed FROM PUBLIC, opengeni_app;
+        CREATE FUNCTION ${signature} RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+          SET search_path = ${options.targetSchema} AS
+          'BEGIN RETURN EXISTS (SELECT 1 FROM future_allowed a WHERE a.name = $1); END';
+        ${declareAccess("routine", signature, "EXECUTE")}
+        RESET ROLE;`);
+      expect(await fooled()).toBe(true);
+      expect(await violations()).toContain(
+        "unknown routine opengeni_private.future_definer(text) exposes SECURITY DEFINER execution",
+      );
+      await admin.unsafe(
+        `ALTER FUNCTION ${signature} SET search_path = ${options.targetSchema}, pg_temp`,
+      );
+      expect(await fooled()).toBe(false);
+      expect(await violations()).toEqual([]);
+    } finally {
+      await admin.unsafe(`RESET ROLE; ${forgetFutureAccess};
+        DROP FUNCTION IF EXISTS ${signature}; DROP TABLE IF EXISTS future_allowed`);
+    }
+  },
+  180_000,
+);
+
+realTest(
   "a declaration grants exactly the rights it names, to every configured role",
   async () => {
     const admin = database!.admin;

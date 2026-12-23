@@ -336,7 +336,9 @@ binary**. Such a table or `SECURITY DEFINER` routine may hold runtime rights onl
 when its row names exactly those rights, and it still has to pass every
 structural check: for a table the secure shape above; for a definer the owner of
 `sessions` as its owner, no PUBLIC EXECUTE, a pinned `search_path` of trusted
-schemas, no trigger function and no catalog dependents. A row therefore never
+schemas that ends with `pg_temp`, no trigger function and no catalog dependents
+(without `pg_temp` last, PostgreSQL looks in the caller's temporary schema
+first). A row therefore never
 makes an unsafe object acceptable. Rows count only while the runtime can read the
 table and not write it. Objects the binary knows keep their exact checks in
 `packages/db/src/runtime-posture`, whatever their row says, so register a new
@@ -349,7 +351,8 @@ with the migrated catalog in both directions: a right without a row, a row
 without its right, other columns, and a row for an object that no longer exists
 all fail. It does not cover sequences, other schemas or an extension's own
 functions. The previous-release guard reads a call as a revoke followed by the
-grants it names.
+grants it names. It reads literal arguments only; any other form needs a
+`contract-step` reason, like dynamic SQL it can't read.
 
 **A new definer the runtime must call takes one release** once the pinned
 production baseline contains 2151: create it, declare it and call it. While the

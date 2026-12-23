@@ -120,18 +120,22 @@ export function pinsCatalogSearchPath(
   return configuration?.includes(CATALOG_SEARCH_PATH) ?? false;
 }
 
+function pinnedSearchPath(configuration: readonly string[] | null | undefined): string[] {
+  const searchPath = configuration
+    ?.find((value) => value.startsWith("search_path="))
+    ?.slice("search_path=".length);
+  return (searchPath ?? "")
+    .split(",")
+    .map((entry) => entry.trim().replaceAll('"', ""))
+    .filter((entry) => entry.length > 0);
+}
+
 /** Whether a routine pins a search_path of trusted schemas only, with `pg_temp` at most last. */
 function pinsTrustedSearchPath(
   configuration: readonly string[] | null | undefined,
   targetSchema: string,
 ): boolean {
-  const searchPath = configuration
-    ?.find((value) => value.startsWith("search_path="))
-    ?.slice("search_path=".length);
-  const entries = (searchPath ?? "")
-    .split(",")
-    .map((entry) => entry.trim().replaceAll('"', ""))
-    .filter((entry) => entry.length > 0);
+  const entries = pinnedSearchPath(configuration);
   const allowed = new Set(["$user", targetSchema, "opengeni_private", "public", "pg_catalog"]);
   return (
     entries.length > 0 &&
@@ -145,7 +149,9 @@ function pinsTrustedSearchPath(
 /**
  * The checks of {@link runtimeDefinerRoutineViolations} for a definer newer
  * than this binary, whose tables it cannot name: `owner` is the owner of the
- * runtime access contract, which is the owner of `sessions`.
+ * runtime access contract, which is the owner of `sessions`. Its path must also
+ * end with `pg_temp`: left out, PostgreSQL looks there first, and a temporary
+ * table the runtime creates would stand in for one the routine reads.
  */
 export function declaredDefinerIsSafe(
   routine: RuntimeRoutinePosture,
@@ -159,7 +165,8 @@ export function declaredDefinerIsSafe(
     routine.hasDependents === false &&
     owner !== undefined &&
     routine.owner === owner &&
-    pinsTrustedSearchPath(routine.configuration, targetSchema)
+    pinsTrustedSearchPath(routine.configuration, targetSchema) &&
+    pinnedSearchPath(routine.configuration).at(-1) === "pg_temp"
   );
 }
 

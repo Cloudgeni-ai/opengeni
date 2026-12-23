@@ -608,10 +608,17 @@ const ROUTINE_HEAD =
  * are dropped unless `keepBodies` (a helper the migration calls).
  */
 export function executableFragments(statement: string, keepBodies = false): Fragment[] {
-  const text = stripComments(keepBodies ? statement : stripRoutineBodies(statement)).replace(
+  return fragmentsOf(executableText(statement, keepBodies));
+}
+
+function executableText(statement: string, keepBodies: boolean): string {
+  return stripComments(keepBodies ? statement : stripRoutineBodies(statement)).replace(
     /'\s*\|\|\s*'/g,
     "",
   );
+}
+
+function fragmentsOf(text: string): Fragment[] {
   return text
     .split(/;|'|\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$/)
     .map((fragment, index) => ({
@@ -849,39 +856,68 @@ function calledHelperBodies(statements: readonly string[]): Map<number, true> {
   return called;
 }
 
-const DECLARE_ACCESS_CALL =
-  /\b(?:SELECT|PERFORM)\s+opengeni_private\s*\.\s*declare_runtime_access\s*\(/gi;
+/** Every mention of the function, quoted or not, in whatever expression. */
+const DECLARE_ACCESS_MENTION =
+  /(?:(?:"opengeni_private"|\bopengeni_private)\s*\.\s*)?(?:"declare_runtime_access"|\bdeclare_runtime_access\b)\s*\(?/gi;
+/** Text before a mention that names the function itself: its definition, grants or comment. */
+const NAMES_THE_ROUTINE = /\b(?:FUNCTION|PROCEDURE|ROUTINE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?$/i;
 /** The arguments as documented: kind, object, `'{...}'` rights and update columns, all literals. */
 const DECLARE_ACCESS_ARGUMENTS =
   /^\s*'(routine|table)'\s*,\s*'([^']+)'\s*,\s*'\{([^'{}]*)\}'\s*(?:,\s*'\{[^'{}]*(\})'\s*)?\)/i;
 
-/** What each `declare_runtime_access` call of a statement takes away and grants. */
-function declaredAccessOperations(statement: string): Operation[] {
-  const text = stripComments(stripRoutineBodies(statement));
-  return [...text.matchAll(DECLARE_ACCESS_CALL)].flatMap((call): Operation[] => {
-    const argumentsAt = call.index + call[0].length;
-    const [, kind, object, rights, updateColumns] =
-      DECLARE_ACCESS_ARGUMENTS.exec(text.slice(argumentsAt)) ?? [];
-    const sql = text.slice(call.index, argumentsAt + 120).trim();
-    const revoke = (target: ObjectRef): Operation => ({
-      op: "revoke",
-      target,
-      privileges: new Set(["ALL"]),
-      grantees: ["public", DEFAULT_RUNTIME_ROLE],
-      sql,
-    });
-    if (!object) return [revoke(DYNAMIC)];
-    const granted = new Set(
-      rights!.split(",").flatMap((right) => right.trim().replaceAll('"', "").toUpperCase() || []),
-    );
-    // UPDATE on some columns is not the table-level right a release requires.
-    if (updateColumns) granted.delete("UPDATE");
-    const targets = refsFor(kind!.toLowerCase() === "table" ? "table" : "routine", object);
-    return targets.flatMap((target): Operation[] => [
-      revoke(target),
-      { op: "grant", target, privileges: granted, grantees: [DEFAULT_RUNTIME_ROLE] },
-    ]);
+/** What one `declare_runtime_access` call takes away and grants; `null` arguments can't be read. */
+function declaredAccessOperations(call: RegExpExecArray | null, sql: string): Operation[] {
+  const [, kind, object, rights, updateColumns] = call ?? [];
+  const revoke = (target: ObjectRef): Operation => ({
+    op: "revoke",
+    target,
+    privileges: new Set(["ALL"]),
+    grantees: ["public", DEFAULT_RUNTIME_ROLE],
+    sql,
   });
+  if (!object) return [revoke(DYNAMIC)];
+  const granted = new Set(
+    rights!.split(",").flatMap((right) => right.trim().replaceAll('"', "").toUpperCase() || []),
+  );
+  // UPDATE on some columns is not the table-level right a release requires.
+  if (updateColumns) granted.delete("UPDATE");
+  const targets = refsFor(kind!.toLowerCase() === "table" ? "table" : "routine", object);
+  return targets.flatMap((target): Operation[] => [
+    revoke(target),
+    { op: "grant", target, privileges: granted, grantees: [DEFAULT_RUNTIME_ROLE] },
+  ]);
+}
+
+/** What one statement does, in the order it is written: calls between the SQL around them. */
+function statementOperations(statement: string, keepBodies: boolean): Operation[] {
+  const text = executableText(statement, keepBodies);
+  const operations: Operation[] = [];
+  let readTo = 0;
+  const readUpTo = (end: number) => {
+    const fragments = fragmentsOf(text.slice(readTo, end));
+    for (const [position, fragment] of fragments.entries())
+      operations.push(
+        ...fragmentOperations({
+          ...fragment,
+          topLevel: fragment.topLevel && readTo === 0,
+          args: fragments[position + 1]?.text ?? "",
+        }),
+      );
+  };
+  for (const mention of text.matchAll(DECLARE_ACCESS_MENTION)) {
+    if (NAMES_THE_ROUTINE.test(text.slice(0, mention.index))) continue;
+    readUpTo(mention.index);
+    const argumentsAt = mention.index + mention[0].length;
+    const call = mention[0].endsWith("(")
+      ? DECLARE_ACCESS_ARGUMENTS.exec(text.slice(argumentsAt))
+      : null;
+    readTo = argumentsAt + (call?.[0].length ?? 0);
+    operations.push(
+      ...declaredAccessOperations(call, text.slice(mention.index, argumentsAt + 120).trim()),
+    );
+  }
+  readUpTo(text.length);
+  return operations;
 }
 
 /** Operations in file order, read from top-level SQL and dynamic SQL alike. */
@@ -889,14 +925,8 @@ export function migrationOperations(sql: string): Operation[] {
   const statements = splitStatements(sql.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n"));
   const helpers = calledHelperBodies(statements);
   const operations: Operation[] = [];
-  for (const [index, statement] of statements.entries()) {
-    const fragments = executableFragments(statement, helpers.has(index));
-    for (const [position, fragment] of fragments.entries())
-      operations.push(
-        ...fragmentOperations({ ...fragment, args: fragments[position + 1]?.text ?? "" }),
-      );
-    operations.push(...declaredAccessOperations(statement));
-  }
+  for (const [index, statement] of statements.entries())
+    operations.push(...statementOperations(statement, helpers.has(index)));
   return operations;
 }
 
