@@ -3221,11 +3221,13 @@ async function delayedWorkspaceResponse(page: Page, oldActorEpoch: string) {
     }
     await route.continue();
   };
-  await page.route("**/v1/workspaces", handler);
+  // The list is read in pages, so the address carries query parameters.
+  const workspaceList = (url: URL) => url.pathname === "/v1/workspaces";
+  await page.route(workspaceList, handler);
   return {
     intercepted,
     release,
-    dispose: () => page.unroute("**/v1/workspaces", handler),
+    dispose: () => page.unroute(workspaceList, handler),
   };
 }
 

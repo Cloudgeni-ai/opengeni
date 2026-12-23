@@ -80,7 +80,7 @@ character typed, so ⌘/ works on layouts where "/" needs Shift.
 | Choose model | ⌃⇧M | Ctrl+Shift+M on desktop only | Opens the chat composer's model picker with focus in it; the key again (or Esc) closes it and typing carries on in the composer. Browsers on Windows and Linux use Ctrl+Shift+M (Chrome's profile menu, Firefox's responsive design mode), and AltGr+M types µ on Nordic layouts, so there it is in the command menu only. ⌃⇧M is free in macOS, Safari, Chrome and Firefox (Chrome's profile menu is ⇧⌘M) |
 | Toggle sidebar | ⌘B (⌃⌘S also works) | Ctrl+B (Ctrl+Shift+S also works) | The common editor and chat-app key. Rich-text editors keep ⌘B for bold, so the desktop menu bar shows the platform's standard key |
 | Toggle workspace panel | ⌥⌘B | Ctrl+Alt+B | The right-hand panel; VS Code's key for its second sidebar |
-| Shortcut cheat sheet | ⌘/ | Ctrl+/ | Slack's key |
+| Shortcut cheat sheet | ⌘/ or ? | Ctrl+/ or ? | ⌘/ is Slack's key; ? is the one people try. ? counts only where nothing takes typing; see below |
 
 With panes side by side, **Move pane left, right, up or down** (⌘K only, no
 key) moves the focused pane past the pane beside it on that side, as dragging
@@ -92,6 +92,13 @@ first, so a shared key would silently disable the menu item. A test
 (`apps/web/src/desktop-menu-keys.test.ts`) fails on any such overlap.
 The workspace panel's tools therefore have no number keys; the panel's list
 opens them.
+
+**The question mark** is the one key without a modifier. It is matched on the
+character typed, so it works wherever a layout puts it (⇧/ on US keyboards, ⇧+
+on Nordic ones). Wherever typing goes somewhere it stays a question mark, also
+in an empty field: text fields and the composer, rich-text editors, spreadsheet
+cells, terminals, remote screens and embedded pages. The desktop menu bar shows
+⌘/ and never owns ?, or no text field could type it.
 
 **Start recording** is the Meetings page's Start recording button, from
 anywhere: it shows Meetings and starts recording with that page's defaults
@@ -241,8 +248,9 @@ queries in a different order.
 
 - Every menu item and button tooltip for a registry action shows its key, read
   from the registry.
-- ⌘/ opens the cheat sheet: the registry's actions with chords, grouped, in the
-  person's platform notation. ⌘K shows "Keyboard shortcuts ⌘/" as an action.
+- ⌘/ or ? opens the cheat sheet, and closes it again: the registry's actions with chords, grouped, in the
+  person's platform notation. ⌘K shows "Keyboard shortcuts ⌘/" as an action, and so do the account menu's
+  Help & feedback (not on phones) and the desktop Help menu.
 - Copy link and pin are added to the chat header's menu as well as the row
   menus, from the same actions.
 

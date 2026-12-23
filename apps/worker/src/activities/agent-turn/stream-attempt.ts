@@ -277,16 +277,17 @@ export async function runTurnStreamAttempt(
 
   const resumedResult = await resumeStoredWork(run);
   if (resumedResult) return resumedResult;
-  // Preparation may have spent the last allowance on a completed summary.
-  // Neither the title sidecar nor ordinary inference may dispatch afterward.
-  await revalidateModelCallAdmission(run);
   if (
     turn.source !== "compaction" &&
     generateSessionTitleInParallel &&
     runtime.generateSessionTitle &&
     !runtimeCancellationSignal.aborted
   ) {
-    startSessionTitle(run);
+    // Preparation may have spent the last allowance on a completed summary.
+    // Neither the title sidecar nor ordinary inference may dispatch afterward:
+    // the title is admitted here, every request of the stream at model entry.
+    await revalidateModelCallAdmission(run);
+    if (!runtimeCancellationSignal.aborted) startSessionTitle(run);
   }
   try {
     if (run.yieldsToSteer) {
