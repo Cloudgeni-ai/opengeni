@@ -28,6 +28,71 @@ describe("XLSX codec", () => {
     expect(range.values).toEqual([[2], [4], [6], [8]]);
   });
 
+  test("imports the package layout openpyxl writes", async () => {
+    const { default: JSZip } = await import("jszip");
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    sheet.addTable({
+      name: "T1",
+      ref: "A1",
+      headerRow: true,
+      columns: [{ name: "Item" }, { name: "Cost" }],
+      rows: [["Pen", 3]],
+    });
+    sheet.getCell("D1").note = "Check this";
+    const imageId = source.addImage({ base64: ONE_PIXEL_PNG, extension: "png" });
+    sheet.addImage(imageId, { tl: { col: 5, row: 1 }, ext: { width: 4, height: 4 } });
+    const zip = await JSZip.loadAsync(await source.xlsx.writeBuffer());
+    const read = async (name: string) => await zip.file(name)!.async("string");
+
+    // Targets start at the package root, comments have their own folder and
+    // drawings use the default namespace.
+    const comments = await read("xl/comments1.xml");
+    zip.remove("xl/comments1.xml");
+    zip.file("xl/comments/comment1.xml", comments);
+    zip.file(
+      "[Content_Types].xml",
+      (await read("[Content_Types].xml")).replace("/xl/comments1.xml", "/xl/comments/comment1.xml"),
+    );
+    const workbookRels = "xl/_rels/workbook.xml.rels";
+    zip.file(workbookRels, (await read(workbookRels)).replaceAll('Target="', 'Target="/xl/'));
+    const sheetRels = "xl/worksheets/_rels/sheet1.xml.rels";
+    zip.file(
+      sheetRels,
+      (await read(sheetRels))
+        .replace("../comments1.xml", "../comments/comment1.xml")
+        .replaceAll('Target="../', 'Target="/xl/'),
+    );
+    const withDrawing = async (picture: boolean) => {
+      zip.file(
+        "xl/drawings/drawing1.xml",
+        '<wsDr xmlns="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>',
+      );
+      if (!picture) {
+        zip.file(
+          "xl/drawings/_rels/drawing1.xml.rels",
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>',
+        );
+      }
+      return await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    };
+
+    await expect(SpreadsheetFile.importXlsx(await withDrawing(true))).rejects.toMatchObject({
+      name: "SpreadsheetSecurityError",
+      entryName: "xl/drawings/drawing1.xml",
+    });
+    const imported = await SpreadsheetFile.importXlsx(await withDrawing(false));
+    const importedSheet = imported.worksheets.getItem("S");
+    expect(importedSheet.getRange("A1:B2").values).toEqual([
+      ["Item", "Cost"],
+      ["Pen", 3],
+    ]);
+    expect(importedSheet.tables.items.map((table) => table.name)).toEqual(["T1"]);
+    expect(imported.toJSON().comments.map(({ comments }) => comments[0]?.text)).toEqual([
+      "Check this",
+    ]);
+  });
+
   test("round-trips formulas, styles, structure, tables, validation, and images", async () => {
     const workbook = Workbook.create();
     const sheet = workbook.worksheets.add("Summary");
