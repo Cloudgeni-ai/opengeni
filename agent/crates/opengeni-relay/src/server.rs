@@ -302,6 +302,9 @@ pub(crate) mod conn {
     use crate::registry::{AttachError, Role, ViewerEpochs};
     use crate::token::{self, TokenError};
 
+    /// How long a machine that was sent a `StreamClose` may take to hang up.
+    const CLOSE_GRACE: Duration = Duration::from_secs(2);
+
     /// Run one relay connection: handshake (read open + authorize + attach + ack +
     /// replay) then splice until the socket closes.
     pub(crate) async fn run(socket: WebSocket, query: DialQuery, state: RelayState) {
@@ -498,7 +501,14 @@ pub(crate) mod conn {
                     return;
                 }
                 if matches!(msg, RelayMessage::Close(_)) {
-                    return; // a close forwarded to us ends this side too.
+                    // A close forwarded to us ends this side too. A machine may still
+                    // be sending: dropping a socket with unread frames resets it, and
+                    // the machine could lose the close and connect again. Keep reading
+                    // until it hangs up.
+                    if role == Role::Agent {
+                        tokio::time::sleep(CLOSE_GRACE).await;
+                    }
+                    return;
                 }
             }
         };

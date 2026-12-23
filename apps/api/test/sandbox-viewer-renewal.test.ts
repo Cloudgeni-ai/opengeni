@@ -354,6 +354,38 @@ test("a stopped box has no stream to renew", async () => {
   expect((await renew(seed, { terminalToken: await held(seed, 7681) })).status).toBe(409);
 }, 60_000);
 
+for (const [setting, token, port] of [
+  ["sandboxDesktopEnabled", "streamToken", 6080],
+  ["sandboxTerminalEnabled", "terminalToken", 7681],
+] as const) {
+  test(`${setting} off ends that stream and leaves the other`, async () => {
+    if (!shared) return;
+    const { renewViewerStreams } = await import("../src/sandbox/viewer");
+    const { getSession } = await import("@opengeni/db");
+    for (const seedTarget of [onMachine, onBox]) {
+      const seed = await seedTarget();
+      const input = {
+        accountId: seed.accountId,
+        workspaceId: seed.workspaceId,
+        session: (await getSession(db, seed.workspaceId, seed.sessionId))!,
+        viewerId: VIEWER,
+        subjectId: SUBJECT,
+        subjectDelegated: true,
+      };
+      const services = { db, settings: { ...settings, [setting]: false } };
+      await expect(
+        renewViewerStreams(services, { ...input, [token]: await held(seed, port) }),
+      ).rejects.toMatchObject({ status: 409 });
+      const other = port === 6080 ? 7681 : 6080;
+      const renewed = await renewViewerStreams(services, {
+        ...input,
+        [other === 6080 ? "streamToken" : "terminalToken"]: await held(seed, other),
+      });
+      expect(renewed[other === 6080 ? "streamToken" : "terminalToken"]).toStartWith("ogs_");
+    }
+  }, 60_000);
+}
+
 test("a person removed from the workspace gets no new token", async () => {
   if (!shared) return;
   // The mint-time check that opening a stream runs, past the route's own.

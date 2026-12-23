@@ -1879,7 +1879,15 @@ input is lost. Someone who lost access gets no new token, and the relay ends the
 connection when the last one expires. While the API cannot be reached the client keeps
 asking; if the token expires first, the stream returns by itself once the API answers.
 This applies to clients that send `renewsStreamTokens` when they attach. The relay does
-not end the connections of other clients at expiry.
+not end the connections of other clients at expiry. The terminal and the desktop renew separately,
+so one that is refused does not end the other.
+
+A desktop nobody watches is not captured for long. When its last viewer has been gone for
+`OPENGENI_RELAY_PAIR_TIMEOUT_SECS` (two minutes by default, as long as a viewer's token),
+the relay tells the machine to close the stream, and the capture stops within a few
+seconds. A viewer that returns before that finds the same stream; later it opens a new
+one. This works with every machine agent version, but needs a relay that has it, so update
+the relay before the machines. A terminal keeps running without a viewer.
 
 The signed `/v1/enrollments/renew` and `/v1/enrollments/remove` machine protocol
 is outside the browser API contract-revision fence, like device polling and token

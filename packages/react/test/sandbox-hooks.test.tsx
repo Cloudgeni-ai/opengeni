@@ -2317,9 +2317,13 @@ describe("useSessionCapabilities stream renewal", () => {
       terminalTransport: "relay-pty",
     });
 
+  type Plane = "desktop" | "terminal";
+  /** What the server answers a stream's nth renewal. */
+  type Answer = (renewal: number, plane: Plane) => "ok" | Error;
+
   /** Runs `body` on the virtual clock against a server whose renewals `answer` gives. */
   async function withRenewal(
-    answer: (renewal: number) => "ok" | Error,
+    answer: Answer,
     body: (view: {
       hook: Rendered;
       server: Server;
@@ -2349,9 +2353,10 @@ describe("useSessionCapabilities stream renewal", () => {
 
   class Server {
     attaches: AttachViewerRequest[] = [];
-    renewals: { streamToken?: string | undefined; terminalToken?: string | undefined }[] = [];
-    renewed = 0;
-    constructor(readonly answer: (renewal: number) => "ok" | Error) {}
+    /** The tokens each stream presented. */
+    renewals: Record<Plane, string[]> = { desktop: [], terminal: [] };
+    renewed: Record<Plane, number> = { desktop: 0, terminal: 0 };
+    constructor(readonly answer: Answer) {}
     client = fakeClient({
       getStreamCapabilities: async () => relayCapabilities(),
       attachViewer: async (_workspaceId, _sessionId, request) => {
@@ -2359,15 +2364,20 @@ describe("useSessionCapabilities stream renewal", () => {
         return relayHolder();
       },
       renewViewerStreams: async (_workspaceId, _sessionId, _viewerId, held) => {
-        this.renewals.push(held);
-        const answer = this.answer(this.renewals.length);
+        // One stream per request: a refused one must not hold the other back.
+        expect(Object.keys(held)).toHaveLength(1);
+        const plane = held.streamToken ? "desktop" : "terminal";
+        this.renewals[plane].push((held.streamToken ?? held.terminalToken)!);
+        const answer = this.answer(this.renewals[plane].length, plane);
         if (answer !== "ok") throw answer;
-        this.renewed += 1;
+        this.renewed[plane] += 1;
+        const token = `${plane}-${this.renewed[plane]}`;
+        const desktop = plane === "desktop";
         return {
-          streamToken: `desktop-${this.renewed}`,
-          streamExpiresAt: at(LIFETIME_MS),
-          terminalToken: `terminal-${this.renewed}`,
-          terminalExpiresAt: at(LIFETIME_MS),
+          streamToken: desktop ? token : null,
+          streamExpiresAt: desktop ? at(LIFETIME_MS) : null,
+          terminalToken: desktop ? null : token,
+          terminalExpiresAt: desktop ? null : at(LIFETIME_MS),
         };
       },
       heartbeatViewer: async () => ({ alive: true }),
@@ -2404,15 +2414,21 @@ describe("useSessionCapabilities stream renewal", () => {
         const desktopUrl = hook.result.current.capabilities?.DesktopStream.url;
         hook.states.length = 0;
         await advance(5 * LIFETIME_MS);
-        expect(server.renewed).toBeGreaterThanOrEqual(5);
+        expect(server.renewed.desktop).toBeGreaterThanOrEqual(5);
+        expect(server.renewed.terminal).toBeGreaterThanOrEqual(5);
         expect(server.attaches).toHaveLength(1);
         expect(new Set(hook.states)).toEqual(new Set(["ready"]));
         expect(hook.result.current.capabilities?.DesktopStream.url).toBe(desktopUrl);
-        expect(tokens(hook)).toEqual([`desktop-${server.renewed}`, `terminal-${server.renewed}`]);
+        expect(tokens(hook)).toEqual([
+          `desktop-${server.renewed.desktop}`,
+          `terminal-${server.renewed.terminal}`,
+        ]);
         // Each renewal presents the token the previous one gave.
-        expect(server.renewals.map((held) => held.terminalToken)).toEqual(
-          server.renewals.map((_, index) => `terminal-${index}`),
-        );
+        for (const plane of ["desktop", "terminal"] as const) {
+          expect(server.renewals[plane]).toEqual(
+            server.renewals[plane].map((_, index) => `${plane}-${index}`),
+          );
+        }
         expect(
           Date.parse(hook.result.current.capabilities!.Terminal.expiresAt!) - Date.now(),
         ).toBeGreaterThanOrEqual(LIFETIME_MS / 2 - 1_000);
@@ -2430,14 +2446,14 @@ describe("useSessionCapabilities stream renewal", () => {
         (renewal) => (renewal === 1 || renewal > 4 ? "ok" : failure),
         async ({ hook, server, advance }) => {
           await advance(LIFETIME_MS / 2 + 1_000);
-          expect(server.renewed).toBe(1);
+          expect(server.renewed).toEqual({ desktop: 1, terminal: 1 });
           hook.states.length = 0;
           await advance(LIFETIME_MS / 2 + 1_000);
-          expect(server.renewed).toBe(1);
+          expect(server.renewed).toEqual({ desktop: 1, terminal: 1 });
           // The terminal asking for a new grant meanwhile does not disturb the desktop.
           await actRun(() => hook.result.current.refreshStreams());
           await advance(20_000);
-          expect(server.renewed).toBe(2);
+          expect(server.renewed).toEqual({ desktop: 2, terminal: 2 });
           expect(tokens(hook)).toEqual(["desktop-2", "terminal-2"]);
           expect(server.attaches).toHaveLength(1);
           expect(new Set(hook.states)).toEqual(new Set(["ready"]));
@@ -2470,12 +2486,37 @@ describe("useSessionCapabilities stream renewal", () => {
       () => new OpenGeniApiError(403, "forbidden"),
       async ({ hook, server, advance }) => {
         await advance(3 * LIFETIME_MS);
-        expect(server.renewals).toHaveLength(1);
+        expect(server.renewals).toEqual({ desktop: ["desktop-0"], terminal: ["terminal-0"] });
         expect(server.attaches).toHaveLength(1);
         expect(tokens(hook)).toEqual(["desktop-0", "terminal-0"]);
       },
     );
   });
+
+  for (const [label, refusal, consent] of [
+    ["the person may no longer watch", new OpenGeniApiError(403, "forbidden"), null],
+    [
+      "needs consent again",
+      new OpenGeniApiError(409, "shared_acknowledgment_required"),
+      "shared" as const,
+    ],
+  ] as const) {
+    test(`a desktop that ${label} leaves the terminal running`, async () => {
+      await withRenewal(
+        (_renewal, plane) => (plane === "desktop" ? refusal : "ok"),
+        async ({ hook, server, advance }) => {
+          hook.states.length = 0;
+          await advance(3 * LIFETIME_MS);
+          expect(server.renewals.desktop).toHaveLength(1);
+          expect(server.renewed.terminal).toBeGreaterThanOrEqual(3);
+          expect(server.attaches).toHaveLength(1);
+          expect(new Set(hook.states)).toEqual(new Set(["ready"]));
+          expect(tokens(hook)).toEqual(["desktop-0", `terminal-${server.renewed.terminal}`]);
+          expect(hook.result.current.acknowledgmentRequired).toBe(consent);
+        },
+      );
+    });
+  }
 
   test("a stream that asked for a credential during the retries still gets an answer", async () => {
     await withRenewal(

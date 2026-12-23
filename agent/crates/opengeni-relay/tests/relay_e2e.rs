@@ -19,6 +19,8 @@
 //!      browserd subscription or relay channel behind.
 //!   7. LIFETIME: a connection ends when its token expires, and a renewed one goes
 //!      on without a missed frame or keystroke.
+//!   8. UNWATCHED: the machine stops capturing a desktop nobody watches, a viewer
+//!      that returns in time finds the same stream, and a terminal keeps running.
 //!
 //! The tokens are minted with the SAME HMAC envelope the relay verifies (the §10.5
 //! contract — the cross-stack agreement with the TS mint is proven separately in
@@ -234,6 +236,10 @@ impl Viewer {
 
     /// Present a new token on the open connection.
     async fn renew(&mut self, token: String) {
+        self.renew_as(v1::StreamRole::Client, token).await;
+    }
+
+    async fn renew_as(&mut self, role: v1::StreamRole, token: String) {
         let open = RelayMessage::Open(v1::StreamOpen {
             channel: Some(v1::StreamChannel {
                 channel_id: self.channel_id.clone(),
@@ -244,7 +250,7 @@ impl Viewer {
                 relay_route: None,
             }),
             token,
-            role: v1::StreamRole::Client as i32,
+            role: role as i32,
             resume_from_seq: 0,
         });
         self.send(&open).await;
@@ -443,6 +449,11 @@ impl Drop for RelayProcess {
 /// probe, which any other listener on the port would answer too; a child that ends
 /// first (its bind failed) fails the test.
 async fn relay_process(port: u16) -> RelayProcess {
+    relay_process_with(port, &[]).await
+}
+
+/// [`relay_process`] with further arguments.
+async fn relay_process_with(port: u16, extra: &[&str]) -> RelayProcess {
     use std::io::BufRead as _;
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_opengeni-relay"))
         .args([
@@ -453,6 +464,7 @@ async fn relay_process(port: u16) -> RelayProcess {
             "--stream-token-secret",
             SECRET,
         ])
+        .args(extra)
         .env_remove("OPENGENI_RELAY_TOKEN_SECRET")
         .env_remove("RUST_LOG")
         .env("NO_COLOR", "1")
@@ -1748,6 +1760,190 @@ async fn a_refused_renewal_leaves_the_connection_to_its_current_token() {
         assert!(!ended_before(&mut viewer, exp).await, "{case}");
         assert!(ended_before(&mut viewer, exp + 4).await, "{case}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renewal_cannot_change_the_role_of_a_connection() {
+    let (base, _shutdown, _m) = start_relay(|_| {}).await;
+    let _producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+        .await
+        .unwrap();
+    let exp = in_seconds(2);
+    let (mut viewer, _) =
+        Viewer::connect_with_token(&base, PTY_PORT, renewing_token(exp, 0, "view"), 0, None)
+            .await
+            .unwrap();
+    // A valid open for the same channel, as its producer.
+    viewer.renew_as(v1::StreamRole::Agent, agent_token()).await;
+    assert!(!ended_before(&mut viewer, exp).await);
+    assert!(ended_before(&mut viewer, exp + 4).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connection_that_ends_with_its_token_keeps_ending_with_the_next() {
+    let (base, _shutdown, _m) = start_relay(|_| {}).await;
+    let _producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+        .await
+        .unwrap();
+    let (mut viewer, _) = Viewer::connect_with_token(
+        &base,
+        PTY_PORT,
+        renewing_token(in_seconds(2), 0, "view"),
+        0,
+        None,
+    )
+    .await
+    .unwrap();
+    // The next token does not say that its client renews.
+    let exp = in_seconds(4);
+    viewer.renew(viewer_token_until(exp, 0, "view", "")).await;
+    assert!(!ended_before(&mut viewer, exp).await, "renewed until then");
+    assert!(ended_before(&mut viewer, exp + 4).await);
+}
+
+/// A screen that counts how often it is captured.
+#[derive(Default)]
+struct CountedScreen(std::sync::atomic::AtomicU64);
+
+impl CountedScreen {
+    fn captures(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Captures during the next `within`.
+    async fn captures_in(&self, within: Duration) -> u64 {
+        let before = self.captures();
+        tokio::time::sleep(within).await;
+        self.captures() - before
+    }
+}
+
+#[async_trait::async_trait]
+impl opengeni_agent_platform::DesktopBackend for CountedScreen {
+    fn probe(&self) -> Option<v1::Display> {
+        Some(v1::Display::default())
+    }
+    async fn capture(
+        &self,
+    ) -> opengeni_agent_platform::PlatformResult<opengeni_agent_platform::CapturedFrame> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(opengeni_agent_platform::CapturedFrame {
+            png: b"picture".to_vec(),
+            width: 4,
+            height: 4,
+        })
+    }
+    async fn inject(&self, _: &v1::DesktopInput) -> opengeni_agent_platform::PlatformResult<()> {
+        Ok(())
+    }
+}
+
+/// The longest the relay takes to notice: its pair timeout here plus one check.
+const UNWATCHED: Duration = Duration::from_secs(4 + 5);
+
+async fn open_desktop(base: &str) -> (std::sync::Arc<CountedScreen>, v1::StreamChannel) {
+    use opengeni_agent_platform::StreamRegistry as _;
+    let screen = std::sync::Arc::new(CountedScreen::default());
+    let channel = relay_hub(base)
+        .register_desktop(
+            screen.clone(),
+            &v1::Display::default(),
+            &v1::DesktopEnsureRequest::default(),
+        )
+        .await
+        .expect("the desktop opens");
+    (screen, channel)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_desktop_is_captured_only_while_someone_may_be_watching() {
+    let (base, _shutdown, metrics) = start_relay(|c| c.pair_timeout_secs = 4).await;
+    let (screen, channel) = open_desktop(&base).await;
+    // A viewer that keeps losing its connection gets the same stream each time.
+    let mut last = None;
+    let watched = tokio::time::Instant::now();
+    while watched.elapsed() < UNWATCHED + Duration::from_secs(3) {
+        let mut viewer = view_channel(&base, &channel).await;
+        let newest = async {
+            // Replayed pictures come first; go on to a new one.
+            loop {
+                let seq = viewer.recv_frame().await.expect("the stream goes on").seq;
+                if last.is_none_or(|last| seq > last) {
+                    return seq;
+                }
+            }
+        };
+        last = Some(
+            tokio::time::timeout(Duration::from_secs(5), newest)
+                .await
+                .expect("a new picture"),
+        );
+        drop(viewer);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(screen.captures_in(Duration::from_secs(1)).await > 0);
+
+    // Nobody returns.
+    tokio::time::sleep(UNWATCHED).await;
+    assert_eq!(screen.captures_in(Duration::from_secs(2)).await, 0);
+    assert_eq!(metrics.live_channels(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_desktop_nobody_watches_ends_also_when_the_relay_was_away() {
+    let port = free_port().await;
+    let base = format!("ws://127.0.0.1:{port}/stream");
+    let start = || relay_process_with(port, &["--pair-timeout-secs", "4"]);
+    let relay = start().await;
+    let (screen, _channel) = open_desktop(&base).await;
+    drop(relay);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let _relay = start().await;
+    let away = screen.captures();
+    assert!(
+        eventually(Duration::from_secs(35), || screen.captures() > away).await,
+        "the machine connects again, and a viewer could too"
+    );
+    tokio::time::sleep(UNWATCHED).await;
+    assert_eq!(screen.captures_in(Duration::from_secs(2)).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_nobody_watches_keeps_running() {
+    use opengeni_agent_platform::StreamRegistry as _;
+    let (base, _shutdown, _m) = start_relay(|c| c.pair_timeout_secs = 4).await;
+    let hub = relay_hub(&base);
+    let seconds = UNWATCHED.as_secs() + 3;
+    let opened = hub
+        .open_pty(
+            &v1::PtyOpenRequest {
+                command: vec![
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    format!(
+                        "i=0; while [ $i -lt {seconds} ]; do echo tick; sleep 1; i=$((i+1)); done; echo finished; cat"
+                    ),
+                ],
+                cols: 80,
+                rows: 24,
+                ..Default::default()
+            },
+            &[],
+        )
+        .await
+        .expect("the terminal opens");
+    tokio::time::sleep(UNWATCHED).await;
+    let mut viewer = view_channel(&base, &opened.channel.expect("a channel")).await;
+    let mut output = String::new();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !output.contains("finished") {
+            let frame = viewer.recv_frame().await.expect("the terminal is open");
+            output.push_str(&String::from_utf8_lossy(&frame.data));
+        }
+    })
+    .await
+    .expect("the command finishes");
+    assert_eq!(output.matches("tick").count() as u64, seconds, "{output}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
