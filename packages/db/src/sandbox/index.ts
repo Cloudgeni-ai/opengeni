@@ -64,6 +64,7 @@ export {
 } from "./command-containment";
 export {
   endComputeGroupOfArchivedChats,
+  computeSandboxesInUse,
   type ColdSandboxOfArchivedChats,
   listColdSandboxesOfArchivedChats,
   forgetColdSandboxOfArchivedChats,

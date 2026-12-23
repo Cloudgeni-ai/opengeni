@@ -1,4 +1,4 @@
-import { Param, and, eq, sql } from "drizzle-orm";
+import { Param, type SQL, and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
 import { nestedPostgresSqlState } from "../persistence-errors";
@@ -713,6 +713,38 @@ export async function revokeSandboxEnrollment(
 }
 
 /**
+ * The rule of {@link computeSandboxNamed}, shared by the exact check and the
+ * sweep's batch read: values for one sandbox, or columns of a candidate row.
+ */
+export function computeSandboxNamedSql(input: {
+  workspaceId: string;
+  sandboxGroupId: string | SQL;
+  enrollmentId: string | SQL;
+  sandboxId: string | SQL;
+}): SQL {
+  return sql`exists (
+          select 1
+          from enrollments e
+          join sandbox_leases lease
+            on lease.workspace_id = e.workspace_id
+           and lease.sandbox_group_id = e.sandbox_group_id
+          where e.workspace_id = ${input.workspaceId}
+            and e.id = ${input.enrollmentId}::uuid
+            and e.kind = 'sandbox'
+            and e.status = 'active'
+            and e.sandbox_group_id = ${input.sandboxGroupId}
+            and (
+              lease.liveness = 'warming'
+              or lease.instance_id = ${input.sandboxId}
+              or lease.resume_state #>> '{sessionState,providerState,sandboxId}' =
+                ${input.sandboxId}
+              or lease.resume_state #>> '{sessionState,providerState,enrollmentId}' =
+                ${input.enrollmentId}
+            )
+        )`;
+}
+
+/**
  * Whether Opengeni's records still name one compute sandbox, for the orphan
  * sweep: its enrollment is active, and its group's lease either holds this box
  * (by sandbox id or enrollment) or is warming, which means a creator still owns
@@ -730,28 +762,7 @@ export async function computeSandboxNamed(
       await limit(scopedDb);
       const rows = await rawRows<{ named: boolean }>(
         scopedDb,
-        sql`
-        select exists (
-          select 1
-          from enrollments e
-          join sandbox_leases lease
-            on lease.workspace_id = e.workspace_id
-           and lease.sandbox_group_id = e.sandbox_group_id
-          where e.workspace_id = ${input.workspaceId}
-            and e.id = ${input.enrollmentId}
-            and e.kind = 'sandbox'
-            and e.status = 'active'
-            and e.sandbox_group_id = ${input.sandboxGroupId}
-            and (
-              lease.liveness = 'warming'
-              or lease.instance_id = ${input.sandboxId}
-              or lease.resume_state #>> '{sessionState,providerState,sandboxId}' =
-                ${input.sandboxId}
-              or lease.resume_state #>> '{sessionState,providerState,enrollmentId}' =
-                ${input.enrollmentId}
-            )
-        ) as named
-      `,
+        sql`select ${computeSandboxNamedSql(input)} as named`,
       );
       return rows[0]?.named === true;
     }),
