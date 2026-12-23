@@ -72,6 +72,12 @@ export {
   organizationPermissionRefusal,
 } from "./organization-permissions";
 export {
+  credentialWorkspaceLimit,
+  delegatedHumanWorkspaceLimit,
+  requireReachWithinLimit,
+  requireWorkspaceWithinLimit,
+} from "./workspace-limit";
+export {
   type OutsideAgentReach,
   OUTSIDE_AGENT_GRANT_METADATA_KEY,
   outsideAgentReach,

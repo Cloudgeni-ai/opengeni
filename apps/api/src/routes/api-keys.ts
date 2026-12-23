@@ -42,9 +42,11 @@ import { configuredStaticUsageLimits } from "@opengeni/config";
 import { zValidator } from "@hono/zod-validator";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
   accountScopedApiKeyWorkspaceAuthority,
+  credentialWorkspaceLimit,
   delegatedHumanAccessSetting,
   organizationApiKeyAccess,
   hasPermission,
@@ -164,7 +166,12 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.delete("/v1/workspaces/:workspaceId/api-keys/:apiKeyId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     await requireWorkspaceApiKeyControl(c, deps, workspaceId);
-    return c.json(await revokeApiKey(deps.db, workspaceId, c.req.param("apiKeyId")));
+    const apiKeyId = z.string().uuid().safeParse(c.req.param("apiKeyId"));
+    const revoked = apiKeyId.success
+      ? await revokeApiKey(deps.db, workspaceId, apiKeyId.data)
+      : null;
+    if (!revoked) throw new HTTPException(404, { message: "API key not found" });
+    return c.json(revoked);
   });
 
   app.get("/v1/organizations/:organizationId/api-keys", async (c) => {
@@ -428,7 +435,7 @@ type KeyScope = OrganizationKeyAccess["workspaceScope"];
  * What this caller can give an organization key (a permission, wherever a
  * scope reaches), or null for no limit: anything holding a literal
  * `account:admin` (the owner signed in, or an agent given the owner's
- * administration), or an organization key, whose limits stay
+ * administration in every workspace), or an organization key, whose limits stay
  * `ensureOrganizationPolicyDelegable`'s. The owner's agent without it gives
  * what its access setting allows. Anyone else gives what their own grants
  * could give (`organizationKeyCreatorGives`, shared with the form); an agent
@@ -441,9 +448,21 @@ function creatorGives(
   const held =
     context.accountGrants.find((candidate) => candidate.accountId === organizationId)
       ?.permissions ?? [];
-  // The owner, and anything acting with the owner's administration, is
-  // unchanged: setup flows have the owner's agents mint full keys.
-  if (held.includes("account:admin")) return null;
+  const setting = delegatedHumanAccessSetting(context);
+  const withinSetting = (permission: Permission, scope: KeyScope) =>
+    !setting ||
+    (hasPermission(setting.permissions, permission, "explicit") &&
+      (ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(permission) ||
+        (scope.kind === "all"
+          ? setting.workspaceScope.kind === "all"
+          : scope.workspaceIds.every((workspaceId) =>
+              organizationWorkspaceInScope(setting.workspaceScope, workspaceId),
+            ))));
+  // The owner, and anything acting with the owner's administration, gives any
+  // key: setup flows have the owner's agents mint full keys. An agent or
+  // personal key limited to selected workspaces stays within its setting.
+  if (held.includes("account:admin"))
+    return credentialWorkspaceLimit(context).kind === "all" ? null : withinSetting;
   // A full key holds key administration, which only the owner gives; an
   // explicit key keeps its exact policy ceiling. Both are unchanged.
   if (accountScopedApiKeyWorkspaceAuthority(context)) return null;
@@ -460,16 +479,6 @@ function creatorGives(
           permission !== "api_keys:manage" && permission !== "usage_allowances:manage",
       )
     : held;
-  const setting = delegatedHumanAccessSetting(context);
-  const withinSetting = (permission: Permission, scope: KeyScope) =>
-    !setting ||
-    (hasPermission(setting.permissions, permission, "explicit") &&
-      (ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(permission) ||
-        (scope.kind === "all"
-          ? setting.workspaceScope.kind === "all"
-          : scope.workspaceIds.every((workspaceId) =>
-              organizationWorkspaceInScope(setting.workspaceScope, workspaceId),
-            ))));
   // The owner holds everything, so their personal key or connected agent
   // without the owner's administration stays within its own setting only.
   if (holdsOrganizationOwnership(context, organizationId)) return withinSetting;

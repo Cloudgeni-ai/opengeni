@@ -36,9 +36,11 @@ import {
 import { orgAgentsEnabledForAccount } from "@opengeni/config";
 import {
   accountScopedApiKeyWorkspaceAuthority,
+  credentialWorkspaceLimit,
   holdsOrganizationAdministration,
   holdsOrganizationMemberConsoleStanding,
   requireAccessContext,
+  requireReachWithinLimit,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
@@ -138,7 +140,8 @@ export type ConsoleCaller = {
 
 /**
  * The caller, when their Console access covers `needed`; otherwise 403
- * `console_role_required`. API keys and end users are always refused here.
+ * `console_role_required`. API keys and end users are always refused here, and
+ * so is an agent or personal key limited to selected workspaces.
  */
 export async function requireConsoleAccessForContext(
   deps: Pick<ApiRouteDeps, "db" | "settings">,
@@ -147,6 +150,8 @@ export async function requireConsoleAccessForContext(
   needed: ConsoleAccess,
 ): Promise<ConsoleCaller> {
   if (isConsoleKeyOrEndUser(context)) throw refusal(CONSOLE_PEOPLE_ONLY_MESSAGE);
+  // Console shows and manages every workspace's chats, usage and roles.
+  requireReachWithinLimit(credentialWorkspaceLimit(context), null, "Console");
   const access = await resolveConsoleAccess(deps, context, organizationId);
   if (access === "none") throw refusal(CONSOLE_PEOPLE_ONLY_MESSAGE);
   if (!consoleAccessCovers(access, needed)) throw refusal(neededMessage(needed));

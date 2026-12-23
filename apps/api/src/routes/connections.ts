@@ -750,7 +750,10 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
                   (field) =>
                     stableJson(payload.metadata?.[field] ?? null) !==
                     stableJson(existing.metadata[field] ?? null),
-                )));
+                )) ||
+              // A stored refresh token and client secret go to this address.
+              (payload.metadata !== undefined &&
+                movesStoredTokenEndpoint(existing.metadata, payload.metadata)));
           if (
             existing &&
             (payload.credential !== undefined ||
@@ -971,4 +974,20 @@ function connectionReadReach(grant: {
   if (hasPermission(grant.permissions, PERSONAL_INTEGRATION_SETUP_PERMISSION, grant.permissionMode))
     return "own";
   throw new MissingPermissionRefusal("connections:read");
+}
+
+/**
+ * Whether new metadata names another token endpoint, the address a stored
+ * refresh token and client secret are sent to. Leaving the address out names
+ * no new one.
+ */
+function movesStoredTokenEndpoint(
+  stored: Record<string, unknown>,
+  next: Record<string, unknown>,
+): boolean {
+  const endpoint = (metadata: Record<string, unknown>) =>
+    [metadata.tokenEndpoint, metadata.token_endpoint].find((value) => typeof value === "string") ??
+    null;
+  const to = endpoint(next);
+  return to !== null && to !== endpoint(stored);
 }

@@ -1,7 +1,9 @@
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
 import { organizationAccessPresetPermissions, type Permission } from "@opengeni/contracts";
 import {
+  delegatedHumanWorkspaceLimit,
   MissingPermissionRefusal,
+  requireWorkspaceWithinLimit,
   verifiedDelegatedHumanAuthorizationForRequest,
 } from "@opengeni/core";
 import type { Context } from "hono";
@@ -64,6 +66,18 @@ export function agentActingAsPerson(
 export function agentActingAsPersonBeforeGrantCheck(c: Context): ActingPerson | null {
   const proof = verifiedDelegatedHumanAuthorizationForRequest(c.req.raw);
   return proof ? { subjectId: proof.subjectId } : null;
+}
+
+/**
+ * Refuse an agent or personal key limited to selected workspaces on a
+ * workspace outside them, for an organization route that acts on one
+ * workspace without needing its workspace grant.
+ */
+export function requireAgentWorkspace(c: Context, workspaceId: string): void {
+  requireWorkspaceWithinLimit(
+    delegatedHumanWorkspaceLimit(verifiedDelegatedHumanAuthorizationForRequest(c.req.raw)),
+    workspaceId,
+  );
 }
 
 const FULL_ACCESS = organizationAccessPresetPermissions("full");

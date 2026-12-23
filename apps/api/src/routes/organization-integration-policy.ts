@@ -4,6 +4,7 @@ import {
   holdsOrganizationAdministration,
   organizationIntegrationCatalog,
   requireAccessContext,
+  requireReachWithinLimit,
   requireCanonicalLocalAccountAdministrator,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -136,9 +137,22 @@ export function registerOrganizationIntegrationPolicyRoutes(app: Hono, deps: Api
     );
     return context.json(
       await policyResponse(() =>
-        updateOrganizationIntegrationPolicy(deps.db, { accountId }, parsed, () =>
-          authorizeOrganizationIntegrationAdministration(context, deps, accountId, true),
-        ),
+        updateOrganizationIntegrationPolicy(deps.db, { accountId }, parsed, async () => {
+          const actor = await authorizeOrganizationIntegrationAdministration(
+            context,
+            deps,
+            accountId,
+            true,
+          );
+          // The policy decides which integrations every workspace may use, so
+          // an organization key's workspace administration has to cover them all.
+          const key = accountScopedApiKeyWorkspaceAuthority(
+            await requireAccessContext(context, deps),
+          );
+          if (key && !key.permissions.includes("account:admin"))
+            requireReachWithinLimit(key.workspaceScope, null, "The integration policy");
+          return actor;
+        }),
       ),
     );
   });
