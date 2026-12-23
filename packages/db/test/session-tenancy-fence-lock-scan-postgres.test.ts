@@ -7,7 +7,7 @@ import { bootstrapWorkspace, createSession } from "../src";
 import { createDb, withWorkspaceRls } from "../src/database";
 
 // The fence trigger on session tables searched pg_locks, which reads every
-// lock and backend slot on the server, for every row written. Migration 2134
+// lock and backend slot on the server, for every row written. Migration 2135
 // lets it re-take a lock its transaction names. These tests pin both halves:
 // scoped writes never search pg_locks, and nothing is written unfenced.
 

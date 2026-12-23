@@ -165,7 +165,7 @@ export function buildRlsScopeStatement(input: RlsScopeInput, values: RlsScopeSlo
   if (input.genericPlans) {
     settings.push(sql`set_config('plan_cache_mode', 'force_generic_plan', true)`);
   }
-  // Tells the fence trigger on session tables (2134) which fence this
+  // Tells the fence trigger on session tables (2135) which fence this
   // transaction takes below, so it need not search every lock on the server
   // for it. Only a hint: the trigger takes the lock itself to be sure.
   const fence = sessionTenancyLockIndex(input.locks);
