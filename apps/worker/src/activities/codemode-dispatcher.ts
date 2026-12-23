@@ -42,11 +42,10 @@ import {
   markCodemodeOperationExecutionStarted,
   renewCodemodeOperationClaim,
   codemodeSettlementOutput,
-  isDatabaseConnectionLoss,
-  isRetryableDatabaseTransportFailure,
   settleCodemodeOperationWithOutput,
   type Database,
 } from "@opengeni/db";
+import { retryDatabaseConnectionLoss } from "./database-connection-retry";
 import {
   appendAndPublishTurnEventsFenced,
   publishDurableSessionEvents,
@@ -674,6 +673,8 @@ export class CodemodeAttemptDispatcher {
     settlement: Parameters<CodemodeAttemptDispatcher["settleWithOutput"]>[2],
   ): Promise<void> {
     const eventOutput = await this.redactedEventOutput(operation, settlement);
+    // The tool has already run. A settlement applies only while the row is
+    // still running under this claim, so repeating one is safe.
     const result = await retryDatabaseConnectionLoss(() =>
       settleCodemodeOperationWithOutput(this.db, {
         ...this.scope,
@@ -727,28 +728,6 @@ export class CodemodeAttemptDispatcher {
       errorCode: failureCode,
       errorMessage: failureMessage,
     });
-  }
-}
-
-const SETTLEMENT_RETRY_BUDGET_MS = 15_000;
-const SETTLEMENT_RETRY_MAX_DELAY_MS = 4_000;
-
-/**
- * The tool has already run, so a dropped database connection must not lose its
- * outcome. Repeating a settlement is safe: it only applies while the row is
- * still running under this claim, so one that did commit is left alone.
- */
-async function retryDatabaseConnectionLoss<T>(write: () => Promise<T>): Promise<T> {
-  const deadline = Date.now() + SETTLEMENT_RETRY_BUDGET_MS;
-  for (let delayMs = 250; ; delayMs = Math.min(delayMs * 2, SETTLEMENT_RETRY_MAX_DELAY_MS)) {
-    try {
-      return await write();
-    } catch (error) {
-      const connectionLost =
-        isDatabaseConnectionLoss(error) || isRetryableDatabaseTransportFailure(error);
-      if (!connectionLost || Date.now() + delayMs > deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
   }
 }
 
