@@ -33,6 +33,7 @@ import { engineContinuesProfile } from "../src/supervisor/restore-authority";
 import { offscreenBrowserNotice } from "../src/supervisor";
 import type { SqliteInteractionOperationJournal } from "../src/operation-journal";
 import { writeAttachedTabLedger } from "../src/attached-tab-ledger";
+import { openSqliteFile } from "../src/sqlite-file";
 import {
   adoptionPaths,
   readActiveAdoption,
@@ -4245,6 +4246,69 @@ describe("same-working-directory controller restart", () => {
         );
       },
     );
+
+    test.each([
+      ["stops the newest process it recorded", null, 2002],
+      ["never stops a process recorded for another profile", "/synthetic/other/profile", null],
+    ] as const)("%s", async (_name, otherProfile, expectedPid) => {
+      const stopped: (number | null)[] = [];
+      await withStored(
+        {
+          stopEndedProcess: async (_profileDirectory, recorded) => {
+            stopped.push(recorded?.pid ?? null);
+          },
+          assertProfileUnused: async () => undefined,
+        },
+        async ({ supervisor, id, directory, kept }) => {
+          const database = openSqliteFile(join(directory, "working-runtime.sqlite"), {
+            strict: true,
+          });
+          try {
+            const row = database
+              .query<{ receipt_json: string }, []>(
+                `SELECT receipt_json FROM interaction_operation_journal
+                  WHERE receipt_json LIKE '%"pid":2001%' ORDER BY sequence DESC LIMIT 1`,
+              )
+              .get()!;
+            const receipt = JSON.parse(row.receipt_json) as BrowserWorkingRuntimeReceipt;
+            // A later browser, then a retirement that names no process.
+            for (const process of [
+              {
+                ...receipt.process!,
+                pid: 2002,
+                ...(otherProfile ? { profileDirectory: otherProfile } : {}),
+              },
+              null,
+            ]) {
+              const operationId = randomUUID();
+              const json = JSON.stringify({ ...receipt, operationId, process });
+              database
+                .query(
+                  `INSERT INTO interaction_operation_journal
+                    (resource_kind, resource_id, controller_generation, operation_id,
+                     command_digest, state, receipt_json, receipt_bytes, updated_at)
+                   VALUES ('browser_session', ?, ?, ?, ?, ?, ?, ?, ?)`,
+                )
+                .run(
+                  id,
+                  receipt.controllerGeneration,
+                  operationId,
+                  "a".repeat(64),
+                  receipt.state,
+                  json,
+                  Buffer.byteLength(json),
+                  new Date().toISOString(),
+                );
+            }
+          } finally {
+            database.close();
+          }
+          expect(await supervisor.removeStoredSession(id, () => true)).toBe(true);
+          expect(stopped).toEqual([expectedPid]);
+          expect(await kept()).toBe(false);
+        },
+      );
+    });
 
     test("leaves a session alone that is held, starting, ending or being adopted", async () => {
       await withStored({}, async ({ supervisor, id, kept }) => {
