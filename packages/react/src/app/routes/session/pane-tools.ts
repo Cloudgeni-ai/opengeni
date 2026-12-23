@@ -7,8 +7,7 @@ import {
   sessionAdmissionReason,
   sessionAdmissionShowsMachineAccess,
 } from "../../../session-admission-model";
-import { type AppContextValue } from "../../app-context";
-import { useLatestCallback } from "../../lib/use-latest-callback";
+import { type AppContextValue, useLatestCallback } from "../../app-context";
 import type { ChatSendContext } from "../../components/capabilities/session-github-repositories";
 import { useConnectionAccounts } from "../../components/capabilities/use-connection-accounts";
 import type { SessionToolSelection } from "../../components/pickers";
