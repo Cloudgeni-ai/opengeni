@@ -472,7 +472,7 @@ function RecorderStatusLine({
             )
           : null;
       toast.error(text?.title ?? msg("meetings.recorderPanel.couldNotReconnect"), {
-        description: text?.body ?? errorMessageOf(error),
+        description: text?.body ?? userErrorText(error),
       });
     } finally {
       setOpening(false);

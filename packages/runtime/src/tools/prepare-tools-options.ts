@@ -27,7 +27,7 @@ import type {
   ConnectorAttachmentMaterializer,
   ConnectorFileMaterializationRequest,
 } from "../connector-attachments";
-import type { GmailRestMcpBridgeContext } from "../gmail-rest-mcp";
+import type { GmailRestMcpBridgeContext } from "../gmail-rest-mcp/types";
 import type { InputWaitGuardResult, InputWaitRequest, InputWaitYield } from "../input-wait-yield";
 import type { McpOperationPersistence } from "../mcp-operation-dispatch";
 import type { RunMcpCredentials } from "../mcp-run-credentials";

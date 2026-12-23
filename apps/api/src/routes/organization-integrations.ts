@@ -51,7 +51,6 @@ import { z } from "zod";
 import { organizationApiKeyAccess, requireOrganizationApiKeyControlPermission } from "./api-keys";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import {
-  integrationBody as body,
   integrationDeliveryProjection as deliveryProjection,
   integrationProviderFields,
   integrationRouteConfiguration,
@@ -59,6 +58,7 @@ import {
   isIntegrationAgent,
   newIntegrationSecret,
 } from "./workspace-integrations";
+import { integrationBody as body } from "./integration-body";
 
 /**
  * The organization's owner or an admin, signed in as themselves (or a verified

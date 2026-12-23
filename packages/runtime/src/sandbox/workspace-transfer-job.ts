@@ -373,12 +373,6 @@ export function workspaceImportReceiptLine(input: {
     `printf 'import\\t%s\\t%s\\t%s\\t%s\\t%s' ${shellQuote(input.operationId)} ${outcome} ${shellQuote(String(input.sizeBytes))} ${shellQuote(input.sha256)} ${destination} >"$dir/receipt"`;
 }
 
-/** Read a job's receipt from any output that carries it (the job's own
- * output), or null. The last one wins. */
-export function parseWorkspaceTransferReceipt(output: string): WorkspaceTransferReceipt | null {
-  return parseWorkspaceTransferReceipts(output).at(-1) ?? null;
-}
-
 /** Every well-formed receipt in an output that carries several (such as
  * {@link workspaceTransferSettleScript}'s, one per finished job), in order. */
 export function parseWorkspaceTransferReceipts(output: string): WorkspaceTransferReceipt[] {

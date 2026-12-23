@@ -14,6 +14,7 @@ import {
   MENU_NOTE_CLASS,
   MENU_SEPARATOR_CLASS,
   MENU_SURFACE_CLASS,
+  SUBMENU_FIT_CLASS,
 } from "./menu-styles";
 import { cn } from "../lib/cn";
 import { containedPortal } from "./portal-container";
@@ -232,6 +233,7 @@ const DropdownMenuSubContent = /* @__PURE__ */ React.forwardRef<
         "z-50 min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden",
         MENU_SURFACE_CLASS,
         MENU_MOTION_CLASS,
+        SUBMENU_FIT_CLASS,
         className,
       )}
       ref={ref}

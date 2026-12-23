@@ -21,7 +21,7 @@ import {
   sessionTurnSurfaceOrNull,
   stableJson,
 } from "@opengeni/contracts";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { subscriptionExecutionAuthorityFromTurn } from "../../accepted-subscription-authority";
 import {
   captureScheduledExternalLinkTurnAuthority,
@@ -64,6 +64,7 @@ import {
 import { durableUserHistoryItem } from "../history";
 import { sessionInputWaitStateTx } from "../input-wait-state";
 import { sessionMcpServerMetadataForSessions } from "../mcp-servers";
+import { latestOwnMessageDelegations } from "../own-messages";
 import { mapSessionWithoutSkills } from "../session-rows";
 import {
   agentCommandCausalActor,
@@ -639,37 +640,11 @@ async function loadOwnGitHubDelegation({
           ? initiatingHumanSubjectId
           : null));
   if (ownGitHubSubjectId) {
-    // Only the person's latest own message counts: if they sent it
-    // without Your GitHub, nothing older is brought back.
-    const recent = await tx
-      .select({
-        id: schema.sessionTurns.id,
-        delegations: schema.sessionTurns.personalConnectionDelegations,
-      })
-      .from(schema.sessionTurns)
-      .where(
-        and(
-          eq(schema.sessionTurns.workspaceId, workspaceId),
-          eq(schema.sessionTurns.sessionId, sessionId),
-          eq(schema.sessionTurns.initiatorKind, "subject"),
-          eq(schema.sessionTurns.initiatingHumanSubjectId, ownGitHubSubjectId),
-        ),
-      )
-      .orderBy(desc(schema.sessionTurns.position))
-      .limit(1);
-    const history = recent.flatMap((row) => {
-      // One unreadable old snapshot must not stop this turn starting.
-      try {
-        return [
-          parsedPersonalConnectionDelegations(
-            row.delegations,
-            `session_turns:${workspaceId}:${sessionId}:own-github`,
-          ),
-        ];
-      } catch {
-        console.warn(`[session-claim] skipped unreadable Your GitHub snapshot on turn ${row.id}`);
-        return [];
-      }
+    const history = await latestOwnMessageDelegations({
+      db: tx,
+      workspaceId,
+      sessionId,
+      subjectId: ownGitHubSubjectId,
     });
     const own = ownPersonalGitHubDelegation(history, ownGitHubSubjectId, session.resources);
     if (own)

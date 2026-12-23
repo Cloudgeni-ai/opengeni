@@ -18,6 +18,7 @@ import { useForcedDefaultOpen } from "./disclosure-context";
 import { useTimelineStopping } from "./stopping";
 import { useTimelineSearchReveal } from "../components/timeline-search";
 import { useEntranceAnimation } from "./entrance";
+import { useFoldMotion } from "./fold-motion";
 import { useFoldMemory, type FoldRestingState } from "./fold-memory";
 import {
   BUILT_IN_TURN_SUMMARY_FACET_IDS,
@@ -355,6 +356,11 @@ export function TurnSummary({
       setNestSuppressLatch(false);
     }
   };
+  // Only a finished turn: a running one keeps the plain disclosure, and the
+  // settle choreography its own slow collapse.
+  const finished = status ? status.kind === "worked" : outcome !== undefined;
+  const foldContentRef = useRef<HTMLDivElement>(null);
+  const foldStyle = useFoldMotion(foldContentRef, open, finished && !settling && !settlePhase);
   const enter = useEntranceAnimation();
   // Capture once: after a settle choreography the chip is already on screen.
   // Re-applying `animate-og-enter` when `settling` clears was the post-collapse
@@ -628,6 +634,8 @@ export function TurnSummary({
           {expandable ? (
             <Collapsible.Content
               {...(nestSuppressLatch ? { forceMount: true as const } : {})}
+              ref={foldContentRef}
+              style={foldStyle}
               data-og-fold-content=""
               className={cn(
                 "overflow-hidden",

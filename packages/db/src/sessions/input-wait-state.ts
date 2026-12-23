@@ -8,6 +8,7 @@ import { type SQL, type SQLWrapper, and, desc, eq, isNotNull, sql } from "drizzl
 import * as schema from "../schema";
 import { UUID_TEXT_PATTERN_SQL } from "../column-values";
 import type { Database } from "../database";
+import { latestStartedSessionTurnQuery } from "../session-execution-policy";
 import { sessionInputWaitFacts } from "../session-input-wait-reason";
 import { anyOf } from "../sql-arrays";
 import type { SessionRow } from "./row-types";
@@ -178,18 +179,11 @@ async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   const inputWaits = await sessionInputWaitFacts(db, workspaceId, inputTurnIds);
   const latestTurnBySession = new Map<string, string>();
   if (agentCandidates.length > 0) {
-    const latest = db
-      .select({ id: schema.sessionTurns.id })
-      .from(schema.sessionTurns)
-      .where(
-        and(
-          eq(schema.sessionTurns.workspaceId, workspaceId),
-          eq(schema.sessionTurns.sessionId, schema.sessions.id),
-        ),
-      )
-      .orderBy(desc(schema.sessionTurns.position))
-      .limit(1)
-      .as("latest_waiting_turn");
+    // By when it started: `position` is a place in the queue, so a reply can
+    // have a lower one than the turn it follows.
+    const latest = latestStartedSessionTurnQuery(db, workspaceId, sql`${schema.sessions.id}`).as(
+      "latest_waiting_turn",
+    );
     const matches = await db
       .select({ id: schema.sessions.id, turnId: latest.id })
       .from(schema.sessions)

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { encodeCodexRealtimeV3SessionContextAppend } from "@opengeni/codex/realtime-v3";
+import { encodeCodexRealtimeV3SessionContextAppend } from "@opengeni/contracts/codex-realtime-v3";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import { freezeSessionRealtimeConnectionAccounts } from "@opengeni/core";
 import {

@@ -22,9 +22,6 @@ export const InboxItemKind = /* @__PURE__ */ defineSchema(() =>
 
 export type InboxItemKind = z.infer<typeof InboxItemKind>;
 
-/** Kinds that wait on the person: they lead the inbox and count toward "needs you". */
-export const INBOX_NEEDS_YOU_KINDS = ["question", "approval", "goal_paused"] as const;
-
 export const InboxItemStatus = /* @__PURE__ */ defineSchema(() =>
   z.enum(["open", "resolved", "withdrawn", "dismissed"]),
 );

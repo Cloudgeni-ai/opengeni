@@ -2,7 +2,7 @@ import type { ResourceRef } from "@opengeni/sdk";
 import { AudioLinesIcon, ClockIcon, FolderGit2Icon, TriangleAlertIcon } from "lucide-react";
 import { type ReactNode, useContext } from "react";
 import { cn } from "../../lib/cn";
-import { formatClockTime } from "../../lib/format";
+import { formatClockTime } from "../../lib/clock-time";
 import { useOpenGeniText } from "../../messages/runtime";
 import type { AgentMessageItem, UserMessageItem } from "../../timeline";
 import { annotationQuoteText } from "../../timeline/annotation-model";

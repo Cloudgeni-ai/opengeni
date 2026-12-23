@@ -532,9 +532,12 @@ follows the chat's policy above. A typed message and a delegation are admitted
 by the same function (usage limit, catalog, workspace model policy, spending
 limit), and each accepted one counts as one run. A refusal starts no turn, and
 the voice receives a `delegation_refused` error entry that says why. Using a
-pick by voice does not make it the chat's saved setting. Canonical:
-`packages/core/src/domain/prompt-model-admission.ts` and
-`packages/core/src/domain/realtime-delegation-admission.ts`.
+pick by voice does not make it the chat's saved setting. Connector accounts,
+Your GitHub included, are those of the newest message the owner typed since the
+call began, or else those the call began with. Canonical:
+`packages/core/src/domain/prompt-model-admission.ts`,
+`packages/core/src/domain/realtime-delegation-admission.ts` and, for accounts,
+`packages/db/src/sessions/own-messages.ts`.
 
 On the server, prompt acceptance remains one canonical Postgres transaction:
 the user event, physically queued turn, immutable admission routing,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { skillCatalogContextItem, SKILL_CATALOG_CONTEXT_PREFIX } from "@opengeni/contracts";
-import { estimateTextTokens } from "../src/context-compaction";
+import { estimateTextTokens } from "../src/compaction/json-size";
 import { joinPersistentAgentInstructionLayers } from "../src/index";
 import {
   buildProviderRequestCapture,

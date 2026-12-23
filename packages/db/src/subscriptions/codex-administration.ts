@@ -30,15 +30,6 @@ async function lockOrganizationMembershipLifecycleShared(
   );
 }
 
-export class CodexSubscriptionSourceChangeBlockedError extends Error {
-  readonly code = "codex_subscription_source_change_blocked";
-
-  constructor() {
-    super("Codex subscription source cannot change while active turns are using it");
-    this.name = "CodexSubscriptionSourceChangeBlockedError";
-  }
-}
-
 export async function withOrganizationCodexAdministrator<T>(
   db: Database,
   input: { organizationId: string; actorSubjectId: string },

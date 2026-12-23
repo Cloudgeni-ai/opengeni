@@ -41,7 +41,6 @@ export {
 export {
   loadOnePasswordSdk,
   OnePasswordClientCache,
-  ONEPASSWORD_SDK_VERSION,
   type OnePasswordSdk,
   type OnePasswordSdkClient,
 } from "./sdk";

@@ -187,7 +187,7 @@ describe("rolling activity reel", () => {
 test.each([390, 900])(
   "plain static tool rows keep their status visible at %i px",
   async (width) => {
-    const title = "Update permissions for shared documents";
+    const title = "Update access to shared documents";
     const states: Partial<ToolCallItem>[] = [
       { awaitingApproval: true },
       { approvalRejected: "person", status: "complete" },
@@ -225,15 +225,45 @@ test.each([390, 900])(
         .evaluateAll((lines) =>
           lines.map((line) => {
             const [name, status] = line.children;
+            // Where the text itself is drawn, one box per line it takes.
+            const drawn = (node: Element) => {
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              const boxes = [...range.getClientRects()]
+                .filter((box) => box.width > 0)
+                .sort((a, b) => a.top - b.top);
+              // One line can have boxes of several heights: a character the font
+              // lacks ("…") comes from another. A new line starts below the last.
+              let count = 0;
+              let lineBottom = -Infinity;
+              for (const box of boxes) {
+                if (box.top >= lineBottom - 1) {
+                  count += 1;
+                  lineBottom = box.bottom;
+                }
+              }
+              return {
+                top: Math.min(...boxes.map((box) => box.top)),
+                bottom: Math.max(...boxes.map((box) => box.bottom)),
+                lines: count,
+              };
+            };
+            const cut = (node: Element) =>
+              node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight;
+            const nameText = drawn(name!);
+            const statusText = drawn(status!);
+            const row = line.getBoundingClientRect();
             return {
               title: name!.textContent,
               status: status!.textContent,
-              statusFits: status!.clientWidth > 0 && status!.scrollWidth <= status!.clientWidth,
-              titleClipped: name!.scrollWidth > name!.clientWidth,
+              statusFits: status!.clientWidth > 0 && !cut(status!),
+              titleClipped: cut(name!),
               titleWidth: name!.clientWidth,
-              singleLine:
-                getComputedStyle(name!).whiteSpace === "nowrap" &&
-                getComputedStyle(status!).whiteSpace === "nowrap",
+              textLines: [nameText.lines, statusText.lines],
+              // Side by side: the two texts share their height on the row.
+              besideTitle: statusText.top < nameText.bottom && nameText.top < statusText.bottom,
+              belowTitle: statusText.top >= nameText.bottom - 1,
+              insideRow: nameText.top >= row.top - 1 && statusText.bottom <= row.bottom + 1,
               overflow: line.scrollWidth > line.clientWidth,
             };
           }),
@@ -245,12 +275,33 @@ test.each([390, 900])(
         "Running…",
         "Done",
       ]);
+      // Compared with the status beside it, so a failure names its row.
       for (const row of rows) {
         expect(row.title).toBe(title);
         expect(row.titleWidth).toBeGreaterThan(80);
-        expect(row.statusFits).toBe(true);
-        expect(row.singleLine).toBe(true);
-        expect(row.overflow).toBe(false);
+        const declined = row.status !== null && /declined/i.test(row.status);
+        // How a declined call ended goes on the line below only when the two
+        // don't fit beside each other, and neither is ever cut.
+        const below = declined && width === 390;
+        expect({
+          status: row.status,
+          statusFits: row.statusFits,
+          textLines: row.textLines,
+          besideTitle: row.besideTitle,
+          belowTitle: row.belowTitle,
+          insideRow: row.insideRow,
+          overflow: row.overflow,
+          ...(declined ? { titleClipped: row.titleClipped } : {}),
+        }).toEqual({
+          status: row.status,
+          statusFits: true,
+          textLines: [1, 1],
+          besideTitle: !below,
+          belowTitle: below,
+          insideRow: true,
+          overflow: false,
+          ...(declined ? { titleClipped: false } : {}),
+        });
       }
       expect(rows[0]!.titleClipped).toBe(width === 390);
       expect(await page.locator("button, [role=button], [aria-expanded], a").count()).toBe(0);

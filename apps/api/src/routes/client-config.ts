@@ -65,7 +65,8 @@ import type { createManagedAuthNewSignupsGate } from "../auth/new-signups-gate";
 import { emailSignInChallengeRequired } from "../auth/signup-challenge";
 import { projectClientModel, withRegionAvailability } from "../model-catalog";
 import { configuredSitesDomain } from "../site-publishing/service";
-import { managedPasskeySignInOffered, managedPasskeySignUpOffered } from "./managed-passkeys";
+import { managedPasskeySignUpOffered } from "./managed-passkeys";
+import { managedPasskeySignInOffered } from "../auth/managed-passkeys";
 
 /**
  * Voice pricing problems never fail boot (workers share this config); the

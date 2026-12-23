@@ -16,7 +16,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { catalogProviderDomain } from "../nango-integrations";
 import { assertNativeMcpConnectionRef } from "../native-mcp-connection-admission";
-import { listOwnConnectionMetadata } from "../personal-connection-delegations";
+import { listOwnConnectionMetadata } from "../own-connection-metadata";
 
 const maxMcpCredentialHeaders = 16;
 

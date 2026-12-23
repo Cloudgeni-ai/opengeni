@@ -27,7 +27,6 @@ export type {
   AttachedTurn,
   SessionLoopHost,
   SessionLoopInput,
-  SessionWorkflow,
   SessionWorkflowTypes,
   TurnDispatchStart,
   TurnOutcome,

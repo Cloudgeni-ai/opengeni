@@ -10,14 +10,7 @@
 // bytes. Agents learn the verification key over HTTPS from their enrollment or
 // credential renewal, never over NATS.
 
-import {
-  createHash,
-  createPrivateKey,
-  createPublicKey,
-  sign,
-  verify,
-  type KeyObject,
-} from "node:crypto";
+import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
 
 /** The NATS header that carries the signature (base64url, no padding). */
 export const CONTROL_SIGNATURE_HEADER = "Opengeni-Control-Signature";
@@ -75,11 +68,6 @@ export function createControlRequestSigner(privateKeyPem: string): ControlReques
 /** The verification key of a PEM private key (what agents are given). */
 export function controlVerificationKey(privateKeyPem: string): string {
   return rawPublicKey(ed25519PrivateKey(privateKeyPem));
-}
-
-/** A short, non-secret identifier of a verification key, for logs. */
-export function controlVerificationKeyId(verificationKey: string): string {
-  return createHash("sha256").update(verificationKey).digest("hex").slice(0, 16);
 }
 
 /** Checks a signature the way an agent does. Used by tests and diagnostics. */

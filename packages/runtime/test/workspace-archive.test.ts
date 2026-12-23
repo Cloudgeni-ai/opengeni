@@ -12,9 +12,9 @@ import {
   parseWorkspaceArchiveDescriptor,
   readVerifiedWorkspaceArchive,
   verifyRestoredWorkspace,
-  WorkspaceArchiveIntegrityError,
   type WorkspaceTreeFingerprint,
 } from "../src/sandbox/workspace-archive";
+import { WorkspaceArchiveIntegrityError } from "../src/sandbox/workspace-archive-integrity";
 
 const linuxTest = test.skipIf(process.platform !== "linux");
 

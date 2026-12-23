@@ -2,10 +2,7 @@ import type { RunStreamEvent } from "@openai/agents-core";
 import type { SessionEventType } from "@opengeni/contracts";
 import type { SessionEventMutation } from "@opengeni/db";
 import { normalizeModelCallUsage } from "@opengeni/runtime";
-import {
-  modelCallAccountContext,
-  recordModelInputTokens,
-} from "../../../observability-metrics/model-usage";
+import { recordModelInputTokens } from "../../../observability-metrics/model-usage";
 import { recordModelStepPhase } from "../../../observability-metrics/streaming";
 import { turnLifecycleMetricsFor } from "../../../observability-metrics/turn-lifecycle";
 import { safeErrorDiagnostic } from "../errors/diagnostics";
@@ -109,8 +106,6 @@ export async function settleModelResponse(
     chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
     countsTowardTokenCap: billingState.countsTowardTokenCap,
     ...(billingState.isByokTurn !== undefined ? { byok: billingState.isByokTurn } : {}),
-    servingCredentialId: providerTurn.effectiveCodexCredentialId,
-    priorSessionCredentialId: providerTurn.priorSessionCodexCredentialId,
     subscriptionConnectionId: subscriptionCoreTurnOf(providerTurn)?.connectionId ?? null,
     emittedSourceKeys: emittedModelUsageSourceKeys,
     renewLease: () => leases.renewServing("model_usage"),
@@ -347,11 +342,6 @@ export async function recordAggregateUsage(modelStream: StreamAttempt): Promise<
       claimedModelUsageSourceKeys.add(aggregateSourceKey);
       // The aggregate frame is only a billing fallback when no terminal
       // response exposed usage. It is not final-request context authority.
-      const aggregateAccountCtx = modelCallAccountContext({
-        servingCredentialId: providerTurn.effectiveCodexCredentialId,
-        priorSessionCredentialId: providerTurn.priorSessionCodexCredentialId,
-        isFirstCallOfTurn: true,
-      });
       let aggregateAuthoritative = false;
       // The run's latest route (see servingRoute): the aggregate only stands
       // in when no response reported its own usage.
@@ -399,8 +389,6 @@ export async function recordAggregateUsage(modelStream: StreamAttempt): Promise<
             normalizedUsage: normalizedAggregateUsage,
             ...(billing ? { billingPath: billing.billingPath, billingSnapshot: billing } : {}),
             ...(billing?.upstreamProvider ? { upstreamProvider: billing.upstreamProvider } : {}),
-            servingAccountHash: aggregateAccountCtx.servingAccountHash,
-            accountChangedFromPrevCall: aggregateAccountCtx.accountChangedFromPrevCall,
             emittedSourceKeys: emittedModelUsageSourceKeys,
             processingResidency: aggregateProcessingResidency,
           });

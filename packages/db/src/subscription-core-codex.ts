@@ -24,7 +24,6 @@ import {
   type SubscriptionCoreLeaseRef,
   type SubscriptionCorePlacement,
   type SubscriptionCorePlacementEvaluation,
-  type SubscriptionCorePlacementRequest,
   type SubscriptionCoreRefreshDeps,
   type SubscriptionCoreTurnIdentity,
 } from "./subscription-core/turns";
@@ -60,7 +59,6 @@ export {
 const core = subscriptionCoreTurns(SUBSCRIPTION_CORE_CODEX);
 
 export type SubscriptionCoreCodexLeaseRef = SubscriptionCoreLeaseRef;
-export type SubscriptionCoreCodexPlacementRequest = SubscriptionCorePlacementRequest;
 export type SubscriptionCoreCodexPlacement = SubscriptionCorePlacement;
 export type SubscriptionCoreCodexPlacementEvaluation = SubscriptionCorePlacementEvaluation;
 
@@ -75,8 +73,6 @@ export const recoverSubscriptionCoreCodexConnectionHealth =
   core.recoverSubscriptionCoreConnectionHealth;
 export const quarantineSubscriptionCoreCodexConnection = core.quarantineSubscriptionCoreConnection;
 export const recordSubscriptionCoreCodexModelCooldown = core.recordSubscriptionCoreModelCooldown;
-export const authorizeSubscriptionCoreFrozenPersonalCodex =
-  core.authorizeSubscriptionCoreFrozenPersonal;
 export const recordSubscriptionCoreCodexQuotaObservation =
   core.recordSubscriptionCoreQuotaObservation;
 export const recordSubscriptionCoreCodexTurnUsageReading =

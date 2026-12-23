@@ -12,7 +12,6 @@ import type {
 
 export * from "./integration-definitions/generic-operations";
 export * from "./integration-definitions/google-discovery";
-export * from "./integration-definitions/google-drive";
 export {
   MICROSOFT_GRAPH_OPENAPI_URL,
   MICROSOFT_GRAPH_OPENAPI_PIN,

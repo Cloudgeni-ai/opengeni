@@ -1127,18 +1127,6 @@ export async function listAgentChats(
   });
 }
 
-/**
- * The agent a chat was started with: `sessions.agent_id`, or for a chat an
- * older release started in Slack, the agent its Slack interaction names.
- * Null for an ordinary chat.
- */
-export async function getSessionAgentId(
-  db: Database,
-  input: { workspaceId: string; sessionId: string },
-): Promise<string | null> {
-  return (await readSessionAgentRef(db, input))?.agentId ?? null;
-}
-
 /** A chat bound to an Only me agent stays Only me. */
 export class SessionAgentRequiresPrivateChatError extends Error {
   readonly name = "SessionAgentRequiresPrivateChatError";

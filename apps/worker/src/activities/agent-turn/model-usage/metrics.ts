@@ -26,6 +26,7 @@ import { randomUUID } from "node:crypto";
 import {
   recordModelResponseUsage,
   recordPromptCacheDiagnostics,
+  recordSubscriptionAccountUse,
 } from "../../../observability-metrics/model-usage";
 import type { TurnActivityServices as ActivityServices } from "../../types";
 import { safeErrorDiagnostic } from "../errors/diagnostics";
@@ -140,14 +141,16 @@ export async function recordAuthoritativeModelCallFact(input: {
       ...(input.responseStatus ? { responseStatus: input.responseStatus } : {}),
       ...(input.usageEstimated ? { usageEstimated: true } : {}),
     });
+    let connectionId = input.subscriptionConnectionId ?? null;
     let recorded: Awaited<ReturnType<typeof recordModelCallFact>> | undefined;
     try {
-      recorded = await recordModelCallFact(input.db, fact(input.subscriptionConnectionId ?? null));
+      recorded = await recordModelCallFact(input.db, fact(connectionId));
     } catch (error) {
       // The served connection was deleted mid-turn: keep the usage fact and
       // drop only its attribution, never the whole fact.
-      if (!input.subscriptionConnectionId || !isForeignKeyViolation(error)) throw error;
-      recorded = await recordModelCallFact(input.db, fact(null));
+      if (!connectionId || !isForeignKeyViolation(error)) throw error;
+      connectionId = null;
+      recorded = await recordModelCallFact(input.db, fact(connectionId));
     }
     recordPromptCacheDiagnostics(input.observability, {
       provider: input.billing.upstreamProvider ?? input.provider,
@@ -155,6 +158,12 @@ export async function recordAuthoritativeModelCallFact(input: {
       diagnostics: recorded?.promptCacheDiagnostics ?? null,
       cachedTokens: telemetry.cachedTokens,
     });
+    if (connectionId !== null)
+      recordSubscriptionAccountUse(input.observability, {
+        provider: input.billing.upstreamProvider ?? input.provider,
+        model: input.model,
+        change: recorded?.accountChange ?? null,
+      });
     return classifyInsightsUsageSource(recorded?.turnSurface, recorded?.scheduledTaskId != null);
   } catch (error) {
     input.observability.warn("model call fact persist failed", {

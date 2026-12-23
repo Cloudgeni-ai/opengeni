@@ -9,51 +9,66 @@ import {
 import {
   COMPACT_USER_MESSAGE_MAX_TOKENS,
   COMPACTION_PROMPT,
-  COMPACTION_SUMMARY_MARKER,
-  CompactionNeededError,
-  CompactionProviderResponseError,
-  EmptyCompactionSummaryError,
   DEFAULT_COMPACTION_THRESHOLD_RATIO,
   MAX_COMPACTION_THRESHOLD_RATIO,
   MIN_COMPACTION_THRESHOLD_RATIO,
   REMOTE_COMPACTION_TOOL_RESULT_OMISSION,
   SUMMARY_PREFIX,
   USER_MESSAGE_TRUNCATION_MARKER,
+} from "../src/compaction/constants";
+import { COMPACTION_SUMMARY_MARKER } from "@opengeni/contracts";
+import {
+  CompactionNeededError,
+  CompactionProviderResponseError,
+  EmptyCompactionSummaryError,
+  findCompactionNeededError,
+} from "../src/compaction/errors";
+import {
   buildCompactionPromptInput,
-  buildCompactionReplacementHistory,
+  omitOpaqueArtifactsFromPortableCompactionHistory,
+  prepareCompactionPromptInput,
+  projectRemoteCompactionOverflowRetryInput,
+  renderCompactionPromptInputForChat,
+} from "../src/compaction/prompt-input";
+import { buildCompactionReplacementHistory } from "../src/compaction/replacement";
+import {
   buildRemoteCompactionV2PromptInput,
   buildRemoteV2ReplacementHistory,
-  buildSummaryItem,
   extractRemoteCompactionV2OutputItem,
+} from "../src/compaction/remote-v2";
+import { buildSummaryItem } from "../src/compaction/summary";
+import {
   isRemoteCompactionItem,
+  isCompactionSummary,
+  isUserMessage,
+  type CompactionItem,
+} from "../src/compaction/items";
+import {
   compactionThresholdTokens,
   clampCompactionThresholdRatio,
   decideCompaction,
+} from "../src/compaction/decision";
+import {
   estimateCompleteModelInput,
   estimateCompleteModelInputTokens,
   estimateItemTokenBreakdown,
   estimateItemTokens,
   estimateOpaqueEncryptedTokens,
-  estimateNativeImageTokens,
-  MAX_NATIVE_IMAGE_TOKENS,
   estimateSerializedValueTokens,
-  estimateTextTokens,
   estimateTokens,
   opaqueEncryptedContentLength,
-  findCompactionNeededError,
-  compactionReplacementFingerprint,
-  latestCompactionReplacementFingerprint,
-  isCompactionSummary,
-  isUserMessage,
+} from "../src/compaction/token-estimates";
+import { estimateNativeImageTokens, MAX_NATIVE_IMAGE_TOKENS } from "../src/compaction/image-tokens";
+import {
+  estimateTextTokens,
   jsonSerializedLength,
   jsonSerializedUtf8ByteLength,
-  omitOpaqueArtifactsFromPortableCompactionHistory,
-  prepareCompactionPromptInput,
-  projectRemoteCompactionOverflowRetryInput,
-  renderCompactionPromptInputForChat,
-  type CompactionItem,
   utf8ByteLength,
-} from "../src/context-compaction";
+} from "../src/compaction/json-size";
+import {
+  compactionReplacementFingerprint,
+  latestCompactionReplacementFingerprint,
+} from "../src/compaction/fingerprint";
 import {
   extractResponseOutputText,
   requestRemoteCompactionV2,

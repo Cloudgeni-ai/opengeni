@@ -94,7 +94,6 @@ export {
 export {
   SESSION_EVENT_TYPE_MAX_BYTES,
   SESSION_EVENT_CLIENT_EVENT_ID_MAX_BYTES,
-  SESSION_EVENT_TURN_ASSOCIATION_MAX_BYTES,
   SESSION_EVENT_DUPLICATE_REASON_MAX_BYTES,
   SESSION_EVENT_ENVELOPE_MAX_BYTES,
   type BoundSessionEventOptions,
@@ -223,7 +222,6 @@ export {
 export {
   mergeToolRefs,
   mergeToolRefEager,
-  toolRefEagerToolNames,
   mergeResourceRefs,
   reasoningEffortForMetadata,
   latencyModeForMetadata,
@@ -248,7 +246,6 @@ export {
   expandUnchangedSessionGoalContexts,
   collapseRepeatedSessionGoalContexts,
   isTransientSessionSystemUpdateBatch,
-  leadingSessionGoalContext,
 } from "./system-update-rendering";
 export {
   SystemUpdateClassification,

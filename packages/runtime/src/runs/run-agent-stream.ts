@@ -28,7 +28,8 @@ import {
 import { commandCompletionModelCallFilter } from "../command-completion-delivery";
 import { contentlessModelResponseGuard } from "../contentless-model-response";
 import type { InputWaitYieldStream } from "../input-wait-yield";
-import { LazyToolModelProvider, lazyToolRuntimeForAgent } from "../lazy-tool-transport";
+import { lazyToolRuntimeForAgent } from "../lazy-tool-transport";
+import { LazyToolModelProvider } from "../lazy-tool-transport/model";
 import {
   baseModelInputFilterForSettings,
   boundModelToolOutputsFilterForSettings,

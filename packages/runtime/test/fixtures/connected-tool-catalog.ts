@@ -1,6 +1,6 @@
 import { DRIVE_EXTRA_TOOLS } from "../../src/drive-mcp";
-import { GITHUB_REST_MCP_TOOLS } from "../../src/github-rest-mcp";
-import { GMAIL_REST_MCP_TOOLS } from "../../src/gmail-rest-mcp";
+import { GITHUB_REST_MCP_TOOLS } from "../../src/github-rest-mcp/tools";
+import { GMAIL_REST_MCP_TOOLS } from "../../src/gmail-rest-mcp/tools";
 import { GOOGLE_CALENDAR_REST_MCP_TOOLS } from "../../src/google-calendar-rest-mcp";
 import { withAccountLine } from "../../src/tool-discovery-ranking";
 

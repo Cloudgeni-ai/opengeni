@@ -10,6 +10,7 @@ import {
   listSessionEventPage,
   recordModelCallFact,
 } from "../src/index";
+import { listSessionEventSlices } from "../src/session-event-slices";
 
 setDefaultTimeout(180_000);
 
@@ -191,6 +192,18 @@ test("a page of named event types reads those types, not the events between them
       expect(cost.rows, `${payloadMode} ${direction}`).toBeLessThan(40);
     }
   }
+  for (const direction of ["after", "before"] as const) {
+    const cost = await costPerRun("session_events", async () => {
+      const page = await listSessionEventSlices(client.db, chat.workspaceId, chat.sessionId, {
+        includeTypes: [...types],
+        direction,
+        ...(direction === "before" ? { before: 40_000 } : {}),
+      });
+      expect(page.hasMore).toBe(false);
+      expect(page.events.map((event) => event.sequence)).toEqual(chat.goals);
+    });
+    expect(cost.rows, `slices ${direction}`).toBeLessThan(40);
+  }
 });
 
 test("pages of common and rare types merge in sequence order and continue exactly", async () => {
@@ -246,7 +259,7 @@ test("recording a call after a model switch does not read the earlier model's ca
   }
   await shared.admin`analyze model_call_facts`;
   let at = start + (earlier + 10) * 1000;
-  const record = async () => {
+  const record = async (cachedTokens = 199_000) => {
     at += 1000;
     const fact = await recordModelCallFact(client.db, {
       accountId: chat.accountId,
@@ -260,13 +273,27 @@ test("recording a call after a model switch does not read the earlier model's ca
       billingPath: "external",
       pricedCostMicros: 0,
       inputTokens: 200_000,
-      cachedTokens: 199_000,
+      cachedTokens,
       occurredAt: new Date(at),
       promptCache: {},
     });
-    expect(fact.promptCacheDiagnostics?.warmMiss).toBeUndefined();
+    return fact.promptCacheDiagnostics?.warmMiss;
   };
   // The model's first call has no predecessor to stop at.
-  await record();
-  expect((await costPerRun("model_call_facts", record)).rows).toBeLessThan(50);
+  const first = await costPerRun("model_call_facts", async () => {
+    await shared.admin`delete from model_call_facts
+      where session_id = ${chat.sessionId} and model = 'later-model'`;
+    expect(await record()).toBeUndefined();
+  });
+  expect(first.rows).toBeLessThan(50);
+  const next = await costPerRun("model_call_facts", async () => {
+    expect(await record()).toBeUndefined();
+  });
+  expect(next.rows).toBeLessThan(50);
+  // An unexplained partial miss also compares with the model's first call.
+  const miss = await costPerRun("model_call_facts", async () => {
+    expect(await record(100_000)).toBeDefined();
+    expect(await record()).toBeUndefined();
+  });
+  expect(miss.rows).toBeLessThan(50);
 });

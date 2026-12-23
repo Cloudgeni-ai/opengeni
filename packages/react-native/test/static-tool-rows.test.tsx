@@ -24,10 +24,14 @@ function host(tag: string) {
     accessibilityLabel?: string;
     accessibilityRole?: string;
     testID?: string;
+    numberOfLines?: number;
+    style?: any;
   }) {
     return createElement(
       tag,
       {
+        "data-lines": props.numberOfLines,
+        "data-wrap": [props.style].flat(3).some((style) => style?.flexWrap === "wrap") || undefined,
         "aria-label": props.accessibilityLabel,
         "data-role": props.accessibilityRole,
         "data-testid": props.testID,
@@ -314,6 +318,23 @@ test("OpenGeniReactNativeProvider passes toolRows to the timeline", async () => 
   await view.unmount();
   // The provider restores the real `document` one tick after unmounting.
   await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
+test("a declined call shows its whole outcome, on its own line when it must", async () => {
+  const declined = toolItem({
+    id: "declined",
+    name: "shop__update_delivery_address",
+    display: { toolName: "update_delivery_address", title: "Update delivery address for order" },
+    approvalRejected: "automatic",
+  });
+  const view = await renderComponent(rows([declined, command]));
+  const outcome = view.container.querySelector('[data-testid="activity-row-preview"]')!;
+  expect(outcome.textContent!.length).toBeGreaterThan(0);
+  expect(outcome.querySelector("[data-lines]")).toBeNull();
+  expect(outcome.parentElement!.getAttribute("data-wrap")).toBe("true");
+  // Only the declined row wraps.
+  expect(view.container.querySelectorAll("[data-wrap]")).toHaveLength(1);
+  await view.unmount();
 });
 
 /* OpenGeniNativeSessionView draws each tool call through `SessionToolCallRow`. */

@@ -91,14 +91,6 @@ export function toolResultSpillSandboxPath(filename: string): string {
   return `/workspace/${TOOL_RESULT_SPILL_MOUNT_PATH}/${filename}`;
 }
 
-export function toolResultSpillFilename(operationId: string): string {
-  const normalized = operationId.toLowerCase();
-  if (!LOWERCASE_UUID.test(normalized)) {
-    throw new Error("tool result spill filename requires a lowercase UUID operation id");
-  }
-  return `${normalized}.json`;
-}
-
 /** File name of a stored tool result's text: `<resultId>.txt`. */
 export function toolResultStoredFilename(resultId: string): string {
   const normalized = resultId.toLowerCase();

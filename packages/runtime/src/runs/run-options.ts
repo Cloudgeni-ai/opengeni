@@ -1,6 +1,6 @@
 import type { CallModelInputFilter, RunItem, run } from "@openai/agents";
 import type { SandboxSessionLike } from "@openai/agents/sandbox";
-import type { ProviderContextTokenSignal } from "../context-compaction";
+import type { ProviderContextTokenSignal } from "../compaction/token-estimates";
 import type {
   CodemodeTokenWriterSession,
   GitCredentialTokenWriterSession,
@@ -16,7 +16,7 @@ import type { ModelCallLifecycle } from "../model-request-capture";
 import type { ModelRouteFallback } from "../model-route-fallback";
 import type { NormalizedRuntimeEvent } from "../run-events";
 import type { RunCredentialSessionReady } from "../sandbox";
-import type { TurnToolCancellationFence } from "../sandbox/turn-tool-cancellation";
+import type { TurnToolCancellationFence } from "../sandbox/turn-tool-cancellation/types";
 import type { AgentToolCallTimingEvent } from "./tool-call-timing";
 
 export function beforeToolExecutionRunOption(
@@ -99,7 +99,7 @@ export type RunAgentStreamOptions = {
   contextCompactionSignal?: () => ProviderContextTokenSignal | null | undefined;
   contextCompactionRequested?: () => boolean | Promise<boolean>;
   /** Drain completed SDK events before the host raises this compaction signal. */
-  onCompactionHandover?: (error: import("../context-compaction").CompactionNeededError) => void;
+  onCompactionHandover?: (error: import("../compaction/errors").CompactionNeededError) => void;
   /** Stored-size and per-request image compaction triggers. */
   contextHistoryFootprint?: HistoryFootprintCompactionOptions;
   /** Automatic token-threshold state kept across one turn attempt's streams. */

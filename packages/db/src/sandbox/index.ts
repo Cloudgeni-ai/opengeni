@@ -123,7 +123,6 @@ export {
 } from "./lease-errors";
 export {
   releaseLeaseHolder,
-  type LeaseHolderHeartbeatFence,
   type LeaseHolderHeartbeatStatus,
   type LeaseHolderHeartbeatRenewal,
   heartbeatLeaseHolderStatus,
@@ -165,7 +164,6 @@ export type {
   SandboxArchiveAvailability,
   SandboxRestoreStatus,
   SandboxWorkspaceReadiness,
-  SandboxTarArchiveRevision,
   SandboxNativeSnapshotRevision,
   SandboxArchiveRevision,
   SandboxRecoveryState,
@@ -193,14 +191,12 @@ export {
   recordRecoveredModalProviderCreate,
 } from "./modal-provider-creates";
 export {
-  ORGANIZATION_WARM_SANDBOX_COUNTS_ROUTINE,
   SANDBOX_EMBEDDED_PLAN_TIER,
   sandboxPlanTierExemptFromViewerOnlyBounds,
   SANDBOX_NEW_PLAN_TIER,
   SELF_SERVE_ACCOUNT_SOURCES,
   resolveSandboxPlanTier,
   type SandboxPlanStanding,
-  resetOrganizationPurchasedCreditCache,
   resolveSandboxPlanStanding,
   sandboxPlanLimitFor,
   resolveSandboxPlanTierInWorkspace,
@@ -217,8 +213,6 @@ export {
   insertPtySession,
   getOpenPtySession,
   updatePtySessionActivity,
-  closePtySession,
-  listOpenPtySessions,
 } from "./pty-sessions";
 export {
   readPublicSandboxRecovery,

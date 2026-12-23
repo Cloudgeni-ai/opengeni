@@ -235,33 +235,6 @@ async function touchLiveLeaseHolder(
   return updated.length > 0;
 }
 
-// §4.5 — heartbeat. EPOCH-FENCED (the C1b fix — the real split-brain bug, on the
-// HEARTBEAT path): a stale (superseded) owner's lease refresh is rejected so it
-// self-evicts. Also liveness-guarded to warm/warming (C2) so a heartbeat can't
-// wedge a draining lease forever by pushing its grace deadline.
-//
-// CONTRACT (two independent signals, one transaction):
-//   - `holderAlive`: this exact holder row still exists and (for a canonical
-//     `turn-attempt:<uuid>` holder) its attempt is still the active writer. The
-//     row's `last_heartbeat_at` was refreshed, so the dead-worker reap cannot
-//     remove it. This is the ONLY signal that licenses a caller to drop its
-//     in-memory ownership (stop timers, release the holder).
-//   - `leaseExtended`: the lease TTL was refreshed. It is false while the lease is
-//     rotation-fenced, draining, or at another epoch even though the holder is
-//     alive. A false here means "finish orderly work (rotation checkpoint) and
-//     then release"; it never means "the holder is gone". Releasing a live holder
-//     on this signal alone drops the lease to draining under a running turn and
-//     lets the reaper terminate the box it is using.
-// `heartbeatLeaseHolder` keeps its historical boolean (= `leaseExtended`) for
-// callers that only need lease authority; liveness loops must use the status form.
-export type LeaseHolderHeartbeatFence =
-  | "unsupported_kind"
-  | "lease_missing"
-  | "holder_gone"
-  | "epoch"
-  | "liveness"
-  | "rotation_requested";
-
 export type LeaseHolderHeartbeatStatus =
   | {
       holderAlive: false;

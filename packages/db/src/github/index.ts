@@ -4,7 +4,6 @@ export {
   GitHubInstallationAuthorityCommitError,
   hasAuditableGitHubInstallationAuthority,
   hasGitHubInstallationOwnerAuthority,
-  upsertGitHubInstallation,
   bindGitHubInstallationRepositories,
   bindAuthorizedGitHubInstallationRepositories,
   listGitHubInstallationsForWorkspace,

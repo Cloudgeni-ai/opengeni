@@ -7,7 +7,8 @@ import {
 } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
 import { inspectPersistentAgentInstructions } from "../src";
-import { AnthropicMessagesModel, buildAnthropicRequest } from "../src/anthropic-messages";
+import { AnthropicMessagesModel } from "../src/anthropic-messages";
+import { buildAnthropicRequest } from "../src/anthropic-messages/request";
 import { applyPromptEpoch, withModelCallLifecycle } from "../src/model-request-capture";
 import { applyClaudeCodeIdentity } from "../src/claude-code-identity";
 import { applyPromptEpochPrefix, promptEpochPrefix } from "../src/prompt-epoch";

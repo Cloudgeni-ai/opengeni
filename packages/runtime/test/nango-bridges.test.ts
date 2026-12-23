@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  GMAIL_REST_MCP_BRIDGE_ADAPTER,
-  GmailRestMcpServer,
-  OFFICIAL_GMAIL_MCP_URL,
-} from "../src/gmail-rest-mcp";
+import { GMAIL_REST_MCP_BRIDGE_ADAPTER, GmailRestMcpServer } from "../src/gmail-rest-mcp";
+import { OFFICIAL_GMAIL_MCP_URL } from "../src/gmail-rest-mcp/constants";
 import {
   GOOGLE_CALENDAR_REST_MCP_BRIDGE_ADAPTER,
   GoogleCalendarRestMcpServer,

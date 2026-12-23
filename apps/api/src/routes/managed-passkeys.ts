@@ -29,7 +29,6 @@ import {
   managedAuthRefusal,
   ManagedPasskeyError,
   managedPasskeyRelyingParty,
-  managedPasskeysAvailable,
   startManagedPasskeyRegistration,
   startManagedPasskeySignIn,
   startManagedPasskeyHandoff,
@@ -46,6 +45,7 @@ import {
   trustedRequestSourceRateLimitKey,
   UNKNOWN_REQUEST_SOURCE_ADDRESS,
 } from "../http/request-source";
+import { managedPasskeySignInOffered } from "../auth/managed-passkeys";
 
 /**
  * Passkey sign-in and passkey-only account creation for managed accounts.
@@ -61,15 +61,6 @@ import {
 
 const SIGN_IN_PER_MINUTE = 30;
 const SIGN_UP_PER_MINUTE = 5;
-
-/** Whether this deployment offers passkey sign-in in the browser. */
-export function managedPasskeySignInOffered(deps: Pick<ApiRouteDeps, "settings">): boolean {
-  return (
-    deps.settings.productAccessMode === "managed" &&
-    deps.settings.managedAuthSessionSetMode === "legacy" &&
-    managedPasskeysAvailable(deps.settings)
-  );
-}
 
 /** Whether new accounts may be created with only a passkey right now. */
 export function managedPasskeySignUpOffered(

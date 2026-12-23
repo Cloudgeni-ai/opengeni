@@ -113,14 +113,6 @@ function escapeQuery(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
 }
 
-/** One planned Drive REST read: the exact URL plus how to read the response. */
-export type NangoDriveReadPlan = {
-  url: URL;
-  read: "json" | "text" | "bytes";
-  /** For content reads: the file metadata request that decides export vs media. */
-  needsMetadata?: boolean;
-};
-
 export function parseNangoDriveRead(
   name: NangoDriveReadName,
   args: Record<string, unknown> | null,

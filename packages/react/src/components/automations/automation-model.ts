@@ -680,7 +680,7 @@ export function sessionAutomationWaitWords(
     SessionListRow,
     "hasSchedules" | "hasUpcomingSchedules" | "waitingForEvents" | "automationWait"
   >,
-  { now, timeZone = viewerTimeZone() }: { now: Date; timeZone?: string },
+  { now, timeZone }: { now: Date; timeZone?: string },
 ): SessionAutomationWaitWords | null {
   const summary = session.automationWait;
   // Servers that send only the first event still name that one.
@@ -709,8 +709,14 @@ export function sessionAutomationWaitWords(
           "disjunction",
         )
       : null;
+  // Every row of a chat list asks for these words, and finding the viewer's zone
+  // is slow, so only a time to show looks it up.
   const time = summary.nextRunAt
-    ? formatRunTime(new Date(summary.nextRunAt), { timeZone, now, text: t })
+    ? formatRunTime(new Date(summary.nextRunAt), {
+        timeZone: timeZone ?? viewerTimeZone(),
+        now,
+        text: t,
+      })
     : null;
   const wait =
     event && time

@@ -14,7 +14,6 @@
 import {
   VaultItemCategory,
   VaultItemType,
-  standardVaultFieldName,
   type VaultItemType as ItemType,
 } from "@opengeni/contracts";
 
@@ -58,12 +57,4 @@ export function parseCardExpiry(value: string): { month: string; year: string } 
   const monthNumber = Number(month);
   if (monthNumber < 1 || monthNumber > 12) return null;
   return { month: String(monthNumber), year: year.length === 2 ? `20${year}` : year };
-}
-
-/**
- * Which standard field a write targets: the Opengeni name of the slot (see
- * `VAULT_ITEM_TYPE_FIELDS`), or null when it stays a custom field.
- */
-export function standardFieldFor(type: ItemType, name: string): string | null {
-  return standardVaultFieldName(type, name);
 }

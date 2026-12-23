@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
 import { ModalCommandRouterWire } from "../src/sandbox/providers/modal-command-router-wire";
-import { isModalTaskExecStartPreDispatchUnavailableError } from "../src/sandbox/providers/modal";
+import { isModalTaskExecStartPreDispatchUnavailableError } from "../src/sandbox/providers/modal/exec-errors";
 import {
   buildAgentCapabilities,
   buildOpenGeniAgent,

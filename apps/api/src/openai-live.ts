@@ -36,11 +36,6 @@ import {
   realtimeInstructionsWithPriorConversation,
 } from "./session-realtime-context";
 
-/** Whether the deployment's own OpenAI key for GPT-Live is configured. */
-export function deploymentOpenAiLiveConfigured(settings: Settings): boolean {
-  return Boolean(settings.openaiLiveApiKey?.trim());
-}
-
 /**
  * The OpenAI key and region a GPT-Live call uses: the deployment's (billed in
  * credits) or the workspace's own connection. Never logged or returned.

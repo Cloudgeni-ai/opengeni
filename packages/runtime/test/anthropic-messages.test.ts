@@ -3,15 +3,15 @@ import { Agent, Runner, tool, setTracingDisabled, type ModelRequest } from "@ope
 import { z } from "zod";
 import { configuredProviders, type ResolvedModelProvider } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
+import { AnthropicMessagesModel } from "../src/anthropic-messages";
 import {
-  AnthropicMessagesModel,
   AnthropicProviderRejection,
   AnthropicSchemaEnforcementError,
-  anthropicMessages,
-  anthropicResponse,
-  anthropicSse,
-  buildAnthropicRequest,
-} from "../src/anthropic-messages";
+} from "../src/anthropic-messages/errors";
+import { anthropicMessages } from "../src/anthropic-messages/messages";
+import { anthropicResponse } from "../src/anthropic-messages/response";
+import { anthropicSse } from "../src/anthropic-messages/sse";
+import { buildAnthropicRequest } from "../src/anthropic-messages/request";
 import { isModelCallFetch } from "../src/model-provider-transport";
 import { AnthropicRequestError } from "../src/anthropic-request-error";
 import {
@@ -21,10 +21,8 @@ import {
 } from "../src/provider-stream-failure";
 import { projectHistoryForProvider } from "../src/provider-history-adapter";
 import { MultiProviderModelProvider } from "../src/model-provider-routing";
-import {
-  buildCompactionReplacementHistory,
-  EmptyCompactionSummaryError,
-} from "../src/context-compaction";
+import { buildCompactionReplacementHistory } from "../src/compaction/replacement";
+import { EmptyCompactionSummaryError } from "../src/compaction/errors";
 import { skillCatalogContextItem, workspaceGovernanceContextItem } from "@opengeni/contracts";
 
 setTracingDisabled(true);

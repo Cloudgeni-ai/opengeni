@@ -5,7 +5,7 @@ import { ModalCommandStartPreDispatchUnavailableError } from "../../../packages/
 import {
   RoutingMutationOutcomeUnknownError,
   RoutingWorkspaceRootChangedError,
-} from "../../../packages/runtime/src/sandbox/routing/routing-session";
+} from "../../../packages/runtime/src/sandbox/routing/routing-session/errors";
 import { APIConnectionError, APIConnectionTimeoutError } from "openai";
 import { ModelItem } from "@openai/agents-core/types";
 import {
@@ -2091,8 +2091,6 @@ describe("model usage source key (re-dispatch charge stability)", () => {
       providerApi: "responses",
       model: "gpt-5",
       externallyBilled: true,
-      servingCredentialId: null,
-      priorSessionCredentialId: null,
       emittedSourceKeys: new Set(),
       renewLease: async () => undefined,
       leaseLost: () => false,
@@ -2324,8 +2322,6 @@ describe("production model-response usage callback authority", () => {
           model: "codex/gpt-5.6-sol",
           metricProvider: "codex-subscription",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys,
           renewLease: async () => undefined,
           leaseLost: () => false,
@@ -2420,8 +2416,6 @@ describe("production model-response usage callback authority", () => {
         model: "codex/gpt-5.6-sol",
         metricProvider: "codex-subscription",
         externallyBilled: true,
-        servingCredentialId: "credential-1",
-        priorSessionCredentialId: "credential-1",
         emittedSourceKeys: restartedEmittedSourceKeys,
         renewLease: async () => undefined,
         leaseLost: () => false,
@@ -2507,8 +2501,6 @@ describe("production model-response usage callback authority", () => {
         model: "claude-opus-5-5",
         metricProvider: "claude-subscription",
         externallyBilled: true,
-        servingCredentialId: "credential-1",
-        priorSessionCredentialId: "credential-1",
         emittedSourceKeys: new Set<string>(),
         renewLease: async () => undefined,
         leaseLost: () => false,
@@ -2602,8 +2594,6 @@ describe("production model-response usage callback authority", () => {
         externallyBilled: true,
         chargesOpenGeniCredits: false,
         countsTowardTokenCap: false,
-        servingCredentialId: null,
-        priorSessionCredentialId: null,
         emittedSourceKeys: new Set<string>(),
         renewLease: async () => undefined,
         leaseLost: () => false,
@@ -2680,8 +2670,6 @@ describe("production model-response usage callback authority", () => {
           model: "codex/gpt-5.6-sol",
           metricProvider: "codex-subscription",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys,
           renewLease: async () => undefined,
           leaseLost: () => false,
@@ -2944,8 +2932,6 @@ describe("production model-response usage callback authority", () => {
           model: "codex/gpt-5.6-sol",
           metricProvider: "codex-subscription",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys,
           renewLease: async () => undefined,
           leaseLost: () => false,
@@ -3054,8 +3040,6 @@ describe("production model-response usage callback authority", () => {
           providerApi: "responses",
           model: "codex/gpt-5.6-sol",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys: targetEmittedSourceKeys,
           renewLease: async () => {
             leaseRenewals += 1;
@@ -3196,61 +3180,6 @@ describe("model call usage observability", () => {
         }),
       },
     ]);
-    // The account-switch dimensions are LOG-ONLY (the research hypothesis) and
-    // must NEVER leak into the durable event payload.
-    expect(infos[0]).not.toHaveProperty("servingAccountHash");
-    expect(events[0]?.payload).not.toHaveProperty("servingAccountHash");
-    expect(events[0]?.payload).not.toHaveProperty("accountChangedFromPrevCall");
-  });
-
-  test("logs the opaque serving-account tag and account-switch flag when provided", async () => {
-    const infos: Array<Record<string, unknown>> = [];
-    const observability = {
-      info: (_message: string, attributes: Record<string, unknown>) => infos.push(attributes),
-      warn: mock(),
-    };
-
-    await emitModelCallUsage({
-      observability: observability as any,
-      publish: async (batch) => ({
-        accepted: true,
-        events: batch.map((event) => ({
-          ...event,
-          id: crypto.randomUUID(),
-          turnAssociation: "current" as const,
-        })) as any,
-      }),
-      accountId: "acct-1",
-      workspaceId: "ws-1",
-      sessionId: "sess-1",
-      turnId: "turn-1",
-      provider: "codex-subscription",
-      providerApi: "responses",
-      model: "codex/gpt-5.6",
-      purpose: "main",
-      sourceKey: "resp-1",
-      usage: {
-        responseId: "resp-1",
-        usage: {
-          inputTokens: 1200,
-          inputTokensDetails: { cached_tokens: 200 },
-        },
-      },
-      servingAccountHash: "abc123def456",
-      accountChangedFromPrevCall: true,
-    });
-
-    expect(infos[0]).toMatchObject({
-      inputTokens: 1200,
-      cachedTokens: 200,
-      servingAccountHash: "abc123def456",
-      accountChangedFromPrevCall: true,
-    });
-    expect(infos[0]).not.toHaveProperty("accountId");
-    expect(infos[0]).not.toHaveProperty("workspaceId");
-    expect(infos[0]).not.toHaveProperty("sessionId");
-    expect(infos[0]).not.toHaveProperty("turnId");
-    expect(infos[0]).not.toHaveProperty("sourceKey");
   });
 
   test("does not log a duplicate usage observation as authoritative", async () => {

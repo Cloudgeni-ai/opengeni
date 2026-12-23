@@ -282,7 +282,9 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/timeline/refused-update-copy.ts"))).toBe(
       true,
     );
-    expect(reactSources.length).toBe(147);
+    // Clock times in notices and failure texts (a formatter, a type-only import).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/clock-time.ts"))).toBe(true);
+    expect(reactSources.length).toBe(148);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

@@ -244,15 +244,3 @@ export async function listSubscriptionCoreServingConnections(
     },
   );
 }
-
-/**
- * The provider's readiness on the core: at least one connection can serve
- * new work of this subject here.
- */
-export async function subscriptionCoreWorkspaceReady(
-  db: Database,
-  provider: SubscriptionCoreProvider,
-  input: { accountId: string; workspaceId: string; subjectId: string | null },
-): Promise<boolean> {
-  return (await listSubscriptionCoreServingConnections(db, provider, input)).length > 0;
-}
