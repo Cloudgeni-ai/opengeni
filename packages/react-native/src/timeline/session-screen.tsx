@@ -122,6 +122,7 @@ export interface NativeSessionScreenProps extends Omit<
           SessionComposerProps,
           | "renderLeading"
           | "options"
+          | "optionsPending"
           | "header"
           | "placeholder"
           | "onAttach"
@@ -675,6 +676,7 @@ function SessionScreenBody({
           onPasteImages: (files) => void attachments.addFiles(files),
           renderLeading: composerSlots?.renderLeading,
           options: composerSlots?.options,
+          optionsPending: composerSlots?.optionsPending,
           placeholder: composerSlots?.placeholder,
           bottomInset: bottomInset,
           keyboardBottomOffset: keyboardBottomOffset,
