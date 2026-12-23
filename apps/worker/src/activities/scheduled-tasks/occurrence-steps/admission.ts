@@ -3,7 +3,6 @@ import {
   FIRST_PARTY_MCP_TOOL_CAPABILITIES,
   type FirstPartyMcpToolName,
   type Permission,
-  EMPTY_SUBSCRIPTION_PERSONAL_AUTHORITY_V2,
   type Rig,
   type ScheduledTask,
   type ToolRef,
@@ -13,7 +12,6 @@ import {
   fundedBillingOrigin,
   openGeniSlackBotMetadata,
   requireOpenGeniSlackBotConnection,
-  scheduledModelNeedsPersonalAccount,
 } from "@opengeni/core";
 import {
   type Database,
@@ -314,26 +312,6 @@ export async function admitOccurrenceAuthority({
       ),
     };
   }
-  // A new chat on a model that only an account this run may not use serves
-  // would fail on its first request, every time.
-  if (
-    generatedTarget &&
-    (await scheduledModelNeedsPersonalAccount(db, settings, {
-      accountId: task.accountId,
-      workspaceId: task.workspaceId,
-      model,
-      subjectId: task.ownerSubjectId,
-      acceptedPersonalAuthority:
-        taskSubscriptionAuthority ?? EMPTY_SUBSCRIPTION_PERSONAL_AUTHORITY_V2,
-    }))
-  )
-    return {
-      exit: await refuseAdmission(
-        "scheduled_model_unavailable",
-        false,
-        "Only a personal account this run may not use serves the selected model.",
-      ),
-    };
   const admissionDenial = await agentRunAdmissionDenial(
     { ...baseService, settings },
     {

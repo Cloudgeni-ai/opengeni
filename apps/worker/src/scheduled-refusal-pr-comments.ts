@@ -142,7 +142,7 @@ const CAUSE_TEXT: Record<string, string> = {
   scheduled_generated_session_binding_missing: "the chat it runs in is no longer available",
   scheduled_generated_session_changed: "the chat it runs in is no longer available",
   scheduled_machine_unavailable: "the machine it runs on is no longer available",
-  scheduled_model_unavailable: "its model isn't available to it",
+  scheduled_model_unavailable: "its model is no longer available",
   scheduled_session_spawn_denied: "the workspace doesn't allow it to start chats right now",
   scheduled_workspace_paused: "agent activity in the workspace is paused",
   connection_account_unavailable: "a connected account it needs can no longer be used",

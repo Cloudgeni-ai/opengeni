@@ -265,7 +265,7 @@ export const automationsMessages = {
   "automations.run.error.machineUnavailable":
     "The machine it runs on isn't available. Reconnect it or choose another machine.",
   "automations.run.error.modelUnavailable":
-    "Its model isn't available to it. Edit the automation and choose another model.",
+    "Its model is no longer available. Edit the automation and choose another model.",
   "automations.run.error.monthlyCostLimit": "The monthly model cost limit was reached.",
   "automations.run.error.monthlyRunLimit": "The monthly run limit was reached.",
   "automations.run.error.outOfCredits": "The workspace is out of credits.",

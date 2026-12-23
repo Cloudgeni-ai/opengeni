@@ -390,7 +390,7 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
       settings: { codexSubscriptionEnabled: true },
     },
   ])(
-    "SUB-ELIG-05: refuses a fresh occurrence whose $provider model only a personal account it may not use serves",
+    "SUB-ELIG-05: refuses to turn on a schedule whose $provider model only a personal account it may not use serves",
     async ({ provider, model, providerState, settings }) => {
       if (!available) return;
       const suffix = crypto.randomUUID();
@@ -449,30 +449,6 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
         ${encryptEnvironmentValue(Buffer.alloc(32, 41), "scheduled-personal-credential")},
         ${label}, ${label}, ${label}, 'active',
         ${shared!.admin.json(providerState as never)})`;
-      const after = await save("Saved after connecting");
-      const dispatch = async (taskId: string) => {
-        await activities(settings).dispatchScheduledTaskRun({
-          workspaceId: grant.workspaceId,
-          taskId,
-          triggerType: "scheduled",
-          producerKey: `scheduled-personal-${crypto.randomUUID()}`,
-        });
-        return (await listScheduledTaskRuns(client.db, grant.workspaceId, taskId, 10))[0]!;
-      };
-
-      expect(await dispatch(before.id)).toMatchObject({
-        status: "failed",
-        sessionId: null,
-        error: "scheduled_model_unavailable",
-        admissionRefusal: { reason: "scheduled_model_unavailable", retryable: false },
-      });
-      const run = await dispatch(after.id);
-      expect(run.admissionRefusal ?? null).toBeNull();
-      expect(run.sessionId).toBeTruthy();
-      if (provider === "antigravity") return; // Its accounts are always personal.
-
-      // A shared account that may serve the model but can't right now is a
-      // passing fault: the schedule still saves, and nothing pauses it.
       const turnOn = async () =>
         await validatedScheduledTaskUpdate({
           settings: testSettings({
@@ -493,6 +469,10 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
           authorizationSurface: "http",
         });
       await expect(turnOn()).rejects.toMatchObject({ status: 422 });
+      if (provider === "antigravity") return; // Its accounts are always personal.
+
+      // A shared account that may serve the model but can't right now is a
+      // passing fault: the schedule still saves.
       const [sharedConnection] = await shared!.admin<Array<{ id: string }>>`
       insert into subscription_connections
         (account_id, provider, kind, ownership, scope_kind, credential_encrypted,
@@ -510,10 +490,6 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
         set status = ${status}, allocator_enabled = ${allocatorEnabled}
         where id = ${sharedConnection!.id}`;
         expect(await turnOn()).toMatchObject({ status: "active" });
-        // Only a refusal that isn't retryable pauses a schedule.
-        const refused = (await dispatch(before.id)).admissionRefusal;
-        expect(refused?.reason).not.toBe("scheduled_model_unavailable");
-        expect(refused?.retryable ?? true).toBe(true);
       }
       // One that may not serve the model doesn't count.
       await shared!.admin.begin(async (tx) => {
