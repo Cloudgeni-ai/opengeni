@@ -45,6 +45,7 @@ import {
   decisionCardClass,
   decisionCardPad,
 } from "./decision-card";
+import { useDecisionPress, useDecisionRequest } from "./decision-press";
 
 export type ToolReviewDetailsLoader = (
   review: ToolActionReview,
@@ -663,22 +664,26 @@ export function DeclineButton({
   submitting,
   label,
   onClick,
+  request,
   primary = false,
 }: {
   busy: boolean;
   submitting: boolean;
   label?: string | undefined;
   onClick: () => void;
+  /** What this declines, for a card outside an approval surface. */
+  request?: unknown;
   /** Leads the row, when declining is the expected answer. */
   primary?: boolean | undefined;
 }) {
   const t = useOpenGeniText();
+  const press = useDecisionPress(["reject", useDecisionRequest(request)], onClick);
   return (
     <DecisionButton
       kind={primary ? "primary" : "secondary"}
       disabled={busy}
       busy={submitting}
-      onClick={onClick}
+      {...press}
     >
       {submitting ? t("toolActionReview.declining") : (label ?? t("toolActionReview.decline"))}
     </DecisionButton>
@@ -731,6 +736,11 @@ export function ToolActionReviewCard({
   // The host's words for the action, its fields, the reason and the button.
   const review = useMemo(() => wordedToolActionReview(savedReview, t), [savedReview, t]);
   const titleId = useId();
+  // Approving is for the action as reviewed, so its digest is part of it.
+  const approvePress = useDecisionPress(
+    ["approve", useDecisionRequest(savedReview.id), savedReview.actionDigest],
+    onApprove,
+  );
   const canApprove = review.availableActions.includes("approve") && !!onApprove;
   const canReject = review.availableActions.includes("reject") && !!onReject;
   const actionable = review.status === "pending" && (canApprove || canReject);
@@ -805,6 +815,7 @@ export function ToolActionReviewCard({
                 submitting={submitting === "reject"}
                 label={rejectLabel}
                 onClick={onReject!}
+                request={savedReview.id}
                 primary={Boolean(review.changedSinceRequested)}
               />
             ) : null}
@@ -813,7 +824,7 @@ export function ToolActionReviewCard({
                 kind={review.changedSinceRequested ? "secondary" : "primary"}
                 disabled={busy || loading}
                 busy={submitting === "approve"}
-                onClick={onApprove}
+                {...approvePress}
                 data-og-review-approve=""
               >
                 {submitting === "approve"

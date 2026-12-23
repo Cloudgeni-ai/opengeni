@@ -12,7 +12,7 @@ import {
 } from "../src/components/session-chrome/goal-pill";
 import { sessionChromeNeedsYouPresentation } from "../src/components/session-chrome/needs-you";
 import { sessionChromeWaitPresentation } from "../src/components/session-chrome/waiting";
-import { formatClockTime } from "../src/lib/format";
+import { formatClockTime } from "../src/lib/clock-time";
 import { sessionInputWait } from "../src/session-list-model";
 import type { ComposerOptimisticMessage } from "../src/hooks/use-composer/operation-memory";
 import type { ComposerState } from "../src/hooks/use-composer/types";

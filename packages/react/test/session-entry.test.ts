@@ -278,7 +278,9 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/lib/image-load-recovery.ts"))).toBe(true);
     // The ids of rows drawn for a message just sent here (a type-only import).
     expect(reactSources.some((id) => id.endsWith("/src/timeline/own-send.ts"))).toBe(true);
-    expect(reactSources.length).toBe(146);
+    // Clock times in notices and failure texts (a formatter, a type-only import).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/clock-time.ts"))).toBe(true);
+    expect(reactSources.length).toBe(147);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

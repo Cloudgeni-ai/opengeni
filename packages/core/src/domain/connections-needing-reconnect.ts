@@ -19,10 +19,8 @@ import {
 } from "@opengeni/db";
 import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
-import {
-  listOwnConnectionMetadata,
-  type OmittedConnectionAccount,
-} from "./personal-connection-delegations";
+import { type OmittedConnectionAccount } from "./personal-connection-delegations";
+import { listOwnConnectionMetadata } from "./own-connection-metadata";
 import {
   catalogProviderDomain,
   INTEGRATION_BACKEND_PROJECTION_KEY,

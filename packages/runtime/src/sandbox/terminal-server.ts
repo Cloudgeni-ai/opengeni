@@ -205,20 +205,3 @@ export async function ensureTerminalServer(
   const marker = (output.match(/OPENGENI_TERMINAL_UP[^\n]*/) ?? [""])[0];
   return { port, marker };
 }
-
-/** Tear the terminal server down (down-script). Best-effort; never throws on a
- *  missing process. Mirrors tearDownDisplayStack. */
-export async function tearDownTerminalServer(session: unknown): Promise<void> {
-  const s = session as ExecCapableSession;
-  if (typeof s?.exec === "function") {
-    await s.exec({ cmd: "opengeni-terminal-down", yieldTimeMs: 10_000, maxOutputTokens: 4_000 });
-    return;
-  }
-  if (typeof s?.execCommand === "function") {
-    await s.execCommand({
-      cmd: "opengeni-terminal-down",
-      yieldTimeMs: 10_000,
-      maxOutputTokens: 4_000,
-    });
-  }
-}

@@ -21,6 +21,7 @@ import { submitHumanPromptInTransaction } from "../session-queue-commands/submit
 import { SessionRealtimeConflictError } from "../session-realtime";
 import { callClockMetadata, realtimeEntryCallClockMs } from "../session-realtime-context";
 import { renderRealtimeAgentInboxContext } from "../session-realtime-mirror";
+import { callConnectionAccounts } from "../sessions/own-messages";
 import { endSessionUnattendedDefaultInTransaction } from "../session-unattended";
 import { type EntryRow, SESSION_REALTIME_LEDGER_MAX_OUTBOUND, boundedPayload } from "./rows";
 import type {
@@ -227,6 +228,22 @@ export async function admitRealtimeDelegationInTransaction(
     typeof rawInputTranscript === "string" && rawInputTranscript.trim().length > 0
       ? rawInputTranscript
       : "Voice request";
+  const accounts = await callConnectionAccounts(
+    {
+      db,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      subjectId: input.ownerSubjectId,
+      realtimeId: input.realtimeId,
+    },
+    {
+      personalConnectionDelegations: McpPersonalConnectionDelegations.parse(
+        mode.personalConnectionDelegations,
+      ),
+      mcpAccountBindings: parseAcceptedMcpAccountBindings(mode.mcpAccountBindings),
+      connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
+    },
+  );
   const admitted = await submitHumanPromptInTransaction(db, {
     accountId,
     workspaceId: input.workspaceId,
@@ -277,11 +294,7 @@ export async function admitRealtimeDelegationInTransaction(
     },
     source: "api",
     surface: "voice",
-    personalConnectionDelegations: McpPersonalConnectionDelegations.parse(
-      mode.personalConnectionDelegations,
-    ),
-    mcpAccountBindings: parseAcceptedMcpAccountBindings(mode.mcpAccountBindings),
-    connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
+    ...accounts,
   });
   // The call's owner is talking: an automation's unattended default ends, as
   // when a person writes in the chat; an explicit choice stays. After the

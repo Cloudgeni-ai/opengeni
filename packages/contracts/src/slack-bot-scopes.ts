@@ -221,9 +221,6 @@ export function hasOpenGeniSlackBotSearchScopes(grantedScopes: readonly string[]
   return OPENGENI_SLACK_BOT_SEARCH_SCOPES.every((scope) => grantedScopes.includes(scope));
 }
 
-/** @deprecated Use evaluateOpenGeniSlackBotScopes; an allowlist is the policy. */
-export const OPENGENI_SLACK_BOT_FORBIDDEN_SCOPES = ["channels:join", "chat:write.public"] as const;
-
 export type OpenGeniSlackBotScopePolicy = {
   accepted: boolean;
   missingRequired: string[];

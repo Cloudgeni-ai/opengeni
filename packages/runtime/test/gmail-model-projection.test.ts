@@ -7,7 +7,8 @@ import type { AttemptToolExecutionContext } from "@opengeni/codemode";
 import type { AttemptToolResult } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
 import { PrefixedMcpServer, prefixedMcpToolName, prepareAgentTools } from "../src";
-import { GmailRestMcpServer, type GmailRestMcpServerOptions } from "../src/gmail-rest-mcp";
+import { GmailRestMcpServer } from "../src/gmail-rest-mcp";
+import { type GmailRestMcpServerOptions } from "../src/gmail-rest-mcp/types";
 import {
   GMAIL_MODEL_BODY_MAX_CHARS,
   GMAIL_MODEL_BODY_MIN_CHARS,

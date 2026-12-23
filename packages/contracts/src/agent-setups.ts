@@ -184,8 +184,6 @@ export const AgentSetupChoice = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type AgentSetupChoice = z.output<typeof AgentSetupChoice>;
-export type AgentSetupChoiceInput = z.input<typeof AgentSetupChoice>;
-
 /**
  * The record a setup chat keeps in its metadata. `revision` is absent (0) as
  * the chat started. The server keeps the rest: the revision Turn on fixed,

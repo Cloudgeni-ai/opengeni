@@ -447,13 +447,6 @@ export function slackAgentOpenDisclosure(agentName: string, workspaceName: strin
   return `People in your organization can ask ${agent} after linking their Slack account, even without access to ${workspace}. Its answers can use anything it can read there (Knowledge, files, chats, shared connections). What people tell it is visible to that workspace's members.`;
 }
 
-/**
- * Shown with the switch of an agent that is open now: open use used to take
- * anyone in the Slack workspace.
- */
-export const SLACK_AGENT_OPEN_NARROWED_NOTICE =
-  "Changed: only linked organization members can use it now.";
-
 export const SlackAgentResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({ agent: SlackAgent }),
 );

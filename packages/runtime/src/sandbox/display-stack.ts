@@ -1193,20 +1193,3 @@ export async function ensureDisplayStack(
     release?.();
   }
 }
-
-/** Tear the stack down (down-script). Best-effort; never throws on a missing
- *  process. Used by the geometry-change restart and cold/drain. */
-export async function tearDownDisplayStack(session: unknown): Promise<void> {
-  const s = session as ExecCapableSession;
-  if (typeof s?.exec === "function") {
-    await s.exec({ cmd: "opengeni-desktop-down", yieldTimeMs: 10_000, maxOutputTokens: 4_000 });
-    return;
-  }
-  if (typeof s?.execCommand === "function") {
-    await s.execCommand({
-      cmd: "opengeni-desktop-down",
-      yieldTimeMs: 10_000,
-      maxOutputTokens: 4_000,
-    });
-  }
-}

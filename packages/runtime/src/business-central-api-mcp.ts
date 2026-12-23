@@ -21,7 +21,7 @@ import {
 } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
 import { encodeQueryPath } from "./dataverse-web-api-mcp";
-import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session";
+import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 
 /**
  * Dynamics 365 Business Central through the environment's API (v2.0). A

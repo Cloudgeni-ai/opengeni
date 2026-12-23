@@ -14,8 +14,9 @@ import {
   readSkillCatalogContext,
   SKILL_CATALOG_CONTEXT_PREFIX,
 } from "@opengeni/contracts";
-import { estimateTextTokens } from "./context-compaction";
-import { lazyToolRuntimeForAgent, TOOL_SEARCH_NAME } from "./lazy-tool-transport";
+import { estimateTextTokens } from "./compaction/json-size";
+import { lazyToolRuntimeForAgent } from "./lazy-tool-transport";
+import { TOOL_SEARCH_NAME } from "./lazy-tool-transport/constants";
 import { isToolDisclosureText } from "./provider-history-adapter";
 import type { EffectiveSkillSelection } from "./runtime-skills";
 

@@ -269,7 +269,6 @@ export {
   setSessionGoalStatus,
   type SetSessionGoalStatusEvent,
   setSessionGoalStatusWithEvent,
-  setSessionGoalLastContinuationTurn,
 } from "./goal-status";
 export {
   type CreateSessionGoalInput,
@@ -359,7 +358,6 @@ export {
 export {
   SessionListCursorError,
   SessionListCursorExpiredError,
-  SESSION_LIST_SNAPSHOT_REDACTED_SESSION_ID,
   encodeSessionListCursor,
   decodeSessionListCursor,
   reapExpiredSessionListSnapshots,
@@ -455,11 +453,9 @@ export {
   type SessionRecordingCodec,
   type SessionRecordingRow,
   insertRecording,
-  updateSessionRecording,
   deleteRecording,
   abandonRecordingForTurnAttempt,
   getSessionRecording,
-  listSessionRecordings,
 } from "./recordings";
 export { retryFailedSessionInTransaction } from "./retry-failed";
 export type { SessionWithoutSkills, SessionSkillsRead } from "./row-types";
@@ -497,10 +493,8 @@ export {
   getSession,
   getSessionToolConfigs,
   getSessionModelGate,
-  countActiveSessionsForWorkspace,
   getSessionCreationExecutionPolicy,
   requireSession,
-  setTemporalWorkflowId,
 } from "./session-reads";
 export {
   parseStoredSessionAgentConfig,
@@ -514,9 +508,7 @@ export {
   type SessionSpawnDenial,
   type NestedAgentDepthDeploymentPolicy,
   getNestedAgentDepthDeploymentPolicy,
-  getSessionSpawnDenial,
   getSessionSpawnDenialByIdempotencyKey,
-  listSessionSpawnDenials,
 } from "./spawn-depth";
 export {
   type SessionWorkTrigger,
@@ -562,14 +554,10 @@ export {
 } from "./tree-stats";
 export {
   getSessionTurnClaudeProviderAccountAuthoritySnapshot,
-  getSessionParentClaudeProviderAccountAuthority,
   getSessionTurnMcpAccountBindings,
   getSessionTurnConnectionAccountIntent,
-  getSessionParentMcpAccountBindings,
   getSessionTurnXaiProviderAccountAuthoritySnapshot,
   getSessionTurnPersonalConnectionDelegations,
-  getSessionParentPersonalConnectionDelegations,
-  getSessionParentXaiProviderAccountAuthority,
 } from "./turn-accounts";
 export {
   hasPendingSteerForTurn,

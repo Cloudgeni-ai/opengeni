@@ -176,16 +176,6 @@ function liveConnectedMachineBrowserFilter(input: { workspaceId: string; enrollm
   );
 }
 
-/** Managed browsers that may still have a live browser process on one
- * Connected Machine: every non-terminal browser except a saved one whose
- * controller binding was already released (its process is gone). */
-export async function countLiveConnectedMachineBrowsers(
-  db: Database,
-  input: { accountId: string; workspaceId: string; enrollmentId: string },
-): Promise<number> {
-  return (await connectedMachineBrowserUse(db, input)).live;
-}
-
 /** Statuses of a session whose turn is underway: working, about to start,
  * recovering, or paused mid-turn for a person or for capacity. Its open
  * browsers may be in use. */
@@ -197,8 +187,7 @@ const BROWSER_USING_SESSION_STATUSES = [
   "waiting_capacity",
 ] as const;
 
-/** The live managed browsers on one Connected Machine (see
- * countLiveConnectedMachineBrowsers), and how many of them a working session
+/** The live managed browsers on one Connected Machine, and how many of them a working session
  * may be using now: a session associated with the browser (the one that
  * opened it, or one that attached to it) has a turn underway, or waits for
  * input within its turn and will continue it. A live browser no such

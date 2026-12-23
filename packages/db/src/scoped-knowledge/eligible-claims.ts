@@ -208,14 +208,6 @@ function eligibleFromRow(row: EligibleRow): EligibleKnowledgeClaim {
   };
 }
 
-export async function listEligibleKnowledgeClaims(
-  db: Database,
-  input: KnowledgeReadContext & { limit?: number | undefined },
-): Promise<EligibleKnowledgeClaim[]> {
-  const rows = await eligibleKnowledgeClaimRows(db, { ...input, limit: input.limit ?? 50 }, null);
-  return rows.map(eligibleFromRow);
-}
-
 export async function getEligibleKnowledgeClaim(
   db: Database,
   input: KnowledgeReadContext & { claimId: string },

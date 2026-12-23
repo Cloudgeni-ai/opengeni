@@ -327,9 +327,6 @@ export type OrganizationWorkspaceAccessMember = z.infer<typeof OrganizationWorks
 export const ORGANIZATION_WORKSPACE_PAGE_MAX = 200;
 /** Most access rows one workspace carries in one page. */
 export const ORGANIZATION_WORKSPACE_MEMBER_PAGE_MAX = 200;
-/** Access rows per workspace when a request names no member limit. */
-export const ORGANIZATION_WORKSPACE_MEMBER_PAGE_DEFAULT = 100;
-
 export const OrganizationWorkspaceAccess = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,

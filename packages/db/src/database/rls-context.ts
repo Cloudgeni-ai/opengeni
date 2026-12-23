@@ -1,4 +1,5 @@
 import { type SQL, eq, sql } from "drizzle-orm";
+import type postgres from "postgres";
 import * as schema from "../schema";
 import { startDatabaseTiming } from "../database-timing";
 import {
@@ -8,17 +9,19 @@ import {
   isRetryableDatabaseTransportFailure,
   nestedPostgresSqlState,
 } from "../persistence-errors";
+import type { RlsTransactionConfig } from "../plan-affinity";
 import {
-  type RlsTransactionConfig,
-  beginningInPlanFamily,
-  outsidePlanFamily,
-} from "../plan-affinity";
+  type TransactionOpening,
+  insideTransaction,
+  openingTransaction,
+  transactionModes,
+} from "../transaction-opening";
 import {
   WorkspaceNotFoundError,
   sessionRlsActorContext,
   siteViewerRlsContext,
 } from "./actor-context";
-import type { Database } from "./client";
+import { type Database, dbBindingFor } from "./client";
 import { rawRows } from "./raw-rows";
 
 export type RlsContext = {
@@ -527,9 +530,13 @@ async function withDatabaseTransactionProvenance<T>(
   db: Database,
   fn: (db: Database) => Promise<T>,
   { planFamily, ...transactionConfig }: RlsTransactionConfig = {},
+  first?: TransactionOpening["first"],
 ): Promise<T> {
   // An empty configuration would still cost a SET TRANSACTION round trip.
   const config = Object.keys(transactionConfig).length > 0 ? transactionConfig : undefined;
+  const opening = takesTransactionOpening(db)
+    ? { modes: transactionModes(transactionConfig), planFamily, first }
+    : undefined;
   // Only admission on a pool can be retried here. Once the driver entered the
   // callback, COMMIT may have succeeded and external effects may have run.
   // A savepoint cannot repair its parent's lost connection either.
@@ -538,17 +545,18 @@ async function withDatabaseTransactionProvenance<T>(
     let entered = false;
     let callbackFailure: { error: unknown } | undefined;
     try {
-      return await beginningInPlanFamily(planFamily, () =>
-        db.transaction(async (tx) => {
-          entered = true;
-          try {
-            return await outsidePlanFamily(() => fn(tx as unknown as Database));
-          } catch (error) {
-            callbackFailure = { error };
-            throw error;
-          }
-        }, config),
-      );
+      const transaction = async (tx: unknown) => {
+        entered = true;
+        try {
+          return await insideTransaction(() => fn(tx as Database));
+        } catch (error) {
+          callbackFailure = { error };
+          throw error;
+        }
+      };
+      return await (opening
+        ? openingTransaction(opening, () => db.transaction(transaction))
+        : db.transaction(transaction, config));
     } catch (error) {
       // A provider/tool rejection propagated by a successful rollback is still
       // the provider/tool's error, even if it has a connection-looking code.
@@ -607,6 +615,22 @@ function keepsPreparedPlans(db: Database): boolean {
   return $client?.options?.prepare !== false;
 }
 
+function takesTransactionOpening(db: Database): boolean {
+  return !isTransactionHandle(db) && dbBindingFor(db)?.transactionOpenings === true;
+}
+
+/** Runs a statement with the driver's `sql`, before Drizzle's transaction exists. */
+function openingExecutor(db: Database, driver: postgres.Sql): Database {
+  const { dialect } = db as unknown as {
+    dialect: { sqlToQuery(query: SQL): { sql: string; params: unknown[] } };
+  };
+  const execute = (query: SQL) => {
+    const { sql: text, params } = dialect.sqlToQuery(query);
+    return driver.unsafe(text, params as never);
+  };
+  return { dialect, execute } as unknown as Database;
+}
+
 /**
  * Run `fn` in one transaction (or savepoint, when nested) whose RLS scope is
  * established by a single statement (see applyRlsScope). The callback gets the
@@ -620,6 +644,21 @@ export async function withRlsScope<T>(
   transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
   const restoreParentScope = isTransactionHandle(db);
+  const input: RlsScopeInput = {
+    ...scope,
+    readParent: restoreParentScope,
+    genericPlans:
+      !restoreParentScope && transactionConfig?.planFamily !== undefined && keepsPreparedPlans(db),
+  };
+  // One statement sets the scope, takes its locks and reads the applied tenant
+  // back on this transaction's backend (see applyRlsScope). A pool sends it
+  // together with BEGIN; outside a transaction it would have no lasting effect.
+  let applying: Promise<AppliedRlsScope> | undefined;
+  const applyFirst = (driver: postgres.Sql) => {
+    applying = applyRlsScope(openingExecutor(db, driver), input);
+    // Reported below, or not at all when BEGIN itself failed.
+    applying.catch(() => undefined);
+  };
   // Callback entry includes connection admission AND BEGIN/SAVEPOINT round-trip.
   // This is deliberately not advertised as pure pool wait.
   const admission = startDatabaseTiming(
@@ -634,16 +673,7 @@ export async function withRlsScope<T>(
         const scoped = tx as unknown as Database;
         let applied: AppliedRlsScope;
         try {
-          // One statement sets the scope, takes its locks and reads the applied
-          // tenant back on this transaction's backend (see applyRlsScope).
-          applied = await applyRlsScope(scoped, {
-            ...scope,
-            readParent: restoreParentScope,
-            genericPlans:
-              !restoreParentScope &&
-              transactionConfig?.planFamily !== undefined &&
-              keepsPreparedPlans(db),
-          });
+          applied = await (applying ?? applyRlsScope(scoped, input));
           setup("completed");
         } catch (error) {
           setup("failed");
@@ -665,6 +695,7 @@ export async function withRlsScope<T>(
         return value;
       },
       transactionConfig,
+      applyFirst,
     );
   } catch (error) {
     // No-op after callback entry; only admission failures are counted here.

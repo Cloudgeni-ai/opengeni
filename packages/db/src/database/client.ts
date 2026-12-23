@@ -16,11 +16,11 @@ import {
   withDatabaseAuthenticationRetry,
 } from "../database-credentials";
 import { traceQuery, traceTransaction } from "../database-spans";
-import { planFamilyBeingOpened } from "../plan-affinity";
 import {
   type SessionListChangeSource,
   createSessionListChangeSource,
 } from "../session-list-notifications";
+import { transactionBeingOpened } from "../transaction-opening";
 import { defaultDatabasePreparedStatements } from "./prepared-statements";
 
 // Structural cross-driver query port. Opengeni passes explicit tables to its
@@ -403,6 +403,8 @@ type DbBinding = {
   userProfileLookup?: UserProfileLookup;
   sessionListChanges?: SessionListChangeSource;
   cancellableTransactions?: boolean;
+  /** Its transactions take a TransactionOpening (see transaction-opening.ts). */
+  transactionOpenings?: boolean;
   /** Connection options for a dedicated LISTEN connection, built on demand. */
   listenConnection?: (databaseUrl: string) => DatabaseListenConnection;
   /** A separate small pool with the handle's settings, opened on demand. */
@@ -640,7 +642,9 @@ function abortableQuery<T extends postgres.Row[]>(
           return await new Promise<unknown>((resolve, reject) => observe(resolve, reject));
         } finally {
           signal.removeEventListener("abort", abort);
-          if (cancellation) await cancellation;
+          // A cancel that could not be delivered is not the caller's error: the
+          // query settled, and the driver replaces the connection if need be.
+          await cancellation?.catch(() => {});
           signal.throwIfAborted();
         }
       })();
@@ -745,16 +749,6 @@ async function retryingStalePreparedResults<T>(
   }
 }
 
-type DriverMethod = (...args: unknown[]) => unknown;
-
-/** The pool's `begin`, told which family's connection the transaction prefers. */
-function beginInPlanFamily(pool: unknown, begin: DriverMethod): DriverMethod {
-  const family = planFamilyBeingOpened();
-  if (!family) return begin;
-  // Drizzle passes the callback alone; the driver takes the family third.
-  return (callback) => begin.call(pool, "", callback, family);
-}
-
 /**
  * Drizzle sends every query through `sql.unsafe(text, params)`, and postgres-js
  * never prepares `unsafe` queries unless asked per call, whatever the pool's
@@ -807,12 +801,25 @@ function preparingUnsafe<T extends PostgresSql>(
         };
       }
       if (property === "begin" || property === "savepoint") {
-        const native = Reflect.get(base, property) as unknown;
-        if (typeof native !== "function") return native;
-        const method =
-          property === "begin" && !reserved
-            ? beginInPlanFamily(base, native as DriverMethod)
-            : native;
+        const method = Reflect.get(base, property) as unknown;
+        if (typeof method !== "function") return method;
+        const opening = property === "begin" && !reserved ? transactionBeingOpened() : undefined;
+        const call = (args: unknown[], refusals: StaleResultRefusals | undefined) => {
+          const scopedArgs = wrapScoped(args, refusals);
+          if (!opening) return method.apply(base, scopedArgs) as Promise<unknown>;
+          // Drizzle passes the callback alone; the rest comes from the opening.
+          const { modes, planFamily, first } = opening;
+          return method.call(base, modes, scopedArgs[0], {
+            affinity: planFamily,
+            // A transaction that waited for a connection opens from the event
+            // that freed it, so the actor and signal of this call are bound here.
+            opening:
+              first &&
+              AsyncLocalStorage.bind((driver: postgres.Sql) =>
+                first(preparingUnsafe(driver, prepare, true, undefined, 1, refusals)),
+              ),
+          }) as Promise<unknown>;
+        };
         // Only the pool's own BEGIN repeats a transaction; a savepoint's
         // failure belongs to its enclosing transaction, which it reports to.
         const repeatable = (
@@ -843,7 +850,7 @@ function preparingUnsafe<T extends PostgresSql>(
                   () => {
                     // A maintenance stop that arrived meanwhile ends the retries.
                     if (attempts++ > 0) databaseQuerySignal.getStore()?.throwIfAborted();
-                    return method.apply(base, wrapScoped(tracked, refusals)) as Promise<unknown>;
+                    return call(tracked, refusals);
                   },
                   () => !entered,
                 );
@@ -853,7 +860,7 @@ function preparingUnsafe<T extends PostgresSql>(
         return (...args: unknown[]) =>
           repeatable((refusals) =>
             traceTransaction(property === "begin" ? "transaction" : "savepoint", () =>
-              method.apply(base, wrapScoped(args, refusals)),
+              call(args, refusals),
             ),
           );
       }
@@ -983,6 +990,7 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
   dbBindings.set(db as unknown as object, {
     rlsStrategy: options.rlsStrategy ?? "force",
     cancellableTransactions: true,
+    transactionOpenings: true,
     prewarmConnections: createConnectionPrewarmer(
       { poolStats: () => client.poolStats(), ping: () => client`select 1` },
       poolMax,

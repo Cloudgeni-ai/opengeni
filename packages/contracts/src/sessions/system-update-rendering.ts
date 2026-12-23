@@ -414,19 +414,3 @@ export function isTransientSessionSystemUpdateBatch(item: Record<string, unknown
     return false;
   }
 }
-
-/** The full goal context leading a message, if any. */
-export function leadingSessionGoalContext(item: Record<string, unknown>): string | undefined {
-  if (item.type !== "message") return undefined;
-  const content = item.content;
-  if (typeof content === "string") {
-    const goal = splitSystemBatchGoalContext(content)?.goal;
-    return goal && sessionGoalContextIdentity(goal) ? goal : undefined;
-  }
-  if (!Array.isArray(content)) return undefined;
-  for (const part of content) {
-    const text = (part as { text?: unknown } | null)?.text;
-    if (typeof text === "string" && sessionGoalContextIdentity(text)) return text;
-  }
-  return undefined;
-}

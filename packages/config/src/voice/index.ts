@@ -4,7 +4,6 @@ export {
   canonicalVoiceInputModel,
   voiceInputModelReportsDurationOnly,
   parseVoiceInputPricingJson,
-  resolveVoiceInputPricing,
   safeResolveVoiceInputPricing,
   voiceInputCreditBillingActive,
   type VoiceInputUsage,
@@ -33,7 +32,6 @@ export {
   resolveElevenLabsRealtimeModel,
   ELEVENLABS_REALTIME_LANGUAGES,
   resolveElevenLabsRealtimeLanguage,
-  type AiGatewayRealtimeModel,
   resolveAiGatewayRealtimeModel,
   realtimeModelCapabilities,
 } from "./realtime-models";

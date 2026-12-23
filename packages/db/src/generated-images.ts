@@ -799,41 +799,6 @@ export async function recordGeneratedImageArtifactError(
   );
 }
 
-export async function listReadyGeneratedImageArtifactsForSession(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-): Promise<GeneratedImageArtifact[]> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const rows = await scopedDb
-      .select({
-        artifact: schema.generatedImageArtifacts,
-        file: schema.files,
-        uploadStatus: schema.fileUploads.status,
-      })
-      .from(schema.generatedImageArtifacts)
-      .innerJoin(
-        schema.files,
-        and(
-          eq(schema.files.workspaceId, schema.generatedImageArtifacts.workspaceId),
-          eq(schema.files.id, schema.generatedImageArtifacts.artifactId),
-        ),
-      )
-      .leftJoin(
-        schema.fileUploads,
-        eq(schema.fileUploads.id, schema.generatedImageArtifacts.uploadId),
-      )
-      .where(
-        and(
-          eq(schema.generatedImageArtifacts.workspaceId, workspaceId),
-          eq(schema.generatedImageArtifacts.sessionId, sessionId),
-          eq(schema.generatedImageArtifacts.status, "ready"),
-        ),
-      );
-    return rows.map((row) => mapGeneratedImageArtifact(row.artifact, row.file, row.uploadStatus));
-  });
-}
-
 async function generatedImageArtifactBySettlementTx(
   tx: Database,
   workspaceId: string,

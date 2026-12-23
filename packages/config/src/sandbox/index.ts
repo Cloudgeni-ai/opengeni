@@ -70,7 +70,6 @@ export {
   SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_FLOOR_MS,
   SANDBOX_ARCHIVE_RETIREMENT_DEFAULT_QUARANTINE_MS,
   sandboxArchiveRetirementModes,
-  type SandboxArchiveRetirementMode,
 } from "./lifecycle-bounds";
 export {
   sandboxPreparationProfiles,

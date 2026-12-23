@@ -14,9 +14,6 @@ export const SUBSCRIPTION_PLACEMENT_WAIT_REASONS = [
   "compaction_provider_locked",
   "accepted_authority_unavailable",
 ] as const;
-/** A placement wait: the pool or the chat's pinned account has no usable capacity. */
-export type SubscriptionPlacementWaitReason = (typeof SUBSCRIPTION_PLACEMENT_WAIT_REASONS)[number];
-
 /** Provider diagnoses carried by the public capacity-wait events and notices. */
 export const PROVIDER_CAPACITY_WAIT_REASONS = [
   "codex_relogin_required",
@@ -60,9 +57,6 @@ export const SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES = {
  * `label` is display text that is never an email address.
  */
 export type SubscriptionWaitAccount = { label: string; personal: boolean };
-/** @deprecated Use `SubscriptionWaitAccount`. */
-export type SubscriptionReconnectAccount = SubscriptionWaitAccount;
-
 export function isProviderCapacityWaitReason(reason: string): reason is ProviderCapacityWaitReason {
   return (PROVIDER_CAPACITY_WAIT_REASONS as readonly string[]).includes(reason);
 }

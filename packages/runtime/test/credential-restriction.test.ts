@@ -4,7 +4,7 @@ import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { testSettings } from "@opengeni/testing/settings";
 import { createFirstPartyAttemptClient } from "../src/first-party-client";
 import { prepareAgentTools } from "../src/index";
-import { createFirstPartyInteractionAttemptToolDefinitions } from "../src/interaction-tools";
+import { createFirstPartyInteractionAttemptToolDefinitions } from "../src/interaction-tools/first-party";
 import { mintSandboxCodemodeToken } from "../src/sandbox/codemode-authority";
 
 const scope = {

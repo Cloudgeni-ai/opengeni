@@ -22,7 +22,7 @@ import {
   sandboxCapacityRefusal,
 } from "../src/activities/agent-turn/errors/sandbox-failures";
 import { SandboxProviderError } from "@openai/agents-core/sandbox";
-import { RoutingMutationOutcomeUnknownError } from "../../../packages/runtime/src/sandbox/routing/routing-session";
+import { RoutingMutationOutcomeUnknownError } from "../../../packages/runtime/src/sandbox/routing/routing-session/errors";
 
 // The staging failure: compute-control answered a sandbox create with
 // 503 {code: "no_capacity"}. That is the sandbox fleet being full, never the

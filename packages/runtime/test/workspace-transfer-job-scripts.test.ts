@@ -319,6 +319,47 @@ describe("workspace transfer job scripts", () => {
     expect(existsSync(join(failed, "part.curl"))).toBeFalse();
   }, 30_000);
 
+  test("a finished result another request removes while it is read is absent, never unreadable", async () => {
+    const finished = (files: Record<string, string>) => {
+      const { dir } = jobDir();
+      mkdirSync(dir, { recursive: true });
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+      return dir;
+    };
+    const poll = (dir: string, helpers?: string) => {
+      const result = bash(
+        workspaceTransferPollScript({ dir, frame: "f", waitSeconds: 0, progress: "echo 0" }),
+        helpers,
+      );
+      return { ...result, state: parseWorkspaceTransferPoll(result.stdout, "f") };
+    };
+
+    // Removed after the check found its status, before it read anything.
+    const taken = finished({ status: "0", out: "saved\n" });
+    const taker = scratch("opengeni-taking-helpers-");
+    writeFileSync(join(taker, "cat"), `#!/bin/sh\nrm -rf '${taken}'\nexec /bin/cat "$@"\n`, {
+      mode: 0o755,
+    });
+    expect(poll(taken, taker).state).toEqual({ kind: "absent" });
+
+    // Its output already gone, its status about to go.
+    const half = finished({ status: "0" });
+    const removal = Bun.spawn(["bash", "-c", 'sleep 0.3; rm -rf -- "$0"', half]);
+    expect(poll(half).state).toEqual({ kind: "absent" });
+    await removal.exited;
+
+    // Both files there: the result, with its output. No output at all (a full
+    // disk) is still a result, and helpers that fail never make it look taken.
+    const kept = finished({ status: "0", out: "saved\n" });
+    expect(poll(kept).state).toEqual({ kind: "done", exitCode: 0, stdout: "saved\n" });
+    expect(poll(finished({ status: "7" })).state).toEqual({
+      kind: "done",
+      exitCode: 7,
+      stdout: "",
+    });
+    expect(poll(kept, failingHelpers())).toMatchObject({ exitCode: 1, state: null });
+  });
+
   test("finished results nobody reads go after a day, through a launch's sweep and the settle script", () => {
     const finished = (age: number) => {
       const { dir } = jobDir("export");

@@ -150,7 +150,6 @@ export {
   type ModalNativeLiveOriginProjection,
   type ModalNativeLiveOriginResult,
 } from "./modal-native-live-origin";
-export { SubscriptionAccountChangedError } from "./subscription-account-conflict";
 export {
   abandonSubscriptionCapacityWakeDelivery,
   acquireSubscriptionOperationLease,
@@ -158,7 +157,6 @@ export {
   assertSubscriptionTurnLeaseCurrent,
   assertSubscriptionOperationLeaseCurrent,
   claimSubscriptionCapacityWakeDeliveries,
-  createSubscriptionConnection,
   listSubscriptionConnectionsForPlacement,
   listDueSubscriptionCapacityWaiters,
   markSubscriptionCapacityWakeDelivered,
@@ -196,12 +194,9 @@ export {
 } from "./subscription-core-placement-world";
 export {
   codexSubscriptionAuthorityV2ForAcceptanceInTransaction,
-  codexSubscriptionAuthorityV2ForScheduledTaskInTransaction,
   persistSubscriptionCodexRefresh,
-  persistSubscriptionCodexRefreshWithPlan,
   withSubscriptionCoreCodexRefreshLock,
   withSubscriptionCorePlacementWorld,
-  type SubscriptionCoreCodexRefreshResult,
 } from "./subscription-core-codex-bindings";
 export {
   getScheduledTaskSubscriptionAuthority,
@@ -281,7 +276,6 @@ export {
   listSubscriptionCoreServingConnections,
   subscriptionCoreConnectionAllowlist,
   subscriptionCoreConnectionAllowsModel,
-  subscriptionCoreWorkspaceReady,
   type SubscriptionCoreServingConnection,
 } from "./subscription-core/catalog";
 export { SubscriptionCoreError } from "./subscription-core/errors";
@@ -298,7 +292,6 @@ export * from "./subscription-core-antigravity-oauth";
 // track C2a); every caller reads the Claude provider route first.
 export * from "./subscription-core-claude-usage";
 export {
-  SUBSCRIPTION_CORE_CLAUDE_NOT_READY,
   type SubscriptionCoreClaudeAdmissionCarrier,
   type SubscriptionCoreClaudeCatalogReadiness,
   readSubscriptionCoreClaudeCatalogReadiness,
@@ -467,7 +460,6 @@ export * from "./site-publishing";
 export { withSiteRuntimeAdmission } from "./site-runtime-admission";
 export * from "./site-platform";
 export * from "./insights-site-usage";
-export * from "./scheduled-slack-bot-messages";
 export * from "./organization-signup-use-cases";
 export * from "./site-sql";
 export * from "./usage-analytics";
@@ -576,11 +568,9 @@ export * from "./learning-refusals";
 export * from "./session-tool-results";
 export type { SkillSourceReleaseReceipt } from "./skill-source-release";
 export { SkillSourceRemovalAuthorityError } from "./skill-source-release";
-export * from "./memory-governance";
 export * from "./memory-slack-delivery";
 export * from "./scoped-knowledge";
 export * from "./company-brain";
-export * from "./company-brain-governed-writes";
 export * from "./company-brain-context-selection";
 export * from "./task-notes";
 export * from "./session-share-links";
@@ -597,7 +587,6 @@ export * from "./organization-membership-backfill";
 export * from "./connection-tenancy-backfill";
 export * from "./connection-oauth-client";
 export * from "./generated-images";
-export * from "./model-call-credit-holds";
 export * from "./slack-user-link-access";
 export * from "./slack-routing";
 export * from "./slack-routing-personal-workspace";
@@ -730,7 +719,6 @@ export {
   DATABASE_AUTHENTICATION_MAX_ATTEMPTS,
   DATABASE_CREDENTIAL_LOG_INTERVAL_MS,
   DATABASE_CREDENTIAL_METRICS,
-  DATABASE_CREDENTIAL_STALE_FAILURE_GRACE_MS,
   DATABASE_LOGIN_ATTEMPT,
   databaseCredentialEventAttributes,
   databaseCredentialEventMessage,

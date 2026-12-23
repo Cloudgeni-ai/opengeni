@@ -55,20 +55,6 @@ export async function orgAgentReachableInWorkspace(
   return row?.reachable === true;
 }
 
-/** Whether `workspaceId` is the organization's Console test workspace (drafts run only there). */
-export async function isOrgAgentTestWorkspace(
-  tx: Database,
-  input: { accountId: string; workspaceId: string },
-): Promise<boolean> {
-  const [row] = await rawRows<{ found: number }>(
-    tx,
-    sql`select 1 as found from organization_managed_workspaces
-      where account_id = ${input.accountId}::uuid and workspace_id = ${input.workspaceId}::uuid
-        and source = 'console_test'`,
-  );
-  return !!row;
-}
-
 export async function findOrgAgentTestWorkspace(
   db: Database,
   accountId: string,

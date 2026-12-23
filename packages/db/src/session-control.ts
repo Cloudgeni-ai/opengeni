@@ -35,7 +35,17 @@ export {
   registerInternalUpdateWakeInTransaction,
   pendingSessionControlWorkflowWake,
 } from "./session-control/wakes";
-export * from "./session-control/workspace-lock";
+export {
+  WORKSPACE_CONTROL_REQUEST_LOCK_TIMEOUT_MS,
+  configureWorkspaceControlRequestLockTimeoutMs,
+  workspaceControlRequestLockTimeoutMs,
+  WorkspaceControlBusyError,
+  type WorkspaceControlLockBudget,
+  workspaceControlLockBudget,
+  type WorkspaceControlLockOptions,
+  boundedLockStep,
+  lockWorkspaceInferenceControl,
+} from "./session-control/workspace-lock";
 export {
   type WorkspaceControlMutationResult,
   mutateWorkspaceControlInTransaction,

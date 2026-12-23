@@ -1,5 +1,5 @@
 import type { ModelRequest } from "@openai/agents";
-import type { CompactionItem } from "./context-compaction";
+import type { CompactionItem } from "./compaction/items";
 import { PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION } from "./prepared-compaction-request";
 
 export type ChatCompactionOptions = {

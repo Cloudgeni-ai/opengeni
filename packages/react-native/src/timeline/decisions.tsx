@@ -438,6 +438,8 @@ export function ApprovalStrip({
     >
       {eligible.reject.length > 1 ? (
         <StackAction
+          // As above: pressed for these actions, so it never decides others.
+          key={`reject:${eligible.reject.map(keyOf).join(" ")}`}
           label={t("approvalSurface.declineAll")}
           disabled={busy}
           onPress={() => void decideAll("reject")}
@@ -445,6 +447,7 @@ export function ApprovalStrip({
       ) : null}
       {offerApproveAll ? (
         <StackAction
+          key={`approve:${eligible.approve.map(keyOf).join(" ")}`}
           label={t("approvalSurface.approveAll", { length: eligible.approve.length })}
           disabled={busy}
           onPress={() => void decideAll("approve")}
@@ -453,7 +456,14 @@ export function ApprovalStrip({
     </View>
   ) : null;
   const card = (
-    <DecisionCard key={approval.id} accessibilityLabel={review.title} style={SHRINK}>
+    // A press runs whatever its button does when the finger lifts. Drawing a new
+    // card for a new request (another question or other arguments on the same
+    // call) ends a press that began on the old one.
+    <DecisionCard
+      key={JSON.stringify([approval.id, approval.name, approval.arguments, approval.elicitation])}
+      accessibilityLabel={review.title}
+      style={SHRINK}
+    >
       <View style={{ padding: 16, paddingTop: 12, gap: 12, ...SHRINK }}>
         {headerScrolls ? null : header}
         {/* The title and the buttons stay pinned; a long review scrolls

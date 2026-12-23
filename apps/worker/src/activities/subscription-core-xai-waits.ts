@@ -14,7 +14,7 @@ import {
   wakeSubscriptionCoreProviderCapacityWaiters,
   type SubscriptionCoreProvider,
 } from "@opengeni/db";
-import type { CoreWaitBinding } from "./subscription-core-codex-waits";
+import type { CoreWaitBinding } from "./subscription-core-codex-wait-binding";
 import { refreshExhaustedXaiCoreQuota } from "./subscription-core-xai-quota";
 
 const XAI = SUBSCRIPTION_CORE_XAI as SubscriptionCoreProvider;

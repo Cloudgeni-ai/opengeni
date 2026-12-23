@@ -20,23 +20,23 @@
 // target is established via the injected `establishModalTarget` resolver (the
 // API/worker pass a resume-by-id closure for the sibling box's lease).
 
+import { buildSelfhostedBackendSession } from "../selfhosted/session/client";
 import {
-  buildSelfhostedBackendSession,
   type SelfhostedBackgroundCommandAdoption,
   type SelfhostedOpStreamDeps,
   type SelfhostedOperationAdmission,
   type SelfhostedRelayConfig,
   type SelfhostedSessionDeps,
-} from "../selfhosted/session";
+} from "../selfhosted/session/types";
 import type { SelfhostedOpObserver } from "../selfhosted/op-observer";
-import type { OpStreamOutputFrame } from "../selfhosted/op-stream";
+import type { OpStreamOutputFrame } from "../selfhosted/op-stream/types";
 import type { ControlRpc } from "../selfhosted/control-rpc";
 import { resolveConnectedMachineWorkspaceRoot } from "../selfhosted/workspace-path";
 import type {
   ActivePointer,
   RoutableBackendSession,
   ResolvedActiveBackend,
-} from "./routing-session";
+} from "./routing-session/types";
 
 /** The structural slice of a first-class sandbox the resolver reads (mirror of
  *  `@opengeni/db`'s `SandboxRecord`; structural so the leaf does not import DB). */
