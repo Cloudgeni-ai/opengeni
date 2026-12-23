@@ -33,6 +33,8 @@ function extension(mimeType: RecordingImageMimeType): string {
 
 function expoPhotoStorage(directory: Directory): MeetingPhotoStorage {
   const details = (imageId: string) => new File(directory, `${imageId}.json`);
+  const picture = (photo: Pick<PendingMeetingPhoto, "imageId" | "mimeType">) =>
+    new File(directory, `${photo.imageId}.${extension(photo.mimeType)}`);
   return {
     list: () => {
       if (!directory.exists) return [];
@@ -41,24 +43,30 @@ function expoPhotoStorage(directory: Directory): MeetingPhotoStorage {
         if (!(entry instanceof File) || !entry.name.endsWith(".json")) continue;
         try {
           const photo = JSON.parse(entry.textSync()) as PendingMeetingPhoto;
-          if (new File(photo.uri).exists) photos.push(photo);
+          // Found by its name, not by the saved address: updating the app moves
+          // its documents to a new folder on iOS.
+          const saved = picture(photo);
+          if (saved.exists) photos.push({ ...photo, uri: saved.uri });
           else entry.delete();
         } catch {
-          entry.delete();
+          // It may be readable the next time the app opens, so it stays.
         }
       }
       return photos;
     },
     save: async (photo, from) => {
       if (!directory.exists) directory.create({ intermediates: true });
-      const picture = new File(directory, `${photo.imageId}.${extension(photo.mimeType)}`);
-      if (picture.exists) picture.delete();
-      await new File(from).copy(picture);
-      const saved = { ...photo, uri: picture.uri };
+      const kept = picture(photo);
+      if (kept.exists) kept.delete();
+      await new File(from).copy(kept);
+      const saved = { ...photo, uri: kept.uri };
       details(photo.imageId).write(JSON.stringify(saved));
       return saved;
     },
-    read: async (photo) => await new File(photo.uri).bytes(),
+    read: async (photo) => {
+      const saved = new File(photo.uri);
+      return saved.exists ? await saved.bytes() : null;
+    },
     remove: (photo) => {
       for (const file of [new File(photo.uri), details(photo.imageId)]) {
         if (file.exists) file.delete();

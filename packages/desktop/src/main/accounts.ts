@@ -83,11 +83,14 @@ export interface SecretCipher {
 }
 
 const INDEX_FILE = "accounts.json";
+/** The accounts as last signed in or out, for when the list itself can't be read. */
+const BACKUP_FILE = "accounts.backup.json";
 const TOKENS_DIR = "credentials";
 
-function writeAtomic(path: string, data: string | Buffer): void {
+/** `flush` waits until the data is on disk, so losing power can't leave an empty file. */
+function writeAtomic(path: string, data: string | Buffer, flush: boolean): void {
   const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, data, { mode: 0o600 });
+  writeFileSync(temporary, data, { mode: 0o600, flush });
   renameSync(temporary, path);
 }
 
@@ -110,13 +113,19 @@ function isStoredAccount(value: unknown): value is StoredAccount {
  */
 export class AccountStore {
   private state: AccountsState;
+  /** Files that exist but couldn't be read (in full): set aside, never overwritten. */
+  private readonly unread = new Set<string>();
 
   constructor(
     private readonly directory: string,
     private readonly cipher: SecretCipher,
   ) {
     mkdirSync(join(directory, TOKENS_DIR), { recursive: true, mode: 0o700 });
-    this.state = this.read();
+    const saved = this.read(INDEX_FILE);
+    const backup = this.read(BACKUP_FILE);
+    this.state = saved ?? backup ?? { accounts: [], activeId: null };
+    // The first launch of a version that keeps the backup, or one after an older version ran.
+    if (saved && accountIds(saved) !== accountIds(backup)) this.backUp();
   }
 
   snapshot(): AccountsState {
@@ -136,6 +145,7 @@ export class AccountStore {
 
   setActive(id: string | null): void {
     if (id !== null && !this.get(id)) return;
+    if (id === this.state.activeId) return;
     this.state.activeId = id;
     this.write();
   }
@@ -146,6 +156,10 @@ export class AccountStore {
    * browser storage and its links stay put.
    */
   upsert(input: Omit<StoredAccount, "id">, token: string): StoredAccount {
+    // A list that was only locked while the app started still has the other accounts.
+    if (this.unread.has(INDEX_FILE) && this.state.accounts.length === 0) {
+      this.state = this.read(INDEX_FILE) ?? this.state;
+    }
     const baseUrl = normalizeServerUrl(input.baseUrl) ?? input.baseUrl;
     const existing = this.state.accounts.find(
       (account) => account.baseUrl === baseUrl && account.subjectId === input.subjectId,
@@ -163,7 +177,8 @@ export class AccountStore {
       ? this.state.accounts.map((candidate) => (candidate.id === account.id ? account : candidate))
       : [...this.state.accounts, account];
     this.state.activeId = account.id;
-    this.write();
+    this.backUp();
+    this.write(true);
     return account;
   }
 
@@ -187,7 +202,8 @@ export class AccountStore {
     rmSync(this.tokenPath(id), { force: true });
     this.state.accounts = this.state.accounts.filter((account) => account.id !== id);
     if (this.state.activeId === id) this.state.activeId = this.state.accounts[0]?.id ?? null;
-    this.write();
+    this.backUp();
+    this.write(true);
   }
 
   token(id: string): string | null {
@@ -202,7 +218,7 @@ export class AccountStore {
     if (!this.cipher.available()) {
       throw new Error("This computer has no secure storage for the sign-in.");
     }
-    writeAtomic(this.tokenPath(id), this.cipher.encrypt(token));
+    writeAtomic(this.tokenPath(id), this.cipher.encrypt(token), true);
   }
 
   private tokenPath(id: string): string {
@@ -210,27 +226,72 @@ export class AccountStore {
     return join(this.directory, TOKENS_DIR, `${id}.bin`);
   }
 
-  private read(): AccountsState {
+  /** The accounts in one of the store's files; null when it is missing or can't be read. */
+  private read(file: string): AccountsState | null {
+    this.unread.delete(file);
     try {
-      const parsed = JSON.parse(readFileSync(join(this.directory, INDEX_FILE), "utf8")) as {
+      const parsed = JSON.parse(readFileSync(join(this.directory, file), "utf8")) as {
         accounts?: unknown;
         activeId?: unknown;
       };
-      const accounts = Array.isArray(parsed.accounts)
-        ? parsed.accounts.filter(isStoredAccount)
-        : [];
+      if (!Array.isArray(parsed.accounts)) throw new Error("no accounts");
+      const accounts = parsed.accounts.filter(isStoredAccount);
+      if (accounts.length < parsed.accounts.length) this.unread.add(file);
       const activeId =
         typeof parsed.activeId === "string" &&
         accounts.some((account) => account.id === parsed.activeId)
           ? parsed.activeId
           : (accounts[0]?.id ?? null);
       return { accounts, activeId };
-    } catch {
-      return { accounts: [], activeId: null };
+    } catch (caught) {
+      const code = (caught as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return null;
+      this.unread.add(file);
+      // Not the error itself: a parse error quotes the file.
+      console.warn(`${file} couldn't be read (${code ?? "damaged"})`);
+      return null;
     }
   }
 
-  private write(): void {
-    writeAtomic(join(this.directory, INDEX_FILE), `${JSON.stringify(this.state, null, 2)}\n`);
+  /**
+   * Written on every page change too, which shouldn't wait for the disk; only
+   * signing in or out does.
+   */
+  private write(flush = false): void {
+    this.save(INDEX_FILE, flush);
   }
+
+  private backUp(): void {
+    try {
+      this.save(BACKUP_FILE, true);
+    } catch {
+      // An older copy could bring back an account that signed out.
+      try {
+        if (!this.unread.has(BACKUP_FILE)) {
+          rmSync(join(this.directory, BACKUP_FILE), { force: true });
+        }
+      } catch {
+        // The list itself is still saved.
+      }
+    }
+  }
+
+  private save(file: string, flush: boolean): void {
+    const path = join(this.directory, file);
+    if (this.unread.has(file)) {
+      renameSync(path, path.replace(/\.json$/u, `.damaged-${Date.now()}.json`));
+      this.unread.delete(file);
+    }
+    writeAtomic(path, `${JSON.stringify(this.state, null, 2)}\n`, flush);
+  }
+}
+
+function accountIds(state: AccountsState | null): string | null {
+  return (
+    state &&
+    state.accounts
+      .map((account) => account.id)
+      .sort()
+      .join()
+  );
 }

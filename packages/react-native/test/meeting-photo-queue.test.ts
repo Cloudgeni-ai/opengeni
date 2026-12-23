@@ -23,6 +23,7 @@ function photo(imageId: string, capturedAt: string): Omit<PendingMeetingPhoto, "
 function memoryStorage(saved: PendingMeetingPhoto[] = []) {
   const kept = new Map(saved.map((item) => [item.imageId, item]));
   const unreadable = new Set<string>();
+  const missing = new Set<string>();
   const storage: MeetingPhotoStorage = {
     list: () => [...kept.values()],
     save: async (item, from) => {
@@ -31,12 +32,13 @@ function memoryStorage(saved: PendingMeetingPhoto[] = []) {
       return stored;
     },
     read: async (item) => {
-      if (unreadable.has(item.imageId)) throw new Error("gone");
+      if (unreadable.has(item.imageId)) throw new Error("can't be read now");
+      if (missing.has(item.imageId)) return null;
       return new Uint8Array([1]);
     },
     remove: (item) => void kept.delete(item.imageId),
   };
-  return { storage, kept, unreadable };
+  return { storage, kept, unreadable, missing };
 }
 
 function failure(status: number): Error & { status: number } {
@@ -80,12 +82,28 @@ describe("meeting photo queue", () => {
     expect(queue.photos()).toEqual([]);
   });
 
-  test("a meeting that is gone or refuses lets the photo go, and an unreadable picture is dropped", async () => {
+  test("a picture that can't be read now is kept for a retry, and the others are sent", async () => {
     const { storage, kept, unreadable } = memoryStorage();
+    const queue = createMeetingPhotoQueue(storage);
+    await queue.add(photo("a", "2026-12-08T09:01:00Z"), "camera/a.jpg");
+    await queue.add(photo("b", "2026-12-08T09:02:00Z"), "camera/b.jpg");
+    unreadable.add("a");
+    const sent: string[] = [];
+    expect(await queue.send(async (item) => void sent.push(item.imageId))).toBe(false);
+    expect(sent).toEqual(["b"]);
+    expect([...kept.keys()]).toEqual(["a"]);
+    unreadable.clear();
+    expect(await queue.send(async (item) => void sent.push(item.imageId))).toBe(true);
+    expect(sent).toEqual(["b", "a"]);
+    expect(kept.size).toBe(0);
+  });
+
+  test("a meeting that is gone or refuses lets the photo go, and a missing picture is dropped", async () => {
+    const { storage, kept, missing } = memoryStorage();
     const queue = createMeetingPhotoQueue(storage);
     await queue.add(photo("gone", "2026-12-08T09:01:00Z"), "camera/1.jpg");
     await queue.add(photo("lost", "2026-12-08T09:02:00Z"), "camera/2.jpg");
-    unreadable.add("lost");
+    missing.add("lost");
     const sent: string[] = [];
     expect(
       await queue.send(async (item) => {

@@ -1,0 +1,188 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { AccountStore, type SecretCipher } from "../src/main/accounts";
+
+const cipher: SecretCipher = {
+  available: () => true,
+  encrypt: (plain) => Buffer.from(plain),
+  decrypt: (sealed) => sealed.toString(),
+};
+
+let directory = "";
+let warn: ReturnType<typeof spyOn>;
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "opengeni-accounts-"));
+  warn = spyOn(console, "warn").mockImplementation(() => undefined);
+});
+afterEach(() => {
+  warn.mockRestore();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+const open = () => new AccountStore(directory, cipher);
+const index = () => join(directory, "accounts.json");
+const backup = () => join(directory, "accounts.backup.json");
+const ids = (store: AccountStore) => store.snapshot().accounts.map((account) => account.id);
+/** What the files set aside contain. */
+const setAside = () =>
+  readdirSync(directory)
+    .filter((name) => name.includes(".damaged-"))
+    .map((name) => readFileSync(join(directory, name), "utf8"));
+function signIn(store: AccountStore, subjectId: string) {
+  return store.upsert(
+    { baseUrl: "https://app.example.com", subjectId, email: subjectId, workspaceId: "w1" },
+    `token-${subjectId}`,
+  );
+}
+
+describe("an account list that can't be read", () => {
+  for (const [damage, content] of [
+    ["empty", ""],
+    ["cut short", '{"accounts":[{"id":"a","email":"ann@example.com'],
+    ["without accounts", '{"accounts":null}'],
+  ] as const) {
+    test(`${damage}: everyone stays signed in and the file is kept`, () => {
+      const store = open();
+      const ann = signIn(store, "ann");
+      const bob = signIn(store, "bob");
+      writeFileSync(index(), content);
+
+      const again = open();
+      expect(ids(again)).toEqual([ann.id, bob.id]);
+      expect(again.active()?.id).toBe(bob.id);
+      expect(again.token(ann.id)).toBe("token-ann");
+      expect(readFileSync(index(), "utf8")).toBe(content);
+
+      again.update(ann.id, { lastPath: "/workspaces/w1" });
+      expect(setAside()).toEqual([content]);
+      expect(ids(open())).toEqual([ann.id, bob.id]);
+    });
+
+    test(`${damage}, without a backup: signing in keeps the file`, () => {
+      signIn(open(), "ann");
+      rmSync(backup(), { force: true });
+      writeFileSync(index(), content);
+
+      const again = open();
+      again.setActive(null);
+      expect(readFileSync(index(), "utf8")).toBe(content);
+      const cat = signIn(again, "cat");
+      expect(setAside()).toEqual([content]);
+      expect(ids(open())).toEqual([cat.id]);
+    });
+  }
+
+  test("nothing from the file reaches the log", () => {
+    signIn(open(), "ann");
+    writeFileSync(index(), "ann@example.com secret");
+    open();
+    expect(warn.mock.calls).toEqual([["accounts.json couldn't be read (damaged)"]]);
+  });
+
+  test("a list that was only locked while the app started keeps its accounts", () => {
+    const ann = signIn(open(), "ann");
+    rmSync(backup(), { force: true });
+    // A folder in its place fails to read on every system and for every user.
+    renameSync(index(), `${index()}.held`);
+    mkdirSync(index());
+    const again = open();
+    expect(ids(again)).toEqual([]);
+    rmSync(index(), { recursive: true });
+    renameSync(`${index()}.held`, index());
+
+    const bob = signIn(again, "bob");
+    expect(ids(open())).toEqual([ann.id, bob.id]);
+    expect(setAside()).toEqual([]);
+  });
+
+  test("an entry this version doesn't understand is kept in a copy", () => {
+    const ann = signIn(open(), "ann");
+    const list = JSON.stringify({ accounts: [ann, { id: "other" }], activeId: ann.id });
+    writeFileSync(index(), list);
+    const again = open();
+    expect(ids(again)).toEqual([ann.id]);
+    again.update(ann.id, { lastPath: "/workspaces/w1" });
+    expect(setAside()).toEqual([list]);
+  });
+
+  test("a file that can't be set aside isn't overwritten", () => {
+    signIn(open(), "ann");
+    writeFileSync(index(), "damaged");
+    const again = open();
+    const now = spyOn(Date, "now").mockReturnValue(1);
+    mkdirSync(join(directory, "accounts.damaged-1.json", "in-the-way"), { recursive: true });
+    try {
+      expect(() => signIn(again, "bob")).toThrow();
+      expect(readFileSync(index(), "utf8")).toBe("damaged");
+    } finally {
+      now.mockRestore();
+    }
+  });
+});
+
+describe("the backup of the account list", () => {
+  test("an install from before the backup gets one at launch, and its list isn't touched", () => {
+    const ann = signIn(open(), "ann");
+    rmSync(backup());
+    const before = readFileSync(index(), "utf8");
+    expect(ids(open())).toEqual([ann.id]);
+    expect(readFileSync(index(), "utf8")).toBe(before);
+    writeFileSync(index(), "");
+    expect(open().active()?.id).toBe(ann.id);
+  });
+
+  test("a signed-out account doesn't come back from it", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    store.remove(ann.id);
+    writeFileSync(index(), "");
+    expect(ids(open())).toEqual([bob.id]);
+  });
+
+  test("a list emptied by signing out stays empty", () => {
+    const store = open();
+    store.remove(signIn(store, "ann").id);
+    expect(open().snapshot()).toEqual({ accounts: [], activeId: null });
+  });
+
+  test("a backup that can't be saved doesn't stop a sign-in", () => {
+    mkdirSync(join(backup(), "in-the-way"), { recursive: true });
+    const store = open();
+    const now = spyOn(Date, "now").mockReturnValue(1);
+    mkdirSync(join(directory, "accounts.backup.damaged-1.json", "in-the-way"), {
+      recursive: true,
+    });
+    try {
+      const ann = signIn(store, "ann");
+      expect(ids(open())).toEqual([ann.id]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test("changes an older version made to the list win, also after going forward again", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    // The older version reads and writes only accounts.json, in the same format.
+    const list = JSON.parse(readFileSync(index(), "utf8"));
+    expect(list).toMatchObject({ activeId: bob.id, accounts: [{ id: ann.id }, { id: bob.id }] });
+    writeFileSync(index(), JSON.stringify({ accounts: [list.accounts[0]], activeId: ann.id }));
+
+    expect(ids(open())).toEqual([ann.id]);
+    writeFileSync(index(), "");
+    expect(ids(open())).toEqual([ann.id]);
+  });
+});

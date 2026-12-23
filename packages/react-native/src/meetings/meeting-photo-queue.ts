@@ -29,7 +29,8 @@ export type MeetingPhotoStorage = {
   list: () => PendingMeetingPhoto[];
   /** Keep the picture at `from` with its details; returns where it is now. */
   save: (photo: Omit<PendingMeetingPhoto, "uri">, from: string) => Promise<PendingMeetingPhoto>;
-  read: (photo: PendingMeetingPhoto) => Promise<Uint8Array>;
+  /** The picture, or null when it is gone from the phone; throws when it can't be read now. */
+  read: (photo: PendingMeetingPhoto) => Promise<Uint8Array | null>;
   remove: (photo: PendingMeetingPhoto) => void;
 };
 
@@ -68,12 +69,20 @@ export function createMeetingPhotoQueue(storage: MeetingPhotoStorage): MeetingPh
   // One pass sends each photo once, including any taken while it runs.
   const drain = async (send: MeetingPhotoSend): Promise<boolean> => {
     const tried = new Set<string>();
+    let unread = false;
     for (;;) {
       const photo = photos.find((candidate) => !tried.has(candidate.imageId));
-      if (!photo) return true;
+      if (!photo) return !unread;
       tried.add(photo.imageId);
-      // A picture that can't be read is gone from the phone; nothing to send.
-      const bytes = await storage.read(photo).catch(() => null);
+      let bytes: Uint8Array | null;
+      try {
+        bytes = await storage.read(photo);
+      } catch {
+        // It is still on the phone: keep it for a retry and go on with the rest.
+        unread = true;
+        continue;
+      }
+      // Without a picture there is nothing to send.
       if (bytes) {
         try {
           await send(photo, bytes);
