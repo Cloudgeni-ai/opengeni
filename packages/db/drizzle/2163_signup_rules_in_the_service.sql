@@ -1,4 +1,5 @@
 -- deployment-mode: rolling
+-- online-safety-exception: nonconcurrent-index: billing_card_verifications holds one row per organization with a verified card, and the policy below takes the same short lock.
 -- The signup rules run in the service (docs/signup-abuse-protection.md, "Where
 -- the rules run"): network velocity, denied network and email clusters move
 -- from SQL to packages/db/src/signup-rules.ts, and the mail domain lists to
@@ -23,6 +24,9 @@
 --    therefore decide as before. The next release but one removes them.
 -- 4. The setup trigger takes the class of the owner's mail domain from the
 --    service when it hands one over for exactly that domain.
+-- 5. A card that is recorded on a denied organization clears no hold (2161),
+--    whoever adds it. This is in the routine that clears, not in the service,
+--    so it also holds for the previous release and before the grant below.
 --
 -- Both definers are withheld from the runtime roles (the previous release would
 -- refuse to start with a definer it does not know). Until a later release
@@ -477,6 +481,26 @@ BEGIN
   END IF;']
   ]);
 END $eligibility$;
+
+-- A denied organization's card clears nothing elsewhere. Only the owner reads
+-- cards across organizations, inside the read capability the routine opens.
+CREATE INDEX billing_card_verifications_fingerprint
+  ON billing_card_verifications (provider, fingerprint);
+DO $denied_card$
+BEGIN
+  EXECUTE format('CREATE POLICY denied_card_read ON billing_card_verifications FOR SELECT TO %I '
+    'USING ((SELECT opengeni_private.lifecycle_backfill_read_active()))', current_user);
+END $denied_card$;
+SELECT pg_temp.edit_signup_routine('opengeni_private.clear_promotion_hold_with_card(uuid)'::regprocedure, ARRAY[
+  ['      INTO barred;',
+   '      INTO barred;
+    -- Nor does a card that is recorded on a denied organization, for anyone.
+    barred := barred OR EXISTS (
+      SELECT 1 FROM billing_card_verifications same
+      JOIN promotion_decisions decided ON decided.account_id = same.account_id
+      WHERE same.provider = card.provider AND same.fingerprint = card.fingerprint
+        AND same.account_id <> p_account_id AND decided.decision = ''denied'');']
+]);
 
 -- Pin the search paths and keep the new routines owner-only, as 1740.
 DO $install$

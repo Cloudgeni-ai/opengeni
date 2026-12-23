@@ -460,6 +460,31 @@ test("a card verified for another organization doesn't lift the request of a wai
   });
 }, 180_000);
 
+test("a card recorded on a denied organization clears nothing, whoever adds it", async () => {
+  if (!shared) return;
+  const denied = await owner(network());
+  const print = fingerprint();
+  await card(denied, print);
+  await decide(denied, "denied");
+  // Nobody in these organizations has anything to do with the denied one.
+  const [first, second] = await burst();
+  await card(first, print);
+  expect(await freePlanCreditEligible(client!.db, first.accountId)).toBe(false);
+  expect(await decision(first)).toMatchObject(ASKED);
+  // A card of their own does, and so does the first one once the denial is lifted.
+  await card(second);
+  expect(await decision(second)).toMatchObject(CLEARED);
+  await decide(denied, "eligible");
+  expect(await freePlanCreditEligible(client!.db, first.accountId)).toBe(true);
+  expect(await decision(first)).toMatchObject(CLEARED);
+  // The app role still can't read another organization's card.
+  const cards = await client!.db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('opengeni.account_id', ${first.accountId}, true)`);
+    return await tx.execute(sql`select account_id::text as id from billing_card_verifications`);
+  });
+  expect([...(cards as unknown as { id: string }[])]).toEqual([{ id: first.accountId }]);
+}, 180_000);
+
 test("an unanswered request counts for the denied-network rule as a hold did, a cleared one doesn't", async () => {
   if (!shared) return;
   await configure({ deniedNetworkMode: "enforce" });

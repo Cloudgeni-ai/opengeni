@@ -695,6 +695,12 @@ asks for a card instead of leaving the person to wait for a review:
 - It doesn't clear while the person who verified the card, or an owner of the
   organization, owns or administers another one that is denied or that an
   operator holds.
+- A card that is recorded on a denied organization clears nothing, whoever adds
+  it (migration 2163).
+- Known limits: a past owner of a denied organization isn't recognized, because
+  only current memberships are compared, and neither is a card the denied
+  organization has since replaced. Each try still costs a card, since one card
+  clears one organization.
 - Farm signals are looked at right before clearing, not only every six hours.
 - After that only farm signals hold the organization again.
 
