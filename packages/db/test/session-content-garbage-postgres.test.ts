@@ -1699,6 +1699,16 @@ describe("session content garbage under the content lock", () => {
     }
   });
 
+  test("the delete is planned for each call's lists, not once for the connection", async () => {
+    if (!shared) return;
+    // A plan kept after five calls doesn't know the lists, so it compares each
+    // row with them entry by entry. That costs time, not blocks.
+    const [row] = await shared.admin<{ settings: string[] }[]>`
+      select proconfig as settings from pg_proc
+      where oid = 'opengeni_private.delete_session_content_garbage_v3(uuid,uuid,timestamptz,text[],tid[],text[],text[])'::regprocedure`;
+    expect(row!.settings).toContain("plan_cache_mode=force_custom_plan");
+  });
+
   test("a write transaction left open elsewhere adds nothing to the pass", async () => {
     if (!shared) return;
     /** A session whose 30 attempts each stored a catalog of 300 tools, with stale chunks. */

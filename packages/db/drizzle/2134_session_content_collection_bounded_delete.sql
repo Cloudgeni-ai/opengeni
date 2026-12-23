@@ -30,7 +30,9 @@
 -- checking workspace, session, age and that the row still holds the digest
 -- chosen there. It reads the candidates' rows, or at worst the session's blobs
 -- once (or the table, where that is estimated to cost less), never once per
--- candidate.
+-- candidate. Its plan is made for the lists of each call: a plan kept for
+-- later calls on the connection would compare every row it reads with the lists
+-- one entry at a time, seconds for a large session.
 --
 -- What is deleted does not change: the candidates are the same, a candidate is
 -- deleted only when its row still has the digest, session, workspace and age
@@ -157,6 +159,7 @@ BEGIN
     LANGUAGE plpgsql
     VOLATILE
     SET search_path = pg_catalog, %1$I, pg_temp
+    SET plan_cache_mode TO 'force_custom_plan'
     AS $body$
     DECLARE
       v_named jsonb;
