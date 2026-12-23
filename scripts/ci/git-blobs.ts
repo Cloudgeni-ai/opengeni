@@ -8,10 +8,10 @@ import { execFileSync } from "node:child_process";
  * contents asks for them here first: one bulk request, tried again on failure.
  * In a full clone nothing is missing, so nothing is fetched.
  */
-const FETCH_ATTEMPTS = 3;
-// A whole release takes well under this. One stalled attempt and its retry
-// must still fit the callers' own 60 s test limits.
-const FETCH_TIMEOUT_MS = 20_000;
+// Each attempt gets longer: a stalled first one leaves time for a retry inside
+// the callers' own 60 s test limits, and a slow link still finishes a whole
+// release (about 25 MB) on a later one. A killed attempt keeps nothing.
+const FETCH_TIMEOUTS_MS = [20_000, 40_000, 60_000];
 const MAX_BUFFER = 256 * 1024 * 1024;
 const SUBMODULE_MODE = "160000";
 const NO_OBJECT = /^0+$/;
@@ -44,7 +44,8 @@ export function missingBlobs(root: string, ids: Iterable<string>): string[] {
 export function ensureBlobs(root: string, ids: Iterable<string>): void {
   let missing = missingBlobs(root, ids);
   let failure: unknown;
-  for (let attempt = 1; missing.length > 0 && attempt <= FETCH_ATTEMPTS; attempt += 1) {
+  for (const timeout of FETCH_TIMEOUTS_MS) {
+    if (missing.length === 0) break;
     try {
       execFileSync(
         "git",
@@ -66,7 +67,7 @@ export function ensureBlobs(root: string, ids: Iterable<string>): void {
           encoding: "utf8",
           input: `${missing.join("\n")}\n`,
           stdio: ["pipe", "ignore", "pipe"],
-          timeout: FETCH_TIMEOUT_MS,
+          timeout,
         },
       );
     } catch (error) {
