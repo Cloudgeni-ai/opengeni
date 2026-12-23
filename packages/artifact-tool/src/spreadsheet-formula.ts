@@ -899,7 +899,7 @@ function text(value: Scalar, budget: FormulaEvaluationBudget): string {
   return boundedText(result, budget.limits.maxResultStringChars);
 }
 
-function characters(value: Evaluated | undefined, budget: FormulaEvaluationBudget): string[] {
+function textCharacters(value: Evaluated | undefined, budget: FormulaEvaluationBudget): string[] {
   return Array.from(text(scalar(value ?? null), budget));
 }
 
@@ -1033,15 +1033,15 @@ function callFunction(name: string, args: Evaluated[], budget: FormulaEvaluation
         .trim()
         .replace(/\s+/g, " ");
     case "LEFT":
-      return characters(args[0], budget)
+      return textCharacters(args[0], budget)
         .slice(0, characterCount(args[1] ?? 1))
         .join("");
     case "RIGHT": {
-      const source = characters(args[0], budget);
+      const source = textCharacters(args[0], budget);
       return source.slice(Math.max(0, source.length - characterCount(args[1] ?? 1))).join("");
     }
     case "MID": {
-      const source = characters(args[0], budget);
+      const source = textCharacters(args[0], budget);
       const start = integer(args[1] ?? 1) - 1;
       const count = characterCount(args[2] ?? 0);
       if (start < 0) throw new FormulaFault("#VALUE!");
