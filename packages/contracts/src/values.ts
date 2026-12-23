@@ -142,13 +142,12 @@ export function startOfUtcMonth(): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }
 
+/** Whether the value is a string that `isUuid` accepts. */
 export function isUuidString(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)
-  );
+  return typeof value === "string" && isUuid(value);
 }
 
+/** Whether the error says that its operation was aborted. */
 export function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
@@ -160,6 +159,7 @@ export function uniqueStringList(value: unknown): string[] {
     : [];
 }
 
+/** Whether PostgreSQL can store the text: no NUL and no lone surrogate. */
 export function isStorableText(value: string): boolean {
   if (value.includes("\0")) return false;
   for (let index = 0; index < value.length; index += 1) {
@@ -190,6 +190,7 @@ export function stableJson(value: unknown): string {
   return JSON.stringify(sortJson(value));
 }
 
+/** The value with the keys of every object in it sorted by locale order. */
 export function sortJson(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(sortJson);
@@ -237,6 +238,7 @@ export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+/** Like `sortJson`, without the keys whose value is undefined. */
 export function canonicalJsonValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalJsonValue);
   if (!value || typeof value !== "object") return value;
@@ -248,12 +250,14 @@ export function canonicalJsonValue(value: unknown): unknown {
   );
 }
 
+/** An object literal or one without a prototype; no array and no class instance. */
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
 
+/** The URL without its fragment and trailing slashes, or the trimmed text when it isn't a URL. */
 export function canonicalResourceUrl(value: string): string {
   try {
     const url = new URL(value);
@@ -265,23 +269,28 @@ export function canonicalResourceUrl(value: string): string {
   }
 }
 
+/** The number with the noun that fits it: `1 file`, `2 files`. */
 export function counted(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** The error's numeric `status`, or null. */
 export function errorStatus(error: unknown): number | null {
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status === "number" ? status : null;
 }
 
+/** The text as a regular expression that matches exactly it. */
 export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
+/** The bytes in lowercase hexadecimal. */
 export function bytesToHexText(bytes: Uint8Array): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** The URL's host without `www.`, or the text when it isn't a URL. */
 export function urlHostLabel(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, "");
@@ -295,14 +304,17 @@ export function isPrefixedDigest(value: unknown): value is string {
   return typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value);
 }
 
+/** Whether the UTF-16 code unit is the first half of a surrogate pair. */
 export function isHighSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdbff;
 }
 
+/** Whether the UTF-16 code unit is the second half of a surrogate pair. */
 export function isLowSurrogate(codeUnit: number): boolean {
   return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
 }
 
+/** Whether the error says that nobody knows if its request took effect. */
 export function isOutcomeUnknownError(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -311,10 +323,12 @@ export function isOutcomeUnknownError(error: unknown): boolean {
   );
 }
 
+/** Whether the byte continues a character in UTF-8. */
 export function isUtf8ContinuationByte(value: number): boolean {
   return (value & 0xc0) === 0x80;
 }
 
+/** The names as English text: `a, b and c`. */
 export function joinNames(names: readonly string[]): string {
   if (names.length <= 1) return names[0] ?? "";
   return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
@@ -325,14 +339,17 @@ export function mediaTypeEssence(contentType: string): string {
   return (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
 }
 
+/** Whether the value is a safe integer of zero or more. */
 export function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+/** The text with a full stop when it has no closing punctuation. */
 export function asSentence(text: string): string {
   return /[.!?]$/u.test(text) ? text : `${text}.`;
 }
 
+/** Seven characters that tell texts apart in names; not a cryptographic hash. */
 export function shortTextHash(value: string): string {
   let hash = 0x811c9dc5;
   for (let index = 0; index < value.length; index += 1) {
@@ -359,10 +376,12 @@ export function trimmedStringOrNull(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
+/** The form of a key that decides whether two keys are the same, with a hyphen for white space. */
 export function normalizeStableKey(value: string): string {
   return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, "-").replace(/-+/g, "-");
 }
 
+/** The promise's result, or an error when it takes longer than `timeoutMs`. */
 export async function withReadinessTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
