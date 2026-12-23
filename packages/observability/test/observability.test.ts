@@ -10,6 +10,7 @@ import {
   interactionInterventionMetricObserver,
   interactionOperationMetricObserver,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
   parseHeaders,
   recordTenancyCompatibilityLaneUse,
   sandboxOperationMetricObserver,
@@ -1033,6 +1034,29 @@ describe("observability", () => {
       origin: "observability",
     });
     expect(observed[0]).not.toContain("must remain private");
+  });
+
+  test("names a startup dependency that has not answered yet", () => {
+    const observed: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (message?: unknown) => observed.push(String(message));
+    try {
+      const obs = createObservability(
+        { ...settings, observabilityStructuredLogs: true },
+        { component: "worker" },
+      );
+      logStartupDependencyWaiting(obs, { label: "NATS", waitedMs: 15_004 });
+      logStartupDependencyWaiting(obs, { label: "nats://user:secret@host", waitedMs: 15_004 });
+    } finally {
+      console.warn = originalWarn;
+    }
+    expect(JSON.parse(observed[0]!)).toMatchObject({
+      dependency: "NATS",
+      errorClass: "StartupDependencyError",
+      errorCode: "startup_dependency_waiting",
+    });
+    expect(observed[0]).toContain("NATS has not answered for 15s; still waiting");
+    expect(observed[1]).not.toContain("secret");
   });
 
   test("public structured logs omit identifiers and arbitrary source fields", () => {

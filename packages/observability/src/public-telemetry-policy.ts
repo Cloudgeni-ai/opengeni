@@ -552,6 +552,7 @@ export const PUBLIC_TELEMETRY_ERROR_CODES = new Set([
   "session_workflow_wake_failed",
   "snapshot_operation_failed",
   "startup_dependency_retry",
+  "startup_dependency_waiting",
   "temporal_sdk_failure_logged",
   "tool_list_too_large",
   "tool_result_too_large",

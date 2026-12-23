@@ -42,3 +42,22 @@ export function logStartupDependencyRetry(
     },
   );
 }
+
+export type StartupDependencyWaitingEvent = { label: string; waitedMs: number };
+
+/** A dependency that has neither answered nor failed yet, so no retry line is coming. */
+export function logStartupDependencyWaiting(
+  observability: Observability,
+  event: StartupDependencyWaitingEvent,
+): void {
+  const dependency = PUBLIC_STARTUP_DEPENDENCIES.has(event.label) ? event.label : "Dependency";
+  observability.warn(
+    `Startup dependency ${dependency} has not answered for ${Math.round(event.waitedMs / 1000)}s; still waiting. Check that it is running and that its address and credentials are right`,
+    {
+      dependency,
+      errorClass: "StartupDependencyError",
+      errorCode: "startup_dependency_waiting",
+      origin: "observability",
+    },
+  );
+}
