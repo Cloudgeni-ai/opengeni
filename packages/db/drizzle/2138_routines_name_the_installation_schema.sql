@@ -28,7 +28,7 @@ BEGIN
   IF pg_catalog.array_length(pg_catalog.string_to_array(definition, named), 1)
     IS DISTINCT FROM 2
   THEN
-    RAISE EXCEPTION '% does not read the workspaces table where 2135 expects it', routine;
+    RAISE EXCEPTION '% does not read the workspaces table where 2138 expects it', routine;
   END IF;
   EXECUTE pg_catalog.replace(
     definition,
