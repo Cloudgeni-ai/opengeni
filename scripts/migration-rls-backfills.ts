@@ -54,9 +54,9 @@ const REVIEWED_ROUTINE_SOURCE_PATCH_SHA256 = new Set([
   // 2113 statement 3: replace anchored text in the event-sequence routines read
   // from pg_get_functiondef; each anchor quotes the routine's old writes.
   "56bf626eefc3b2f2c5adf1a90c157adcc3e124bcbea89cfff8e319642ba34a47",
-  // 2150 statement 3: replace the statement that settles a chat after its turns
+  // 2170 statement 3: replace the statement that settles a chat after its turns
   // were cancelled, in the two membership routines read from pg_get_functiondef.
-  "55ac8f0e8fc46db824dd175eb7ed1ecf73effe86be354610fe407202fd159c2f",
+  "b8034ee3b4d4a97cd1ae47f14c69664ee2880d42ae99238fcf4319cfede5a78e",
 ]);
 
 export type BackfillFinding = {

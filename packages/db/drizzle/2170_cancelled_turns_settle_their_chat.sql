@@ -86,7 +86,7 @@ $old$, $new$            queue_head_position = COALESCE((
                 AND cancelled.session_id = affected.id
                 AND cancelled.id = ANY(cancelled_turn_ids)
             );
-          -- 2150: a chat that lost a turn and has no active one follows what is left.
+          -- 2170: a chat that lost a turn and has no active one follows what is left.
           WITH settled AS (
             UPDATE sessions affected
             SET status = remaining.status
@@ -191,7 +191,7 @@ $old$, $new$    queue_head_position = COALESCE((
         AND cancelled.session_id = affected.id
         AND cancelled.id = ANY(cancelled_turn_ids)
     );
-  -- 2150: a chat that lost a turn and has no active one follows what is left.
+  -- 2170: a chat that lost a turn and has no active one follows what is left.
   WITH settled AS (
     UPDATE sessions affected
     SET status = remaining.status

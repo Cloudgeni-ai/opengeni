@@ -1864,7 +1864,7 @@ also on the bounded idle timer. A buffered or replayed event therefore fails
 closed after suspension or offboarding instead of retaining the grant captured
 when the HTTP request began.
 A chat that lost a turn this way and has no active one is `queued` while
-somebody else's turn waits there, else `idle` (migration 2150), and records
+somebody else's turn waits there, else `idle` (migration 2170), and records
 `session.status.changed` when that is a change. Offboarding and removal from a
 workspace do the same.
 Reactivation restores only active organization and personal-workspace access,
