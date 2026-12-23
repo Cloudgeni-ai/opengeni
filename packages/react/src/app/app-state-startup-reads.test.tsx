@@ -7,6 +7,7 @@ import { actRun, flush, registerDom, renderHook } from "../../test/render-hook";
 import { createSlackLinkPrepareController } from "./app-state/slack-link";
 import { useAppState } from "./app-state";
 import { type AppStateHost } from "./app-state/types";
+import { ApiError } from "./lib/app-api";
 import { configurePageAppHost } from "./lib/app-host";
 import { browserPage, type NavigationHost } from "./lib/navigation";
 
@@ -158,22 +159,31 @@ describe("reading the sign-in while the app starts", () => {
     }
   });
 
-  test("reads the session again when the early read failed in passing", async () => {
-    const fixture = host({
-      expected: () => true,
-      readSession: async (read) => {
-        if (read === 1) throw new TypeError("Failed to fetch");
-        return signedIn;
-      },
-    });
-    const rendered = await start(fixture);
-    try {
-      await fixture.answerConfig();
-      for (let i = 0; i < 300 && !rendered.result.current.appContext; i++) await flush(10);
-      await untilOpen(rendered);
-      expect(fixture.sessionReads()).toBe(2);
-    } finally {
-      await rendered.unmount();
+  test("reads the session again at once when the early read failed", async () => {
+    // A server error would otherwise count as signed out, and a network error
+    // would wait for the reconnect delay.
+    for (const failure of [
+      new ApiError(500, "Internal error"),
+      new ApiError(429, "Too many requests"),
+      new TypeError("Failed to fetch"),
+    ]) {
+      const fixture = host({
+        expected: () => true,
+        readSession: async (read) => {
+          if (read === 1) throw failure;
+          return signedIn;
+        },
+      });
+      const rendered = await start(fixture);
+      try {
+        expect(fixture.sessionReads()).toBe(1);
+        await fixture.answerConfig();
+        expect(fixture.sessionReads()).toBe(2);
+        await untilOpen(rendered);
+        expect(fixture.sessionReads()).toBe(2);
+      } finally {
+        await rendered.unmount();
+      }
     }
   });
 

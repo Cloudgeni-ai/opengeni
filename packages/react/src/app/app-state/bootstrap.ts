@@ -221,7 +221,9 @@ export function useAppBootstrap({
     const readSession = () => {
       const started = earlySession;
       earlySession = null;
-      return started ?? fetchAuthSession();
+      // A failure from before the configuration answered may be long over, and
+      // a server error would read as signed out: ask again at once.
+      return started ? started.catch(() => fetchAuthSession()) : fetchAuthSession();
     };
     // During an update the session read fails transiently. That is not
     // "signed out": keep waiting calmly and continue when the API answers.

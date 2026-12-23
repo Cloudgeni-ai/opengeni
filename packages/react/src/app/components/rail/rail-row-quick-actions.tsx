@@ -1,7 +1,8 @@
 import { ArchiveIcon, PinIcon } from "lucide-react";
-import { memo, type ReactNode, useCallback, useRef } from "react";
+import { memo, type ReactNode } from "react";
 import { Button } from "../../../ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../ui/tooltip";
+import { useLatestCallback } from "../../app-context";
 
 /**
  * Where a sidebar row's quick actions sit: over the row's last metadata slots
@@ -39,10 +40,7 @@ export function RailRowQuickAction({
 } & QuickActionData) {
   // Rows re-render whenever the list or the open chat changes, and the tooltip
   // is most of a row. The button keeps still and calls the newest action.
-  const latest = useRef(onActivate);
-  latest.current = onActivate;
-  const activate = useCallback(() => latest.current(), []);
-  return <QuickActionButton {...button} onActivate={activate} />;
+  return <QuickActionButton {...button} onActivate={useLatestCallback(onActivate)} />;
 }
 
 const QuickActionButton = /* @__PURE__ */ memo(function QuickActionButton({

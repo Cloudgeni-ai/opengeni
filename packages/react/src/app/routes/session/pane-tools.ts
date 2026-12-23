@@ -7,7 +7,7 @@ import {
   sessionAdmissionReason,
   sessionAdmissionShowsMachineAccess,
 } from "../../../session-admission-model";
-import type { AppContextValue } from "../../app-context";
+import { type AppContextValue, useLatestCallback } from "../../app-context";
 import type { ChatSendContext } from "../../components/capabilities/session-github-repositories";
 import { useConnectionAccounts } from "../../components/capabilities/use-connection-accounts";
 import type { SessionToolSelection } from "../../components/pickers";
@@ -181,12 +181,10 @@ export function usePaneTools({
   const stableSessionResources = useMemo(() => props.session.resources, [sessionResourcesKey]);
   // Every message's renderer holds this, so it stays the same function and
   // calls the newest reads; a new one would redraw the whole conversation.
-  const afterSetupReads = useRef({ reload: props.onReloadSession, accounts: connectionAccounts });
-  afterSetupReads.current = { reload: props.onReloadSession, accounts: connectionAccounts };
-  const afterConnectionSetup = useCallback(async () => {
-    await afterSetupReads.current.reload();
-    await afterSetupReads.current.accounts.refresh();
-  }, []);
+  const afterConnectionSetup = useLatestCallback(async () => {
+    await props.onReloadSession();
+    await connectionAccounts.refresh();
+  });
 
   return {
     attachments,
