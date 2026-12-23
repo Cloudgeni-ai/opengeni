@@ -115,7 +115,31 @@ describe("deferring a signed-out email request", () => {
     expect(replays[0]!.headers.get("cookie")).toBeNull();
     expect(replays[0]!.headers.get("authorization")).toBeNull();
     expect(replays[0]!.headers.get("x-forwarded-host")).toBe("app.opengeni.test");
+    // The request URL's host and scheme travel with it for the links.
+    expect(replays[0]!.headers.get("host")).toBe("opengeni.test");
+    expect(replays[0]!.headers.get("x-forwarded-proto")).toBe("http");
     expect(counters).toEqual([{ endpoint: "request_password_reset", outcome: "completed" }]);
+  });
+
+  test("the replay keeps a host and scheme the request's headers already name", async () => {
+    const { handler } = handlerDeferring(
+      "/send-verification-email",
+      { email: "person@people.opengeni.ai" },
+      200,
+      { host: "app.opengeni.test", "x-forwarded-proto": "https" },
+    );
+    const replays: ManagedAuthDeferredEmailRequest[] = [];
+    await handleManagedAuthRequest(
+      new Request("http://10.0.0.5:8000/v1/auth/send-verification-email", { method: "POST" }),
+      handler,
+      async (deferred) => {
+        replays.push(deferred);
+      },
+    );
+    await settleDeferredManagedAuthEmails();
+    expect(replays.map((replay) => Object.fromEntries(replay.headers))).toEqual([
+      { host: "app.opengeni.test", "x-forwarded-proto": "https" },
+    ]);
   });
 
   test("the stand-in address can't belong to an account or receive mail", () => {

@@ -155,9 +155,38 @@ export async function handleManagedAuthRequest(
   const scope: DeferredEmailScope = { kind: "request", deferred: null };
   const response = await scopes.run(scope, () => handler(request));
   if (scope.deferred && response.status === 200) {
-    startDeferredManagedAuthEmail(scope.deferred, replay, observability);
+    startDeferredManagedAuthEmail(
+      withRequestOrigin(scope.deferred, request),
+      replay,
+      observability,
+    );
   }
   return response;
+}
+
+/**
+ * Replayed with headers only, Better Auth takes the host and scheme of the
+ * links it sends from them, where the request also had its own URL. Keep
+ * what that URL gave it, so the links stay the same.
+ */
+function withRequestOrigin(
+  deferred: ManagedAuthDeferredEmailRequest,
+  request: Request,
+): ManagedAuthDeferredEmailRequest {
+  let url: URL;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return deferred;
+  }
+  if (!deferred.headers.has("host") && url.host) deferred.headers.set("host", url.host);
+  if (
+    !deferred.headers.has("x-forwarded-proto") &&
+    (url.protocol === "http:" || url.protocol === "https:")
+  ) {
+    deferred.headers.set("x-forwarded-proto", url.protocol.slice(0, -1));
+  }
+  return deferred;
 }
 
 function startDeferredManagedAuthEmail(

@@ -44,10 +44,7 @@ afterEach(async () => {
 });
 
 const SECRET = "managed-auth-email-timing-test-secret-32-bytes!";
-const SENT: ManagedEmailDeliveryResult = {
-  status: "sent",
-  providerMessageId: null,
-};
+const SENT: ManagedEmailDeliveryResult = { status: "sent", providerMessageId: null };
 
 const attempts: ManagedEmailMessage[] = [];
 let answer: ManagedEmailDeliveryResult | "throw" = SENT;
@@ -124,11 +121,7 @@ function harness() {
       {
         method: "POST",
         headers: requestHeaders(),
-        body: JSON.stringify({
-          name: "Person",
-          email,
-          password: "a-long-unique-pass-1234",
-        }),
+        body: JSON.stringify({ name: "Person", email, password: "a-long-unique-pass-1234" }),
       },
       fromNewClient(),
     );
@@ -156,7 +149,7 @@ function harness() {
     );
     return { response, body: await response.text() };
   };
-  return { accounts, post };
+  return { auth, accounts, post };
 }
 
 const ESCAPE_MS = 10_000;
@@ -347,5 +340,28 @@ test("the stand-in lookup of a deferred reset logs no missing account", async ()
     expect(logged()).toHaveLength(1);
   } finally {
     warn.mockRestore();
+  }
+}, 60_000);
+
+test("a signed-out resend reaches Better Auth in the background only for an unverified account", async () => {
+  if (!shared) return;
+  const { auth, accounts, post } = harness();
+  const addresses = await accounts();
+  // Better Auth holds a signed-out resend to 500 ms whatever happens, which in
+  // the background would only keep an in-flight place taken.
+  const replayed = spyOn(auth.api, "sendVerificationEmail");
+  try {
+    for (const kind of ["verified", "missing", "unverified"] as const) {
+      const answered = await post("/v1/auth/send-verification-email", {
+        email: addresses[kind],
+      });
+      expect({ kind, status: answered.response.status }).toEqual({ kind, status: 200 });
+    }
+    await settleDeferredManagedAuthEmails();
+    expect(
+      replayed.mock.calls.map(([input]) => (input as { body: { email: string } }).body.email),
+    ).toEqual([addresses.unverified]);
+  } finally {
+    replayed.mockRestore();
   }
 }, 60_000);

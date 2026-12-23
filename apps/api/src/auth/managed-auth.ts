@@ -1400,16 +1400,26 @@ export function createManagedAuth(
     handleManagedAuthRequest(
       request,
       handleRequest,
-      (deferred) =>
-        deferred.path === "/request-password-reset"
-          ? auth.api.requestPasswordReset({
-              body: deferred.body as { email: string; redirectTo?: string },
-              headers: deferred.headers,
-            })
-          : auth.api.sendVerificationEmail({
-              body: deferred.body as { email: string; callbackURL?: string },
-              headers: deferred.headers,
-            }),
+      async (deferred) => {
+        if (deferred.path === "/request-password-reset") {
+          return await auth.api.requestPasswordReset({
+            body: deferred.body as { email: string; redirectTo?: string },
+            headers: deferred.headers,
+          });
+        }
+        // Signed out, Better Auth holds every resend to 500 ms. Nobody waits
+        // for the replay, so an address with nothing to send ends here
+        // instead of holding an in-flight place for that time.
+        const context = await auth.$context;
+        const found = await context.internalAdapter.findUserByEmail(
+          (deferred.body as { email: string }).email,
+        );
+        if (!found || found.user.emailVerified) return;
+        return await auth.api.sendVerificationEmail({
+          body: deferred.body as { email: string; callbackURL?: string },
+          headers: deferred.headers,
+        });
+      },
       options.observability,
     );
   return auth;
