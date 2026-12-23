@@ -12,15 +12,24 @@
 //! memory relief does (ADR 30): one that fits only with it books its room,
 //! relief frees what it needs, least recently used first across every
 //! kind, and the readings after decide it.
+//!
+//! So does the room a running checkpoint books besides its sandbox's own
+//! (see [`Sandbox::checkpoint_need`]): when copies and caches do not cover
+//! what is short, checkpoints give way, the newest first, which lost the
+//! least work. One that gave way is due still and starts again once its
+//! room is free. Only one that starves, overdue by as long as it may take
+//! to come due at all ([`Sandbox::starves`]), keeps room: its own, one
+//! sandbox at a time, and from new sandboxes alone, which another host can
+//! take; a wake still has it give way ([`Host::kept_checkpoint`]).
 
 use core::fmt;
 
 use super::{Action, Input, Size};
 use super::{CreateRoom, Host};
-use crate::ids::{CacheId, SandboxId};
+use crate::ids::{CacheId, OpId, SandboxId};
 use crate::level::{Level, Step};
 use crate::policy::SleepPolicy;
-use crate::sandbox::Sandbox;
+use crate::sandbox::{GaveWay, InFlight, Sandbox};
 use crate::time::At;
 
 /// Inodes one save may create at most: a generation's few files, its
@@ -210,6 +219,34 @@ impl DiskRoom {
     }
 }
 
+/// What asks for local disk, which decides what gives way for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asker {
+    /// A new sandbox, with the image it is copied from: another host can
+    /// take it, so it leaves the room a starving checkpoint keeps.
+    Create,
+    /// A wake, or anything else only this host can do now: every
+    /// checkpoint gives way for it.
+    Wake,
+}
+
+/// Local disk that work waits for; see [`crate::Input::Wants`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Want {
+    pub(super) disk: DiskSpace,
+    pub(super) create: bool,
+}
+
+/// A running checkpoint that can give way.
+#[derive(Clone, Copy, Debug)]
+struct Yielding {
+    /// Its step: a later one started later.
+    op: OpId,
+    sandbox: SandboxId,
+    /// What its end frees.
+    frees: DiskSpace,
+}
+
 /// Something the host keeps on local disk only to go faster; see
 /// [`crate::Input::Cache`].
 #[derive(Clone, Copy, Debug)]
@@ -288,6 +325,15 @@ impl Sandbox {
         self.booking(true).saturating_sub(self.booking(false))
     }
 
+    /// What ending its running checkpoint frees: what it books besides,
+    /// and what the clone holds alone by now, as far as told (see
+    /// [`crate::Input::LocalCopy`]). `None` without one.
+    fn checkpoint_frees(&self) -> Option<DiskSpace> {
+        self.in_flight
+            .filter(|flight| flight.step == Step::Checkpoint)
+            .map(|_| self.checkpoint_need().add(self.local_disk.copy))
+    }
+
     /// [`Self::disk_booking`], with a step that books the whole disk
     /// running or not.
     fn booking(&self, whole_disk: bool) -> DiskSpace {
@@ -352,7 +398,7 @@ impl Host {
             .writes
             .values()
             .chain(self.removed_disk.values())
-            .chain(self.wants.values())
+            .chain(self.wants.values().map(|want| &want.disk))
             .fold(booked, |sum, disk| sum.add(*disk));
         let booked = self
             .creating
@@ -584,17 +630,17 @@ impl Host {
     }
 
     /// Whether work named `key` that may write `disk` to local disk, such
-    /// as the fetch of an image a create needs, fits next to every wake
+    /// as a disk made longer where it is, fits next to every wake
     /// already queued, as [`Self::create_room`] decides for a create: what
     /// `key` waits for already ([`crate::Input::Wants`]) counts as free for
     /// it. Fits on a host that books no disk.
     #[must_use]
     pub fn disk_room_for(&self, now: At, key: SandboxId, disk: DiskSpace) -> CreateRoom {
-        let Some((mut room, relief)) = self.queued_disk_room(now) else {
+        let Some((mut room, relief)) = self.queued_disk_room(now, Asker::Wake) else {
             return CreateRoom::Fits;
         };
         if let Some(wanted) = self.wants.get(&key) {
-            room.give_back(*wanted);
+            room.give_back(wanted.disk);
         }
         match room.take(disk) {
             Ok(()) => CreateRoom::Fits,
@@ -609,15 +655,27 @@ impl Host {
     /// queued for memory has booked its disk, each that fits now or once
     /// relief is in, with that relief: what bookings that ended since the
     /// last reading stood for, and what disk relief frees ([`Self::disk_relief`]).
-    /// A queued wake short even so is refused, so it takes nothing.
-    /// `None` without a disk policy.
-    pub(super) fn queued_disk_room(&self, now: At) -> Option<(DiskRoom, DiskSpace)> {
+    /// A queued wake short even so is refused, so it takes nothing. For a
+    /// create, without the room a starving checkpoint keeps (see
+    /// [`Self::kept_checkpoint`]). `None` without a disk policy.
+    pub(super) fn queued_disk_room(&self, now: At, asker: Asker) -> Option<(DiskRoom, DiskSpace)> {
         let mut room = self.disk_room()?;
-        let relief = self.disk_spent.add(self.disk_relief(now));
+        let relief = self.disk_spent.add(self.disk_relief(now, Asker::Wake));
         for slot in self.queued_wakes() {
             room.book(slot.disk_need(), relief);
         }
-        Some((room, relief))
+        if asker == Asker::Wake {
+            return Some((room, relief));
+        }
+        if let Some(slot) = self
+            .kept_checkpoint(now)
+            .and_then(|kept| self.sandboxes.get(&kept))
+            // One that runs books its room itself.
+            .filter(|slot| slot.in_flight.is_none_or(InFlight::yields))
+        {
+            room.charge(slot.checkpoint_need());
+        }
+        Some((room, self.disk_spent.add(self.disk_relief(now, asker))))
     }
 
     /// Bytes beyond [`DiskCapacity::free`] that a new sandbox could book
@@ -629,29 +687,48 @@ impl Host {
     /// Placement counts it as free.
     #[must_use]
     pub fn reclaimable_disk(&self, now: At) -> u64 {
-        let Some((room, _)) = self.queued_disk_room(now) else {
+        let (Some((free, _)), Some((room, _))) = (
+            self.queued_disk_room(now, Asker::Wake),
+            self.queued_disk_room(now, Asker::Create),
+        ) else {
             return 0;
         };
-        let relief = i128::from(self.disk_relief(now).bytes);
-        u64::try_from((room.bytes + relief).max(0) - room.bytes.max(0)).unwrap_or(0)
+        let relief = i128::from(self.disk_relief(now, Asker::Create).bytes);
+        u64::try_from((room.bytes + relief).max(0) - free.bytes.max(0)).unwrap_or(0)
     }
 
     /// What disk relief frees without losing anything: what relief under
     /// way frees (see [`Self::disk_coming`]) and what more it could.
     /// That is the local copies of idle sandboxes whose copy object
-    /// storage holds (see [`gives_up_copy`]) as measured, and the caches
-    /// nothing uses. A copy not measured, or only saved locally, counts
-    /// for nothing.
-    pub(super) fn disk_relief(&self, now: At) -> DiskSpace {
+    /// storage holds (see [`gives_up_copy`]) as measured, the caches
+    /// nothing uses, and what the running checkpoints that give way for
+    /// `asker` book besides. A copy not measured, or only saved locally,
+    /// counts for nothing.
+    pub(super) fn disk_relief(&self, now: At, asker: Asker) -> DiskSpace {
         if self.policy.disk.is_none() {
             return DiskSpace::default();
         }
+        let kept = match asker {
+            Asker::Create => self.kept_checkpoint(now),
+            Asker::Wake => None,
+        };
+        self.yielding_checkpoints()
+            .filter(|checkpoint| Some(checkpoint.sandbox) != kept)
+            .fold(self.disk_coming(now), |sum, checkpoint| {
+                sum.add(checkpoint.frees)
+            })
+            .add(self.unused_disk(now))
+    }
+
+    /// What the local copies of idle sandboxes and the caches that disk
+    /// relief may still take hold.
+    fn unused_disk(&self, now: At) -> DiskSpace {
         let rule = self.idle_rule();
         let copies = self
             .sandboxes
             .values()
             .filter(|slot| slot.state.level == Level::Archived && gives_up_copy(slot, now, rule))
-            .fold(self.disk_coming(now), |sum, slot| {
+            .fold(DiskSpace::default(), |sum, slot| {
                 sum.add(slot.local_disk.copy)
             });
         self.caches
@@ -660,7 +737,155 @@ impl Host {
             .fold(copies, |sum, cache| sum.add(cache.disk))
     }
 
-    /// What relief under way frees that no reading shows yet: archived
+    /// The running checkpoints not told to end yet.
+    fn yielding_checkpoints(&self) -> impl Iterator<Item = Yielding> + '_ {
+        self.sandboxes.iter().filter_map(|(id, slot)| {
+            let flight = slot.in_flight.filter(|flight| !flight.yields())?;
+            Some(Yielding {
+                op: flight.op,
+                sandbox: *id,
+                frees: slot.checkpoint_frees()?,
+            })
+        })
+    }
+
+    /// The sandbox whose checkpoint starves (see [`Sandbox::starves`]) and
+    /// waits, runs or just gave way: the longest due of them, so one at a
+    /// time. Its checkpoint's room is kept from new sandboxes until it is
+    /// done. One whose checkpoint would not fit even were nothing else
+    /// booked keeps nothing, since other work ending does not help it.
+    pub(super) fn kept_checkpoint(&self, now: At) -> Option<SandboxId> {
+        let disk = self.disk()?;
+        let whole = disk
+            .available
+            .add(self.disk_spent)
+            .add(self.disk_coming(now))
+            .add(self.unused_disk(now))
+            .saturating_sub(disk.reserve);
+        self.sandboxes
+            .iter()
+            .filter(|(_, slot)| {
+                let checkpoints = slot
+                    .queued
+                    .is_some_and(|(step, _)| step == Step::Checkpoint)
+                    || slot.checkpoint_frees().is_some();
+                checkpoints && slot.starves(now) && {
+                    let alone = slot.booking(true);
+                    alone.saturating_sub(whole).is_empty()
+                }
+            })
+            .filter_map(|(id, slot)| Some((slot.checkpoint_at()?, *id)))
+            .min()
+            .map(|(_, id)| id)
+    }
+
+    /// Has running checkpoints give way for the wakes queued and the work
+    /// that waits for disk relief, where what readings may yet show free,
+    /// relief under way, idle copies and caches do not cover them: the
+    /// newest first, which lost the least work, and as few as cover it. A
+    /// queued wake that not even all of them would let in counts for
+    /// nothing, since it is refused. The one that starves gives way last,
+    /// and never for a create. Returns whether any did.
+    fn yield_checkpoints(&mut self, now: At) -> bool {
+        let mut running: Vec<Yielding> = self.yielding_checkpoints().collect();
+        if running.is_empty() {
+            return false;
+        }
+        let Some(mut room) = self.disk_room() else {
+            return false;
+        };
+        room.give_back(
+            self.disk_spent
+                .add(self.disk_coming(now))
+                .add(self.unused_disk(now)),
+        );
+        let all = running
+            .iter()
+            .fold(DiskSpace::default(), |sum, checkpoint| {
+                sum.add(checkpoint.frees)
+            });
+        let mut wakes = false;
+        for slot in self.queued_wakes() {
+            wakes |= room.book(slot.disk_need(), all);
+        }
+        let creates = self
+            .wants
+            .values()
+            .filter(|want| want.create)
+            .fold(DiskSpace::default(), |sum, want| sum.add(want.disk));
+        wakes |= self.wants.values().any(|want| !want.create);
+        if !wakes && creates.is_empty() {
+            // Nothing waits: what a guest writes during a checkpoint is
+            // still booked for it too, which is no reason to end it.
+            return false;
+        }
+        let mut short = room.shortfall(DiskSpace::default());
+        // What is short for the wakes alone.
+        room.give_back(creates);
+        let mut waking = if wakes {
+            room.shortfall(DiskSpace::default())
+        } else {
+            DiskSpace::default()
+        };
+        let kept = self.kept_checkpoint(now);
+        running.sort_unstable_by_key(|checkpoint| {
+            (
+                Some(checkpoint.sandbox) == kept,
+                core::cmp::Reverse(checkpoint.op),
+            )
+        });
+        let mut changed = false;
+        for checkpoint in running {
+            let needed = if Some(checkpoint.sandbox) == kept {
+                waking
+            } else {
+                short
+            };
+            if needed.is_empty() {
+                continue;
+            }
+            let gave_way = if waking.is_empty() {
+                GaveWay::Create
+            } else {
+                GaveWay::Wake
+            };
+            short = short.saturating_sub(checkpoint.frees);
+            waking = waking.saturating_sub(checkpoint.frees);
+            if let Some(slot) = self.sandboxes.get_mut(&checkpoint.sandbox) {
+                slot.yield_checkpoint(gave_way);
+                changed = true;
+            }
+            self.mark(checkpoint.sandbox);
+        }
+        changed
+    }
+
+    /// Ends a checkpoint that gives way for disk, whether its sandbox is
+    /// used or not, and tells of one that is late.
+    pub(super) fn settle_checkpoint(&mut self, id: SandboxId, now: At, out: &mut Vec<Action>) {
+        let Some(slot) = self.sandboxes.get_mut(&id) else {
+            return;
+        };
+        if let Some(flight) = &mut slot.in_flight
+            && flight.gives_way
+            && !flight.cancel_sent
+        {
+            flight.cancel_sent = true;
+            out.push(Action::Cancel {
+                sandbox: id,
+                op: flight.op,
+            });
+        }
+        if let Some(notice) = slot.checkpoint_late(now) {
+            out.push(Action::Notify {
+                sandbox: id,
+                notice,
+            });
+        }
+    }
+
+    /// What relief under way frees that no reading shows yet: checkpoints
+    /// told to end, archived
     /// local copies on their way out, caches being removed, and what went
     /// since the last reading. A copy whose eviction failed and backs off
     /// counts for nothing until it is tried again.
@@ -675,6 +900,12 @@ impl Host {
                     && !slot.wants_awake()
             })
             .fold(self.disk_freed, |sum, slot| sum.add(slot.local_disk.copy));
+        let leaving = self
+            .sandboxes
+            .values()
+            .filter(|slot| slot.in_flight.is_some_and(InFlight::yields))
+            .filter_map(Sandbox::checkpoint_frees)
+            .fold(leaving, DiskSpace::add);
         self.caches
             .values()
             .filter(|cache| cache.removing)
@@ -685,11 +916,11 @@ impl Host {
     /// [`Input::Cache`], [`Input::CacheRemoved`] and [`Input::LocalCopy`].
     pub(super) fn relief_input(&mut self, input: Input) {
         match input {
-            Input::Wants { key, disk } if disk.is_empty() => {
+            Input::Wants { key, disk, .. } if disk.is_empty() => {
                 self.wants.remove(&key);
             }
-            Input::Wants { key, disk } => {
-                self.wants.insert(key, disk);
+            Input::Wants { key, disk, create } => {
+                self.wants.insert(key, Want { disk, create });
             }
             Input::Cache {
                 cache,
@@ -756,7 +987,9 @@ impl Host {
     /// sandboxes and caches nothing uses go, least recently used first
     /// across both, until what they hold, as measured, covers what is
     /// short. Work waiting for disk relief books what it waits for (see
-    /// [`crate::Input::Wants`]), so this frees it too.
+    /// [`crate::Input::Wants`]), so this frees it too. Where those do not
+    /// cover the wakes and that work, running checkpoints give way (see
+    /// [`Self::yield_checkpoints`]), never for a queued one.
     ///
     /// When they cannot cover it, as before any copy is measured, idle
     /// sandboxes that may live in object storage give up their local
@@ -766,6 +999,12 @@ impl Host {
     /// since only the disk shows what they freed. Returns whether any
     /// floor changed or any cache is to go.
     pub(super) fn keep_disk(&mut self, now: At) -> bool {
+        let yielded = self.yield_checkpoints(now);
+        self.free_disk(now) | yielded
+    }
+
+    /// The part of [`Self::keep_disk`] that frees copies and caches.
+    fn free_disk(&mut self, now: At) -> bool {
         let Some(mut room) = self.disk_room() else {
             return false;
         };

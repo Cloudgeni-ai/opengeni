@@ -3,7 +3,8 @@
 Status: Accepted, 2026-11-02. Amends
 [14](0014-requests-limits-and-admission.md): what local disk a create,
 adopt or wake may count as free. Amended 2026-12-23: a wake from object
-storage uses its image.
+storage uses its image, and by [51](0051-a-checkpoint-gives-way.md):
+running checkpoints count too, after everything here.
 
 ## Context
 

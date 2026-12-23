@@ -241,7 +241,8 @@ for making them yourself.
    (Opengeni's never does) is checkpointed to the store after every ten
    minutes it runs: losing its host costs it what it did since its newest
    copy (ADR 18). A checkpoint copies the disk alone and never pauses the
-   VM (ADR 34). Memory is saved nowhere by default: an idle sandbox stays
+   VM (ADR 34), and ends early when a wake or create needs the disk it
+   books (ADR 51). Memory is saved nowhere by default: an idle sandbox stays
    paused in host RAM, its VM process ends when the host needs the memory,
    and its next wake boots from its files. Memory is saved for a sandbox
    in use that is handed off, for an explicit sleep, and for one created
@@ -1574,6 +1575,17 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     in a minute`).
   - `compute.step.oldest_age` above the step's usual time, for example
     ten minutes for an archive.
+  - `compute.checkpoint.overdue` (seconds) above two checkpoint intervals,
+    20 minutes by default: some sandbox's checkpoint keeps giving way to
+    wakes for the disk it books
+    ([ADR 51](adr/0051-a-checkpoint-gives-way.md)), or keeps failing.
+    Losing the host now would cost it its work since. The
+    `compute.checkpoint.late` events name the sandbox, how overdue it is
+    (`compute.checkpoint.overdue_us`), how many of its checkpoints gave
+    way since the last one done (`compute.checkpoint.gave_way`) and what
+    the last gave way to (`compute.checkpoint.gave_way_to`: `wake` or
+    `create`). Many of them say the host's disk is too small for what it
+    runs.
   - `compute.sandbox.unhealthy` above zero: sandboxes broken, blocked or
     unsavable need a person. A sandbox blocked as `not recovered, tried
     again later` after an agent restart is tried again on its own, about
@@ -1648,7 +1660,9 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   for the week rule, `sleep` for a sandbox's own sleep policy. Many
   `relief` events say the host's disk is too small for what it runs, and
   templates removed that way are built again by the next create of their
-  shape.
+  shape. Running checkpoints give way after all of these, and show as
+  cancelled `checkpoint` steps
+  ([ADR 51](adr/0051-a-checkpoint-gives-way.md)).
 - **Disks fetched over their image** ([ADR 8](adr/0008-lazy-wake-with-a-working-set.md)):
   a sandbox woken from object storage starts its disk as a clone of the
   image it was created from, and writes only what differs. Each fetch logs

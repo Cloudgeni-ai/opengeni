@@ -230,7 +230,7 @@ const fn by(metric: Metric, labels: &'static [Label]) -> Metric {
 
 /// Every metric a host exports: its own, and its process's as
 /// OpenTelemetry's semantic conventions name them.
-pub const METRICS: [Metric; 47] = [
+pub const METRICS: [Metric; 48] = [
     by(
         sum(
             "compute.step.count",
@@ -288,6 +288,11 @@ pub const METRICS: [Metric; 47] = [
             "How long the oldest unfinished step has run.",
         ),
         &[STEP],
+    ),
+    gauge(
+        "compute.checkpoint.overdue",
+        "s",
+        "How long the longest due checkpoint of a sandbox in use has been due and not done.",
     ),
     by(
         sum(

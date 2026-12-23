@@ -474,7 +474,8 @@ ongoing reservations. While hydration lasts, the disk's reservation falls
 with measured headroom, rather than retaining a second full disk inside
 `fetch`. Pauses and checkpoints still book the whole disk: trim can free
 blocks the guest immediately reuses, and a checkpoint clone makes formerly
-exclusive extents shared. Missing readings and unsupported extent proofs
+exclusive extents shared; the checkpoint's part gives way to other work
+since [ADR 51](0051-a-checkpoint-gives-way.md). Missing readings and unsupported extent proofs
 remain conservative. Failed fetches still carry their possible disk and
 memory writes until the next free-space reading, separately from the
 retry's future writes; this is not a second future copy of the disk.

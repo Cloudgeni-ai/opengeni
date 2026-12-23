@@ -60,6 +60,7 @@ impl<E: Engine, S: Store> Job<E, S> {
     /// Clones the disk once the guest wrote it out, archives the clone, and
     /// removes it again, whatever came of it.
     async fn copy_disk(&mut self) -> Outcome {
+        self.unshared = true;
         if self.cancel.is_cancelled() {
             // Nothing written yet.
             self.untouched = true;
@@ -93,6 +94,7 @@ impl<E: Engine, S: Store> Job<E, S> {
         // The clone holds the disk as at some instant after this one.
         let at_ms = unix_ms_now();
         let (source, target) = (self.paths.disk.clone(), disk.clone());
+        self.unshared = false;
         let cloned = blocking(move || clone_jailed(&source, &target))
             .await
             .and_then(|cloned| cloned);
@@ -103,10 +105,11 @@ impl<E: Engine, S: Store> Job<E, S> {
             self.publish(&disk, at_ms).await
         };
         let left = disk;
-        if let Err(error) = blocking(move || remove_if_present(&left))
+        let removed = blocking(move || remove_if_present(&left))
             .await
-            .and_then(|removed| removed)
-        {
+            .and_then(|removed| removed);
+        self.unshared = removed.is_ok();
+        if let Err(error) = removed {
             tracing::warn!(id = %self.id, %error, "checkpoint's disk clone not removed; the next checkpoint or recovery removes it");
         }
         outcome
@@ -137,7 +140,8 @@ impl<E: Engine, S: Store> Job<E, S> {
     }
 }
 
-/// Sends readings of `vm`'s activity through `meter` at once and then every
+/// Sends readings of `vm`'s activity, and what it wrote since the first,
+/// through `meter` at once and then every
 /// [`Meter::every`], until dropped; without a meter, waits forever.
 async fn report_activity<E: Engine>(
     engine: &E,
@@ -147,9 +151,14 @@ async fn report_activity<E: Engine>(
 ) -> Infallible {
     match meter {
         None => std::future::pending().await,
-        Some(meter) => loop {
-            (meter.send)(Reading::of(engine, vm, incarnation));
-            tokio::time::sleep(meter.every).await;
-        },
+        Some(meter) => {
+            let before = engine.writes(vm).ok();
+            loop {
+                let wrote =
+                    before.and_then(|before| Some(engine.writes(vm).ok()?.since(before).bytes));
+                (meter.send)(Reading::of(engine, vm, incarnation), wrote);
+                tokio::time::sleep(meter.every).await;
+            }
+        }
     }
 }

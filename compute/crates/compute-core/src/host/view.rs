@@ -60,6 +60,9 @@ pub struct SandboxView {
     /// How many times in a row its steps failed for now (see
     /// [`Failure::Transient`]) since one last succeeded.
     pub failures: u32,
+    /// Since when it runs with a checkpoint due that is not done, if it
+    /// does or once it will be.
+    pub checkpoint_due: Option<At>,
 }
 
 impl SandboxView {
@@ -103,6 +106,7 @@ impl Host {
                 0
             },
             failures: sandbox.retry.map_or(0, |retry| retry.failures),
+            checkpoint_due: sandbox.checkpoint_at(),
         })
     }
 

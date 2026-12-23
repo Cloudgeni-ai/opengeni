@@ -187,10 +187,11 @@ async fn checkpointed_since(lab: &Lab, id: Id, after_ms: u64) -> SandboxStatus {
     Lab::sandbox(&status, id).clone()
 }
 
-/// A store whose archives take `delay` longer, as a large upload does.
-struct Slow {
-    inner: Directory,
-    delay: Duration,
+/// A store whose archives take `delay` longer, as a large upload does,
+/// unless cancelled.
+pub(super) struct Slow {
+    pub(super) inner: Directory,
+    pub(super) delay: Duration,
 }
 
 impl Store for Slow {
@@ -203,7 +204,10 @@ impl Store for Slow {
     ) -> impl Future<Output = Result<Archive, EngineError>> + Send {
         let (archived, delay) = (self.inner.archive(id, save, files, cancel), self.delay);
         async move {
-            sleep(delay).await;
+            tokio::select! {
+                () = sleep(delay) => {}
+                () = cancel.cancelled() => {}
+            }
             archived.await
         }
     }

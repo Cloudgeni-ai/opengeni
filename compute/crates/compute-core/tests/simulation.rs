@@ -425,7 +425,8 @@ impl World {
                     Notice::Retrying { .. }
                     | Notice::Unsavable
                     | Notice::Broken
-                    | Notice::PausedForMemory(_) => {}
+                    | Notice::PausedForMemory(_)
+                    | Notice::CheckpointLate { .. } => {}
                     Notice::HostFull { .. } => panic!("{sandbox:?} refused without admission"),
                 }
             }

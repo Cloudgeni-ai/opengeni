@@ -124,6 +124,11 @@ pub(crate) struct Report {
     /// when it certainly wrote nothing, as a step that never began its
     /// work.
     pub wrote: bool,
+    /// Whether the sandbox's disk shares its blocks with no file more than
+    /// before the step: a checkpoint that removed its clone again, so what
+    /// was read of the disk before still bounds it (see
+    /// `disk_growth::Allocated::given_up`).
+    pub unshared: bool,
 }
 
 /// A VM's activity counters, read at one moment: what the host judges
@@ -157,7 +162,9 @@ impl Reading {
 pub(crate) struct Meter {
     /// How often.
     pub every: Duration,
-    pub send: Box<dyn Fn(Reading) + Send + Sync>,
+    /// Takes a reading, and the bytes the VM wrote since the step took it,
+    /// if they can be read: about what the clone of its disk holds alone.
+    pub send: Box<dyn Fn(Reading, Option<u64>) + Send + Sync>,
 }
 
 /// Which stored copy matches the local files. The record says whether an
@@ -209,6 +216,9 @@ pub(crate) struct Job<E: Engine, S> {
     /// writing anything, as a checkpoint cancelled before its capture.
     /// Set as the step begins, whatever it was issued with.
     pub untouched: bool,
+    /// Whether a checkpoint left no clone of the disk behind; see
+    /// [`Report::unshared`].
+    pub unshared: bool,
     /// Called once the step no longer does the work its kind's
     /// concurrency limit protects (a wake, once its VMM has resumed), so
     /// another may start while this one waits for its guest.
@@ -329,6 +339,7 @@ impl<E: Engine, S: Store> Job<E, S> {
                 notes,
                 reading,
                 wrote: !self.untouched,
+                unshared: self.unshared,
             },
         }
     }

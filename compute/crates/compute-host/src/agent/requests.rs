@@ -676,7 +676,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 Ok(Room::Now)
             }
             CreateRoom::AwaitsReading(..) => {
-                self.want_disk(id.0, Host::first_wake_disk(size, policy, true));
+                self.want_disk(id.0, Host::first_wake_disk(size, policy, true), false);
                 Ok(Room::AfterReading)
             }
             CreateRoom::Short(resource, needed, free) => Err(HostError::HostFull {
@@ -820,7 +820,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 // where relief sees what it uses.
                 let wake = Host::first_wake_disk(self.size(&config, None), policy, false);
                 self.after_reading(AfterReading::Create(id, Box::new(config), owner, reply));
-                self.want_disk(id.0, disk.add(wake));
+                self.want_disk(id.0, disk.add(wake), true);
                 return;
             }
             Err(error) => {

@@ -244,6 +244,7 @@ impl Sandbox {
             launches: 0,
             link_clock: None,
             untouched: false,
+            unshared: false,
             unthrottle: None,
             meter: None,
             last_used_ms: 1_700_000_000_000,

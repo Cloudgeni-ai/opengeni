@@ -225,6 +225,37 @@ impl DiskMeter {
         self.kept.remove(&id);
     }
 
+    /// The latest reading of running disk `id`, to put back with
+    /// [`Self::stands`] after a step that left the disk sharing its blocks
+    /// with no other file than before.
+    pub(super) fn running_reading(&self, id: SandboxId) -> Option<Headroom> {
+        let kept = self.kept.get(&id)?;
+        (kept.generation == self.generation(id)).then_some(kept.headroom)
+    }
+
+    /// `headroom`, read before a checkpoint of running disk `id` that has
+    /// removed its clone again, stands for the disk after it: what it gave
+    /// up meanwhile bounds how much more it may grow (see
+    /// [`Allocated::given_up`]), as at any other time. Without it, a disk
+    /// not read in time right after its checkpoint would book all it may
+    /// take, and have the wake refused that the checkpoint gave way for.
+    ///
+    /// XFS frees a removed clone's blocks a moment later, on its own
+    /// thread, and until then a guest's write over one takes a new block.
+    /// The host reads less free for as long, by as much as the clone still
+    /// holds, and an allocation that finds no block waits for that thread
+    /// before it fails, so the guest never meets a full disk for it.
+    pub(super) fn stands(&mut self, id: SandboxId, headroom: Headroom) {
+        let generation = self.generation(id);
+        self.kept.insert(
+            id,
+            Kept {
+                generation,
+                headroom,
+            },
+        );
+    }
+
     /// Forgets sandbox `id`, gone from the host.
     pub(super) fn forget(&mut self, id: SandboxId) {
         self.generations.remove(&id);
@@ -835,6 +866,28 @@ mod tests {
         meter.keep_running(id, &fresh(meter.generation(id), 10, 90), 0);
         meter.forget(id);
         assert_eq!(left(&meter, id, file(90)), None, "it left the host");
+    }
+
+    /// A checkpoint that removed its clone leaves the disk with the reading
+    /// from before it, bounded by what it gave up since, so a disk not read
+    /// in time right after does not book all it may take.
+    #[test]
+    fn a_running_disk_keeps_its_reading_through_a_checkpoint() {
+        let mut meter = DiskMeter::default();
+        let id = SandboxId(7);
+        meter.changed(id);
+        assert!(meter.running_reading(id).is_none(), "never read");
+        meter.keep_running(id, &fresh(meter.generation(id), 10, 90), 0);
+        let before = meter.running_reading(id).unwrap();
+        let during = fresh(meter.generation(id), 90, 90);
+        meter.changed(id);
+        assert!(meter.running_reading(id).is_none(), "of an earlier time");
+        meter.stands(id, before);
+        assert_eq!(left(&meter, id, file(90)), Some(10));
+        assert_eq!(left(&meter, id, file(70)), Some(30), "it gave up 20");
+        // One read while the clone was there, and late, is not kept.
+        meter.keep_running(id, &during, 0);
+        assert_eq!(left(&meter, id, file(90)), Some(10));
     }
 
     /// Of two readings, both bounds, the one that leaves the disk less

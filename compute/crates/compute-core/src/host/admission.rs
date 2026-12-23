@@ -7,7 +7,7 @@
 //! (see [`super::disk`]).
 
 use super::commands::IdleRule;
-use super::disk::{DiskRoom, DiskSpace, Resource};
+use super::disk::{Asker, DiskRoom, DiskSpace, Resource};
 use super::{Action, Host, Notice, Squeeze};
 use crate::ids::SandboxId;
 use crate::level::{Level, Priority, Step};
@@ -436,12 +436,14 @@ impl Host {
             }
         }
         let mut awaits_reading = None;
-        if let Some((mut room, relief)) = self.queued_disk_room(now) {
+        // One from object storage is a sandbox being woken here.
+        let asker = if remote { Asker::Wake } else { Asker::Create };
+        if let Some((mut room, relief)) = self.queued_disk_room(now, asker) {
             if let Some(own) = own {
                 room.give_back(own.disk());
             }
             if let Some(wanted) = self.wants.get(&sandbox) {
-                room.give_back(*wanted);
+                room.give_back(wanted.disk);
             }
             let disk = FirstWake::new(size, policy, remote, now).disk().add(files);
             if let Err(short) = room.take(disk) {
@@ -481,7 +483,7 @@ impl Host {
             }
         }
         let mut awaits_reading = None;
-        if let Some((mut room, relief)) = self.queued_disk_room(now) {
+        if let Some((mut room, relief)) = self.queued_disk_room(now, Asker::Wake) {
             let disk = slot.disk_need();
             if let Err(short) = room.take(disk) {
                 if !room.may_take(disk, relief) {
@@ -627,7 +629,7 @@ impl Host {
         let index = step.index();
         let limit = self.policy.limits.get(step);
         let percent = self.compressed_percent();
-        let relief = self.disk_spent.add(self.disk_relief(now));
+        let relief = self.disk_spent.add(self.disk_relief(now, Asker::Wake));
         let mut changed = false;
         let keys: Vec<QueueKey> = self.queues[index].iter().copied().collect();
         for key in keys {
@@ -707,17 +709,29 @@ impl Host {
         changed
     }
 
-    /// Starts queued checkpoints while their limit allows and the disk
-    /// left can book what each adds while it runs (see
+    /// Starts queued checkpoints, the longest due first, while their limit
+    /// allows and the disk left can book what each adds while it runs (see
     /// [`Sandbox::checkpoint_need`]). One that does not fit stays queued
     /// without holding up those behind it, and is tried again at every
     /// decision, a disk reading's among them; [`Host::keep_disk`] makes
-    /// room for it meanwhile.
-    pub(super) fn admit_checkpoints(&mut self, left: Option<&mut Left>, out: &mut Vec<Action>) {
+    /// room for it meanwhile. Only the one that starves comes before all
+    /// others and leaves them no more than its own room besides (see
+    /// [`Host::kept_checkpoint`]).
+    pub(super) fn admit_checkpoints(
+        &mut self,
+        now: At,
+        left: Option<&mut Left>,
+        out: &mut Vec<Action>,
+    ) {
         let index = Step::Checkpoint.index();
+        if self.queues[index].is_empty() {
+            return;
+        }
         let limit = self.policy.limits.get(Step::Checkpoint);
         let mut disk = left.and_then(|left| left.disk.as_mut());
-        let keys: Vec<QueueKey> = self.queues[index].iter().copied().collect();
+        let kept = self.kept_checkpoint(now);
+        let mut keys: Vec<QueueKey> = self.queues[index].iter().copied().collect();
+        keys.sort_by_key(|key| Some(key.sandbox) != kept);
         for key in keys {
             if self.in_flight[index] >= limit {
                 break;
@@ -726,10 +740,12 @@ impl Host {
                 .sandboxes
                 .get(&key.sandbox)
                 .map_or_else(DiskSpace::default, Sandbox::checkpoint_need);
-            if disk
-                .as_deref_mut()
-                .is_some_and(|room| room.take(need).is_err())
+            if let Some(room) = disk.as_deref_mut()
+                && room.take(need).is_err()
             {
+                if Some(key.sandbox) == kept {
+                    room.charge(need);
+                }
                 continue;
             }
             self.queues[index].remove(&key);
@@ -764,7 +780,7 @@ impl Host {
                 .map(|slot| i128::from(slot.cpu_need()))
                 .sum::<i128>();
         }
-        let relief = self.disk_spent.add(self.disk_relief(now));
+        let relief = self.disk_spent.add(self.disk_relief(now, Asker::Wake));
         let mut disk = self.disk_room();
         if let Some(room) = disk.as_mut() {
             for slot in &queued {

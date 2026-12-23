@@ -104,7 +104,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             // One not started yet checks and books it with the others.
             if let Some(size) = started {
                 match self.room_after_fetch(id, &config, size, DiskSpace::default()) {
-                    Ok((_, needed)) => self.want_disk(id.0, needed),
+                    Ok((_, needed)) => self.want_disk(id.0, needed, true),
                     Err(error) => {
                         self.refuse_waiting(id, reply, error);
                         return;
@@ -230,7 +230,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             match self.room_after_fetch(id, &config, size, with) {
                 Ok((room, needed)) => {
                     fits &= room == Room::Now;
-                    self.want_disk(id.0, needed.add(with));
+                    self.want_disk(id.0, needed.add(with), true);
                     first.get_or_insert((id, needed));
                     taken.push((id, config, owner, reply));
                 }
@@ -264,6 +264,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             Input::Wants {
                 key: first.0,
                 disk: needed,
+                create: true,
             },
         ]);
         let (rootfs, store) = (Arc::clone(&self.rootfs), Arc::clone(&self.store));

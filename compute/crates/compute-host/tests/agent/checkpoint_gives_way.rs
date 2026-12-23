@@ -1,0 +1,183 @@
+//! A checkpoint books its sandbox's whole disk again while its clone
+//! shares it. That room is never kept from a create or a wake: the
+//! checkpoint ends, its clone goes, and a reading then lets the work in.
+//! One that gets no room for long is told of.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use compute_core::{DiskPolicy, DiskSpace, HostPolicy};
+use compute_host::observe::{Event, ObserveConfig, Observer};
+use compute_host::protocol::{Id, LevelName, SandboxConfig, SleepConfig};
+use compute_host::{Directory, DiskGauge};
+use tokio::time::{Instant, sleep};
+
+use super::checkpoint::{Slow, shared_extents};
+use super::{Delays, Lab, NEVER, id};
+
+/// What the sandbox's disk holds, all its own.
+const DISK: u64 = 16 << 20;
+const PLENTY: u64 = 1 << 50;
+
+fn space(bytes: u64) -> DiskSpace {
+    DiskSpace {
+        bytes,
+        inodes: 1 << 40,
+    }
+}
+
+/// Gives the agent a reading of `bytes` free and tells what it books then.
+async fn read(gauge: &DiskGauge, lab: &Lab, bytes: u64) -> u64 {
+    gauge.give(space(bytes));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !gauge.taken() {
+        assert!(Instant::now() < deadline, "no sample took the reading");
+        sleep(Duration::from_millis(5)).await;
+    }
+    lab.status().await.disk.expect("a disk policy").booked
+}
+
+/// A lab under `dir` whose uploads take half a minute, with sandbox 1 in
+/// use and checkpointed `every_ms`, its disk full of its own blocks, and
+/// what its agent tells.
+async fn in_use(
+    dir: &Path,
+    gauge: &DiskGauge,
+    every_ms: u64,
+) -> (Lab, tokio::sync::mpsc::Receiver<Event>) {
+    let root = Lab::root_in(dir);
+    let mut config = Lab::config(
+        &root,
+        HostPolicy {
+            disk: Some(DiskPolicy {
+                reserve: 0,
+                reserve_inodes: 0,
+            }),
+            ..HostPolicy::default()
+        },
+    );
+    std::fs::File::create(&config.base_image)
+        .unwrap()
+        .set_len(DISK)
+        .unwrap();
+    config.disk_reading = Some(gauge.clone());
+    let (tap, told) = tokio::sync::mpsc::channel(1024);
+    config.observer = Observer::start(ObserveConfig {
+        journal: false,
+        tap: Some(tap),
+        ..ObserveConfig::default()
+    });
+    let store = Slow {
+        inner: Directory::new(root.join("shelf")),
+        delay: Duration::from_secs(30),
+    };
+    gauge.give(space(PLENTY));
+    let lab = Lab::launch(root, Arc::default(), Delays::default(), config, store).await;
+    read(gauge, &lab, PLENTY).await;
+    let checkpointed = SleepConfig {
+        checkpoint_every_ms: Some(every_ms),
+        ..NEVER
+    };
+    lab.create(id(1), checkpointed).await;
+    lab.run(id(1), &["set kept"]).await;
+    let disk = lab.sandbox_dir(id(1)).join("root/disk.ext4");
+    let file = std::fs::OpenOptions::new().write(true).open(disk).unwrap();
+    let ones = vec![1_u8; usize::try_from(DISK).unwrap()];
+    std::os::unix::fs::FileExt::write_all_at(&file, &ones, 0).unwrap();
+    file.sync_all().unwrap();
+    (lab, told)
+}
+
+fn step(lab_status: &compute_host::protocol::HostStatus, sandbox: Id) -> Option<String> {
+    Lab::sandbox(lab_status, sandbox).step.clone()
+}
+
+/// A create short only of what a running checkpoint books ends it long
+/// before its upload would, and goes on once a reading shows the clone
+/// gone. The sandbox copied runs on, and its checkpoint is tried again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_has_a_running_checkpoint_give_way() {
+    let Some(dir) = shared_extents() else {
+        return;
+    };
+    let gauge = DiskGauge::default();
+    // Due as long again it would starve, and keep its room from the create.
+    let (lab, _told) = in_use(&dir, &gauge, 8_000).await;
+    let clone = lab.sandbox_dir(id(1)).join("checkpoint.disk");
+    let alone = read(&gauge, &lab, PLENTY).await;
+    lab.wait_until("a checkpoint under way", |status| {
+        step(status, id(1)).as_deref() == Some("checkpoint") && clone.exists()
+    })
+    .await;
+    let copying = read(&gauge, &lab, PLENTY).await;
+    assert!(
+        copying >= alone + DISK,
+        "it books the disk again: {alone} then {copying}"
+    );
+    // A quarter of a disk free besides: too little for one more.
+    let free = copying + DISK / 4;
+    assert_eq!(read(&gauge, &lab, free).await, copying);
+    let handle = lab.handle.clone();
+    let config = SandboxConfig::new(1, 256, NEVER);
+    let create = tokio::spawn(async move { handle.create(id(2), config).await });
+    let asked = Instant::now();
+    while clone.exists() {
+        assert!(
+            asked.elapsed() < Duration::from_secs(8),
+            "the checkpoint never gave way"
+        );
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!create.is_finished(), "it waits for a reading");
+    while !create.is_finished() {
+        assert!(
+            asked.elapsed() < Duration::from_secs(20),
+            "still refused room"
+        );
+        read(&gauge, &lab, free).await;
+        assert!(!clone.exists(), "it took the room it gave up");
+    }
+    create.await.unwrap().unwrap();
+    assert_eq!(lab.current(id(1)).await.level, LevelName::Running);
+    assert_eq!(lab.run(id(1), &["get"]).await, ["kept"]);
+    // With room again, it is copied after all.
+    read(&gauge, &lab, PLENTY).await;
+    lab.wait_until("the checkpoint again", |status| {
+        step(status, id(1)).as_deref() == Some("checkpoint")
+    })
+    .await;
+    lab.assert_clean();
+}
+
+/// A sandbox in use whose checkpoint gets no room is told of once it has
+/// been due as long again as its interval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_checkpoint_that_gets_no_room_is_told_of() {
+    let Some(dir) = shared_extents() else {
+        return;
+    };
+    let gauge = DiskGauge::default();
+    let (lab, mut told) = in_use(&dir, &gauge, 2_000).await;
+    let alone = read(&gauge, &lab, PLENTY).await;
+    read(&gauge, &lab, alone + DISK / 2).await;
+    let late = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let event = told.recv().await.expect("the agent tells");
+            let line: serde_json::Value = serde_json::from_str(&event.to_json_line()).unwrap();
+            assert_ne!(line["compute.step"], "checkpoint", "none fits: {line}");
+            if line["event"] == "compute.checkpoint.late" {
+                return line;
+            }
+        }
+    })
+    .await
+    .expect("a late checkpoint is told of");
+    assert_eq!(late["compute.sandbox.id"], id(1).to_string());
+    assert!(
+        late["compute.checkpoint.overdue_us"].as_u64() >= Some(2_000_000),
+        "{late}"
+    );
+    assert_eq!(late["compute.checkpoint.gave_way"], 0);
+    lab.assert_clean();
+}

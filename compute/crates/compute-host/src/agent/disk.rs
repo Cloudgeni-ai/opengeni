@@ -96,6 +96,7 @@ pub(super) fn unwanted(key: SandboxId) -> Input {
     Input::Wants {
         key,
         disk: DiskSpace::default(),
+        create: false,
     }
 }
 
@@ -474,9 +475,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
 
     /// Books `disk` that work named `key` waits for disk relief to free
     /// (see [`Input::Wants`]), so the core frees it and nothing else takes
-    /// it.
-    pub(super) fn want_disk(&mut self, key: SandboxId, disk: DiskSpace) {
-        self.input(Input::Wants { key, disk });
+    /// it; `create` says whether for a new sandbox.
+    pub(super) fn want_disk(&mut self, key: SandboxId, disk: DiskSpace, create: bool) {
+        self.input(Input::Wants { key, disk, create });
     }
 
     /// Has `work` wait for the next disk reading.
@@ -488,20 +489,21 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     }
 
     /// Takes up again, after a disk reading, the work that waited for one.
+    /// What each waited for stays booked until it is booked as its own or
+    /// refused, and counts as free for its own check. Were it let go
+    /// first, the core would give the room to a checkpoint waiting for it,
+    /// the very one that gave way, and the work would wait again.
     pub(super) fn resume_after_reading(&mut self) {
         for work in std::mem::take(&mut self.after_reading) {
             match work {
-                // What each waited for is booked again if it still waits:
-                // its own counts as free for its check either way.
                 AfterReading::Create(id, config, owner, reply) => {
                     self.preparing.remove(&id.0);
-                    self.input(unwanted(id.0));
                     self.create_fresh(id, *config, owner, reply);
                 }
                 AfterReading::Adopt(id, config, owner, from_files, reply) => {
                     self.preparing.remove(&id.0);
-                    self.input(unwanted(id.0));
                     self.adopt(id, *config, owner, from_files, reply);
+                    self.unwanted_unless_waiting(id);
                 }
                 AfterReading::Claimed(record, claimed, reply) => {
                     self.copy_claimed(*record, *claimed, reply);
@@ -514,10 +516,21 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                     self.hand_off(id, owner, going, reply);
                 }
                 AfterReading::Grow(id, disk_mib, reply) => {
-                    self.input(unwanted(id.0));
                     self.grow_disk(id, disk_mib, reply);
+                    self.unwanted_unless_waiting(id);
                 }
             }
+        }
+    }
+
+    /// Lets go what sandbox `id`'s adopt or growth waited for, unless it
+    /// waits for the next reading again.
+    fn unwanted_unless_waiting(&mut self, id: Id) {
+        let waits = self.after_reading.iter().any(|work| {
+            matches!(work, AfterReading::Adopt(waiting, ..) | AfterReading::Grow(waiting, ..) if *waiting == id)
+        });
+        if !waits {
+            self.input(unwanted(id.0));
         }
     }
 

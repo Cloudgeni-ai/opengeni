@@ -499,11 +499,12 @@ enum Event<V> {
         id: Id,
         op: OpId,
     },
-    /// A step that holds `id`'s running VM read its activity; see
-    /// [`crate::step::Meter`].
+    /// A step that holds `id`'s running VM read its activity, and what it
+    /// wrote since the step took it; see [`crate::step::Meter`].
     Reading {
         id: Id,
         reading: Reading,
+        wrote: Option<u64>,
     },
     Exited(Exit),
     /// The VM of `id`, under removal, is known to have ended; the rest of
