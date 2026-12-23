@@ -1,5 +1,5 @@
 import type { SessionEvent, SessionStatus } from "@opengeni/contracts";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import {
   type Database,
@@ -16,11 +16,43 @@ import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { registerSessionWorkflowWakeInTransaction } from "../session-control/wakes";
 import { CLAIM_REFUSAL_METADATA_KEY } from "../steer-order";
+import {
+  enqueueChildAdmissionBlockedOutboxTx,
+  lockChildLifecycleOutboxWriteRowsTx,
+} from "./child-outbox";
 import { mapEvent } from "./event-rows";
 import { markSteersRefused, selectQueuedSessionClaimBatch } from "./system-update-batches";
 
+/** The message a block holds back: the refused one, else the chat's next or newest. */
+async function blockedTurn(
+  tx: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnIds: readonly string[] | undefined,
+) {
+  const turns = schema.sessionTurns;
+  const [turn] = await tx
+    .select({ id: turns.id, executionGeneration: turns.executionGeneration })
+    .from(turns)
+    .where(
+      and(
+        eq(turns.workspaceId, workspaceId),
+        eq(turns.sessionId, sessionId),
+        turnIds?.length ? inArray(turns.id, [...turnIds]) : undefined,
+      ),
+    )
+    .orderBy(
+      desc(sql`${turns.status} = 'queued'`),
+      sql`case when ${turns.status} = 'queued' then ${turns.position} end`,
+      desc(turns.createdAt),
+    )
+    .limit(1);
+  return turn;
+}
+
 /**
  * Park only the exact pre-dispatch snapshot; late failures cannot block new work.
+ * A parent chat learns that its child can't start, in the same transaction.
  * `stale` tells the workflow to read the queue again and claim what is next.
  */
 export async function blockSessionWorkBeforeAttemptClaim(
@@ -53,14 +85,24 @@ export async function blockSessionWorkBeforeAttemptClaim(
     },
     async (scopedDb) =>
       scopedDb.transaction(async (tx) => {
-        const locks = await lockSessionEventWriteRows(tx as unknown as Database, {
+        const [exists] = await tx
+          .select({ id: schema.sessions.id })
+          .from(schema.sessions)
+          .where(
+            and(
+              eq(schema.sessions.workspaceId, workspaceId),
+              eq(schema.sessions.id, input.sessionId),
+            ),
+          )
+          .limit(1);
+        if (!exists) return { action: "stale", events: [] };
+        const locks = await lockChildLifecycleOutboxWriteRowsTx(
+          tx as unknown as Database,
           workspaceId,
-          controlLock: "share",
-          sessionIds: [input.sessionId],
-        });
-        const session = locks.sessions[0];
+          { sessionId: input.sessionId },
+        );
+        const { session } = locks;
         if (
-          !session ||
           session.accountId !== input.accountId ||
           (session.temporalWorkflowId !== null && session.temporalWorkflowId !== input.workflowId)
         ) {
@@ -174,6 +216,16 @@ export async function blockSessionWorkBeforeAttemptClaim(
               eq(schema.sessions.id, input.sessionId),
             ),
           );
+        if (session.parentSessionId) {
+          const txDb = tx as unknown as Database;
+          const turn = await blockedTurn(txDb, workspaceId, session.id, input.turnIds);
+          if (turn)
+            await enqueueChildAdmissionBlockedOutboxTx(txDb, workspaceId, session, {
+              turnId: turn.id,
+              turnGeneration: turn.executionGeneration,
+              reason: input.reason,
+            });
+        }
         return { action: "blocked", events: [mapEvent(event!)] };
       }),
   );

@@ -16,6 +16,8 @@ import { type SQL, and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import {
   boundedChildProgressNote,
+  childAdmissionBlockedDedupeKey,
+  childAdmissionBlockedSummary,
   buildChildRequiresActionPayload,
   childLifecycleNoticesEnabled,
   childProgressDedupeKey,
@@ -38,6 +40,7 @@ import { boundedChildLifecycleEvidence, logicalChildReadEvent } from "../child-r
 import { type Database, rawRows, retrySessionActivityRls, withWorkspaceRls } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { runnableQueuedTurnExists } from "../machine-owner-wait";
+import type { StoredSessionAdmissionBlock } from "../session-admission-block";
 import { SessionControlInvariantError } from "../session-control/errors";
 import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
@@ -849,6 +852,53 @@ export async function enqueueChildRequiresActionOutboxTx(
       );
   }
   return enqueued;
+}
+
+/**
+ * A child whose next message can't start (`admission-blocks.ts`) has no turn
+ * that could report, so its parent would wait for a result that never comes.
+ * It is the same kind of notice as an open question, with nothing to answer: a
+ * person removes the cause, and the message then starts by itself.
+ */
+export async function enqueueChildAdmissionBlockedOutboxTx(
+  tx: Database,
+  workspaceId: string,
+  session: ChildOutboxSession,
+  input: {
+    turnId: string;
+    turnGeneration: number;
+    reason: StoredSessionAdmissionBlock["reason"];
+  },
+): Promise<boolean> {
+  if (!session.parentSessionId || !childLifecycleNoticesEnabled()) return false;
+  const route = await childRequiresActionRouteTx(tx, workspaceId, {
+    ...session,
+    parentSessionId: session.parentSessionId,
+  });
+  const summary = childAdmissionBlockedSummary(session.id, input.reason);
+  return await enqueueChildLifecycleNoticeOutboxTx(tx, workspaceId, session, {
+    dedupeKey: childAdmissionBlockedDedupeKey({
+      childSessionId: session.id,
+      turnId: input.turnId,
+      reason: input.reason,
+    }),
+    kind: "child_requires_action",
+    classification: "action_required",
+    summary: route.escalatedFromSessionId
+      ? `${summary}\nIts parent session ${route.escalatedFromSessionId} can't act on it, so it came to you.`
+      : summary,
+    payload: {
+      type: "child_requires_action",
+      childSessionId: session.id,
+      childTurnId: input.turnId,
+      // A message that never started has no generation yet; the notice needs one.
+      childTurnGeneration: Math.max(1, input.turnGeneration),
+      requests: [],
+      truncated: false,
+    },
+    lineage: { turnId: input.turnId },
+    route,
+  });
 }
 
 export async function enqueueChildRequiresActionResolvedOutboxTx(
