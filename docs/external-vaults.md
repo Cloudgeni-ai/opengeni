@@ -333,8 +333,13 @@ to another field:
   fails as not found. Only existing fields are remembered: once the
   highest-numbered or only field of a name is gone, a new field can take that
   name again.
-- A field whose title changes only in a number at the end, such as `Key (1)`
-  to `Key (2)`, keeps its mirrored name.
+- A field whose title changes only in its own number, such as `Tax (2022)` to
+  `Tax (2023)`, is renamed like any other. Numbers from 2 to 999 can also be a
+  duplicate's, which the listing does not tell apart. So a field keeps its
+  mirrored name when it is retitled from `Key (2)` to `Key`, or trades such
+  numbers while a field titled `Key` is listed too. And a field titled
+  `Key (2)` that was numbered `Key (3)`, because a duplicate of `Key` had its
+  name, takes the name `Key (2)` once no `Key` is listed.
 - A reference to an item without a field, and its one-time code
   (`Item/otp`), stay on their field when same-named fields of one kind are
   reordered. When that field is deleted, they follow the item's next one.
@@ -350,8 +355,8 @@ This is as good as the provider's field ids:
 - Replacing a file can give it a new id in the provider. Among files that
   share a name, it can then get a new number.
 
-Two limits do not depend on ids. They only concern same-named fields with very
-long titles, where numbering has to shorten the title:
+Three limits do not depend on ids. They only concern very long titles, where
+numbering has to shorten the title:
 
 - Over about 110 characters (counting each of these as two) with five or more
   emoji, or accents stored as a letter plus a combining mark, the fields can
@@ -360,6 +365,8 @@ long titles, where numbering has to shorten the title:
 - Over about 108 characters with a title that itself ends in a number, a new
   field with that title can take the name of any deleted one, not only of the
   highest-numbered. A remaining field never takes it.
+- Over 108 characters, a field whose title changes only in a number at its end
+  keeps its mirrored name.
 
 ## Switching providers
 
