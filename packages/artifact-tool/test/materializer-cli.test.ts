@@ -31,6 +31,7 @@ import { PresentationFile as ReferencePresentationFile } from "../src/presentati
 import {
   Document as ProductionDocument,
   Presentation as ProductionPresentation,
+  Workbook as ProductionWorkbook,
   configureArtifactRuntime,
   disposeArtifact,
   getArtifactCompositeDiagnostics,
@@ -233,6 +234,29 @@ describe("compiled native artifact materializer", () => {
     );
     expect(verified.exitCode).toBe(0);
     expect(parseFrame(verified.stdout).magic).toBe(VERIFY_OUTPUT_MAGIC);
+  }, 60_000);
+
+  test("materializes a spreadsheet with a date cell", async () => {
+    configureNativeFacade();
+    const date = new Date("2026-03-04T00:00:00.000Z");
+    const workbook = ProductionWorkbook.create();
+    let source: Fixture;
+    try {
+      workbook.worksheets.add("Plan").getRange("A1:B1").values = [["Due", date]];
+      source = nativeFixture(getArtifactCompositeDiagnostics(workbook), 1);
+    } finally {
+      disposeArtifact(workbook);
+    }
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, manifestFor(source), source.snapshot),
+    );
+    const output = parseFrame(materialized.stdout);
+    expect(output.metadata).toMatchObject({ format: "xlsx" });
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    const restored = await SpreadsheetXlsxCodec.importXlsx(output.payload.slice().buffer);
+    expect(restored.worksheets.getItem("Plan").getRange("A1:B1").values).toEqual([["Due", date]]);
   }, 60_000);
 
   test("rejects a negative or fractional target head sequence", async () => {
