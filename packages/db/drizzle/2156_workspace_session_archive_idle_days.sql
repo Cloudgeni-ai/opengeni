@@ -10,13 +10,20 @@
 --   set it for its transaction (the deployment's maximum), and never less than
 --   an hour, as before.
 --
--- The cutoffs are computed once per workspace, not per chat. A stored value
--- that is not a whole number of days from 1 to 9999 counts as unset.
+-- The chosen times are read once per call. A stored value that is not a whole
+-- number of days from 1 to 9999 counts as unset. A chat's own time is looked up
+-- rather than joined, so the listing still stops at p_limit in a backlog.
 --
 -- A chat a person archived may still carry keep_live: their Archive outranks
 -- the mark, which stays stored so Undo returns the chat exactly as it was and
 -- is cleared when the chat is stored or restored. Until now Archive refused a
 -- kept chat, so no such row exists yet.
+--
+-- The order is the same as before, written so that 2157's index provides it:
+-- listing walks the live chats alone and stops at p_limit, where it used to
+-- read every chat ever stored. Planning each call for its own arguments keeps
+-- the check of one chat an index lookup; a shared plan for both uses read the
+-- whole table for it.
 --
 -- Everything else is 1870's routine, unchanged.
 --
@@ -24,8 +31,7 @@
 -- maximum, so it already follows every workspace's own time and never archives
 -- a chat before it. Only the new API writes that setting, and it refuses values
 -- above the maximum, so an old worker needs no cap of its own. CREATE OR
--- REPLACE keeps the owner, ACL, signature and SET clauses and takes no table
--- lock. workspaces has no row-level security, so the session_archive
+-- REPLACE keeps the owner, ACL and signature and takes no table lock. workspaces has no row-level security, so the session_archive
 -- maintenance claim needs no new grant to read it.
 
 DO $migration$
@@ -43,6 +49,8 @@ CREATE OR REPLACE FUNCTION opengeni_private.session_archive_candidates(p_idle_se
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
+ SET plan_cache_mode TO 'force_custom_plan'
+ SET jit TO 'off'
 AS $body$
 #variable_conflict use_column
 DECLARE maintenance_claim uuid := opengeni_private.maintenance_claim_open('session_archive');
@@ -51,24 +59,25 @@ BEGIN
   WITH params AS (
     SELECT clock_timestamp() AS checked_at,
       nullif(pg_catalog.current_setting(
-        'opengeni.session_archive_max_idle_seconds', true), '')::bigint AS max_seconds
-  ), stored AS (
-    SELECT W.id AS workspace_id,
-      CASE WHEN W.settings ->> 'sessionArchiveIdleDays' ~ '^[1-9][0-9]{0,3}$'
-        THEN (W.settings ->> 'sessionArchiveIdleDays')::bigint * 86400 END AS own_seconds
-    FROM workspaces W
-    WHERE p_session_id IS NULL
-      OR W.id = (SELECT X.workspace_id FROM sessions X WHERE X.id = p_session_id)
-  ), cutoffs AS MATERIALIZED (
-    SELECT I.workspace_id,
-      P.checked_at - make_interval(secs => greatest(
-        -- No maximum from the caller (NULL) leaves the workspace's time as it is.
-        least(coalesce(I.own_seconds, p_idle_seconds), P.max_seconds), 3600)) AS cutoff,
-      P.checked_at - interval '13 seconds' AS requested_before
-    FROM stored I, params P
+        'opengeni.session_archive_max_idle_seconds', true), '')::bigint AS max_seconds,
+      -- Only the workspaces that chose a time of their own, by id.
+      (SELECT jsonb_object_agg(W.id, W.settings ->> 'sessionArchiveIdleDays')
+        FROM workspaces W
+        WHERE W.settings ->> 'sessionArchiveIdleDays' ~ '^[1-9][0-9]{0,3}$'
+          AND (p_session_id IS NULL
+            OR W.id = (SELECT X.workspace_id FROM sessions X WHERE X.id = p_session_id))
+      ) AS own_days
   )
   SELECT S.account_id, S.workspace_id, S.id
-  FROM sessions S JOIN cutoffs P ON P.workspace_id = S.workspace_id
+  FROM sessions S CROSS JOIN params I CROSS JOIN LATERAL (
+    SELECT I.checked_at - make_interval(secs => greatest(
+        -- No maximum from the caller (NULL) leaves the workspace's time as it is.
+        least(coalesce((I.own_days ->> S.workspace_id::text)::bigint * 86400, p_idle_seconds),
+          I.max_seconds), 3600)) AS cutoff,
+      I.checked_at - interval '13 seconds' AS requested_before
+    -- Computed once per chat, not again in every condition below.
+    OFFSET 0
+  ) P
   WHERE S.content_archive_state IS NULL
     AND (p_session_id IS NULL OR S.id = p_session_id)
     -- A person's Archive outranks the mark that keeps a chat from idle archiving.
@@ -145,7 +154,8 @@ BEGIN
     AND NOT EXISTS (
       SELECT 1 FROM site_auth_connections A
       WHERE A.workspace_id = S.workspace_id AND A.maintenance_session_id = S.id)
-  ORDER BY S.archived_at IS NULL, S.archived_at, S.created_at, S.id
+  -- Ascending puts unset archived_at last: a person's Archive comes first.
+  ORDER BY S.archived_at, S.created_at, S.id
   LIMIT least(greatest(p_limit, 0), 100);
   IF maintenance_claim IS NOT NULL THEN
     DELETE FROM opengeni_private.maintenance_claim_capabilities claim
