@@ -6,6 +6,9 @@
 -- chats a project list shows once, by id: the last id read is kept in a
 -- session setting (as in 1891), so an interrupted run starts over and skips
 -- the cursors already filled. Chats created meanwhile get their key from 2141.
+-- The whole start value is one subquery: row security lets the owner seek in
+-- the index to a plain value, but would filter by a COALESCE around one, and
+-- each batch would then read every chat before it again.
 --
 -- Each batch takes the shared tenancy fence of its workspaces in workspace
 -- order, then locks its sessions, then writes their cursors, the event
@@ -27,7 +30,7 @@ WITH capability AS MATERIALIZED (
   SELECT chat.id, chat.workspace_id
   FROM capability, sessions chat
   WHERE capability.active = '1'
-    AND chat.id >= coalesce((SELECT resume.id FROM resume), '00000000-0000-0000-0000-000000000000'::uuid)
+    AND chat.id >= (SELECT coalesce((SELECT resume.id FROM resume), '00000000-0000-0000-0000-000000000000'::uuid))
     AND chat.id IS DISTINCT FROM (SELECT resume.id FROM resume)
     AND chat.channel_id IS NOT NULL
     AND chat.parent_session_id IS NULL

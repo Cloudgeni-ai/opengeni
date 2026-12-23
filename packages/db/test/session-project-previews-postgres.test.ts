@@ -27,7 +27,8 @@ const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let shared: SharedTestDatabase | null = null;
 let client: DbClient;
 let db: Database;
-let captured: { query: string; parameters: unknown[] } | undefined;
+type Statement = { query: string; parameters: unknown[] };
+let captured: Statement[] = [];
 
 type Workspace = { accountId: string; workspaceId: string };
 type Authority = Pick<ListSessionsForSubjectOptions, "subjectId" | "authorizationScope">;
@@ -43,7 +44,8 @@ beforeAll(async () => {
   db = client.db;
   const driver = (db as unknown as { $client: postgres.Sql }).$client;
   driver.options.debug = (_id, query, parameters) => {
-    if (query.includes("preview_task(channel_id")) captured = { query, parameters };
+    if (/^\s*(select|with)\b/i.test(query) && query.includes('"sessions"'))
+      captured.push({ query, parameters });
   };
 }, 180_000);
 
@@ -70,6 +72,40 @@ async function ownerWorkspace(): Promise<{ workspace: Workspace; owner: string }
 
 const project = async (workspace: Workspace, name: string) =>
   (await createChannel(db, { ...workspace, name })).id;
+
+/** The session rows a statement reads for this person, and the indexes it reads them from. */
+async function reads(workspace: Workspace, subjectId: string, statement: Statement) {
+  const literal = (value: unknown): string => {
+    if (value === null) return "NULL";
+    if (typeof value === "boolean" || typeof value === "number") return String(value);
+    if (Array.isArray(value)) return `'{${value.join(",")}}'`;
+    return `'${String(value).replaceAll("'", "''")}'`;
+  };
+  const text = statement.query.replace(/\$(\d+)/g, (_match, index: string) =>
+    literal(statement.parameters[Number(index) - 1]),
+  );
+  const result = await withWorkspaceSubjectRls(db, workspace.workspaceId, subjectId, (tx) =>
+    tx.execute(sql`explain (analyze, format json) ${sql.raw(text)}`),
+  );
+  type PlanNode = {
+    "Relation Name"?: string;
+    "Index Name"?: string;
+    "Actual Rows": number;
+    "Actual Loops": number;
+    "Rows Removed by Filter"?: number;
+    Plans?: PlanNode[];
+  };
+  let rows = 0;
+  const indexes = new Set<string>();
+  const walk = (node: PlanNode) => {
+    if (node["Index Name"]) indexes.add(node["Index Name"]);
+    if (["sessions", "session_event_cursors"].includes(node["Relation Name"] ?? ""))
+      rows += (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0)) * node["Actual Loops"];
+    node.Plans?.forEach(walk);
+  };
+  walk((result[0]!["QUERY PLAN"] as { Plan: PlanNode }[])[0]!.Plan);
+  return { rows, indexes };
+}
 
 /** One transaction each, so creation order is activity order. */
 async function chat(
@@ -423,46 +459,47 @@ describe("newest chats of several projects in one read (real PostgreSQL + FORCE 
       truncated: true,
     });
 
-    captured = undefined;
+    captured = [];
     await listSessionProjectPreviewsForSubject(db, workspace.workspaceId, {
       subjectId: owner,
       channelIds: [large, busy, quiet],
       limit: 4,
     });
-    const statement = captured as { query: string; parameters: unknown[] } | undefined;
+    const statement = captured.find((item) => item.query.includes("preview_task(channel_id"));
     if (!statement) throw new Error("Preview query was not captured");
-    const literal = (value: unknown): string => {
-      if (value === null) return "NULL";
-      if (typeof value === "boolean" || typeof value === "number") return String(value);
-      if (Array.isArray(value)) return `'{${value.join(",")}}'`;
-      return `'${String(value).replaceAll("'", "''")}'`;
+    const read = await reads(workspace, owner, statement);
+    expect(read.indexes).toContain("session_event_cursors_project_list_idx");
+    expect(read.rows).toBeLessThan(100);
+
+    // A caller limited to named chats costs what it may see, not the workspace.
+    const allowed = (
+      await shared.admin<{ id: string }[]>`
+        select id from sessions where channel_id = ${large} order by id limit 100`
+    ).map((row) => row.id);
+    const scoped: Authority = {
+      subjectId: owner,
+      authorizationScope: {
+        kind: "scoped",
+        rootSessionIds: allowed.slice(0, 50),
+        sessionIds: allowed.slice(50),
+      },
     };
-    const text = statement.query.replace(/\$(\d+)/g, (_match, index: string) =>
-      literal(statement.parameters[Number(index) - 1]),
-    );
-    const result = await withWorkspaceSubjectRls(db, workspace.workspaceId, owner, (tx) =>
-      tx.execute(sql`explain (analyze, format json) ${sql.raw(text)}`),
-    );
-    type PlanNode = {
-      "Relation Name"?: string;
-      "Index Name"?: string;
-      "Actual Rows": number;
-      "Actual Loops": number;
-      "Rows Removed by Filter"?: number;
-      Plans?: PlanNode[];
-    };
-    let rows = 0;
-    const indexes = new Set<string>();
-    const walk = (node: PlanNode) => {
-      if (node["Index Name"]) indexes.add(node["Index Name"]);
-      if (["sessions", "session_event_cursors"].includes(node["Relation Name"] ?? ""))
-        rows +=
-          (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0)) * node["Actual Loops"];
-      node.Plans?.forEach(walk);
-    };
-    walk((result[0]!["QUERY PLAN"] as { Plan: PlanNode }[])[0]!.Plan);
-    expect(indexes).toContain("session_event_cursors_project_list_idx");
-    expect(rows).toBeLessThan(100);
+    await expectParity(workspace, scoped, [large, busy, quiet], 5);
+    captured = [];
+    await listSessionProjectPreviewsForSubject(db, workspace.workspaceId, {
+      ...scoped,
+      channelIds: [large, busy, quiet],
+      limit: 5,
+    });
+    const statements = captured;
+    expect(statements.some((item) => item.query.includes("visible as materialized"))).toBe(true);
+    for (const item of statements) {
+      // The ids travel as one array: a list in a filter is read again for every chat.
+      expect(item.parameters.length).toBeLessThan(allowed.length);
+      const { rows, indexes } = await reads(workspace, owner, item);
+      expect(indexes).not.toContain("sessions_workspace_updated_id_idx");
+      expect(rows).toBeLessThan(500);
+    }
   }, 180_000);
 
   test("bounds projects per read and chats per project", async () => {

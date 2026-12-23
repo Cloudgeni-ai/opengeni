@@ -6,7 +6,7 @@ import {
   acquireOwnerMigratedTestDatabase,
   type OwnerMigratedTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import type postgres from "postgres";
+import postgres from "postgres";
 import {
   createChannel,
   createDb,
@@ -230,6 +230,27 @@ describe.skipIf(!realDatabase)("2141-2146 session_event_cursors.project_list_key
     await filling;
     expect(fillWaited).toBe(true);
     expect(await previews()).toEqual({ available: false, projects: [] });
+    // Each batch seeks to where the last one stopped, as the owner row security
+    // applies to, rather than filtering every chat before it.
+    const [fill] = (await readdir(source)).filter((name) => name.startsWith("2143_"));
+    const batch = await readFile(join(source, fill!), "utf8");
+    const ownerSql = postgres(owned!.ownerUrl, { max: 1 });
+    try {
+      const plan = await ownerSql.begin(async (tx) => {
+        await tx`set local enable_seqscan = off`;
+        await tx`set local enable_bitmapscan = off`;
+        await tx`set local enable_sort = off`;
+        return await tx.unsafe(`explain (costs off) ${batch}`);
+      });
+      const lines = plan.map((row) => String(row["QUERY PLAN"]));
+      const seek = lines.find((line) => line.includes("Index Cond: (id >="));
+      expect({ seek: seek !== undefined, plan: seek ? [] : lines }).toEqual({
+        seek: true,
+        plan: [],
+      });
+    } finally {
+      await ownerSql.end();
+    }
     await migrate(owned!.ownerUrl);
 
     const filled = await keys();

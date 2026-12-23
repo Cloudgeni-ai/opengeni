@@ -1,11 +1,12 @@
 import type { SessionListEntry } from "@opengeni/contracts";
-import { type SQL, Param, and, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { type SQL, Param, and, eq, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withWorkspaceSubjectRls } from "../database";
 import { encodeActivityXid } from "../session-activity-xid";
 import { listSessionEntriesForSubject, requireSessionListReadAuthorityInScope } from "./list";
 import { encodeSessionListCursor, sessionListFilterIdentity } from "./list-cursors";
 import {
+  assertSessionAuthorizationScopeSize,
   scheduledRunFoldActivityFirstSource,
   sessionFilters,
   withoutPinnedSessions,
@@ -46,6 +47,8 @@ type PreviewRow = {
   task_id: string | null;
   sort_xid: string;
   sort_at: string;
+  /** Read with the row for a caller limited to named chats. */
+  runs?: number;
 };
 
 /**
@@ -106,20 +109,32 @@ async function readPreviews(
       if (authority.authorizationScope?.agentAccessViewer) return null;
       if (!(await projectListIndexReady(tx))) return null;
       if (channelIds.length === 0) return { rows: [], runs: new Map() };
+      const scope = authority.authorizationScope;
+      const scoped = scope?.kind === "scoped";
+      if (scoped) assertSessionAuthorizationScopeSize(scope);
       const matching = and(
         eq(schema.sessions.workspaceId, workspaceId),
-        ...sessionFilters({ ...authority, parentSessionId: null }),
+        ...sessionFilters({
+          ...authority,
+          // The scoped read starts from the scope's own ids. Repeating them as a
+          // filter makes every probe carry the whole list.
+          ...(scoped ? { authorizationScope: undefined } : {}),
+          parentSessionId: null,
+        }),
         withoutPinnedSessions(workspaceId, authority.subjectId),
       )!;
-      const scoped = authority.authorizationScope?.kind === "scoped";
       const input = { workspaceId, channelIds, matching, rowsPerProject: limit + 1 };
-      const rows = await tx.execute<PreviewRow>(
-        scoped ? scopedPreviewRows(input) : previewRows(input),
-      );
+      if (scoped) {
+        // A chat without a parent is in scope only by its own id.
+        const allowedIds = [...new Set([...scope.rootSessionIds, ...scope.sessionIds])];
+        const rows = await tx.execute<PreviewRow>(scopedPreviewRows({ ...input, allowedIds }));
+        return { rows: [...rows], runs: runCounts(rows) };
+      }
+      const rows = await tx.execute<PreviewRow>(previewRows(input));
       const shown = [...previewsByProject(rows, limit).values()].flatMap((page) => page.rows);
       return {
         rows: [...rows],
-        runs: await previewRunCounts(tx, { workspaceId, matching, rows: shown, scoped }),
+        runs: await previewRunCounts(tx, { workspaceId, matching, rows: shown }),
       };
     },
     { isolationLevel: "read committed", planFamily: "session-list" },
@@ -131,6 +146,7 @@ async function readPreviews(
   if (sessionIds.length > 0) {
     const page = await listSessionEntriesForSubject(db, workspaceId, {
       ...authority,
+      ...scopeOf(authority, sessionIds),
       parentSessionId: null,
       includePinned: false,
       sessionIds,
@@ -177,6 +193,26 @@ async function readPreviews(
             : null,
       };
     }),
+  };
+}
+
+/**
+ * A caller's scope cut down to these root chats, which decides the same for
+ * each of them. With the full scope next to their ids the planner expects a
+ * page of the workspace to hold them and walks all its chats.
+ */
+function scopeOf(
+  { authorizationScope: scope }: Pick<SessionProjectPreviewOptions, "authorizationScope">,
+  sessionIds: readonly string[],
+): Pick<SessionProjectPreviewOptions, "authorizationScope"> {
+  if (scope?.kind !== "scoped") return {};
+  const wanted = new Set(sessionIds);
+  return {
+    authorizationScope: {
+      ...scope,
+      rootSessionIds: scope.rootSessionIds.filter((id) => wanted.has(id)),
+      sessionIds: scope.sessionIds.filter((id) => wanted.has(id)),
+    },
   };
 }
 
@@ -307,29 +343,40 @@ function previewRows(input: {
 
 /**
  * A caller limited to named chats sees few of a project's: read those chats
- * by key once for all projects, instead of walking past everyone else's.
+ * by key once for all projects, instead of walking past everyone else's. The
+ * named ids are the caller's scope and drive the read, one probe each; row
+ * security and `matching`, which holds every other rule, decide on each. All
+ * the runs the caller may see are among them, so they are counted here too.
  */
 function scopedPreviewRows(input: {
   workspaceId: string;
   channelIds: readonly string[];
   matching: SQL;
   rowsPerProject: number;
+  allowedIds: readonly string[];
 }): SQL {
   return sql`
     with visible as materialized (
-      select ${schema.sessions.channelId} as channel_id, ${previewColumns}
-      from ${schema.sessions} inner join ${cursors}
-        on ${cursors.workspaceId} = ${schema.sessions.workspaceId}
-        and ${cursors.sessionId} = ${schema.sessions.id}
-      where ${schema.sessions.channelId} = any(${new Param([...input.channelIds])}::uuid[])
-        and ${input.matching}
+      select chat.*
+      from unnest(${new Param([...input.allowedIds])}::uuid[]) as allowed(id)
+      cross join lateral (
+        select ${schema.sessions.channelId} as channel_id, ${previewColumns}
+        from ${schema.sessions} inner join ${cursors}
+          on ${cursors.workspaceId} = ${schema.sessions.workspaceId}
+          and ${cursors.sessionId} = ${schema.sessions.id}
+        where ${eq(schema.sessions.id, sql`allowed.id`)}
+          and ${schema.sessions.channelId} = any(${new Param([...input.channelIds])}::uuid[])
+          and ${input.matching}
+        limit 1
+      ) chat
     )
-    select ${outputColumns}
+    select ${outputColumns}, page.runs
     from (
       select head.*, row_number() over (partition by head.channel_id
         order by head.activity_xid desc, head.activity_at desc, head.id desc) as place
       from (
-        select distinct on (visible.channel_id, coalesce(visible.task_id, visible.id::text)) visible.*
+        select distinct on (visible.channel_id, coalesce(visible.task_id, visible.id::text)) visible.*,
+          count(*) over (partition by visible.channel_id, visible.task_id)::integer as runs
         from visible
         order by visible.channel_id, coalesce(visible.task_id, visible.id::text),
           visible.activity_xid desc, visible.activity_at desc, visible.id desc
@@ -342,41 +389,42 @@ function scopedPreviewRows(input: {
 /** Runs each automation row stands for within its project, as a folded list counts them. */
 async function previewRunCounts(
   tx: Database,
-  input: {
-    workspaceId: string;
-    matching: SQL;
-    rows: readonly PreviewRow[];
-    scoped: boolean;
-  },
-): Promise<Map<string, { count: number; truncated?: true }>> {
-  const counts = new Map<string, { count: number; truncated?: true }>();
+  input: { workspaceId: string; matching: SQL; rows: readonly PreviewRow[] },
+): Promise<RunCounts> {
   const rows = input.rows.filter((row) => row.task_id !== null);
-  if (rows.length === 0) return counts;
-  const limit = SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT;
-  const runs = input.scoped
-    ? sql`select 1 from ${schema.sessions}
-        where ${eq(schema.sessions.channelId, sql`shown.channel_id`)}
-          and ${isNotNull(schema.sessions.scheduledTaskId)}
-          and ${eq(schema.sessions.scheduledTaskId, sql`shown.task_id`)}
-          and ${input.matching}`
-    : sql`select 1 from preview_key cross join lateral (
+  if (rows.length === 0) return new Map();
+  const upTo = sql.raw(String(SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT + 1));
+  const counted = await tx.execute<{ channel_id: string; task_id: string; runs: number }>(sql`
+    with ${previewKeys([...new Set(rows.map((row) => row.channel_id))])}
+    select shown.channel_id, shown.task_id, (
+      select count(*)::integer from (
+        select 1 from preview_key cross join lateral (
           select 1 from ${scheduledRunFoldActivityFirstSource()}
           where ${cursors.workspaceId} = ${input.workspaceId}::uuid
             and ${cursors.projectListKey} = preview_key.list_key
             and ${eq(cursors.scheduledTaskId, sql`shown.task_id`)}
             and ${eq(schema.sessions.channelId, sql`shown.channel_id`)}
             and ${input.matching}
-          limit ${sql.raw(String(limit + 1))}
+          limit ${upTo}
         ) run
-        where preview_key.channel_id = shown.channel_id`;
-  const counted = await tx.execute<{ channel_id: string; task_id: string; runs: number }>(sql`
-    with ${previewKeys([...new Set(rows.map((row) => row.channel_id))])}
-    select shown.channel_id, shown.task_id, (
-      select count(*)::integer from (${runs} limit ${sql.raw(String(limit + 1))}) counted
+        where preview_key.channel_id = shown.channel_id
+        limit ${upTo}
+      ) counted
     ) as runs
     from unnest(${new Param(rows.map((row) => row.channel_id))}::uuid[],
       ${new Param(rows.map((row) => row.task_id))}::text[]) as shown(channel_id, task_id)`);
-  for (const row of counted) {
+  return runCounts(counted);
+}
+
+type RunCounts = Map<string, { count: number; truncated?: true }>;
+
+function runCounts(
+  rows: Iterable<{ channel_id: string; task_id: string | null; runs?: number }>,
+): RunCounts {
+  const limit = SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT;
+  const counts: RunCounts = new Map();
+  for (const row of rows) {
+    if (row.task_id === null) continue;
     const found = Number(row.runs);
     counts.set(
       runKey(row.channel_id, row.task_id),
