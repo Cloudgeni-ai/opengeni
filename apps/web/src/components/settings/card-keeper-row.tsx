@@ -129,6 +129,7 @@ export function CardKeeperRow({ workspaceId }: { workspaceId: string }) {
     <SettingRow
       label="Who keeps your cards in order"
       description="Agents place their own cards. The agent in the chat you choose can see and move all of them."
+      controlWidth="select"
       control={
         <SelectMenu
           variant="combobox"
@@ -143,7 +144,6 @@ export function CardKeeperRow({ workspaceId }: { workspaceId: string }) {
           searching={found?.query !== asked}
           searchPlaceholder="Search chats"
           disabled={saving}
-          className="w-60 max-w-full"
         />
       }
     />
