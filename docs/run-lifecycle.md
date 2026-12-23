@@ -2242,7 +2242,7 @@ SELECT jsonb_build_object('operationId', :'operation_id'::uuid,
     'sessionId', s.id, 'turnId', t.id,
     'workflowId', coalesce(s.temporal_workflow_id, t.temporal_workflow_id),
     'expectedVersion', t.version,
-    'expectedLastSequence', coalesce(c.last_sequence, s.last_sequence)
+    'expectedLastSequence', c.last_sequence
   ) ORDER BY s.id))
 FROM sessions s
 JOIN session_turns t ON t.workspace_id = s.workspace_id

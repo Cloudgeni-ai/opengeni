@@ -199,7 +199,7 @@ try {
       JSON.stringify({
         case: entry.name,
         events,
-        medianMs: took.toSorted((a, b) => a - b)[Math.floor(events / 2)]!.toFixed(2),
+        medianMs: [...took].sort((a, b) => a - b)[Math.floor(events / 2)]!.toFixed(2),
         walBytesPerEvent: perEvent(walAfter - walBefore),
         sessionsUpdatesPerEvent: perEvent(sessions.upd),
         sessionsHotRatio: sessions.upd ? (sessions.hot / sessions.upd).toFixed(3) : null,
