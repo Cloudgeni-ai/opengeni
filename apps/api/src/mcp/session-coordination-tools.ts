@@ -109,6 +109,37 @@ function linkError(error: unknown): never {
   throw error;
 }
 
+const setWaitingOnInput = {
+  person: z
+    .string()
+    .trim()
+    .min(1)
+    .max(SESSION_WAITING_ON_PERSON_MAX_LENGTH)
+    .nullable()
+    .describe("Who the chat waits on; null clears it."),
+  reason: z
+    .string()
+    .trim()
+    .max(SESSION_WAITING_ON_REASON_MAX_LENGTH)
+    .optional()
+    .describe("What they need to do, in one short line."),
+};
+
+const sessionLinksAddInput = {
+  url: z.string().url().max(SESSION_LINK_URL_MAX_LENGTH),
+  title: z.string().trim().min(1).max(SESSION_LINK_TITLE_MAX_LENGTH).optional(),
+  kind: z
+    .enum(SESSION_LINK_KINDS)
+    .optional()
+    .describe("Only when the URL does not show it, such as record for an App record."),
+  wakeWhen: z.enum(["merged", "release_published"]).optional(),
+};
+
+const sessionLinksRemoveInput = {
+  url: z.string().max(SESSION_LINK_URL_MAX_LENGTH).optional(),
+  id: z.string().max(64).optional(),
+};
+
 export function registerSessionCoordinationTools(
   input: RegisterSessionCoordinationToolsInput,
 ): void {
@@ -120,21 +151,7 @@ export function registerSessionCoordinationTools(
     {
       description:
         'Show "Waiting on <person>" in the header and list until they reply or approve here or you continue. Use it for waits on someone elsewhere, such as a review; your own questions and approvals already show who they wait on. person: a name, email or person id. reason: one short line, such as "review PR #2291". person null clears it.',
-      inputSchema: {
-        person: z
-          .string()
-          .trim()
-          .min(1)
-          .max(SESSION_WAITING_ON_PERSON_MAX_LENGTH)
-          .nullable()
-          .describe("Who the chat waits on; null clears it."),
-        reason: z
-          .string()
-          .trim()
-          .max(SESSION_WAITING_ON_REASON_MAX_LENGTH)
-          .optional()
-          .describe("What they need to do, in one short line."),
-      },
+      inputSchema: setWaitingOnInput,
     },
     async ({ person, reason }) => {
       await authorize();
@@ -177,15 +194,7 @@ export function registerSessionCoordinationTools(
     {
       description:
         'Add an issue, pull request, Slack thread, App record or any URL you work on to the Linked panel, with live status where available. Pull requests you open with the GitHub tools are linked automatically. Adding the same URL again updates its title. wakeWhen, for a GitHub pull request: "merged" wakes you once when it merges, "release_published" once when its repository next publishes a release; then report back where the work started, such as the Slack thread.',
-      inputSchema: {
-        url: z.string().url().max(SESSION_LINK_URL_MAX_LENGTH),
-        title: z.string().trim().min(1).max(SESSION_LINK_TITLE_MAX_LENGTH).optional(),
-        kind: z
-          .enum(SESSION_LINK_KINDS)
-          .optional()
-          .describe("Only when the URL does not show it, such as record for an App record."),
-        wakeWhen: z.enum(["merged", "release_published"]).optional(),
-      },
+      inputSchema: sessionLinksAddInput,
     },
     async ({ url, title, kind, wakeWhen }) => {
       await authorize();
@@ -250,10 +259,7 @@ export function registerSessionCoordinationTools(
     "session_links_remove",
     {
       description: "Remove a link from this chat's Linked panel, by its URL or id.",
-      inputSchema: {
-        url: z.string().max(SESSION_LINK_URL_MAX_LENGTH).optional(),
-        id: z.string().max(64).optional(),
-      },
+      inputSchema: sessionLinksRemoveInput,
     },
     async ({ url, id }) => {
       await authorize();
