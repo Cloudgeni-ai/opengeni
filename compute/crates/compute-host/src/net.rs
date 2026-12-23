@@ -372,7 +372,8 @@ table inet {HOST_TABLE} {{
     /// kernel send a port unreachable here (every other port is refused
     /// above, as prohibited), and only a refused connection's reset has
     /// sequence number 0: a connection the old agent had open still ends
-    /// at once.
+    /// at once. A reset in the name of a blocked address, port 53 or not,
+    /// is this firewall's own refusal and passes.
     ///
     /// IPv4 TCP that carries IP options is dropped first, coming in and
     /// passing through: such a SYN to a listening socket is what
@@ -413,7 +414,7 @@ table inet {SANDBOX_TABLE} {{
     chain output {{
         type filter hook output priority filter; policy drop;
         oifname \"{TAP}\" icmp type destination-unreachable icmp code port-unreachable drop
-        oifname \"{TAP}\" tcp sport {dns} tcp flags & (rst | ack) == rst | ack tcp sequence 0 drop
+        oifname \"{TAP}\" ip saddr {GATEWAY_IP} tcp sport {dns} tcp flags & (rst | ack) == rst | ack tcp sequence 0 drop
         ct state related accept
         oifname \"{TAP}\" ip saddr {GATEWAY_IP} ct state established accept
         oifname \"{TAP}\" tcp flags rst accept
