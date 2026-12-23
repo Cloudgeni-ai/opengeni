@@ -264,7 +264,7 @@ describe("ComputerSession route discipline", () => {
     expect(create).toContain('state: "outcome_unknown" as const');
     expect(create).toContain("const rethrowAfterFailure =");
     expect(create).toContain("error instanceof BrowserControlTransportError");
-    expect(create).toContain("isAbort(error)");
+    expect(create).toContain("isAbortError(error)");
     expect(create.indexOf("failComputerSessionOperation")).toBeLessThan(
       create.indexOf("if (rethrowAfterFailure) throw error"),
     );

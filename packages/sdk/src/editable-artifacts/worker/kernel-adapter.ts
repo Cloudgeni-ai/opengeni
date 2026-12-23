@@ -19,6 +19,7 @@ import type { ArtifactWorkerInitializeInput } from "./wire-codec";
 import type { EditableArtifactModality } from "../types";
 import { EDITABLE_ARTIFACT_COMMAND_REJECTED } from "../errors";
 import { ArtifactWorkerProtocolError } from "./rpc-protocol";
+import { isPlainRecord } from "../plain-record";
 
 export type ArtifactWorkerKernelSession = {
   readonly modality: EditableArtifactModality;
@@ -1036,15 +1037,6 @@ function data(record: Record<PropertyKey, unknown>, key: string, required = true
 
 function isObject(value: unknown): value is Record<PropertyKey, unknown> {
   return value !== null && (typeof value === "object" || typeof value === "function");
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype
-  );
 }
 
 function adapterError(code: string, message: string): ArtifactWorkerProtocolError {

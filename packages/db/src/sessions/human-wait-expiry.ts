@@ -10,6 +10,7 @@ import {
 import { acceptSessionApprovalDecision } from "./approvals";
 import { acceptSessionHumanInputResponse } from "./human-input";
 import { scheduledHumanWaitTargetInRlsContext } from "./scheduled-human-wait";
+import { deterministicUuid } from "../digests";
 
 export type ExpireSessionInteractionInterventionResult = {
   action: "expired" | "stale" | "not_found";
@@ -131,14 +132,6 @@ export async function expireScheduledRunHumanWait(
     : { action: "stale", events: [] };
 }
 
-function deterministicSystemUuid(seed: string): string {
-  const bytes = createHash("sha256").update(seed, "utf8").digest().subarray(0, 16);
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
 /**
  * Expire one model-owned intervention through the same exact approval boundary
  * as a human rejection. The resource settlement and rejection event commit
@@ -203,9 +196,7 @@ export async function expireSessionInteractionIntervention(
     clientEventId: `system:interaction-intervention-expired:${intervention.id}`,
     interactionIntervention: {
       interventionId: intervention.id,
-      operationId: deterministicSystemUuid(
-        `opengeni:interaction-intervention-expire:${intervention.id}`,
-      ),
+      operationId: deterministicUuid(`opengeni:interaction-intervention-expire:${intervention.id}`),
       expectedVersion: intervention.version,
       outcome: "dismissed",
     },

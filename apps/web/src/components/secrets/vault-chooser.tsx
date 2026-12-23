@@ -30,6 +30,8 @@ import {
   type VaultConnection,
   type VaultProviderId,
 } from "./vault-providers";
+import { lowerFirst } from "@opengeni/contracts/values";
+import { causeOf } from "../../lib/error-cause";
 
 /* ----------------------------------------------------------------------------
    The steps every password manager shares once it is connected: who can use
@@ -38,10 +40,6 @@ import {
    -------------------------------------------------------------------------- */
 
 type Choice = "off" | VaultMode;
-
-export function causeOf(error: unknown): unknown {
-  return (error as { cause?: unknown } | null)?.cause ?? error;
-}
 
 export interface LinkVaultActions {
   link: (
@@ -138,10 +136,6 @@ const GRANTEE: Record<VaultProviderId, string> = {
   gcpsecretmanager: "The workspace's GCP identity",
   external: "Your service",
 };
-
-function lowerFirst(text: string): string {
-  return text.charAt(0).toLowerCase() + text.slice(1);
-}
 
 function itemCountLabel(count: number | null): string | undefined {
   if (count === null) return undefined;

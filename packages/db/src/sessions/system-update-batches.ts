@@ -5,7 +5,6 @@ import {
   TimelineAnnotations,
   XaiProviderAccountAuthoritySnapshotV1,
   isChildLifecycleSystemUpdateKind,
-  stableJson,
 } from "@opengeni/contracts";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
@@ -37,6 +36,7 @@ import { namedSubjectLeftWorkspace } from "../workspaces/authority";
 import { agentSteerGivenAfter, runnableAgentSteerUpdateIdTx } from "./pending-steer";
 import { readTurnDispatchMetadata } from "./turn-metadata";
 import { whileAdmitting } from "./update-refusal";
+import { stableJson } from "@opengeni/contracts/values";
 
 export type SessionWorkTrigger = { kind: "next" } | { kind: "approval"; triggerEventId: string };
 

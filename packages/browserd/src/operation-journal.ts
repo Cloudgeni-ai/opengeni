@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import type { InteractionOperationState } from "@opengeni/contracts";
 import { Database } from "bun:sqlite";
 import { openSqliteFile } from "./sqlite-file";
+import { boundedPositiveInteger } from "./supervisor/values";
 
 const DEFAULT_MAX_ENTRIES = 10_000;
 const DEFAULT_MAX_RECORD_BYTES = 64 * 1024 * 1024;
@@ -528,9 +529,4 @@ function isValidTransition(from: string, to: InteractionOperationState): boolean
   if (terminalStates.has(from as InteractionOperationState)) return false;
   if (from === "prepared") return to === "dispatched" || to === "failed";
   return from === "dispatched" && terminalStates.has(to);
-}
-
-function boundedPositiveInteger(value: number, label: string): number {
-  if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${label} must be positive`);
-  return value;
 }

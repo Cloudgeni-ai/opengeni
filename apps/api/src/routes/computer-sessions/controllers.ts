@@ -40,7 +40,6 @@ import {
   NatsOpStreamTransport,
   buildSelfhostedBackendSession,
   buildStreamUrl,
-  exposedPortEndpointFromUrl,
 } from "@opengeni/runtime/sandbox";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -82,6 +81,10 @@ import {
   requireSourceSession,
   requireUuidParam,
 } from "./requests";
+import {
+  controllerOnlySession,
+  isMissingComputerControllerSession,
+} from "../browser-sessions/placements";
 
 type ActiveComputerControllerCallback<T> = (input: {
   client: BrowserControlClient;
@@ -90,18 +93,6 @@ type ActiveComputerControllerCallback<T> = (input: {
   binding: NonNullable<ComputerSessionControlRecord["session"]["controller"]>;
   placement: ComputerPlacement;
 }) => Promise<T>;
-
-export function controllerOnlySession(url: string): BrowserControlPlacementSession {
-  const endpoint = exposedPortEndpointFromUrl(url);
-  return {
-    resolveExposedPort: async (port: number) => {
-      if (port !== BROWSER_CONTROL_PORT) {
-        throw new BrowserControlUnsupportedError(`cached controller cannot expose port ${port}`);
-      }
-      return endpoint;
-    },
-  };
-}
 
 /** Resolves which machine runs a computer session and reaches its controller there. */
 export function createComputerPlacements(deps: ApiRouteDeps) {
@@ -806,14 +797,4 @@ async function assertConnectedMachineComputerAccess(
     throw new HTTPException(403, { message: error.message, cause: error });
   }
   throw new ComputerSessionStateError(error.message);
-}
-
-function isMissingComputerControllerSession(error: unknown): boolean {
-  if (!(error instanceof BrowserControlRequestError)) return false;
-  if (error.status === 401 && error.error.code === "permission_denied") return true;
-  return (
-    error.status === 404 &&
-    error.error.code === "resource_not_found" &&
-    ["computer session not found", "computer session is not active"].includes(error.error.message)
-  );
 }

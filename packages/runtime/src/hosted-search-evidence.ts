@@ -4,6 +4,7 @@ import {
   isAnthropicWebSearchItem,
 } from "./anthropic-web-search";
 import { withItemsAfterOpenCalls } from "./items-after-open-calls";
+import { recordOrUndefined } from "@opengeni/contracts/values";
 
 /** Hard bound on the UTF-8 JSON encoding of one projected message, not its text alone. */
 export const HOSTED_SEARCH_EVIDENCE_MAX_BYTES = 32 * 1024;
@@ -79,7 +80,7 @@ function messageText(item: Record<string, unknown>): string | undefined {
   if (!Array.isArray(item.content)) return undefined;
   let text = "";
   for (const part of item.content) {
-    const value = record(part);
+    const value = recordOrUndefined(part);
     if (value && typeof value.text === "string") text += value.text;
   }
   return text;
@@ -126,8 +127,10 @@ function isRecordEchoText(text: string): boolean {
   } catch {
     return false;
   }
-  const evidence = record(body);
-  return Boolean(evidence && record(evidence.included) && Array.isArray(evidence.entries));
+  const evidence = recordOrUndefined(body);
+  return Boolean(
+    evidence && recordOrUndefined(evidence.included) && Array.isArray(evidence.entries),
+  );
 }
 
 /**
@@ -144,7 +147,7 @@ export function isClaudeSearchFactEchoText(text: string): boolean {
   } catch {
     return false;
   }
-  return typeof record(body)?.search === "string";
+  return typeof recordOrUndefined(body)?.search === "string";
 }
 
 /**
@@ -155,7 +158,7 @@ export function isClaudeSearchFactEchoText(text: string): boolean {
  * sent. Returns `item` itself when it is no such copy.
  */
 export function withClaudeSearchFactEchoMark<T>(item: T): T {
-  const value = record(item);
+  const value = recordOrUndefined(item);
   if (!value || value.type !== "message" || value.role !== "assistant") return item;
   if (!Array.isArray(value.content) || !value.content.length) return item;
   const text = messageText(value);
@@ -173,8 +176,12 @@ export function withClaudeSearchFactEchoMark<T>(item: T): T {
 
 function isMarkedClaudeSearchFactEcho(item: Record<string, unknown>): boolean {
   if (item.role !== "assistant" || !Array.isArray(item.content)) return false;
-  const first = record(item.content[0]);
-  return record(record(first?.providerData)?.anthropic)?.[CLAUDE_SEARCH_FACT_ECHO_MARK] === true;
+  const first = recordOrUndefined(item.content[0]);
+  return (
+    recordOrUndefined(recordOrUndefined(first?.providerData)?.anthropic)?.[
+      CLAUDE_SEARCH_FACT_ECHO_MARK
+    ] === true
+  );
 }
 
 /**
@@ -190,15 +197,9 @@ export function withSearchRecordsAfterOpenCalls<T>(items: T[]): T[] {
 
 /** A request-local search record produced by {@link projectHostedSearchEvidence}. */
 export function isHostedSearchEvidenceRecord(item: unknown): boolean {
-  const value = record(item);
+  const value = recordOrUndefined(item);
   if (!value || value.type !== "message" || value.role !== "user") return false;
   return messageText(value)?.startsWith(HEADER) === true;
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function sourceUrl(value: unknown): string | undefined {
@@ -248,9 +249,9 @@ export function projectHostedSearchEvidence(
   if (item.type !== "hosted_tool_call") return item;
   if (isAnthropicWebSearchItem(item))
     return options.preserveAnthropicNative ? item : projectAnthropicSearchEvidence(item, form);
-  const data = record(item.providerData);
+  const data = recordOrUndefined(item.providerData);
   if (data?.type !== "web_search_call" && data?.type !== "web_search") return item;
-  const action = record(data.action);
+  const action = recordOrUndefined(data.action);
   const results = Array.isArray(data.results) ? data.results : undefined;
   const sources = Array.isArray(action?.sources) ? action.sources : undefined;
   // Older/unsupported responses contain no reconstructable evidence. Preserve
@@ -292,7 +293,7 @@ export function projectHostedSearchEvidence(
       evidence.truncated = true;
     }
     for (let index = 0; index < Math.min(values.length, MAX_EXAMINED_ENTRIES); index += 1) {
-      const value = record(values[index]);
+      const value = recordOrUndefined(values[index]);
       const url = sourceUrl(value?.url);
       if (!value || !url || (textResults ? value.type !== "text_result" : value.type !== "url")) {
         evidence.omittedEntries += 1;
@@ -350,7 +351,7 @@ function echoNote(item: Record<string, unknown>): Record<string, unknown> {
  */
 export function searchRecordFormMatters(items: readonly unknown[]): boolean {
   return items.some((value) => {
-    const item = record(value);
+    const item = recordOrUndefined(value);
     if (!item) return false;
     if (item.type !== "hosted_tool_call" && (item.type !== "message" || item.role !== "assistant"))
       return false;
@@ -411,12 +412,12 @@ type GuardedEvent = { type: string; payload: unknown };
 const PLACEHOLDER_MESSAGE_ID = "FAKE_ID";
 
 function messageEventKey(payload: unknown): string {
-  const id = record(payload)?.messageId;
+  const id = recordOrUndefined(payload)?.messageId;
   return typeof id === "string" && id !== PLACEHOLDER_MESSAGE_ID ? id : "";
 }
 
 function eventText(payload: unknown): string {
-  const text = record(payload)?.text;
+  const text = recordOrUndefined(payload)?.text;
   return typeof text === "string" ? text : "";
 }
 

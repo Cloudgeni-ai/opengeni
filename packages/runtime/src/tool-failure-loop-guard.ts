@@ -39,6 +39,7 @@ import { registerAgentToolDecorator } from "./agent-tool-view";
 import { MCP_ERROR_RESULT_MARKER } from "./mcp-result-custom-data";
 import { REPEATED_CALL_NOTICE } from "./repeated-tool-call-guard";
 import { splitNameAndArgumentText } from "./tool-call-markup";
+import { isRecord } from "@opengeni/contracts/values";
 
 /**
  * Model responses in a row with a failed call of one tool, and no successful
@@ -151,10 +152,6 @@ function toolLeafName(toolName: string): string {
 
 const SDK_TOOL_ERROR_PREFIX = "An error occurred while running the tool.";
 const TOOL_INVOKE_NAME = "tool_invoke";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 /** The text of a string or a text block, as a live result or a durable history output. */
 function textOf(value: unknown): string | null {

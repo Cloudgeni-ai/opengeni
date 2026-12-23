@@ -47,7 +47,6 @@ import {
 import { ApplicationFailure } from "@temporalio/activity";
 import { waitFor } from "@opengeni/testing/process";
 import { rawRows } from "../../packages/db/src/database";
-import { currentActivityContext } from "../../apps/worker/src/activities/streaming";
 import type { OrchestratorObservability } from "@opengeni/orchestrator";
 import { fixedTurnAdmission, PostgresTurnRunner } from "@opengeni/orchestrator";
 import {
@@ -59,6 +58,7 @@ import {
   postgresTestWorker,
   type OrchestratorTestDatabase,
 } from "./helpers/orchestrator";
+import { currentActivityContext } from "../../apps/worker/src/activities/activity-context";
 
 // Regression tests for the Postgres-native session orchestrator
 // (docs/postgres-orchestrator.md §2.1, §2.2) on a real PostgreSQL database.

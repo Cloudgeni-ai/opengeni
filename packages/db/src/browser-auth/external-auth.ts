@@ -34,9 +34,9 @@ import {
   assertWorkspaceAccount,
   loadOperation,
   lockOperation,
-  postgresConstraint,
 } from "./operations";
 import { getSiteAuthConnectionRow, siteAuthConnectionFromRow } from "./site-connections";
+import { postgresConstraint } from "../browser-sessions/rows";
 
 export async function getExternalAuthPreparation(
   db: Database,

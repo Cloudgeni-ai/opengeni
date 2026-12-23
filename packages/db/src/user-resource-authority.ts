@@ -185,7 +185,7 @@ function rfc3339(value: string | null): string | null {
   return date.toISOString();
 }
 
-async function withOwnerContext<T>(
+export async function withOwnerContext<T>(
   db: Database,
   input: { accountId: string; workspaceId: string; subjectId: string },
   fn: (db: Database) => Promise<T>,

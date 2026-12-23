@@ -7,6 +7,7 @@ import {
 import { DEFAULT_XLSX_IMPORT_LIMITS } from "./options";
 import { isCanonicalPartName } from "./package-parts";
 import { assertPlainDataRecord, denseDataArray } from "./plain-data";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 export function normalizeLossPreservationEnvelope(input: unknown): {
   sourceBytes: Uint8Array;
@@ -147,7 +148,7 @@ function normalizeOpaqueContent(input: unknown): SpreadsheetOpaqueContent {
     },
   );
   return {
-    parts: canonicalUnique(parts, compareStrings, "Spreadsheet opaque part list"),
+    parts: canonicalUnique(parts, compareCodeUnits, "Spreadsheet opaque part list"),
     relationships: canonicalUnique(
       relationships,
       compareOpaqueRelationships,
@@ -158,7 +159,7 @@ function normalizeOpaqueContent(input: unknown): SpreadsheetOpaqueContent {
       compareOpaqueContentTypes,
       "Spreadsheet opaque content-type list",
     ),
-    features: canonicalUnique(features, compareStrings, "Spreadsheet opaque feature list"),
+    features: canonicalUnique(features, compareCodeUnits, "Spreadsheet opaque feature list"),
   };
 }
 
@@ -223,18 +224,14 @@ export function opaqueFeatureForPart(name: string): string {
   return "opaque-ooxml";
 }
 
-export function compareStrings(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
 export function compareOpaqueRelationships(
   left: SpreadsheetOpaqueRelationship,
   right: SpreadsheetOpaqueRelationship,
 ): number {
   return (
-    compareStrings(left.sourcePart, right.sourcePart) ||
-    compareStrings(left.type, right.type) ||
-    compareStrings(left.targetPart, right.targetPart)
+    compareCodeUnits(left.sourcePart, right.sourcePart) ||
+    compareCodeUnits(left.type, right.type) ||
+    compareCodeUnits(left.targetPart, right.targetPart)
   );
 }
 
@@ -243,7 +240,7 @@ export function compareOpaqueContentTypes(
   right: SpreadsheetOpaqueContentType,
 ): number {
   return (
-    compareStrings(left.partName, right.partName) ||
-    compareStrings(left.contentType, right.contentType)
+    compareCodeUnits(left.partName, right.partName) ||
+    compareCodeUnits(left.contentType, right.contentType)
   );
 }

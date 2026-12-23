@@ -7,9 +7,7 @@
  * it parses completely and unambiguously; anything else is null.
  */
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import { isRecord } from "@opengeni/contracts/values";
 
 const CALL_END = /\s*(?:<\/tool_call>|<\/function>)\s*$/u;
 

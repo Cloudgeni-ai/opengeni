@@ -1,5 +1,5 @@
-import { delay } from "./env-values";
 import type { Settings } from "./schema";
+import { delay } from "@opengeni/contracts/values";
 
 export type StartupRetryOptions = {
   shouldRetry?: (error: unknown) => boolean;

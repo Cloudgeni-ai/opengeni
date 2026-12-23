@@ -4,8 +4,8 @@ import * as schema from "../schema";
 import { type Database, withWorkspaceSubjectRls } from "../database";
 import { integrationBindingKey, listIntegrationFacetBindingOwners } from "../integration-bindings";
 import { listOwnApiIntegrationsInRlsContext } from "./installed";
-import { objectValue, stringValue } from "./stored-revision";
 import type { ApiIntegrationRuntime } from "./types";
+import { recordOrEmpty, nonEmptyText } from "@opengeni/contracts/values";
 
 /** No discovery or new authority: recover only an exact, currently visible and
  * directly owned installed source. The installer must still lock and recheck
@@ -119,8 +119,8 @@ export async function getApiIntegrationReconciliationSnapshot(
         ),
       )
       .limit(1);
-    const manifest = objectValue(stored?.manifest);
-    const baseServerId = stringValue(manifest.serverId);
+    const manifest = recordOrEmpty(stored?.manifest);
+    const baseServerId = nonEmptyText(manifest.serverId);
     if (
       !stored ||
       !baseServerId ||
@@ -133,7 +133,7 @@ export async function getApiIntegrationReconciliationSnapshot(
       runtime,
       baseServerId,
       name: stored.name,
-      provider: stringValue(manifest.provider) ?? null,
+      provider: nonEmptyText(manifest.provider) ?? null,
       requiredScopes: stored.requiredScopes,
     };
   });

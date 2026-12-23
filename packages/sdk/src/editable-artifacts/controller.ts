@@ -10,12 +10,10 @@ import {
   cloneFrontier,
   clonePending,
   cloneSnapshot,
-  identifiersEqual,
   normalizeIdentifiers,
 } from "./controller/cloning";
 import { defaultScheduler, waitForConnectionClose } from "./controller/connection";
 import {
-  asError,
   errorCode,
   invalidBootstrap,
   invalidSequence,
@@ -40,7 +38,7 @@ import {
   MAX_KERNEL_VERSION_BYTES,
   MAX_TICKET_BYTES,
 } from "./controller/limits";
-import { compareCodeUnits, orderPendingTransactions } from "./controller/ordering";
+import { orderPendingTransactions } from "./controller/ordering";
 import type {
   ControllerReplica,
   CreateEditableArtifactSyncControllerOptions,
@@ -50,7 +48,6 @@ import type {
   QueuedLiveMessage,
 } from "./controller/types";
 import {
-  bytesEqual,
   estimateCommittedTransactionBytes,
   estimateLiveMessageBytes,
   requireDigest,
@@ -110,6 +107,7 @@ import type {
   EditableArtifactSyncView,
   EditableArtifactWorkerKernel,
 } from "./types";
+import { compareCodeUnits, asError, equalBytes, sameStringList } from "@opengeni/contracts/values";
 
 export type {
   CreateEditableArtifactSyncControllerOptions,
@@ -428,9 +426,9 @@ class EditableArtifactSyncControllerImpl implements EditableArtifactSyncControll
     if (existing) {
       if (
         existing.modality !== this.modality ||
-        !bytesEqual(existing.commandBytes, input.commandBytes) ||
+        !equalBytes(existing.commandBytes, input.commandBytes) ||
         (existing.modality === "spreadsheet" &&
-          !identifiersEqual(existing.selectiveUndoTargets, selectiveUndoTargets))
+          !sameStringList(existing.selectiveUndoTargets, selectiveUndoTargets))
       ) {
         throw new TypeError(
           `clientTransactionId ${clientTransactionId} is already bound to other commands`,
@@ -708,7 +706,7 @@ class EditableArtifactSyncControllerImpl implements EditableArtifactSyncControll
         const pending = this.pending.get(embeddedPending.clientTransactionId);
         if (
           pending?.requestHash === embeddedPending.requestHash &&
-          bytesEqual(pending.intentBytes, embeddedPending.intentBytes)
+          equalBytes(pending.intentBytes, embeddedPending.intentBytes)
         ) {
           retainedAcceptances.push({ transaction, pending: embeddedPending });
         }
@@ -1282,7 +1280,7 @@ class EditableArtifactSyncControllerImpl implements EditableArtifactSyncControll
       const pending = this.pending.get(embeddedPending.clientTransactionId);
       if (
         pending?.requestHash === embeddedPending.requestHash &&
-        bytesEqual(pending.intentBytes, embeddedPending.intentBytes)
+        equalBytes(pending.intentBytes, embeddedPending.intentBytes)
       ) {
         this.recordAcceptedMappingIdentity(transaction.transactionId, embeddedPending);
       }

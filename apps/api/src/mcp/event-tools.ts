@@ -7,7 +7,6 @@ import {
   EventSourceSigningSecretInput,
   EventSourceVisibility,
   isReadyEventSourceKey,
-  stableJson,
   WEBHOOK_FORMAT_PRESET_NAMES,
   WebhookFormat,
   webhookFormatOfPreset,
@@ -49,6 +48,7 @@ import { HTTPException } from "hono/http-exception";
 import * as z4 from "zod/v4";
 import { githubAppWebhookPort } from "../github-access";
 import { ToolArgumentError } from "./tool-refusal";
+import { stableJson } from "@opengeni/contracts/values";
 
 type JsonResult = (value: unknown) => { content: Array<{ type: "text"; text: string }> };
 

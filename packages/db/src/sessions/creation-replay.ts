@@ -7,7 +7,6 @@ import {
   type SessionMemoryScope,
   type SessionScopeSubjectId,
   sessionMetadataUnattended,
-  stableJson,
   storedBundledSkillSelectionIdentity,
 } from "@opengeni/contracts";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -34,6 +33,7 @@ import {
   existingSpawnDenialForKey,
   lockWorkspaceForSessionCreate,
 } from "./spawn-depth";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** A caller-preallocated session UUID is already owned by another session. */
 export class SessionIdConflictError extends Error {

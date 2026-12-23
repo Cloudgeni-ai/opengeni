@@ -24,6 +24,7 @@ import {
   takeIntegrationConnectReturn,
   type IntegrationConnectReturn,
 } from "./integration-connect-return";
+import { browserSessionStorage } from "../../lib/browser-storage";
 
 type ConnectionClass = (typeof PRODUCT_LIFECYCLE_FACT_ATTRIBUTES)["connection.created"][number];
 type ModelClass = (typeof PRODUCT_LIFECYCLE_FACT_ATTRIBUTES)["model.connected"][number];
@@ -237,14 +238,6 @@ function installPageHide(): void {
   });
 }
 
-function sessionStore(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Start a connect journey. `capture` defaults to the consent-gated product
  * analytics; when collection is not allowed nothing is reported or stored.
@@ -297,7 +290,7 @@ export function beginIntegrationConnect(
         startedAt: (options.now ?? Date.now)(),
       };
       try {
-        (options.storage === undefined ? sessionStore() : options.storage)?.setItem(
+        (options.storage === undefined ? browserSessionStorage() : options.storage)?.setItem(
           REDIRECT_MARKER_KEY,
           JSON.stringify(marker),
         );
@@ -380,7 +373,7 @@ export function captureIntegrationConnectReturn(
   const returned =
     options.returned === undefined ? takeIntegrationConnectReturn() : options.returned;
   const marker = readRedirectMarker(
-    options.storage === undefined ? sessionStore() : options.storage,
+    options.storage === undefined ? browserSessionStorage() : options.storage,
     (options.now ?? Date.now)(),
   );
   if (!returned && !marker) return;

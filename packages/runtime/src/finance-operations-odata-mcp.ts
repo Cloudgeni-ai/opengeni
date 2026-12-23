@@ -20,6 +20,8 @@ import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
 import { encodeQueryPath } from "./dataverse-web-api-mcp";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
+import { recordList, stringOrEmpty, decodedUriComponent } from "@opengeni/contracts/values";
+import { withoutODataMetadata } from "./odata-rows";
 
 /**
  * Dynamics 365 Finance and Operations through the environment's OData data
@@ -338,7 +340,7 @@ export class FinanceOperationsODataMcpServer implements LocalMcpBridgeServer {
           },
           signal,
         );
-        return { record: tidy(payload) };
+        return { record: withoutODataMetadata(payload) };
       }
       case "fno_update_record": {
         const set = identifier(args.entitySet, "entitySet");
@@ -354,7 +356,7 @@ export class FinanceOperationsODataMcpServer implements LocalMcpBridgeServer {
         const record = await this.request(toolName, { method: "GET", url }, signal).catch(
           () => null,
         );
-        return record ? { updated: true, record: tidy(record) } : { updated: true };
+        return record ? { updated: true, record: withoutODataMetadata(record) } : { updated: true };
       }
       case "fno_delete_record": {
         const set = identifier(args.entitySet, "entitySet");
@@ -380,10 +382,10 @@ export class FinanceOperationsODataMcpServer implements LocalMcpBridgeServer {
       },
       signal,
     ).then((payload) =>
-      arrayOf(payload.value)
+      recordList(payload.value)
         .map((entry) => ({
-          entity: stringOf(entry.Name),
-          entitySet: stringOf(entry.EntitySetName),
+          entity: stringOrEmpty(entry.Name),
+          entitySet: stringOrEmpty(entry.EntitySetName),
           readOnly: entry.IsReadOnly === true,
         }))
         .filter((entry) => entry.entity && entry.entitySet)
@@ -418,17 +420,17 @@ export class FinanceOperationsODataMcpServer implements LocalMcpBridgeServer {
     const lookup = await get(
       `PublicEntities?$filter=${encodeURIComponent(`EntitySetName eq '${set}'`)}&$select=Name`,
     );
-    const name = stringOf(arrayOf(lookup.value)[0]?.Name);
+    const name = stringOrEmpty(recordList(lookup.value)[0]?.Name);
     if (!name)
       throw new FinanceOperationsError(
         `No data entity has the entity set name ${set}. Find it with fno_list_entities.`,
       );
     const definition = await get(`PublicEntities('${encodeURIComponent(name)}')`);
-    const properties = arrayOf(definition.Properties);
+    const properties = recordList(definition.Properties);
     const enumNames = [
       ...new Set(
         properties
-          .map((property) => ENUM_TYPE.exec(stringOf(property.TypeName))?.[1])
+          .map((property) => ENUM_TYPE.exec(stringOrEmpty(property.TypeName))?.[1])
           .filter((value): value is string => Boolean(value)),
       ),
     ].slice(0, ENUM_LOOKUP_LIMIT);
@@ -439,19 +441,21 @@ export class FinanceOperationsODataMcpServer implements LocalMcpBridgeServer {
         if (enumeration)
           enums.set(
             enumName,
-            arrayOf(enumeration.Members)
-              .map((member) => stringOf(member.Name))
+            recordList(enumeration.Members)
+              .map((member) => stringOrEmpty(member.Name))
               .filter(Boolean),
           );
       }),
     );
     const fields = properties.map((property) => {
-      const enumName = ENUM_TYPE.exec(stringOf(property.TypeName))?.[1];
+      const enumName = ENUM_TYPE.exec(stringOrEmpty(property.TypeName))?.[1];
       const allowEdit = property.AllowEdit !== false;
       const allowEditOnCreate = property.AllowEditOnCreate !== false;
       return {
-        field: stringOf(property.Name),
-        type: enumName ? `enum ${enumName}` : stringOf(property.TypeName).replace(/^Edm\./u, ""),
+        field: stringOrEmpty(property.Name),
+        type: enumName
+          ? `enum ${enumName}`
+          : stringOrEmpty(property.TypeName).replace(/^Edm\./u, ""),
         ...(property.IsKey === true ? { key: true } : {}),
         ...(property.IsMandatory === true ? { required: true } : {}),
         ...(!allowEdit && !allowEditOnCreate ? { readOnly: true } : {}),
@@ -460,14 +464,14 @@ export class FinanceOperationsODataMcpServer implements LocalMcpBridgeServer {
       };
     });
     return {
-      entity: stringOf(definition.Name),
-      entitySet: stringOf(definition.EntitySetName),
+      entity: stringOrEmpty(definition.Name),
+      entitySet: stringOrEmpty(definition.EntitySetName),
       ...(definition.IsReadOnly === true ? { readOnly: true } : {}),
       keys: fields.filter((field) => field.key).map((field) => field.field),
       fields,
-      navigation: arrayOf(definition.NavigationProperties).map((navigation) => ({
-        name: stringOf(navigation.Name),
-        entity: stringOf(navigation.RelatedEntity),
+      navigation: recordList(definition.NavigationProperties).map((navigation) => ({
+        name: stringOrEmpty(navigation.Name),
+        entity: stringOrEmpty(navigation.RelatedEntity),
         ...(navigation.Cardinality === "Multiple" ? { many: true } : {}),
       })),
     };
@@ -484,7 +488,7 @@ export class FinanceOperationsODataMcpServer implements LocalMcpBridgeServer {
       path = path.slice(this.dataBase.length);
     }
     path = path.replace(/^\/+/u, "").replace(/^data\//iu, "");
-    const resource = decodeUriComponentSafe(path.split("?")[0]!);
+    const resource = decodedUriComponent(path.split("?")[0]!);
     if (
       !/^[A-Za-z_]/u.test(path) ||
       /(^|[/\\])\.\.?([/\\]|$)/u.test(resource) ||
@@ -494,7 +498,7 @@ export class FinanceOperationsODataMcpServer implements LocalMcpBridgeServer {
         "path must start with an entity set name, for example CustomersV3?$top=5.",
       );
     // Finance and Operations ignores $apply and would return every row.
-    if (/[?&]\$apply=/iu.test(decodeUriComponentSafe(path)))
+    if (/[?&]\$apply=/iu.test(decodedUriComponent(path)))
       throw new FinanceOperationsError(
         "Finance and Operations doesn't support $apply. Count with $count (for example CustomersV3/$count?$filter=...) or read the rows with $select and add them up.",
       );
@@ -502,13 +506,13 @@ export class FinanceOperationsODataMcpServer implements LocalMcpBridgeServer {
   }
 
   private page(payload: Record<string, unknown>): Record<string, unknown> {
-    if (!Array.isArray(payload.value)) return { record: tidy(payload) };
-    const nextLink = stringOf(payload["@odata.nextLink"]);
+    if (!Array.isArray(payload.value)) return { record: withoutODataMetadata(payload) };
+    const nextLink = stringOrEmpty(payload["@odata.nextLink"]);
     const count = payload["@odata.count"];
     return {
       rows: payload.value.map((row) =>
         row && typeof row === "object" && !Array.isArray(row)
-          ? tidy(row as Record<string, unknown>)
+          ? withoutODataMetadata(row as Record<string, unknown>)
           : row,
       ),
       ...(typeof count === "number" && count >= 0 ? { count } : {}),
@@ -717,24 +721,6 @@ function unknownOutcome(): FinanceOperationsMutationOutcomeUnknownError {
   );
 }
 
-/** Drops OData bookkeeping. */
-function tidy(row: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(row)) {
-    if (key === "@odata.context" || key === "@odata.etag") continue;
-    out[key] = Array.isArray(value)
-      ? value.map((item) =>
-          item && typeof item === "object" && !Array.isArray(item)
-            ? tidy(item as Record<string, unknown>)
-            : item,
-        )
-      : value && typeof value === "object"
-        ? tidy(value as Record<string, unknown>)
-        : value;
-  }
-  return out;
-}
-
 /** An OData key predicate from the record's key fields, for example dataAreaId='usmf',CustomerAccount='US-001'. */
 function keyArg(value: unknown): string {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -761,27 +747,6 @@ function keyArg(value: unknown): string {
       return `${field}=${literal}`;
     })
     .join(",");
-}
-
-function decodeUriComponentSafe(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-function arrayOf(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter(
-        (item): item is Record<string, unknown> =>
-          Boolean(item) && typeof item === "object" && !Array.isArray(item),
-      )
-    : [];
-}
-
-function stringOf(value: unknown): string {
-  return typeof value === "string" ? value : "";
 }
 
 function requiredString(value: unknown, field: string): string {

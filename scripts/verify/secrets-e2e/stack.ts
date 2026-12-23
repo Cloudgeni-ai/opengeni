@@ -9,6 +9,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readEnvFile } from "../../lib/env-file";
 
 export const DEFAULT_LOCALSTACK = "/workspace/sessions/f5980f29/localstack";
 export const API_CONTRACT = "2026-09-plugins-and-skills-v1";
@@ -35,16 +36,6 @@ export type StackState = {
   /** up.sh model rail: `azure` (--model-key azure), `key-file` (--model-key) or `none`. */
   modelRoute: string;
 };
-
-export function readEnvFile(path: string): Record<string, string> {
-  if (!existsSync(path)) return {};
-  const values: Record<string, string> = {};
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    const match = /^([A-Z0-9_]+)=(.*)$/u.exec(line);
-    if (match) values[match[1]!] = match[2]!.replace(/^['"]|['"]$/gu, "");
-  }
-  return values;
-}
 
 export function stackStateFile(name: string): string {
   return join(localstackDir(), "run", `stack-${name}.env`);

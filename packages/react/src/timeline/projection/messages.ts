@@ -23,8 +23,9 @@ import {
   rememberAgentResponse,
 } from "./build-state";
 import { humanInputItemFromResponse } from "./human-input";
-import { asRecord, assistantMessagePhase, stringValue } from "./values";
+import { asRecord, assistantMessagePhase } from "./values";
 import { workerCompletionPayload } from "./workers";
+import { stringOrEmpty } from "@opengeni/contracts/values";
 
 /** A message to the agent, from the person or from another chat. */
 export function onUserMessage(
@@ -52,7 +53,7 @@ export function onUserMessage(
       goalText: childCompletion.goalText,
       evidence: childCompletion.evidence,
       pausedReason: childCompletion.pausedReason,
-      text: stringValue(payload.text),
+      text: stringOrEmpty(payload.text),
     });
     return;
   }
@@ -63,7 +64,7 @@ export function onUserMessage(
     kind: "user-message",
     id: event.id,
     ...(event.clientEventId ? { reconciliationKey: `user-message:${event.clientEventId}` } : {}),
-    text: voiceMessage?.text ?? stringValue(payload.text),
+    text: voiceMessage?.text ?? stringOrEmpty(payload.text),
     annotations: timelineAnnotations(payload.annotations),
     annotationSource: {
       kind: "user_message",
@@ -71,7 +72,7 @@ export function onUserMessage(
       eventType: "user.message",
       sequence: event.sequence,
       turnId,
-      text: voiceMessage?.text ?? stringValue(payload.text),
+      text: voiceMessage?.text ?? stringOrEmpty(payload.text),
     },
     ...(voiceMessage ? { presentation: voiceMessage.presentation } : {}),
     resources: resourceRefs(payload.resources),
@@ -203,11 +204,11 @@ export function onAgentMessageDelta(
   payload: Record<string, unknown>,
   turnId: string | null,
 ): void {
-  const text = stringValue(payload.text);
+  const text = stringOrEmpty(payload.text);
   if (!text) {
     return;
   }
-  const messageId = stringValue(payload.messageId);
+  const messageId = stringOrEmpty(payload.messageId);
   const messageKey = messageId ? JSON.stringify([turnId, messageId]) : null;
   // Responses providers declare the phase when they announce the item, so
   // a streaming progress note is known as commentary before it completes.
@@ -279,8 +280,8 @@ export function onAgentMessageCompleted(
   turnId: string | null,
 ): void {
   timeline.knownMessagePrefixTurns.add(turnId);
-  const text = stringValue(payload.text);
-  const messageId = stringValue(payload.messageId);
+  const text = stringOrEmpty(payload.text);
+  const messageId = stringOrEmpty(payload.messageId);
   const messageKey = messageId ? JSON.stringify([turnId, messageId]) : null;
   const phase = assistantMessagePhase(payload.phase);
   // A completion that names its message for the first time settles the
@@ -420,9 +421,9 @@ function realtimeVoiceMessage(
   };
 } | null {
   const presentation = asRecord(payload.presentation);
-  const visibleText = stringValue(payload.text);
+  const visibleText = stringOrEmpty(payload.text);
   if (presentation.kind === "realtime_voice" || presentation.kind === "realtime_voice_handoff") {
-    const context = stringValue(presentation.context);
+    const context = stringOrEmpty(presentation.context);
     if (!visibleText || !context) return null;
     return {
       text:
@@ -509,7 +510,7 @@ function machineInputMembers(value: unknown): MachineInputBatchItem["members"] {
                   classification:
                     member.classification as MachineInputBatchItem["members"][number]["classification"],
                   sourceId: member.sourceId,
-                  summary: stringValue(member.summary),
+                  summary: stringOrEmpty(member.summary),
                   ...(result ? { result } : {}),
                   ...(automation ? { automation } : {}),
                 },
@@ -522,7 +523,7 @@ function machineInputMembers(value: unknown): MachineInputBatchItem["members"] {
 
 function automationRunPresentation(value: unknown): AutomationRunPresentation | null {
   const record = asRecord(value);
-  const name = stringValue(record.name).trim();
+  const name = stringOrEmpty(record.name).trim();
   if (!name) return null;
   const eventSummaries = Array.isArray(record.eventSummaries)
     ? record.eventSummaries.filter(
@@ -614,7 +615,7 @@ function reasoningText(payload: unknown): string {
   return content
     .map((part) => {
       const text = asRecord(part).text;
-      return stringValue(text);
+      return stringOrEmpty(text);
     })
     .join("");
 }

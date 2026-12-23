@@ -7,14 +7,14 @@ import {
   SessionGoalRootConstraintsWrite,
   SessionGoalSnapshot,
   normalizeSessionGoalRootConstraints,
-  sessionGoalUtf8Bytes,
 } from "@opengeni/contracts";
 import { and, desc, eq, inArray, isNull, lte } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
+import { utf8ByteLength } from "@opengeni/contracts/values";
 
 export function assertSessionGoalFieldBytes(value: string, maxBytes: number, field: string): void {
-  const actualBytes = sessionGoalUtf8Bytes(value);
+  const actualBytes = utf8ByteLength(value);
   if (actualBytes > maxBytes) {
     throw new Error(`${field} exceeds ${maxBytes} UTF-8 bytes (received ${actualBytes})`);
   }
@@ -37,10 +37,7 @@ export function normalizeAndAssertSessionGoalRootConstraints(values: readonly st
       "goal root constraint",
     );
   }
-  const aggregateBytes = normalized.reduce(
-    (total, value) => total + sessionGoalUtf8Bytes(value),
-    0,
-  );
+  const aggregateBytes = normalized.reduce((total, value) => total + utf8ByteLength(value), 0);
   if (aggregateBytes > SESSION_GOAL_ROOT_CONSTRAINTS_MAX_BYTES) {
     throw new Error(
       `goal root constraints exceed ${SESSION_GOAL_ROOT_CONSTRAINTS_MAX_BYTES} aggregate UTF-8 bytes (received ${aggregateBytes})`,

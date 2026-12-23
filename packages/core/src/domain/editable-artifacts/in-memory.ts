@@ -66,6 +66,7 @@ import {
   type EditableArtifactSpreadsheetSnapshotMetadata,
   type EditableArtifactTransactionId,
 } from "./types";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 type ArtifactAggregate = {
   artifact: EditableArtifact;
@@ -602,8 +603,8 @@ export class InMemoryEditableArtifactStore
         })
         .sort(
           (left, right) =>
-            compareText(left.record.createdAt, right.record.createdAt) ||
-            compareText(left.record.outboxId, right.record.outboxId),
+            compareCodeUnits(left.record.createdAt, right.record.createdAt) ||
+            compareCodeUnits(left.record.outboxId, right.record.outboxId),
         )
         .slice(0, limit);
       const leaseExpiresAt = new Date(nowMs + leaseDurationMs).toISOString();
@@ -858,8 +859,8 @@ export class InMemoryEditableArtifactStore
           .flatMap((aggregate) => [...aggregate.outbox.values()])
           .sort(
             (left, right) =>
-              compareText(left.createdAt, right.createdAt) ||
-              compareText(left.outboxId, right.outboxId),
+              compareCodeUnits(left.createdAt, right.createdAt) ||
+              compareCodeUnits(left.outboxId, right.outboxId),
           )
           .map(cloneOutbox),
       ),
@@ -1661,8 +1662,4 @@ function cloneFrontier<T extends readonly { replicaId: string; counter: number }
   frontier: T,
 ): T {
   return Object.freeze(frontier.map((entry) => Object.freeze({ ...entry }))) as unknown as T;
-}
-
-function compareText(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
 }

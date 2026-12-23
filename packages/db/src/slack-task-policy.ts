@@ -13,6 +13,7 @@ import type { Database } from "./database";
 import { rawRows, withRlsContext } from "./database";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import * as schema from "./schema";
+import { isoTimestamp } from "./column-values";
 
 type RevisionRow = typeof schema.slackTaskPolicyRevisions.$inferSelect;
 type HeadRow = typeof schema.slackTaskPolicyHeads.$inferSelect;
@@ -72,10 +73,6 @@ export class SlackTaskPolicyAuthorityError extends Error {
   }
 }
 
-function iso(value: Date | string): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
-}
-
 function revisionFromRow(row: RevisionRow): SlackTaskPolicyRevision {
   return {
     id: row.id,
@@ -87,7 +84,7 @@ function revisionFromRow(row: RevisionRow): SlackTaskPolicyRevision {
     policyHash: row.policyHash,
     supersedesRevisionId: row.supersedesRevisionId,
     createdBySubjectId: row.createdBySubjectId,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -99,7 +96,7 @@ function headFromRow(row: HeadRow): SlackTaskPolicyHead {
     revision: row.revision,
     policyHash: row.policyHash,
     activationVersion: row.activationVersion,
-    activatedAt: iso(row.activatedAt),
+    activatedAt: isoTimestamp(row.activatedAt),
   };
 }
 
@@ -121,7 +118,7 @@ function eventFromRow(row: EventRow): SlackTaskPolicyActivationEvent {
     },
     actorSubjectId: row.actorSubjectId,
     reason: row.reason,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 

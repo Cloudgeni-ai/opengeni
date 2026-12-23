@@ -29,7 +29,6 @@ import {
   VaultProviderWireRequest,
   VaultProviderWireResults,
   isVaultProviderWireMutation,
-  vaultProviderWireNameKey,
   vaultProviderWireResponseKey,
   vaultProviderWireUtf8Bytes,
   type VaultProviderWireAuthority,
@@ -44,6 +43,7 @@ import {
   type VaultProviderWireSuccess,
   type VaultProviderWireWriteItem,
 } from "@opengeni/contracts/vault-provider-wire";
+import { nameKey } from "@opengeni/contracts/values";
 
 export {
   VAULT_PROVIDER_WIRE_ERROR_CODES,
@@ -423,13 +423,13 @@ export function safeExternalVaultName(raw: string, fallback = "Untitled"): strin
 /** A safe field name, unique case-insensitively within `taken` (which it updates). */
 export function uniqueExternalVaultFieldName(raw: string, taken: Set<string>, fallback = "field") {
   let base = safeExternalVaultName(raw, fallback);
-  if (vaultProviderWireNameKey(base) === "otp") base = "otp-code";
+  if (nameKey(base) === "otp") base = "otp-code";
   let candidate = base;
-  for (let n = 2; taken.has(vaultProviderWireNameKey(candidate)); n += 1) {
+  for (let n = 2; taken.has(nameKey(candidate)); n += 1) {
     const suffix = ` (${n})`;
     candidate = `${[...base].slice(0, 120 - suffix.length).join("")}${suffix}`;
   }
-  taken.add(vaultProviderWireNameKey(candidate));
+  taken.add(nameKey(candidate));
   return candidate;
 }
 

@@ -26,6 +26,7 @@ import {
   type AwsCredentialProvider,
   type CloudAccessToken,
 } from "@opengeni/runtime";
+import { asSentence } from "@opengeni/contracts/values";
 
 /** The Azure Resource Manager scope a workspace identity is checked against. */
 export { AZURE_MANAGEMENT_SCOPE, azureSubscriptionReadable } from "@opengeni/runtime";
@@ -349,10 +350,6 @@ export function awsRoleFailureMessage(
   return `${prefix} (${code}).${detail}${hint}`;
 }
 
-function sentence(text: string): string {
-  return /[.!?]$/u.test(text) ? text : `${text}.`;
-}
-
 /**
  * Whether an identity exchange failed for a reason that passes on its own:
  * the cloud was unreachable, slow or overloaded, or a database or platform
@@ -424,7 +421,7 @@ export function cloudIdentityFailureMessage(
   }
   const code = error.details.code ?? `HTTP ${error.details.status ?? "error"}`;
   const said = error.details.detail
-    ? ` ${cloud === "azure" ? "Azure" : "Google"} says: ${sentence(error.details.detail)}`
+    ? ` ${cloud === "azure" ? "Azure" : "Google"} says: ${asSentence(error.details.detail)}`
     : "";
   let hint = "";
   if (cloud === "azure") {

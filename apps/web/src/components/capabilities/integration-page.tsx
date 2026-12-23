@@ -34,6 +34,7 @@ import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Switch } from "@opengeni/react/ui/switch";
 import { cn } from "@opengeni/react/app/lib/utils";
+import { describedBy } from "./integration-sheet";
 
 /* ----------------------------------------------------------------------------
    The page for an integration Opengeni runs itself (Slack bot, GitHub, Google
@@ -43,10 +44,6 @@ import { cn } from "@opengeni/react/app/lib/utils";
    settings as flat sections, facts in the aside and tool names behind
    Technical details.
    -------------------------------------------------------------------------- */
-
-function describedBy(disclosureId: string | undefined): string | undefined {
-  return disclosureId ? integrationDisclosureElementId(disclosureId) : undefined;
-}
 
 export function IntegrationPage({
   model,

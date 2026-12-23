@@ -34,7 +34,6 @@ import {
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
-import { currentActivityContext } from "./streaming";
 import { deliverFailedChildTurnToParent, notifyParentOfChildIdle } from "./parent-wake";
 import { interactionInterventionMetricObserver } from "@opengeni/observability";
 import { recordRefusedUpdate } from "../observability-metrics/refused-updates";
@@ -81,6 +80,7 @@ import type {
 } from "./types";
 import { SESSION_READ_ONLY_FAILURE_MESSAGE, SESSION_READ_ONLY_FAILURE_TYPE } from "./types";
 import { isTurnFailureCode, isTurnFailureOrigin } from "../turn-failure-detail";
+import { currentActivityContext } from "./activity-context";
 
 export type SessionStateActivityOverrides = Partial<{
   settleSessionAttemptInterruptions: typeof settleSessionAttemptInterruptions;

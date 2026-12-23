@@ -5,17 +5,12 @@ import { toast } from "sonner";
 
 import { Select } from "@opengeni/react/ui/select";
 import { SettingRow } from "@opengeni/react/ui/setting-row";
-import { apiErrorAdvice } from "@opengeni/react/ui/api-error";
+import { actionFailed } from "../lib/action-failed";
 
 type SandboxImagesClient = Pick<
   ChatClient<OpenGeniBrowserClient>,
   "listWorkspaceSandboxImages" | "updateWorkspaceSettings"
 >;
-
-/** A failed action: what happened as the title, what to do under it. */
-function actionFailed(what: string, error: unknown) {
-  toast.error(what, { description: apiErrorAdvice(error) });
-}
 
 /** Hidden unless the deployment allowlists images a workspace may pick. */
 export function WorkspaceSandboxImageRow({

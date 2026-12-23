@@ -112,20 +112,8 @@ export function workspaceRoleLabel(role: RoleValue<WorkspaceRole>): string {
   return workspaceRoles.find((each) => each.id === role)?.label ?? role;
 }
 
-/** "a member", "an admin": roles read as nouns inside sentences. */
-export function withArticle(label: string): string {
-  const lower = label.toLowerCase();
-  return `${/^[aeiou]/.test(lower) ? "an" : "a"} ${lower}`;
-}
-
 export function firstName(person: { name: string }): string {
   return person.name.split(" ")[0] ?? person.name;
-}
-
-/** "Design preview, Platform engineering and Customer success". */
-export function joinNames(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

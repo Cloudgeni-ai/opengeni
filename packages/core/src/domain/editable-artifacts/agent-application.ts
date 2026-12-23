@@ -70,6 +70,7 @@ import type {
   PresentationArtifactQueryResponse,
   SpreadsheetArtifactKernelProjection,
 } from "@opengeni/contracts/editable-artifacts";
+import { equalBytes } from "@opengeni/contracts/values";
 
 export type EditableArtifactAgentCommandBatch =
   | Readonly<{ modality: "spreadsheet"; commands: readonly SpreadsheetArtifactCommand[] }>
@@ -884,16 +885,8 @@ function receiptMatchesAgentMutation(
   return (
     intent.observedHeadSequence === expectedHeadSequence &&
     receipt.priorStateHash === expectedStateHash &&
-    sameBytes(commandBytes, intent.commandBytes)
+    equalBytes(commandBytes, intent.commandBytes)
   );
-}
-
-function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.byteLength !== right.byteLength) return false;
-  for (let index = 0; index < left.byteLength; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
 }
 
 function boundedSessionId(value: string): string {

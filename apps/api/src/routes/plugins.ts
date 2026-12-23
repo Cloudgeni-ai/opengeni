@@ -7,7 +7,6 @@ import {
   integrationSourceForOrganizationPolicy,
 } from "@opengeni/core";
 import { withOrganizationIntegrationPolicyFence } from "@opengeni/db/organization-integration-policy";
-import { createHash } from "node:crypto";
 
 import {
   createPinnedIntegrationTransport,
@@ -25,7 +24,6 @@ import {
   PreviewPluginRequest,
   UninstallPluginRequest,
   UninstallPluginResult,
-  stableJson,
   type PluginComponentPreview,
   type SkillActor,
 } from "@opengeni/contracts";
@@ -74,11 +72,13 @@ import { HTTPException } from "hono/http-exception";
 
 import {
   resolveApiIntegrationPreview,
-  type ApiIntegrationConnectionDescriptor,
   type ResolvedApiIntegrationPreview,
 } from "../integrations/api-integrations";
 import { createGitHubSkillSourceClient } from "@opengeni/core";
 import { parseRequestJson } from "../http/request-body";
+import { connectionDescriptor } from "./api-integrations";
+import { hexDigest } from "../digests";
+import { stableJson } from "@opengeni/contracts/values";
 
 const MAX_PLUGIN_MANIFEST_BYTES = 1024 * 1024;
 
@@ -255,7 +255,7 @@ export function registerPluginRoutes(
         message: "A Plugin component changed after preview. Review the updated bill of materials.",
       });
     }
-    const requestDigest = sha256(
+    const requestDigest = hexDigest(
       stableJson({
         url: payload.url,
         expectedManifestDigest: payload.expectedManifestDigest,
@@ -485,7 +485,7 @@ async function resolvePluginPackage(input: {
   if (manifest.components.some((component) => component.kind === "skill")) {
     requirePublicSkillSources(input.deps.settings);
   }
-  const manifestDigest = sha256(stableJson(manifest));
+  const manifestDigest = hexDigest(stableJson(manifest));
   const components: ResolvedPluginComponent[] = [];
   const catalog = marketplace
     ? await buildCapabilityCatalog({
@@ -499,7 +499,7 @@ async function resolvePluginPackage(input: {
     if (component.kind === "skill") {
       const resolved = await resolveSkillImport(component.url, input.github);
       const capabilityId = portableSkillCapabilityId(resolved.preview);
-      const digest = sha256(
+      const digest = hexDigest(
         stableJson({
           capabilityId,
           sourceCommit: resolved.preview.sourceCommit,
@@ -687,8 +687,8 @@ async function resolvePluginPackage(input: {
           a.id.localeCompare(b.id),
       );
       const existing = matches[0];
-      const capabilityId = existing?.id ?? "mcp:endpoint:" + sha256(endpoint).slice(0, 24);
-      const digest = sha256(stableJson({ endpoint, capabilityId }));
+      const capabilityId = existing?.id ?? "mcp:endpoint:" + hexDigest(endpoint).slice(0, 24);
+      const digest = hexDigest(stableJson({ endpoint, capabilityId }));
       components.push({
         preview: {
           key: component.key,
@@ -725,7 +725,7 @@ async function resolvePluginPackage(input: {
       });
       continue;
     }
-    const digest = sha256(stableJson(safeMcpFacts(server)));
+    const digest = hexDigest(stableJson(safeMcpFacts(server)));
     components.push({
       preview: {
         key: component.key,
@@ -824,20 +824,6 @@ async function optionalConnection(
   return connection;
 }
 
-function connectionDescriptor(
-  connection: ConnectionMetadataWithVerification | null,
-): ApiIntegrationConnectionDescriptor | null {
-  return connection
-    ? {
-        id: connection.id,
-        kind: connection.kind,
-        providerDomain: connection.providerDomain,
-        scopes: [...connection.grantedScopes],
-        ownership: connection.subjectId ? "personal" : "workspace",
-      }
-    : null;
-}
-
 function pluginCredentialResolver(
   deps: ApiRouteDeps,
   workspaceId: string,
@@ -913,7 +899,7 @@ function safeMcpFacts(server: McpServerConfig): Record<string, unknown> {
 }
 
 function integrationDigest(resolved: ResolvedApiIntegrationPreview): string {
-  return sha256(
+  return hexDigest(
     stableJson({
       capabilityId: resolved.preview.capabilityId,
       revisionId: resolved.preview.revisionId,
@@ -1008,8 +994,4 @@ function pluginMutationHttpError(error: unknown): HTTPException {
 function pluginFailureCode(error: unknown): string {
   if (error instanceof HTTPException) return `http_${error.status}`;
   return "component_install_failed";
-}
-
-function sha256(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
 }

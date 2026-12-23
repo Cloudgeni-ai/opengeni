@@ -23,6 +23,7 @@ import {
   recordSandboxArchiveRetirementOutcome,
   recordSandboxArchiveStorageGauges,
 } from "./observability-metrics/sandbox-checkpoints";
+import { errorMessage } from "@opengeni/contracts/values";
 
 /**
  * Retirement of workspace archive tars nothing references any more
@@ -203,10 +204,6 @@ export function sandboxArchiveRetirementMayHaveWork(
   if (settings.sandboxArchiveRetirement === "off") return false;
   if (cursor.listing || now >= cursor.nextCycleAt || now >= cursor.nextGaugeAt) return true;
   return settings.sandboxArchiveRetirement === "enforce" && now >= cursor.nextRetireAt;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 async function forEachLimited<T>(

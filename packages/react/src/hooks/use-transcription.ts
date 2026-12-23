@@ -13,6 +13,7 @@ import {
 } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { isObject } from "@opengeni/contracts/values";
 
 export type TranscriptionControlState = {
   status: TranscriptionLifecycleStatus;
@@ -601,7 +602,7 @@ function defaultLocalSessionId(): string {
 }
 
 function classifyStartError(error: unknown): TranscriptionErrorCode {
-  if (isRecord(error)) {
+  if (isObject(error)) {
     const normalized = normalizeTranscriptionErrorCode(error.code);
     if (normalized !== "unknown") return normalized;
   }
@@ -640,7 +641,7 @@ export function normalizeTranscriptionDiagnostic(
   t: OpenGeniText,
   diagnostic: unknown,
 ): TranscriptionDiagnostic {
-  const source = isRecord(diagnostic) ? diagnostic : {};
+  const source = isObject(diagnostic) ? diagnostic : {};
   const operation =
     source.operation === "start" ||
     source.operation === "session" ||
@@ -730,10 +731,6 @@ function normalizeTimeout(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 1
     ? Math.min(Math.floor(value), 60_000)
     : fallback;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 function transcriptionPolicyRevision(

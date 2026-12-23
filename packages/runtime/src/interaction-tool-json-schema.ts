@@ -1,5 +1,6 @@
 import type { AttemptToolJsonSchema } from "@opengeni/contracts";
 import { z } from "zod";
+import { sameJson } from "@opengeni/contracts/values";
 
 type JsonSchemaNode = Record<string, unknown>;
 
@@ -269,7 +270,7 @@ function flattenTaggedUnion(members: unknown[]): JsonSchemaNode | null {
     for (const [field, schema] of Object.entries(member.properties)) {
       if (field === tag) continue;
       const seen = properties.get(field) ?? [];
-      if (!seen.some((existing) => sameSchema(existing, schema))) seen.push(schema);
+      if (!seen.some((existing) => sameJson(existing, schema))) seen.push(schema);
       properties.set(field, seen);
     }
   }
@@ -343,10 +344,6 @@ function tagValues(schema: unknown): string[] | null {
 
 function isObjectSchema(schema: unknown): boolean {
   return isNode(schema) && schema.type === "object" && isNode(schema.properties);
-}
-
-function sameSchema(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
 }
 
 function isNode(value: unknown): value is JsonSchemaNode {

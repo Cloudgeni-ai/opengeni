@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   CompanyProfileContent,
   CompanyProfileSnapshot,
@@ -21,6 +21,8 @@ import type { Database } from "./database";
 import { rawRows, withRlsContext, withWorkspaceRls } from "./database";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import * as schema from "./schema";
+import { isoTimestamp } from "./column-values";
+import { hexDigest } from "./digests";
 
 type RevisionRow = typeof schema.companyProfileRevisions.$inferSelect;
 type HeadRow = typeof schema.companyProfileHeads.$inferSelect;
@@ -69,14 +71,6 @@ export class CompanyProfileSnapshotAuthorityError extends Error {
   readonly name = "CompanyProfileSnapshotAuthorityError";
 }
 
-function iso(value: Date | string): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
-}
-
-function sha256(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
-}
-
 function canonicalProfile(profile: CompanyProfileContentType): CompanyProfileContentType {
   const parsed = CompanyProfileContent.parse(profile);
   return {
@@ -94,7 +88,7 @@ function canonicalProfileJson(profile: CompanyProfileContentType): string {
 }
 
 function operationFingerprint(operation: string, fields: unknown): string {
-  return sha256(JSON.stringify(["company_profile_operation", 1, operation, fields]));
+  return hexDigest(JSON.stringify(["company_profile_operation", 1, operation, fields]));
 }
 
 function revisionFromRow(row: RevisionRow): CompanyProfileRevision {
@@ -112,7 +106,7 @@ function revisionFromRow(row: RevisionRow): CompanyProfileRevision {
     },
     supersedesRevisionId: row.supersedesRevisionId,
     createdBySubjectId: row.createdBySubjectId,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -123,7 +117,7 @@ function headFromRow(row: HeadRow): CompanyProfileHead {
     revision: row.revision,
     contentHash: row.contentHash,
     activationVersion: row.activationVersion,
-    activatedAt: iso(row.activatedAt),
+    activatedAt: isoTimestamp(row.activatedAt),
   };
 }
 
@@ -152,7 +146,7 @@ function eventFromRow(row: EventRow): CompanyProfileActivationEvent {
           },
     actorSubjectId: row.actorSubjectId,
     reason: row.reason,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -267,7 +261,7 @@ async function createRevisionInTransaction(
       accountId: input.accountId,
       intent: input.intent,
       contentJson,
-      contentHash: sha256(contentJson),
+      contentHash: hexDigest(contentJson),
       provenanceSource: input.provenanceSource,
       provenanceSourceId: input.provenanceSourceId,
       supersedesRevisionId: input.supersedesRevisionId,
@@ -723,7 +717,10 @@ export async function getOrCreateCompanyProfileSnapshot(
       }>;
       const row = rows[0];
       if (!row) throw new CompanyProfileSnapshotAuthorityError();
-      const snapshot = CompanyProfileSnapshot.parse({ ...row, createdAt: iso(row.createdAt) });
+      const snapshot = CompanyProfileSnapshot.parse({
+        ...row,
+        createdAt: isoTimestamp(row.createdAt),
+      });
       if (!snapshot.profile) return ResolvedCompanyProfileSnapshot.parse(snapshot);
       const revision = await getRevisionInTransaction(
         scopedDb,

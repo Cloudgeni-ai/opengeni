@@ -2,6 +2,7 @@ import type { CSSProperties } from "react";
 import type { OpenGeniText } from "../../../messages/runtime";
 import type { SpreadsheetCanvasCellFormat } from "../spreadsheet-canvas";
 import type { CellCoordinate, SpreadsheetSelection } from "./types";
+import { columnName } from "./column-name";
 
 export const MAX_ROWS = 1_048_576;
 
@@ -12,17 +13,6 @@ const MAX_CLIPBOARD_INPUT_BYTES = 4 * 1024 * 1024;
 export const MAX_CLIPBOARD_CELLS = 65_536;
 
 export const EMPTY_DIMENSIONS: readonly (readonly [number, number])[] = [];
-
-export function columnName(index: number): string {
-  let value = index + 1;
-  let result = "";
-  while (value > 0) {
-    const remainder = (value - 1) % 26;
-    result = String.fromCharCode(65 + remainder) + result;
-    value = Math.floor((value - 1) / 26);
-  }
-  return result;
-}
 
 export function cellName(cell: CellCoordinate): string {
   return `${columnName(cell.col)}${cell.row + 1}`;

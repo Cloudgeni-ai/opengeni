@@ -3,8 +3,9 @@ import {
   type PptxXmlElement,
   pptxXmlAttribute,
   pptxXmlDescendants,
+  pptxXmlSecurity,
 } from "../presentation-pptx-xml";
-import { type ImportContext, type Transform, addUnsupported, pptxSecurity } from "./context";
+import { type ImportContext, type Transform, addUnsupported } from "./context";
 import { emuNumber, positiveEmu, requiredAttribute, requiredChild } from "./xml-values";
 
 export function parseFramePosition(
@@ -44,7 +45,7 @@ export function rotationFromXfrm(xfrm: PptxXmlElement, partName: string): number
   if (raw === undefined) return 0;
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || Math.abs(value) > 21_600_000) {
-    throw pptxSecurity("Shape rotation is invalid", "invalid-package", partName);
+    throw pptxXmlSecurity("Shape rotation is invalid", "invalid-package", partName);
   }
   return value / 60_000;
 }

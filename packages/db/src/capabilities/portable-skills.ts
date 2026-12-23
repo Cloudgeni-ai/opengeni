@@ -3,7 +3,6 @@ import {
   type SkillRecord,
   type SkillWriteReceipt,
   readSkillMetadata,
-  stableJson,
 } from "@opengeni/contracts";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
@@ -23,6 +22,7 @@ import {
   listSkillRecords,
   skillFilesContentHash,
 } from "../skills";
+import { stableJson } from "@opengeni/contracts/values";
 
 export type InstallPortableSkillInput = {
   accountId: string;

@@ -12,7 +12,6 @@ import { AccessList, roleMenuActions, type AccessMember } from "@opengeni/react/
 import { Avatar, AvatarFallback } from "@opengeni/react/ui/avatar";
 import { Button } from "@opengeni/react/ui/button";
 import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
-import { TechnicalDetails } from "@opengeni/react/ui/error-message";
 import { CheckboxField, Field, FieldStack } from "@opengeni/react/ui/field";
 import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 import { FormDialog, FormPage } from "@opengeni/react/ui/form-dialog";
@@ -28,12 +27,7 @@ import {
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import {
-  apiErrorTechnicalFacts,
-  isPermissionDenied,
-  userErrorText,
-  userErrorTextWithoutReference,
-} from "@opengeni/react/ui/api-error";
+import { isPermissionDenied, userErrorText } from "@opengeni/react/ui/api-error";
 import { permissionLabel } from "@/lib/api-key-presets";
 import { orgLabel } from "@opengeni/react/app/lib/org";
 import {
@@ -47,6 +41,8 @@ import type {
   WorkspaceMemberCandidate,
 } from "@opengeni/react/app/types";
 import { FLUSH_FORM_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
+import { FailureText } from "../components/failure-text";
+import { withArticle } from "../lib/with-article";
 
 /* ----------------------------------------------------------------------------
    Roles and rows, shared with the organization-managed Access page.
@@ -86,12 +82,6 @@ export function initialsOf(name: string): string {
   const letters =
     words.length > 1 ? `${words[0]![0]}${words[1]![0]}` : (words[0] ?? "?").slice(0, 2);
   return letters.toUpperCase();
-}
-
-/** "a viewer", "a workspace admin": roles read as nouns inside sentences. */
-export function asRole(label: string): string {
-  const lower = label.toLowerCase();
-  return `${/^[aeiou]/.test(lower) ? "an" : "a"} ${lower}`;
 }
 
 function sameSet(a: readonly string[], b: readonly string[]): boolean {
@@ -805,7 +795,7 @@ function MembersSectionContent({
     }
     await refresh();
     toast.success(added.length === 1 ? `Added ${added[0]}` : `Added ${added.length} people`, {
-      description: `As ${asRole(level.label)} in ${workspaceName}.`,
+      description: `As ${withArticle(level.label)} in ${workspaceName}.`,
     });
   }
 
@@ -838,8 +828,8 @@ function MembersSectionContent({
       if (isYou) refreshOwnAccess();
       toast.success(
         isYou
-          ? `You're now ${asRole(level.label)}`
-          : `${memberLabel(member)} is now ${asRole(level.label)}`,
+          ? `You're now ${withArticle(level.label)}`
+          : `${memberLabel(member)} is now ${withArticle(level.label)}`,
       );
     } catch (caught) {
       toast.error(
@@ -1180,19 +1170,4 @@ function MembersSectionContent({
 /** The role label a member row reads. */
 export function workspaceRoleLabel(member: Pick<WorkspaceMember, "role" | "permissions">): string {
   return roleLabel(WORKSPACE_ROLE_OPTIONS, workspaceRoleOf(member).role);
-}
-
-/** What to do next, with an API error's status and reference behind Technical details. */
-function FailureText({ error }: { error: unknown }) {
-  const facts = apiErrorTechnicalFacts(error);
-  return (
-    <>
-      {userErrorTextWithoutReference(error)}
-      {facts.length > 0 ? (
-        <div className="mt-1">
-          <TechnicalDetails facts={facts} />
-        </div>
-      ) : null}
-    </>
-  );
 }

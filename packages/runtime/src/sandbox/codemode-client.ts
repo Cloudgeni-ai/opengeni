@@ -6,6 +6,7 @@ import type { SandboxSessionLike } from "@openai/agents/sandbox";
 import { sandboxCommandExitCode, sandboxCommandOutput } from "./command-result";
 import { SandboxLifecycleCommandExitError } from "./lifecycle-command-error";
 import { managedShellToolsPathEnvironment, type ManagedShellToolsDownload } from "./shell-tools";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /** Data shipped with the worker, never fetched from a package registry at turn time. */
 export type ManagedCodemodeClient = {
@@ -117,10 +118,6 @@ export function loadManagedCodemodeClient(): Promise<ManagedCodemodeClient> {
   })());
 }
 
-function quote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
 const CLIENT_FILE_NAMES = ["ogtool", "client.mjs", "package.json"] as const;
 
 /**
@@ -133,7 +130,7 @@ const CLIENT_FILE_NAMES = ["ogtool", "client.mjs", "package.json"] as const;
  * without any of those tools runs the Node check itself.
  */
 function warmClientCheck(client: ManagedCodemodeClient, directory: string, verify: string) {
-  const nodeCheck = `node -e ${quote(verify)} 2>/dev/null`;
+  const nodeCheck = `node -e ${shellQuote(verify)} 2>/dev/null`;
   // The Node check reads each file as UTF-8 text. Only bytes that read back as
   // exactly the release text pass it, so the shell compares those bytes.
   const sums = CLIENT_FILE_NAMES.map((name) => {
@@ -146,7 +143,7 @@ function warmClientCheck(client: ManagedCodemodeClient, directory: string, verif
   if (sums.some((sum) => sum === null)) return nodeCheck;
   return [
     "(",
-    `root=${quote(directory)}`,
+    `root=${shellQuote(directory)}`,
     "if command -v sha256sum >/dev/null 2>&1; then hasher=sha256sum",
     "elif command -v shasum >/dev/null 2>&1; then hasher=shasum",
     "elif command -v openssl >/dev/null 2>&1; then hasher=openssl",
@@ -222,8 +219,8 @@ for (const name of ['package.json', 'ogtool', 'client.mjs']) {
       `if ${warm}; then exit 0; fi`,
       'stage="$(mktemp "${TMPDIR:-/tmp}/opengeni-codemode-client.XXXXXX")" || exit 1',
       "trap 'rm -f -- \"$stage\"' EXIT",
-      `curl --fail --location --silent --show-error --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --output "$stage" ${quote(download.url)} || exit 1`,
-      `node -e ${quote(install)} "$stage" && node -e ${quote(verify)}`,
+      `curl --fail --location --silent --show-error --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --output "$stage" ${shellQuote(download.url)} || exit 1`,
+      `node -e ${shellQuote(install)} "$stage" && node -e ${shellQuote(verify)}`,
       ")",
     ].join("\n");
     try {
@@ -252,7 +249,7 @@ for (const name of ['package.json', 'ogtool', 'client.mjs']) {
       diff: `+${managedCodemodeClientBytes(client)}`,
     });
     const result = await run(
-      `node -e ${quote(install)} ${quote(stage)} && node -e ${quote(verify)}`,
+      `node -e ${shellQuote(install)} ${shellQuote(stage)} && node -e ${shellQuote(verify)}`,
     );
     const exitCode = sandboxCommandExitCode(result);
     if (exitCode !== 0) {
@@ -278,7 +275,7 @@ for (const name of ['package.json', 'ogtool', 'client.mjs']) {
     // this exact attempt's staging file, through the same command fence.
     try {
       const cleanup = await run(
-        `node -e ${quote(`require('node:fs').rmSync(${JSON.stringify(stage)}, {force: true})`)}`,
+        `node -e ${shellQuote(`require('node:fs').rmSync(${JSON.stringify(stage)}, {force: true})`)}`,
       );
       if (sandboxCommandExitCode(cleanup) !== 0) {
         throw new Error("Staging file removal failed");
@@ -309,8 +306,8 @@ export function managedCodemodeClientEnvironment(directory: string): string[] {
     // A routing proxy can switch to a Connected Machine during the attempt.
     // Its native client is projected by the connection-bound exec transport.
     'if [ -z "${OPENGENI_CODEMODE_NATIVE_CLIENT:-}" ]; then',
-    `  export PATH=${quote(directory)}:"$PATH"`,
-    `  export OPENGENI_CODEMODE_CLIENT_MODULE=${quote(`${directory}/client.mjs`)}`,
+    `  export PATH=${shellQuote(directory)}:"$PATH"`,
+    `  export OPENGENI_CODEMODE_CLIENT_MODULE=${shellQuote(`${directory}/client.mjs`)}`,
     // The release's rg and jq go last, so the box's own copies win.
     `  ${managedShellToolsPathEnvironment()}`,
     "else",

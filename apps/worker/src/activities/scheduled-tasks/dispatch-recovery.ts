@@ -4,7 +4,6 @@ import {
   type ScheduledTaskRun,
   type ScheduledTaskRunAcceptedExecution,
   type SessionEvent,
-  stableJson,
   withSessionUnattendedMetadata,
 } from "@opengeni/contracts";
 import {
@@ -79,6 +78,7 @@ import {
   unattendedSettingFor,
 } from "./session-policy";
 import { seedScheduledGeneratedSessionRoute } from "./session-route";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** A system update's prepared source with `events` appended after its own. */
 export function withPreparedEvents(

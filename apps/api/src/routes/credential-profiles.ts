@@ -16,17 +16,13 @@ import {
   isCredentialProfileError,
   requireAccessGrantAuthorization,
   requirePermission,
-  requireSessionAuthorization,
   requireWorkspaceSettingsGrant,
-  SessionAuthorizationDeniedError,
-  SessionAuthorizationUnavailableError,
   setCredentialProfile,
   type ApiRouteDeps,
 } from "@opengeni/core";
-import type { AccessGrant } from "@opengeni/contracts";
 import type { Context, Hono } from "hono";
-import { ApiHttpError } from "../http/api-error";
 import { parseRequestJson } from "../http/request-body";
+import { authorizeSession } from "./vaults";
 
 const PREFIX = "/v1/workspaces/:workspaceId";
 
@@ -43,29 +39,6 @@ async function profileRoute(c: Context, handler: () => Promise<Response>): Promi
         },
         error.status,
       );
-    }
-    throw error;
-  }
-}
-
-async function authorizeSession(
-  deps: ApiRouteDeps,
-  grant: AccessGrant,
-  sessionId: string,
-  operation: "session.read" | "session.tool_policy.write",
-): Promise<void> {
-  try {
-    await requireSessionAuthorization(deps, grant, { sessionId, operation, surface: "http" });
-  } catch (error) {
-    if (error instanceof SessionAuthorizationDeniedError) {
-      throw new ApiHttpError(404, { code: "not_found", message: "Session not found." });
-    }
-    if (error instanceof SessionAuthorizationUnavailableError) {
-      throw new ApiHttpError(503, {
-        code: "upstream_unavailable",
-        message: "Session authorization is temporarily unavailable.",
-        retryable: true,
-      });
     }
     throw error;
   }

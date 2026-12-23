@@ -31,7 +31,8 @@ import {
   selectAgentRow,
   selectRevision,
 } from "./rows";
-import { audit, num, orgAgentConfigHash, withOrgAgentsScope } from "./scope";
+import { audit, orgAgentConfigHash, withOrgAgentsScope } from "./scope";
+import { finiteNumberOrZero } from "../column-values";
 
 export async function listOrgAgents(
   db: Database,
@@ -258,7 +259,7 @@ export async function insertAgent(
     sql`select count(*)::int as count from agents
       where account_id = ${input.accountId}::uuid and scope = 'organization'`,
   );
-  if (num(count?.count) >= ORG_AGENTS_PER_ORGANIZATION_MAX) {
+  if (finiteNumberOrZero(count?.count) >= ORG_AGENTS_PER_ORGANIZATION_MAX) {
     throw new OrgAgentError(
       429,
       "organization_agent_limit_reached",

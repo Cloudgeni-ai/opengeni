@@ -39,7 +39,6 @@ import { waitFor } from "@opengeni/testing/process";
 import { postUserMessageTurn } from "@opengeni/core";
 import type { SessionWorkflowClient } from "../../apps/api/src/app";
 import { createActivityTestHarness } from "../../apps/worker/src/activities";
-import { currentActivityContext } from "../../apps/worker/src/activities/streaming";
 import {
   CONTROL_WORKER_MAX_CONCURRENT_ACTIVITIES,
   createTurnWorkerTuner,
@@ -54,6 +53,7 @@ import {
   postgresTestWorker,
   type OrchestratorTestDatabase,
 } from "./helpers/orchestrator";
+import { currentActivityContext } from "../../apps/worker/src/activities/activity-context";
 
 // OPENGENI_ORCHESTRATOR=postgres runs these restarts against the Postgres
 // orchestrator (docs/postgres-orchestrator.md) instead of Temporal.

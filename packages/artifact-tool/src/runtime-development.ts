@@ -26,7 +26,9 @@ import {
   runArtifactRuntimeCli,
   type VerifiedArtifactRuntimeLocation,
 } from "./runtime-cli";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, equalBytes, sameJson } from "@opengeni/contracts/values";
+import { incompatible, invalid, integrity } from "./runtime-errors";
+import { defaultImporter } from "./runtime-importer";
 
 export const DEVELOPMENT_ARTIFACT_RUNTIME_ENVIRONMENT = {
   manifest: "OPENGENI_ARTIFACT_DEVELOPMENT_RUNTIME_MANIFEST",
@@ -210,7 +212,7 @@ export async function locateVerifiedDevelopmentArtifactRuntime(
     parseJson(manifestBytes, "development runtime manifest"),
     expectedTarget,
   );
-  if (!sameBytes(manifestBytes, canonicalDevelopmentArtifactRuntimeManifestBytes(manifest))) {
+  if (!equalBytes(manifestBytes, canonicalDevelopmentArtifactRuntimeManifestBytes(manifest))) {
     integrity("Development runtime manifest is not canonical");
   }
   const root = await realpath(resolve(manifestPath, ".."));
@@ -260,7 +262,7 @@ export async function locateVerifiedDevelopmentArtifactRuntime(
     "artifact-tool identity",
   );
   if (
-    !sameBytes(identityBytes, canonicalDevelopmentArtifactToolIdentityBytes(manifest.artifactTool))
+    !equalBytes(identityBytes, canonicalDevelopmentArtifactToolIdentityBytes(manifest.artifactTool))
   ) {
     integrity("Development artifact-tool identity bytes differ from the manifest");
   }
@@ -274,7 +276,7 @@ export async function locateVerifiedDevelopmentArtifactRuntime(
     parseJson(receiptBytes, "kernel build receipt"),
     manifest.target,
   );
-  if (!sameBytes(receiptBytes, canonicalArtifactKernelBuildReceiptBytes(receipt))) {
+  if (!equalBytes(receiptBytes, canonicalArtifactKernelBuildReceiptBytes(receipt))) {
     integrity("Development kernel receipt is not canonical");
   }
   assertReceiptMatchesKernel(receipt, manifest.kernel);
@@ -659,28 +661,4 @@ function exactRecord(
 
 function sha256(value: Uint8Array): `sha256:${string}` {
   return `sha256:${createHash("sha256").update(value).digest("hex")}`;
-}
-
-function sameJson(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
-  return left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index]);
-}
-
-function defaultImporter(specifier: string): Promise<unknown> {
-  return import(/* @vite-ignore */ specifier);
-}
-
-function invalid(message: string): never {
-  throw new ArtifactRuntimeError("ARTIFACT_RUNTIME_MANIFEST_INVALID", message);
-}
-
-function integrity(message: string): never {
-  throw new ArtifactRuntimeError("ARTIFACT_RUNTIME_INTEGRITY", message);
-}
-
-function incompatible(message: string): never {
-  throw new ArtifactRuntimeError("ARTIFACT_RUNTIME_INCOMPATIBLE", message);
 }

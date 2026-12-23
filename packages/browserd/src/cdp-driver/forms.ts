@@ -1,4 +1,4 @@
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, delay, stringList } from "@opengeni/contracts/values";
 import {
   InteractionDefiniteDriverError,
   InteractionOutcomeUnknownDriverError,
@@ -13,7 +13,6 @@ import {
   POPUP_OPTION_WAIT_MS,
   optionList,
   sameOptionLabel,
-  stringList,
 } from "./dropdowns";
 import {
   AFTER_KEY_EFFECTS_EXPRESSION,
@@ -22,7 +21,6 @@ import {
   type ParsedKey,
   parseKey,
 } from "./keys";
-import { delay } from "./limits";
 import {
   INSPECT_NATIVE_DATE_TIME_FILL_FUNCTION,
   NATIVE_DATE_TIME_FORMATS,

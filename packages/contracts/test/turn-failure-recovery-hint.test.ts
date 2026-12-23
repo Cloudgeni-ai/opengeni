@@ -5,10 +5,10 @@ import {
   goalContinuationFailedRationale,
   goalStoppedWithFailedChat,
   projectGoalStoppedBySessionFailure,
-  sessionGoalUtf8Bytes,
   turnFailureRecoveryHint,
   turnFailureResetsAt,
 } from "../src/index";
+import { utf8ByteLength } from "../src/values";
 
 describe("turnFailureRecoveryHint", () => {
   test("a failure that stopped the session needs a person", () => {
@@ -68,8 +68,8 @@ describe("goalContinuationFailedRationale", () => {
       { error: "é🙂".repeat(5_000) },
       { sessionFailed: false },
     );
-    expect(sessionGoalUtf8Bytes(rationale)).toBeLessThanOrEqual(SESSION_GOAL_RATIONALE_MAX_BYTES);
-    expect(sessionGoalUtf8Bytes(rationale)).toBeGreaterThan(SESSION_GOAL_RATIONALE_MAX_BYTES - 8);
+    expect(utf8ByteLength(rationale)).toBeLessThanOrEqual(SESSION_GOAL_RATIONALE_MAX_BYTES);
+    expect(utf8ByteLength(rationale)).toBeGreaterThan(SESSION_GOAL_RATIONALE_MAX_BYTES - 8);
     expect(rationale.endsWith("… The goal is paused until you send a message or resume it.")).toBe(
       true,
     );

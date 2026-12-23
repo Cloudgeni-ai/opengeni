@@ -1,4 +1,5 @@
 import { truncateOutput as sdkTruncateOutput } from "@openai/agents-core/sandbox/internal";
+import { isHighSurrogate, isLowSurrogate } from "@opengeni/contracts/values";
 
 /**
  * Linear-time `truncateOutput`, byte-identical to the SDK's
@@ -155,14 +156,6 @@ function toWellFormed(value: string): string {
     /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
     "\ufffd",
   );
-}
-
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
-
-function isLowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff;
 }
 
 /** UTF-16 units of the code point starting at `index` (as `for...of` splits). */

@@ -17,7 +17,6 @@ import {
   concurrentCommandAdmission,
   noActiveSupervisedProcesses,
 } from "./archive-capture";
-import { sha256String } from "./cold-lost-instances";
 import {
   archiveOnlyResumeState,
   archiveProjectionFromResumeState,
@@ -28,6 +27,7 @@ import {
 import type { LeaseRow, SandboxArchiveRevision } from "./lease-types";
 import { automaticCheckpointMarker } from "./recovery-evidence";
 import { LATE_CAPTURE_PUBLICATION_WINDOW_MS } from "./recovery-state";
+import { hexDigest } from "../digests";
 
 function publishedWorkspaceArchiveFields(input: {
   accountId: string;
@@ -63,7 +63,7 @@ function publishedWorkspaceArchiveFields(input: {
   }
   if (inline && ref) {
     const bytes = decodeCanonicalBase64(inline);
-    if (!bytes || sha256String(bytes) !== ref.sha256 || bytes.length !== ref.bytes) {
+    if (!bytes || hexDigest(bytes) !== ref.sha256 || bytes.length !== ref.bytes) {
       throw new Error("inline workspace archive and object-storage ref disagree");
     }
   }

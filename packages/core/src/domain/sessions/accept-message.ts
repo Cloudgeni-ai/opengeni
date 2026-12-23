@@ -16,7 +16,6 @@ import {
   type SubmittedTimelineAnnotation,
   messageSentByPerson,
   normalizeMessageTimeZone,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   type Database,
@@ -83,6 +82,7 @@ import {
 } from "./mcp-servers";
 import { type MessageDelivery, requireAtomicPersonalResourceAttachment } from "./request-values";
 import { finalizePostUserMessageTurn, postUserMessageTurn } from "./user-message";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** `add_or_send` is a Send with a mark: it shares Send's permission, receipt and limits. */
 const deliveryIsSend = (delivery: MessageDelivery): boolean =>

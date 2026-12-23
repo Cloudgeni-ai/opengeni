@@ -52,6 +52,7 @@ import {
   KNOWLEDGE_SOURCE_LABEL,
   knowledgeKindIcon,
 } from "./knowledge-labels";
+import { useNarrow } from "../../lib/use-narrow";
 
 /* ----------------------------------------------------------------------------
    Library: every entry agents can look up, newest change first. One toolbar
@@ -251,23 +252,6 @@ function libraryRequest(
     ...(search ? { query: search } : {}),
     ...(createdSince ? { createdSince } : {}),
   };
-}
-
-/** True on phone widths, where the four scopes move into the Filter menu. */
-function useNarrow(): boolean {
-  const query = "(max-width: 639px)";
-  const [narrow, setNarrow] = useState(
-    () => typeof window !== "undefined" && window.matchMedia?.(query).matches === true,
-  );
-  useEffect(() => {
-    const media = window.matchMedia?.(query);
-    if (!media) return;
-    const update = () => setNarrow(media.matches);
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
-  return narrow;
 }
 
 const SCOPE_GROUP: ToolbarFilterGroup = {

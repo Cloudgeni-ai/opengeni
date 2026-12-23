@@ -41,7 +41,7 @@ import {
   type VendoredLogoEntry,
   type VendoredLogoManifest,
 } from "./catalog-vendored-logos";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, trimmedStringOrNull } from "@opengeni/contracts/values";
 
 const SOURCE = "integrations.sh";
 const MIT_ATTRIBUTION =
@@ -255,7 +255,8 @@ export function normalizeCatalogSnapshot(
   const controlCharacters = { count: 0 };
   const cleanedSnapshot = stripControlCharacters(snapshot, controlCharacters);
   const root = asRecord(cleanedSnapshot);
-  const generatedAt = stringValue(root?.generatedAt) ?? stringValue(root?.snapshotDate) ?? null;
+  const generatedAt =
+    trimmedStringOrNull(root?.generatedAt) ?? trimmedStringOrNull(root?.snapshotDate) ?? null;
   const candidates = catalogCandidateRows(cleanedSnapshot);
   const skipped: NormalizedCatalogSnapshot["skipped"] = [];
   const quarantined: NormalizedCatalogSnapshot["quarantined"] = [];
@@ -267,7 +268,7 @@ export function normalizeCatalogSnapshot(
 
   for (const candidate of candidates) {
     const domain = normalizeDomain(candidate.domain);
-    const rawMcpUrl = stringValue(candidate.mcpUrl);
+    const rawMcpUrl = trimmedStringOrNull(candidate.mcpUrl);
     if (!domain) {
       skipped.push({ domain: null, mcpUrl: null, reason: "missing_domain" });
       continue;
@@ -298,7 +299,7 @@ export function normalizeCatalogSnapshot(
     const key = `${domain}\n${mcpUrl}`;
     const provenance = normalizeProvenance(candidate.provenance ?? asRecord(candidate.basis)?.via);
     const probe = asRecord(candidate.probe);
-    const probeStatus = stringValue(probe?.status);
+    const probeStatus = trimmedStringOrNull(probe?.status);
     if (probeStatus !== "real") {
       // Production imports require probe evidence. Tests and offline cleaning
       // may explicitly opt into preserving pre-probe candidates, but an
@@ -309,7 +310,7 @@ export function normalizeCatalogSnapshot(
           domain,
           mcpUrl: null,
           reason: probeStatus
-            ? `probe_${probeStatus}:${stringValue(probe?.reason) ?? "unknown"}`
+            ? `probe_${probeStatus}:${trimmedStringOrNull(probe?.reason) ?? "unknown"}`
             : "probe_missing",
         });
         continue;
@@ -340,8 +341,11 @@ export function normalizeCatalogSnapshot(
     const registryIsLatest = official?.registryIsLatest ?? candidate.registryIsLatest;
     const row: CatalogIntegrationRow = {
       domain,
-      name: official?.name ?? identity?.name ?? stringValue(candidate.name) ?? domain,
-      ...optionalString("description", official?.description ?? stringValue(candidate.description)),
+      name: official?.name ?? identity?.name ?? trimmedStringOrNull(candidate.name) ?? domain,
+      ...optionalString(
+        "description",
+        official?.description ?? trimmedStringOrNull(candidate.description),
+      ),
       ...(official ? { curated: true } : {}),
       ...optionalString("category", official?.category),
       ...(official?.featured ? { featured: true } : {}),
@@ -393,24 +397,24 @@ export function normalizeCatalogSnapshot(
       ),
       ...optionalString(
         "registryName",
-        official?.registryName ?? stringValue(candidate.registryName),
+        official?.registryName ?? trimmedStringOrNull(candidate.registryName),
       ),
       ...optionalString(
         "registryVersion",
-        official?.registryVersion ?? stringValue(candidate.registryVersion),
+        official?.registryVersion ?? trimmedStringOrNull(candidate.registryVersion),
       ),
       ...optionalString(
         "registryStatus",
-        official?.registryStatus ?? stringValue(candidate.registryStatus),
+        official?.registryStatus ?? trimmedStringOrNull(candidate.registryStatus),
       ),
       ...(typeof registryIsLatest === "boolean" ? { registryIsLatest } : {}),
       ...optionalString(
         "registryPublishedAt",
-        official?.registryPublishedAt ?? stringValue(candidate.registryPublishedAt),
+        official?.registryPublishedAt ?? trimmedStringOrNull(candidate.registryPublishedAt),
       ),
       ...optionalString(
         "repositorySource",
-        official?.repositorySource ?? stringValue(candidate.repositorySource),
+        official?.repositorySource ?? trimmedStringOrNull(candidate.repositorySource),
       ),
       ...optionalString(
         "repositoryUrl",
@@ -418,7 +422,7 @@ export function normalizeCatalogSnapshot(
       ),
       ...optionalString(
         "sourceCommit",
-        official?.sourceCommit ?? stringValue(candidate.sourceCommit),
+        official?.sourceCommit ?? trimmedStringOrNull(candidate.sourceCommit),
       ),
       ...(probe ? { probe } : {}),
       ...(authContract ? { authContract } : {}),
@@ -449,7 +453,7 @@ export function normalizeCatalogSnapshot(
     // An identity is display-only: dedupe junk clusters by the name the row
     // would have without it, so naming one alias never splits its cluster.
     const dedupeName = identity?.name
-      ? (official?.name ?? stringValue(candidate.name) ?? domain)
+      ? (official?.name ?? trimmedStringOrNull(candidate.name) ?? domain)
       : row.name;
     const domainNameKey = `${row.domain}\n${normalizeNameForDedupe(dedupeName)}`;
     const existing = candidatesByDomainName.get(domainNameKey);
@@ -897,15 +901,15 @@ function rawSurfaceRows(root: UnknownRecord | null): UnknownRecord[] {
     const credentials = asRecord(doc.credentials) ?? {};
     for (const surface of surfaceArray(doc)) {
       const surfaceRecord = asRecord(surface);
-      if (!surfaceRecord || stringValue(surfaceRecord.type) !== "mcp") {
+      if (!surfaceRecord || trimmedStringOrNull(surfaceRecord.type) !== "mcp") {
         continue;
       }
       const credentialFacts = credentialFactsForSurface(surfaceRecord, credentials);
       const authContract = deriveAuthContract(surfaceRecord);
       rows.push({
         domain,
-        name: stringValue(flat?.name) ?? stringValue(surfaceRecord.name) ?? domain,
-        mcpUrl: stringValue(surfaceRecord.url),
+        name: trimmedStringOrNull(flat?.name) ?? trimmedStringOrNull(surfaceRecord.name) ?? domain,
+        mcpUrl: trimmedStringOrNull(surfaceRecord.url),
         transport: surfaceRecord.transports ?? surfaceRecord.transport,
         authKind: deriveAuthKind(surfaceRecord, credentialFacts),
         ...(authContract ? { authContract } : {}),
@@ -913,8 +917,8 @@ function rawSurfaceRows(root: UnknownRecord | null): UnknownRecord[] {
         credentialFacts,
         provenance: asRecord(surfaceRecord.basis)?.via ?? surfaceRecord.provenance,
         logoAsset:
-          stringValue(flat?.icon) ??
-          stringValue(surfaceRecord.icon) ??
+          trimmedStringOrNull(flat?.icon) ??
+          trimmedStringOrNull(surfaceRecord.icon) ??
           `https://integrations.sh/logo/${domain}`,
       });
     }
@@ -962,9 +966,9 @@ function credentialFactsForSurface(
     return [
       {
         id,
-        type: stringValue(credential.type) ?? "unknown",
-        generateUrl: stringValue(credential.generateUrl) ?? null,
-        setup: stringValue(credential.setup) ?? null,
+        type: trimmedStringOrNull(credential.type) ?? "unknown",
+        generateUrl: trimmedStringOrNull(credential.generateUrl) ?? null,
+        setup: trimmedStringOrNull(credential.setup) ?? null,
         fields: asRecord(credential.fields),
       },
     ];
@@ -978,7 +982,7 @@ function referencedCredentialIds(surface: UnknownRecord): string[] {
   for (const entry of entries) {
     const uses = arrayValue(asRecord(entry)?.use);
     for (const use of uses) {
-      const id = stringValue(asRecord(use)?.id);
+      const id = trimmedStringOrNull(asRecord(use)?.id);
       if (id) {
         ids.add(id);
       }
@@ -1013,7 +1017,7 @@ function deriveAuthKind(
   surface: UnknownRecord,
   credentialFacts: Array<Record<string, unknown>>,
 ): CatalogAuthKind {
-  const status = stringValue(asRecord(surface.auth)?.status)?.toLowerCase();
+  const status = trimmedStringOrNull(asRecord(surface.auth)?.status)?.toLowerCase();
   if (status === "none") {
     return "none";
   }
@@ -1024,7 +1028,7 @@ function deriveAuthKind(
     return "api_key";
   }
   const types = credentialFacts
-    .map((fact) => stringValue(fact.type)?.toLowerCase())
+    .map((fact) => trimmedStringOrNull(fact.type)?.toLowerCase())
     .filter((type): type is string => !!type);
   if (types.some((type) => ["oauth2", "oauth2_cc", "oauth1"].includes(type))) {
     return "oauth2";
@@ -1087,13 +1091,13 @@ export function catalogMcpUrlRejection(value: string | null | undefined): string
 
 function normalizeTransport(value: unknown): "streamable-http" | null {
   const transports = Array.isArray(value) ? value : [value];
-  return transports.some((transport) => stringValue(transport) === "streamable-http")
+  return transports.some((transport) => trimmedStringOrNull(transport) === "streamable-http")
     ? "streamable-http"
     : null;
 }
 
 function normalizeDomain(value: unknown): string | null {
-  const raw = stringValue(value)?.trim().toLowerCase();
+  const raw = trimmedStringOrNull(value)?.trim().toLowerCase();
   return raw || null;
 }
 
@@ -1104,8 +1108,8 @@ function normalizeAuthContract(value: unknown): Record<string, unknown> | null {
   if (!record) {
     return null;
   }
-  const headerName = stringValue(record.headerName);
-  const scheme = stringValue(record.scheme);
+  const headerName = trimmedStringOrNull(record.headerName);
+  const scheme = trimmedStringOrNull(record.scheme);
   if (!headerName || !/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(headerName) || !scheme) {
     return null;
   }
@@ -1116,14 +1120,14 @@ function normalizeAuthContract(value: unknown): Record<string, unknown> | null {
 }
 
 function normalizeAuthKind(value: unknown): CatalogAuthKind {
-  const raw = stringValue(value);
+  const raw = trimmedStringOrNull(value);
   return raw === "oauth2" || raw === "api_key" || raw === "none" || raw === "unknown"
     ? raw
     : "unknown";
 }
 
 function normalizeProvenance(value: unknown): string {
-  const raw = stringValue(value);
+  const raw = trimmedStringOrNull(value);
   return raw && raw.trim() ? raw.trim() : "unknown";
 }
 
@@ -1192,10 +1196,6 @@ function shortHash(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 12);
 }
 
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
 function optionalString<Key extends string>(
   key: Key,
   value: string | null | undefined,
@@ -1204,7 +1204,7 @@ function optionalString<Key extends string>(
 }
 
 function safeCatalogUrl(value: unknown): string | null {
-  const raw = stringValue(value);
+  const raw = trimmedStringOrNull(value);
   if (!raw) return null;
   try {
     const parsed = new URL(raw);

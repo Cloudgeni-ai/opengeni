@@ -27,9 +27,9 @@ import {
   safeFailureCode,
   slackApiFetchWithHeaders,
   slackHistoryRateLimited,
-  slackRecord,
 } from "../api";
 import { assertSlackPrivateTaskRecipient, projectChannel } from "../projections";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 export const MAX_HISTORY_PAGE = 100;
 
@@ -310,5 +310,5 @@ export class SlackBotTransport {
 }
 
 export function responseCursor(payload: SlackPayload): string | null {
-  return boundedSlackString(slackRecord(payload.response_metadata)?.next_cursor, 1_024) || null;
+  return boundedSlackString(recordOrNull(payload.response_metadata)?.next_cursor, 1_024) || null;
 }

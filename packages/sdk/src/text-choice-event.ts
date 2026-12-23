@@ -32,6 +32,8 @@
  * The input is never mutated.
  */
 
+import { isRecord, isNonNegativeInteger } from "@opengeni/contracts/values";
+
 const OMITTED_TYPE = "session.event.envelope_omitted";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -76,20 +78,12 @@ function malformed(): TypeError {
   return new TypeError("Malformed session event envelope");
 }
 
-function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isUuid(value: unknown): value is string {
   return typeof value === "string" && UUID.test(value);
 }
 
-function isCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
 function isSequence(value: unknown): value is number {
-  return isCount(value) && value > 0;
+  return isNonNegativeInteger(value) && value > 0;
 }
 
 function isText(value: unknown): value is string {
@@ -156,7 +150,8 @@ function annotation(value: unknown): JsonRecord | null {
   if (!isUuid(value.id) || typeof value.quote !== "string" || typeof value.note !== "string")
     return null;
   if (!isUuid(source.eventId) || !isSequence(source.sequence)) return null;
-  if (!isCount(source.startOffset) || !isCount(source.endOffset)) return null;
+  if (!isNonNegativeInteger(source.startOffset) || !isNonNegativeInteger(source.endOffset))
+    return null;
   if (source.turnId !== null && !isUuid(source.turnId)) return null;
   const projectedSource: JsonRecord = {
     kind: source.kind,
@@ -288,7 +283,7 @@ function question(value: unknown): JsonRecord | null {
     const bounds: JsonRecord = {};
     for (const name of ["minSelections", "maxSelections"]) {
       const bound = value.validation[name];
-      if (bound === null || isCount(bound)) bounds[name] = bound;
+      if (bound === null || isNonNegativeInteger(bound)) bounds[name] = bound;
     }
     projected.validation = bounds;
   }
@@ -372,11 +367,11 @@ function statusChanged(payload: JsonRecord): JsonRecord | null {
 function queueChanged(payload: JsonRecord): JsonRecord {
   const projected: JsonRecord = {};
   if (isClosed(QUEUE_OPERATIONS, payload.operation)) projected.operation = payload.operation;
-  if (isCount(payload.queueVersion)) projected.queueVersion = payload.queueVersion;
+  if (isNonNegativeInteger(payload.queueVersion)) projected.queueVersion = payload.queueVersion;
   if (isUuid(payload.turnId)) projected.turnId = payload.turnId;
   if (payload.beforeTurnId === null || isUuid(payload.beforeTurnId))
     projected.beforeTurnId = payload.beforeTurnId;
-  if (isCount(payload.draftRevision)) projected.draftRevision = payload.draftRevision;
+  if (isNonNegativeInteger(payload.draftRevision)) projected.draftRevision = payload.draftRevision;
   return projected;
 }
 
@@ -481,7 +476,10 @@ export function projectTextChoiceEvent(event: unknown): Record<string, unknown> 
   const { turnId, clientEventId, turnAssociation, duplicateOfEventId } = event;
   if (!isUuid(id) || !isUuid(workspaceId) || !isUuid(sessionId)) throw malformed();
   if (!isSequence(sequence) || !isText(type) || !isText(occurredAt)) throw malformed();
-  if ((coveredThrough ?? null) !== null && !(isCount(coveredThrough) && coveredThrough >= sequence))
+  if (
+    (coveredThrough ?? null) !== null &&
+    !(isNonNegativeInteger(coveredThrough) && coveredThrough >= sequence)
+  )
     throw malformed();
   if ((turnId ?? null) !== null && !isUuid(turnId)) throw malformed();
   if ((clientEventId ?? null) !== null && typeof clientEventId !== "string") throw malformed();

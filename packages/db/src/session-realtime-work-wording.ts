@@ -9,8 +9,8 @@ import {
 import type { Database } from "./database";
 import * as schema from "./schema";
 import type { projectSessionAdmissionBlock } from "./session-admission-block";
-import { escapeXmlText } from "./session-realtime-mirror";
 import { parseStoredSessionAgentConfig } from "./sessions/session-rows";
+import { escapeXmlText } from "@opengeni/contracts/values";
 
 /**
  * Everything a live voice is told about work that waits or did not start.

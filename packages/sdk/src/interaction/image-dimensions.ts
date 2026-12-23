@@ -84,7 +84,3 @@ function isJpegStartOfFrame(marker: number): boolean {
     (marker >= 0xcd && marker <= 0xcf)
   );
 }
-
-export function utf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}

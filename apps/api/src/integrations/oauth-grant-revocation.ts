@@ -10,6 +10,7 @@ import {
   oauthGrantSharedWithLiveConnection,
   type OAuthGrantFamily,
 } from "@opengeni/db";
+import { nonBlankString } from "@opengeni/contracts/values";
 
 /** Google's OAuth 2.0 token revocation endpoint. */
 export const GOOGLE_OAUTH_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
@@ -52,10 +53,6 @@ export type OAuthGrantDisconnect = {
    */
   revokeAtProvider?: () => Promise<void>;
 };
-
-function textValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value : undefined;
-}
 
 async function storedCredential(
   deps: DisconnectDeps,
@@ -174,8 +171,8 @@ export async function prepareOAuthGrantDisconnect(
   );
   const revoker = OAUTH_GRANT_REVOKERS.find((candidate) => candidate.family === family);
   if (!revoker) return undefined;
-  const tokenEndpoint = textValue(credential.token_endpoint);
-  const clientId = textValue(credential.client_id);
+  const tokenEndpoint = nonBlankString(credential.token_endpoint);
+  const clientId = nonBlankString(credential.client_id);
   const replacementCredentialEncrypted = encryptEnvironmentValue(
     key,
     JSON.stringify({
@@ -185,7 +182,7 @@ export async function prepareOAuthGrantDisconnect(
     }),
   );
   // Revoking the refresh token ends the whole grant, access tokens included.
-  const token = textValue(credential.refresh_token) ?? textValue(credential.access_token);
+  const token = nonBlankString(credential.refresh_token) ?? nonBlankString(credential.access_token);
   if (!token) return { replacementCredentialEncrypted };
   return {
     replacementCredentialEncrypted,

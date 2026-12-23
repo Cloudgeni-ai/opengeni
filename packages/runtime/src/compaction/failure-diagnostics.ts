@@ -1,5 +1,6 @@
 import { classifyCodexEncryptedArtifactRejection } from "@opengeni/codex";
 import { modelResponseUsageFromResponse } from "../run-events";
+import { isUtf8ContinuationByte } from "@opengeni/contracts/values";
 
 export function isFailedCompactionProviderResponse(response: unknown): boolean {
   if (!response || typeof response !== "object") return false;
@@ -182,10 +183,6 @@ function boundCompactionDiagnosticField(value: string): string {
   let end = COMPACTION_DIAGNOSTIC_FIELD_MAX_BYTES - markerBytes;
   while (end > 0 && isUtf8ContinuationByte(bytes[end]!)) end -= 1;
   return `${bytes.subarray(0, end).toString("utf8")}${COMPACTION_DIAGNOSTIC_TRUNCATION_MARKER}`;
-}
-
-function isUtf8ContinuationByte(value: number): boolean {
-  return (value & 0xc0) === 0x80;
 }
 
 /** Bounded, content-free diagnostics for a semantically empty checkpoint. */

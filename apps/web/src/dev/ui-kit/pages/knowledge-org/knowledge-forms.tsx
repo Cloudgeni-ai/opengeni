@@ -15,7 +15,8 @@ import {
   type EntryType,
   type LibraryEntry,
 } from "./knowledge-data";
-import { wait, type PagePicks } from "./picks";
+import { type PagePicks } from "./picks";
+import { delay } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Create forms for the Knowledge page: Add knowledge (a page), and Upload
@@ -82,7 +83,7 @@ export function AddKnowledgeForm({
     };
     setErrors(next);
     if (next.title || next.content) return false;
-    await wait(700);
+    await delay(700);
     onCreate({
       title: trimmed,
       content: content.trim(),
@@ -225,7 +226,7 @@ export function UploadFilesDialog({
           setError("Choose at least one file.");
           return false;
         }
-        await wait(900);
+        await delay(900);
         onUpload(files);
         setFiles([]);
         return true;
@@ -343,7 +344,7 @@ export function NewCollectionDialog({
           setError(`There's already a collection called ${trimmed}.`);
           return false;
         }
-        await wait(500);
+        await delay(500);
         onCreate(trimmed);
         setName("");
         return true;

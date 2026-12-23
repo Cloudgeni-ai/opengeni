@@ -1,3 +1,5 @@
+import { isUuid } from "@opengeni/contracts/values";
+
 type CanaryEvent = {
   id: string;
   sequence: number;
@@ -226,10 +228,6 @@ function requiredUuid(name: string): string {
   const value = optionalNonEmpty(name);
   if (!value || !isUuid(value)) throw new Error(`${name} must be a UUID`);
   return value;
-}
-
-function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
 function optionalNonEmpty(name: string): string | null {

@@ -1,5 +1,6 @@
 import { trackEventLoopStep } from "@opengeni/observability";
 import type { Observability } from "@opengeni/observability";
+import { safeIncrementCounter } from "./memory-pressure-guard";
 
 export const MODEL_CHECKPOINT_GC_PRESSURE_BYTES = 512 * 1024 * 1024;
 export const MODEL_CHECKPOINT_GC_COOLDOWN_MS = 30_000;
@@ -99,17 +100,6 @@ export function createModelCheckpointMemoryCollector(
       }
     },
   };
-}
-
-function safeIncrementCounter(
-  observability: Observability,
-  input: Parameters<Observability["incrementCounter"]>[0],
-): void {
-  try {
-    observability.incrementCounter(input);
-  } catch {
-    // Telemetry cannot disable collection at a durable model checkpoint.
-  }
 }
 
 function safeObserveHistogram(

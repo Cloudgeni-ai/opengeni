@@ -9,8 +9,8 @@ import {
 } from "@opengeni/contracts";
 import { createHash } from "node:crypto";
 import { repositoryHasExplicitGitConnection } from "../repositories/git-connection";
-import { shellQuote } from "../sandbox-setup/shell-quote";
 import type { GitCredentialBindingSeed, GitTokenSeeds } from "./credential-seeds";
+import { shellQuote } from "@opengeni/contracts/values";
 
 const GIT_CREDENTIAL_PROVIDERS = [
   "github",

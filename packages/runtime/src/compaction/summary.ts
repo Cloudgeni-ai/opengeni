@@ -3,6 +3,7 @@ import { SUMMARY_PREFIX, USER_MESSAGE_TRUNCATION_MARKER } from "./constants";
 import { EmptyCompactionSummaryError } from "./errors";
 import { type CompactionItem, messageText } from "./items";
 import { estimateTextTokens } from "./json-size";
+import { isHighSurrogate, isLowSurrogate } from "@opengeni/contracts/values";
 
 /**
  * Build the synthetic summary item (a plain user message) appended to the
@@ -133,12 +134,4 @@ function validSuffixBoundary(text: string, target: number): number {
     boundary += 1;
   }
   return boundary;
-}
-
-function isHighSurrogate(codeUnit: number): boolean {
-  return codeUnit >= 0xd800 && codeUnit <= 0xdbff;
-}
-
-function isLowSurrogate(codeUnit: number): boolean {
-  return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
 }

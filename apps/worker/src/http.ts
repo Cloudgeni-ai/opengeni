@@ -11,6 +11,7 @@ import {
 import { requireSessionEventDurableFanoutCapability, type EventBus } from "@opengeni/events";
 import { githubAppBotIdentityWarnings } from "@opengeni/github";
 import type { Observability } from "@opengeni/observability";
+import { withReadinessTimeout } from "@opengeni/contracts/values";
 
 export type ReadinessCheckName = "db" | "nats" | "temporal" | "orchestrator";
 type ReadinessCheckFunction = () => Promise<void> | void;
@@ -109,7 +110,7 @@ export async function runReadinessChecks(
     (Object.entries(checks) as Array<[ReadinessCheckName, () => Promise<void> | void]>).map(
       async ([name, check]) => {
         try {
-          await withTimeout(Promise.resolve().then(check), timeoutMs);
+          await withReadinessTimeout(Promise.resolve().then(check), timeoutMs);
           return [name, { ok: true }] as const;
         } catch {
           return [name, { ok: false, error: "dependency_unavailable" }] as const;
@@ -202,23 +203,4 @@ export function temporalReadyCheck(
       connection.workflowService.getSystemInfo({}),
     );
   };
-}
-
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`readiness check timed out after ${timeoutMs}ms`)),
-          timeoutMs,
-        );
-      }),
-    ]);
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
-  }
 }

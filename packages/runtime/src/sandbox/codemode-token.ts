@@ -12,6 +12,7 @@ import type {
   SandboxSessionLike,
   SandboxSessionState,
 } from "@openai/agents/sandbox";
+import { shellQuote } from "@opengeni/contracts/values";
 
 const MAX_CODEMODE_SESSION_ID_BYTES = 512;
 
@@ -38,10 +39,6 @@ export class CodemodeTokenPathError extends Error {
     super(message);
     this.name = "CodemodeTokenPathError";
   }
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function assertCodemodeIdentity(value: string, label: string): string {

@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 
 import { rawRows, type Database, withRlsContext } from "./database";
+import { isPlainRecord } from "@opengeni/contracts/values";
+import { persistedEditableArtifactActorKey } from "./editable-artifacts/actors";
 
 export type PersistedEditableArtifactExportScope = Readonly<{
   accountId: string;
@@ -935,7 +937,7 @@ function validateContext(input: ExportContext): ExportContext {
 function validateActor(
   actor: PersistedEditableArtifactExportActor,
 ): PersistedEditableArtifactExportActor {
-  if (!plainRecord(actor)) throw new TypeError("Editable artifact export actor is invalid");
+  if (!isPlainRecord(actor)) throw new TypeError("Editable artifact export actor is invalid");
   const replicaId = text(actor.replicaId, "actor replica id");
   if (!/^[0-9a-f]{16}$/u.test(replicaId) || /^0+$/u.test(replicaId)) {
     throw new TypeError("Editable artifact export actor replica id is invalid");
@@ -1004,7 +1006,7 @@ function validateSnapshot(
 function validateProfile(
   profile: PersistedEditableArtifactExportProfile,
 ): PersistedEditableArtifactExportProfile {
-  if (!plainRecord(profile)) throw new TypeError("Materialization profile is invalid");
+  if (!isPlainRecord(profile)) throw new TypeError("Materialization profile is invalid");
   const validated = validateSingleProfile(profile);
   if (profile.source === undefined) return validated;
   // A conversion: a PDF of the same artifact type's DOCX/PPTX export.
@@ -1031,7 +1033,7 @@ function officeFormat(
 function validateSingleProfile(
   profile: PersistedEditableArtifactExportSourceProfile,
 ): PersistedEditableArtifactExportSourceProfile {
-  if (!plainRecord(profile)) throw new TypeError("Materialization profile is invalid");
+  if (!isPlainRecord(profile)) throw new TypeError("Materialization profile is invalid");
   const profileModality = modality(profile.modality);
   const format = exportFormat(profile.format);
   if (!formatMatchesModality(profileModality, format)) throw unsupportedFormat();
@@ -1046,7 +1048,7 @@ function validateSingleProfile(
   } catch {
     throw new TypeError("Normalized materialization options are invalid JSON");
   }
-  if (!plainRecord(options) || JSON.stringify(sortRecord(options)) !== normalizedOptions) {
+  if (!isPlainRecord(options) || JSON.stringify(sortRecord(options)) !== normalizedOptions) {
     throw new TypeError("Normalized materialization options are not canonical");
   }
   return Object.freeze({
@@ -1072,29 +1074,11 @@ function formatMatchesModality(
   );
 }
 
-function persistedActorKey(actor: PersistedEditableArtifactExportActor): string {
-  switch (actor.kind) {
-    case "human":
-      return JSON.stringify([actor.kind, actor.subjectId]);
-    case "agent":
-      return JSON.stringify([
-        actor.kind,
-        actor.subjectId,
-        actor.sessionId,
-        actor.turnId,
-        actor.attemptId,
-        actor.generation,
-      ]);
-    case "service":
-      return JSON.stringify([actor.kind, actor.subjectId, actor.service]);
-  }
-}
-
 function validateAuthorityKey(
   actor: PersistedEditableArtifactExportActor,
   authorityKey: string,
 ): void {
-  if (authorityKey !== persistedActorKey(actor)) {
+  if (authorityKey !== persistedEditableArtifactActorKey(actor)) {
     throw new TypeError("Editable artifact export authority key does not match its actor");
   }
 }
@@ -1233,7 +1217,7 @@ function causalFrontierFromRow(
   }
   let previous = "";
   const result = value.map((entry) => {
-    if (!plainRecord(entry)) throw new TypeError("Causal frontier entry is invalid");
+    if (!isPlainRecord(entry)) throw new TypeError("Causal frontier entry is invalid");
     const replicaId = text(entry.replicaId, "causal replica id");
     if (!/^[0-9a-f]{16}$/u.test(replicaId) || /^0+$/u.test(replicaId) || replicaId <= previous) {
       throw new TypeError("Causal frontier is not canonical");
@@ -1264,12 +1248,6 @@ function sortRecord(value: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(value).sort(([left], [right]) => (left < right ? -1 : 1)),
   );
-}
-
-function plainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 function exactKeys(value: Record<string, unknown>, keys: readonly string[]): void {

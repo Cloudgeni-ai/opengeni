@@ -1,13 +1,13 @@
 import {
   readTurnExecutionPolicyV1,
   reservedServiceTurnInitiatorContextKeys,
-  stableJson,
   type TurnExecutionPolicyV1,
 } from "@opengeni/contracts";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { rawRows, type Database } from "./database";
 import { notWaitingForMachineOwnerSql, sessionMachineOwnerSubject } from "./machine-owner-wait";
 import * as schema from "./schema";
+import { stableJson } from "@opengeni/contracts/values";
 
 // `add_or_send` (the Steer route's third delivery) adds a message to the turn
 // that is running, without replacing it. The message is accepted exactly like

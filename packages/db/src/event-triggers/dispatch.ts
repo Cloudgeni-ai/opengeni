@@ -9,11 +9,12 @@ import {
   recordSkippedEventRun,
   workspaceEventOwnerOnly,
 } from "./occurrences";
-import { asDate } from "./rows";
 import {
   EVENT_OCCURRENCE_CARRIED_EVENTS_MAX,
   EVENT_OCCURRENCE_SUMMARIES_MAX_BYTES,
 } from "./trigger-health";
+import { jsonBytes } from "../digests";
+import { timestampDate } from "../column-values";
 
 export type EventOccurrenceToStart = {
   id: string;
@@ -281,7 +282,7 @@ async function createEventOccurrence(
       // the field existed is told apart (and kept from other readers).
       ...(entry.sourceKind === "workspace" ? { ownerOnly } : {}),
     });
-    const size = byteLength(summary) + 1;
+    const size = jsonBytes(summary) + 1;
     if (summaryBytes + size > EVENT_OCCURRENCE_SUMMARIES_MAX_BYTES) break;
     summaryBytes += size;
     summaries.push(summary);
@@ -318,10 +319,6 @@ async function createEventOccurrence(
     taskId,
     startAttempts: 0,
   };
-}
-
-function byteLength(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value), "utf8");
 }
 
 /**
@@ -636,7 +633,7 @@ async function claimLockedEventTriggerDispatch(
     await clearDue();
     return { start: retry, throttleNotice: null, chainLimitNotice, ownerOnlyNotice };
   }
-  const nowMs = asDate(facts.now).getTime();
+  const nowMs = timestampDate(facts.now).getTime();
   const groups = eventRunGroups(pending, {
     // A once-automation finishes after one run, so it takes every event.
     runPerSubject: facts.run_per_subject && !facts.once,
@@ -685,7 +682,7 @@ async function claimLockedEventTriggerDispatch(
     // inbox for the next allowed run (each its own run when runs are
     // per subject, otherwise all together).
     const oldest = facts.oldest_recent_occurrence_at
-      ? asDate(facts.oldest_recent_occurrence_at)
+      ? timestampDate(facts.oldest_recent_occurrence_at)
       : new Date();
     const resumesAt = new Date(oldest.getTime() + 3_600_000);
     const notify = !facts.throttle_notified && facts.session_id !== null;

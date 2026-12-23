@@ -40,6 +40,7 @@ import {
   workspaceIntegrationsPath,
 } from "./oauth-client/state";
 import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
+import { safeReturnPath } from "./oauth-return-path";
 
 // Reddit requires a descriptive, stable User-Agent on every request (token
 // endpoint included) and throttles generic ones; X tolerates any.
@@ -928,20 +929,6 @@ function requiredStateString(value: unknown, field: string): string {
 function uniqueScopes(scopes: string[] | undefined): string[] | null {
   const cleaned = [...new Set((scopes ?? []).map((scope) => scope.trim()).filter(Boolean))];
   return cleaned.length > 0 ? cleaned : null;
-}
-
-function safeReturnPath(value: string): string {
-  if (!value.startsWith("/") || value.startsWith("//")) {
-    throw new HTTPException(400, { message: "OAuth returnPath must be a relative path" });
-  }
-  const parsed = new URL(value, "https://opengeni.local");
-  // `..` segments can normalize back into a `//host` prefix, which browsers
-  // resolve as a protocol-relative absolute URL — an open redirect from the
-  // unauthenticated callback. Reject the NORMALIZED path, not just the input.
-  if (parsed.origin !== "https://opengeni.local" || parsed.pathname.startsWith("//")) {
-    throw new HTTPException(400, { message: "OAuth returnPath must be a relative path" });
-  }
-  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }
 
 function callbackReturnPath(

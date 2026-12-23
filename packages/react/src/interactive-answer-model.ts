@@ -17,6 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import { createElement } from "react";
+import { isRecord } from "@opengeni/contracts/values";
 
 /** The fence language an assistant uses for an interactive answer. */
 export const INTERACTIVE_ANSWER_FENCE = "opengeni-ui";
@@ -180,10 +181,6 @@ function closeJson(prefix: string): string | null {
   if (body.endsWith(",")) body = body.slice(0, -1);
   if (body.endsWith(":")) return null;
   return body + stack.reverse().join("");
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function text(value: unknown, max: number = INTERACTIVE_ANSWER_LIMITS.text): string | undefined {

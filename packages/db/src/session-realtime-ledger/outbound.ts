@@ -4,13 +4,14 @@ import * as schema from "../schema";
 import type { Database } from "../database";
 import { LOSSLESS_CONTENT_CODEC_VERSION } from "../lossless-json";
 import { mirrorSessionRealtimeContextInTransaction } from "../session-realtime-mirror";
-import { deterministicUuid, sourceEventProvenance } from "./delegation";
+import { sourceEventProvenance } from "./delegation";
 import { SESSION_REALTIME_LEDGER_MAX_TEXT_BYTES, boundedPayload, mapEntry } from "./rows";
 import { nextLedgerSequence } from "./sync";
 import type {
   ProjectSessionRealtimeDelegationProgressInput,
   SessionRealtimeLedgerEntry,
 } from "./types";
+import { deterministicUuid } from "../digests";
 
 export type ProjectSessionRealtimeDelegationProgressResult = {
   entries: SessionRealtimeLedgerEntry[];

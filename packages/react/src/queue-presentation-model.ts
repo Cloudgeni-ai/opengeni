@@ -7,6 +7,7 @@ import type { SessionQueueSnapshot, SessionTurn } from "@opengeni/sdk";
 import { QUEUE_ITEM_CONTENT_UNAVAILABLE, queueItemContent } from "./components/queue-item-content";
 import { type OpenGeniText } from "./messages/runtime";
 import { isFileOnlyPlaceholderText } from "./timeline/file-only-message";
+import { recordOrNull, isHighSurrogate, isLowSurrogate } from "@opengeni/contracts/values";
 
 export { QUEUE_ITEM_CONTENT_UNAVAILABLE, queueItemContent };
 export {
@@ -344,14 +345,6 @@ function startsWithRegionalIndicator(value: string): boolean {
   return codePoint !== undefined && codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff;
 }
 
-function isHighSurrogate(codeUnit: number): boolean {
-  return codeUnit >= 0xd800 && codeUnit <= 0xdbff;
-}
-
-function isLowSurrogate(codeUnit: number): boolean {
-  return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
-}
-
 /** Move one item, as dnd-kit's arrayMove does. */
 export function moveQueueItem<T>(items: readonly T[], from: number, to: number): T[] {
   const next = items.slice();
@@ -428,20 +421,14 @@ export type QueuedTurnPresentation = {
   text: string;
 };
 
-function objectValue(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 /** What a queued row shows: the prompt, or the transcript of a voice request. */
 export function queuedTurnPresentation(t: OpenGeniText, turn: SessionTurn): QueuedTurnPresentation {
-  const realtimeDelegation = objectValue(turn.metadata.realtimeDelegation);
+  const realtimeDelegation = recordOrNull(turn.metadata.realtimeDelegation);
   const inputTranscript = realtimeDelegation?.inputTranscript;
   if (typeof inputTranscript === "string" && inputTranscript.trim()) {
     return { kind: "realtime_voice", text: inputTranscript.trim() };
   }
-  if (objectValue(turn.metadata.realtimeTailFlush)) {
+  if (recordOrNull(turn.metadata.realtimeTailFlush)) {
     return {
       kind: "realtime_voice_handoff",
       text: t("queuePresentationModel.remainingVoiceContext"),

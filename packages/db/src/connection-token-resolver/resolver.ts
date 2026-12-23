@@ -44,7 +44,6 @@ import {
   ConnectionRefreshHttpError,
   isPermanentRefreshError,
   stringRecord,
-  stringValue,
 } from "./oauth-refresh";
 import {
   type AuthNeededReason,
@@ -59,6 +58,7 @@ import {
   inflight,
 } from "./types";
 import { type ConnectionCredentialForBroker, type RefreshTransportOptions } from "./oauth-refresh";
+import { nonEmptyText } from "@opengeni/contracts/values";
 
 /** last_error of a connection refused along with another one of the same grant. */
 export const SHARED_GRANT_REFUSED_ERROR =
@@ -509,7 +509,8 @@ export function buildConnectionTokenResolver(
     if (!deps.findGrantReauthSiblings) return;
     // The endpoint and client the refresh itself used.
     const family = oauthGrantFamilyForTokenEndpoint(connectionGrantTokenEndpoint(settings, cred));
-    const clientId = stringValue(cred.credential.client_id) ?? stringValue(cred.metadata.clientId);
+    const clientId =
+      nonEmptyText(cred.credential.client_id) ?? nonEmptyText(cred.metadata.clientId);
     if (!family || !clientId) return;
     const siblings = await deps.findGrantReauthSiblings(db, {
       connectionId: cred.id,
@@ -658,7 +659,7 @@ export function buildConnectionTokenResolver(
           cred.expiresAt.getTime() <= now.getTime() &&
           !(
             input.preflightAcceptsRefreshableExpiry === true &&
-            (stringValue((cred.credential as { refresh_token?: unknown }).refresh_token) ||
+            (nonEmptyText((cred.credential as { refresh_token?: unknown }).refresh_token) ||
               isIdJagCredential(cred.credential))
           )))
     ) {
@@ -860,14 +861,14 @@ function credentialMaterialForConnection(
   target: "mcp" | "http_api",
 ): ConnectionCredentialMaterial {
   if (cred.kind === "oauth2") {
-    const accessToken = stringValue((cred.credential as { access_token?: unknown }).access_token);
+    const accessToken = nonEmptyText((cred.credential as { access_token?: unknown }).access_token);
     if (!accessToken) {
       return { status: "invalid" };
     }
     return {
       status: "ok",
       headers: {
-        authorization: `${normalizeBearerScheme(stringValue((cred.credential as { token_type?: unknown }).token_type))} ${accessToken}`,
+        authorization: `${normalizeBearerScheme(nonEmptyText((cred.credential as { token_type?: unknown }).token_type))} ${accessToken}`,
       },
     };
   }

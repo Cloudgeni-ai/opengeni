@@ -57,6 +57,7 @@ import {
   prepareSpreadsheetMutation,
   readSpreadsheetProperty,
   reconcileSpreadsheetProjection,
+  u64Hex,
 } from "./production-spreadsheet-native";
 import { ArtifactKernelRuntime, ArtifactRuntimeError } from "./runtime";
 import {
@@ -1012,11 +1013,4 @@ function randomNamespace(): bigint {
   const words = crypto.getRandomValues(new Uint32Array(2));
   const namespace = (BigInt(words[0]!) << 32n) | BigInt(words[1]!);
   return namespace === 0n ? randomNamespace() : namespace;
-}
-
-function u64Hex(value: bigint): string {
-  if (value <= 0n || value > 0xffff_ffff_ffff_ffffn) {
-    throw new RangeError("Artifact namespace must be a nonzero u64");
-  }
-  return value.toString(16).padStart(16, "0");
 }

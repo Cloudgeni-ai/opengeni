@@ -8,6 +8,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { Settings } from "../packages/config/src/index";
 import { createObjectStorage } from "../packages/storage/src/index";
+import { defaultWorkspace } from "./lib/workspace";
 
 const TIMEOUT_MS = 120_000;
 
@@ -595,16 +596,6 @@ function parseArgs(argv: string[]): Args {
       values.get("--output") ?? `.agent/evidence/interaction-identity-live-${Date.now()}.json`,
     ),
   };
-}
-
-async function defaultWorkspace(apiUrl: string): Promise<string> {
-  const response = await fetch(new URL("/v1/access/me", apiUrl));
-  if (!response.ok) throw new Error(`access discovery returned ${response.status}`);
-  const value = (await response.json()) as { defaultWorkspaceId?: unknown };
-  if (typeof value.defaultWorkspaceId !== "string" || !value.defaultWorkspaceId) {
-    throw new Error("access discovery did not return a default workspace");
-  }
-  return value.defaultWorkspaceId;
 }
 
 void main().catch((cause: unknown) => {

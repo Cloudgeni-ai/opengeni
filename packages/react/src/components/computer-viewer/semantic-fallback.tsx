@@ -13,7 +13,8 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { type OpenGeniText, useOpenGeniText } from "../../messages/runtime";
-import { computerConnectionLabel, isAttachedChromeGenerationLossError } from "./labels";
+import { computerConnectionLabel } from "./labels";
+import { isAttachedChromeGenerationLossError } from "../../lib/interaction-errors";
 
 export function ComputerViewportFallback(props: {
   observation: ComputerObservation | null;

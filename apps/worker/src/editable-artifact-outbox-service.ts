@@ -22,6 +22,7 @@ import {
   readinessChecksOk,
   readinessFailureReason,
 } from "./readiness-checks";
+import { integer } from "./editable-artifact-environment";
 
 export type EditableArtifactOutboxServiceState =
   | "starting"
@@ -452,21 +453,6 @@ async function withTimeout<T>(
 function required(environment: NodeJS.ProcessEnv, name: string): string {
   const value = environment[name]?.trim();
   if (!value) throw new Error(`${name} is required when artifact outbox dispatch is enabled`);
-  return value;
-}
-
-function integer(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number,
-  minimum: number,
-  maximum: number,
-): number {
-  const raw = environment[name];
-  const value = raw === undefined ? fallback : Number(raw);
-  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
-    throw new Error(`${name} is outside its allowed range`);
-  }
   return value;
 }
 

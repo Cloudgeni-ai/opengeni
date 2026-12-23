@@ -42,6 +42,7 @@ import {
   repoRoot,
   type WorkspacePackage,
 } from "./publishable-workspaces";
+import { errorMessage } from "@opengeni/contracts/values";
 
 export type UnscopedPublication = "absent" | "already-published" | "published" | "skipped";
 
@@ -88,10 +89,6 @@ export function isVersionConflict(error: unknown): boolean {
 export function isDefinitiveRefusal(error: unknown): boolean {
   const text = error instanceof NpmPublishError ? error.output : "";
   return isNpmDefinitiveRefusalText(text);
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function npmVersionPublished(name: string, version: string): boolean {

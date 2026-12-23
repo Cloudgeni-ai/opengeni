@@ -11,6 +11,7 @@ import {
 import { resolveWorkspaceAgentDefaults, type AgentCapabilities } from "@opengeni/contracts";
 import { userErrorText } from "../../../ui/api-error";
 import { formatRelativeTime, inSentence } from "../../../ui/time-format";
+import { capitalized } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Secrets: vocabulary, grouping and error copy shared by every Secrets page.
@@ -290,10 +291,6 @@ const ONEPASSWORD_COPY: Partial<Record<VaultErrorCode, string>> = {
   provider_auth_expired:
     "The 1Password token expired. Paste a new service account token to reconnect.",
 };
-
-function capitalized(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
 
 /**
  * Copy for the errors that come from a password manager. `home` names it

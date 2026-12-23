@@ -42,7 +42,7 @@ import {
 import type { RetainedArtifactMetadata, RetainedArtifactReference } from "@opengeni/sdk";
 import type { SessionAvatar as SessionAvatarValue, SessionAvatarIcon } from "@opengeni/sdk";
 
-import { isRetainedImageContentType, useRetainedImageObjectUrl } from "../../../artifacts";
+import { useRetainedImageObjectUrl } from "../../../artifacts";
 import {
   sessionAvatarFallbackHue,
   sessionAvatarInitials,
@@ -57,6 +57,7 @@ import {
   retainedImageCache,
   retainedImageScope,
 } from "../artifacts/retained-image-cache";
+import { usableImage } from "../../../timeline/presented-image";
 
 export const SESSION_AVATAR_ICON_COMPONENTS: Record<SessionAvatarIcon, LucideIcon> = {
   bot: BotIcon,
@@ -321,16 +322,5 @@ function LoadedImageAvatar({
         onError={image.onError}
       />
     </span>
-  );
-}
-
-function usableImage(
-  artifact: RetainedArtifactMetadata,
-  artifactId: string,
-): artifact is RetainedArtifactReference {
-  return (
-    artifact.available &&
-    artifact.artifactId === artifactId &&
-    isRetainedImageContentType(artifact.contentType)
   );
 }

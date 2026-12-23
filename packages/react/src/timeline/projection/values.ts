@@ -4,16 +4,8 @@ export function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
-export function stringValue(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
 export function assistantMessagePhase(value: unknown): AgentMessageItem["phase"] {
   return value === "commentary" || value === "final_answer" ? value : undefined;
-}
-
-export function numberOrNull(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 export function elapsedDurationMs(startedAt: string, completedAt: string): number | null {

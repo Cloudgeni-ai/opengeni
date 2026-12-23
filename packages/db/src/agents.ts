@@ -26,6 +26,7 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { rawRows, withRlsContext, withWorkspaceRls, type Database } from "./database";
 import { nestedErrorRecords, nestedPostgresSqlState } from "./persistence-errors";
+import { timestampDate } from "./column-values";
 
 export type AgentHome = { accountId: string; workspaceId: string };
 export type AgentVisibilityValue = "private" | "workspace";
@@ -172,17 +173,13 @@ type AgentRow = {
   revision_created_at?: Date | string | null;
 };
 
-function date(value: Date | string): Date {
-  return value instanceof Date ? value : new Date(value);
-}
-
 function mapAgent(row: AgentRow, withContent: boolean): AgentRecord {
   const content =
     withContent && typeof row.instructions === "string" && row.revision_created_at
       ? {
           instructions: row.instructions,
           createdBySubjectId: row.revision_created_by_subject_id ?? null,
-          createdAt: date(row.revision_created_at),
+          createdAt: timestampDate(row.revision_created_at),
         }
       : null;
   return {
@@ -215,8 +212,8 @@ function mapAgent(row: AgentRow, withContent: boolean): AgentRecord {
     sourceSessionId: row.source_session_id,
     createdBySubjectId: row.created_by_subject_id,
     version: Number(row.version),
-    createdAt: date(row.created_at),
-    updatedAt: date(row.updated_at),
+    createdAt: timestampDate(row.created_at),
+    updatedAt: timestampDate(row.updated_at),
     content,
   };
 }
@@ -249,8 +246,8 @@ function mapInstall(row: InstallRow): AgentSlackInstallRecord {
     open: row.open,
     enabledBySubjectId: row.enabled_by_subject_id,
     version: Number(row.version),
-    createdAt: date(row.created_at),
-    updatedAt: date(row.updated_at),
+    createdAt: timestampDate(row.created_at),
+    updatedAt: timestampDate(row.updated_at),
     installWorkspaceId: row.install_workspace_id,
   };
 }
@@ -433,7 +430,7 @@ export async function listAgentRevisions(
       description: row.description,
       instructions: row.instructions,
       createdBySubjectId: row.created_by_subject_id,
-      createdAt: date(row.created_at),
+      createdAt: timestampDate(row.created_at),
     }));
   });
 }
@@ -1095,9 +1092,9 @@ export async function listAgentChats(
               initiatingSlackUserId: row.initiating_slack_user_id,
             }
           : null,
-      createdAt: date(row.created_at),
+      createdAt: timestampDate(row.created_at),
       cursorAt: row.created_at_exact,
-      updatedAt: date(row.updated_at),
+      updatedAt: timestampDate(row.updated_at),
     }));
   });
 }
@@ -1238,8 +1235,8 @@ function mapProjection(row: ProjectionRow): SlackAgentProjection {
     open: row.agent_organization_access,
     createdBySubjectId: row.agent_created_by_subject_id ?? row.enabled_by_subject_id ?? "",
     version: Number(row.agent_version),
-    createdAt: date(row.agent_created_at),
-    updatedAt: date(row.agent_updated_at),
+    createdAt: timestampDate(row.agent_created_at),
+    updatedAt: timestampDate(row.agent_updated_at),
   };
 }
 

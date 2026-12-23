@@ -8,6 +8,7 @@ import {
   type ModelResponse,
   type StreamEvent,
 } from "@openai/agents";
+import { positiveIntegerOr } from "./lib/arguments";
 
 type OwnershipMode = "sdk" | "external";
 
@@ -29,13 +30,8 @@ type ChildResult = {
   wireFingerprint: string;
 };
 
-const HISTORY_ITEMS = positiveInteger(process.env.OPENGENI_BENCH_HISTORY_ITEMS, 8_000);
-const TEXT_BYTES = positiveInteger(process.env.OPENGENI_BENCH_HISTORY_TEXT_BYTES, 1_024);
-
-function positiveInteger(raw: string | undefined, fallback: number): number {
-  const parsed = Number.parseInt(raw ?? "", 10);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
+const HISTORY_ITEMS = positiveIntegerOr(process.env.OPENGENI_BENCH_HISTORY_ITEMS, 8_000);
+const TEXT_BYTES = positiveIntegerOr(process.env.OPENGENI_BENCH_HISTORY_TEXT_BYTES, 1_024);
 
 function buildHistory(): AgentInputItem[] {
   const payload = "x".repeat(TEXT_BYTES);

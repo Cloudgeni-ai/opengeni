@@ -1,6 +1,6 @@
 import type { DocumentTextRun, DocumentTextStyle, TrackedChange } from "../document";
 import type { DocxModule, DocxParagraphChild } from "./export-context";
-import { normalizeHex } from "./values";
+import { normalizeHex } from "../document/validation";
 
 export function commentReferenceRun(numericId: number, docx: DocxModule): import("docx").TextRun {
   return new docx.TextRun({ children: [new docx.CommentReference(numericId)] });

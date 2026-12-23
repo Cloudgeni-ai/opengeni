@@ -3,7 +3,8 @@ import {
   type AppSyncAction,
   type ToolGatewayResult,
 } from "@opengeni/contracts";
-import { invalid, isObject } from "./context";
+import { invalid } from "./context";
+import { isRecord } from "@opengeni/contracts/values";
 
 // --- reading records out of a tool result -------------------------------------
 
@@ -60,10 +61,10 @@ const LIST_KEYS = [
 
 /** The text parts of an MCP tool result, in order. */
 export function toolResultTexts(result: unknown): string[] {
-  const content = isObject(result) ? result.content : undefined;
+  const content = isRecord(result) ? result.content : undefined;
   if (!Array.isArray(content)) return [];
   return content.flatMap((part) =>
-    isObject(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : [],
+    isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : [],
   );
 }
 
@@ -75,7 +76,7 @@ export function toolResultTexts(result: unknown): string[] {
 export function readToolResultJson(
   result: unknown,
 ): { found: true; value: unknown } | { found: false } {
-  const structured = isObject(result) ? result.structuredContent : undefined;
+  const structured = isRecord(result) ? result.structuredContent : undefined;
   if (structured !== undefined && structured !== null) return { found: true, value: structured };
   for (const text of toolResultTexts(result)) {
     try {
@@ -96,13 +97,13 @@ export function toolResultValue(result: ToolGatewayResult): unknown {
 
 function autoList(value: unknown, depth = 0): unknown[] {
   if (Array.isArray(value)) return value;
-  if (!isObject(value)) return [];
+  if (!isRecord(value)) return [];
   for (const key of LIST_KEYS) if (Array.isArray(value[key])) return value[key] as unknown[];
   const lists = Object.values(value).filter(Array.isArray);
   if (lists.length === 1) return lists[0] as unknown[];
   if (depth < 2)
     for (const key of LIST_KEYS)
-      if (isObject(value[key])) {
+      if (isRecord(value[key])) {
         const nested = autoList(value[key], depth + 1);
         if (nested.length > 0) return nested;
       }
@@ -139,14 +140,14 @@ export function appSyncRecords(
   const records = new Map<string, Record<string, unknown>>();
   let skipped = 0;
   for (const item of items) {
-    const rawKey = isObject(item) ? readPath(item, settings.key) : undefined;
+    const rawKey = isRecord(item) ? readPath(item, settings.key) : undefined;
     const key =
       typeof rawKey === "string"
         ? rawKey.trim()
         : typeof rawKey === "number" && Number.isFinite(rawKey)
           ? String(rawKey)
           : "";
-    if (!isObject(item) || key.length === 0 || key.length > 256) {
+    if (!isRecord(item) || key.length === 0 || key.length > 256) {
       skipped += 1;
       continue;
     }

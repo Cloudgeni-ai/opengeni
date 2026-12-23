@@ -34,13 +34,3 @@ export function stringArray(value: unknown): string[] | undefined {
       )
     : undefined;
 }
-
-export function objectValue(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-export function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}

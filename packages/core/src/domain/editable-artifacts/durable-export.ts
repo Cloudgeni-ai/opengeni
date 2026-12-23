@@ -21,6 +21,7 @@ import {
   type EditableArtifactSnapshotMetadata,
   type EditableArtifactStateHash,
 } from "./types";
+import { compareCodeUnits, isPlainRecord, isStorableText } from "@opengeni/contracts/values";
 
 export const EDITABLE_ARTIFACT_EXPORT_MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 export const EDITABLE_ARTIFACT_EXPORT_MAX_OPTIONS_BYTES = 256 * 1024;
@@ -662,7 +663,7 @@ function versionName(value: string): string {
     /[\u0000-\u001f\u007f]/u.test(value) ||
     new TextEncoder().encode(value).byteLength < 1 ||
     new TextEncoder().encode(value).byteLength > 256 ||
-    !wellFormedText(value)
+    !isStorableText(value)
   ) {
     throw new EditableArtifactDurableExportError("invalid_request");
   }
@@ -677,7 +678,7 @@ function materializationFormat(value: string): EditableArtifactMaterializationFo
 }
 
 function exactOptions(value: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  if (!plainRecord(value)) throw new EditableArtifactDurableExportError("invalid_request");
+  if (!isPlainRecord(value)) throw new EditableArtifactDurableExportError("invalid_request");
   const canonical = canonicalJson(value);
   if (new TextEncoder().encode(canonical).byteLength > EDITABLE_ARTIFACT_EXPORT_MAX_OPTIONS_BYTES) {
     throw new EditableArtifactDurableExportError("invalid_request");
@@ -689,7 +690,7 @@ function canonicalJson(value: Readonly<Record<string, unknown>>): string {
   const keys = Object.keys(value).sort(compareCodeUnits);
   const normalized: Record<string, unknown> = {};
   for (const key of keys) {
-    if (!wellFormedText(key) || !jsonValue(value[key])) {
+    if (!isStorableText(key) || !jsonValue(value[key])) {
       throw new EditableArtifactDurableExportError("invalid_request");
     }
     normalized[key] = value[key];
@@ -711,7 +712,7 @@ function validateProfile(
   const source = profile.source;
   const officeFormat =
     modality === "document" ? "docx" : modality === "presentation" ? "pptx" : null;
-  if (format !== "pdf" || officeFormat === null || !plainRecord(source)) {
+  if (format !== "pdf" || officeFormat === null || !isPlainRecord(source)) {
     throw new EditableArtifactDurableExportError("unavailable");
   }
   validateSingleProfile(source, modality, officeFormat);
@@ -735,7 +736,7 @@ function validateSingleProfile(
   format: EditableArtifactMaterializationFormat,
 ): void {
   if (
-    !plainRecord(profile) ||
+    !isPlainRecord(profile) ||
     profile.modality !== modality ||
     profile.format !== format ||
     !editableArtifactFormatMatchesModality(modality, format) ||
@@ -756,7 +757,7 @@ function validateSingleProfile(
   } catch {
     throw new EditableArtifactDurableExportError("unavailable");
   }
-  if (!plainRecord(decoded) || canonicalJson(decoded) !== profile.normalizedOptions) {
+  if (!isPlainRecord(decoded) || canonicalJson(decoded) !== profile.normalizedOptions) {
     throw new EditableArtifactDurableExportError("unavailable");
   }
 }
@@ -784,43 +785,18 @@ function hashPublicRequest(kind: string, fields: readonly string[]): string {
   return `sha256:${digest.digest("hex")}`;
 }
 
-function plainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
 function jsonValue(value: unknown, depth = 0): boolean {
   if (depth > 32) return false;
   if (value === null || typeof value === "boolean" || typeof value === "string") {
-    return typeof value !== "string" || wellFormedText(value);
+    return typeof value !== "string" || isStorableText(value);
   }
   if (typeof value === "number") return Number.isFinite(value);
   if (Array.isArray(value))
     return value.length <= 10_000 && value.every((item) => jsonValue(item, depth + 1));
-  if (!plainRecord(value) || Object.keys(value).length > 10_000) return false;
+  if (!isPlainRecord(value) || Object.keys(value).length > 10_000) return false;
   return Object.entries(value).every(
-    ([key, item]) => wellFormedText(key) && jsonValue(item, depth + 1),
+    ([key, item]) => isStorableText(key) && jsonValue(item, depth + 1),
   );
-}
-
-function wellFormedText(value: string): boolean {
-  if (value.includes("\0")) return false;
-  for (let index = 0; index < value.length; index += 1) {
-    const unit = value.charCodeAt(index);
-    if (unit >= 0xd800 && unit <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (!Number.isFinite(next) || next < 0xdc00 || next > 0xdfff) return false;
-      index += 1;
-    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function compareCodeUnits(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 export function validateEditableArtifactPinnedVersion(
@@ -836,7 +812,7 @@ export function validateEditableArtifactPinnedVersion(
   const stateHash = editableArtifactStateHash(version.stateHash);
   versionName(version.name);
   assertIsoTimestamp(version.createdAt, "version creation time");
-  if (version.pinned !== true || !wellFormedText(version.createdBySubjectId)) {
+  if (version.pinned !== true || !isStorableText(version.createdBySubjectId)) {
     throw new EditableArtifactDurableExportError("unavailable");
   }
   if (

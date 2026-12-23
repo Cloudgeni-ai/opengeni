@@ -1,6 +1,5 @@
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, nonBlankString } from "@opengeni/contracts/values";
 import { IntegrationProtocolError } from "../types";
-import { stringValue } from "./openapi-values";
 
 export function googleDiscoveryToOpenApi(discovery: unknown): Record<string, unknown> {
   if (!isRecord(discovery)) {
@@ -9,8 +8,8 @@ export function googleDiscoveryToOpenApi(discovery: unknown): Record<string, unk
       "Google Discovery document is invalid",
     );
   }
-  const rootUrl = stringValue(discovery.rootUrl) ?? stringValue(discovery.baseUrl);
-  const servicePath = stringValue(discovery.servicePath) ?? "";
+  const rootUrl = nonBlankString(discovery.rootUrl) ?? nonBlankString(discovery.baseUrl);
+  const servicePath = nonBlankString(discovery.servicePath) ?? "";
   if (!rootUrl || !URL.canParse(rootUrl)) {
     throw new IntegrationProtocolError(
       "google_discovery_server",
@@ -41,9 +40,9 @@ export function googleDiscoveryToOpenApi(discovery: unknown): Record<string, unk
   return {
     openapi: "3.1.0",
     info: {
-      title: stringValue(discovery.title) ?? stringValue(discovery.name) ?? "Google API",
-      description: stringValue(discovery.description) ?? "Google Discovery API",
-      version: stringValue(discovery.version) ?? "v1",
+      title: nonBlankString(discovery.title) ?? nonBlankString(discovery.name) ?? "Google API",
+      description: nonBlankString(discovery.description) ?? "Google Discovery API",
+      version: nonBlankString(discovery.version) ?? "v1",
     },
     servers: [{ url: new URL(servicePath, rootUrl).toString() }],
     paths,
@@ -91,8 +90,8 @@ function collectGoogleMethods(
   if (!isRecord(value)) return;
   for (const [fallbackId, rawMethod] of Object.entries(value)) {
     if (!isRecord(rawMethod)) continue;
-    const path = stringValue(rawMethod.path);
-    const httpMethod = stringValue(rawMethod.httpMethod)?.toLowerCase();
+    const path = nonBlankString(rawMethod.path);
+    const httpMethod = nonBlankString(rawMethod.httpMethod)?.toLowerCase();
     if (!path || !httpMethod) continue;
     const parameters = Object.entries(isRecord(rawMethod.parameters) ? rawMethod.parameters : {})
       .sort(([left], [right]) => left.localeCompare(right))
@@ -104,26 +103,26 @@ function collectGoogleMethods(
             name,
             in: location,
             required: location === "path" || rawParameter.required === true,
-            ...(stringValue(rawParameter.description)
-              ? { description: stringValue(rawParameter.description) }
+            ...(nonBlankString(rawParameter.description)
+              ? { description: nonBlankString(rawParameter.description) }
               : {}),
             schema: convertGoogleSchema(rawParameter),
           },
         ];
       });
     const requestRef = isRecord(rawMethod.request)
-      ? stringValue(rawMethod.request.$ref)
+      ? nonBlankString(rawMethod.request.$ref)
       : undefined;
     const responseRef = isRecord(rawMethod.response)
-      ? stringValue(rawMethod.response.$ref)
+      ? nonBlankString(rawMethod.response.$ref)
       : undefined;
     const operation: Record<string, unknown> = {
-      operationId: stringValue(rawMethod.id) ?? fallbackId,
+      operationId: nonBlankString(rawMethod.id) ?? fallbackId,
       // Discovery descriptions are often full documentation paragraphs. Keep
       // them as descriptions and use the stable method identity for the short
       // Opengeni tool display name.
-      summary: stringValue(rawMethod.id) ?? fallbackId,
-      description: stringValue(rawMethod.description),
+      summary: nonBlankString(rawMethod.id) ?? fallbackId,
+      description: nonBlankString(rawMethod.description),
       parameters,
       responses: {
         "200": {
@@ -165,7 +164,7 @@ function convertGoogleSchema(value: unknown, depth = 0): Record<string, unknown>
     return { $ref: `#/components/schemas/${escapeJsonPointer(value.$ref)}` };
   }
   const result: Record<string, unknown> = {};
-  const type = stringValue(value.type);
+  const type = nonBlankString(value.type);
   if (type) result.type = type === "any" ? undefined : type;
   for (const key of [
     "description",

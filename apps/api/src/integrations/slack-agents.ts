@@ -16,8 +16,8 @@ import { agentMemoryAccess, agentMemoryGuidance, type ApiRouteDeps } from "@open
 
 import { ensureSlackInstallationAgents } from "./agent-slack-availability";
 import type { SlackRoutingAgent } from "./slack-agent-address";
-import { escapeSlackMrkdwn } from "./slack-app-home";
 import type { SlackMessageBlock } from "./slack-bot/messages";
+import { escapeXmlText } from "@opengeni/contracts/values";
 
 export type LoadedSlackAgents = {
   records: SlackAgentRecord[];
@@ -82,7 +82,7 @@ export function slackAgentCallText(
 ): string {
   const mention =
     botUserId && /^[UWB][A-Z0-9]{1,63}$/u.test(botUserId) ? `<@${botUserId}>` : "@Opengeni";
-  return slackAgentCallFor(escapeSlackMrkdwn(agent.name), mention);
+  return slackAgentCallFor(escapeXmlText(agent.name), mention);
 }
 
 /** Agents listed by name in a chat's instructions; the first ones with what they do. */
@@ -241,9 +241,9 @@ export function renderSlackAgentStartLine(input: {
   handedOffByName: string | null;
   hint: string | null;
 }): string {
-  const name = escapeSlackMrkdwn(input.agentName);
+  const name = escapeXmlText(input.agentName);
   const passed = input.handedOffByName
-    ? ` · Passed on by *${escapeSlackMrkdwn(input.handedOffByName)}*`
+    ? ` · Passed on by *${escapeXmlText(input.handedOffByName)}*`
     : "";
   const hint = input.hint ? `\n${input.hint}` : "";
   return `<${input.sessionUrl}|${name} is on it>${passed}${hint}`;
@@ -266,9 +266,9 @@ export function slackAgentHintLine(
 ): string {
   const description = slackAgentDescriptionSentence(agent.description);
   const plain = options.plainOpengeniWorkspace?.trim()
-    ? ` To ask Opengeni itself here, start with \`in ${escapeSlackMrkdwn(options.plainOpengeniWorkspace.trim())}:\``
+    ? ` To ask Opengeni itself here, start with \`in ${escapeXmlText(options.plainOpengeniWorkspace.trim())}:\``
     : "";
-  return `_${escapeSlackMrkdwn(agent.name)}:${description ? ` ${escapeSlackMrkdwn(description)}` : ""} Next time, ask directly with ${slackAgentCallText(agent, botUserId)}.${plain}_`;
+  return `_${escapeXmlText(agent.name)}:${description ? ` ${escapeXmlText(description)}` : ""} Next time, ask directly with ${slackAgentCallText(agent, botUserId)}.${plain}_`;
 }
 
 /** The button under a suggestion: re-sends the answered message to the agent. */
@@ -293,7 +293,7 @@ export function buildSlackAgentSuggestionMessage(input: {
       {
         type: "section",
         block_id: "opengeni_agent_suggestion",
-        text: { type: "mrkdwn", text: escapeSlackMrkdwn(text) },
+        text: { type: "mrkdwn", text: escapeXmlText(text) },
       },
       {
         type: "actions",
@@ -323,7 +323,7 @@ export function buildSlackAgentSuggestionAskedMessage(input: {
   const asker = /^[UWB][A-Z0-9]{1,63}$/u.test(input.slackUserId)
     ? `<@${input.slackUserId}>`
     : "Someone";
-  const text = `${asker} asked ${escapeSlackMrkdwn(input.agentName)}.`;
+  const text = `${asker} asked ${escapeXmlText(input.agentName)}.`;
   return {
     text,
     blocks: [{ type: "context", elements: [{ type: "mrkdwn", text }] }],

@@ -15,10 +15,10 @@ import {
   type StoredOptimisticSendOperation,
   type StoredPendingComposerOperation,
   composerOperationMemory,
-  pendingComposerStorage,
 } from "./operation-memory";
 import { hostAttachment } from "./send-input";
 import { notifyComposerSends } from "./send-notifications";
+import { browserSessionStorage } from "../../lib/browser-storage";
 
 /** A chat with unsent messages kept on this device. */
 export type PendingComposerSendTarget = { workspaceId: string; sessionId: string };
@@ -32,7 +32,7 @@ export type PendingComposerSendTarget = { workspaceId: string; sessionId: string
 export function listPendingComposerSendTargets(): PendingComposerSendTarget[] {
   const memory = composerOperationMemory();
   const keys = new Set(memory.sends.keys());
-  const storage = pendingComposerStorage();
+  const storage = browserSessionStorage();
   if (storage) {
     try {
       for (let index = 0; index < storage.length; index += 1) {
@@ -71,7 +71,7 @@ export function optimisticSendStorageKey(key: string): string {
 function storedOptimisticSendOperations(key: string): StoredOptimisticSendOperation[] {
   const remembered = composerOperationMemory().sends.get(key);
   if (remembered) return remembered;
-  const storage = pendingComposerStorage();
+  const storage = browserSessionStorage();
   try {
     const parsed: unknown = JSON.parse(storage?.getItem(optimisticSendStorageKey(key)) ?? "[]");
     return Array.isArray(parsed)
@@ -234,7 +234,7 @@ export function rememberOptimisticSendOperations(
     composerOperationMemory().sends.delete(key);
     notifyComposerSends();
     try {
-      pendingComposerStorage()?.removeItem(optimisticSendStorageKey(key));
+      browserSessionStorage()?.removeItem(optimisticSendStorageKey(key));
     } catch {
       // Best effort; the in-memory entry is already gone.
     }
@@ -243,7 +243,7 @@ export function rememberOptimisticSendOperations(
   composerOperationMemory().sends.set(key, stored);
   notifyComposerSends();
   try {
-    pendingComposerStorage()?.setItem(optimisticSendStorageKey(key), JSON.stringify(stored));
+    browserSessionStorage()?.setItem(optimisticSendStorageKey(key), JSON.stringify(stored));
   } catch {
     // Best effort; the in-memory queue still owns this mount.
   }
@@ -302,7 +302,7 @@ export function cloneAnnotations(
 function readStoredPendingComposerOperation(
   key: string | null,
 ): StoredPendingComposerOperation | null {
-  const storage = key ? pendingComposerStorage() : null;
+  const storage = key ? browserSessionStorage() : null;
   if (!storage || !key) return null;
   try {
     const parsed: unknown = JSON.parse(storage.getItem(pendingComposerStorageKey(key)) ?? "null");
@@ -364,7 +364,7 @@ function writePendingComposerOperation(
   key: string,
   operation: StoredPendingComposerOperation,
 ): void {
-  const storage = pendingComposerStorage();
+  const storage = browserSessionStorage();
   if (!storage) return;
   try {
     storage.setItem(pendingComposerStorageKey(key), JSON.stringify(operation));
@@ -417,7 +417,7 @@ export function rememberPendingComposerOperation(
 export function forgetPendingComposerOperation(key: string | null): void {
   if (!key) return;
   composerOperationMemory().pending.delete(key);
-  const storage = pendingComposerStorage();
+  const storage = browserSessionStorage();
   if (!storage) return;
   try {
     storage.removeItem(pendingComposerStorageKey(key));

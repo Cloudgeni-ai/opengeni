@@ -2,7 +2,7 @@ import type {
   BrowserActionCommand as BrowserActionCommandValue,
   BrowserTarget as BrowserTargetValue,
 } from "@opengeni/contracts";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, delay } from "@opengeni/contracts/values";
 import { InteractionControllerError, InteractionDefiniteDriverError } from "@opengeni/interaction";
 import { randomUUID } from "node:crypto";
 import { MAX_CLOSED_BLANK_TABS } from "../attached-tab-ledger";
@@ -18,7 +18,6 @@ import { BrowserFrameStream } from "./frame-stream";
 import {
   AttachmentChangedError,
   UNANSWERED_PROBE_TIMEOUT_MS,
-  delay,
   missingExecutionContext,
 } from "./limits";
 import { browserDialog } from "./page-diagnostics";

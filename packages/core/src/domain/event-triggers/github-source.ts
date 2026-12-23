@@ -13,12 +13,7 @@ import {
   type EventSourceRecord,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import {
-  bodyDigestDedupe,
-  readDelivery,
-  retainedSourceHeaders,
-  sha256Hex,
-} from "./delivery-intake";
+import { bodyDigestDedupe, readDelivery, retainedSourceHeaders } from "./delivery-intake";
 import {
   githubDeliveryInstallationId,
   githubDeliveryRepositoryId,
@@ -30,6 +25,7 @@ import { eventMatchesTrigger } from "./matching";
 import { WebhookBodyError } from "./webhook-adapters";
 import { inboundWebhookBaseUrl } from "./webhook-url";
 import { errorMessage } from "@opengeni/contracts/values";
+import { hexDigest } from "../../digests";
 
 /**
  * The GitHub source: the deployment's GitHub App delivers its webhooks to one
@@ -66,7 +62,7 @@ export function githubWebhookUrl(baseUrl: string): string {
   return `${baseUrl.replace(/\/+$/u, "")}${GITHUB_WEBHOOK_PATH}`;
 }
 
-function sameUrl(left: string, right: string): boolean {
+export function sameUrl(left: string, right: string): boolean {
   const normalize = (value: string) => value.trim().replace(/\/+$/u, "").toLowerCase();
   return normalize(left) === normalize(right);
 }
@@ -347,7 +343,7 @@ async function deliverToGitHubEventSources(
   const repositoryId = githubDeliveryRepositoryId(payload);
   if (installationId === null || repositoryId === null) return 0;
   const routes = await listGitHubEventRoutes(input.db, routeSecret, installationId);
-  const bodySha256 = sha256Hex(input.body);
+  const bodySha256 = hexDigest(input.body);
   const githubDeliveryId = input.headers.get("x-github-delivery")?.trim();
   let deliveries = 0;
   const failures: unknown[] = [];

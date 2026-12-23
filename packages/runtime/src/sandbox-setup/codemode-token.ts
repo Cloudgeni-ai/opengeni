@@ -22,7 +22,7 @@ import {
   assertSandboxCommandSucceeded,
   runSandboxLifecycleCommand,
 } from "./lifecycle-hooks";
-import { shellQuote } from "./shell-quote";
+import { shellQuote } from "@opengeni/contracts/values";
 
 export function codemodeTokenSeedCommand(
   options: {

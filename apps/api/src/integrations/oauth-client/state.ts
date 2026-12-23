@@ -31,9 +31,8 @@ import {
   assertProfileOwnership,
   normalizedIssuerKey,
   requiredString,
-  stringArray,
-  stringValue,
 } from "./types";
+import { nonEmptyText, uniqueStringList } from "@opengeni/contracts/values";
 
 /**
  * Workspace-free landing for a callback whose state names no trustworthy
@@ -178,20 +177,20 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
     throw new HTTPException(400, { message: "invalid or expired OAuth state" });
   }
   const resource = requiredString(payload.resource, "state.resource");
-  const encodedDiscoveryMode = stringValue(payload.discoveryMode);
+  const encodedDiscoveryMode = nonEmptyText(payload.discoveryMode);
   const discoveryMode = discoveryModeValue(encodedDiscoveryMode);
-  const discoveryMetadataSha256 = stringValue(payload.discoveryMetadataSha256);
+  const discoveryMetadataSha256 = nonEmptyText(payload.discoveryMetadataSha256);
   if (
     encodedDiscoveryMode &&
     (!discoveryMetadataSha256 || !/^[0-9a-f]{64}$/.test(discoveryMetadataSha256))
   ) {
     throw new HTTPException(400, { message: "invalid OAuth discovery state" });
   }
-  const protectedResourceMetadataUrl = stringValue(payload.protectedResourceMetadataUrl);
-  const authorizationServerMetadataUrl = stringValue(payload.authorizationServerMetadataUrl);
-  const oidcUserinfoEndpoint = stringValue(payload.oidcUserinfoEndpoint);
-  const oidcJwksUri = stringValue(payload.oidcJwksUri);
-  const oidcNonce = stringValue(payload.oidcNonce);
+  const protectedResourceMetadataUrl = nonEmptyText(payload.protectedResourceMetadataUrl);
+  const authorizationServerMetadataUrl = nonEmptyText(payload.authorizationServerMetadataUrl);
+  const oidcUserinfoEndpoint = nonEmptyText(payload.oidcUserinfoEndpoint);
+  const oidcJwksUri = nonEmptyText(payload.oidcJwksUri);
+  const oidcNonce = nonEmptyText(payload.oidcNonce);
   if (
     encodedDiscoveryMode &&
     (!authorizationServerMetadataUrl ||
@@ -214,7 +213,7 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
     accountId: requiredString(payload.accountId, "state.accountId"),
     workspaceId: requiredString(payload.workspaceId, "state.workspaceId"),
     subjectId: requiredString(payload.subjectId, "state.subjectId"),
-    ...(stringValue(payload.encryptedExternalContinuation)
+    ...(nonEmptyText(payload.encryptedExternalContinuation)
       ? {
           externalContinuation: ExternalActorContinuation.parse(
             JSON.parse(
@@ -229,11 +228,11 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
     ...(payload.returnUrl !== undefined
       ? { returnUrl: exactExternalReturnUrl(requiredString(payload.returnUrl, "state.returnUrl")) }
       : {}),
-    ...(stringValue(payload.connectAttemptId)
+    ...(nonEmptyText(payload.connectAttemptId)
       ? { connectAttemptId: requiredString(payload.connectAttemptId, "state.connectAttemptId") }
       : {}),
-    ...(stringValue(payload.capabilityId)
-      ? { capabilityId: stringValue(payload.capabilityId)! }
+    ...(nonEmptyText(payload.capabilityId)
+      ? { capabilityId: nonEmptyText(payload.capabilityId)! }
       : {}),
     ownership,
     // Absent on a legacy state, which therefore cannot land a personal owner.
@@ -249,12 +248,12 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
         }
       : {}),
     providerDomain: requiredString(payload.providerDomain, "state.providerDomain"),
-    mcpUrl: stringValue(payload.mcpUrl) ?? resource,
+    mcpUrl: nonEmptyText(payload.mcpUrl) ?? resource,
     resource,
-    requestedScopes: stringArray(payload.requestedScopes),
-    authorizeScopes: stringArray(payload.authorizeScopes),
+    requestedScopes: uniqueStringList(payload.requestedScopes),
+    authorizeScopes: uniqueStringList(payload.authorizeScopes),
     ...(Array.isArray(payload.stepUpScopes)
-      ? { stepUpScopes: stringArray(payload.stepUpScopes) }
+      ? { stepUpScopes: uniqueStringList(payload.stepUpScopes) }
       : {}),
     encryptedPkceVerifier: requiredString(
       payload.encryptedPkceVerifier,
@@ -310,18 +309,18 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
       : {}),
     ...(oidcNonce ? { oidcNonce } : {}),
     clientRegistrationMethod: registrationMethod(payload.clientRegistrationMethod),
-    tokenEndpointAuthMethod: tokenAuthMethod(stringValue(payload.tokenEndpointAuthMethod), false),
+    tokenEndpointAuthMethod: tokenAuthMethod(nonEmptyText(payload.tokenEndpointAuthMethod), false),
     // States minted before provider-specific compatibility was introduced used
     // the RFC 8707 resource parameter.
     resourceParameterSupported,
-    ...(stringValue(payload.encryptedClientSecret)
-      ? { encryptedClientSecret: stringValue(payload.encryptedClientSecret)! }
+    ...(nonEmptyText(payload.encryptedClientSecret)
+      ? { encryptedClientSecret: nonEmptyText(payload.encryptedClientSecret)! }
       : {}),
-    returnPath: safeReturnPath(stringValue(payload.returnPath) ?? "/integrations"),
+    returnPath: safeReturnPath(nonEmptyText(payload.returnPath) ?? "/integrations"),
     nonce: requiredString(payload.nonce, "state.nonce"),
     iat,
   };
-  const connectionId = stringValue(payload.connectionId);
+  const connectionId = nonEmptyText(payload.connectionId);
   const connectionVersion = numberValue(payload.connectionVersion);
   assertProfileOwnership(builtInOAuthProfileFor(parsed), parsed.ownership);
   if (

@@ -2,10 +2,6 @@ import { InteractionControllerError, InteractionDefiniteDriverError } from "@ope
 import { AgentBrowserCommandError } from "../runner/types";
 import { boundedFailureCode } from "../working-runtime-journal";
 
-export function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
-}
-
 /** Bounded, content-free cause for a launch receipt; never page data or secrets. */
 export function launchFailureCode(error: unknown): string {
   if (error instanceof InteractionControllerError) return boundedFailureCode(error.code);

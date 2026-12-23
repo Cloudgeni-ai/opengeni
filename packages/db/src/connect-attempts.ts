@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { ConnectAttempt, type ConnectAttempt as Attempt } from "@opengeni/contracts/connect";
 import { ExternalActorContinuation } from "@opengeni/contracts/external-identities";
-import { stableJson } from "@opengeni/contracts";
 import { rawRows, withWorkspaceSubjectRls, type Database } from "./database";
+import { stableJson } from "@opengeni/contracts/values";
 
 export type ConnectActorScope = { accountId: string; workspaceId: string; subjectId: string };
 /** Live admission under the attempt transaction. Implementations must acquire

@@ -36,8 +36,13 @@ import {
 } from "../lib/use-portal-token-style";
 import { useUnicodeFallbackFonts } from "../lib/use-unicode-fonts";
 import type { FileTreeNode, UseSandboxFilesResult } from "../hooks/use-sandbox-files";
-import { visibleFileTree, type FileNodeVisibilityPredicate } from "../file-node-visibility";
+import {
+  visibleFileTree,
+  type FileNodeVisibilityPredicate,
+  pathIsInsideDirectory,
+} from "../file-node-visibility";
 import { useOpenGeniText } from "../messages/runtime";
+import { parentOf } from "../lib/parent-path";
 
 export type FileBrowserProps = {
   /** From `useSandboxFiles(...)`. */
@@ -92,12 +97,6 @@ const STATUS_TINT: Record<NonNullable<FileTreeNode["status"]>, string> = {
 };
 const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
-/** Parent dir of a workspace-relative POSIX path ("" for a root entry). */
-function parentOf(path: string): string {
-  const i = path.lastIndexOf("/");
-  return i <= 0 ? "" : path.slice(0, i);
-}
-
 /** Join a parent dir with a leaf name (handles the root "" parent). */
 function joinPath(parent: string, name: string): string {
   return parent ? `${parent}/${name}` : name;
@@ -115,13 +114,6 @@ function itemKey(item: RenderItem): string {
     case "residue":
       return `residue:${item.path}`;
   }
-}
-
-function pathIsInsideDirectory(path: string, directory: string): boolean {
-  if (!path.startsWith(directory) || path === directory) return false;
-  if (directory.endsWith("/") || directory.endsWith("\\")) return true;
-  const boundary = path[directory.length];
-  return boundary === "/" || boundary === "\\";
 }
 
 /** Walk the authoritative tree without assuming its target-owned separator. */

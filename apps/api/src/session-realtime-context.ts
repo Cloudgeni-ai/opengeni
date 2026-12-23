@@ -15,6 +15,7 @@ import {
   readSessionAgentPrompt,
   type Database,
 } from "@opengeni/db";
+import { utf8ByteLength } from "@opengeni/contracts/values";
 
 export type SessionRealtimeHistoryRow = {
   position: number;
@@ -335,8 +336,4 @@ function takeUtf8Tail(text: string, maxBytes: number): string {
     start -= 1;
   }
   return characters.slice(start).join("");
-}
-
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
 }

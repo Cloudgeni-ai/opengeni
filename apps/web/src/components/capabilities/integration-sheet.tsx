@@ -31,7 +31,7 @@ export function integrationDisclosureElementId(disclosureId: string): string {
   return `integration-disclosure-${disclosureId}`;
 }
 
-function describedBy(disclosureId: string | undefined): string | undefined {
+export function describedBy(disclosureId: string | undefined): string | undefined {
   return disclosureId ? integrationDisclosureElementId(disclosureId) : undefined;
 }
 

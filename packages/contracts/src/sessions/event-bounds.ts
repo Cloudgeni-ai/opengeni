@@ -6,6 +6,7 @@ import {
 } from "../event-preview";
 import type { SessionEvent } from "./events";
 import { SESSION_OPERATION_KEY_MAX_CHARS } from "./tenancy";
+import { utf8ByteLength } from "../values";
 
 export const SESSION_EVENT_TYPE_MAX_BYTES = 256;
 
@@ -50,13 +51,13 @@ export function boundSessionEvent(
   const occurredAt =
     source.occurredAt.readable &&
     typeof source.occurredAt.value === "string" &&
-    sessionEventUtf8Bytes(source.occurredAt.value) <= 256
+    utf8ByteLength(source.occurredAt.value) <= 256
       ? source.occurredAt.value
       : "1970-01-01T00:00:00.000Z";
   const rawType = source.type.readable ? source.type.value : undefined;
   const typeIsSafe =
     typeof rawType === "string" &&
-    sessionEventUtf8Bytes(rawType) <= SESSION_EVENT_TYPE_MAX_BYTES &&
+    utf8ByteLength(rawType) <= SESSION_EVENT_TYPE_MAX_BYTES &&
     !rawType.includes("\n") &&
     !rawType.includes("\r");
   const rawClientEventId = source.clientEventId.readable ? source.clientEventId.value : undefined;
@@ -246,7 +247,7 @@ function sessionEventEnvelopeFieldProjection(
     field,
     originalBytes: originalReadable
       ? typeof original === "string"
-        ? sessionEventUtf8Bytes(original)
+        ? utf8ByteLength(original)
         : typeof original === "number" || typeof original === "boolean"
           ? sessionEventJsonBytes(original)
           : original === null || original === undefined
@@ -255,7 +256,7 @@ function sessionEventEnvelopeFieldProjection(
       : null,
     deliveredBytes:
       typeof delivered === "string"
-        ? sessionEventUtf8Bytes(delivered)
+        ? utf8ByteLength(delivered)
         : typeof delivered === "number" || typeof delivered === "boolean"
           ? sessionEventJsonBytes(delivered)
           : 0,
@@ -486,8 +487,4 @@ function boundSessionEventText(value: string, maxBytes: number): string {
     prefixEnd -= 1;
   }
   return `${decoder.decode(bytes.subarray(0, prefixEnd))}${marker}`;
-}
-
-function sessionEventUtf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
 }

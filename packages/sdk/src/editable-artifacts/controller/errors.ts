@@ -26,10 +26,6 @@ export function storageError(message: string, cause?: unknown): EditableArtifact
   return new EditableArtifactSyncError("storage_failed", message, { cause });
 }
 
-export function asError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
-}
-
 export function errorCode(error: Error): string | null {
   const code = (error as Error & { code?: unknown }).code;
   return typeof code === "string" && code.length > 0 ? code : null;

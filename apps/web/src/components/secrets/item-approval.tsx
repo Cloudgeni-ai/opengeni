@@ -9,6 +9,7 @@ import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { SettingRow, SettingRowGroup, SettingRowSkeleton } from "@opengeni/react/ui/setting-row";
 import { Switch } from "@opengeni/react/ui/switch";
 import { vaultErrorText } from "@opengeni/react/app/components/secrets/vault-model";
+import { joinNames } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    "Ask me each time" on an item's page: which fields an agent may use only
@@ -39,11 +40,6 @@ const SURFACE_TEXT: Record<string, string> = {
 function whereText(grant: SecretUseGrant): string {
   const surface = SURFACE_TEXT[grant.surface] ?? grant.toolName;
   return grant.destination ? `${surface} on ${grant.destination}` : surface;
-}
-
-function joinNames(names: readonly string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
 type ApprovalField = { name: string; label: string };

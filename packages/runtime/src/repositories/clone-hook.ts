@@ -1,6 +1,6 @@
 import type { SandboxSessionLike } from "@openai/agents/sandbox";
 import { type ResourceRef, resourceMountPath } from "@opengeni/contracts";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, shellQuote } from "@opengeni/contracts/values";
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import {
@@ -32,7 +32,6 @@ import {
   repositorySetupProgramPath,
   stageRigSetupScript,
 } from "../sandbox-setup/rig-setup";
-import { shellQuote } from "../sandbox-setup/shell-quote";
 import { sandboxCommandExitCode, sandboxCommandOutput } from "../sandbox/command-result";
 import { repositoryCloneCommand } from "./clone-command";
 import {

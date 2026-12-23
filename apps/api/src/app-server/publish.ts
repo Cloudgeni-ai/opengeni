@@ -17,8 +17,9 @@ import {
   resolveSecretHeaders,
   sendsToolDataOut,
 } from "./context";
-import { type Storage, appServerDigest, loadModules, sha256 } from "./modules";
+import { type Storage, appServerDigest, loadModules } from "./modules";
 import { AppServerChecksUnavailableError, requireAppServerToolsKnown } from "./tool-routes";
+import { hexDigest } from "../digests";
 
 // --- deployment ------------------------------------------------------------------
 
@@ -42,7 +43,7 @@ export function appServerManifestOf(bundle: AppServerBundle): {
   const files = bundle.files.map((file) => {
     const bytes = encoder.encode(file.content);
     total += bytes.byteLength;
-    return { path: file.path, sha256: sha256(bytes), sizeBytes: bytes.byteLength, bytes };
+    return { path: file.path, sha256: hexDigest(bytes), sizeBytes: bytes.byteLength, bytes };
   });
   if (total > APP_SERVER_MAX_TOTAL_BYTES)
     throw invalid(

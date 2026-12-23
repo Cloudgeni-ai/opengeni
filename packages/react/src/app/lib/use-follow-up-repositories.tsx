@@ -4,7 +4,6 @@ import {
   normalizeRepositoryTransportUri,
   repositoryMembershipKey,
   resourceMountPath,
-  stableJson,
 } from "@opengeni/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -30,7 +29,7 @@ import {
 } from "./session-tools";
 import type { GitStatusResponse } from "@opengeni/contracts";
 import type { GitHubRepository, ResourceRef, Session } from "../types";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, stableJson } from "@opengeni/contracts/values";
 import { ConfirmDialog } from "../../ui/confirm-dialog";
 import { userErrorText } from "../../ui/api-error";
 

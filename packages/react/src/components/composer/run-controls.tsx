@@ -8,7 +8,7 @@ import { ComposerTip } from "../attachment-chips";
 import { ModelPolicyPicker } from "../model-policy-picker";
 import { ComposerSendPresenceContext, useComposerController } from "./context";
 import type { ChatComposerController } from "./controller";
-import { mergeRefs } from "./input";
+import { mergeRefs } from "../../lib/refs";
 
 type OwnedButtonProps = "type" | "onClick" | "disabled";
 

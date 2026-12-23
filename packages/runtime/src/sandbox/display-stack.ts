@@ -23,6 +23,8 @@ import {
   OPENGENI_SANDBOX_PROVIDER_INSTANCE_ID_FIELD,
 } from "@opengeni/contracts";
 import { parseExecResponseBanner } from "./exec-banner";
+import { nonEmptyTextOrNull } from "@opengeni/contracts/values";
+import { execResultOutput } from "./terminal-server";
 
 // Re-export under the canonical name the module spec uses (STREAM_PORT) while
 // keeping DESKTOP_STREAM_PORT as the single source of truth (contracts).
@@ -349,15 +351,6 @@ export function buildDisplayStackScript(options: EnsureDisplayStackOptions = {})
   return `${trace}; mkdir -p /tmp/opengeni-desktop; { ${bringUp} ; } && { ${paintProbe} ; }`;
 }
 
-function execResultOutput(result: ExecResultLike | string): string {
-  if (typeof result === "string") {
-    return result;
-  }
-  return [result.output, result.stderr, result.stdout]
-    .filter((v): v is string => typeof v === "string" && v.length > 0)
-    .join("\n");
-}
-
 function execResultExitCode(result: ExecResultLike | string): number | null {
   if (typeof result === "string") {
     const banner = parseExecResponseBanner(result);
@@ -468,10 +461,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : null;
 }
 
-function nonEmptyString(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 function readSessionState(session: unknown): unknown {
   try {
     return asRecord(session)?.state;
@@ -484,7 +473,7 @@ function stableSandboxIdentity(
   session: unknown,
   options: EnsureDisplayStackOptions,
 ): string | null {
-  const explicit = nonEmptyString(options.telemetryContext?.sandboxId);
+  const explicit = nonEmptyTextOrNull(options.telemetryContext?.sandboxId);
   if (explicit) return `sandbox:${explicit}`;
 
   const sessionRecord = asRecord(session);
@@ -502,7 +491,7 @@ function stableSandboxIdentity(
   for (const candidate of candidates) {
     if (!candidate) continue;
     for (const field of fields) {
-      const value = nonEmptyString(candidate[field]);
+      const value = nonEmptyTextOrNull(candidate[field]);
       if (value) return `sandbox:${value}`;
     }
   }

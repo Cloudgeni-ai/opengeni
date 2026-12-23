@@ -52,12 +52,6 @@ export function missingExecutionContext(error: unknown): boolean {
   );
 }
 
-export function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
 export function numberField(value: Record<string, unknown>, key: string): number | null {
   const candidate = value[key];
   return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : null;

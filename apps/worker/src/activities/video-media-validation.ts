@@ -5,6 +5,7 @@ import { open, mkdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import sharp from "sharp";
+import { recordOrNull, nonBlankStringOrNull } from "@opengeni/contracts/values";
 
 const RANGE_BYTES = 1024 * 1024;
 const PROBE_STDOUT_MAX_BYTES = 64 * 1024;
@@ -184,9 +185,11 @@ async function probeBrowserCompatibleMp4(
   } catch {
     throw new Error("Media probe returned malformed metadata");
   }
-  const root = record(decoded);
-  const format = record(root?.format);
-  const streams = Array.isArray(root?.streams) ? root.streams.map(record).filter(Boolean) : [];
+  const root = recordOrNull(decoded);
+  const format = recordOrNull(root?.format);
+  const streams = Array.isArray(root?.streams)
+    ? root.streams.map(recordOrNull).filter(Boolean)
+    : [];
   const video = streams.filter(
     (stream) => stream?.codec_type === "video" && !isAttachedPicture(stream),
   );
@@ -196,7 +199,7 @@ async function probeBrowserCompatibleMp4(
   const height = positiveInteger(video[0]?.height);
   const fps = parseFrameRate(video[0]?.avg_frame_rate);
   if (
-    !stringValue(format?.format_name)
+    !nonBlankStringOrNull(format?.format_name)
       ?.split(",")
       .some((value) => value === "mp4") ||
     video.length !== 1 ||
@@ -226,7 +229,7 @@ async function probeBrowserCompatibleMp4(
 }
 
 function isAttachedPicture(stream: Record<string, unknown>): boolean {
-  return Number(record(stream.disposition)?.attached_pic) === 1;
+  return Number(recordOrNull(stream.disposition)?.attached_pic) === 1;
 }
 
 async function spawnBounded(
@@ -294,7 +297,7 @@ async function writeAll(
 }
 
 function parseFrameRate(value: unknown): number | null {
-  const text = stringValue(value);
+  const text = nonBlankStringOrNull(value);
   if (!text) return null;
   const [left, right] = text.split("/");
   const numerator = Number(left);
@@ -311,16 +314,6 @@ function positiveInteger(value: unknown): number | null {
 function finitePositive(value: unknown): number | null {
   const parsed = typeof value === "number" ? value : Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value : null;
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function assertSha256(value: string): void {

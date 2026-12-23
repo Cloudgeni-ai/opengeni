@@ -32,6 +32,7 @@ import {
 } from "./interaction-acceptance-contract";
 import { RfbAcceptanceProbe, type RfbUpdate } from "./rfb-acceptance-probe";
 import { errorMessage } from "@opengeni/contracts/values";
+import { defaultWorkspace } from "./lib/workspace";
 
 const RELAY_TAG_OPEN = 1;
 const RELAY_TAG_OPEN_ACK = 2;
@@ -1336,16 +1337,6 @@ function parseArgs(argv: string[]): Args {
     ),
     includeComputer: includeComputer === "true",
   };
-}
-
-async function defaultWorkspace(apiUrl: string): Promise<string> {
-  const response = await fetch(new URL("/v1/access/me", apiUrl));
-  if (!response.ok) throw new Error(`access discovery returned ${response.status}`);
-  const value = (await response.json()) as { defaultWorkspaceId?: unknown };
-  if (typeof value.defaultWorkspaceId !== "string" || !value.defaultWorkspaceId) {
-    throw new Error("access discovery did not return a default workspace");
-  }
-  return value.defaultWorkspaceId;
 }
 
 async function timedResource<T>(

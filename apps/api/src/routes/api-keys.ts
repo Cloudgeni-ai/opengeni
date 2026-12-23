@@ -339,7 +339,7 @@ export function throwServiceAccountError(error: unknown): void {
     throw new HTTPException(400, { message: error.message });
 }
 
-function requireAccountPermission(
+export function requireAccountPermission(
   context: AccessContext,
   accountId: string,
   permission: Permission,

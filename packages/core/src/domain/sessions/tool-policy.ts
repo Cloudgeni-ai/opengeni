@@ -19,7 +19,6 @@ import {
   type UpdateSessionMcpApprovalPolicyResponse,
   type UpdateSessionToolPolicyRequest,
   resolveWorkspaceSessionToolDefaults,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   type Database,
@@ -67,6 +66,7 @@ import {
 } from "./first-party-tools";
 import { settingsWithSessionMcpServerMetadata } from "./mcp-servers";
 import { defaultPolicyExclusions, withoutExcludedMcpServers } from "./request-values";
+import { stableJson } from "@opengeni/contracts/values";
 
 // Keep the durable snapshot below the shared event-preview array boundary so
 // the generic lossy projection cannot silently rewrite this audit fact.

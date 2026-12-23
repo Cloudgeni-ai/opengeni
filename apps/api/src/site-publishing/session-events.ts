@@ -1,5 +1,6 @@
 import { withoutProviderAnswerMarkupInEventPayload } from "@opengeni/contracts/provider-answer-text";
 import { siteRuntimeForwardedResponse } from "./runtime";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 /**
  * The Site-safe view of a published-Site conversation's events, shared by
@@ -69,12 +70,6 @@ export const SITE_VISIBLE_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set(
 const CODE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/u;
 const REF = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$/u;
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function allowedField(rule: FieldRule, value: unknown): boolean {
   switch (rule) {
     case "text":
@@ -100,7 +95,7 @@ export function siteSessionEventProjection(
   event: unknown,
   options: { payload?: SiteSessionEventPayloadMode } = {},
 ): Record<string, unknown> | null {
-  const source = record(event);
+  const source = recordOrNull(event);
   if (!source) return null;
   const { id, sequence } = source;
   if (typeof id !== "string" || typeof sequence !== "number" || !Number.isSafeInteger(sequence))
@@ -136,12 +131,12 @@ export function siteSessionEventProjection(
   const body =
     options.payload === "none"
       ? null
-      : record(withoutProviderAnswerMarkupInEventPayload(type, source.payload));
+      : recordOrNull(withoutProviderAnswerMarkupInEventPayload(type, source.payload));
   if (body) {
     for (const [name, rule] of Object.entries(fields))
       if (Object.hasOwn(body, name) && allowedField(rule, body[name])) payload[name] = body[name];
     // A failed tool says so without its output (an MCP error result).
-    if (type === "agent.toolCall.output" && record(body.output)?.isError === true)
+    if (type === "agent.toolCall.output" && recordOrNull(body.output)?.isError === true)
       payload.error = true;
   }
   projected.payload = payload;

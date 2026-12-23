@@ -7,7 +7,6 @@ import {
   SessionSkills,
   type UpdateSessionSkillsRequest,
   normalizeAutomaticSessionTitle,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   type Database,
@@ -35,6 +34,7 @@ import {
   requireSessionAuthorization,
 } from "../../session-authorization";
 import { refuseMeetingSummaryToolChange } from "./tool-policy";
+import { stableJson } from "@opengeni/contracts/values";
 
 /**
  * Shared title-write path for the manual rename route AND both MCP tools

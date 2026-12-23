@@ -3,7 +3,12 @@ import { access, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative } from "node:path";
 
 import type { VerifiedEditableArtifactProcessLauncher } from "./editable-artifact-materializer-subprocess";
-import { describeChildFailure } from "./editable-artifact-materializer-subprocess";
+import {
+  describeChildFailure,
+  terminateChild,
+  waitForExit,
+} from "./editable-artifact-materializer-subprocess";
+import { integer } from "./editable-artifact-environment";
 
 const MAX_PROBE_BYTES = 16 * 1024;
 const PROBE_TIMEOUT_MS = 5_000;
@@ -194,35 +199,35 @@ export function readLinuxEditableArtifactChildLimits(
   environment: NodeJS.ProcessEnv,
 ): LinuxEditableArtifactChildLimits {
   return Object.freeze({
-    memoryLimitBytes: boundedInteger(
+    memoryLimitBytes: integer(
       environment,
       "OPENGENI_ARTIFACT_MATERIALIZER_MEMORY_BYTES",
       EDITABLE_ARTIFACT_DEFAULT_CHILD_MEMORY_BYTES,
       EDITABLE_ARTIFACT_MIN_CHILD_MEMORY_BYTES,
       8 * 1024 * MiB,
     ),
-    cpuTimeLimitMs: boundedInteger(
+    cpuTimeLimitMs: integer(
       environment,
       "OPENGENI_ARTIFACT_MATERIALIZER_CPU_MS",
       60_000,
       1_000,
       3_600_000,
     ),
-    fileDescriptorLimit: boundedInteger(
+    fileDescriptorLimit: integer(
       environment,
       "OPENGENI_ARTIFACT_MATERIALIZER_OPEN_FILES",
       64,
       16,
       4_096,
     ),
-    processLimit: boundedInteger(
+    processLimit: integer(
       environment,
       "OPENGENI_ARTIFACT_MATERIALIZER_PROCESSES",
       64,
       EDITABLE_ARTIFACT_MIN_CHILD_PROCESSES,
       1_024,
     ),
-    fileSizeLimitBytes: boundedInteger(
+    fileSizeLimitBytes: integer(
       environment,
       "OPENGENI_ARTIFACT_MATERIALIZER_FILE_BYTES",
       512 * MiB,
@@ -230,21 +235,6 @@ export function readLinuxEditableArtifactChildLimits(
       8 * 1024 * MiB,
     ),
   });
-}
-
-function boundedInteger(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number,
-  minimum: number,
-  maximum: number,
-): number {
-  const raw = environment[name];
-  const value = raw === undefined ? fallback : Number(raw);
-  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
-    throw new Error(`${name} is outside its allowed range`);
-  }
-  return value;
 }
 
 /**
@@ -835,30 +825,4 @@ async function boundedStream(
     offset += chunk.byteLength;
   }
   return output;
-}
-
-function waitForExit(
-  child: ChildProcessWithoutNullStreams,
-): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
-  }
-  return new Promise((resolve, reject) => {
-    const onError = (error: Error) => {
-      child.removeListener("exit", onExit);
-      reject(error);
-    };
-    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-      child.removeListener("error", onError);
-      resolve({ code, signal });
-    };
-    child.once("error", onError);
-    child.once("exit", onExit);
-  });
-}
-
-function terminateChild(child: ChildProcessWithoutNullStreams): void {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  child.stdin.destroy();
-  child.kill("SIGKILL");
 }

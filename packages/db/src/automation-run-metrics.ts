@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { withDatabaseStatementTimeout, type Database } from "./database";
+import { rows } from "./insights-usage-charge-rollups";
 
 export type AutomationRunCount = { trigger_kind: string; outcome: string; runs: string };
 
@@ -15,10 +16,6 @@ export type AutomationInventoryCount = {
 };
 
 const AUTOMATION_INVENTORY_SUMMARY = "opengeni_private.summarize_automation_inventory_v1()";
-
-function rows<T>(result: T[] | { rows: T[] }): T[] {
-  return Array.isArray(result) ? result : result.rows;
-}
 
 /**
  * Deployment-wide automations by trigger kind and status, through the

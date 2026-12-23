@@ -7,6 +7,7 @@ import type {
   CreateRecordingUploadsResponse,
   Recording,
 } from "@opengeni/contracts";
+import { sha256Hex } from "@opengeni/contracts/values";
 
 /**
  * Records a voice call for the chat's agent: the caller's microphone and,
@@ -234,11 +235,6 @@ export function callRecorderClientFromTransport(transport: {
         request,
       ),
   };
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes as unknown as BufferSource);
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /**

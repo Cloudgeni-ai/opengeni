@@ -52,13 +52,13 @@ import {
   validateProjectedStories,
 } from "./document-docx-import/sections";
 import { parseStyles } from "./document-docx-import/styles";
-import { compareStrings } from "./document-docx-import/values";
 import {
   type XmlElement,
   parseXmlPart,
   requireLocalName,
   requireWordNamespace,
 } from "./document-docx-import/xml";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 export {
   type DocxImportLimits,
@@ -322,7 +322,7 @@ export async function importDocx(
     comments,
     trackedChanges,
     opaqueContent: {
-      parts: [...opaqueParts].sort(compareStrings),
+      parts: [...opaqueParts].sort(compareCodeUnits),
       relationships: opaqueRelationships
         .map(({ sourcePart, type, partName }) => ({ sourcePart, type, targetPart: partName }))
         .sort(compareOpaqueRelationships),

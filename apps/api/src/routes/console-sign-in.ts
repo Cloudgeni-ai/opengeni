@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { requireCanonicalHumanRequestIdentity } from "@opengeni/core/canonical-human-identities";
 import {
@@ -24,6 +24,9 @@ import { managedAuthRefusal } from "../auth/managed-passkeys";
 import { ApiHttpError } from "../http/api-error";
 import { parseRequestBody } from "../http/request-body";
 import { admitManagedSignInMutation } from "./managed-sign-in-methods";
+import { rows } from "../auth/admin-step-up";
+import { timingSafeTextEqual } from "../http/timing-safe-text";
+import { pkceChallenge } from "../digests";
 
 /* ----------------------------------------------------------------------------
    Opengeni Console sign-in handoff.
@@ -80,18 +83,8 @@ const StoredGrant = z
   .strict();
 type StoredGrant = z.infer<typeof StoredGrant>;
 
-export function consoleSignInChallenge(verifier: string): string {
-  return createHash("sha256").update(verifier, "ascii").digest("base64url");
-}
-
 function codeIdentifier(code: string): string {
   return `${CODE_IDENTIFIER_PREFIX}${createHash("sha256").update(code, "utf8").digest("hex")}`;
-}
-
-function sameText(left: string, right: string): boolean {
-  const a = Buffer.from(left, "utf8");
-  const b = Buffer.from(right, "utf8");
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /**
@@ -122,11 +115,6 @@ function outcomeUrl(
   const url = new URL(consoleSignInReturnPath(returnPath), consoleOrigin);
   url.searchParams.set(CONSOLE_SIGN_IN_OUTCOME_PARAM, outcome);
   return url.toString();
-}
-
-async function rows<T>(deps: ApiRouteDeps, query: ReturnType<typeof sql>): Promise<T[]> {
-  const result = await deps.db.execute(query);
-  return (Array.isArray(result) ? result : (result as { rows: T[] }).rows) as T[];
 }
 
 function noStore(context: Context): void {
@@ -165,7 +153,7 @@ export function registerConsoleSignInRoutes(app: Hono, deps: ApiRouteDeps): void
     });
     const target = new URL(CONSOLE_SIGN_IN_APP_PATH, deps.settings.publicBaseUrl);
     target.searchParams.set("console", consoleOrigin);
-    target.searchParams.set("challenge", consoleSignInChallenge(verifier));
+    target.searchParams.set("challenge", pkceChallenge(verifier));
     target.searchParams.set("return", returnPath);
     return context.redirect(target.toString(), 302);
   });
@@ -322,7 +310,7 @@ export function registerConsoleSignInRoutes(app: Hono, deps: ApiRouteDeps): void
       if (
         !verifier ||
         !VERIFIER.test(verifier) ||
-        !sameText(handoff.codeChallenge, consoleSignInChallenge(verifier))
+        !timingSafeTextEqual(handoff.codeChallenge, pkceChallenge(verifier))
       ) {
         return await refuse("state_mismatch");
       }

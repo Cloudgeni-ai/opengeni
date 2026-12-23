@@ -49,7 +49,7 @@ function isBlock(node: HastChild): node is HastElement {
   return node.type === "element" && BLOCKS.has((node as HastElement).tagName);
 }
 
-function isBlank(node: HastChild): boolean {
+export function isBlank(node: HastChild): boolean {
   return node.type === "text" && (node.value ?? "").trim() === "";
 }
 

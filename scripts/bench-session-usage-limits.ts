@@ -30,6 +30,7 @@ import {
 } from "@opengeni/db";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
+import { stringArgument } from "./lib/arguments";
 
 export type Distribution = { samples: number; p50: number; p95: number; max: number };
 
@@ -48,16 +49,11 @@ export function distribution(values: readonly number[]): Distribution {
   };
 }
 
-function argument(name: string): string | undefined {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? process.argv[index + 1] : undefined;
-}
-
-const samples = Number(argument("--samples") ?? 200);
-const rounds = Number(argument("--rounds") ?? 10);
-const fanout = Number(argument("--fanout") ?? 20);
+const samples = Number(stringArgument("--samples") ?? 200);
+const rounds = Number(stringArgument("--rounds") ?? 10);
+const fanout = Number(stringArgument("--fanout") ?? 20);
 const outputPath = resolve(
-  argument("--output") ??
+  stringArgument("--output") ??
     `${process.env.OPENGENI_EVIDENCE_DIR ?? "/tmp"}/session-usage-limits-benchmark.json`,
 );
 

@@ -24,6 +24,7 @@ import {
   type SessionEventFeedOptions,
 } from "./internal";
 import { useOpenGeniText } from "../messages/runtime";
+import { isOutcomeUnknownError } from "@opengeni/contracts/values";
 
 /** Events that can change the authoritative prompt queue or effective control. */
 export function isTurnQueueEvent(event: Pick<SessionEvent, "type">): boolean {
@@ -272,7 +273,7 @@ export function useTurnQueue(
             const step = transientReadRetryStep(streak, now, DEFAULT_TRANSIENT_READ_RETRY, cause);
             if (!step.quiet) {
               // One stable error per streak; background retries stay silent.
-              if (!streak.surfaced) setError(asError(cause));
+              if (!streak.surfaced) setError(normalizeError(cause));
               streak.surfaced = true;
               if (ticket === readGeneration.current) setLoading(false);
             }
@@ -287,7 +288,7 @@ export function useTurnQueue(
             }
           } else {
             transientStreakRef.current = null;
-            setError(asError(cause));
+            setError(normalizeError(cause));
             if (ticket === readGeneration.current) setLoading(false);
           }
         }
@@ -430,10 +431,10 @@ export function useTurnQueue(
               turnIds.includes(candidate.id),
             );
             if (stillWaiting !== false && targetKeyRef.current === ownedTargetKey) {
-              setMutationError(asError(cause));
+              setMutationError(normalizeError(cause));
             }
           } else {
-            setMutationError(asError(cause));
+            setMutationError(normalizeError(cause));
             await loadFresh();
           }
         }
@@ -728,16 +729,4 @@ export function useTurnQueue(
 
 function operationKey(): string {
   return globalThis.crypto.randomUUID();
-}
-
-function asError(cause: unknown): Error {
-  return normalizeError(cause);
-}
-
-function isOutcomeUnknownError(cause: unknown): boolean {
-  return (
-    typeof cause === "object" &&
-    cause !== null &&
-    (cause as { outcomeUnknown?: unknown }).outcomeUnknown === true
-  );
 }

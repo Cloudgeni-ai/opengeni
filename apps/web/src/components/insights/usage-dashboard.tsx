@@ -98,6 +98,7 @@ import {
   type UsageSearch,
   type UsageSearchChange,
 } from "./usage-search";
+import { localInputValue } from "../../lib/local-input-value";
 
 export interface UsageDashboardProps {
   scope: UsageScope;
@@ -619,13 +620,6 @@ function FilterBar(props: {
       />
     </div>
   );
-}
-
-/** The browser's local date and time, YYYY-MM-DDTHH:MM, as datetime-local inputs use. */
-function localInputValue(ms: number): string {
-  const date = new Date(ms);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /** A start or end in the viewer's own time; the dashboard sends it as a UTC instant. */

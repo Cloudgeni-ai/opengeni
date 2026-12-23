@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
+import { hexDigest } from "./lib/digests";
 
 interface Args {
   manifest: string;
@@ -332,7 +332,7 @@ for (const filename of dashboardFiles) {
     `${filename} has the wrong Grafana folder annotation`,
   );
   assert(
-    configMap.metadata?.annotations?.["opengeni.ai/content-sha256"] === sha256(source),
+    configMap.metadata?.annotations?.["opengeni.ai/content-sha256"] === hexDigest(source),
     `${filename} has a stale content hash`,
   );
   assert(
@@ -477,10 +477,6 @@ function collectDashboardQueries(value: unknown, expressions: string[]): void {
 function exactlyOne(values: Resource[], description: string): Resource {
   assert(values.length === 1, `expected one ${description}, found ${values.length}`);
   return values[0] as Resource;
-}
-
-function sha256(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
 }
 
 function assert(condition: unknown, message: string): asserts condition {

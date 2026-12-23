@@ -12,6 +12,7 @@ import { SettingRow } from "@opengeni/react/ui/setting-row";
 import { useDesktopThisComputer } from "@opengeni/react/app/components/desktop/this-computer";
 import { desktopBridge, desktopCapability } from "@opengeni/react/app/lib/desktop";
 import { useDesktopDictation } from "@opengeni/react/desktop-dictation";
+import { joinNames } from "@opengeni/contracts/values";
 
 export type SystemPermissionId =
   | "screenRecording"
@@ -51,11 +52,6 @@ const ORDER: readonly SystemPermissionId[] = [
   "inputMonitoring",
   "microphone",
 ];
-
-function joinNames(names: readonly string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-}
 
 /**
  * One row per permission, however many features report it. Allowed only when

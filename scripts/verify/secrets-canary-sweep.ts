@@ -39,7 +39,8 @@ import {
   parseAllowRule,
   scanBuffer,
 } from "./secrets-e2e/scan";
-import { type StackState, loadStack, localstackDir, readEnvFile } from "./secrets-e2e/stack";
+import { type StackState, loadStack, localstackDir } from "./secrets-e2e/stack";
+import { readEnvFile } from "../lib/env-file";
 
 const MAX_FILE_BYTES = 256 * 1024 * 1024;
 const MAX_OBJECT_BYTES = 64 * 1024 * 1024;

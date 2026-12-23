@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { stableJson } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 
@@ -23,6 +22,7 @@ import {
   type InstallPortableSkillInput,
 } from "../src";
 import { migrate } from "../src/migrate";
+import { stableJson } from "@opengeni/contracts/values";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;

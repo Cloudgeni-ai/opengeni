@@ -9,6 +9,7 @@ import {
 } from "./normalize";
 import { WebhookBodyError, type WebhookAdapterReading } from "./webhook-adapters";
 import { verifyHexBodyHmac } from "./webhook-signatures";
+import { finiteNumberOrNull, nonBlankStringOrNull, recordOrNull } from "@opengeni/contracts/values";
 
 /**
  * GitHub App webhooks as automation events. A delivery's `X-GitHub-Event`
@@ -26,26 +27,12 @@ const COMMITS_MAX = 20;
 
 type Json = Record<string, unknown>;
 
-function object(value: unknown): Json | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Json)
-    : null;
-}
-
-function text(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value : null;
-}
-
-function int(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
 function bool(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
 }
 
 function login(value: unknown): string | null {
-  return text(object(value)?.login);
+  return nonBlankStringOrNull(recordOrNull(value)?.login);
 }
 
 function logins(value: unknown): string[] {
@@ -53,16 +40,20 @@ function logins(value: unknown): string[] {
 }
 
 function labelNames(value: unknown): string[] {
-  return Array.isArray(value) ? value.flatMap((entry) => text(object(entry)?.name) ?? []) : [];
+  return Array.isArray(value)
+    ? value.flatMap((entry) => nonBlankStringOrNull(recordOrNull(entry)?.name) ?? [])
+    : [];
 }
 
 function body(value: unknown): string | null {
-  const found = text(value);
+  const found = nonBlankStringOrNull(value);
   return found === null ? null : truncateText(found, BODY_MAX_CHARS);
 }
 
 function numbers(value: unknown): number[] {
-  return Array.isArray(value) ? value.flatMap((entry) => int(object(entry)?.number) ?? []) : [];
+  return Array.isArray(value)
+    ? value.flatMap((entry) => finiteNumberOrNull(recordOrNull(entry)?.number) ?? [])
+    : [];
 }
 
 /** Drop absent fields so the data stays small and conditions see only real values. */
@@ -76,175 +67,178 @@ function compact(value: Json): Json {
 }
 
 function repository(payload: Json): Json | null {
-  const repo = object(payload.repository);
+  const repo = recordOrNull(payload.repository);
   if (!repo) return null;
   return compact({
     // The id lets a run attach the repository through the App allowlist.
-    id: int(repo.id),
-    full_name: text(repo.full_name),
-    name: text(repo.name),
+    id: finiteNumberOrNull(repo.id),
+    full_name: nonBlankStringOrNull(repo.full_name),
+    name: nonBlankStringOrNull(repo.name),
     owner: login(repo.owner),
     private: bool(repo.private),
-    default_branch: text(repo.default_branch),
-    html_url: text(repo.html_url),
+    default_branch: nonBlankStringOrNull(repo.default_branch),
+    html_url: nonBlankStringOrNull(repo.html_url),
   });
 }
 
 function pullRequest(value: unknown): Json | null {
-  const pr = object(value);
+  const pr = recordOrNull(value);
   if (!pr) return null;
   return compact({
-    number: int(pr.number),
-    title: text(pr.title),
-    state: text(pr.state),
+    number: finiteNumberOrNull(pr.number),
+    title: nonBlankStringOrNull(pr.title),
+    state: nonBlankStringOrNull(pr.state),
     draft: bool(pr.draft),
     merged: bool(pr.merged),
     user: login(pr.user),
-    head: compact({ ref: text(object(pr.head)?.ref), sha: text(object(pr.head)?.sha) }),
-    base: compact({ ref: text(object(pr.base)?.ref) }),
+    head: compact({
+      ref: nonBlankStringOrNull(recordOrNull(pr.head)?.ref),
+      sha: nonBlankStringOrNull(recordOrNull(pr.head)?.sha),
+    }),
+    base: compact({ ref: nonBlankStringOrNull(recordOrNull(pr.base)?.ref) }),
     labels: labelNames(pr.labels),
     requested_reviewers: logins(pr.requested_reviewers),
-    additions: int(pr.additions),
-    deletions: int(pr.deletions),
-    changed_files: int(pr.changed_files),
-    html_url: text(pr.html_url),
+    additions: finiteNumberOrNull(pr.additions),
+    deletions: finiteNumberOrNull(pr.deletions),
+    changed_files: finiteNumberOrNull(pr.changed_files),
+    html_url: nonBlankStringOrNull(pr.html_url),
     body: body(pr.body),
   });
 }
 
 function issue(value: unknown): Json | null {
-  const found = object(value);
+  const found = recordOrNull(value);
   if (!found) return null;
   return compact({
-    number: int(found.number),
-    title: text(found.title),
-    state: text(found.state),
+    number: finiteNumberOrNull(found.number),
+    title: nonBlankStringOrNull(found.title),
+    state: nonBlankStringOrNull(found.state),
     user: login(found.user),
     labels: labelNames(found.labels),
     assignees: logins(found.assignees),
     // An issue comment's issue can be a pull request.
     pull_request: found.pull_request !== undefined && found.pull_request !== null,
-    html_url: text(found.html_url),
+    html_url: nonBlankStringOrNull(found.html_url),
     body: body(found.body),
   });
 }
 
 function comment(value: unknown): Json | null {
-  const found = object(value);
+  const found = recordOrNull(value);
   if (!found) return null;
   return compact({
-    id: int(found.id),
+    id: finiteNumberOrNull(found.id),
     user: login(found.user),
     // OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE and so on.
-    author_association: text(found.author_association),
-    path: text(found.path),
-    line: int(found.line),
-    html_url: text(found.html_url),
+    author_association: nonBlankStringOrNull(found.author_association),
+    path: nonBlankStringOrNull(found.path),
+    line: finiteNumberOrNull(found.line),
+    html_url: nonBlankStringOrNull(found.html_url),
     body: body(found.body),
   });
 }
 
 function review(value: unknown): Json | null {
-  const found = object(value);
+  const found = recordOrNull(value);
   if (!found) return null;
   return compact({
-    id: int(found.id),
-    state: text(found.state)?.toLowerCase() ?? null,
+    id: finiteNumberOrNull(found.id),
+    state: nonBlankStringOrNull(found.state)?.toLowerCase() ?? null,
     user: login(found.user),
-    html_url: text(found.html_url),
+    html_url: nonBlankStringOrNull(found.html_url),
     body: body(found.body),
   });
 }
 
 function checkRun(value: unknown): Json | null {
-  const found = object(value);
+  const found = recordOrNull(value);
   if (!found) return null;
   return compact({
-    name: text(found.name),
-    status: text(found.status),
-    conclusion: text(found.conclusion),
-    head_sha: text(found.head_sha),
-    app: text(object(found.app)?.slug),
+    name: nonBlankStringOrNull(found.name),
+    status: nonBlankStringOrNull(found.status),
+    conclusion: nonBlankStringOrNull(found.conclusion),
+    head_sha: nonBlankStringOrNull(found.head_sha),
+    app: nonBlankStringOrNull(recordOrNull(found.app)?.slug),
     pull_requests: numbers(found.pull_requests),
-    html_url: text(found.html_url),
+    html_url: nonBlankStringOrNull(found.html_url),
   });
 }
 
 function checkSuite(value: unknown): Json | null {
-  const found = object(value);
+  const found = recordOrNull(value);
   if (!found) return null;
   return compact({
-    status: text(found.status),
-    conclusion: text(found.conclusion),
-    head_branch: text(found.head_branch),
-    head_sha: text(found.head_sha),
-    app: text(object(found.app)?.slug),
+    status: nonBlankStringOrNull(found.status),
+    conclusion: nonBlankStringOrNull(found.conclusion),
+    head_branch: nonBlankStringOrNull(found.head_branch),
+    head_sha: nonBlankStringOrNull(found.head_sha),
+    app: nonBlankStringOrNull(recordOrNull(found.app)?.slug),
     pull_requests: numbers(found.pull_requests),
   });
 }
 
 function workflowRun(value: unknown): Json | null {
-  const found = object(value);
+  const found = recordOrNull(value);
   if (!found) return null;
   return compact({
-    name: text(found.name),
-    status: text(found.status),
-    conclusion: text(found.conclusion),
-    event: text(found.event),
-    head_branch: text(found.head_branch),
-    head_sha: text(found.head_sha),
-    run_number: int(found.run_number),
-    run_attempt: int(found.run_attempt),
+    name: nonBlankStringOrNull(found.name),
+    status: nonBlankStringOrNull(found.status),
+    conclusion: nonBlankStringOrNull(found.conclusion),
+    event: nonBlankStringOrNull(found.event),
+    head_branch: nonBlankStringOrNull(found.head_branch),
+    head_sha: nonBlankStringOrNull(found.head_sha),
+    run_number: finiteNumberOrNull(found.run_number),
+    run_attempt: finiteNumberOrNull(found.run_attempt),
     pull_requests: numbers(found.pull_requests),
-    html_url: text(found.html_url),
+    html_url: nonBlankStringOrNull(found.html_url),
   });
 }
 
 function release(value: unknown): Json | null {
-  const found = object(value);
+  const found = recordOrNull(value);
   if (!found) return null;
   return compact({
-    tag_name: text(found.tag_name),
-    name: text(found.name),
+    tag_name: nonBlankStringOrNull(found.tag_name),
+    name: nonBlankStringOrNull(found.name),
     draft: bool(found.draft),
     prerelease: bool(found.prerelease),
-    html_url: text(found.html_url),
+    html_url: nonBlankStringOrNull(found.html_url),
     body: body(found.body),
   });
 }
 
 function firstLine(value: unknown): string | null {
-  const found = text(value);
+  const found = nonBlankStringOrNull(value);
   return found === null ? null : truncateText(found.split("\n")[0]!.trim(), 200);
 }
 
 function push(payload: Json): Json {
-  const ref = text(payload.ref) ?? "";
+  const ref = nonBlankStringOrNull(payload.ref) ?? "";
   const commits = Array.isArray(payload.commits) ? payload.commits : [];
   return compact({
     ref,
     branch: ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null,
     tag: ref.startsWith("refs/tags/") ? ref.slice("refs/tags/".length) : null,
-    before: text(payload.before),
-    after: text(payload.after),
+    before: nonBlankStringOrNull(payload.before),
+    after: nonBlankStringOrNull(payload.after),
     created: bool(payload.created),
     deleted: bool(payload.deleted),
     forced: bool(payload.forced),
     commit_count: commits.length,
     commits: commits.slice(0, COMMITS_MAX).flatMap((entry) => {
-      const found = object(entry);
+      const found = recordOrNull(entry);
       return found
         ? [
             compact({
-              id: text(found.id)?.slice(0, 12) ?? null,
+              id: nonBlankStringOrNull(found.id)?.slice(0, 12) ?? null,
               message: firstLine(found.message),
-              author: text(object(found.author)?.name),
+              author: nonBlankStringOrNull(recordOrNull(found.author)?.name),
             }),
           ]
         : [];
     }),
-    pusher: text(object(payload.pusher)?.name),
-    compare: text(payload.compare),
+    pusher: nonBlankStringOrNull(recordOrNull(payload.pusher)?.name),
+    compare: nonBlankStringOrNull(payload.compare),
   });
 }
 
@@ -283,7 +277,7 @@ type Shaped = {
 /** The compact data, subject and one-line summary for one GitHub event. */
 function shape(event: string, action: string | null, payload: Json): Shaped {
   const repo = repository(payload);
-  const repoName = text(repo?.full_name) ?? "a repository";
+  const repoName = nonBlankStringOrNull(repo?.full_name) ?? "a repository";
   const actor = login(payload.sender);
   const base = { action, repository: repo, sender: actor };
   const ref = (number: unknown) => `${repoName}#${String(number ?? "?")}`;
@@ -291,7 +285,7 @@ function shape(event: string, action: string | null, payload: Json): Shaped {
     case "pull_request": {
       const pr = pullRequest(payload.pull_request);
       const merged = action === "closed" && pr?.merged === true;
-      const label = text(object(payload.label)?.name);
+      const label = nonBlankStringOrNull(recordOrNull(payload.label)?.name);
       const requested = login(payload.requested_reviewer);
       const what = merged
         ? "merged"
@@ -301,8 +295,8 @@ function shape(event: string, action: string | null, payload: Json): Shaped {
       const detail = label ? ` (${label})` : requested ? ` from ${requested}` : "";
       return {
         subject: ref(pr?.number),
-        summary: `Pull request ${what}${detail}: ${ref(pr?.number)} ${text(pr?.title) ?? ""}`,
-        url: text(pr?.html_url),
+        summary: `Pull request ${what}${detail}: ${ref(pr?.number)} ${nonBlankStringOrNull(pr?.title) ?? ""}`,
+        url: nonBlankStringOrNull(pr?.html_url),
         data: compact({
           ...base,
           pull_request: pr,
@@ -316,8 +310,8 @@ function shape(event: string, action: string | null, payload: Json): Shaped {
       const found = review(payload.review);
       return {
         subject: ref(pr?.number),
-        summary: `${text(found?.user) ?? actor ?? "Someone"} ${reviewVerb(text(found?.state))} ${ref(pr?.number)} ${text(pr?.title) ?? ""}`,
-        url: text(found?.html_url) ?? text(pr?.html_url),
+        summary: `${nonBlankStringOrNull(found?.user) ?? actor ?? "Someone"} ${reviewVerb(nonBlankStringOrNull(found?.state))} ${ref(pr?.number)} ${nonBlankStringOrNull(pr?.title) ?? ""}`,
+        url: nonBlankStringOrNull(found?.html_url) ?? nonBlankStringOrNull(pr?.html_url),
         data: compact({ ...base, review: found, pull_request: pr }),
       };
     }
@@ -326,20 +320,20 @@ function shape(event: string, action: string | null, payload: Json): Shaped {
       const found = comment(payload.comment);
       return {
         subject: ref(pr?.number),
-        summary: `${text(found?.user) ?? actor ?? "Someone"} commented on the code in ${ref(pr?.number)} ${text(pr?.title) ?? ""}`,
-        url: text(found?.html_url),
+        summary: `${nonBlankStringOrNull(found?.user) ?? actor ?? "Someone"} commented on the code in ${ref(pr?.number)} ${nonBlankStringOrNull(pr?.title) ?? ""}`,
+        url: nonBlankStringOrNull(found?.html_url),
         data: compact({ ...base, comment: found, pull_request: pr }),
       };
     }
     case "issues": {
       const found = issue(payload.issue);
-      const label = text(object(payload.label)?.name);
+      const label = nonBlankStringOrNull(recordOrNull(payload.label)?.name);
       const assignee = login(payload.assignee);
       const detail = label ? ` (${label})` : assignee ? ` to ${assignee}` : "";
       return {
         subject: ref(found?.number),
-        summary: `Issue ${verb(action, {})}${detail}: ${ref(found?.number)} ${text(found?.title) ?? ""}`,
-        url: text(found?.html_url),
+        summary: `Issue ${verb(action, {})}${detail}: ${ref(found?.number)} ${nonBlankStringOrNull(found?.title) ?? ""}`,
+        url: nonBlankStringOrNull(found?.html_url),
         data: compact({ ...base, issue: found, label, assignee }),
       };
     }
@@ -349,67 +343,79 @@ function shape(event: string, action: string | null, payload: Json): Shaped {
       const kind = found?.pull_request === true ? "pull request" : "issue";
       return {
         subject: ref(found?.number),
-        summary: `${text(reply?.user) ?? actor ?? "Someone"} commented on ${kind} ${ref(found?.number)} ${text(found?.title) ?? ""}`,
-        url: text(reply?.html_url) ?? text(found?.html_url),
+        summary: `${nonBlankStringOrNull(reply?.user) ?? actor ?? "Someone"} commented on ${kind} ${ref(found?.number)} ${nonBlankStringOrNull(found?.title) ?? ""}`,
+        url: nonBlankStringOrNull(reply?.html_url) ?? nonBlankStringOrNull(found?.html_url),
         data: compact({ ...base, comment: reply, issue: found }),
       };
     }
     case "push": {
       const pushed = push(payload);
-      const where = text(pushed.branch) ?? text(pushed.tag) ?? text(pushed.ref) ?? "a ref";
-      const count = int(pushed.commit_count) ?? 0;
+      const where =
+        nonBlankStringOrNull(pushed.branch) ??
+        nonBlankStringOrNull(pushed.tag) ??
+        nonBlankStringOrNull(pushed.ref) ??
+        "a ref";
+      const count = finiteNumberOrNull(pushed.commit_count) ?? 0;
       const what =
         pushed.deleted === true
           ? `${where} was deleted`
           : pushed.created === true && count === 0
             ? `${where} was created`
             : `${count} commit${count === 1 ? "" : "s"} pushed to ${where}${pushed.forced === true ? " (force push)" : ""}`;
-      const head = object(payload.head_commit);
+      const head = recordOrNull(payload.head_commit);
       return {
         subject: `${repoName}@${where}`,
         summary: `${what} in ${repoName}`,
-        url: text(pushed.compare) ?? text(repo?.html_url),
+        url: nonBlankStringOrNull(pushed.compare) ?? nonBlankStringOrNull(repo?.html_url),
         data: compact({ ...base, ...pushed }),
         occurredAt: parseEventTime(head?.timestamp),
       };
     }
     case "check_run": {
       const run = checkRun(payload.check_run);
-      const outcome = text(run?.conclusion) ?? text(run?.status) ?? verb(action, {});
+      const outcome =
+        nonBlankStringOrNull(run?.conclusion) ??
+        nonBlankStringOrNull(run?.status) ??
+        verb(action, {});
       return {
-        subject: `${repoName}@${(text(run?.head_sha) ?? "").slice(0, 7)}`,
-        summary: `Check ${text(run?.name) ?? "run"} ${outcome} in ${repoName}`,
-        url: text(run?.html_url),
+        subject: `${repoName}@${(nonBlankStringOrNull(run?.head_sha) ?? "").slice(0, 7)}`,
+        summary: `Check ${nonBlankStringOrNull(run?.name) ?? "run"} ${outcome} in ${repoName}`,
+        url: nonBlankStringOrNull(run?.html_url),
         data: compact({ ...base, check_run: run }),
       };
     }
     case "check_suite": {
       const suite = checkSuite(payload.check_suite);
-      const outcome = text(suite?.conclusion) ?? text(suite?.status) ?? verb(action, {});
+      const outcome =
+        nonBlankStringOrNull(suite?.conclusion) ??
+        nonBlankStringOrNull(suite?.status) ??
+        verb(action, {});
       return {
-        subject: `${repoName}@${text(suite?.head_branch) ?? (text(suite?.head_sha) ?? "").slice(0, 7)}`,
-        summary: `Checks ${outcome} on ${text(suite?.head_branch) ?? "a commit"} in ${repoName}`,
-        url: text(repo?.html_url),
+        subject: `${repoName}@${nonBlankStringOrNull(suite?.head_branch) ?? (nonBlankStringOrNull(suite?.head_sha) ?? "").slice(0, 7)}`,
+        summary: `Checks ${outcome} on ${nonBlankStringOrNull(suite?.head_branch) ?? "a commit"} in ${repoName}`,
+        url: nonBlankStringOrNull(repo?.html_url),
         data: compact({ ...base, check_suite: suite }),
       };
     }
     case "workflow_run": {
       const run = workflowRun(payload.workflow_run);
       const outcome =
-        action === "completed" ? (text(run?.conclusion) ?? "finished") : verb(action, {});
+        action === "completed"
+          ? (nonBlankStringOrNull(run?.conclusion) ?? "finished")
+          : verb(action, {});
       return {
-        subject: `${repoName}@${text(run?.head_branch) ?? "?"}`,
-        summary: `Workflow ${text(run?.name) ?? "run"} ${outcome} on ${text(run?.head_branch) ?? "a branch"} in ${repoName}`,
-        url: text(run?.html_url),
+        subject: `${repoName}@${nonBlankStringOrNull(run?.head_branch) ?? "?"}`,
+        summary: `Workflow ${nonBlankStringOrNull(run?.name) ?? "run"} ${outcome} on ${nonBlankStringOrNull(run?.head_branch) ?? "a branch"} in ${repoName}`,
+        url: nonBlankStringOrNull(run?.html_url),
         data: compact({ ...base, workflow_run: run }),
       };
     }
     case "release": {
       const found = release(payload.release);
       return {
-        subject: `${repoName}@${text(found?.tag_name) ?? "?"}`,
-        summary: `Release ${text(found?.name) ?? text(found?.tag_name) ?? ""} ${verb(action, {})} in ${repoName}`,
-        url: text(found?.html_url),
+        subject: `${repoName}@${nonBlankStringOrNull(found?.tag_name) ?? "?"}`,
+        summary: `Release ${nonBlankStringOrNull(found?.name) ?? nonBlankStringOrNull(found?.tag_name) ?? ""} ${verb(action, {})} in ${repoName}`,
+        url: nonBlankStringOrNull(found?.html_url),
         data: compact({ ...base, release: found }),
       };
     }
@@ -417,18 +423,18 @@ function shape(event: string, action: string | null, payload: Json): Shaped {
       return {
         subject: repo ? repoName : null,
         summary: `GitHub ${event.replaceAll("_", " ")}${action ? ` ${action.replaceAll("_", " ")}` : ""}${repo ? ` in ${repoName}` : ""}`,
-        url: text(repo?.html_url),
+        url: nonBlankStringOrNull(repo?.html_url),
         data: compact(base),
       };
   }
 }
 
 function actorKind(payload: Json, ownLogins: ReadonlySet<string>): EventActorKind {
-  const sender = object(payload.sender);
-  const name = text(sender?.login);
+  const sender = recordOrNull(payload.sender);
+  const name = nonBlankStringOrNull(sender?.login);
   if (!name) return "unknown";
   if (ownLogins.has(name.toLowerCase())) return "opengeni";
-  return text(sender?.type) === "Bot" ? "bot" : "person";
+  return nonBlankStringOrNull(sender?.type) === "Bot" ? "bot" : "person";
 }
 
 /** GitHub events that are about the installation itself, not something in a repository. */
@@ -459,7 +465,7 @@ export function parseGitHubPayload(raw: Uint8Array): Json {
   } catch {
     throw new WebhookBodyError("The body is not JSON");
   }
-  const found = object(parsed);
+  const found = recordOrNull(parsed);
   if (!found) throw new WebhookBodyError("The body is not a JSON object");
   return found;
 }
@@ -484,18 +490,18 @@ export function readGitHubDelivery(input: {
     return { kind: "ignored", reason: "A change to the GitHub App's installation" };
   }
   const payload = parseGitHubPayload(input.body);
-  const rawAction = text(payload.action);
+  const rawAction = nonBlankStringOrNull(payload.action);
   const action = rawAction && /^[a-z_]{1,64}$/u.test(rawAction) ? rawAction : null;
   const type = action ? `${event}.${action}` : event;
   const shaped = shape(event, action, payload);
   const mentioned = commentMentionsOwnApp(payload, input.ownLogins);
   if (mentioned !== null) {
-    const shapedComment = object(shaped.data.comment);
+    const shapedComment = recordOrNull(shaped.data.comment);
     if (shapedComment) {
       shaped.data = { ...shaped.data, comment: { ...shapedComment, mentions_app: mentioned } };
     }
   }
-  const sender = text(object(payload.sender)?.login);
+  const sender = nonBlankStringOrNull(recordOrNull(payload.sender)?.login);
   const normalized: NormalizedEventInput = {
     externalId: input.headers.get("x-github-delivery")?.trim() || null,
     type,
@@ -516,9 +522,9 @@ export function readGitHubDelivery(input: {
  * again. Null when the delivery carries no comment.
  */
 function commentMentionsOwnApp(payload: Json, ownLogins: ReadonlySet<string>): boolean | null {
-  const found = object(payload.comment);
+  const found = recordOrNull(payload.comment);
   if (!found) return null;
-  const said = (text(found.body) ?? "")
+  const said = (nonBlankStringOrNull(found.body) ?? "")
     .replace(/^ {0,3}(```|~~~)[^\n]*\n[\s\S]*?(^ {0,3}\1[^\n]*$|(?![\s\S]))/gmu, "")
     .replace(/`+[^`]*`+/gu, "")
     .replace(/^ {0,3}>.*$/gmu, "");

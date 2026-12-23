@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import {
   retainedOutputUnavailable,
   validateRetainedOutputEvidence,
@@ -9,17 +7,15 @@ import { isNoReplyText } from "@opengeni/contracts/no-reply";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { Database } from "./database";
-import {
-  fromPostgresLosslessJson,
-  fromPostgresLosslessText,
-  LOSSLESS_CONTENT_CODEC_VERSION,
-} from "./lossless-json";
+import { LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import { mirrorSessionRealtimeContextInTransaction } from "./session-realtime-mirror";
 import {
   REALTIME_NEUTRAL_FAILURE_TEXT,
   realtimeVoiceMayNameModel,
 } from "./session-realtime-work-wording";
 import * as schema from "./schema";
+import { deterministicUuid } from "./digests";
+import { mapEntry, boundedPayload } from "./session-realtime-ledger/rows";
 
 const MAX_TEXT_BYTES = 131_072;
 const MAX_PAYLOAD_BYTES = 131_072;
@@ -90,24 +86,8 @@ export type ProjectSessionRealtimeDelegationTerminalResult = {
   replay: boolean;
 } | null;
 
-function deterministicUuid(seed: string): string {
-  const bytes = createHash("sha256").update(seed, "utf8").digest().subarray(0, 16);
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
 function deterministicTerminalOperationId(turnId: string): string {
   return deterministicUuid(`opengeni:session-realtime-delegation-terminal:${turnId}`);
-}
-
-function boundedPayload(input: Record<string, unknown> | undefined): Record<string, unknown> {
-  const payload = input ?? {};
-  if (Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_PAYLOAD_BYTES) {
-    throw new Error("Realtime payload exceeds the durable ledger limit");
-  }
-  return payload;
 }
 
 function payloadBytes(value: Record<string, unknown>): number {
@@ -262,32 +242,6 @@ export function buildSessionRealtimeDelegationTerminalProjection(
         typeof terminal.output === "string" ? terminal.output : null,
       ),
     }),
-  };
-}
-
-function mapEntry(
-  row: typeof schema.sessionRealtimeEntries.$inferSelect,
-): SessionRealtimeTerminalEntry {
-  return {
-    id: row.id,
-    realtimeId: row.realtimeId,
-    operationId: row.operationId,
-    connectionEpoch: row.connectionEpoch,
-    sequence: row.sequence,
-    direction: row.direction as "provider_in" | "provider_out",
-    kind: row.kind as SessionRealtimeTerminalEntry["kind"],
-    role: row.role as "user" | "assistant" | null,
-    providerEventId: row.providerEventId,
-    delegationItemId: row.delegationItemId,
-    sourceUpdateId: row.sourceUpdateId,
-    historyItemId: row.historyItemId,
-    turnId: row.turnId,
-    text: row.text === null ? null : fromPostgresLosslessText(row.text, row.textCodecVersion),
-    payload: fromPostgresLosslessJson(row.payload, row.payloadCodecVersion),
-    clientAckedAt: row.clientAckedAt?.toISOString() ?? null,
-    providerAckedAt: row.providerAckedAt?.toISOString() ?? null,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
   };
 }
 

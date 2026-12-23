@@ -14,7 +14,7 @@ import {
   type TurnInitiatorContext,
 } from "@opengeni/contracts";
 import { createGitHubAppInstallationTokenWithExpiry, githubAppBotIdentity } from "@opengeni/github";
-import { personalGitHubRepositoryResources } from "../domain/resources";
+import { personalGitHubRepositoryResources, positiveInteger } from "../domain/resources";
 
 /**
  * Run-scoped Git credential minting: the selections a run's repositories
@@ -806,14 +806,4 @@ function gitCredentialRepositoryRef(
     ...(resource.projectId !== undefined ? { projectId: resource.projectId } : {}),
     ...(resource.connectionId ? { connectionId: resource.connectionId } : {}),
   };
-}
-
-function positiveInteger(value: unknown): number | null {
-  if (typeof value === "number" && Number.isInteger(value) && value > 0) {
-    return value;
-  }
-  if (typeof value === "string" && /^\d+$/.test(value) && Number(value) > 0) {
-    return Number(value);
-  }
-  return null;
 }

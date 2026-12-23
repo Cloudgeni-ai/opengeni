@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 
 import { mkdir, mkdtemp, readFile, realpath, rename, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { verifyArtifactRuntimeContainerInput } from "./verify-artifact-runtime-container-inputs";
+import { requireAbsolute } from "./lib/output-paths";
 
 const SOURCE_RECEIPT = "artifact-runtime-container-receipt.json";
 const MAX_COMMAND_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -206,10 +207,6 @@ async function readBounded(
     offset += chunk.byteLength;
   }
   return output;
-}
-
-function requireAbsolute(path: string, name: string): void {
-  if (!isAbsolute(path)) throw new TypeError(`${name} must be absolute`);
 }
 
 function rejectBroadOutput(path: string): void {

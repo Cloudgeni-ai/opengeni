@@ -18,6 +18,7 @@ import { projectCommandReadToolResultForModel } from "./command-read-model-proje
 import { projectKnowledgeToolResultForModel } from "./knowledge-model-projection";
 import { mcpResultModelContent } from "./mcp-result-custom-data";
 import { MCP_MAX_TOOL_RESULT_BYTES, mcpSerializedSizeBytes } from "./mcp-network";
+import { utf8Bytes } from "./digests";
 
 /**
  * Lossless model-visible tool results.
@@ -104,10 +105,6 @@ export function modelToolTextBudgetBytes(
   policyTokens: number = DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
 ): number {
   return Math.max(4_096, modelToolOutputInlineMaxBytes(policyTokens) - 512);
-}
-
-function utf8Bytes(value: string): number {
-  return Buffer.byteLength(value, "utf8");
 }
 
 type ModelContentBlock = ReturnType<typeof mcpResultModelContent>[number];

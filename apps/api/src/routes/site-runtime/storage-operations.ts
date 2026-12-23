@@ -29,11 +29,11 @@ import { runSiteSqlQuery } from "../../site-sql/run";
 import { runSiteSqlRoute } from "../site-sql";
 import {
   type RuntimeRequest,
-  invalid,
   parseJson,
   publishedViewer,
   runSiteData,
   unsupported,
+  invalidSiteRequest,
 } from "./requests";
 
 /** Site SQL for a viewer: refusals for this viewer answer `not_available_for_viewer`. */
@@ -176,7 +176,7 @@ export function createSiteStorageOperations(deps: ApiRouteDeps) {
     }
     if (method === "POST" && path === "/files") {
       const scope = SiteDataFileScope.safeParse(url.searchParams.get("scope") ?? "shared");
-      if (!scope.success) throw invalid("scope must be shared or private");
+      if (!scope.success) throw invalidSiteRequest("scope must be shared or private");
       await guestWrite();
       const bytes = request.body;
       const created = await runSiteData(() =>

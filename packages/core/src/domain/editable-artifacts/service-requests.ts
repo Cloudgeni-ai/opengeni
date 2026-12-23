@@ -21,7 +21,6 @@ import {
   assertBoundedOpaqueReference,
   assertNonnegativeSafeInteger,
   assertPositiveSafeInteger,
-  compareCodeUnits,
   editableArtifactCausalFrontier,
   editableArtifactClientTransactionId,
   editableArtifactContentHash,
@@ -33,6 +32,7 @@ import {
   editableArtifactStateHash,
   validateEditableArtifactActor,
 } from "./types";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 export const EDITABLE_ARTIFACT_MAX_UNDO_TARGETS_PER_TRANSACTION = Math.min(
   EDITABLE_ARTIFACT_INTENT_MAX_UNDO_TARGETS,

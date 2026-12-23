@@ -23,6 +23,7 @@ import {
 } from "../../../components/automations/automation-model";
 import { parseCadence, type CadenceValue } from "../../../ui/cadence-model";
 import { cadencePhrase } from "../../../ui/cadence-picker";
+import { lowerFirst, capitalized } from "@opengeni/contracts/values";
 
 /** The session metadata key a guided setup chat carries its choices under. */
 export const AGENT_SETUP_METADATA_KEY = "agentSetup";
@@ -376,14 +377,6 @@ export function agentSetupNamedTools(text: string, tools: readonly AgentSetupToo
     .map((tool) => tool.key);
 }
 
-function upperFirst(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-function lowerFirst(text: string): string {
-  return text.charAt(0).toLowerCase() + text.slice(1);
-}
-
 /** "Every Monday at 09:00", "When an alert arrives", "Only when you ask", "On another event". */
 export function agentSetupWhenSentence(
   when: AgentSetupWhen,
@@ -391,10 +384,10 @@ export function agentSetupWhenSentence(
 ): string {
   if (when.kind === "manual") return "Only when you ask";
   if (when.kind === "schedule")
-    return upperFirst(cadencePhrase(when.cadence.rule, when.cadence.timeZone));
+    return capitalized(cadencePhrase(when.cadence.rule, when.cadence.timeZone));
   const event = events.find((entry) => entry.key === when.key);
   if (!event || !event.suggestion) return "On another event";
-  return upperFirst(event.name);
+  return capitalized(event.name);
 }
 
 /** "Critical issues and bugs": what it posts, for the card and the review. */

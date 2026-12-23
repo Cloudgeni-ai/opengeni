@@ -1,5 +1,3 @@
-import type { z } from "zod";
-import { parseRequestBody } from "../http/request-body";
 import {
   BrowserIdentity,
   BrowserIdentityListResponse,
@@ -21,6 +19,7 @@ import {
 import { requireAccessGrant, type ApiRouteDeps } from "@opengeni/core";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { parseJsonBody } from "./browser-sessions/requests";
 
 export function registerBrowserIdentityRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/browser-identities", async (context) => {
@@ -122,16 +121,6 @@ export function registerBrowserIdentityRoutes(app: Hono, deps: ApiRouteDeps): vo
       }
     },
   );
-}
-
-async function parseJsonBody<Schema extends z.ZodType>(
-  context: Context,
-  schema: Schema,
-): Promise<z.output<Schema>> {
-  return parseRequestBody(schema, await context.req.json().catch(() => undefined), {
-    status: 400,
-    message: "invalid request body",
-  });
 }
 
 function uuidParam(context: Context, name: string): string {

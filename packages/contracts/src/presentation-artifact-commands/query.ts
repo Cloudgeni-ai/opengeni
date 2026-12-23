@@ -1,9 +1,4 @@
-import {
-  ArtifactBinaryReader,
-  ArtifactBinaryWriter,
-  equalBytes,
-  fnv1a64,
-} from "../editable-artifact-binary";
+import { ArtifactBinaryReader, ArtifactBinaryWriter, fnv1a64 } from "../editable-artifact-binary";
 import {
   CHECKSUM_BYTES,
   PRESENTATION_ARTIFACT_QUERY_MAX_BYTES,
@@ -29,6 +24,7 @@ import {
   writeOwner,
   writeRect,
 } from "./values";
+import { equalBytes } from "../values";
 
 export type PresentationArtifactQuery =
   | Readonly<{

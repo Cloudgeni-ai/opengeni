@@ -207,7 +207,7 @@ function canonicalBase64(value: string, length: number, label: string): Buffer {
   return decoded;
 }
 
-function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown): string {
   return JSON.stringify(canonicalValue(value));
 }
 

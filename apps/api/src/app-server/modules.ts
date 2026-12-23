@@ -1,20 +1,16 @@
 import { type AppServerManifest, appServerObjectKey } from "@opengeni/contracts";
 import type { ObjectStorageDependency } from "@opengeni/core";
 import { retryWhileMissing } from "@opengeni/storage";
-import { createHash } from "node:crypto";
 import { AppServerError } from "./context";
+import { hexDigest } from "../digests";
 
 export type Storage = NonNullable<ObjectStorageDependency>;
-
-export function sha256(value: string | Uint8Array): string {
-  return createHash("sha256").update(value).digest("hex");
-}
 
 /** The digest that names one version's code: main, files, egress, secrets and tools. */
 export function appServerDigest(
   manifest: Omit<AppServerManifest, "digest" | "toolResults">,
 ): string {
-  return sha256(
+  return hexDigest(
     JSON.stringify([
       manifest.main,
       manifest.files.map((file) => [file.path, file.sha256]),
@@ -47,7 +43,7 @@ export async function loadModules(
         const object = await retryWhileMissing(() => storage.getObjectBytes(key));
         if (!object)
           throw new AppServerError("unavailable", "The app's server code can't be read right now");
-        if (sha256(object.bytes) !== file.sha256)
+        if (hexDigest(object.bytes) !== file.sha256)
           throw new AppServerError(
             "unavailable",
             "The app's server code doesn't match what was published",

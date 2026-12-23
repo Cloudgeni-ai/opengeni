@@ -1,6 +1,5 @@
-import { assertOrganizationIntegrationAllowed, stableJson } from "@opengeni/contracts";
+import { assertOrganizationIntegrationAllowed } from "@opengeni/contracts";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { createHash } from "node:crypto";
 import * as schema from "../schema";
 import { apiIntegrationRequiredApprovals } from "../api-integration-approvals";
 import {
@@ -25,18 +24,14 @@ import {
   resetChangedApiToolPreferences,
 } from "./facet-migration";
 import { installedFacetRows } from "./installed";
-import {
-  normalizedStrings,
-  objectValue,
-  storedRevision,
-  stringArray,
-  stringValue,
-} from "./stored-revision";
+import { normalizedStrings, storedRevision, stringArray } from "./stored-revision";
 import {
   ApiIntegrationConnectionReferenceError,
   type InstallApiIntegrationInput,
   type InstalledApiIntegration,
 } from "./types";
+import { hexDigest } from "../digests";
+import { recordOrEmpty, nonEmptyText, stableJson } from "@opengeni/contracts/values";
 
 export async function installApiIntegration(
   db: Database,
@@ -145,7 +140,7 @@ async function installApiIntegrationInScope(
           contentSha256: input.revision.contentSha256,
           toolCount: input.revision.tools.length,
         };
-        const manifestDigest = sha256(stableJson(manifest));
+        const manifestDigest = hexDigest(stableJson(manifest));
         let [pluginVersion] = await tx
           .select()
           .from(schema.capabilityPluginVersions)
@@ -716,8 +711,8 @@ function assertConnectionKindMatchesAuth(
   authScheme: Record<string, unknown> | undefined,
   connectionKind: string,
 ): void {
-  const auth = objectValue(authScheme);
-  const authKind = stringValue(auth.kind);
+  const auth = recordOrEmpty(authScheme);
+  const authKind = nonEmptyText(auth.kind);
   if (authKind === undefined || authKind === "none") return;
   if (authKind === "oauth2") {
     if (connectionKind !== "oauth2") {
@@ -868,7 +863,7 @@ function assertInstallInput(input: InstallApiIntegrationInput): void {
   ) {
     throw new Error("API Integration providerDomain does not match baseUrl");
   }
-  const authKind = objectValue(input.authScheme).kind;
+  const authKind = recordOrEmpty(input.authScheme).kind;
   if (authKind !== undefined && authKind !== "none" && !input.connectionId) {
     throw new Error("Authenticated API Integrations require a Connection");
   }
@@ -924,8 +919,4 @@ function isApiIntegrationPermissionReduction(
           requiredAfter.includes(tool)),
     )
   );
-}
-
-function sha256(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
 }

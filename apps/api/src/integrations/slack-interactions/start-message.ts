@@ -23,7 +23,6 @@ import {
   renderSlackAgentStartLine,
   slackAgentHintLine,
 } from "../slack-agents";
-import { escapeSlackMrkdwn } from "../slack-app-home";
 import { type OpenGeniSlackBotClient } from "../slack-bot/client";
 import { SlackBotProviderError } from "../slack-bot/api";
 import { type SlackMessageBlock } from "../slack-bot/messages";
@@ -39,11 +38,12 @@ import {
   SLACK_ACTION_TTL_MS,
   SLACK_INTERACTION_BOT_SUBJECT_ID,
   boundedOutput,
-  deterministicUuid,
   isDirectMessageShortcut,
   slackChannelIsDirectMessage,
   slackRouteKey,
 } from "./text";
+import { escapeXmlText } from "@opengeni/contracts/values";
+import { deterministicUuid } from "../../digests";
 
 /**
  * Say where the work went, quietly.
@@ -172,7 +172,7 @@ export function renderSlackStartMessageLine(input: {
   origin: SlackStartMessageOrigin;
 }): string {
   const where = input.routedWorkspaceLabel
-    ? ` in *${escapeSlackMrkdwn(input.routedWorkspaceLabel)}*`
+    ? ` in *${escapeXmlText(input.routedWorkspaceLabel)}*`
     : "";
   switch (input.origin.kind) {
     case "private_dm_message":

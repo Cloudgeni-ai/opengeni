@@ -11,8 +11,8 @@ import {
   SessionGoalRootConstraintsWrite,
   SessionGoalSuccessCriteriaWrite,
   SessionGoalTextWrite,
-  sessionGoalUtf8Bytes,
 } from "./goal-values";
+import { utf8ByteLength } from "../values";
 
 export const SessionGoalPausedReason = /* @__PURE__ */ defineSchema(() =>
   z.enum([
@@ -210,16 +210,16 @@ export function goalContinuationFailedRationale(
   const sentence = (envelope >= 0 ? raw.slice(0, envelope) : raw).trim();
   if (!sentence) return GOAL_CONTINUATION_FAILED_RATIONALE;
   const copy = `${sentence[0]!.toUpperCase()}${sentence.slice(1)}${/[.!?…]$/.test(sentence) ? "" : "."}`;
-  const suffixBytes = sessionGoalUtf8Bytes(GOAL_CONTINUATION_FAILED_SUFFIX);
-  if (sessionGoalUtf8Bytes(copy) + suffixBytes <= SESSION_GOAL_RATIONALE_MAX_BYTES) {
+  const suffixBytes = utf8ByteLength(GOAL_CONTINUATION_FAILED_SUFFIX);
+  if (utf8ByteLength(copy) + suffixBytes <= SESSION_GOAL_RATIONALE_MAX_BYTES) {
     return `${copy}${GOAL_CONTINUATION_FAILED_SUFFIX}`;
   }
   // One pass: keep whole code points up to the budget left for the ellipsis.
-  const budget = SESSION_GOAL_RATIONALE_MAX_BYTES - sessionGoalUtf8Bytes("…") - suffixBytes;
+  const budget = SESSION_GOAL_RATIONALE_MAX_BYTES - utf8ByteLength("…") - suffixBytes;
   let bounded = "";
   let bytes = 0;
   for (const point of copy) {
-    const size = sessionGoalUtf8Bytes(point);
+    const size = utf8ByteLength(point);
     if (bytes + size > budget) break;
     bounded += point;
     bytes += size;

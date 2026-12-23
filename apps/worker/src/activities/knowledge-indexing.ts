@@ -50,8 +50,8 @@ import {
   type KnowledgeIndexPassEnd,
 } from "../observability-metrics/knowledge-index";
 import { withActivityLivenessHeartbeat, type ActivityLivenessOptions } from "./activity-liveness";
-import { currentActivityContext } from "./streaming";
 import type { ControlActivityServices } from "./types";
+import { currentActivityContext } from "./activity-context";
 
 /** The configured monthly indexed-chunk limit, not a provider failure. */
 export class KnowledgeIndexUsageLimitError extends Error {

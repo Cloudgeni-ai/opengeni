@@ -3,6 +3,7 @@ import {
   backgroundCommandWakeSender,
   captureConnectedCommandOutput,
   directRequestInternalJobCustody,
+  routingEnabled,
 } from "@opengeni/core";
 import {
   adoptConnectedMachineSessionBackgroundCommand,
@@ -382,12 +383,4 @@ export function wrapTurnBoxWithRouting(
   });
 
   return { ...established, session: proxy };
-}
-
-/** Whether the routing proxy should wrap the turn box: the hot-swap feature is
- *  gated by the selfhosted flag (the active pointer + swap tools are only
- *  meaningful when selfhosted is enabled). With the flag off the established
- *  group box is injected unchanged — byte-for-byte today. */
-export function routingEnabled(settings: Settings): boolean {
-  return settings.sandboxSelfhostedEnabled === true;
 }

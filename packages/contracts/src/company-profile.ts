@@ -9,6 +9,7 @@ import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 import { HumanInputQuestion } from "./sessions/human-input";
+import { normalizeStableKey } from "./values";
 
 export const COMPANY_PROFILE_SCALAR_MAX_CHARS = 2_048;
 export const COMPANY_PROFILE_ENTRY_MAX_CHARS = 1_024;
@@ -24,12 +25,8 @@ export const CompanyProfileStableKey = /* @__PURE__ */ defineSchema(() =>
 );
 export type CompanyProfileStableKey = z.infer<typeof CompanyProfileStableKey>;
 
-export function normalizeCompanyProfileStableKey(value: string): string {
-  return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, "-").replace(/-+/g, "-");
-}
-
 export const CompanyProfileStableKeyInput = /* @__PURE__ */ defineSchema(() =>
-  primitives.string.transform(normalizeCompanyProfileStableKey).pipe(CompanyProfileStableKey),
+  primitives.string.transform(normalizeStableKey).pipe(CompanyProfileStableKey),
 );
 
 export const CompanyProfileEntry = /* @__PURE__ */ defineSchema(() =>

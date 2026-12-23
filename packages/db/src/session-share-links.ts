@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withRlsContext, type Database } from "./database";
+import { timestampDate } from "./column-values";
 
 /**
  * Read-only chat share links (migration 1092). Every owner read and write runs
@@ -48,10 +49,6 @@ const COLUMNS = sql.raw(
 /** The share ids this module writes and the lane accepts: base64url, 22-64 characters. */
 export const SESSION_SHARE_ID_PATTERN = /^[A-Za-z0-9_-]{22,64}$/;
 
-function date(value: Date | string): Date {
-  return value instanceof Date ? value : new Date(value);
-}
-
 function toRecord(row: Row): SessionShareLinkRecord {
   return {
     id: row.id,
@@ -63,9 +60,9 @@ function toRecord(row: Row): SessionShareLinkRecord {
     title: row.title,
     snapshot: typeof row.snapshot === "string" ? JSON.parse(row.snapshot) : row.snapshot,
     snapshotThroughSequence: row.snapshot_through_sequence,
-    createdAt: date(row.created_at),
-    updatedAt: date(row.updated_at),
-    revokedAt: row.revoked_at === null ? null : date(row.revoked_at),
+    createdAt: timestampDate(row.created_at),
+    updatedAt: timestampDate(row.updated_at),
+    revokedAt: row.revoked_at === null ? null : timestampDate(row.revoked_at),
   };
 }
 

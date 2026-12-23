@@ -1,4 +1,4 @@
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, delay } from "@opengeni/contracts/values";
 import { InteractionDefiniteDriverError } from "@opengeni/interaction";
 import { CdpCommandTimeoutError, CdpProtocolError, CdpTransportError } from "../cdp";
 import {
@@ -24,7 +24,7 @@ import {
   HOVER_HIT_TEST_FUNCTION,
   SCROLL_POSITIONS_FUNCTION,
 } from "./hit-testing";
-import { delay, numberField } from "./limits";
+import { numberField } from "./limits";
 import { elementGone, elementUnrendered, scrollRefusal } from "./page-errors";
 import {
   SCROLL_QUIET_MS,

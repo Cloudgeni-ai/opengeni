@@ -71,6 +71,7 @@ import {
 } from "./model";
 import { ToolLogo } from "./tool-mark";
 import type { SchedulePicks } from "./use-picks";
+import { delay } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Composer chips. The chips are real SelectMenus styled as pills; the "+"
@@ -532,10 +533,6 @@ function validate(draft: ScheduleDraft): FormErrors {
   return errors;
 }
 
-function wait(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 export interface ScheduleFormProps {
   mode: "create" | "edit";
   initial: ScheduleDraft;
@@ -603,7 +600,7 @@ export function ScheduleForm({
     if (Object.keys(next).some((key) => next[key as keyof FormErrors]) || cadenceIssue) {
       return false;
     }
-    await wait(700);
+    await delay(700);
     if (saveFails) {
       throw new Error(
         create

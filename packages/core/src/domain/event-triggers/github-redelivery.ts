@@ -13,7 +13,7 @@ import {
   type GitHubWebhookExpiredDelivery,
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
-import { githubWebhookUrl } from "./github-source";
+import { githubWebhookUrl, sameUrl } from "./github-source";
 import { inboundWebhookBaseUrl } from "./webhook-url";
 
 /**
@@ -258,11 +258,6 @@ export function githubWebhookReconcileFailureAttributes(
     redelivered: error.progress.redelivered,
     durationMs: error.progress.elapsedMs,
   };
-}
-
-function sameUrl(left: string, right: string): boolean {
-  const normalize = (value: string) => value.trim().replace(/\/+$/u, "").toLowerCase();
-  return normalize(left) === normalize(right);
 }
 
 /** GitHub refused a request outright: a 4xx other than a timeout or rate limit. */

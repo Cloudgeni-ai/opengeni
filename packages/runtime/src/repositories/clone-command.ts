@@ -14,13 +14,13 @@ import { GIT_GLOBAL_CONFIG_FUNCTION_LINES } from "../git/global-config";
 import { sandboxGitProvisioningGuardLines } from "../git/provisioning-guard";
 import { repositoryIdentityCommandLines } from "../git/repository-identity";
 import { gitShellHelperValue } from "../git/token-writer";
-import { shellQuote } from "../sandbox-setup/shell-quote";
 import { platformGitCredentialSetupLines } from "../sandbox/platform-credentials";
 import { repositoryHasExplicitGitConnection } from "./git-connection";
 import {
   RECOVERED_REPOSITORY_PREFIX,
   SKIPPED_OPTIONAL_REPOSITORY_PREFIX,
 } from "./recovered-folders";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /**
  * Wall-clock bound for one automatically attached (optional) repository clone,

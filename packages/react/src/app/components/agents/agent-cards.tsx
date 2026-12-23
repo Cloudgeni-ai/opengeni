@@ -14,6 +14,7 @@ import { StatusBadge, type StatusBadgeProps } from "../../../ui/status-badge";
 import { agentAvatar } from "../../lib/agent-avatar";
 import { cn } from "../../lib/utils";
 import { SessionAvatar } from "../session/session-avatar";
+import { lowerFirst } from "@opengeni/contracts/values";
 
 export const AGENT_CARD_CLASS =
   "group flex w-full min-w-0 cursor-pointer flex-col gap-3 rounded-[14px] border border-og-border bg-og-surface-1 p-4 text-left no-underline shadow-og-tw-xs transition-[background-color,border-color,box-shadow] duration-[120ms] hover:border-og-border-strong hover:shadow-og-tw-sm focus-visible:ring-2 focus-visible:ring-og-accent/50 focus-visible:outline-hidden";
@@ -44,11 +45,6 @@ export function AgentCardGrid({
       {children}
     </ul>
   );
-}
-
-/** Lowercases the first letter, for "Suggested: every Monday at 09:00". */
-function lowerFirst(text: string): string {
-  return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
 /**

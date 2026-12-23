@@ -22,6 +22,8 @@ import {
 import type { MCPServer } from "@openai/agents";
 import { encodeQueryPath } from "./dataverse-web-api-mcp";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
+import { recordList, stringOrEmpty, decodedUriComponent } from "@opengeni/contracts/values";
+import { withoutODataMetadata } from "./odata-rows";
 
 /**
  * Dynamics 365 Business Central through the environment's API (v2.0). A
@@ -386,7 +388,7 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
           { method: "POST", path: `${prefix}/${entity}`, body: recordArg(args.record) },
           signal,
         );
-        return { record: withoutEmpty(tidy(payload)) };
+        return { record: withoutEmpty(withoutODataMetadata(payload)) };
       }
       case "business_central_update_record": {
         const prefix = await this.companyPath(toolName, args.company, signal);
@@ -402,7 +404,7 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
           },
           signal,
         );
-        return { record: withoutEmpty(tidy(payload)) };
+        return { record: withoutEmpty(withoutODataMetadata(payload)) };
       }
       case "business_central_delete_record": {
         const prefix = await this.companyPath(toolName, args.company, signal);
@@ -438,10 +440,10 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
       { method: "GET", path: "companies?$select=id,name,displayName" },
       signal,
     ).then((payload) =>
-      arrayOf(payload.value).map((entry) => ({
-        id: stringOf(entry.id),
-        name: stringOf(entry.name),
-        displayName: stringOf(entry.displayName) || null,
+      recordList(payload.value).map((entry) => ({
+        id: stringOrEmpty(entry.id),
+        name: stringOrEmpty(entry.name),
+        displayName: stringOrEmpty(entry.displayName) || null,
       })),
     );
     try {
@@ -491,7 +493,7 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
       path = path.slice(this.base.length);
     }
     path = path.replace(/^\/+/u, "");
-    const resource = decodeUriComponentSafe(path.split("?")[0]!);
+    const resource = decodedUriComponent(path.split("?")[0]!);
     if (
       !/^[A-Za-z_]/u.test(path) ||
       /(^|[/\\])\.\.?([/\\]|$)/u.test(resource) ||
@@ -508,13 +510,13 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
   }
 
   private page(payload: Record<string, unknown>): Record<string, unknown> {
-    if (!Array.isArray(payload.value)) return { record: tidy(payload) };
-    const nextLink = stringOf(payload["@odata.nextLink"]);
+    if (!Array.isArray(payload.value)) return { record: withoutODataMetadata(payload) };
+    const nextLink = stringOrEmpty(payload["@odata.nextLink"]);
     const count = payload["@odata.count"];
     return {
       rows: payload.value.map((row) =>
         row && typeof row === "object" && !Array.isArray(row)
-          ? tidy(row as Record<string, unknown>)
+          ? withoutODataMetadata(row as Record<string, unknown>)
           : row,
       ),
       ...(typeof count === "number" && count >= 0 ? { count } : {}),
@@ -594,7 +596,7 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
       toolName,
       { method: "GET", path: "$metadata", text: true },
       signal,
-    ).then((payload) => parseMetadata(stringOf(payload.text)));
+    ).then((payload) => parseMetadata(stringOrEmpty(payload.text)));
     try {
       return await this.model;
     } catch (error) {
@@ -865,24 +867,6 @@ function unknownOutcome(): BusinessCentralMutationOutcomeUnknownError {
   );
 }
 
-/** Drops OData bookkeeping. */
-function tidy(row: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(row)) {
-    if (key === "@odata.context" || key === "@odata.etag") continue;
-    out[key] = Array.isArray(value)
-      ? value.map((item) =>
-          item && typeof item === "object" && !Array.isArray(item)
-            ? tidy(item as Record<string, unknown>)
-            : item,
-        )
-      : value && typeof value === "object"
-        ? tidy(value as Record<string, unknown>)
-        : value;
-  }
-  return out;
-}
-
 /**
  * A written record returns every field; empty ones (blank text, the empty
  * GUID, the empty date) only add noise.
@@ -897,27 +881,6 @@ function withoutEmpty(row: Record<string, unknown>): Record<string, unknown> {
         value !== "0001-01-01",
     ),
   );
-}
-
-function decodeUriComponentSafe(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-function arrayOf(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter(
-        (item): item is Record<string, unknown> =>
-          Boolean(item) && typeof item === "object" && !Array.isArray(item),
-      )
-    : [];
-}
-
-function stringOf(value: unknown): string {
-  return typeof value === "string" ? value : "";
 }
 
 function requiredString(value: unknown, field: string): string {

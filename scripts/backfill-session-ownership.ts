@@ -37,11 +37,7 @@ import {
   createDb,
   type DbClient,
 } from "@opengeni/db";
-
-function argument(name: string): string | null {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? (process.argv[index + 1] ?? null) : null;
-}
+import { argument } from "./lib/arguments";
 
 function flag(name: string): boolean {
   return process.argv.includes(name);

@@ -89,11 +89,11 @@ import { acknowledgeSlackSession, slackStartMessageLineForAgentEntry } from "./s
 import {
   type PreparedSlackReactionTask,
   SLACK_INTERACTION_BOT_SUBJECT_ID,
-  deterministicUuid,
   isDirectMessageShortcut,
   slackChannelIsDirectMessage,
   withCatalogSettings,
 } from "./text";
+import { deterministicUuid } from "../../digests";
 
 export async function processSlackInboxEntry(
   deps: ApiRouteDeps,

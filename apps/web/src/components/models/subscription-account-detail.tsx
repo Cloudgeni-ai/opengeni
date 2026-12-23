@@ -43,6 +43,7 @@ import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { OwnWhereItWorksSection } from "@opengeni/react/app/components/own-where-it-works";
 import { subscriptionSignInAge } from "./subscription-sign-in-age";
+import { ManagedNote } from "./managed-note";
 
 export type SubscriptionAccountPlaces = {
   scopeName: string;
@@ -473,8 +474,4 @@ function SubscriptionAccountDetail<Account extends AccountSummary>({
       ) : null}
     </DetailPage>
   );
-}
-
-function ManagedNote({ children }: { children: ReactNode }) {
-  return <p className="m-0 pt-2 pb-6 text-sm leading-5 text-fg-muted">{children}</p>;
 }

@@ -43,6 +43,7 @@ export const API_SOURCE_FILES = [
   "apps/api/src/http/session-list-hints.ts",
   "apps/api/src/http/settled-in-order.ts",
   "apps/api/src/http/sse.ts",
+  "apps/api/src/http/timing-safe-text.ts",
   "apps/api/src/http/union-issues.ts",
   "apps/api/src/http/unmatched-route.ts",
   "apps/api/src/http/user-content.ts",

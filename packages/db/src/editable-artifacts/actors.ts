@@ -3,7 +3,6 @@ import { type Database, rawRows } from "../database";
 import { corrupt } from "./errors";
 import {
   assertExactKeys,
-  isPlainRecord,
   safeInteger,
   validateBoundedText,
   validateIdentity,
@@ -16,6 +15,7 @@ import type {
   PersistedEditableArtifactCausalFrontier,
   PersistedEditableArtifactScope,
 } from "./types";
+import { isPlainRecord } from "@opengeni/contracts/values";
 
 type ParsedActor =
   | { kind: "human"; subjectId: string; key: string }

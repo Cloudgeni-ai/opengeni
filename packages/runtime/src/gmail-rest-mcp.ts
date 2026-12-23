@@ -44,7 +44,6 @@ import {
   GmailRestProviderError,
   gmailProviderError,
   gmailProviderReason,
-  gmailRetryAfter,
   safeErrorMessage,
   safeIdentity,
   safeProviderTransportMessage,
@@ -67,7 +66,6 @@ import {
   attachmentMetadata,
   buildDraftMime,
   safeFileName,
-  sha256,
 } from "./gmail-rest-mcp/mime";
 import { addPagination, boundedMap, headersRecord } from "./gmail-rest-mcp/requests";
 import {
@@ -91,6 +89,8 @@ import { gmailToolAvailableOnDeployment, gmailToolSupportsScopes } from "./gmail
 import { NANGO_PROXY_TRANSPORTS, sendWithCredential } from "./nango-transport";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 import { GMAIL_UPDATE_DRAFT_READ } from "./tool-review-known-reads";
+import { hexDigest } from "./digests";
+import { retryAfterMilliseconds } from "./retry-after";
 
 export { gmailToolAvailableOnDeployment, gmailToolSupportsScopes } from "./gmail-rest-tools";
 export {
@@ -247,7 +247,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
           subject: clean(parsed.subject ?? ""),
           textBody: clean(parsed.text ?? ""),
           htmlBody: clean(parsed.html ?? ""),
-          contentSha256: sha256(raw),
+          contentSha256: hexDigest(raw),
           attachments: parsed.attachments.map((attachment) => ({
             name: clean(attachment.filename ?? "(Unnamed attachment)"),
             mediaType: attachment.mimeType,
@@ -891,7 +891,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         id: draft.id ?? draftId,
         draftId: draft.id ?? draftId,
         messageId: draft.message?.id ?? null,
-        contentSha256: sha256(raw),
+        contentSha256: hexDigest(raw),
       };
     }
     if (tool === "delete_draft") {
@@ -928,7 +928,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         draftId: draft.id ?? id,
         id: draft.id ?? id,
         messageId: draft.message?.id ?? null,
-        contentSha256: sha256(mime),
+        contentSha256: hexDigest(mime),
       };
     }
     if (["get_label", "create_label", "update_label", "delete_label"].includes(tool)) {
@@ -1149,10 +1149,10 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
           destinationUrl = `${GMAIL_REST_API_BASE}/messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId!)}`;
           filename = safeFileName(
             optionalString(args.fileName, "fileName", 1024) ??
-              `attachment-${sha256(Buffer.from(attachmentId!)).slice(0, 24)}.bin`,
+              `attachment-${hexDigest(Buffer.from(attachmentId!)).slice(0, 24)}.bin`,
           );
           mediaType = "application/octet-stream";
-          identity = `message:${id}:attachment:${sha256(Buffer.from(attachmentId!))}`;
+          identity = `message:${id}:attachment:${hexDigest(Buffer.from(attachmentId!))}`;
         } else {
           const message = await this.request<GmailMessage>(
             tool,
@@ -1310,7 +1310,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
   ): Promise<Uint8Array> {
     const reference = this.fileInputReference(value);
     const bytes = await this.options.readGmailFile!({ ...reference, maxBytes });
-    if (bytes.byteLength > maxBytes || sha256(bytes) !== reference.sha256)
+    if (bytes.byteLength > maxBytes || hexDigest(bytes) !== reference.sha256)
       throw new GmailRestInputError("Gmail file bytes changed or exceed the input size limit");
     return bytes;
   }
@@ -1606,7 +1606,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         gmailProviderError(response.status, payload),
         response.status,
         gmailProviderReason(payload),
-        gmailRetryAfter(response.headers.get("retry-after")),
+        retryAfterMilliseconds(response.headers.get("retry-after")),
       );
     }
     return payload as T;

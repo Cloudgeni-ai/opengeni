@@ -24,6 +24,7 @@ import { SkillFile } from "./skills";
 import { readSkillMetadata } from "./skill-metadata";
 import { SKILL_MAX_FILES, validateSkillTextFiles } from "./skill-files";
 import { ToolGatewayIdentity } from "./tool-catalog";
+import { recordOrNull } from "./values";
 
 /**
  * An app package: one JSON file that carries an app (a Site) to another
@@ -527,12 +528,6 @@ export type AppPackageStatus = {
 
 export type ListAppPackageStatusResponse = { apps: AppPackageStatus[] };
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function issue(error: z.ZodError): string {
   return error.issues
     .slice(0, 2)
@@ -541,7 +536,7 @@ function issue(error: z.ZodError): string {
 }
 
 function itemName(value: unknown, fallback: string): string {
-  const name = record(value)?.name;
+  const name = recordOrNull(value)?.name;
   return typeof name === "string" && name.length > 0 ? name.slice(0, 128) : fallback;
 }
 
@@ -553,7 +548,7 @@ function itemName(value: unknown, fallback: string): string {
  * package at all.
  */
 export function parseAppPackage(value: unknown): ParsedAppPackage {
-  const root = record(value);
+  const root = recordOrNull(value);
   if (!root || root.format !== APP_PACKAGE_FORMAT)
     throw new AppPackageFormatError(
       `This isn't an app package (format must be "${APP_PACKAGE_FORMAT}")`,
@@ -570,7 +565,7 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
       part: "package",
       reason: `Made by a newer Opengeni (package version ${version}); parts this version doesn't know were ignored`,
     });
-  const app = record(root.app);
+  const app = recordOrNull(root.app);
   const html = WorkspaceArtifactHtml.safeParse(app?.html);
   if (!app || !html.success) throw new AppPackageFormatError("This app package has no app HTML");
   const title =
@@ -654,14 +649,14 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
       problems.push({ part: "tools", reason: "Repeated or extra tools were left out" });
   }
 
-  const data = record(root.data);
+  const data = recordOrNull(root.data);
   const collections = list(
     data?.collections,
     AppPackageCollection,
     "collection",
     "data.collections",
   );
-  const sql = record(root.sql);
+  const sql = recordOrNull(root.sql);
   const migrations = list(sql?.migrations, AppPackageMigration, "migration", "sql.migrations");
   const queries = list(sql?.queries, AppPackageQuery, "query", "sql.queries");
   const sqlAudience = SiteDataAudience.safeParse(sql?.audience);
@@ -730,11 +725,11 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
   }
 
   let demoData: AppPackage["demoData"];
-  const demo = record(root.demoData);
+  const demo = recordOrNull(root.demoData);
   if (demo) {
     const records: Record<string, AppPackageDemoRecord[]> = {};
     const sqlRows: Record<string, AppPackageSqlRow[]> = {};
-    for (const [name, raw] of Object.entries(record(demo.records) ?? {})) {
+    for (const [name, raw] of Object.entries(recordOrNull(demo.records) ?? {})) {
       const parsed = z
         .array(AppPackageDemoRecord)
         .max(APP_PACKAGE_DEMO_RECORDS_PER_COLLECTION)
@@ -747,7 +742,7 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
           reason: parsed.success ? "Invalid collection name" : `Invalid (${issue(parsed.error)})`,
         });
     }
-    for (const [name, raw] of Object.entries(record(demo.sqlRows) ?? {})) {
+    for (const [name, raw] of Object.entries(recordOrNull(demo.sqlRows) ?? {})) {
       const parsed = z.array(AppPackageSqlRow).max(APP_PACKAGE_DEMO_ROWS_PER_TABLE).safeParse(raw);
       if (parsed.success && SITE_SQL_IDENTIFIER.test(name)) sqlRows[name] = parsed.data;
       else

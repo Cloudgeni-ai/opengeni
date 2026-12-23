@@ -6,7 +6,6 @@ import {
   EDITABLE_ARTIFACT_BINARY_CHECKSUM_BYTES,
   EDITABLE_ARTIFACT_BINARY_HEADER_BYTES,
   decodeCountedEnvelope,
-  equalBytes,
   fnv1a64,
   strictUtf8,
 } from "./editable-artifact-binary";
@@ -23,6 +22,7 @@ import {
 } from "./editable-artifacts";
 import { editableArtifactCodecFor } from "./editable-artifact-codec-registry";
 import { EDITABLE_ARTIFACT_SERIALIZED_COMMIT_VERSION } from "./editable-artifact-versions";
+import { equalBytes } from "./values";
 
 export { EDITABLE_ARTIFACT_SERIALIZED_COMMIT_VERSION } from "./editable-artifact-versions";
 export const EDITABLE_ARTIFACT_SERIALIZED_COMMIT_MAX_BYTES = 8 * 1024 * 1024;

@@ -10,8 +10,9 @@ import {
   pptxXmlChildren,
   pptxXmlDescendants,
   pptxXmlText,
+  pptxXmlSecurity,
 } from "../presentation-pptx-xml";
-import { type ImportContext, addUnsupported, pptxSecurity } from "./context";
+import { type ImportContext, addUnsupported } from "./context";
 import { readXml } from "./package";
 import { parseFill } from "./theme";
 import {
@@ -143,14 +144,18 @@ function parseChartNumbers(
       const raw = pptxXmlText(pptxXmlChild(point, "v"));
       const value = Number(raw);
       if (!Number.isFinite(value)) {
-        throw pptxSecurity("Chart cache contains a non-finite number", "invalid-package", partName);
+        throw pptxXmlSecurity(
+          "Chart cache contains a non-finite number",
+          "invalid-package",
+          partName,
+        );
       }
       return { index, value };
     })
     .sort((left, right) => left.index - right.index);
   context.chartPoints += points.length;
   if (context.chartPoints > context.limits.chartPoints) {
-    throw pptxSecurity("PPTX exceeds its chart point limit", "limit-exceeded", partName);
+    throw pptxXmlSecurity("PPTX exceeds its chart point limit", "limit-exceeded", partName);
   }
   return points.map((point) => point.value);
 }

@@ -209,7 +209,7 @@ export type SessionEventMcpPage = {
   maxBytes: number;
 };
 
-function prettyJsonBytes(value: unknown): number {
+export function prettyJsonBytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value, null, 2), "utf8");
 }
 
@@ -352,7 +352,7 @@ function modelStringProjection(
   };
 }
 
-function utf8Prefix(value: string, maxBytes: number): string {
+export function utf8Prefix(value: string, maxBytes: number): string {
   let index = 0;
   let bytes = 0;
   while (index < value.length) {

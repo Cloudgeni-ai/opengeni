@@ -6,12 +6,13 @@ import {
   pptxXmlChildren,
   pptxXmlDescendants,
   pptxXmlText,
+  pptxXmlSecurity,
 } from "../presentation-pptx-xml";
 import {
   MAX_PRESENTATION_TABLE_COLUMNS,
   MAX_PRESENTATION_TABLE_ROWS,
 } from "../presentation-table-limits";
-import { type ImportContext, type Transform, addUnsupported, pptxSecurity } from "./context";
+import { type ImportContext, type Transform, addUnsupported } from "./context";
 import { nonVisualName, parseFramePosition } from "./geometry";
 import { parseTextBody } from "./text";
 import { parseFill } from "./theme";
@@ -30,7 +31,7 @@ export function parseTable(
   transform: Transform,
 ): PresentationTableConfig {
   const table = pptxXmlDescendants(frame, "tbl")[0];
-  if (!table) throw pptxSecurity("Table frame lacks table data", "invalid-package", partName);
+  if (!table) throw pptxXmlSecurity("Table frame lacks table data", "invalid-package", partName);
   const grid = requiredChild(table, "tblGrid", partName);
   const gridColumns = pptxXmlChildren(grid);
   const rowElements = pptxXmlChildren(table).filter((child) => child.localName === "tr");
@@ -42,13 +43,13 @@ export function parseTable(
     gridColumns.length > MAX_PRESENTATION_TABLE_COLUMNS ||
     rowElements.length * gridColumns.length > context.limits.xmlNodes
   ) {
-    throw pptxSecurity("Presentation table exceeds its size limit", "limit-exceeded", partName);
+    throw pptxXmlSecurity("Presentation table exceeds its size limit", "limit-exceeded", partName);
   }
   const columnWidths = gridColumns.map((column) =>
     positiveEmu(requiredAttribute(column, "w", partName), partName),
   );
   if (columnWidths.length === 0) {
-    throw pptxSecurity("Presentation table has no columns", "invalid-package", partName);
+    throw pptxXmlSecurity("Presentation table has no columns", "invalid-package", partName);
   }
   const rows: PresentationTableCellInput[][] = [];
   const rowHeights: number[] = [];
@@ -67,7 +68,11 @@ export function parseTable(
       (child) => child.localName === "tc",
     )) {
       if (column >= columnWidths.length) {
-        throw pptxSecurity("Presentation table row exceeds its grid", "invalid-package", partName);
+        throw pptxXmlSecurity(
+          "Presentation table row exceeds its grid",
+          "invalid-package",
+          partName,
+        );
       }
       const properties = pptxXmlChild(cellElement, "tcPr");
       const horizontalMerge =
@@ -78,7 +83,7 @@ export function parseTable(
         // Covered continuation slots are represented as null. The anchor's span
         // attributes carry semantic occupancy.
         if (occupied[rowIndex]![column] === 0) {
-          throw pptxSecurity(
+          throw pptxXmlSecurity(
             "Presentation table merge continuation has no spanning anchor",
             "invalid-package",
             partName,
@@ -88,7 +93,7 @@ export function parseTable(
         continue;
       }
       if (occupied[rowIndex]![column] !== 0) {
-        throw pptxSecurity("Presentation table spans overlap", "invalid-package", partName);
+        throw pptxXmlSecurity("Presentation table spans overlap", "invalid-package", partName);
       }
       const colSpan =
         optionalPositiveInteger(
@@ -101,7 +106,7 @@ export function parseTable(
           partName,
         ) ?? 1;
       if (column + colSpan > columnWidths.length || rowIndex + rowSpan > rowElements.length) {
-        throw pptxSecurity(
+        throw pptxXmlSecurity(
           "Presentation table cell span exceeds its grid",
           "invalid-package",
           partName,
@@ -119,7 +124,7 @@ export function parseTable(
         for (let occupiedColumn = column; occupiedColumn < column + colSpan; occupiedColumn += 1) {
           if (occupiedRow === rowIndex && occupiedColumn === column) continue;
           if (occupied[occupiedRow]![occupiedColumn] !== 0) {
-            throw pptxSecurity("Presentation table spans overlap", "invalid-package", partName);
+            throw pptxXmlSecurity("Presentation table spans overlap", "invalid-package", partName);
           }
           occupied[occupiedRow]![occupiedColumn] = 1;
         }
@@ -130,7 +135,7 @@ export function parseTable(
       column += 1;
     }
     if (column !== columnWidths.length) {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "Presentation table row does not cover its grid",
         "invalid-package",
         partName,
@@ -141,7 +146,7 @@ export function parseTable(
   for (let row = 0; row < rows.length; row += 1) {
     for (let column = 0; column < columnWidths.length; column += 1) {
       if (rows[row]![column] === null && occupied[row]![column] === 0) {
-        throw pptxSecurity(
+        throw pptxXmlSecurity(
           "Presentation table has an uncovered grid slot",
           "invalid-package",
           partName,

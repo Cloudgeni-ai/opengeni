@@ -7,6 +7,7 @@ import { dbSql, getAttemptToolCatalog, withWorkspaceRls } from "@opengeni/db";
 import { apiRequest, listAllSessionEvents, type DriveOutcome } from "./session";
 import type { EvalStack, EvalWorkspace } from "./stack";
 import type { SessionObservation, ToolCallRecord, UsageTotals } from "./types";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 /** `orders__search_documents` / `mcp_x__tool` → `search_documents`. */
 export function normalizeToolName(name: string): string {
@@ -24,12 +25,6 @@ function parseArguments(raw: unknown): unknown {
   } catch {
     return raw;
   }
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }
 
 function numberField(payload: Record<string, unknown>, key: string): number {
@@ -58,10 +53,10 @@ export function observeEvents(
   let humanInputRequests = 0;
   for (const event of events) {
     eventTypes[event.type] = (eventTypes[event.type] ?? 0) + 1;
-    const payload = record(event.payload);
+    const payload = recordOrEmpty(event.payload);
     switch (event.type) {
       case "agent.toolCall.created": {
-        const raw = record(payload.raw);
+        const raw = recordOrEmpty(payload.raw);
         const existing = typeof payload.id === "string" ? byId.get(payload.id) : undefined;
         const rawName =
           (typeof payload.name === "string" && payload.name) ||

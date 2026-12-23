@@ -5,9 +5,9 @@ import {
   ArtifactBinaryWriter,
   decodeCountedEnvelope,
   encodeCountedEnvelope,
-  equalBytes,
   strictUtf8,
 } from "./editable-artifact-binary";
+import { equalBytes } from "./values";
 
 export const DOCUMENT_ARTIFACT_COMMAND_VERSION = 1 as const;
 // The modality payload is nested inside OGATX001, whose public command budget

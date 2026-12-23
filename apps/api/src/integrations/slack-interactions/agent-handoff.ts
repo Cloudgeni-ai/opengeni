@@ -44,10 +44,10 @@ import { openSlackAgentAskerPerson, openSlackAgentPersonRefusalText } from "./ro
 import {
   SLACK_INTERACTION_BOT_SUBJECT_ID,
   boundedOutput,
-  deterministicUuid,
   slackChannelIsDirectMessage,
   slackRouteKey,
 } from "./text";
+import { deterministicUuid } from "../../digests";
 
 /**
  * A repeated hand-off of the same message posts the same refusal again under

@@ -29,7 +29,7 @@
 import type { Tool } from "@openai/agents";
 import { isRecord } from "@opengeni/contracts/values";
 import { runInEventLoopSlices, trackEventLoopStep } from "@opengeni/observability";
-import { withLenientPatchFraming } from "./apply-patch-add-file";
+import { withLenientPatchFraming, isFileOperationHeader } from "./apply-patch-add-file";
 
 type FunctionTool = Extract<Tool<unknown>, { type: "function" }>;
 
@@ -45,10 +45,6 @@ export type RobustPatchOperation =
   | { type: "create_file"; path: string; diff: string }
   | { type: "update_file"; path: string; diff: string; moveTo?: string }
   | { type: "delete_file"; path: string };
-
-function isFileOperationHeader(line: string): boolean {
-  return line.startsWith(ADD_FILE) || line.startsWith(DELETE_FILE) || line.startsWith(UPDATE_FILE);
-}
 
 function headerPath(line: string, prefix: string): string | null {
   const path = line.slice(prefix.length).trim();

@@ -16,7 +16,7 @@ const WORKSPACE_STATE_EXPORT_OMISSIONS = [
   "session_messages_and_tool_outputs",
 ] as const;
 
-function canonicalize(value: unknown): unknown {
+export function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize);
   if (value === null || typeof value !== "object") return value;
   return Object.fromEntries(

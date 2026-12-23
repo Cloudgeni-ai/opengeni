@@ -84,7 +84,7 @@ import {
   siteQueueView,
 } from "../../site-publishing/session-views";
 import type { SiteRuntimeViewer } from "../../site-publishing/viewer";
-import { type RuntimeRequest, invalid, parseJson, unsupported } from "./requests";
+import { type RuntimeRequest, parseJson, unsupported, invalidSiteRequest } from "./requests";
 import type { SiteViewerAccess } from "./viewer-access";
 
 /** Conversations a viewer's list shows. */
@@ -791,9 +791,9 @@ export function createSiteSessionOperations(deps: ApiRouteDeps, access: SiteView
       >,
     ) => {
       if (draft.text.length > MESSAGE_MAX_CHARS)
-        throw invalid(`A message is at most ${MESSAGE_MAX_CHARS} characters`);
+        throw invalidSiteRequest(`A message is at most ${MESSAGE_MAX_CHARS} characters`);
       if (draft.resources.length > 0 || (draft.annotations?.length ?? 0) > 0)
-        throw invalid("Messages on a published app are text only");
+        throw invalidSiteRequest("Messages on a published app are text only");
       const conversationModel = async () => {
         const current = await send("GET", target);
         const session = current.ok
@@ -804,7 +804,7 @@ export function createSiteSessionOperations(deps: ApiRouteDeps, access: SiteView
       // Without a model the draft follows the conversation's own settings,
       // which are always allowed; only the billing rule still applies.
       const model = draft.model ?? (await conversationModel());
-      if (model === null) throw invalid("This conversation is not available");
+      if (model === null) throw invalidSiteRequest("This conversation is not available");
       const allowed = new Set((await siteViewerModels(host, viewer, limits)).allowed);
       // People outside the workspace never use a subscription-billed model.
       if (viewer.kind !== "member" && isSubscriptionBilledModel([], model))
@@ -914,7 +914,7 @@ export function createSiteSessionOperations(deps: ApiRouteDeps, access: SiteView
           submit.connectionAccounts.length > 0 ||
           submit.personalResourceAttachment !== undefined
         )
-          throw invalid("Messages on a published app are text only");
+          throw invalidSiteRequest("Messages on a published app are text only");
         const draft = await siteDraft(submit);
         await admitAgentWork(true);
         return await forwardView(

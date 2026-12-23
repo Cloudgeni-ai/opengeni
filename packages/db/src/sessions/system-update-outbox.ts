@@ -7,7 +7,6 @@ import {
   SubscriptionPersonalAuthorityV2,
   type SystemUpdateClassification,
   XaiProviderAccountAuthoritySnapshotV1,
-  stableJson,
 } from "@opengeni/contracts";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
@@ -23,6 +22,7 @@ import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
 import { type ChildLifecycleOutboxPayload, parseChildLifecycleOutboxPayload } from "./child-outbox";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** The exact kind/payload pair of one child-lifecycle outbox row, correlated for typed re-insert. */
 export type SessionSystemUpdateOutboxKindPayload = {

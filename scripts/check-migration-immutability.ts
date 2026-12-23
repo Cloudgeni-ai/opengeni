@@ -17,6 +17,7 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { BASELINE_MIGRATIONS, SQUASHED_MIGRATIONS } from "../packages/db/src/migration-baseline";
+import { gitOutput } from "./lib/git";
 
 export const MIGRATIONS_DIR = "packages/db/drizzle";
 
@@ -42,15 +43,6 @@ export function changedShippedMigrations(
   return changes;
 }
 
-async function git(root: string, ...command: string[]) {
-  const child = Bun.spawn(["git", ...command], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  return { code: await child.exited, stdout, stderr };
-}
-
 async function main(): Promise<void> {
   const root = process.cwd();
   if (!existsSync(join(root, MIGRATIONS_DIR))) {
@@ -62,13 +54,13 @@ async function main(): Promise<void> {
       ? process.argv[baseIndex + 1]
       : (process.env.OPENGENI_MIGRATION_BASE_REF ?? "origin/main");
   if (!base) throw new Error("--base expects a git ref");
-  if ((await git(root, "rev-parse", "--verify", "--quiet", base)).code !== 0) {
+  if ((await gitOutput(root, "rev-parse", "--verify", "--quiet", base)).code !== 0) {
     if (base !== "origin/main") throw new Error(`unknown base ref ${base}`);
-    const fetched = await git(root, "fetch", "--no-tags", "--quiet", "origin", "main");
+    const fetched = await gitOutput(root, "fetch", "--no-tags", "--quiet", "origin", "main");
     if (fetched.code !== 0) throw new Error(`cannot fetch origin/main: ${fetched.stderr.trim()}`);
     base = "FETCH_HEAD";
   }
-  const diff = await git(
+  const diff = await gitOutput(
     root,
     "diff",
     "--name-status",

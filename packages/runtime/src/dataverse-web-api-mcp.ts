@@ -18,6 +18,7 @@ import {
 import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
+import { recordList, stringOrEmpty, decodedUriComponent } from "@opengeni/contracts/values";
 
 /**
  * Dataverse (Dynamics 365 Sales, Customer Service and other model-driven apps)
@@ -411,10 +412,10 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
       signal,
     );
     const needle = search?.toLowerCase();
-    const tables = arrayOf(payload.value)
+    const tables = recordList(payload.value)
       .map((entry) => ({
-        table: stringOf(entry.LogicalName),
-        entitySet: stringOf(entry.EntitySetName),
+        table: stringOrEmpty(entry.LogicalName),
+        entitySet: stringOrEmpty(entry.EntitySetName),
         name: labelOf(entry.DisplayName),
         ...(entry.IsCustomEntity === true ? { custom: true } : {}),
       }))
@@ -461,21 +462,21 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
       ]);
     const choices = new Map<string, { value: number; label: string | null }[]>();
     for (const payload of [picklists, states, statuses, multi])
-      for (const attribute of arrayOf(payload.value)) {
+      for (const attribute of recordList(payload.value)) {
         const optionSet = attribute.OptionSet as Record<string, unknown> | undefined;
         choices.set(
-          stringOf(attribute.LogicalName),
-          arrayOf(optionSet?.Options).map((option) => ({
+          stringOrEmpty(attribute.LogicalName),
+          recordList(optionSet?.Options).map((option) => ({
             value: Number(option.Value),
             label: labelOf(option.Label),
           })),
         );
       }
-    for (const attribute of arrayOf(booleans.value)) {
+    for (const attribute of recordList(booleans.value)) {
       const optionSet = attribute.OptionSet as Record<string, unknown> | undefined;
       const option = (value: unknown) => value as { Value?: unknown; Label?: unknown } | undefined;
       choices.set(
-        stringOf(attribute.LogicalName),
+        stringOrEmpty(attribute.LogicalName),
         [option(optionSet?.FalseOption), option(optionSet?.TrueOption)]
           .filter((entry) => entry !== undefined)
           .map((entry) => ({
@@ -485,19 +486,19 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
       );
     }
     const lookups = new Map<string, { table: string; bind: string }[]>();
-    for (const relationship of arrayOf(relationships.value)) {
-      const column = stringOf(relationship.ReferencingAttribute);
-      const navigation = stringOf(relationship.ReferencingEntityNavigationPropertyName);
+    for (const relationship of recordList(relationships.value)) {
+      const column = stringOrEmpty(relationship.ReferencingAttribute);
+      const navigation = stringOrEmpty(relationship.ReferencingEntityNavigationPropertyName);
       if (!column || !navigation) continue;
       lookups.set(column, [
         ...(lookups.get(column) ?? []),
-        { table: stringOf(relationship.ReferencedEntity), bind: `${navigation}@odata.bind` },
+        { table: stringOrEmpty(relationship.ReferencedEntity), bind: `${navigation}@odata.bind` },
       ]);
     }
-    const columns = arrayOf(definition.Attributes)
+    const columns = recordList(definition.Attributes)
       .filter((attribute) => !attribute.AttributeOf)
       .map((attribute) => {
-        const column = stringOf(attribute.LogicalName);
+        const column = stringOrEmpty(attribute.LogicalName);
         const required = (attribute.RequiredLevel as { Value?: unknown } | undefined)?.Value;
         const typeName = (attribute.AttributeTypeName as { Value?: unknown } | undefined)?.Value;
         return {
@@ -505,7 +506,7 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
           type:
             typeof typeName === "string"
               ? typeName.replace(/Type$/u, "")
-              : stringOf(attribute.AttributeType),
+              : stringOrEmpty(attribute.AttributeType),
           label: labelOf(attribute.DisplayName),
           ...(required === "ApplicationRequired" || required === "SystemRequired"
             ? { required: true }
@@ -519,11 +520,11 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
       })
       .sort((a, b) => a.column.localeCompare(b.column));
     return {
-      table: stringOf(definition.LogicalName),
-      entitySet: stringOf(definition.EntitySetName),
+      table: stringOrEmpty(definition.LogicalName),
+      entitySet: stringOrEmpty(definition.EntitySetName),
       name: labelOf(definition.DisplayName),
-      primaryId: stringOf(definition.PrimaryIdAttribute),
-      primaryName: stringOf(definition.PrimaryNameAttribute),
+      primaryId: stringOrEmpty(definition.PrimaryIdAttribute),
+      primaryName: stringOrEmpty(definition.PrimaryNameAttribute),
       columns,
     };
   }
@@ -537,7 +538,7 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
       path = path.slice(this.base.length);
     }
     path = path.replace(/^\/+/u, "").replace(/^api\/data\/v[\d.]+\//iu, "");
-    const resource = decodeUriComponentSafe(path.split("?")[0]!);
+    const resource = decodedUriComponent(path.split("?")[0]!);
     if (
       !/^[A-Za-z_]/u.test(path) ||
       /(^|[/\\])\.\.?([/\\]|$)/u.test(resource) ||
@@ -552,9 +553,9 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
 
   private page(payload: Record<string, unknown>): Record<string, unknown> {
     if (!Array.isArray(payload.value)) return { record: tidy(payload) };
-    const nextLink = stringOf(payload["@odata.nextLink"]);
+    const nextLink = stringOrEmpty(payload["@odata.nextLink"]);
     const count = payload["@odata.count"] ?? payload["@Microsoft.Dynamics.CRM.totalrecordcount"];
-    const cookie = stringOf(payload["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"]);
+    const cookie = stringOrEmpty(payload["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"]);
     return {
       rows: payload.value.map((row) =>
         row && typeof row === "object" && !Array.isArray(row)
@@ -834,14 +835,6 @@ function fetchXmlNextPage(annotation: string): { nextPage?: number; pagingCookie
   };
 }
 
-function decodeUriComponentSafe(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
 /**
  * Percent-encodes what a URL cannot carry (spaces, quotes, non-ASCII) and a
  * literal `+`, which servers read as a space in a query, while keeping the
@@ -851,19 +844,6 @@ export function encodeQueryPath(path: string): string {
   return path
     .replace(/%(?![0-9A-Fa-f]{2})/gu, "%25")
     .replace(/[^A-Za-z0-9\-._~!$&'()*,;=:@/?%]/gu, (character) => encodeURIComponent(character));
-}
-
-function arrayOf(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter(
-        (item): item is Record<string, unknown> =>
-          Boolean(item) && typeof item === "object" && !Array.isArray(item),
-      )
-    : [];
-}
-
-function stringOf(value: unknown): string {
-  return typeof value === "string" ? value : "";
 }
 
 function labelOf(value: unknown): string | null {

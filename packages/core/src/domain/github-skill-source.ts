@@ -9,6 +9,7 @@ import {
   PORTABLE_SKILL_MAX_TOTAL_BYTES,
   type SkillLibraryFile,
 } from "@opengeni/runtime/skill-library";
+import { trimmedStringOrNull } from "@opengeni/contracts/values";
 
 const githubApiBase = "https://api.github.com";
 const githubRequestTimeoutMs = 15_000;
@@ -92,7 +93,7 @@ export function createGitHubSkillSourceClient(
         ),
         "GitHub commit",
       );
-      const sha = stringValue(payload.sha);
+      const sha = trimmedStringOrNull(payload.sha);
       if (!sha) throw new Error("GitHub commit response omitted sha");
       return sha.toLowerCase();
     },
@@ -112,10 +113,10 @@ export function createGitHubSkillSourceClient(
       if (!Array.isArray(payload.tree)) throw new Error("GitHub tree response omitted entries");
       return payload.tree.map((entry, index): GitHubSkillTreeEntry => {
         const record = recordValue(entry, `GitHub tree entry ${index}`);
-        const path = stringValue(record.path);
-        const type = stringValue(record.type);
-        const mode = stringValue(record.mode);
-        const sha = stringValue(record.sha);
+        const path = trimmedStringOrNull(record.path);
+        const type = trimmedStringOrNull(record.type);
+        const mode = trimmedStringOrNull(record.mode);
+        const sha = trimmedStringOrNull(record.sha);
         const size = record.size;
         if (
           !path ||
@@ -306,8 +307,4 @@ function recordValue(value: unknown, label: string): Record<string, unknown> {
     throw new Error(`${label} response is invalid`);
   }
   return value as Record<string, unknown>;
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }

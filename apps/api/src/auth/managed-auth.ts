@@ -128,6 +128,7 @@ import {
   shouldDiscardCurrentManagedAuthProviderSession,
   currentManagedSignInConnectIntent,
 } from "./managed-auth-attempt-context";
+import { escapeHtml } from "../integrations/connect-finished-page";
 
 // Only used when no Better Auth secret is configured (local development);
 // the email throttle key is a content-free digest either way.
@@ -1956,12 +1957,4 @@ function splitCsv(raw: string): string[] {
     .split(",")
     .map((value) => value.trim())
     .filter(Boolean);
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }

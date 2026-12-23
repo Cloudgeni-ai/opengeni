@@ -14,8 +14,8 @@ import {
   InteractionResourceConflictError,
   InteractionResourceNotFoundError,
   InteractionResourceStateError,
-  postgresConstraint,
 } from "./operations";
+import { postgresConstraint } from "../browser-sessions/rows";
 
 export type AttemptInteractionInterventionRequest = {
   id: string;

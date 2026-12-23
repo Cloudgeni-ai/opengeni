@@ -28,13 +28,11 @@ import {
 import type { OptimisticSends } from "./optimistic-sends";
 import {
   FILE_ONLY_MESSAGE_TEXT,
-  asError,
   composeSendInput,
   extrasForSend,
   generateClientEventId,
   hasHostDraftContent,
   hostAttachment,
-  isOutcomeUnknownError,
   resolveSendExtras,
   takeDictationsForSend,
 } from "./send-input";
@@ -49,6 +47,8 @@ import {
   restorePendingComposerOperation,
 } from "./stored-operations";
 import type { ComposerBusySend, ComposerSendOptions } from "./types";
+import { normalizeError } from "../../lib/error-message";
+import { isOutcomeUnknownError } from "@opengeni/contracts/values";
 
 /** Sending, steering and queueing a message. */
 export function useComposerSend({
@@ -280,7 +280,7 @@ export function useComposerSend({
           setAnnotations(annotationsRef.current);
           return true;
         }
-        const problem = asError(cause);
+        const problem = normalizeError(cause);
         const failed: OptimisticSendOperation = {
           ...hostAttachment(operation.hostAttachmentId),
           contextSnapshot: operation.contextSnapshot,
@@ -454,7 +454,7 @@ export function useComposerSend({
             kept && kept.input.clientEventId === operation.input.clientEventId ? kept : operation;
           let accounts: SendMessageInput["connectionAccounts"] | null = null;
           try {
-            accounts = await revise(asError(cause), latest.input);
+            accounts = await revise(normalizeError(cause), latest.input);
           } catch {
             accounts = null;
           }
@@ -589,7 +589,7 @@ export function useComposerSend({
               targetKeyRef.current === ownedTargetKey &&
               targetGeneration.current === ownedGeneration
             ) {
-              const problem = markActionFailure(asError(cause));
+              const problem = markActionFailure(normalizeError(cause));
               setError(problem);
               if (pending.delivery === "steer") {
                 keepSteering = true;
@@ -662,7 +662,7 @@ export function useComposerSend({
           } catch (cause) {
             if (retried.contextSnapshot && (!owned() || disposedRef.current || !ownsStorage()))
               return false;
-            const problem = asError(cause);
+            const problem = normalizeError(cause);
             const outcomeUnknown =
               isOutcomeUnknownError(cause) ||
               (Boolean(retried.contextSnapshot) && cause instanceof ComposerStateError);
@@ -767,7 +767,7 @@ export function useComposerSend({
             return false;
           notifyComposerObserver(
             onDeliveryErrorRef.current,
-            asError(cause),
+            normalizeError(cause),
             operation.input,
             operation.delivery,
           );
@@ -802,7 +802,7 @@ export function useComposerSend({
             targetKeyRef.current === ownedTargetKey &&
             targetGeneration.current === ownedGeneration
           ) {
-            setError(markActionFailure(asError(cause)));
+            setError(markActionFailure(normalizeError(cause)));
           }
           return false;
         }

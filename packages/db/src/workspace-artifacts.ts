@@ -20,6 +20,7 @@ import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
 import { parseAcceptedMcpAccountBindings } from "./mcp-account-bindings";
 import { sameSitePublicationRequest, sitePublicationRequest } from "./site-publication-request";
 import { notifyAppBadgesChanged } from "./session-list-notifications";
+import { isoTimestamp } from "./column-values";
 
 type ArtifactRow = typeof schema.workspaceArtifacts.$inferSelect;
 
@@ -385,10 +386,6 @@ export class WorkspaceArtifactOwnerRequiredError extends Error {
   readonly name = "WorkspaceArtifactOwnerRequiredError";
 }
 
-function iso(value: Date | string): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
-}
-
 function versionFromRow(row: VersionRow): WorkspaceArtifactVersion {
   return {
     id: row.id,
@@ -407,7 +404,7 @@ function versionFromRow(row: VersionRow): WorkspaceArtifactVersion {
     sourceAttemptId: row.sourceAttemptId,
     sourceExecutionGeneration: row.sourceExecutionGeneration,
     createdBySubjectId: row.createdBySubjectId,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -426,7 +423,7 @@ function eventFromRow(row: EventRow): WorkspaceArtifactEvent {
     sourceExecutionGeneration: row.sourceExecutionGeneration,
     actorSubjectId: row.actorSubjectId,
     reason: row.reason,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -443,8 +440,8 @@ function artifactFromRow(row: ArtifactRow, version: VersionRow | null): Workspac
     ownerSubjectId: row.ownerSubjectId,
     currentVersion: version ? versionFromRow(version) : null,
     createdBySubjectId: row.createdBySubjectId,
-    createdAt: iso(row.createdAt),
-    updatedAt: iso(row.updatedAt),
+    createdAt: isoTimestamp(row.createdAt),
+    updatedAt: isoTimestamp(row.updatedAt),
   };
 }
 
@@ -575,7 +572,9 @@ const artifactCursorId =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function encodeListCursor(row: ArtifactRow): string {
-  return Buffer.from(JSON.stringify([iso(row.updatedAt), row.id]), "utf8").toString("base64url");
+  return Buffer.from(JSON.stringify([isoTimestamp(row.updatedAt), row.id]), "utf8").toString(
+    "base64url",
+  );
 }
 
 function decodeListCursor(value: string): { updatedAt: Date; id: string } {

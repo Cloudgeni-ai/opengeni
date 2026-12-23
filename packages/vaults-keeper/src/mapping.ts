@@ -2,7 +2,6 @@ import {
   decodeItemTypeMarker,
   encodeItemTypeMarker,
   isItemTypeMarkerName,
-  nameKey,
   parseCardExpiry,
   providerUsernameHint,
   safeFieldName,
@@ -25,6 +24,7 @@ import {
 import { keeperPasskeyMetas } from "./passkeys";
 import type { KeeperFile, KeeperRecord } from "./sdk";
 import { standardVaultFieldName, vaultItemCategoryToken } from "@opengeni/contracts";
+import { nameKey } from "@opengeni/contracts/values";
 
 /**
  * External field ids are positional, because Keeper record fields have no

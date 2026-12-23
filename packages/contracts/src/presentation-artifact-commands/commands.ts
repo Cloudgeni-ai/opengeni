@@ -3,7 +3,6 @@ import {
   ArtifactBinaryWriter,
   decodeCountedEnvelope,
   encodeCountedEnvelope,
-  equalBytes,
 } from "../editable-artifact-binary";
 import {
   COMMAND_MAGIC,
@@ -32,6 +31,7 @@ import {
   writeString,
   writeTransform,
 } from "./values";
+import { equalBytes } from "../values";
 
 export function encodePresentationArtifactCommandBatch(
   input: PresentationArtifactCommandBatch,

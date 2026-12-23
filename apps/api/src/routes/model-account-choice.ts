@@ -22,6 +22,7 @@ import { ApiHttpError } from "../http/api-error";
 import { requestValidationError } from "../http/request-body";
 import { isAgentActingAsPerson, requireFullAccessIfAgent } from "../http/acting-person";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
+import { jsonBody } from "./model-account-settings";
 
 const Uuid = z.string().uuid();
 
@@ -29,10 +30,6 @@ function parseId(value: string | undefined, what: string): string {
   const parsed = Uuid.safeParse(value);
   if (!parsed.success) throw new HTTPException(404, { message: `${what} not found` });
   return parsed.data;
-}
-
-async function jsonBody(c: Context): Promise<unknown> {
-  return await c.req.json().catch(() => null);
 }
 
 /** The calling person in this organization (a human, or an agent acting as one). */

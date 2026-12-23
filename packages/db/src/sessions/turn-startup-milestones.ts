@@ -1,7 +1,7 @@
 import { and, eq, lt, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
-import { sessionEventPayloadRecord } from "./turn-metadata";
+import { sessionEventPayloadRecord } from "./event-rows";
 
 export type CanonicalTurnStartupMilestoneReceipt = {
   milestone: "queue" | "provider_dispatch" | "first_byte";

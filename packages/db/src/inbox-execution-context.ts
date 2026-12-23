@@ -1,8 +1,9 @@
-import { readTurnExecutionPolicyV1, stableJson, ToolRef } from "@opengeni/contracts";
+import { readTurnExecutionPolicyV1, ToolRef } from "@opengeni/contracts";
 import { and, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import type { Database } from "./database";
 import { frozenCredentialRestriction } from "./turn-initiator";
 import * as schema from "./schema";
+import { stableJson } from "@opengeni/contracts/values";
 
 type Turn = typeof schema.sessionTurns.$inferSelect;
 type Update = typeof schema.sessionSystemUpdates.$inferSelect;

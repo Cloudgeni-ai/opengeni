@@ -8,6 +8,7 @@ import {
   readSkillMetadata,
   validateSkillTextFiles,
 } from "@opengeni/contracts";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 export { parseSkillFrontmatter as parsePortableSkillFrontmatter } from "@opengeni/contracts";
 
 export {
@@ -459,7 +460,7 @@ function materializePortableSkillFiles(inputFiles: readonly SkillLibraryFile[]):
       const bytes = new TextEncoder().encode(file.content);
       return Object.freeze({ path, content: file.content, bytes });
     })
-    .sort((left, right) => compareCanonicalPath(left.path, right.path));
+    .sort((left, right) => compareCodeUnits(left.path, right.path));
   return { materialized, totalBytes };
 }
 
@@ -499,7 +500,7 @@ function materializeSkillLibraryFiles(root: string, current = ""): MaterializedS
     throw new Error(`Skill library artifact root is not a real directory: ${directory}`);
   }
   return readdirSync(directory, { withFileTypes: true })
-    .sort((a, b) => compareCanonicalPath(a.name, b.name))
+    .sort((a, b) => compareCodeUnits(a.name, b.name))
     .flatMap((child) => {
       const childName = normalizeSkillLibraryRelativePath(child.name, true);
       const path = current ? `${current}/${childName}` : childName;
@@ -538,7 +539,7 @@ function skillLibraryArtifactSha256(files: readonly MaterializedSkillLibraryFile
       const path = normalizeSkillLibraryRelativePath(file.path);
       return [path, Buffer.from(file.bytes).toString("base64")] as const;
     })
-    .sort((left, right) => compareCanonicalPath(left[0], right[0]));
+    .sort((left, right) => compareCodeUnits(left[0], right[0]));
   const paths = new Set<string>();
   for (const [path] of manifest) {
     if (paths.has(path)) {
@@ -575,10 +576,6 @@ function normalizeSkillLibraryRelativePath(path: string, segment = false): strin
     throw new Error(`Skill library artifact contains an unsafe path: ${path}`);
   }
   return parts.join("/");
-}
-
-function compareCanonicalPath(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function isRealDirectory(path: string): boolean {

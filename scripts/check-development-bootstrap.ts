@@ -26,6 +26,7 @@ import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { errorMessage } from "@opengeni/contracts/values";
 
 /** Root package.json scripts that must work before dependencies are installed. */
 export const DEVELOPMENT_BOOTSTRAP_SCRIPTS = ["dev", "dev:stack", "dev:check", "dev:tools"];
@@ -51,10 +52,6 @@ function isBuiltin(specifier: string): boolean {
     specifier.startsWith("node:") ||
     builtins.has(specifier)
   );
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function resolveRelativeModule(fromDirectory: string, specifier: string): string | null {
@@ -204,7 +201,7 @@ export function developmentBootstrapGraph(repositoryRoot: string): BootstrapGrap
       violations.push({
         file: display(file),
         specifier: "",
-        reason: `cannot parse: ${errorText(error)}`,
+        reason: `cannot parse: ${errorMessage(error)}`,
       });
       continue;
     }

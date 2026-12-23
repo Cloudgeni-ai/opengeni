@@ -35,6 +35,7 @@ import {
   createGitHubAppInstallationTokenWithSigningSettings,
   type GitHubAppInstallationRepositoryLookup,
 } from "@opengeni/github";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 /** One comment per pull request and cause in this window. */
 export const REFUSED_RUN_COMMENT_WINDOW_MS = 24 * 60 * 60 * 1_000;
@@ -60,12 +61,6 @@ export type RefusedPullRequest = {
   number: number;
 };
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function positive(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
@@ -85,13 +80,13 @@ export function githubEventPullRequest(
     kind === "pull_request_review_comment" ||
     kind === "pull_request_review_thread"
   ) {
-    number = positive(record(event.data.pull_request)?.number);
+    number = positive(recordOrNull(event.data.pull_request)?.number);
   } else if (kind === "issue_comment") {
-    const issue = record(event.data.issue);
+    const issue = recordOrNull(event.data.issue);
     if (issue?.pull_request === true) number = positive(issue.number);
   }
   if (number === null) return null;
-  const repository = record(event.data.repository);
+  const repository = recordOrNull(event.data.repository);
   const repositoryId = positive(repository?.id);
   const fullName = repository?.full_name;
   if (repositoryId === null || typeof fullName !== "string" || !FULL_NAME.test(fullName)) {
@@ -463,8 +458,8 @@ async function commentOnce(input: {
     const comments = (await listed.json()) as unknown;
     if (!Array.isArray(comments)) return false;
     const told = comments.some((comment) => {
-      const entry = record(comment);
-      const login = record(entry?.user)?.login;
+      const entry = recordOrNull(comment);
+      const login = recordOrNull(entry?.user)?.login;
       return (
         typeof login === "string" &&
         login.toLowerCase() === input.ownLogin &&

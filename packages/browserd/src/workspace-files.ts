@@ -722,7 +722,7 @@ async function linkOrCopy(source: string, target: string): Promise<void> {
   }
 }
 
-async function freeDiskBytes(path: string): Promise<number | null> {
+export async function freeDiskBytes(path: string): Promise<number | null> {
   try {
     const facts = await statfs(path);
     return Number(facts.bavail) * Number(facts.bsize);
@@ -731,7 +731,7 @@ async function freeDiskBytes(path: string): Promise<number | null> {
   }
 }
 
-function isDiskFull(error: unknown): boolean {
+export function isDiskFull(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   return code === "ENOSPC" || code === "EDQUOT";
 }

@@ -18,8 +18,9 @@ import { Notice } from "@opengeni/react/ui/notice";
 import { storeOrganizationInvitationContinuation } from "@/lib/organization-invitation-continuation";
 import { setupAccountTokenFromUrl, takeBootstrappedSetupAccountToken } from "@/setup-account-token";
 import type { AuthSession, OrganizationInvitation } from "@opengeni/react/app/types";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, capitalized } from "@opengeni/contracts/values";
 import { onConsoleHost } from "@/lib/console-route";
+import { normalizeEmail } from "../lib/organization-invitation-continuation";
 
 export { setupAccountTokenFromUrl } from "@/setup-account-token";
 
@@ -420,13 +421,13 @@ function InvitationSummary({
       <p>
         <span className="font-medium">{preview.organizationName}</span> invited{" "}
         <span className="font-medium">{preview.targetEmail}</span> as{" "}
-        {titleCase(preview.organizationRole)}.
+        {capitalized(preview.organizationRole)}.
       </p>
       {preview.sharedWorkspaceAccess.length > 0 ? (
         <ul className="mt-2 list-disc space-y-1 pl-5">
           {preview.sharedWorkspaceAccess.map((workspace) => (
             <li key={workspace.workspaceId}>
-              {workspace.workspaceName}: {titleCase(workspace.role)}
+              {workspace.workspaceName}: {capitalized(workspace.role)}
             </li>
           ))}
         </ul>
@@ -480,14 +481,6 @@ function sameStringSet(left: string[], right: string[]): boolean {
     rightValues.size === right.length &&
     [...leftValues].every((value) => rightValues.has(value))
   );
-}
-
-function normalizeEmail(value: string): string {
-  return value.trim().toLowerCase();
-}
-
-function titleCase(value: string): string {
-  return `${value.slice(0, 1).toUpperCase()}${value.slice(1)}`;
 }
 
 function consumeSetupAccountTokenFromBrowserLocation(): string | null {

@@ -24,6 +24,7 @@ import {
   databaseContentionHttpError,
   databaseUnavailableHttpError,
 } from "../http/api-error";
+import { failure } from "../organization-mcp/results";
 
 /* ----------------------------------------------------------------------------
    EU-only content stays in EU-only workspaces (docs/organization-tenancy.md).
@@ -60,10 +61,6 @@ const UNCHECKED_AFTER =
   "The answer isn't shown: it couldn't be confirmed that content may move between these workspaces. Retry.";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function refusal(message: string): CallToolResult {
-  return { content: [{ type: "text", text: message }], isError: true };
-}
-
 /**
  * The tool answer for a failed check, before the call (nothing ran) or after
  * it (its answer is withheld): a refusal, or a retryable unknown.
@@ -73,8 +70,8 @@ export function contentFlowCheckFailure(
   phase: "before" | "after" = "before",
 ): CallToolResult {
   const refused = error instanceof WorkspaceContentFlowRefusedError;
-  if (phase === "after") return refusal(refused ? REGION_RESTRICTED_AFTER : UNCHECKED_AFTER);
-  return refusal(refused ? REGION_RESTRICTED_TOOL_MESSAGE : UNCHECKED);
+  if (phase === "after") return failure(refused ? REGION_RESTRICTED_AFTER : UNCHECKED_AFTER);
+  return failure(refused ? REGION_RESTRICTED_TOOL_MESSAGE : UNCHECKED);
 }
 
 /** Null when the call may run; otherwise the refusal to return instead. */

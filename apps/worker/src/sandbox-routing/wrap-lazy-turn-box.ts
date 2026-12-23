@@ -3,6 +3,7 @@ import {
   backgroundCommandWakeSender,
   captureConnectedCommandOutput,
   directRequestInternalJobCustody,
+  routingEnabled,
 } from "@opengeni/core";
 import {
   adoptConnectedMachineSessionBackgroundCommand,
@@ -57,7 +58,6 @@ import {
   type TurnRoutingWiringServices,
   routedOperationPhaseObserver,
 } from "./wiring";
-import { routingEnabled } from "./wrap-turn-box";
 
 /** The routing proxy's placeholder backend before a lazy turn's first
  * operation provisions the real box. */

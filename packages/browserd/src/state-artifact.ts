@@ -22,7 +22,7 @@ import {
   encodeHeadlessSessionCookies,
   type HeadlessSessionCookies,
 } from "./headless-session-cookies";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, isUuid } from "@opengeni/contracts/values";
 
 export { BROWSER_PROFILE_ARTIFACT_FORMAT } from "@opengeni/contracts";
 
@@ -925,10 +925,6 @@ function sha256Value(value: unknown, label: string): string {
 function canonicalTimestamp(value: string): boolean {
   const parsed = new Date(value);
   return Number.isFinite(parsed.valueOf()) && parsed.toISOString() === value;
-}
-
-function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
 }
 
 function asError(value: unknown): Error {

@@ -6,6 +6,7 @@ import {
 } from "@opengeni/contracts/session-history";
 import { parseToolArgs } from "./parsers";
 import type { ToolCallItem } from "./types";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 /*
  * A payment page an app action opened in the chat (Stripe Checkout or the
@@ -76,12 +77,6 @@ function openableUrl(value: unknown): string | null {
   return url.protocol === "http:" && local ? value : null;
 }
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 /** The payment page a completed app-action call opened, or null for any other call. */
 export function paymentPageOf(item: ToolCallItem): PaymentPage | null {
   if (item.kind !== "tool-call" || item.status !== "complete") return null;
@@ -93,16 +88,16 @@ export function paymentPageOf(item: ToolCallItem): PaymentPage | null {
   if (output.isError) return null;
   let result: Record<string, unknown> | null;
   try {
-    result = record(JSON.parse(output.text));
+    result = recordOrNull(JSON.parse(output.text));
   } catch {
     return null;
   }
   const status = result?.status;
-  const body = record(result?.body);
+  const body = recordOrNull(result?.body);
   if (typeof status !== "number" || status < 200 || status >= 300 || !body) return null;
   const url = openableUrl(body.url);
   if (!url) return null;
-  const sent = record(parseToolArgs(item.arguments).body);
+  const sent = recordOrNull(parseToolArgs(item.arguments).body);
   const checkoutSessionId =
     kind === "credits" &&
     typeof body.checkoutSessionId === "string" &&

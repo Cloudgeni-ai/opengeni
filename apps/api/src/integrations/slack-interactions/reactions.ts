@@ -56,11 +56,11 @@ import {
   type PreparedSlackReactionTask,
   SLACK_INTERACTION_BOT_SUBJECT_ID,
   type SlackReactionMessageContext,
-  deterministicUuid,
   slackChannelIsDirectMessage,
   slackRouteKey,
   withCatalogSettings,
 } from "./text";
+import { deterministicUuid } from "../../digests";
 
 const MAX_SLACK_REACTION_CONTEXT_MESSAGES = 15;
 

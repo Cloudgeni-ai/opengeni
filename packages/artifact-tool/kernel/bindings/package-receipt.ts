@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -21,6 +20,8 @@ import {
   spreadsheetFormulaProjectionCorpusBytes,
   type FormulaCorpusBinding,
 } from "./formula-projection-corpus";
+import { equalBytes } from "@opengeni/contracts/values";
+import { prefixedDigest } from "../../src/digests";
 
 export {
   canonicalArtifactKernelBuildReceiptBytes,
@@ -97,7 +98,7 @@ export async function createArtifactKernelBuildReceipt(
     );
   }
   const buildIdentity = new TextDecoder("utf-8", { fatal: true }).decode(identityBytes);
-  const spreadsheetFormulaProjectionCorpusSha256 = sha256(
+  const spreadsheetFormulaProjectionCorpusSha256 = prefixedDigest(
     spreadsheetFormulaProjectionCorpusBytes(binding),
   );
   const manifest: ArtifactKernelPackageManifest = {
@@ -130,7 +131,7 @@ export async function createArtifactKernelBuildReceipt(
       buildIdentity,
       capabilities: {
         bytes: capabilitiesBytes.byteLength,
-        sha256: sha256(capabilitiesBytes),
+        sha256: prefixedDigest(capabilitiesBytes),
       },
       spreadsheetFormulaProjectionCorpusSha256,
       runtimeFiles,
@@ -185,7 +186,7 @@ export async function readArtifactKernelBuildReceipt(
     );
   }
   const receipt = validateArtifactKernelBuildReceipt(parsed, target);
-  if (!sameBytes(bytes, canonicalArtifactKernelBuildReceiptBytes(receipt))) {
+  if (!equalBytes(bytes, canonicalArtifactKernelBuildReceiptBytes(receipt))) {
     throw new ArtifactRuntimeError(
       "ARTIFACT_RUNTIME_INTEGRITY",
       `Target build receipt is not canonical: ${path}`,
@@ -217,15 +218,5 @@ async function exactFile(path: string): Promise<Uint8Array> {
 }
 
 function fileDescriptor(path: string, bytes: Uint8Array) {
-  return { path, bytes: bytes.byteLength, sha256: sha256(bytes) };
-}
-
-function sha256(bytes: Uint8Array): `sha256:${string}` {
-  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
-}
-
-function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
-  return (
-    left.byteLength === right.byteLength && left.every((value, index) => value === right[index])
-  );
+  return { path, bytes: bytes.byteLength, sha256: prefixedDigest(bytes) };
 }

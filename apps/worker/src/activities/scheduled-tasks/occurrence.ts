@@ -7,7 +7,6 @@ import {
   TurnExecutionPolicyV1,
   type TurnInitiator,
   metadataWithTurnExecutionPolicyV1,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   scheduledOccurrenceEvents,
@@ -24,6 +23,7 @@ import {
 import { Context } from "@temporalio/activity";
 import { scheduledUserMessagePayload } from "../common";
 import type { DispatchScheduledTaskRunInput } from "../types";
+import { stableJson } from "@opengeni/contracts/values";
 
 type ScheduledTemporalActivityIdentity = {
   namespace: string;

@@ -38,6 +38,7 @@ import type {
 } from "./types";
 import { IntegrationInvocationError, IntegrationProtocolError } from "./types";
 import { isRecord } from "@opengeni/contracts/values";
+import { normalizeMcpSchema } from "./openapi";
 
 export interface GraphqlOperationBinding {
   readonly kind: "query" | "mutation";
@@ -626,15 +627,4 @@ function isLeafType(type: GraphQLNamedType): boolean {
 function stableGraphqlName(value: string): string {
   const normalized = value.replace(/[^_0-9A-Za-z]/g, "_").replace(/^([^_A-Za-z])/, "_$1");
   return normalized || "OpenGeniOperation";
-}
-
-function normalizeMcpSchema(schema: JsonSchema): LocalMcpTool["inputSchema"] {
-  return {
-    type: "object",
-    properties: isRecord(schema.properties) ? schema.properties : {},
-    required: Array.isArray(schema.required)
-      ? schema.required.filter((entry): entry is string => typeof entry === "string")
-      : [],
-    additionalProperties: schema.additionalProperties === true,
-  };
 }

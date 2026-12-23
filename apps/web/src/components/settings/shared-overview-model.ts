@@ -15,6 +15,7 @@ import {
   vaultState,
   type AvailableHereClient,
 } from "./available-here-model";
+import { joinNames } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Organization settings › Shared: everything the organization shares with
@@ -295,11 +296,6 @@ export function worksIn(
   return reach.allowedWorkspaceIds === null || reach.allowedWorkspaceIds.includes(workspace.id);
 }
 
-function joined(names: readonly string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-}
-
 /** At most this many workspace names; the rest are counted. */
 const NAMED_WORKSPACES = 3;
 
@@ -336,7 +332,7 @@ export function reachSentence(
   }
   const listed =
     names.length <= NAMED_WORKSPACES + 1
-      ? joined(names)
+      ? joinNames(names)
       : `${names.slice(0, NAMED_WORKSPACES).join(", ")} and ${names.length - NAMED_WORKSPACES} more`;
   if (personal) return `Works in ${listed}, and in Personal workspaces.`;
   return `Works in ${listed}${andHome}.`;
@@ -432,5 +428,5 @@ export function sharedFailedSentence(failed: readonly SharedKind[]): string {
     knowledge: "Knowledge",
     vault: "vaults",
   };
-  return `Couldn't load ${joined(failed.map((kind) => words[kind]))}.`;
+  return `Couldn't load ${joinNames(failed.map((kind) => words[kind]))}.`;
 }

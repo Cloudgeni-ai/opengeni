@@ -1,6 +1,7 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
+import { normalizeStableKey } from "./values";
 
 export const PREFERENCE_REGISTRY_CONTENT_MAX_CHARS = 262_144;
 export const PREFERENCE_REGISTRY_DESCRIPTOR_DESCRIPTION_MAX_CHARS = 1024;
@@ -67,14 +68,8 @@ export const PreferenceRegistryStableKey = /* @__PURE__ */ defineSchema(() =>
 );
 export type PreferenceRegistryStableKey = z.infer<typeof PreferenceRegistryStableKey>;
 
-export function normalizePreferenceRegistryStableKey(value: string): string {
-  return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, "-").replace(/-+/g, "-");
-}
-
 const RequestStableKey = /* @__PURE__ */ defineSchema(() =>
-  primitives.string
-    .transform(normalizePreferenceRegistryStableKey)
-    .pipe(PreferenceRegistryStableKey),
+  primitives.string.transform(normalizeStableKey).pipe(PreferenceRegistryStableKey),
 );
 
 const hash = /* @__PURE__ */ defineSchema(() => primitives.string.regex(/^[0-9a-f]{64}$/));

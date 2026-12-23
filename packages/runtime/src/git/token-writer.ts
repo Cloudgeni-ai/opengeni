@@ -1,6 +1,6 @@
-import { shellQuote } from "../sandbox-setup/shell-quote";
 import { gitBindingSeedEnv, gitCredentialBindingHash } from "./credential-bindings";
 import type { GitCredentialBindingSeed, StagedGitCredentialBindingSeed } from "./credential-seeds";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /**
  * A shell word for Git's `credential.helper` value that runs the helper script

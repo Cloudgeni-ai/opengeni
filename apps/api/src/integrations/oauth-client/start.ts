@@ -70,13 +70,8 @@ import {
   oauthStartFailureReason,
 } from "./start-deadline";
 import { exactExternalReturnUrl, integrationBaseUrl, workspaceIntegrationsPath } from "./state";
-import {
-  type OAuthClientDeps,
-  type OAuthStartContext,
-  assertProfileOwnership,
-  stringArray,
-  uniqueStrings,
-} from "./types";
+import { type OAuthClientDeps, type OAuthStartContext, assertProfileOwnership } from "./types";
+import { uniqueStrings, uniqueStringList } from "@opengeni/contracts/values";
 
 export async function startMcpOAuth(
   deps: OAuthClientDeps,
@@ -247,7 +242,7 @@ async function startMcpOAuthWithinDeadline(
     requested: context.payload.requestedScopes,
     challenged: discovery.challenge.scope,
     supported: discovery.prm.scopesSupported,
-    authorizationServerScopesSupported: stringArray(discovery.as.raw.scopes_supported),
+    authorizationServerScopesSupported: uniqueStringList(discovery.as.raw.scopes_supported),
     ...(existing ? { reconnectGrantedScopes: existing.grantedScopes } : {}),
   });
   // Asking for "openid" (and "email") lets the server name the account. An empty

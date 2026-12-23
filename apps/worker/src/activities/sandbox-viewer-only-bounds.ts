@@ -40,6 +40,7 @@ import {
   type SandboxViewerOnlyDrainReason,
 } from "../observability-metrics/sandbox-drains";
 import type { ControlActivityServices as ActivityServices } from "./types";
+import { forEachLimited } from "./sandbox-compute-bounds";
 
 export type ViewerOnlyDrainDecision = {
   lease: ViewerOnlyWarmLease;
@@ -284,21 +285,4 @@ export async function boundViewerOnlyWarmBoxes(
     execute,
   );
   return result;
-}
-
-async function forEachLimited<T>(
-  values: readonly T[],
-  concurrency: number,
-  visit: (value: T) => Promise<void>,
-): Promise<void> {
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(values.length, concurrency) }, async () => {
-      while (next < values.length) {
-        const value = values[next]!;
-        next += 1;
-        await visit(value);
-      }
-    }),
-  );
 }

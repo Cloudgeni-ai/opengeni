@@ -1,6 +1,7 @@
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { isPublishedPackageName, releaseContractPackages } from "./publishable-workspaces";
+import { requireRecord, requireExactKeys } from "./lib/strict-values";
 
 export type PublishablePackage = {
   name: string;
@@ -59,8 +60,8 @@ export function validateVerifiedPackagePublicationReceipt(
   value: unknown,
   expected: { sourceSha: string; packageNames: string[] },
 ): VerifiedPackagePublicationReceipt {
-  const receipt = record(value, "verified package publication receipt");
-  exactKeys(
+  const receipt = requireRecord(value, "verified package publication receipt");
+  requireExactKeys(
     receipt,
     [
       "schemaVersion",
@@ -452,8 +453,8 @@ function normalizePublishedPackageReceipts(value: unknown, label: string): Relea
   const seen = new Set<string>();
   return value
     .map((item, index) => {
-      const pkg = record(item, `verified package publication ${label}[${index}]`);
-      exactKeys(
+      const pkg = requireRecord(item, `verified package publication ${label}[${index}]`);
+      requireExactKeys(
         pkg,
         ["name", "version", "state", "gitHead", "integrity"],
         `verified package publication ${label}[${index}]`,
@@ -484,25 +485,6 @@ function normalizePublishedPackageReceipts(value: unknown, label: string): Relea
       };
     })
     .sort((left, right) => left.name.localeCompare(right.name));
-}
-
-function record(value: unknown, label: string): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${label} must be an object`);
-  }
-  return value as Record<string, unknown>;
-}
-
-function exactKeys(
-  value: Record<string, unknown>,
-  expected: readonly string[],
-  label: string,
-): void {
-  const actual = Object.keys(value).sort();
-  const canonical = [...expected].sort();
-  if (actual.length !== canonical.length || actual.some((key, index) => key !== canonical[index])) {
-    throw new Error(`${label} must contain exactly: ${canonical.join(", ")}`);
-  }
 }
 
 if (import.meta.main) {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Settings } from "@opengeni/config";
-import { stableJson, type EventTypeDescriptor } from "@opengeni/contracts";
+import { type EventTypeDescriptor } from "@opengeni/contracts";
 import type {
   EventSourceRecord,
   EventStatusReason,
@@ -16,6 +16,7 @@ import {
 } from "./mcp-events-protocol";
 import { EventSourceBlockedError, eventStatusReason } from "./status-reason";
 import { inboundWebhookBaseUrl } from "./webhook-url";
+import { stableJson } from "@opengeni/contracts/values";
 
 /**
  * The event types an MCP source offers, the delivery mode Opengeni uses for

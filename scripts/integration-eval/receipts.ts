@@ -12,6 +12,7 @@ import type {
   Receipts,
   ToolReceipt,
 } from "./types";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 /** The subset of a public session event the parser reads. */
 export type EventLike = {
@@ -20,12 +21,6 @@ export type EventLike = {
   payload?: unknown;
   turnId?: string | null;
 };
-
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 
 function text(value: unknown): string | null {
   if (typeof value === "string") return value;
@@ -66,7 +61,7 @@ const MCP_ERROR_LEAD = "The tool reported an error.";
 function mcpErrorBlocks(output: string): boolean {
   const parsed = parseJson(output);
   if (!Array.isArray(parsed)) return false;
-  const first = record(parsed[0]);
+  const first = recordOrEmpty(parsed[0]);
   return first.type === "text" && first.text === MCP_ERROR_LEAD;
 }
 
@@ -78,7 +73,7 @@ function mcpErrorBlocks(output: string): boolean {
 function authErrorShaped(output: string): boolean {
   const parsed = parseJson(output);
   if (typeof parsed === "string") return AUTH_ERROR.test(parsed.slice(0, 300));
-  const fields = record(parsed);
+  const fields = recordOrEmpty(parsed);
   return [fields.error, fields.message, fields.detail].some((value) =>
     AUTH_ERROR.test((text(value) ?? "").slice(0, 300)),
   );
@@ -168,8 +163,8 @@ export function accountLinesFrom(texts: readonly string[]): AccountLine[] {
  */
 export function mcpServerName(output: string | null): string | null {
   if (!output) return null;
-  const meta = record(record(parseJson(output))._meta);
-  const name = record(meta["io.modelcontextprotocol/serverInfo"]).name;
+  const meta = recordOrEmpty(recordOrEmpty(parseJson(output))._meta);
+  const name = recordOrEmpty(meta["io.modelcontextprotocol/serverInfo"]).name;
   if (typeof name === "string") return name;
   return (
     /"io\.modelcontextprotocol\/serverInfo"\s*:\s*\{\s*"name"\s*:\s*"([^"]+)"/.exec(output)?.[1] ??
@@ -200,7 +195,7 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
   };
 
   for (const event of ordered) {
-    const payload = record(event.payload);
+    const payload = recordOrEmpty(event.payload);
     switch (event.type) {
       case "agent.toolCall.created": {
         const id = typeof payload.id === "string" ? payload.id : `seq-${event.sequence}`;
@@ -214,13 +209,13 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
       case "session.requiresAction": {
         const list = Array.isArray(payload.approvals) ? payload.approvals : [];
         for (const raw of list) {
-          const approval = record(raw);
+          const approval = recordOrEmpty(raw);
           const approvalId = typeof approval.id === "string" ? approval.id : null;
           if (!approvalId || approvalById.has(approvalId)) continue;
           const name = typeof approval.name === "string" ? approval.name : "tool";
           // Approvals carry the connector's display metadata; it names the
           // integration even when no matching tool call was recorded.
-          const display = record(approval.display);
+          const display = recordOrEmpty(approval.display);
           const receipt: ApprovalReceipt = {
             approvalId,
             name,
@@ -249,7 +244,7 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
         break;
       }
       case "tool.auth_needed": {
-        const capability = record(payload.capability);
+        const capability = recordOrEmpty(payload.capability);
         const capabilityName = typeof capability.name === "string" ? capability.name : null;
         const capabilityId = typeof capability.id === "string" ? capability.id : null;
         const providerDomain =
@@ -279,7 +274,7 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
       default: {
         if (/humaninput/i.test(event.type) && /request/i.test(event.type)) humanInputRequests += 1;
         if (/usage/i.test(event.type)) {
-          const tokens = record(payload.usage ?? payload);
+          const tokens = recordOrEmpty(payload.usage ?? payload);
           const number = (key: string) =>
             typeof tokens[key] === "number" ? (tokens[key] as number) : 0;
           usage.inputTokens += number("inputTokens");
@@ -298,7 +293,9 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
   // search returns them with the call), not only in the output event.
   const accountLines = accountLinesFrom([
     ...outputTexts,
-    ...[...created.values()].map(({ payload }) => text(record(payload.raw).providerData) ?? ""),
+    ...[...created.values()].map(
+      ({ payload }) => text(recordOrEmpty(payload.raw).providerData) ?? "",
+    ),
   ]);
 
   const tools: ToolReceipt[] = [];
@@ -307,11 +304,11 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
     const args = parseJson(payload.arguments);
     let effectiveName = name;
     if (name === "tool_invoke") {
-      const invoked = record(args).name;
+      const invoked = recordOrEmpty(args).name;
       if (typeof invoked === "string") effectiveName = invoked;
     }
     const family = typeof payload.toolFamily === "string" ? payload.toolFamily : null;
-    const display = record(payload.display);
+    const display = recordOrEmpty(payload.display);
     const outputPayload = outputs.get(callId);
     const output = outputPayload ? text(outputPayload.output) : null;
     let integration =
@@ -327,7 +324,8 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
       integrationForToolName(effectiveName) ??
       integrationForLabel(mcpServerName(output));
     if (!integration && name === "exec_command") {
-      const command = typeof record(args).cmd === "string" ? (record(args).cmd as string) : "";
+      const command =
+        typeof recordOrEmpty(args).cmd === "string" ? (recordOrEmpty(args).cmd as string) : "";
       const path = OGTOOL_CALL.exec(command)?.[1];
       if (path) {
         effectiveName = path;

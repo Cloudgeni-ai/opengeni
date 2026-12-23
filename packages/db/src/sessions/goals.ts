@@ -13,7 +13,6 @@ import {
   type SessionGoalMutationPolicy,
   type SessionGoalReportRequirement,
   projectGoalStoppedBySessionFailure,
-  stableJson,
 } from "@opengeni/contracts";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
@@ -58,6 +57,7 @@ import {
 import { sessionInputWaitStateTx } from "./input-wait-state";
 import { sessionHeldByCompactionFailureTx } from "./work-peek";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
+import { stableJson } from "@opengeni/contracts/values";
 
 export type CreateSessionGoalInput = {
   accountId: string;

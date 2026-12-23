@@ -4,7 +4,6 @@ import {
   gitRemoteUriAliases,
 } from "@opengeni/contracts";
 import { repositoryHasExplicitGitConnection } from "../repositories/git-connection";
-import { shellQuote } from "../sandbox-setup/shell-quote";
 import { platformCredentialSelectionLine } from "../sandbox/platform-credentials";
 import { gitCommandWrapperCommandLines } from "./command-wrapper";
 import {
@@ -26,6 +25,7 @@ import {
   gitCredentialTokenWriterCommandLines,
   gitShellHelperValue,
 } from "./token-writer";
+import { shellQuote } from "@opengeni/contracts/values";
 
 function gitCredentialHelperBrokerCaseLines(
   routes: RuntimeGitHttpBrokerRouteDescriptor[],

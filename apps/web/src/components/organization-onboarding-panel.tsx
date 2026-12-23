@@ -65,6 +65,7 @@ import {
 import { rememberSignupUseCase } from "@opengeni/react/app/lib/signup-starter-set";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { personalOrganizationName } from "@/lib/personal-organization-name";
+import { normalizeEmail } from "../lib/organization-invitation-continuation";
 
 /**
  * The per-network limit on new organizations explains what to do instead
@@ -935,10 +936,6 @@ async function listAllOrganizationInvitations(
     cursor = nextCursor;
   } while (cursor !== undefined);
   return invitations;
-}
-
-function normalizeEmail(value: string): string {
-  return value.trim().toLowerCase();
 }
 
 function storeContinuation(invitation: OrganizationInvitationContinuation): void {

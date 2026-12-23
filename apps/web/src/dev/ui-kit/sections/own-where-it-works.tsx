@@ -7,6 +7,7 @@ import {
 } from "@opengeni/react/app/components/own-where-it-works";
 
 import { KitSection, StateCell, StatesGrid } from "../kit";
+import { delay } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    "Where it works" for your own login, plan or machine, rendered by the real
@@ -56,10 +57,6 @@ const WORKSPACES: OwnResourceReachWorkspace[] = [
 
 type Fixture = "ready" | "loading" | "error" | "fails" | "machine";
 
-function wait(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function useFixtureClient(fixture: Fixture): OwnReachClient {
   return useMemo(() => {
     const rows =
@@ -74,12 +71,12 @@ function useFixtureClient(fixture: Fixture): OwnReachClient {
         resource: { resourceKind: OwnResourceReachKind; resourceId: string },
       ) => {
         if (fixture === "loading") return await new Promise<never>(() => {});
-        await wait(300);
+        await delay(300);
         if (fixture === "error") throw new Error("The service didn't answer. Try again.");
         return { ...resource, workspaces: rows };
       },
       setOwnResourceReach: async (workspaceId: string, request: { on: boolean }) => {
-        await wait(600);
+        await delay(600);
         if (fixture === "fails")
           throw new Error("You can't add your own things in this workspace anymore.");
         const row = rows.find((each) => each.workspaceId === workspaceId) ?? PERSONAL;

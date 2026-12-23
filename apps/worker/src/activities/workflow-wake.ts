@@ -8,13 +8,13 @@ import {
 import { publishDurableWorkspaceControlEvent } from "@opengeni/events";
 import { recordWorkflowWakeReconciliation } from "@opengeni/observability";
 import type { ControlActivityServices } from "./types";
-import { currentActivityContext } from "./streaming";
 import { publishDurableSessionEvents } from "../session-event-fanout";
 import {
   reconcileAutomaticSessionTitleFanout,
   reconcilePendingSessionWorkflowWakes,
   type WorkflowWakeReconciliationResult,
 } from "./parent-wake";
+import { currentActivityContext } from "./activity-context";
 
 const BATCH_SIZE = 1_000;
 const MAX_DELIVERIES_PER_ACTIVITY = 10_000;

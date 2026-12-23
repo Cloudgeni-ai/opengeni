@@ -61,7 +61,8 @@ import type {
   Runtime,
   ValidatedBrowserSupervisorSessionOptions,
 } from "./types";
-import { boundedPositiveInteger, canonicalJson } from "./values";
+import { boundedPositiveInteger } from "./values";
+import { canonicalJson } from "@opengeni/interaction/browser-state-authority";
 
 const DEFAULT_MAX_SESSIONS = 64;
 

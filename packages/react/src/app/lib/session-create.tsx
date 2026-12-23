@@ -18,7 +18,6 @@ import {
   isDerivedAgentToolOwner,
   mergeResourceRefs,
   Permission,
-  stableJson,
   type AgentCapabilities,
   type CapabilityDescriptor,
   type FirstPartyMcpToolName,
@@ -43,6 +42,7 @@ import type {
   TurnSubmission,
 } from "../types";
 import { buildTools } from "./session-tools";
+import { stableJson } from "@opengeni/contracts/values";
 
 // ── Compute target — the promoted top-level "Where should this run?" choice ──
 

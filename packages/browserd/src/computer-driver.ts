@@ -46,6 +46,7 @@ import {
   type ComputerBackendTarget,
   type ComputerBackend,
 } from "./computer-backend";
+import { delay } from "@opengeni/contracts/values";
 
 const MAX_FRAME_PROFILES_PER_TARGET = 8;
 const MAX_FRAME_SUBSCRIBERS_PER_TARGET = 32;
@@ -974,8 +975,4 @@ function predispatchError(error: unknown): Error {
 function interactionErrorCode(code: ComputerBackendError["code"]): InteractionError["code"] {
   if (code === "unavailable") return "resource_unavailable";
   return code;
-}
-
-async function delay(milliseconds: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, milliseconds));
 }

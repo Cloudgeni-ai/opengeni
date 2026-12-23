@@ -63,7 +63,7 @@ import { parseRequestBody } from "../http/request-body";
 
 const OrganizationId = z.string().uuid();
 
-function parseOrganizationId(value: string): string {
+export function parseOrganizationId(value: string): string {
   const parsed = OrganizationId.safeParse(value);
   if (!parsed.success) throw new HTTPException(404, { message: "organization not found" });
   return parsed.data;

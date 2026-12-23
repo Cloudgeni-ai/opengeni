@@ -13,8 +13,6 @@ import {
   requireAccessContext,
   requireAccessGrantAuthorization,
   requireSessionAuthorizationListScope,
-  SessionAuthorizationDeniedError,
-  SessionAuthorizationUnavailableError,
   type ApiRouteDeps,
   isVerifiedDelegatedHumanAuthorization,
 } from "@opengeni/core";
@@ -31,6 +29,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { parseRequestQuery } from "../http/request-body";
 import { loadCodexSessionPointerProjection } from "../codex-session-pointers";
+import { sessionAuthorizationHttpError } from "./sessions/http-responses";
 
 /**
  * Upper bound on the workspace page reads one request performs. The
@@ -117,18 +116,6 @@ function requireOrganizationSessionReadAuthority(
     return "account_admin";
   }
   throw new HTTPException(403, { message: "organization session read authority required" });
-}
-
-/** Same projection as the workspace session list: denial reads as absence. */
-function sessionAuthorizationHttpError(error: unknown): HTTPException {
-  if (error instanceof SessionAuthorizationDeniedError) {
-    return new HTTPException(404, { message: "session not found" });
-  }
-  if (error instanceof SessionAuthorizationUnavailableError) {
-    return new HTTPException(503, { message: "session authorization is unavailable" });
-  }
-  if (error instanceof HTTPException) return error;
-  throw error;
 }
 
 function compareWorkspaceIds(left: Workspace, right: Workspace): number {

@@ -122,7 +122,7 @@ async function vaultRoute(c: Context, handler: () => Promise<Response>): Promise
   }
 }
 
-async function authorizeSession(
+export async function authorizeSession(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   sessionId: string,

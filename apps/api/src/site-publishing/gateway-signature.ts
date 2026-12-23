@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   siteGatewayCanonicalString,
   SITE_GATEWAY_BODY_SHA256_HEADER,
@@ -12,6 +12,7 @@ import {
   SITE_GATEWAY_TIMESTAMP_HEADER,
   SITE_GATEWAY_VISITOR_HEADER,
 } from "@opengeni/contracts";
+import { hexDigest } from "../digests";
 
 /**
  * Verification of gateway-signed site-runtime requests. The gateway HMACs
@@ -69,10 +70,6 @@ export const SITE_RUNTIME_REFUSED_HEADERS: readonly string[] = Object.freeze([
   "x-api-key",
   "x-opengeni-external-actor",
 ]);
-
-export function sha256Hex(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
 
 export function siteGatewaySignature(secret: string, canonical: string): string {
   return `${SITE_GATEWAY_SIGNATURE_VERSION}=${createHmac("sha256", secret)
@@ -184,7 +181,7 @@ export function signSiteGatewayRequest(input: {
     clientIp: input.clientIp ?? "",
     human: input.human ? "1" : "",
   };
-  const bodySha256 = sha256Hex(body);
+  const bodySha256 = hexDigest(body);
   const canonical = siteGatewayCanonicalString({
     method: input.method,
     host: input.host,

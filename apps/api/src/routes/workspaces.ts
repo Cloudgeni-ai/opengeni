@@ -5,7 +5,6 @@ import {
   EnsureWorkspaceRequest,
   EnsureWorkspaceResponse,
   MemberDefaultExecutionTarget,
-  type Permission,
   SetWorkspaceDefaultRigRequest,
   UpdateMemberDefaultExecutionTargetRequest,
   UpdateWorkspaceRequest,
@@ -17,7 +16,6 @@ import {
   WorkspacePauseTimerRequest,
   machineCanBeWorkspaceDefault,
   resolveWorkspaceRecordingSettings,
-  workspaceControlUtf8Bytes,
 } from "@opengeni/contracts";
 import { AddExternalWorkspaceMemberRequest } from "@opengeni/contracts/external-identities";
 import {
@@ -32,7 +30,6 @@ import {
   isDeveloperSetupApiKeyContext,
   listExternalActorWorkspaces,
   memberExecutionTargetUsable,
-  organizationPermissionRefusal,
   organizationWorkspaceInScope,
   requireAccessContext,
   requireAccessGrant,
@@ -101,6 +98,8 @@ import {
   workspaceUpdateRequestsAccountTransfer,
   workspaceUpdateRequestsSettings,
 } from "./workspaces/requests";
+import { requireAccountPermission } from "./api-keys";
+import { utf8ByteLength } from "@opengeni/contracts/values";
 
 /**
  * `limit` and `cursor` of a workspace list page. A limit above
@@ -576,7 +575,7 @@ function registerWorkspaceControlRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/pause-timer", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireWorkspaceSettingsGrant(c, deps, workspaceId);
-    if (workspaceControlUtf8Bytes(grant.subjectId) > WORKSPACE_CONTROL_ACTOR_MAX_BYTES) {
+    if (utf8ByteLength(grant.subjectId) > WORKSPACE_CONTROL_ACTOR_MAX_BYTES) {
       throw new HTTPException(400, { message: "workspace-control actor is too large" });
     }
     const parsed = parseRequestBody(
@@ -612,7 +611,7 @@ function registerWorkspaceControlRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/inference-control", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireWorkspaceSettingsGrant(c, deps, workspaceId);
-    if (workspaceControlUtf8Bytes(grant.subjectId) > WORKSPACE_CONTROL_ACTOR_MAX_BYTES) {
+    if (utf8ByteLength(grant.subjectId) > WORKSPACE_CONTROL_ACTOR_MAX_BYTES) {
       throw new HTTPException(400, {
         message: "workspace-control actor is too large",
       });
@@ -743,7 +742,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
   registerWorkspaceMemberRoutes(app, deps);
 }
 
-function workspaceLimit(deps: ApiRouteDeps): number | null {
+export function workspaceLimit(deps: ApiRouteDeps): number | null {
   if (deps.settings.usageLimitsMode !== "static" && deps.settings.usageLimitsMode !== "managed") {
     return null;
   }
@@ -772,18 +771,4 @@ function normalizeAgentInstructions(value: string | null): string | null {
   }
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
-}
-
-function requireAccountPermission(
-  context: AccessContext,
-  accountId: string,
-  permission: Permission,
-): void {
-  const grant = context.accountGrants.find((candidate) => candidate.accountId === accountId);
-  if (
-    !grant ||
-    (!grant.permissions.includes(permission) && !grant.permissions.includes("account:admin"))
-  ) {
-    throw organizationPermissionRefusal(context, permission);
-  }
 }

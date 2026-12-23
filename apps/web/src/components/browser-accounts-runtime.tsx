@@ -36,6 +36,7 @@ import {
   clearOrganizationInvitationContinuation,
   type OrganizationInvitationContinuation,
 } from "@/lib/organization-invitation-continuation";
+import { normalizeEmail } from "../lib/organization-invitation-continuation";
 
 export type BrowserAccountsRuntimeProps = {
   bootstrapLegacySession: boolean;
@@ -408,8 +409,4 @@ export function BrowserAccountsLoadingGate({ children }: { children?: ReactNode 
     return <LoadingPanel />;
   }
   return children;
-}
-
-function normalizeEmail(value: string): string {
-  return value.trim().toLowerCase();
 }

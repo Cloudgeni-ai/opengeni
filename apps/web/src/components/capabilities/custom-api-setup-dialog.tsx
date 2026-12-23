@@ -40,6 +40,7 @@ import type {
   CustomApiOAuthApp,
   SaveCustomApiOAuthAppRequest,
 } from "@opengeni/react/app/types";
+import { ReviewFact } from "./review-fact";
 
 /**
  * Signing in to a custom API with the member's own account, through the sign-in
@@ -937,31 +938,6 @@ function Choice({
       <span className="block text-xs font-semibold text-fg">{title}</span>
       <span className="mt-1 block text-2xs leading-4 text-fg-muted">{description}</span>
     </button>
-  );
-}
-
-function ReviewFact({
-  label,
-  value,
-  mono = false,
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-}) {
-  return (
-    <div className="min-w-0">
-      <dt className="font-medium text-fg-subtle">{label}</dt>
-      <dd
-        className={
-          mono
-            ? "mt-1 break-all font-mono text-2xs text-fg-muted"
-            : "mt-1 break-words text-fg-muted"
-        }
-      >
-        {value}
-      </dd>
-    </div>
   );
 }
 

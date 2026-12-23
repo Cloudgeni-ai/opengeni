@@ -11,8 +11,9 @@ import {
 } from "../connector-action-policy";
 import type { Database } from "../database";
 import type { InstalledFacetRow } from "./installed";
-import { objectValue, stringArray } from "./stored-revision";
+import { stringArray } from "./stored-revision";
 import type { StoredApiIntegrationRevision } from "./types";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 /** Compatibility input adapter: legacy exemptions write ordinary preferences. */
 export async function applyLegacyApiApprovalChoices(
@@ -323,7 +324,7 @@ export async function migrateApiIntegrationFacetInstallations(
     if (!targetFacet || targetFacet.kind !== row.facetKind) {
       throw new Error(`API Integration update would remove configured facet ${row.facetKey}`);
     }
-    const config = objectValue(binding.config);
+    const config = recordOrEmpty(binding.config);
     const toolsConfig = row.facetKind === "tools";
     const previouslySelected = toolsConfig ? (stringArray(config.allowedTools) ?? []) : [];
     const selected = !toolsConfig

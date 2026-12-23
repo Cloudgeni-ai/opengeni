@@ -16,6 +16,7 @@ import {
   SKILL_READ_MAX_PATHS,
   type SkillTextFile,
 } from "@opengeni/runtime/skill-library";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 export const SKILL_READ_TOOL_NAME = "skill_read";
 
@@ -115,7 +116,9 @@ export function unavailableSkillError(
     .map((entry) => ({ entry, score: resemblance(wanted, entry) }))
     .sort(
       (a, b) =>
-        b.score - a.score || compare(a.entry.name, b.entry.name) || compare(a.entry.id, b.entry.id),
+        b.score - a.score ||
+        compareCodeUnits(a.entry.name, b.entry.name) ||
+        compareCodeUnits(a.entry.id, b.entry.id),
     );
   const header = [
     SKILL_UNAVAILABLE_MESSAGE,
@@ -163,10 +166,6 @@ function resemblance(wanted: string, entry: AvailableSkill): number {
     best = Math.max(best, contained, prefix, suffix);
   }
   return best >= MIN_RESEMBLANCE ? best : 0;
-}
-
-function compare(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 /** A first-party gateway definition, not a sandbox capability or second backend. */

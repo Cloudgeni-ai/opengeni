@@ -11,18 +11,14 @@ import { useAppContext } from "../../app-context";
 import { userErrorText } from "../../../ui/api-error";
 import { ErrorText } from "../../../ui/error-text";
 import type { SessionEvent } from "../../types";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 const PAGE_SIZE = 30;
 const json = (value: unknown): string => JSON.stringify(value, null, 2) ?? "";
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 function readable(value: unknown): string {
   if (typeof value === "string") return value;
   if (Array.isArray(value)) return value.map(readable).join("\n\n");
-  const data = record(value);
+  const data = recordOrEmpty(value);
   if (typeof data.text === "string") return data.text;
   if (["input_image", "image_url"].includes(String(data.type))) return "Image attachment";
   if (data.encrypted_content)
@@ -37,7 +33,7 @@ function readableField(data: Record<string, unknown>): string | undefined {
   return value == null ? undefined : readable(value);
 }
 function labelFor(value: unknown): string {
-  const data = record(value);
+  const data = recordOrEmpty(value);
   if (data.role)
     return (
       (
@@ -174,7 +170,10 @@ export function ModelContextInspectorPane(props: {
 
   const snapshot = response?.snapshot;
   const wire = snapshot?.providerRequest;
-  const payload = useMemo(() => (wire?.body ? record(JSON.parse(wire.body)) : null), [wire?.body]);
+  const payload = useMemo(
+    () => (wire?.body ? recordOrEmpty(JSON.parse(wire.body)) : null),
+    [wire?.body],
+  );
   const [section, setSection] = useState("conversation");
   const [query, setQuery] = useState("");
   const [largest, setLargest] = useState(false);
@@ -199,8 +198,8 @@ export function ModelContextInspectorPane(props: {
       (part) => part.key === (section === "tools" ? "tools" : conversationKey),
     )?.itemEstimatedTokens;
     return values.map((value, index) => {
-      const data = record(value);
-      const definition = data.function ? record(data.function) : data;
+      const data = recordOrEmpty(value);
+      const definition = data.function ? recordOrEmpty(data.function) : data;
       const label =
         section === "tools" ? String(definition.name ?? data.type ?? "Tool") : labelFor(value);
       const text = section === "tools" ? json(value) : readable(value);

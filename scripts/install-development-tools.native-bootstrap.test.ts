@@ -11,9 +11,9 @@ import {
   garageDiagnostic,
   installBinary,
   parseArgs,
-  sha256,
   toolBin,
 } from "./install-development-tools";
+import { hexDigest } from "./lib/digests";
 
 const target = detectTarget("linux", "x64", "6.0");
 const asset = assetFor("temporal", target);
@@ -40,7 +40,7 @@ function archive(entries: { name: string; type?: string; body?: string }[]) {
 }
 function extract(entries: Parameters<typeof archive>[0]) {
   const bytes = archive(entries);
-  return extractBinary(bytes, { ...asset, sha256: sha256(bytes) });
+  return extractBinary(bytes, { ...asset, sha256: hexDigest(bytes) });
 }
 
 describe("native prerequisite bootstrap", () => {
@@ -95,7 +95,7 @@ describe("native prerequisite bootstrap", () => {
       "SHA-256 mismatch",
     );
     const bytes = Buffer.from("verified fixture");
-    expect(extractBinary(bytes, { ...selected, sha256: sha256(bytes) })).toEqual(bytes);
+    expect(extractBinary(bytes, { ...selected, sha256: hexDigest(bytes) })).toEqual(bytes);
   });
   test("verifies before parsing and extracts only intended member", () => {
     expect(() => extractBinary(Buffer.from("bad"), asset)).toThrow("SHA-256 mismatch");
@@ -144,7 +144,7 @@ describe("native prerequisite bootstrap", () => {
   });
   test("corrupt tar headers are rejected even with a matching archive hash", () => {
     const bytes = gzipSync(Buffer.alloc(1024, 42));
-    expect(() => extractBinary(bytes, { ...asset, sha256: sha256(bytes) })).toThrow();
+    expect(() => extractBinary(bytes, { ...asset, sha256: hexDigest(bytes) })).toThrow();
   });
   test("repeat installation is identical; existing modified tools remain untouched", async () => {
     const root = await mkdtemp(join(tmpdir(), "native-bootstrap-test-"));

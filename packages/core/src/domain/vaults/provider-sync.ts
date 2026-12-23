@@ -32,6 +32,7 @@ import {
   type VaultProviderErrorCode,
   type VaultProviderRegistry,
 } from "@opengeni/vaults";
+import { nameKey } from "@opengeni/contracts/values";
 
 /**
  * Provider vault metadata mirror (design §10.9, OP-1/OP-4; external vaults
@@ -195,10 +196,6 @@ function assertMirrorable(item: ProviderItemMeta): void {
 // Same forbidden set as `isValidSecretName` (Q-10).
 // oxlint-disable-next-line no-control-regex
 const FORBIDDEN_NAME_CHARACTERS = /[/{}#\\\u0000-\u001f\u007f-\u009f]/g;
-
-function nameKey(name: string): string {
-  return name.normalize("NFC").trim().toLowerCase();
-}
 
 function truncateChars(value: string, max: number): string {
   const chars = [...value];

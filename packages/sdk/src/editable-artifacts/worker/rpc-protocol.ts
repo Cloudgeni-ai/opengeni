@@ -1,3 +1,5 @@
+import { compareCodeUnits, isPlainRecord } from "@opengeni/contracts/values";
+
 const FRAME_MAGIC = new Uint8Array([0x4f, 0x47, 0x41, 0x57, 0x52, 0x50, 0x43, 0x31]); // OGAWRPC1
 const FRAME_HEADER_BYTES = 36;
 const FRAME_VERSION = 1;
@@ -530,10 +532,6 @@ function checksum32(bytes: Uint8Array): number {
   return hash;
 }
 
-function compareCodeUnits(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
 function isWellFormedUnicode(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
@@ -546,12 +544,6 @@ function isWellFormedUnicode(value: string): boolean {
     }
   }
   return true;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 function dataProperty(record: Record<string, unknown>, key: string): unknown {
@@ -590,7 +582,7 @@ function positiveSafeInteger(value: number, label: string): number {
   return value;
 }
 
-function nonNegativeSafeInteger(value: number, label: string): number {
+export function nonNegativeSafeInteger(value: number, label: string): number {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw protocolError("invalid_number", `${label} must be a non-negative safe integer`);
   }
@@ -609,7 +601,7 @@ function checkedMultiply(left: number, right: number, label: string): number {
   return result;
 }
 
-function protocolError(
+export function protocolError(
   code: string,
   message: string,
   cause?: unknown,

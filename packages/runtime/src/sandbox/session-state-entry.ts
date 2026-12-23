@@ -50,7 +50,7 @@ export function sandboxStateEntryFromRunState(
 }
 
 function filterEnvironmentRecord(value: unknown, keep: (name: string) => boolean): unknown {
-  if (!isObjectRecord(value)) return value;
+  if (!isRecord(value)) return value;
   return Object.fromEntries(Object.entries(value).filter(([name]) => keep(name)));
 }
 
@@ -62,10 +62,10 @@ export function sandboxEntryWithConstantEnvironment(
   keep: (name: string) => boolean,
 ): Record<string, unknown> {
   const sessionState = entry.sessionState;
-  if (!isObjectRecord(sessionState)) return entry;
+  if (!isRecord(sessionState)) return entry;
   const next: Record<string, unknown> = { ...sessionState };
   const manifest = sessionState.manifest;
-  if (isObjectRecord(manifest) && Object.hasOwn(manifest, "environment")) {
+  if (isRecord(manifest) && Object.hasOwn(manifest, "environment")) {
     const plain =
       Object.getPrototypeOf(manifest) === Object.prototype ||
       Object.getPrototypeOf(manifest) === null
@@ -77,7 +77,7 @@ export function sandboxEntryWithConstantEnvironment(
     next.environment = filterEnvironmentRecord(sessionState.environment, keep);
   }
   const providerState = sessionState.providerState;
-  if (isObjectRecord(providerState) && Object.hasOwn(providerState, "environment")) {
+  if (isRecord(providerState) && Object.hasOwn(providerState, "environment")) {
     next.providerState = {
       ...providerState,
       environment: filterEnvironmentRecord(providerState.environment, keep),
@@ -96,11 +96,11 @@ export function sandboxEntryWithConstantEnvironment(
  */
 function sandboxEntryForPersistence(entry: Record<string, unknown>): Record<string, unknown> {
   const sessionState = entry.sessionState;
-  if (!isObjectRecord(sessionState) || !Object.hasOwn(sessionState, "manifest")) {
+  if (!isRecord(sessionState) || !Object.hasOwn(sessionState, "manifest")) {
     return entry;
   }
   const providerState = sessionState.providerState;
-  if (!isObjectRecord(providerState) || !Object.hasOwn(providerState, "manifest")) {
+  if (!isRecord(providerState) || !Object.hasOwn(providerState, "manifest")) {
     return entry;
   }
   const { manifest: _redundantManifest, ...canonicalProviderState } = providerState;
@@ -111,10 +111,6 @@ function sandboxEntryForPersistence(entry: Record<string, unknown>): Record<stri
       providerState: canonicalProviderState,
     },
   };
-}
-
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export function providerStateWithoutDuplicateManifest(value: object): Record<string, unknown> {

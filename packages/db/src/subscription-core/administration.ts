@@ -48,6 +48,7 @@ import {
   personalWorkspaceOwnerMayChangeSettings,
   type PersonalWorkspaceOwnerSettingsInput,
 } from "../personal-workspace-owner-settings";
+import { nullableTimestampDate } from "../column-values";
 
 /** A wake the caller delivers after its mutation committed. */
 export type SubscriptionCoreWake = {
@@ -121,10 +122,6 @@ const CONNECTION_COLUMNS = sql`connection.id::text as id, connection.label,
   quota.quota, quota.revision as quota_revision,
   quota.observed_refresh_generation as quota_observed_refresh_generation,
   quota.updated_at as quota_updated_at`;
-
-function date(value: Date | string | null | undefined): Date | null {
-  return value === null || value === undefined ? null : new Date(value);
-}
 
 /** The provider's effective settings at one workspace. */
 export type SubscriptionCoreProviderSettings = {
@@ -874,7 +871,10 @@ export async function setSubscriptionCoreAllocator(
       await changed(personal.id, "personal", Number(personal.allocatorVersion));
     if (personal)
       return {
-        result: { ...personal, allocatorUpdatedAt: date(personal.allocatorUpdatedAt) },
+        result: {
+          ...personal,
+          allocatorUpdatedAt: nullableTimestampDate(personal.allocatorUpdatedAt),
+        },
         wake: personal.kind === "updated" ? wakeFor(provider, input, "allocator_changed") : null,
       };
     const current = await visibleSharedConnection(tx, provider, input, input.connectionId);
@@ -888,7 +888,7 @@ export async function setSubscriptionCoreAllocator(
       kind,
       allocatorEnabled: enabled,
       allocatorVersion: version,
-      allocatorUpdatedAt: date(updatedAt),
+      allocatorUpdatedAt: nullableTimestampDate(updatedAt),
     });
     const [stamp] = await rawRows<{ updated_at: Date | string }>(
       tx,
@@ -1007,7 +1007,7 @@ export async function setSubscriptionCoreExtraCredits(
       if (personal?.result) {
         const result = {
           ...personal.result,
-          extraCreditsUpdatedAt: date(personal.result.extraCreditsUpdatedAt),
+          extraCreditsUpdatedAt: nullableTimestampDate(personal.result.extraCreditsUpdatedAt),
         };
         if (result.kind === "updated") {
           await auditExtraCredits(
@@ -1056,7 +1056,7 @@ export async function setSubscriptionCoreExtraCredits(
       kind,
       extraCreditsEnabled: enabled,
       extraCreditsVersion: version,
-      extraCreditsUpdatedAt: date(updatedAt),
+      extraCreditsUpdatedAt: nullableTimestampDate(updatedAt),
     });
     const [stamp] = await rawRows<{ updated_at: Date | string }>(
       tx,

@@ -27,6 +27,7 @@ import {
   knownToolNameFor,
   providerToolNameAlias,
 } from "../../packages/runtime/src/provider-tool-names";
+import { isRecord } from "@opengeni/contracts/values";
 
 /** Labels secret masking and redaction wrote in place of a value. */
 const MASKING_LABEL =
@@ -41,10 +42,6 @@ const ENCODED_TEXT_MARKERS = ["opengeni_lossless_text_v2_c4100a62:", "opengeni-c
 
 type Position = "flat" | "scoped";
 type Visitor = (name: string, position: Position) => string;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function rewriteNamed(record: unknown, visit: Visitor, scoped: boolean): unknown {
   if (!isRecord(record)) return record;

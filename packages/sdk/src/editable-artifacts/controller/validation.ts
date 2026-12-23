@@ -21,10 +21,9 @@ import type {
   EditableArtifactPendingTransaction,
   EditableArtifactStoredReplica,
 } from "../types";
-import { frontiersEqual, identifiersEqual, normalizeIdentifiers } from "./cloning";
-import { asError, invalidBootstrap, invalidSequence } from "./errors";
+import { normalizeIdentifiers } from "./cloning";
+import { invalidBootstrap, invalidSequence } from "./errors";
 import { MAX_FRONTIER_ACTORS, MAX_IDENTIFIER_BYTES, MAX_KERNEL_VERSION_BYTES } from "./limits";
-import { compareCodeUnits } from "./ordering";
 import {
   boundedNonEmpty,
   nonNegativeSafeInteger,
@@ -37,6 +36,8 @@ import {
   requireStableId,
   safeSequence,
 } from "./values";
+import { equalBytes, compareCodeUnits, asError, sameStringList } from "@opengeni/contracts/values";
+import { causalFrontiersEqual } from "../causal-frontier";
 
 export function validatePendingTransaction(
   transaction: EditableArtifactPendingTransaction,
@@ -92,7 +93,7 @@ export function validatePendingTransaction(
     intent.modelSchemaVersion !== transaction.modelSchemaVersion ||
     intent.commandProtocolVersion !== transaction.commandVersion ||
     intent.observedHeadSequence !== transaction.observedHeadSequence ||
-    !bytesEqual(intent.commandBytes, transaction.commandBytes)
+    !equalBytes(intent.commandBytes, transaction.commandBytes)
   ) {
     throw new TypeError("pending fields do not exactly match their canonical OGATX envelope");
   }
@@ -105,8 +106,8 @@ export function validatePendingTransaction(
     validateFrontier(transaction.causalBase, "causalBase");
     normalizeIdentifiers(transaction.selectiveUndoTargets, "selectiveUndoTargets");
     if (
-      !identifiersEqual(intent.selectiveUndoOperationIds, transaction.selectiveUndoTargets) ||
-      !frontiersEqual(intent.causalBase, transaction.causalBase)
+      !sameStringList(intent.selectiveUndoOperationIds, transaction.selectiveUndoTargets) ||
+      !causalFrontiersEqual(intent.causalBase, transaction.causalBase)
     ) {
       throw new TypeError("spreadsheet pending causality does not match its OGATX envelope");
     }
@@ -177,7 +178,7 @@ export function verifyAuthoredPending(
     actual.previousLocalTransactionId !== expected.previousLocalTransactionId ||
     actual.observedHeadSequence !== expected.observedHeadSequence ||
     actual.createdAt !== expected.createdAt ||
-    !bytesEqual(actual.commandBytes, expected.commandBytes)
+    !equalBytes(actual.commandBytes, expected.commandBytes)
   ) {
     throw new TypeError("worker authored a pending envelope that differs from its immutable input");
   }
@@ -185,7 +186,7 @@ export function verifyAuthoredPending(
     if (
       expected.causalBase === undefined ||
       expected.selectiveUndoTargets === undefined ||
-      !identifiersEqual(actual.selectiveUndoTargets, expected.selectiveUndoTargets)
+      !sameStringList(actual.selectiveUndoTargets, expected.selectiveUndoTargets)
     ) {
       throw new TypeError("worker authored invalid spreadsheet pending metadata");
     }
@@ -193,14 +194,6 @@ export function verifyAuthoredPending(
   } else if (expected.causalBase !== undefined || expected.selectiveUndoTargets !== undefined) {
     throw new TypeError("worker authored serialized pending with spreadsheet metadata");
   }
-}
-
-export function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.byteLength !== right.byteLength) return false;
-  for (let index = 0; index < left.byteLength; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
 }
 
 export function validateCommittedTransaction(
@@ -254,7 +247,7 @@ export function validateCommittedTransaction(
       summary.operationProtocolVersion !== transaction.operationProtocolVersion ||
       summary.priorStateHash !== transaction.priorStateHash ||
       summary.stateHash !== transaction.stateHash ||
-      !frontiersEqual(summary.resultingCausalFrontier, transaction.causalFrontier)
+      !causalFrontiersEqual(summary.resultingCausalFrontier, transaction.causalFrontier)
     ) {
       throw invalidSequence("committed routing fields do not exactly match the OGACO envelope");
     }

@@ -6,13 +6,13 @@ import {
   action,
   failure,
   inWorkspace,
-  json,
   putTarget,
   tool,
   uploadFailed,
   webOrigin,
 } from "./call-context";
 import { FILE_SAVE_INLINE_MAX_BYTES, FileSaveInput } from "./inputs";
+import { json } from "../organization-mcp/results";
 
 function fileUrl(context: OrganizationActionContext, workspaceId: string, id: string): string {
   return new URL(`/workspaces/${workspaceId}/artifacts/files/${id}`, webOrigin(context)).href;

@@ -65,7 +65,6 @@ import {
   formatLocalDate,
   parseLocalDate,
   timeZoneLabels,
-  pad,
   parseTime,
   normalizeTime,
   stepTime,
@@ -81,6 +80,7 @@ import {
   nextRuns,
   parseCadence,
 } from "./cadence-model";
+import { pad } from "../lib/two-digits";
 
 const SelectContainedPortal = containedPortal(SelectPrimitive.Portal);
 const PopoverContainedPortal = containedPortal(PopoverPrimitive.Portal);

@@ -1,6 +1,7 @@
 import { type AppDependencies, resolveCatalogSettings } from "@opengeni/core";
 import { dbSql, RUNTIME_DATABASE_READINESS_TTL_MS } from "@opengeni/db";
 import { requireSessionEventDurableFanoutCapability } from "@opengeni/events";
+import { withReadinessTimeout } from "@opengeni/contracts/values";
 
 type ReadinessCheck = () => Promise<void> | void;
 
@@ -119,7 +120,7 @@ export async function runReadinessChecks<
   const entries = await Promise.all(
     (Object.entries(checks) as Array<[keyof Checks, ReadinessCheck]>).map(async ([name, check]) => {
       try {
-        await withTimeout(Promise.resolve().then(check), timeoutMs);
+        await withReadinessTimeout(Promise.resolve().then(check), timeoutMs);
         return [name, { ok: true }] as const;
       } catch {
         return [
@@ -139,23 +140,4 @@ export async function runReadinessChecks<
     ok: Object.values(result).every((check) => check.ok),
     checks: result,
   };
-}
-
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`readiness check timed out after ${timeoutMs}ms`)),
-          timeoutMs,
-        );
-      }),
-    ]);
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
-  }
 }

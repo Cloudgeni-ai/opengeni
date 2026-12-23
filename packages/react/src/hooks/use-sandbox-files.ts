@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type ClientOverride, useOpenGeni } from "../provider";
 import { sandboxAcceptsLiveIo } from "../lib/sandbox-liveness";
 import { createOpenGeniText, useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { parentOf } from "../lib/parent-path";
 
 const englishText = createOpenGeniText();
 
@@ -206,12 +207,6 @@ function summarizeStatuses(
     behind: repositories.reduce((sum, { status }) => sum + status.behind, 0),
     dirtyCount: repositories.reduce((sum, { status }) => sum + status.files.length, 0),
   };
-}
-
-/** The workspace-relative parent directory of a POSIX path ("" for a root entry). */
-function parentOf(path: string): string {
-  const i = path.lastIndexOf("/");
-  return i <= 0 ? "" : path.slice(0, i);
 }
 
 function parentWithinTree(path: string, rootPath: string): string {

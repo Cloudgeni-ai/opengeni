@@ -22,6 +22,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { requirePermission, type AccessGrantAuthorization } from "../access";
 import { grantHasAgentAttemptAuthority } from "../session-authorization";
+import { isUuid } from "@opengeni/contracts/values";
 
 export function openGeniSlackBotMetadata(
   metadata: Record<string, unknown>,
@@ -110,7 +111,7 @@ export function scheduledSlackBotConnectionId(
   metadata: Record<string, unknown> | null | undefined,
 ): string | null {
   const value = metadata?.[OPENGENI_SLACK_BOT_SESSION_METADATA_KEY];
-  return typeof value === "string" && zUuid(value) ? value : null;
+  return typeof value === "string" && isUuid(value) ? value : null;
 }
 
 /**
@@ -127,17 +128,13 @@ export function isTrustedScheduledSlackBotSession(
     session.createdBy?.kind === "service" &&
     session.createdBy.subjectId === "scheduler" &&
     typeof scheduledTaskId === "string" &&
-    zUuid(scheduledTaskId) &&
+    isUuid(scheduledTaskId) &&
     typeof scheduledTaskRunId === "string" &&
-    zUuid(scheduledTaskRunId) &&
+    isUuid(scheduledTaskRunId) &&
     session.createdByContext.scheduledTaskId === scheduledTaskId &&
     session.createdByContext.scheduledTaskRunId === scheduledTaskRunId &&
     scheduledSlackBotConnectionId(session.metadata) !== null
   );
-}
-
-function zUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
 /**

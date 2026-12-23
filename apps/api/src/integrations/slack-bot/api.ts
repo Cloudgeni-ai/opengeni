@@ -1,4 +1,5 @@
 import { type FetchLike, readResponseJsonBounded } from "@opengeni/network";
+import { stringOrEmpty } from "@opengeni/contracts/values";
 
 export const SLACK_API_BASE = "https://slack.com/api/";
 
@@ -111,7 +112,7 @@ export async function slackApiFetchWithHeaders(
     throw new SlackBotProviderError("invalid_response");
   }
   if (payload.ok !== true) {
-    throw new SlackBotProviderError(slackString(payload.error) || "unknown_error");
+    throw new SlackBotProviderError(stringOrEmpty(payload.error) || "unknown_error");
   }
   return { response, payload };
 }
@@ -140,18 +141,8 @@ export function slackArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-export function slackRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-export function slackString(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
 export function requiredSlackString(value: unknown, field: string): string {
-  const result = slackString(value);
+  const result = stringOrEmpty(value);
   if (!result || result.length > 256) {
     throw new SlackBotProviderError(`invalid_${field.replaceAll(".", "_")}`);
   }
@@ -159,7 +150,7 @@ export function requiredSlackString(value: unknown, field: string): string {
 }
 
 export function boundedSlackString(value: unknown, max: number): string {
-  return slackString(value).slice(0, max);
+  return stringOrEmpty(value).slice(0, max);
 }
 
 function safeSlackCode(value: string): string {

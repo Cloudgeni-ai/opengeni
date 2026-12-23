@@ -18,7 +18,6 @@ import {
   loadOrganizationModelProviderApiKey,
   loadWorkspaceProviderApiKey,
 } from "@opengeni/db";
-import { Context } from "@temporalio/activity";
 import {
   type SpeakerModelsWait,
   speakerModelsPending,
@@ -34,6 +33,7 @@ import {
   recordingSpeakersConfig,
 } from "../recording-speakers";
 import type { ControlActivityServices } from "../types";
+import { currentActivityContext } from "../activity-context";
 
 export type RecordingActivityOptions = {
   /** Providers to offer instead of the deployment's own, such as fakes in tests. */
@@ -104,14 +104,6 @@ async function loadRecordingProviderApiKey(
       providerKind: "elevenlabs",
     }))
   );
-}
-
-function activityContext(): Context | null {
-  try {
-    return Context.current();
-  } catch {
-    return null;
-  }
 }
 
 /** What the recording activities work with, as this deployment has it: speech-to-text, billing, the speaker and alignment models, and the running activity's heartbeat and cancellation. */
@@ -187,12 +179,12 @@ export function createRecordingProviders({ options }: { options: RecordingActivi
   };
   const heartbeat = (details?: unknown) => {
     if (options.heartbeat) options.heartbeat(details);
-    else activityContext()?.heartbeat(details);
+    else currentActivityContext()?.heartbeat(details);
   };
   const cancellation = () =>
     options.cancellationSignal
       ? options.cancellationSignal()
-      : activityContext()?.cancellationSignal;
+      : currentActivityContext()?.cancellationSignal;
   return {
     deploymentFor,
     billingFor,

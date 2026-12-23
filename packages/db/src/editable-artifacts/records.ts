@@ -17,10 +17,8 @@ import {
   assertExactKeys,
   assertSerializedColumnsAbsent,
   canonicalIsoString,
-  equalByteArrays,
   isOutboxRetryErrorCode,
   isOutboxStoredDeadLetterErrorCode,
-  isPlainRecord,
   iso,
   readNativeReceiptBytes,
   safeInteger,
@@ -38,7 +36,7 @@ import {
   validateStableId,
   validateTitle,
 } from "./field-validation";
-import { sameFrontier, sameStringArray } from "./frontiers";
+import { sameFrontier } from "./frontiers";
 import type {
   ArtifactRow,
   CommittedTransactionRow,
@@ -59,6 +57,7 @@ import type {
   PersistedEditableArtifactScope,
   PersistedEditableArtifactSnapshotMetadata,
 } from "./types";
+import { equalBytes, sameStringList, isPlainRecord } from "@opengeni/contracts/values";
 
 export function operationFromRow(row: OperationRow): PersistedEditableArtifactOperationRecord {
   const operationIndex = validateInteger(
@@ -175,7 +174,7 @@ export function committedTransactionFromRow(
       summary.priorStateHash !== priorStateHash ||
       summary.stateHash !== stateHash ||
       summary.operationProtocolVersion !== operationProtocolVersion ||
-      !sameStringArray(summary.operationIds, operationIds) ||
+      !sameStringList(summary.operationIds, operationIds) ||
       !sameFrontier(summary.resolvedCausalBase, resolvedCausalBase) ||
       !sameFrontier(summary.resultingCausalFrontier, resultingCausalFrontier)
     ) {
@@ -243,7 +242,7 @@ export function committedTransactionFromRow(
     summary.priorStateHash !== priorStateHash ||
     summary.stateHash !== stateHash ||
     summary.requestHash !== common.requestHash ||
-    !equalByteArrays(summary.nativeReceiptBytes, nativeReceiptBytes)
+    !equalBytes(summary.nativeReceiptBytes, nativeReceiptBytes)
   ) {
     throw corrupt("Canonical serialized commit disagrees with its durable projection");
   }

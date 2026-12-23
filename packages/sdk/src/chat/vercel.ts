@@ -1,4 +1,3 @@
-import { asRecord } from "./fold";
 import {
   chatErrorSummary,
   clientConversation,
@@ -15,6 +14,7 @@ import {
 } from "./http";
 import type { Opengeni } from "./opengeni";
 import type { ChatChunk, ChatPending } from "./types";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 /**
  * Vercel AI SDK UI message stream (protocol v1, as consumed by `useChat` with
@@ -118,8 +118,8 @@ export async function* uiMessageStreamParts(
 
 function* pendingParts(pending: ChatPending): Generator<Record<string, unknown>> {
   if (pending.kind === "approval") {
-    const raw = asRecord(pending.payload);
-    const rawItem = asRecord(raw.rawItem);
+    const raw = recordOrEmpty(pending.payload);
+    const rawItem = recordOrEmpty(raw.rawItem);
     yield {
       type: "tool-input-available",
       toolCallId: pending.requestId,

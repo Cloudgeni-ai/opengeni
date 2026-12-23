@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import { McpPersonalConnectionDelegations, ReasoningEffort } from "@opengeni/contracts";
 import { NO_REPLY_SENTINEL } from "@opengeni/contracts/no-reply";
 import {
@@ -13,6 +11,9 @@ import { fromPostgresLosslessJson, fromPostgresLosslessText } from "./lossless-j
 import * as schema from "./schema";
 import { callConnectionAccounts } from "./sessions/own-messages";
 import { submitHumanPromptInTransaction } from "./session-queue-commands/submit-prompt";
+import { takeUtf8Head } from "./utf8-head";
+import { deterministicUuid } from "./digests";
+import { escapeXmlText } from "@opengeni/contracts/values";
 
 export const SESSION_REALTIME_CONTEXT_MAX_BYTES = 65_536;
 export const SESSION_REALTIME_TAIL_SOURCE = "transcript_tail_flush";
@@ -57,18 +58,6 @@ export type SessionRealtimeContinuityEntry = {
   createdAt: string;
 };
 
-function deterministicUuid(seed: string): string {
-  const bytes = createHash("sha256").update(seed, "utf8").digest().subarray(0, 16);
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-function escapeXmlText(input: string): string {
-  return input.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
 type SessionRealtimeLineSource = Pick<SessionRealtimeContextSourceEntry, "role" | "text"> & {
   payload?: Record<string, unknown> | undefined;
 };
@@ -112,14 +101,6 @@ export function callClockMetadata(stamps: ReadonlyArray<number | null>): {
 
 function utf8Bytes(value: string): number {
   return Buffer.byteLength(value, "utf8");
-}
-
-function takeUtf8Head(value: string, maximumBytes: number): string {
-  const bytes = Buffer.from(value, "utf8");
-  if (bytes.length <= maximumBytes) return value;
-  let end = maximumBytes;
-  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end -= 1;
-  return bytes.subarray(0, end).toString("utf8");
 }
 
 function boundedEscapedLine(entry: SessionRealtimeLineSource, maximumBytes: number): string {

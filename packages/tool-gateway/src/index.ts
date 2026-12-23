@@ -35,7 +35,6 @@ import {
 } from "@opengeni/contracts";
 import {
   assertToolGatewayCatalogSize,
-  compareCanonicalStrings,
   digestCanonicalJson,
   digestToolGatewayCatalog,
 } from "./catalog";
@@ -49,6 +48,7 @@ import {
   ToolGatewayToolNotFoundError,
 } from "./errors";
 import { summarizeToolGatewayInputErrors, type ToolGatewayInputIssueSummary } from "./input-issues";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 export type ToolGatewayExecutionContext = {
   operationId: string;
@@ -722,8 +722,8 @@ function fitToolGatewayCatalogLimits<T extends AdmittedDefinition & { path: stri
   const order = [...candidates].sort(
     (left, right) =>
       isConnector(left) - isConnector(right) ||
-      compareCanonicalStrings(left.entry.identity.serverId, right.entry.identity.serverId) ||
-      compareCanonicalStrings(left.entry.identity.toolName, right.entry.identity.toolName),
+      compareCodeUnits(left.entry.identity.serverId, right.entry.identity.serverId) ||
+      compareCodeUnits(left.entry.identity.toolName, right.entry.identity.toolName),
   );
   const kept = new Set<T>();
   let bytes = 2;
@@ -1089,7 +1089,7 @@ function allocateToolPaths(
     .sort(
       (left, right) =>
         compareToolPaths(projected[left]!, projected[right]!) ||
-        compareCanonicalStrings(
+        compareCodeUnits(
           identityKey(admitted[left]!.entry.identity),
           identityKey(admitted[right]!.entry.identity),
         ),
@@ -1183,7 +1183,7 @@ type ToolPathNode = {
 function compareToolPaths(left: readonly string[], right: readonly string[]): number {
   const length = Math.min(left.length, right.length);
   for (let index = 0; index < length; index += 1) {
-    const compared = compareCanonicalStrings(left[index]!, right[index]!);
+    const compared = compareCodeUnits(left[index]!, right[index]!);
     if (compared !== 0) return compared;
   }
   return left.length - right.length;

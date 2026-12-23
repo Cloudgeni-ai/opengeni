@@ -1,5 +1,6 @@
-import { action, callerKey, inWorkspace, json, stableUuid, tool } from "./call-context";
+import { action, callerKey, inWorkspace, stableUuid, tool } from "./call-context";
 import { KnowledgeGetInput, KnowledgeSaveInput, KnowledgeSearchInput } from "./inputs";
+import { json } from "../organization-mcp/results";
 
 export const knowledgeSearch = tool({
   name: "knowledge_search",

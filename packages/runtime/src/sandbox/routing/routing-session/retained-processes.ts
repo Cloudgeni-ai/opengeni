@@ -22,7 +22,6 @@ import {
   type ProcessReadSnapshot,
   type RetainedProcessRecord,
   type SharedProcessRead,
-  canonicalUuid,
   durableRetainedProcessTerminal,
   positiveProviderSessionId,
   providerSessionIdFromArgs,
@@ -37,6 +36,7 @@ import type {
   RoutingRetainedProcessAdoption,
   RoutingRetainedProcessTerminalProof,
 } from "./types";
+import { isUuid } from "@opengeni/contracts/values";
 
 /** Commands that keep running after the call that started them, and the record of who owns them. @internal */
 export class RoutingRetainedProcesses extends RoutingProviderCalls {
@@ -105,7 +105,7 @@ export class RoutingRetainedProcesses extends RoutingProviderCalls {
     const providerSessionId = positiveProviderSessionId(input.process.providerSessionId);
     if (
       providerSessionId === null ||
-      !canonicalUuid(input.process.id) ||
+      !isUuid(input.process.id) ||
       !seed ||
       seed.sandboxId !== input.backend.sandboxId ||
       seed.leaseEpoch !== input.backend.leaseEpoch ||

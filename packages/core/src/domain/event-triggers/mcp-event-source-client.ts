@@ -5,7 +5,6 @@ import { CODEX_APPS_MCP_SERVER_ID } from "@opengeni/codex";
 import type { McpServerConfig, Settings } from "@opengeni/config";
 import {
   isNangoProviderDomain,
-  stableJson,
   type ConnectionMetadata,
   type McpConnectionAccountBinding,
 } from "@opengeni/contracts";
@@ -46,6 +45,7 @@ import {
   eventSubscriptionCredentialHeaders,
   type EventSubscriptionCredentialDeps,
 } from "./event-subscription-credentials";
+import { stableJson } from "@opengeni/contracts/values";
 
 /**
  * Connects to the MCP server behind an event source as the source's owner:

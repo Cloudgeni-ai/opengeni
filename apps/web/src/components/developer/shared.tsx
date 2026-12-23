@@ -1,7 +1,6 @@
 import type { IntegrationWorkspaceFilter } from "@opengeni/sdk";
 import { ArrowUpRightIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { toast } from "sonner";
 
 import { CopyField } from "@opengeni/react/ui/copy-field";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
@@ -45,11 +44,6 @@ export function useLoad<T>(
     setState({ kind: "ready", value });
   }, []);
   return [state, load, set];
-}
-
-/** A failed action: what happened as the title, what to do under it. */
-export function actionFailed(what: string, error: unknown) {
-  toast.error(what, { description: apiErrorAdvice(error) });
 }
 
 /** A section's rows failed to load: one row with Try again, the reference in Technical details. */
@@ -121,15 +115,6 @@ export function IdLine({
 /** "https://product.example/opengeni/events" -> "product.example/opengeni/events". */
 export function displayUrl(url: string): string {
   return url.replace(/^https:\/\//i, "").replace(/\/$/, "");
-}
-
-/** The host, for a page title. */
-export function urlHost(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
 }
 
 /** Which workspaces an organization registration reaches, in words. */

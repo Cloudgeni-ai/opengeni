@@ -168,7 +168,6 @@ import {
   type OrgAgentActor,
   type OrgAgentPublishMoveFailure,
 } from "@opengeni/db";
-import { configuredStaticUsageLimits } from "@opengeni/config";
 import { sha256Hex } from "@opengeni/contracts/values";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import type { Context, Hono } from "hono";
@@ -187,6 +186,7 @@ import {
   type ConsoleAccess,
 } from "./console-roles";
 import { commandConflictResponse, sessionCreateErrorResponse } from "./sessions/http-responses";
+import { workspaceLimit } from "./workspaces";
 
 const Uuid = z.string().uuid();
 const PositiveInt = z.coerce.number().int().positive();
@@ -505,13 +505,6 @@ function canManageAgents(caller: Caller): boolean {
   return caller.apiKey
     ? hasPermission(caller.apiKey.permissions, "agents:manage")
     : caller.access === "editor" || caller.access === "full";
-}
-
-function workspaceLimit(deps: ApiRouteDeps): number | null {
-  if (deps.settings.usageLimitsMode !== "static" && deps.settings.usageLimitsMode !== "managed") {
-    return null;
-  }
-  return configuredStaticUsageLimits(deps.settings).maxWorkspacesPerAccount ?? null;
 }
 
 /**

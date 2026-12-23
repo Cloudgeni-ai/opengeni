@@ -809,7 +809,7 @@ function mapGrant(row: GrantRow): McpOAuthGrantSnapshot {
   };
 }
 
-function jsonOrNull(value: unknown): string | null {
+export function jsonOrNull(value: unknown): string | null {
   return value === null || value === undefined ? null : JSON.stringify(value);
 }
 

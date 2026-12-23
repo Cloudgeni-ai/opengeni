@@ -5,10 +5,10 @@ import {
   type SandboxSessionLike,
   type SandboxSessionState,
 } from "@openai/agents/sandbox";
-import { stableJson } from "../tools/stable-json";
 import { mergePathGrants } from "./file-downloads";
 import type { SandboxLifecycleHookContext } from "./lifecycle-hooks";
 import { ensureManifest } from "./manifest";
+import { stableJson } from "@opengeni/contracts/values";
 
 export function withManifestRefreshOnResume(
   client: SandboxClient,
