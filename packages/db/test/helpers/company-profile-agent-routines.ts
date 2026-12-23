@@ -1,28 +1,72 @@
+// Calls the live company-profile routines the way an agent attempt would. No agent tool offers them
+// any more, but the SECURITY DEFINER functions stay in every database, so their rules stay tested.
 import { createHash } from "node:crypto";
 import {
-  CompanyProfileAgentAttempt,
-  CompanyProfileAgentConfirmRequest,
-  CompanyProfileAgentConfirmationReceipt,
-  CompanyProfileAgentHumanInputPrompt,
-  CompanyProfileAgentProposalReceipt,
-  CompanyProfileAgentProposalRequest,
   CompanyProfileContent,
-  type CompanyProfileAgentAttempt as CompanyProfileAgentAttemptType,
-  type CompanyProfileAgentConfirmRequest as CompanyProfileAgentConfirmRequestType,
-  type CompanyProfileAgentConfirmationReceipt as CompanyProfileAgentConfirmationReceiptType,
-  type CompanyProfileAgentProposalReceipt as CompanyProfileAgentProposalReceiptType,
-  type CompanyProfileAgentProposalRequest as CompanyProfileAgentProposalRequestType,
+  type CompanyProfileAgentHumanInputPrompt,
+  type CompanyProfileMutationResponse,
+  type CompanyProfileRevision,
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
-import { rawRows, withRlsContext, withSessionRlsActorContext, type Database } from "./database";
 import {
-  getCompanyProfileActivationEvent,
-  getCompanyProfileRevision,
-  listCompanyProfile,
-} from "./company-profile";
-import { nestedPostgresSqlState } from "./persistence-errors";
+  rawRows,
+  withRlsContext,
+  withSessionRlsActorContext,
+  type Database,
+} from "../../src/database";
+import { getCompanyProfileRevision, listCompanyProfile } from "../../src/company-profile";
+import { nestedPostgresSqlState } from "../../src/persistence-errors";
 
-export class CompanyProfileAgentAdminError extends Error {
+export type CompanyProfileAgentAttempt = {
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  turnId: string;
+  attemptId: string;
+  executionGeneration: number;
+  agentSubjectId: string;
+};
+
+type ProposalRequest = { operationId: string; profile: CompanyProfileContent; reason: string };
+
+type ConfirmRequest = {
+  operationId: string;
+  proposalReceiptId: string;
+  humanInputRequestId: string;
+};
+
+export type ReviewRequiredReceipt = {
+  status: "confirmation_required";
+  operationId: string;
+  proposalReceiptId: string;
+  revision: CompanyProfileRevision;
+  policyMode: "suggest";
+  humanInput: CompanyProfileAgentHumanInputPrompt;
+  confirmWith: "company_profile_confirm";
+  replayed: boolean;
+};
+
+type AutomaticActivationReceipt = {
+  status: "activated";
+  operationId: string;
+  proposalReceiptId: string;
+  automaticActivationReceiptId: string;
+  policyMode: "automatic";
+  mutation: CompanyProfileMutationResponse;
+  replayed: boolean;
+};
+
+type ConfirmationReceipt = {
+  status: "activated";
+  operationId: string;
+  confirmationReceiptId: string;
+  proposalReceiptId: string;
+  humanInputRequestId: string;
+  mutation: CompanyProfileMutationResponse;
+  replayed: boolean;
+};
+
+class CompanyProfileAgentAdminError extends Error {
   readonly name = "CompanyProfileAgentAdminError";
 
   constructor(
@@ -108,7 +152,7 @@ export function derivedCompanyProfileAutomaticActivationOperationId(operationId:
 
 async function withAgentAttemptContext<T>(
   db: Database,
-  attempt: CompanyProfileAgentAttemptType,
+  attempt: CompanyProfileAgentAttempt,
   fn: (scoped: Database) => Promise<T>,
 ): Promise<T> {
   return await withSessionRlsActorContext({ subjectId: attempt.agentSubjectId }, async () =>
@@ -125,12 +169,32 @@ async function withAgentAttemptContext<T>(
   );
 }
 
+/** What one activation event changed, read the way the profile page reads it. */
+async function activationMutation(
+  db: Database,
+  attempt: CompanyProfileAgentAttempt,
+  eventId: string,
+): Promise<CompanyProfileMutationResponse> {
+  const scope = { accountId: attempt.accountId, workspaceId: attempt.workspaceId };
+  const inventory = await listCompanyProfile(db, { ...scope, limit: 50 });
+  const event = inventory.activationEvents.find((candidate) => candidate.id === eventId);
+  if (!event?.newRevision) throw new Error("Company-profile activation event is unavailable");
+  const revision = await getCompanyProfileRevision(db, {
+    ...scope,
+    revisionId: event.newRevision.id,
+  });
+  return {
+    revision,
+    head: inventory.current?.revisionId === revision.id ? inventory.current : null,
+    event,
+  };
+}
+
 export async function proposeCompanyProfileForAgent(
   db: Database,
-  raw: { attempt: CompanyProfileAgentAttemptType; request: CompanyProfileAgentProposalRequestType },
-): Promise<CompanyProfileAgentProposalReceiptType> {
-  const attempt = CompanyProfileAgentAttempt.parse(raw.attempt);
-  const request = CompanyProfileAgentProposalRequest.parse(raw.request);
+  raw: { attempt: CompanyProfileAgentAttempt; request: ProposalRequest },
+): Promise<ReviewRequiredReceipt | AutomaticActivationReceipt> {
+  const { attempt, request } = raw;
   const contentJson = canonicalProfileJson(request.profile);
   const contentHash = createHash("sha256").update(contentJson, "utf8").digest("hex");
   try {
@@ -138,7 +202,7 @@ export async function proposeCompanyProfileForAgent(
       const [row] = await rawRows<{
         receipt_id: string;
         revision_id: string;
-        human_input: unknown;
+        human_input: CompanyProfileAgentHumanInputPrompt;
         policy_mode: "suggest" | "automatic";
         automatic_activation_receipt_id: string | null;
         activation_event_id: string | null;
@@ -167,39 +231,16 @@ export async function proposeCompanyProfileForAgent(
       result.automatic_activation_receipt_id &&
       result.activation_event_id
     ) {
-      const [inventory, event] = await Promise.all([
-        listCompanyProfile(db, {
-          accountId: attempt.accountId,
-          workspaceId: attempt.workspaceId,
-          limit: 1,
-        }),
-        getCompanyProfileActivationEvent(db, {
-          accountId: attempt.accountId,
-          workspaceId: attempt.workspaceId,
-          eventId: result.activation_event_id,
-        }),
-      ]);
-      if (!event?.newRevision) {
-        throw new Error("Company-profile automatic activation event is unavailable");
-      }
-      const revision = await getCompanyProfileRevision(db, {
-        accountId: attempt.accountId,
-        workspaceId: attempt.workspaceId,
-        revisionId: event.newRevision.id,
-      });
-      return CompanyProfileAgentProposalReceipt.parse({
+      const mutation = await activationMutation(db, attempt, result.activation_event_id);
+      return {
         status: "activated",
         operationId: request.operationId,
         proposalReceiptId: result.receipt_id,
         automaticActivationReceiptId: result.automatic_activation_receipt_id,
         policyMode: "automatic",
-        mutation: {
-          revision,
-          head: inventory.current?.revisionId === revision.id ? inventory.current : null,
-          event,
-        },
+        mutation,
         replayed: result.replayed,
-      });
+      };
     }
     if (result.policy_mode !== "suggest") {
       throw new Error("Company-profile proposal returned an incomplete automatic activation");
@@ -209,16 +250,16 @@ export async function proposeCompanyProfileForAgent(
       workspaceId: attempt.workspaceId,
       revisionId: result.revision_id,
     });
-    return CompanyProfileAgentProposalReceipt.parse({
+    return {
       status: "confirmation_required",
       operationId: request.operationId,
       proposalReceiptId: result.receipt_id,
       revision,
       policyMode: "suggest",
-      humanInput: CompanyProfileAgentHumanInputPrompt.parse(result.human_input),
+      humanInput: result.human_input,
       confirmWith: "company_profile_confirm",
       replayed: result.replayed,
-    });
+    };
   } catch (error) {
     translate(error, "propose");
   }
@@ -226,10 +267,9 @@ export async function proposeCompanyProfileForAgent(
 
 export async function confirmCompanyProfileForAgent(
   db: Database,
-  raw: { attempt: CompanyProfileAgentAttemptType; request: CompanyProfileAgentConfirmRequestType },
-): Promise<CompanyProfileAgentConfirmationReceiptType> {
-  const attempt = CompanyProfileAgentAttempt.parse(raw.attempt);
-  const request = CompanyProfileAgentConfirmRequest.parse(raw.request);
+  raw: { attempt: CompanyProfileAgentAttempt; request: ConfirmRequest },
+): Promise<ConfirmationReceipt> {
+  const { attempt, request } = raw;
   try {
     const result = await withAgentAttemptContext(db, attempt, async (scoped) => {
       const [row] = await rawRows<{
@@ -253,39 +293,16 @@ export async function confirmCompanyProfileForAgent(
       if (!row) throw new Error("Company-profile confirmation returned no receipt");
       return row;
     });
-    const [inventory, event] = await Promise.all([
-      listCompanyProfile(db, {
-        accountId: attempt.accountId,
-        workspaceId: attempt.workspaceId,
-        limit: 1,
-      }),
-      getCompanyProfileActivationEvent(db, {
-        accountId: attempt.accountId,
-        workspaceId: attempt.workspaceId,
-        eventId: result.activation_event_id,
-      }),
-    ]);
-    if (!event?.newRevision) {
-      throw new Error("Company-profile confirmation activation event is unavailable");
-    }
-    const revision = await getCompanyProfileRevision(db, {
-      accountId: attempt.accountId,
-      workspaceId: attempt.workspaceId,
-      revisionId: event.newRevision.id,
-    });
-    return CompanyProfileAgentConfirmationReceipt.parse({
+    const mutation = await activationMutation(db, attempt, result.activation_event_id);
+    return {
       status: "activated",
       operationId: request.operationId,
       confirmationReceiptId: result.receipt_id,
       proposalReceiptId: request.proposalReceiptId,
       humanInputRequestId: request.humanInputRequestId,
-      mutation: {
-        revision,
-        head: inventory.current?.revisionId === revision.id ? inventory.current : null,
-        event,
-      },
+      mutation,
       replayed: result.replayed,
-    });
+    };
   } catch (error) {
     translate(error, "confirm");
   }

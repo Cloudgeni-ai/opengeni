@@ -3,6 +3,7 @@ import * as schema from "./schema";
 import {
   lockSessionEventWriteRows,
   type SequencedSessionRow,
+  type SessionEventWriteAdmissionLocks,
   type SessionEventWriteFenceLocks,
 } from "./session-control/write-lock";
 import { evaluateSessionWriteAdmissionControl } from "./session-control/write-admission";
@@ -41,12 +42,9 @@ export type TurnAttemptFenceResult = FenceResult<{
   attempt: typeof schema.sessionTurnAttempts.$inferSelect;
 }>;
 /** The read-only admission fence reads no event cursor: its session carries no sequence. */
-export type TurnAttemptAdmissionFenceResult = FenceResult<{
-  workspace: typeof schema.workspaces.$inferSelect;
-  session: typeof schema.sessions.$inferSelect;
-  turn: typeof schema.sessionTurns.$inferSelect;
-  attempt: typeof schema.sessionTurnAttempts.$inferSelect;
-}>;
+export type TurnAttemptAdmissionFenceResult = FenceResult<
+  Omit<FenceRows, "session"> & { session: SessionEventWriteAdmissionLocks["sessions"][number] }
+>;
 
 type TurnAttemptWriteFenceInput = {
   workspaceId: string;
@@ -61,6 +59,8 @@ type TurnAttemptWriteFenceInput = {
    */
   sessionLock?: "no_key_update" | "key_share" | "share";
   rowProjection?: "full" | "event";
+  /** See `lockSessionEventWriteRows`. */
+  behindLocks?: () => void;
 };
 
 /**
@@ -76,7 +76,7 @@ type TurnAttemptWriteFenceInput = {
  */
 export function lockTurnAttemptWriteFenceTx(
   tx: Database,
-  input: TurnAttemptWriteFenceInput & { sessionLock: "share"; rowProjection: "full" },
+  input: TurnAttemptWriteFenceInput & { sessionLock: "share"; rowProjection: "event" },
 ): Promise<TurnAttemptAdmissionFenceResult>;
 export function lockTurnAttemptWriteFenceTx(
   tx: Database,
@@ -103,6 +103,7 @@ export async function lockTurnAttemptWriteFenceTx(
     // runs it after every lock above is held, with its own READ COMMITTED
     // snapshot, as when it was awaited separately afterwards.
     pendingInterruptionProbe: { sessionId: input.sessionId, attemptId: input.attemptId },
+    ...(input.behindLocks ? { behindLocks: input.behindLocks } : {}),
   });
   const workspace = locks.workspace;
   const session = locks.sessions.find((row) => row.id === input.sessionId) ?? null;
@@ -193,6 +194,6 @@ export async function lockTurnAttemptAdmissionFenceTx(
   return await lockTurnAttemptWriteFenceTx(tx, {
     ...input,
     sessionLock: "share",
-    rowProjection: "full",
+    rowProjection: "event",
   });
 }

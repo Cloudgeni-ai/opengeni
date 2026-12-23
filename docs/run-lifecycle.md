@@ -2280,7 +2280,7 @@ SELECT jsonb_build_object('operationId', :'operation_id'::uuid,
     'sessionId', s.id, 'turnId', t.id,
     'workflowId', coalesce(s.temporal_workflow_id, t.temporal_workflow_id),
     'expectedVersion', t.version,
-    'expectedLastSequence', coalesce(c.last_sequence, s.last_sequence)
+    'expectedLastSequence', c.last_sequence
   ) ORDER BY s.id))
 FROM sessions s
 JOIN session_turns t ON t.workspace_id = s.workspace_id
@@ -6889,7 +6889,9 @@ background after a minute and dropped after ten, or at once when a call to one
 of its tools fails (thrown or as an error result).
 `opengeni_mcp_tool_list_cache_lookups_total{outcome}` counts hits and misses;
 `OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED=false` lists every server live on every
-turn.
+turn. A malformed entry in a remote list is left out (or loses only its
+`outputSchema`) and the rest are kept; a list that is still unusable is counted as
+described under [Lost tool lists](application-observability.md#lost-tool-lists).
 The database returns a milestone receipt only when the current transaction
 inserted the first canonical current-association checkpoint, so ordinary
 attempt recovery and callback replay cannot deterministically double-count it.
