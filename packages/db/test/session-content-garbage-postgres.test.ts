@@ -1594,6 +1594,7 @@ describe("session content garbage under the content lock", () => {
 
   test("deleting a few candidates of a large session reads them, or its blobs once, whatever the statistics say", async () => {
     if (!shared) return;
+    const { admin, adminUrl } = shared;
     const blobs = 20_000;
     const unnamed = 100;
     await shared.admin`alter table session_content_blobs set (autovacuum_enabled = false)`;
@@ -1638,7 +1639,7 @@ describe("session content garbage under the content lock", () => {
       const reads = async (restricted: boolean) => {
         let blocks = Number.NaN;
         // Its own connection, whose counters start at zero.
-        const own = postgres(shared.adminUrl, { max: 1 });
+        const own = postgres(adminUrl, { max: 1 });
         const undone = new Error("undone");
         try {
           await own.begin(async (tx) => {
@@ -1664,9 +1665,14 @@ describe("session content garbage under the content lock", () => {
         return blocks;
       };
       // A few blocks per candidate. Reading the session's blobs through an
-      // index reads more than one block for each of them.
+      // index reads more than one block for each of them. PostgreSQL 16 counts
+      // each key as its own index scan, so without statistics it estimates one
+      // read of the session's blobs to cost less.
+      const [server] = await admin<{ version: number }[]>`
+        select current_setting('server_version_num')::int as version`;
+      const limit = server!.version >= 170000 ? 10 * unnamed : 2 * blobs;
       for (const restricted of [true, false]) {
-        expect(await reads(restricted)).toBeLessThan(10 * unnamed);
+        expect(await reads(restricted)).toBeLessThan(limit);
       }
       // As if every session had one blob when the table was last analyzed.
       await shared.admin`analyze session_content_blobs`;

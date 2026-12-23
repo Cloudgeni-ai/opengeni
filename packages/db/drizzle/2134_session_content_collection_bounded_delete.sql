@@ -25,11 +25,11 @@
 -- transaction. Neither part would do alone: a place can be given again once
 -- its row is pruned, and a frozen row keeps its old transaction id, which a
 -- transaction 2^32 ids later gets once more. An unrelated open transaction
--- writes no row of the session, so it adds nothing. Then the remaining
--- candidates are deleted by their stored rows, in one statement, checking
--- workspace, session, age and that the row still holds the digest chosen
--- there. It reads the candidates' rows, or at worst the session's blobs once
--- (or the table, where that is estimated to cost less), never once per
+-- writes no row of the session, so it adds no references to read. Then the
+-- remaining candidates are deleted by their stored rows, in one statement,
+-- checking workspace, session, age and that the row still holds the digest
+-- chosen there. It reads the candidates' rows, or at worst the session's blobs
+-- once (or the table, where that is estimated to cost less), never once per
 -- candidate.
 --
 -- What is deleted does not change: the candidates are the same, a candidate is
@@ -176,7 +176,8 @@ BEGIN
       -- writer that named a blob after the candidates were chosen has
       -- committed, in a row the choice did not read: only such rows can name
       -- a candidate. Planned with the rows read known, so they are hashed and
-      -- compared first on every row.
+      -- compared first on every row. The keys hold even if the choice ran in
+      -- an earlier statement of the same transaction.
       EXECUTE $named$
       WITH changed AS (
         SELECT ref.digest

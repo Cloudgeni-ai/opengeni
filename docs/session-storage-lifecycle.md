@@ -251,7 +251,7 @@ reads what the ones written since the choice name, and then finds the
 candidates' blobs by place or key. If the statistics show the session with next
 to no blobs, or are missing, it can read all the session's blobs (or a table
 small enough for that to look cheaper) instead, once, never once per candidate.
-How long another transaction has been open doesn't matter. A session with
+A transaction left open elsewhere adds no references to read. A session with
 nothing to collect never takes the lock. A reader never sees a snapshot whose
 blobs were deleted between two statements. Archived and archiving sessions are
 skipped; their blobs leave with the archive purge.
