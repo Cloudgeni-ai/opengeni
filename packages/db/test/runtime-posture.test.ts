@@ -673,11 +673,11 @@ function safePosture(): RuntimeDatabasePosture {
         configuration: ["search_path=pg_catalog, public, pg_temp"],
       },
       // 1917 reads only workspaces and organization_memberships, present in
-      // every current posture, and creates it without runtime EXECUTE.
+      // every current posture; 2149 grants it to the runtime.
       {
         name: "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
         owner: "opengeni_migrator",
-        execute: false,
+        execute: true,
         publicExecute: false,
         securityDefiner: true,
         triggerCallable: false,
@@ -4695,7 +4695,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "summarize_automation_inventory_v1()",
-      "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "list_due_event_trigger_tasks_v2(integer)",
       "check_usage_allowance_balances_v1(integer, integer)",
