@@ -36,10 +36,10 @@ const servers = {
 const query = z4.string().optional().describe("Words to find.");
 
 /** One tool on a first-party server, and what reached it. */
-async function connect(server: FirstPartyMcpServer, inputSchema: unknown) {
+async function connect(server: FirstPartyMcpServer, inputSchema: unknown, name = "session_get") {
   const ran: unknown[] = [];
   server.registerTool(
-    "session_get",
+    name,
     { description: "Read.", ...(inputSchema ? { inputSchema: inputSchema as never } : {}) },
     (async (args: unknown) => {
       ran.push(args);
@@ -50,8 +50,7 @@ async function connect(server: FirstPartyMcpServer, inputSchema: unknown) {
   const client = new Client({ name: "undeclared", version: "1" });
   await server.connect(serverTransport);
   await client.connect(clientTransport);
-  const call = (args: Record<string, unknown>) =>
-    client.callTool({ name: "session_get", arguments: args });
+  const call = (args: Record<string, unknown>) => client.callTool({ name, arguments: args });
   return { call, ran };
 }
 
@@ -131,6 +130,18 @@ for (const [name, build] of Object.entries(servers)) {
     });
   });
 }
+
+test("a tool for app actions says where the other workspace goes instead", async () => {
+  for (const tool of ["admin_actions_search", "admin_action_describe", "admin_action_call"]) {
+    const { call, ran } = await connect(servers.base(), { query }, tool);
+    const refused = await call({ query: "x", workspaceId: elsewhere });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toBe(
+      `${tool} has no workspaceId argument, so nothing was run. Name the workspace in admin_action_call's pathParameters.workspaceId.`,
+    );
+    expect(ran).toEqual([]);
+  }
+});
 
 test("each such call is counted for its tool, without the names", async () => {
   const counted: unknown[] = [];

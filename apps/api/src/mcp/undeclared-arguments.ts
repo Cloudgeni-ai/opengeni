@@ -37,6 +37,13 @@ export function declaredToolArguments(inputSchema: unknown): {
   };
 }
 
+/** These reach other workspaces, but name them in the action's own path. */
+const APP_ACTION_TOOLS: ReadonlySet<string> = new Set([
+  "admin_actions_search",
+  "admin_action_describe",
+  "admin_action_call",
+]);
+
 type CallHandler = (
   request: { params: { name: string; arguments?: Record<string, unknown> | undefined } },
   extra: unknown,
@@ -89,7 +96,9 @@ export function accountForUndeclaredArguments(
         count(name, "refused");
         return toolRefusalResult(
           new Error(
-            `${name} works only in this workspace and has no workspaceId argument, so nothing was run.`,
+            APP_ACTION_TOOLS.has(name)
+              ? `${name} has no workspaceId argument, so nothing was run. Name the workspace in admin_action_call's pathParameters.workspaceId.`
+              : `${name} works only in this workspace and has no workspaceId argument, so nothing was run.`,
           ),
         );
       }

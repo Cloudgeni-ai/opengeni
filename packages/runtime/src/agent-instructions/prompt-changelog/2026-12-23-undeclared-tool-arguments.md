@@ -13,6 +13,11 @@ returns:
 
 `<tool> works only in this workspace and has no workspaceId argument, so nothing was run.`
 
+`admin_actions_search`, `admin_action_describe` and `admin_action_call` do reach
+other workspaces, so they return instead:
+
+`<tool> has no workspaceId argument, so nothing was run. Name the workspace in admin_action_call's pathParameters.workspaceId.`
+
 `sessions_list` gains the optional argument `workspaceId` (352 bytes, 136
 o200k_base tokens): "Another workspace's id, from a chat link there: lists its
 chats. Needs full access. Omit for this workspace." A live chat keeps the

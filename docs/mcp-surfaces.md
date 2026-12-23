@@ -503,8 +503,10 @@ them instead (`apps/api/src/mcp/undeclared-arguments.ts`):
 
 - A `workspaceId` the tool does not have, naming another workspace, is refused
   before anything runs: `<tool> works only in this workspace and has no
-  workspaceId argument, so nothing was run.` One that names the server's own
-  workspace asks for what the call does anyway, so it is taken off silently.
+  workspaceId argument, so nothing was run.` The app action tools, which do
+  reach other workspaces, point to `pathParameters.workspaceId` instead. One
+  that names the server's own workspace asks for what the call does anyway, so
+  it is taken off silently.
 - Other dropped names, never their values, are listed in the result's `_meta`
   under `opengeni/ignoredArguments`: at most five, each cut at 40 characters,
   without control characters, and how many more there were. The tool's own
