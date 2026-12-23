@@ -221,7 +221,6 @@ export {
   SLACK_REST_MCP_TOOLS,
   SlackRestMcpServer,
   OFFICIAL_SLACK_MCP_URL,
-  slackRestToolIsMutation,
   isOfficialSlackMcpConfig,
   type SlackRestMcpServerOptions,
   type SlackApiRateLimiter,
@@ -426,10 +425,8 @@ export {
   type WorkspaceGovernanceContext,
 } from "./workspace-governance";
 export {
-  buildModelContextSnapshot,
   buildModelContextSnapshotFromRequest,
   buildProviderRequestCapture,
-  createModelVisibleContextCaptureFilter,
   joinPersistentAgentInstructionLayers,
   type ModelContextParts,
   type ModelVisibleContextCapture,
@@ -502,10 +499,8 @@ export {
   callModelInputFilterForSettings,
   contextRobustnessFilterForSettings,
   incrementalModelInputProjectionFilter,
-  normalizeComputerCallsFilter,
   projectModelInputForCapabilities,
   projectModelInputForImageSupport,
-  restoreLazyToolProviderHistoryFilter,
   stripProviderItemIdsFilter,
 } from "./model-input";
 export type {

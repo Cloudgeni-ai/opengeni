@@ -540,19 +540,6 @@ export async function resumeHostExportConsumer(
   `);
 }
 
-export async function rewindHostExportConsumer(
-  db: Database,
-  input: { kind: HostExportKind; consumerId: string; checkpoint: string },
-): Promise<void> {
-  validateHostExportIdentity(input.kind, input.consumerId);
-  const checkpoint = hostExportCursor(input.checkpoint);
-  await db.execute(sql`
-    select opengeni_host_export.rewind_host_export_consumer(
-      ${input.kind}, ${input.consumerId}, ${checkpoint}::bigint
-    )
-  `);
-}
-
 export async function pruneHostExportOutbox(
   db: Database,
   input: { kind: HostExportKind; graceSeconds?: number; limit?: number },

@@ -963,7 +963,6 @@ export {
   failHostExportBatch,
   deadLetterHostExportHead,
   resumeHostExportConsumer,
-  rewindHostExportConsumer,
   pruneHostExportOutbox,
   getHostExportConsumerStatus,
 } from "./host-exports";

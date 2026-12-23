@@ -1,0 +1,15 @@
+---
+"@opengeni/contracts": minor
+"@opengeni/core": minor
+"@opengeni/db": minor
+"@opengeni/runtime": minor
+"@opengeni/vaults-onepassword": minor
+---
+
+These packages no longer export more names that nothing in Opengeni used. The public API of `@opengeni/sdk` and `@opengeni/react` is unchanged. The removed names have no replacement.
+
+- `@opengeni/contracts`: `ActivateHumanConfirmedLearningDecisionRequest`, `AgentCallHostPhonesResponse`, `AgentLearningContextSettings`, `AgentLearningOwner`, `AgentLearningSettings`, `AtlassianOAuthStartRequest`, `AttachedBrowserTab`, `AttachedBrowserTabListResponse`, `CommandReadInput`, `CompanyBrainGovernedWriteAttempt`, `CompanyBrainGovernedWriteDestination`, `CompanyBrainGovernedWriteReceipt`, `CompanyBrainGovernedWriteRequest`, `CompanyBrainLearningDecisionSummary`, `CompanyBrainLearningPolicyDecision`, `CompanyBrainLearningPolicyRouteReceipt`, `CompanyBrainLearningStepFailure`, `ConfirmRememberKnowledgeClaimRequest`, `ConnectionUseAuditFact`, `ConnectionUseAuthorizationResult`, `CorrectWorkspaceKnowledgeClaimRequest`, `EvaluateGovernedLearningProposalRequest`, `GoogleDrivePublicationExportFile`, `GoogleDrivePublicationReceipt`, `GoogleDrivePublicationToolInput`, `GovernedLearningDecisionFacts`, `HostMcpBinding`, `HostMcpDelegation`, `HostMcpTaskAuthority`, `KNOWLEDGE_BROWSE_DEFAULT_LIMIT`, `KNOWLEDGE_QUERY_MAX_BYTES`, `KnowledgeBrowseRequest`, `KnowledgeGetResponse`, `KnowledgeSearchRequest`, `ListIndexedDocumentsRequest`, `ListOrganizationVaultsResponse`, `ListVaultFieldVersionsResponse`, `ListVaultItemsResponse`, `ListVaultsResponse`, `MODEL_CONTEXT_INSTRUCTIONS_MAX_UTF8_BYTES`, `OrganizationIdentityIssuer`, `OrganizationWebhookEventType`, `PluginUninstallPreviewConflict`, `PromoteTaskNoteInstructionPolicyRequest`, `PromoteTaskNoteKnowledgeRequest`, `PromoteTaskNotePreferenceRequest`, `ProposeWorkspaceKnowledgeClaimRequest`, `RememberActivationSummary`, `RememberConfirmReceipt`, `RememberConfirmRequest`, `RememberHumanInputPrompt`, `RememberKnowledgeConfirmationReceipt`, `RememberLane`, `RememberReceipt`, `SCHEDULED_TASK_PRODUCER_KEY_MAX_BYTES`, `ScopedKnowledgeScopeKind`, `SecretGetOutput`, `SessionGoalResumedEventPayload`, `SessionGoalResumedReason`, `SessionUsageLimitErrorCode`, `SessionUsageLimitUpdatedPayload`, `SteerSessionMessageResponse`, `VAULT_AUDIT_ACTIONS`, `VaultAuditAction`, `WorkspaceInferenceState`, `firstPartyMcpToolCapability`, `isAgentConfigError`, `resolveWorkspaceEarlierTurnToolOutput`.
+- `@opengeni/core`: `MAX_CHECKS_PER_RIG`, `MAX_CREDENTIAL_HOOKS_PER_RIG`, `personalConnectionDelegationsEqual`, `requireQueuedTurnForApi`, `requireScheduledTaskForApi`, `resetAutoConnectTurnRefusals`, `workspaceSessionToolPolicyServerIds`.
+- `@opengeni/db`: `rewindHostExportConsumer`.
+- `@opengeni/runtime`: `buildModelContextSnapshot`, `createModelVisibleContextCaptureFilter`, `currentSandboxOperationPurpose`, `hasPersistableSandboxProviderIdentity`, `modalSandboxAttributionEnvironment`, `normalizeComputerCallsFilter`, `restoreLazyToolProviderHistoryFilter`, `slackRestToolIsMutation`.
+- `@opengeni/vaults-onepassword`: `categoryForItemType`, `itemTypeForCategory`.
