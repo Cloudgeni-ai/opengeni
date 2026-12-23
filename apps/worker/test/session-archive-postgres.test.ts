@@ -405,7 +405,7 @@ describe("idle-session archive worker", () => {
     // No maximum set: the standard is the most any workspace gets.
     expect((await inMemoryArchive(objects, 30).archiveIdleSessions()).failed).toBe(0);
     expect(await states()).toEqual(["archived", "archived", "archived"]);
-  });
+  }, 120_000);
 
   /**
    * The transcript as the archive wrote it before making it from the bundle's

@@ -31,8 +31,9 @@
 -- maximum, so it already follows every workspace's own time and never archives
 -- a chat before it. Only the new API writes that setting, and it refuses values
 -- above the maximum, so an old worker needs no cap of its own. CREATE OR
--- REPLACE keeps the owner, ACL and signature and takes no table lock. workspaces has no row-level security, so the session_archive
--- maintenance claim needs no new grant to read it.
+-- REPLACE keeps the owner, ACL and signature and takes no table lock.
+-- workspaces has no row-level security, so the session_archive maintenance
+-- claim needs no new grant to read it.
 
 DO $migration$
 DECLARE

@@ -355,6 +355,8 @@ The worker passes its standard as the argument and its maximum in the
 transaction setting `opengeni.session_archive_max_idle_seconds`. Workers from
 before 2156 call the same function without a maximum, so during a rolling
 update they follow longer workspace times too and never archive a chat early.
+The partial index `sessions_archive_candidates_idx` (migration 2157) holds only
+live content, so a listing does not read chats that are already stored.
 
 `GET /v1/workspaces/:workspaceId/session-archive-preview?idleDays=N` counts the
 top-level chats already idle that long (up to 1,000), so the settings page can
@@ -618,8 +620,8 @@ again on its own); and one-time automations it retired.
 
 `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/retention` with
 `{ "keepLive": true }`, `keepLive: true` on session create, or the SDK's
-`updateSessionRetention`, exempts a session from the idle archive until it is turned off. It is
-workspace-wide and cannot change once a session is archived.
+`updateSessionRetention`, exempts a session from the idle archive until it is
+turned off. It is workspace-wide and cannot change once a session is archived.
 
 It does not stop a person's own Archive. The API answers 409
 `session_archive_blocked` with a `keep_live` blocker, so an agent or script does
@@ -635,7 +637,8 @@ chat is stored or restored later.
   out of the list at once and shows a notice with Undo for ten seconds, saying
   the chat moves to long-term storage and can be restored from Archived. When
   sub-chats are still in use or never archived automatically, nothing is
-  archived: a notice says how many and names them, and "Archive all" archives them with the chat.
+  archived: a notice says how many and names them, and "Archive all" archives
+  them with the chat.
 - An archived chat opens normally with a notice above its timeline that it is
   archived, a "Restore chat" button for a root chat the person can archive,
   and a "Continue in a new chat" button, which opens a new chat with a message

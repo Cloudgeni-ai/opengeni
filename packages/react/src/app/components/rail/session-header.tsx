@@ -965,11 +965,7 @@ export function SessionHeader({
               <MoreHorizontalIcon className="size-4" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="end"
-            className={calm ? "w-64" : "w-56"}
-            onCloseAutoFocus={runAfterMenuClose}
-          >
+          <DropdownMenuContent align="end" className="w-72" onCloseAutoFocus={runAfterMenuClose}>
             {hasBack && inMenu("back") ? (
               <SessionBackMenuItem
                 workspaceId={session.workspaceId}
