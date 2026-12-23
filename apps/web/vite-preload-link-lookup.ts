@@ -4,8 +4,8 @@ const PRELOAD_HELPER_ID = "\0vite/preload-helper.js";
 
 /** Vite's scan of every `<link>` in the page, run once for each file a lazy import needs. */
 const LINK_SCAN =
-  /for\s*\(let i = links\.length - 1; i >= 0; i--\)\s*\{\s*const link = links\[i\];\s*if \(link\.href === dep && \(!isCss \|\| link\.rel === "stylesheet"\)\)\s*return;\s*\}/;
-const LINK_COLLECTION = /const links = document\.getElementsByTagName\("link"\);/;
+  /for\s*\(let i = links\.length - 1;\s*i >= 0;\s*i--\)\s*\{\s*const link = links\[i\];\s*if \(link\.href === dep && \(!isCss \|\| link\.rel === "stylesheet"\)\)\s*return;\s*\}/;
+const LINK_COLLECTION = /(?<=const links = )document\.getElementsByTagName\("link"\)/;
 
 /**
  * Vite's preload helper with one lookup of the page's links per lazy import,
@@ -22,19 +22,21 @@ export function withPreloadLinkLookup(code: string): string {
   return code
     .replace(
       LINK_COLLECTION,
-      `let linkHrefs;
-		const linkLookup = () => {
-			if (linkHrefs) return linkHrefs;
-			linkHrefs = { all: new Set(), stylesheets: new Set() };
-			for (const link of document.getElementsByTagName("link")) {
-				const href = link.href;
-				linkHrefs.all.add(href);
-				if (link.rel === "stylesheet") linkHrefs.stylesheets.add(href);
-			}
-			return linkHrefs;
-		};`,
+      `(() => {
+			let found;
+			return () => {
+				if (found) return found;
+				found = { all: new Set(), stylesheets: new Set() };
+				for (const link of document.getElementsByTagName("link")) {
+					const href = link.href;
+					found.all.add(href);
+					if (link.rel === "stylesheet") found.stylesheets.add(href);
+				}
+				return found;
+			};
+		})()`,
     )
-    .replace(LINK_SCAN, "if (linkLookup()[isCss ? 'stylesheets' : 'all'].has(dep)) return;");
+    .replace(LINK_SCAN, "if (links()[isCss ? 'stylesheets' : 'all'].has(dep)) return;");
 }
 
 /** Build only: the dev server serves modules without the preload helper's lists. */
