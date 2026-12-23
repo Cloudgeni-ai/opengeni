@@ -74,7 +74,18 @@ the batcher knows them (see the regeneration below). Merge `main` into the
 branch and resolve the conflict; once the new head merges cleanly with `main`
 and PR CI passes on it, it is batched automatically, without being queued
 again. A head the batcher already told about is not regenerated or told about
-again; a new head that still conflicts is.
+again; a new head that still conflicts is. Each time `main` moves, GitHub
+takes a moment to work out whether a PR still conflicts. A head already told
+that it does stays skipped meanwhile; only GitHub's clear answer that the same
+head now merges, or a new head, brings it back. A PR that turns out to conflict
+when it is built on `main` sits out the rest of that pass, so the PRs behind it
+go on at once.
+
+A PR from a fork cannot be queued: the batcher cannot build on, update or land
+its branch as it does for branches here. It takes the label off again with a
+comment. To land such a PR, a maintainer pushes the same commits to a branch in
+this repository, opens a PR from it and queues that one. The contributor stays
+credited (see step 4 below).
 
 The members of the running batch carry the `in-batch` label. The batcher adds
 it when the batch starts and removes it when they land, leave the queue or the
@@ -145,8 +156,10 @@ above).
    (3 minutes, `MERGE_BATCHER_WINDOW_SECONDS`), the batcher takes up to 12 ready
    PRs (`MERGE_BATCHER_MAX_BATCH`) in queue order. PRs that change `.github/`,
    `scripts/ci/` or `scripts/batcher/`, and Version PRs, are batched alone
-   (a Version PR first; see above). While a failed batch is being split and no
-   priority PR is waiting, the oldest of those CI and batcher changes outside
+   (a Version PR first; see above). A batch never takes a PR from behind a
+   waiting one that runs alone, so that one gets its turn in queue order however
+   many others are queued, and those before and after it get theirs. While a
+   failed batch is being split and no priority PR is waiting, the oldest of those CI and batcher changes outside
    its halves takes turns with them, as a priority batch does, so it is not
    held back until the whole bisection ends. It carries what the bisection
    blamed, and what it fails in is not added to that.
@@ -174,9 +187,11 @@ above).
 4. **Land.** When every run on the batch tip passed and `main` has not moved,
    each PR lands as **one squash commit**, `<PR title> (#<n>)`, through GitHub's
    merge API, so the PR shows as merged. A Version PR lands as a true merge
-   commit, which release provenance needs. After each landing the batcher checks
-   that the new `main` tree is exactly the tree CI tested at that point, and
-   stops with a comment on the PR if not.
+   commit, which release provenance needs. GitHub makes whoever opened the PR
+   the author of its squash commit; everyone else with a GitHub account who
+   wrote one of its commits is added as `Co-authored-by`. After each landing the
+   batcher checks that the new `main` tree is exactly the tree CI tested at that
+   point, and stops with a comment on the PR if not.
 5. **Failures.** A failed batch is split in half and each half is tested in
    turn until the failing PR is found and removed from the queue.
    Once a PR the bisection tested alone is removed, the groups the bisection

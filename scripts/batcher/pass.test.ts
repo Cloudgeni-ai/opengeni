@@ -45,7 +45,11 @@ interface FakePull {
   ci?: "running" | "cancelled" | "timed_out";
   /** When its head was committed, if not ten minutes ago. */
   headAt?: number;
-  mergeable?: "MERGEABLE" | "CONFLICTING";
+  mergeable?: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  /** Its branch is in a fork. */
+  fork?: boolean;
+  /** Who else wrote its commits, as "Name <email>". */
+  coAuthors?: string[];
   merged?: string;
   headRef?: string;
   conflicting?: boolean;
@@ -150,7 +154,7 @@ class FakeGitHub implements GitHub {
         title: p.title,
         headSha: p.head,
         headRef: this.headRef(p),
-        sameRepository: true,
+        sameRepository: !p.fork,
         draft: false,
         mergeable:
           p.mergeable ?? (p.conflicting ? ("CONFLICTING" as const) : ("MERGEABLE" as const)),
@@ -194,6 +198,11 @@ class FakeGitHub implements GitHub {
 
   async pullFiles(number: number): Promise<PullFile[] | null> {
     return this.pulls.get(number)!.files.map((path) => ({ path, status: "added" }));
+  }
+
+  async coAuthors(number: number) {
+    this.log.push(`co-authors #${number}`);
+    return this.pulls.get(number)!.coAuthors ?? [];
   }
 
   /** The files of every PR applied in that commit, directly in the directory. */
@@ -594,9 +603,9 @@ describe("a batcher pass", () => {
     gh.finishCi(version.sha, "success");
     await run(gh, options());
     expect(gh.log).toContain("merge #5 merge");
-    // Normal batching resumes, priority first, filled with the ready PRs; the
-    // CI change runs alone after.
-    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([2, 4]);
+    // Normal batching resumes, priority first. The ready PR behind the CI
+    // change does not go ahead of it.
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([2]);
   });
 
   test("a Version PR whose PR CI failed leaves the queue and stops holding it", async () => {
@@ -1014,6 +1023,108 @@ describe("a batcher pass", () => {
     await run(gh, options());
     expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([1, 3]);
     expect(gh.pulls.get(2)!.labels).toContain(QUEUE_LABEL);
+  });
+
+  test("a head told it conflicts stays skipped until GitHub knows that it no longer does", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1, { mergeable: "CONFLICTING" });
+    gh.addPull(2, { files: [".github/workflows/ci.yml"] });
+    gh.addPull(3);
+    gh.comments.push({
+      number: 1,
+      body: `<!-- merge-batcher:conflict ${gh.pulls.get(1)!.head} -->`,
+    });
+    // Main moved, so GitHub has not worked it out again yet.
+    gh.pulls.get(1)!.mergeable = "UNKNOWN";
+    await run(gh, options());
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([2]);
+    gh.finishCi(gh.batch().sha, "success");
+    await run(gh, options());
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([3]);
+    expect(gh.comments).toHaveLength(1);
+    expect(gh.dispatches).toEqual([]);
+
+    // A clear answer for the same head brings it back.
+    gh.finishCi(gh.batch().sha, "success");
+    gh.pulls.get(1)!.mergeable = "MERGEABLE";
+    await run(gh, options());
+    const rejoined = gh.batch();
+    expect(rejoined.manifest.members.map((m) => m.number)).toEqual([1]);
+
+    // In a running batch, not knowing for a moment does not cancel it, also
+    // when its label could not be written.
+    gh.pulls.get(1)!.mergeable = "UNKNOWN";
+    gh.pulls.get(1)!.labels = [QUEUE_LABEL];
+    await run(gh, options());
+    expect(gh.batch().name).toBe(rejoined.name);
+    gh.finishCi(rejoined.sha, "success");
+    await run(gh, options());
+    expect(gh.pulls.get(1)!.merged).toBeDefined();
+    expect(gh.comments).toHaveLength(1);
+  });
+
+  test("a new head of a PR told it conflicts is batched while GitHub does not know yet", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1, { mergeable: "UNKNOWN" });
+    gh.comments.push({ number: 1, body: `<!-- merge-batcher:conflict ${hash("old head")} -->` });
+    await run(gh, options());
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([1]);
+  });
+
+  test("a first PR that turns out to conflict lets the ones behind it go on in the same pass", async () => {
+    for (const mergeable of ["MERGEABLE", "UNKNOWN"] as const) {
+      const gh = new FakeGitHub();
+      gh.addPull(9, { labels: [] });
+      const landed = gh.store([gh.pulls.get(9)!.head], [await gh.mainSha()], "Change 9 (#9)");
+      gh.refs.set("main", landed);
+      gh.pulls.get(9)!.merged = landed;
+      gh.addPull(1, { mergeable });
+      gh.addPull(2, { files: ["scripts/ci/x.ts"] });
+      gh.conflicts.push([gh.pulls.get(1)!.head, gh.pulls.get(9)!.head]);
+      await run(gh, options());
+      expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([2]);
+      // Told only when GitHub was sure: once it knows, the batcher first tries
+      // to regenerate what conflicts, which it never does for a head it told.
+      expect(gh.comments.map((c) => c.number)).toEqual(mergeable === "MERGEABLE" ? [1] : []);
+      gh.pulls.get(1)!.mergeable = "CONFLICTING";
+      await run(gh, options());
+      expect(gh.dispatches.map((d) => d.pull)).toEqual(mergeable === "MERGEABLE" ? [] : [1]);
+    }
+  });
+
+  test("a PR from a fork leaves the queue with one comment saying how it lands", async () => {
+    const gh = new FakeGitHub();
+    // Also when its branch is named like the Version PR's, which holds the queue.
+    gh.addPull(1, { fork: true, headRef: "changeset-release/main" });
+    gh.addPull(2);
+    await run(gh, options());
+    await run(gh, options());
+    expect(gh.pulls.get(1)!.labels).toEqual([]);
+    expect(gh.comments).toEqual([
+      { number: 1, body: expect.stringContaining("its branch is in a fork") },
+    ]);
+    expect(gh.comments[0]!.body).toContain("pushing the same commits to a branch here");
+    expect(gh.comments[0]!.body).not.toContain("Fix it");
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([2]);
+  });
+
+  test("a squash credits the others who wrote the PR's commits, read before anything lands", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    gh.addPull(2, { coAuthors: ["Ada <ada@example.com>", "Bo <bo@example.com>"] });
+    await run(gh, options());
+    const { sha, manifest } = gh.batch();
+    gh.finishCi(sha, "success");
+    await run(gh, options());
+    expect(gh.commits.get(gh.pulls.get(1)!.merged!)!.message).toBe(
+      `Change 1 (#1)\n\nBatch: ${manifest.id}`,
+    );
+    expect(gh.commits.get(gh.pulls.get(2)!.merged!)!.message).toBe(
+      `Change 2 (#2)\n\nBatch: ${manifest.id}\n\nCo-authored-by: Ada <ada@example.com>\nCo-authored-by: Bo <bo@example.com>`,
+    );
+    expect(
+      gh.log.filter((line) => /^(co-authors|merge)/.test(line)).map((l) => l.split(" #")[0]),
+    ).toEqual(["co-authors", "co-authors", "merge", "merge"]);
   });
 
   test("moves a PR's migration off a number main already uses, and keeps equal numbers apart", async () => {

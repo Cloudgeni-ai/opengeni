@@ -240,7 +240,7 @@ describe("nextBatch", () => {
       NOW,
       DEFAULT_SETTINGS,
     );
-    expect(later?.kind === "build" && later.members.map((p) => p.number)).toEqual([1, 3]);
+    expect(later?.kind === "build" && later.members.map((p) => p.number)).toEqual([1]);
     const barrier = nextBatch(
       [pull(1), pull(2, { version: true }), pull(3)],
       [],
@@ -318,9 +318,63 @@ describe("nextBatch", () => {
       kind: "wait",
     });
     const action = nextBatch(pulls, [], NOW, DEFAULT_SETTINGS);
-    // The CI change still runs alone later.
+    // PR 3 was queued behind the CI change, so it waits for that one's turn.
     expect(action).toMatchObject({ kind: "build", pending: [] });
-    expect(action?.kind === "build" && action.members.map((p) => p.number)).toEqual([4, 1, 3]);
+    expect(action?.kind === "build" && action.members.map((p) => p.number)).toEqual([4, 1]);
+  });
+
+  test("a CI change gets its turn in queue order however many PRs are queued, and holds none before it", () => {
+    let queue = [
+      ...Array.from({ length: 14 }, (_, i) => pull(i + 1)),
+      pull(15, { controlPlane: true }),
+      pull(16),
+      pull(17, { controlPlane: true }),
+      pull(18),
+    ];
+    const batches: number[][] = [];
+    for (let next = 100; queue.length && batches.length < 10; next += 5) {
+      const action = nextBatch(queue, [], NOW, DEFAULT_SETTINGS);
+      if (action?.kind !== "build") throw new Error("nothing was built");
+      const built = action.members.map((p) => p.number);
+      batches.push(built);
+      queue = queue.filter((p) => !built.includes(p.number));
+      // New PRs keep arriving behind them all along.
+      if (next < 120) queue.push(...[0, 1, 2, 3, 4].map((n) => pull(next + n)));
+    }
+    expect(batches.slice(0, 5)).toEqual([
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      [13, 14],
+      [15],
+      [16],
+      [17],
+    ]);
+    expect(batches[5]!.slice(0, 2)).toEqual([18, 100]);
+    expect(queue).toEqual([]);
+  });
+
+  test("no batch, priority or built on another, takes a PR from behind a waiting CI change", () => {
+    const change = pull(2, { controlPlane: true });
+    const urgent = nextBatch(
+      [change, pull(3), pull(4, { priority: true })],
+      [],
+      NOW,
+      DEFAULT_SETTINGS,
+    );
+    expect(urgent?.kind === "build" && urgent.members.map((p) => p.number)).toEqual([4]);
+    // Two priority PRs, one of them a CI change queued first.
+    const both = nextBatch(
+      [pull(2, { controlPlane: true, priority: true }), pull(3, { priority: true })],
+      [],
+      NOW,
+      DEFAULT_SETTINGS,
+    );
+    expect(both?.kind === "build" && both.members.map((p) => p.number)).toEqual([2]);
+    const front = batch([1], { runs: [run({ status: "in_progress", conclusion: null })] });
+    const [built, ...others] = decide(
+      observe([pull(1), pull(5), pull(6, { controlPlane: true }), pull(7)], [front]),
+    );
+    expect(others).toEqual([]);
+    expect(built?.kind === "build" && built.members.map((p) => p.number)).toEqual([5]);
   });
 
   test("the filled priority batch keeps maxBatch and numbered-file rules", () => {
