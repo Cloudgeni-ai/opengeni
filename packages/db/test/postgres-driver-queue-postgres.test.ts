@@ -478,3 +478,143 @@ test("a caller that gave up gets its own reason, also when its cancel was never 
     proxy.close();
   }
 }, 20_000);
+
+/** A pool of one connection behind a TLS proxy, as `createDb` builds it. */
+async function withClient(
+  run: (db: ReturnType<typeof createDb>["db"], proxy: Proxy) => Promise<void>,
+  search = "?sslmode=require",
+) {
+  const proxy = await startDriverProxy(shared.appUrl, "tls", credentials);
+  const url = new URL(shared.appUrl);
+  url.host = `127.0.0.1:${proxy.port}`;
+  url.search = search;
+  const client = createDb(url.href, { max: 1 });
+  try {
+    await client.db.execute(statement`select 1`);
+    await run(client.db, proxy);
+  } finally {
+    await client.close();
+    proxy.close();
+  }
+}
+
+/** An error and its cause, as one string. */
+const failure = (error: unknown) =>
+  JSON.stringify([String(error), String((error as Error | undefined)?.cause)]);
+
+const leaves = (afterMs: number) => {
+  const gone = new AbortController();
+  setTimeout(() => gone.abort(new Error("the caller left")), afterMs);
+  return gone.signal;
+};
+
+const backendPid = async (db: ReturnType<typeof createDb>["db"]) =>
+  ((await db.execute(statement`select pg_backend_pid() as pid`)) as unknown as [{ pid: number }])[0]
+    .pid;
+
+test("two statements in flight in a cancelled transaction stop nothing of the next caller", async () => {
+  await withClient(async (db, proxy) => {
+    // Each cancel arrives well after it was asked for, so one that is still on
+    // its way when the transaction ends would meet the next caller's statement.
+    let cancels = 0;
+    proxy.onCancel = (_client, deliver) => {
+      cancels += 1;
+      setTimeout(deliver, 150);
+    };
+    for (let run = 0; run < 3; run += 1) {
+      const transaction = withDatabaseQueryCancellation(db, leaves(50), () =>
+        db.transaction((tx) =>
+          Promise.all([
+            tx.execute(statement`select pg_sleep(1)`),
+            tx.execute(statement`select 2 as value`),
+          ]),
+        ),
+      ).catch((error: unknown) => error);
+      // Waits for the pool's only connection.
+      const next = db.execute(statement`select 3 as value from pg_sleep(0.3)`);
+      expect(failure(await transaction)).toContain("the caller left");
+      expect(await next).toMatchObject([{ value: 3 }]);
+    }
+    expect(cancels).toBe(6);
+  });
+}, 20_000);
+
+test("a transaction ends only after the cancel of a statement it left running", async () => {
+  await withClient(async (db, proxy) => {
+    let delivered = 0;
+    let rollbackSent = 0;
+    proxy.onCancel = (_client, deliver) =>
+      setTimeout(() => {
+        delivered = performance.now();
+        deliver();
+      }, 150);
+    proxy.onClientData = (data) => {
+      if (!rollbackSent && data.includes("rollback")) rollbackSent = performance.now();
+    };
+    const outcome = await withDatabaseQueryCancellation(db, leaves(50), () =>
+      db.transaction(async (tx) => {
+        // Still running when the callback gives up.
+        void tx.execute(statement`select pg_sleep(0.3)`).catch(() => {});
+        await pause(20);
+        throw new Error("the callback gave up");
+      }),
+    ).catch((error: unknown) => error);
+    expect(failure(outcome)).toContain("the callback gave up");
+    expect(delivered).toBeGreaterThan(0);
+    // Nothing that ends the transaction was on the wire while the cancel was.
+    expect(rollbackSent).toBeGreaterThan(delivered);
+    expect(await db.execute(statement`select 4 as value from pg_sleep(0.3)`)).toMatchObject([
+      { value: 4 },
+    ]);
+  });
+}, 20_000);
+
+test("a cancel the server never confirms holds its transaction for a few seconds at most", async () => {
+  // The driver's own connect_timeout (30 s) applies to connecting; it is not set here.
+  await withClient(async (db, proxy) => {
+    // Accepted, and never passed on or closed.
+    proxy.onCancel = () => {};
+    const before = await backendPid(db);
+    const started = performance.now();
+    const outcome = await withDatabaseQueryCancellation(db, leaves(100), () =>
+      db.transaction((tx) => tx.execute(statement`select pg_sleep(0.4)`)),
+    ).catch((error: unknown) => error);
+    const waited = performance.now() - started;
+    expect(failure(outcome)).toContain("CONNECTION_CLOSED");
+    expect(waited).toBeGreaterThan(4_000);
+    expect(waited).toBeLessThan(7_000);
+    // The cancel may still arrive, so its connection was not used again.
+    expect(await backendPid(db)).not.toBe(before);
+    expect(await db.execute(statement`select 5 as value from pg_sleep(0.3)`)).toMatchObject([
+      { value: 5 },
+    ]);
+  });
+}, 40_000);
+
+test("a query outside a transaction is never cancelled, also inside a cancellation scope", async () => {
+  // Queries from different callers share a pool connection's pipeline, so a
+  // cancel there could stop whoever's statement runs when it arrives.
+  await withClient(async (db, proxy) => {
+    let cancels = 0;
+    proxy.onCancel = (_client, deliver) => {
+      cancels += 1;
+      deliver();
+    };
+    const signal = leaves(100);
+    // Sent inside the scope: a Drizzle query starts only when it is awaited.
+    const rows = await withDatabaseQueryCancellation(
+      db,
+      signal,
+      async () => await db.execute(statement`select 6 as value from pg_sleep(0.3)`),
+    );
+    expect(signal.aborted).toBe(true);
+    expect(rows).toMatchObject([{ value: 6 }]);
+    expect(cancels).toBe(0);
+
+    const inTransaction = await withDatabaseQueryCancellation(db, leaves(100), () =>
+      db.transaction((tx) => tx.execute(statement`select pg_sleep(0.3)`)),
+    ).catch((error: unknown) => error);
+    expect(failure(inTransaction)).toContain("the caller left");
+    expect(cancels).toBe(1);
+  });
+}, 20_000);

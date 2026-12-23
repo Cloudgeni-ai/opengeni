@@ -617,37 +617,49 @@ function retryingAuthentication<T extends postgres.Row[]>(
   return first;
 }
 
-/** Only used on a reserved transaction connection. Join the protocol cancel
- * before allowing rollback/release, so it cannot reach a later pool borrower.
- * The postgres patch exposes the driver's existing cancellation completion.
+/** Only used on a reserved transaction connection, never on the pool: a pool
+ * connection pipelines statements of different callers, so a cancel there could
+ * stop whoever's statement runs when it arrives. Join the protocol cancel before
+ * allowing rollback/release, so it cannot reach a later pool borrower. The
+ * postgres patch exposes the driver's existing cancellation completion.
+ * `statements` holds it until it settled, so its transaction ends only after.
  */
 function abortableQuery<T extends postgres.Row[]>(
   query: postgres.PendingQuery<T>,
   signal: AbortSignal,
+  statements: Set<Promise<unknown>> | undefined,
 ): postgres.PendingQuery<T> {
   const observe = query.then.bind(query);
   let result: Promise<unknown> | undefined;
   Object.defineProperty(query, "then", {
     value: (...args: Parameters<Promise<unknown>["then"]>) => {
-      result ??= (async () => {
-        signal.throwIfAborted();
-        let cancellation: Promise<void> | undefined;
-        const abort = () => {
-          cancellation = query.cancel();
-          // Observe a failed cancel immediately; the query still must settle.
-          void cancellation.catch(() => {});
-        };
-        signal.addEventListener("abort", abort, { once: true });
-        try {
-          return await new Promise<unknown>((resolve, reject) => observe(resolve, reject));
-        } finally {
-          signal.removeEventListener("abort", abort);
-          // A cancel that could not be delivered is not the caller's error: the
-          // query settled, and the driver replaces the connection if need be.
-          await cancellation?.catch(() => {});
+      if (!result) {
+        const settling = (async () => {
           signal.throwIfAborted();
+          let cancellation: Promise<void> | undefined;
+          const abort = () => {
+            cancellation = query.cancel();
+            // Observe a failed cancel immediately; the query still must settle.
+            void cancellation.catch(() => {});
+          };
+          signal.addEventListener("abort", abort, { once: true });
+          try {
+            return await new Promise<unknown>((resolve, reject) => observe(resolve, reject));
+          } finally {
+            signal.removeEventListener("abort", abort);
+            // A cancel that could not be delivered is not the caller's error: the
+            // query settled, and the driver replaces the connection if need be.
+            await cancellation?.catch(() => {});
+            signal.throwIfAborted();
+          }
+        })();
+        result = settling;
+        if (statements) {
+          statements.add(settling);
+          const settled = () => statements.delete(settling);
+          void settling.then(settled, settled);
         }
-      })();
+      }
       return result.then(...args);
     },
   });
@@ -772,15 +784,28 @@ function preparingUnsafe<T extends PostgresSql>(
   credential?: RotatingDatabasePassword,
   staleResultAttempts = 1,
   staleRefusals?: StaleResultRefusals,
+  statements?: Set<Promise<unknown>>,
 ): T {
-  const wrapScoped = (args: unknown[], refusals: StaleResultRefusals | undefined) =>
+  const wrapScoped = (
+    args: unknown[],
+    refusals: StaleResultRefusals | undefined,
+    started: Set<Promise<unknown>>,
+  ) =>
     args.map((arg) =>
       typeof arg === "function"
         ? async (scoped: postgres.TransactionSql) => {
             databaseQuerySignal.getStore()?.throwIfAborted();
-            const result = await (arg as (scoped: postgres.TransactionSql) => unknown)(
-              preparingUnsafe(scoped, prepare, true, undefined, 1, refusals),
-            );
+            let result: unknown;
+            try {
+              result = await (arg as (scoped: postgres.TransactionSql) => unknown)(
+                preparingUnsafe(scoped, prepare, true, undefined, 1, refusals, started),
+              );
+            } finally {
+              // A callback can end while a cancellable statement it started still
+              // runs (Promise.all, race). The driver would send ROLLBACK or COMMIT
+              // right behind it, where that statement's cancel could still arrive.
+              while (started.size) await Promise.allSettled(started);
+            }
             databaseQuerySignal.getStore()?.throwIfAborted();
             return result;
           }
@@ -790,6 +815,7 @@ function preparingUnsafe<T extends PostgresSql>(
     get(base, property) {
       if (property === "unsafe") {
         return (query: string, parameters?: unknown[], options?: postgres.UnsafeQueryOptions) => {
+          // Only a transaction's own connection is ever cancelled (see abortableQuery).
           const signal = reserved ? databaseQuerySignal.getStore() : undefined;
           signal?.throwIfAborted();
           const send = () =>
@@ -797,7 +823,7 @@ function preparingUnsafe<T extends PostgresSql>(
           const pending =
             credential && !reserved ? retryingAuthentication(send(), send, credential) : send();
           const observed = staleRefusals ? observingStaleRefusal(pending, staleRefusals) : pending;
-          return signal ? abortableQuery(observed, signal) : observed;
+          return signal ? abortableQuery(observed, signal, statements) : observed;
         };
       }
       if (property === "begin" || property === "savepoint") {
@@ -805,7 +831,8 @@ function preparingUnsafe<T extends PostgresSql>(
         if (typeof method !== "function") return method;
         const opening = property === "begin" && !reserved ? transactionBeingOpened() : undefined;
         const call = (args: unknown[], refusals: StaleResultRefusals | undefined) => {
-          const scopedArgs = wrapScoped(args, refusals);
+          const started = new Set<Promise<unknown>>();
+          const scopedArgs = wrapScoped(args, refusals, started);
           if (!opening) return method.apply(base, scopedArgs) as Promise<unknown>;
           // Drizzle passes the callback alone; the rest comes from the opening.
           const { modes, planFamily, first } = opening;
@@ -816,7 +843,7 @@ function preparingUnsafe<T extends PostgresSql>(
             opening:
               first &&
               AsyncLocalStorage.bind((driver: postgres.Sql) =>
-                first(preparingUnsafe(driver, prepare, true, undefined, 1, refusals)),
+                first(preparingUnsafe(driver, prepare, true, undefined, 1, refusals, started)),
               ),
           }) as Promise<unknown>;
         };
