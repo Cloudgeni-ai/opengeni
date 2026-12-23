@@ -375,9 +375,20 @@ export async function renewSandboxAgentLinks(
 }
 
 /** How long after its host reported a hand-off of a compute sandbox it may
- * still be refusing wakes. A host refuses them for at most two minutes of a
- * hand-off; a wake later than that cancels the hand-off and the sandbox runs
- * again. The extra minute covers clocks and a report still in flight. */
+ * still be refusing wakes. A host with room for them refuses them for at most
+ * two minutes of a hand-off; a wake later than that cancels the hand-off and
+ * the sandbox runs again. The extra minute covers clocks and a report still in
+ * flight.
+ *
+ * A host being emptied of sandboxes in use too refuses them for ten minutes.
+ * That rare drain is not covered: a finished hand-off is not reported, so
+ * the stamp stays until the next wake, and a longer time would show every
+ * sandbox handed off as reconnecting for as long. An agent that does not
+ * answer after these three minutes of such a drain is first woken, which
+ * waits for the hand-off, and only then a restart is asked for. The host
+ * refuses that as busy, and it counts as the turn's one restart. Should the
+ * hand-off end just before it, the restart boots the sandbox from its files,
+ * as any restart does. */
 export const COMPUTE_HAND_OFF_UNWAKEABLE_MS = 3 * 60_000;
 
 /** Whether the host of a compute lease's sandbox reported handing it off

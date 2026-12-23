@@ -129,6 +129,8 @@ struct Truth {
     resident: u64,
     /// When the newest copy in object storage was taken, if one is known.
     copied: Option<At>,
+    /// When a checkpoint was last asked for at once.
+    copy_asked: Option<At>,
     /// When it last started running.
     running_since: At,
     /// A restart is under way: its VM must end without a save and its
@@ -351,7 +353,8 @@ impl World {
                     assert_eq!(step, Step::Forget, "{sandbox:?} restarting");
                 } else if step == Step::Checkpoint {
                     // Only once due: its running time since the later of
-                    // its newest copy and its wake.
+                    // its newest copy and its wake, or once asked for with
+                    // no copy since.
                     let after = truth
                         .policy
                         .checkpoint_after(truth.copied.is_some())
@@ -359,8 +362,11 @@ impl World {
                     let from = truth
                         .copied
                         .map_or(truth.running_since, |at| at.max(truth.running_since));
+                    let asked = truth
+                        .copy_asked
+                        .is_some_and(|asked| truth.copied.is_none_or(|copied| copied < asked));
                     assert!(
-                        now >= from + after,
+                        asked || now >= from + after,
                         "checkpoint for {sandbox:?} before it was due"
                     );
                 } else if !step.wakes() {
@@ -624,6 +630,7 @@ impl World {
                 // A VM found running counts whole until it is measured.
                 resident: if state.level.has_process() { GIB } else { 0 },
                 copied: (state.durability == Durability::Remote).then_some(self.now),
+                copy_asked: None,
                 running_since: self.now,
                 restarting: false,
                 unsynced: false,
@@ -698,6 +705,18 @@ impl World {
     fn maybe_request_sleep_while_waking(&mut self, id: SandboxId) {
         if self.rng.chance(20) {
             self.request_sleep(id);
+        }
+    }
+
+    /// A sandbox is told to leave now and then: only when it is copied
+    /// changes.
+    fn maybe_ask_for_a_checkpoint(&mut self) {
+        if self.rng.chance(3)
+            && let Some(sandbox) = self.random_sandbox()
+        {
+            let truth = self.live.get_mut(&sandbox).expect("a live sandbox");
+            truth.copy_asked = Some(self.now);
+            self.send(Input::Checkpoint { sandbox });
         }
     }
 
@@ -824,6 +843,7 @@ fn run(seed: u64, events: usize) -> Ran {
     }
     for _ in 0..events {
         world.random_input();
+        world.maybe_ask_for_a_checkpoint();
         let step = Duration::from_millis(world.rng.below(20_000));
         world.advance(world.now + step);
     }

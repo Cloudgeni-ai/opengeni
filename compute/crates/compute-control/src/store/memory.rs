@@ -17,8 +17,11 @@ use super::{
 };
 
 mod capacity;
+mod drains;
 mod pointers;
 mod templates;
+
+pub use drains::MemoryDrain;
 
 #[derive(Debug)]
 struct Host {
@@ -115,18 +118,19 @@ impl Inner {
     }
 
     /// Whether `row` names as owner a host given up on, or one this store
-    /// does not have, or a draining host that does not own it as stored.
+    /// does not have, or a draining host that does not own it as stored, or
+    /// is given it anew.
     fn owner_lost(&self, row: &SandboxRow) -> bool {
-        let stored = self
-            .sandboxes
-            .get(&row.id)
-            .and_then(|stored| stored.ownership.owner);
+        let kept = self.sandboxes.get(&row.id).is_some_and(|stored| {
+            stored.ownership.owner == row.ownership.owner
+                && stored.ownership.taken == row.ownership.taken
+        });
         row.ownership.owner.is_some_and(|owner| {
             self.hosts
                 .get(&owner)
                 .is_none_or(|host| match host.row.state {
                     HostState::Live => false,
-                    HostState::Draining => stored != Some(owner),
+                    HostState::Draining => !kept,
                     HostState::Lost => true,
                 })
         })
@@ -152,6 +156,7 @@ impl Inner {
 pub struct MemoryStore {
     inner: Arc<Mutex<Inner>>,
     leader: Arc<AtomicBool>,
+    drains: drains::Drains,
     capacity: capacity::Pending,
     calls: Arc<Calls>,
 }
@@ -764,6 +769,7 @@ mod slots;
 
 impl Store for MemoryStore {
     type Lead = MemoryLead;
+    type Drain = MemoryDrain;
 
     fn register(&self, register: &Register) -> impl Future<Output = Result<Admission>> + Send {
         ready(Ok(self.register_now(register)))
@@ -843,6 +849,10 @@ impl Store for MemoryStore {
 
     fn try_lead(&self) -> impl Future<Output = Result<Option<MemoryLead>>> + Send {
         ready(Ok(self.try_lead_now()))
+    }
+
+    fn try_drain(&self, host: HostId) -> impl Future<Output = Result<Option<MemoryDrain>>> + Send {
+        ready(Ok(self.drains.start(host)))
     }
 
     fn leads(&self, _lead: &mut MemoryLead) -> impl Future<Output = bool> + Send {

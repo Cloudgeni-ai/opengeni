@@ -15,7 +15,9 @@ use compute_control::store::{
     Linked, MemoryStore, PointerRow, PostgresStore, RequestRow, SandboxRow, Spec, Store,
     TEMPLATE_PREFIX, TemplateRow, Write, replace_lifecycle,
 };
-use compute_fleet::{HostId, HostState, OwnerEpoch, Ownership, SandboxId, Sends, Stamp};
+use compute_fleet::{
+    AnsweredAt, HostId, HostState, OwnerEpoch, Ownership, SandboxId, Sends, Stamp,
+};
 use compute_protocol::fleet::{Boot, Capacity, Held, HostInfo, Register, Renew, Report, Verdict};
 use compute_protocol::host::{Id, ImageId, SandboxConfig, SleepConfig};
 
@@ -865,11 +867,21 @@ async fn draining_owner<S: Store>(store: S) {
     elsewhere.ownership = moving.ownership.give(live).set;
     assert_eq!(store.replace(&elsewhere).await.unwrap(), Write::Done);
 
-    // What it owns stays its own, written as ever, until handed off.
+    // What it owns stays its own, written as ever, until handed off, but
+    // is not given to it anew: not even its own sandbox, from the archive.
+    let mut confirmed = kept.clone();
+    confirmed.sends.landed = Some((
+        kept.ownership.epoch,
+        AnsweredAt {
+            host_epoch: None,
+            seq: 1,
+        },
+    ));
+    assert_eq!(store.replace(&confirmed).await.unwrap(), Write::Done);
+    kept = store.sandbox(kept.id).await.unwrap().unwrap();
     let mut again = kept.clone();
     again.ownership = kept.ownership.give(draining).set;
-    assert_eq!(store.replace(&again).await.unwrap(), Write::Done);
-    kept = store.sandbox(kept.id).await.unwrap().unwrap();
+    assert_eq!(store.replace(&again).await.unwrap(), Write::OwnerLost);
     let mut handed_off = kept.clone();
     handed_off.ownership = kept.ownership.release().set;
     assert_eq!(store.replace(&handed_off).await.unwrap(), Write::Done);
@@ -903,6 +915,32 @@ async fn draining_owner<S: Store>(store: S) {
 #[tokio::test]
 async fn a_draining_host_keeps_its_sandboxes_but_is_given_none() {
     each(draining_owner, draining_owner).await;
+}
+
+async fn drained_once<S: Store>(store: S) {
+    let (one, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let (two, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let first = store.try_drain(one).await.unwrap().expect("none runs");
+    assert!(
+        store.try_drain(one).await.unwrap().is_none(),
+        "one at a time"
+    );
+    let other = store.try_drain(two).await.unwrap();
+    assert!(other.is_some(), "another host's is its own");
+    drop(first);
+    // Postgres lets go once it sees the connection closed.
+    for _ in 0..100 {
+        if store.try_drain(one).await.unwrap().is_some() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("a finished drain keeps the next from starting");
+}
+
+#[tokio::test]
+async fn one_drain_of_a_host_runs_at_a_time() {
+    each(drained_once, drained_once).await;
 }
 
 async fn leader_drained<S: Store>(store: S) {

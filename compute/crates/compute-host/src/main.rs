@@ -947,6 +947,8 @@ async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
         disk_reading: None,
         stream_idle: Duration::from_secs(args.stream_idle_secs),
         hand_off_unwakeable: HostConfig::HAND_OFF_UNWAKEABLE,
+        leaving_unwakeable: HostConfig::LEAVING_UNWAKEABLE,
+        leaves_within: HostConfig::LEAVES_WITHIN,
         guest_ports: args.guest_ports,
         restore_notice_port: args.restore_notice_port,
         guest_checks: GuestChecks::DEFAULT,

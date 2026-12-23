@@ -570,7 +570,7 @@ impl View {
             .is_some_and(|known| known.state == HostState::Lost)
     }
 
-    /// Whether host `host` is draining ahead of its removal.
+    /// Whether host `host` is draining, as this replica last read.
     #[must_use]
     pub fn draining(&self, host: HostId) -> bool {
         self.read()

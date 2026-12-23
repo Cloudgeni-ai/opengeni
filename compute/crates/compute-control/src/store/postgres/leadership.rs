@@ -1,5 +1,24 @@
 //! Leader election and short-lived demand shared by all placement replicas.
-use super::{LEADER_LOCK, PostgresLead, PostgresStore, Result, corrupt, database};
+use compute_fleet::HostId;
+
+use deadpool_postgres::ClientWrapper;
+
+use super::{LEADER_LOCK, PostgresStore, Result, corrupt, database};
+
+/// The first key of the advisory lock a drain of a host holds, the second
+/// being the host. Postgres keeps two-key locks apart from [`LEADER_LOCK`]'s
+/// kind.
+const DRAIN_LOCK: i32 = 7_231_403;
+
+/// The leader's own connection, which holds the advisory lock; dropping it
+/// closes the connection and so releases the lock.
+#[derive(Debug)]
+pub struct PostgresLead(pub(super) ClientWrapper);
+
+/// A drain's own connection, which holds its host's advisory lock as
+/// [`PostgresLead`] holds the leader's.
+#[derive(Debug)]
+pub struct PostgresDrain(#[expect(dead_code, reason = "held for its lock")] ClientWrapper);
 
 #[async_trait::async_trait]
 impl crate::store::SlotClaims for PostgresStore {
@@ -110,6 +129,23 @@ impl PostgresStore {
         // Out of the pool: a pooled connection must never carry the lock to a
         // request.
         Ok(Some(PostgresLead(deadpool_postgres::Object::take(client))))
+    }
+
+    /// Takes the lock on a connection of its own, as [`Self::try_lead_now`]
+    /// does. Two hosts whose ids hash alike share a lock, which at worst
+    /// refuses the drain of one while the other's runs.
+    pub(super) async fn try_drain_now(&self, host: HostId) -> Result<Option<PostgresDrain>> {
+        let client = self.client().await?;
+        let host = i64::try_from(host.0).map_err(corrupt)?;
+        let taken: bool = client
+            .query_one(
+                "select pg_try_advisory_lock($1::int4, hashint8($2::int8))",
+                &[&DRAIN_LOCK, &host],
+            )
+            .await
+            .map_err(database)?
+            .get(0);
+        Ok(taken.then(|| PostgresDrain(deadpool_postgres::Object::take(client))))
     }
 }
 

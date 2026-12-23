@@ -13,7 +13,7 @@ use compute_protocol::fleet::{
     Capacity, HostInfo, Register, Renew, Report, Ruling, Verdict as Wire,
 };
 use compute_protocol::host::{Id, ImageId};
-use deadpool_postgres::{ClientWrapper, Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use serde_json::Value;
 use tokio_postgres::Row;
 use tokio_postgres::types::{Json, ToSql};
@@ -36,6 +36,7 @@ mod schema;
 mod templates;
 
 use connect::{OPEN_WITHIN, bounded};
+pub use leadership::{PostgresDrain, PostgresLead};
 
 /// The advisory lock the leader holds for as long as its connection lives.
 const LEADER_LOCK: i64 = 7_231_402;
@@ -63,13 +64,16 @@ const HOST_COLUMNS: &str = "id, info, epoch, state, renewals, seq, capacity, run
 /// give-up waits for the write and then clears the owner it wrote. A write
 /// naming no owner is never refused. A draining host counts as lost to a
 /// write that would give it a sandbox: to an insert, and to a replace of
-/// sandbox `sandbox` (its id's parameter) that it does not own as stored.
-/// The lock orders the write with the drain, as with a give-up.
-fn owner_lost(param: u8, sandbox: Option<u8>) -> String {
-    let kept = sandbox.map_or_else(String::new, |sandbox| {
+/// sandbox `kept.0` (its id's parameter) that it does not own as stored, or
+/// that it owns but is given anew, taken under another epoch than the
+/// stored one (`kept.1`, that epoch's parameter). The lock orders the write
+/// with the drain, as with a give-up.
+fn owner_lost(param: u8, kept: Option<(u8, u8)>) -> String {
+    let kept = kept.map_or_else(String::new, |(sandbox, taken)| {
         format!(
             " or (state = 'draining' and exists (select 1 from compute_sandboxes \
-             where id = ${sandbox}::text and owner = ${param}::bigint))"
+             where id = ${sandbox}::text and owner = ${param}::bigint \
+             and taken = ${taken}::bigint))"
         )
     });
     format!(
@@ -98,11 +102,6 @@ fn write_of(row: &Row) -> Write {
 pub struct PostgresStore {
     pool: Pool,
 }
-
-/// The leader's own connection, which holds the advisory lock; dropping it
-/// closes the connection and so releases the lock.
-#[derive(Debug)]
-pub struct PostgresLead(ClientWrapper);
 
 /// A database error, with its causes: what Postgres said is the source of
 /// the client's error.
@@ -592,6 +591,7 @@ impl PostgresStore {
 
 impl Store for PostgresStore {
     type Lead = PostgresLead;
+    type Drain = PostgresDrain;
 
     async fn register(&self, register: &Register) -> Result<Admission> {
         let mut client = self.client().await?;
@@ -731,6 +731,10 @@ impl Store for PostgresStore {
         self.try_lead_now().await
     }
 
+    async fn try_drain(&self, host: HostId) -> Result<Option<PostgresDrain>> {
+        self.try_drain_now(host).await
+    }
+
     async fn leads(&self, lead: &mut PostgresLead) -> bool {
         !lead.0.is_closed() && lead.0.simple_query("select 1").await.is_ok()
     }
@@ -798,7 +802,7 @@ impl Store for PostgresStore {
                      landed_epoch = $8, landed_host_epoch = $9, landed_seq = $10, class = $11, \
                      whole_epoch = $13, {}, version = version + 1 where id = $1 and version = $12 \
                      and not exists (select 1 from owner where lost) returning 1) {WRITTEN}",
-                    owner_lost(3, Some(1)),
+                    owner_lost(3, Some((1, 5))),
                     lost::left(3, 4)
                 ),
                 &[

@@ -35,7 +35,7 @@ use crate::e2b::lifecycle::Record;
 pub use lost::{Forsaken, Gone, LostCopy, notice, rfc3339};
 pub use memory::{Called, MemoryStore};
 pub use pointers::{Found, Import, Imported, PointerRow};
-pub use postgres::{PostgresLead, PostgresStore};
+pub use postgres::{PostgresDrain, PostgresLead, PostgresStore};
 pub use templates::{Collector, Inserted, TEMPLATE_PREFIX, TemplateRow, valid_template_name};
 
 /// What can go wrong reading or writing the store.
@@ -454,6 +454,8 @@ pub(crate) fn rule(
 pub trait Store: SlotClaims + PlacementStore + Send + Sync + 'static {
     /// Held while this replica leads.
     type Lead: Send;
+    /// Held while a drain of one host runs.
+    type Drain: Send;
 
     /// Registers a host, in one transaction: answers another copy of the
     /// attempt it last answered with the same answer, refuses while the
@@ -558,6 +560,10 @@ pub trait Store: SlotClaims + PlacementStore + Send + Sync + 'static {
 
     /// Becomes the leader if no other replica is, without waiting.
     fn try_lead(&self) -> impl Future<Output = Result<Option<Self::Lead>>> + Send;
+
+    /// The one drain of `host` that runs at a time, on any replica, until
+    /// what it answers is dropped; `None` while another runs.
+    fn try_drain(&self, host: HostId) -> impl Future<Output = Result<Option<Self::Drain>>> + Send;
 
     /// Whether `lead` still holds the leadership.
     fn leads(&self, lead: &mut Self::Lead) -> impl Future<Output = bool> + Send;

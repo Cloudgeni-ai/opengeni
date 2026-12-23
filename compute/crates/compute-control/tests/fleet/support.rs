@@ -636,6 +636,8 @@ pub enum Act {
     After(Duration),
     /// Answers this.
     Reply(Reply),
+    /// Answers this, after this long.
+    ReplyAfter(Duration, Reply),
 }
 
 /// Decides each request; [`Act::Ordinary`] for all by default.
@@ -1286,6 +1288,10 @@ async fn answer(
     } else {
         match behaviour(&envelope) {
             Act::Reply(reply) => reply,
+            Act::ReplyAfter(wait, reply) => {
+                tokio::time::sleep(wait).await;
+                reply
+            }
             Act::Ordinary => ordinary(inner, &envelope).await,
             Act::After(wait) => {
                 tokio::time::sleep(wait).await;

@@ -28,6 +28,10 @@ use crate::view::Refused;
 
 /// How long a host may take to hand a sandbox off: it archives it first.
 const HAND_OFF_WAIT: Duration = Duration::from_secs(300);
+/// How long a host being emptied may take to: longer than it refuses wakes
+/// for the hand-off, which ends by then or is cancelled by the next wake,
+/// so a drain counts what became of it.
+const LEAVING_WAIT: Duration = Duration::from_secs(660);
 /// How long a failed move waits on undoing its adopt before it answers.
 /// The undo is best effort: an answer lost to this bound is an ordinary
 /// lost answer, which the sandbox's next wake or a drain settles.
@@ -94,6 +98,25 @@ pub struct Drained {
     /// those too), or their host did not answer. Draining again tries
     /// them again.
     pub left: usize,
+}
+
+/// How a hand-off asks for its sandbox, as [`Request::HandOff`] says.
+#[derive(Clone, Copy, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what a hand-off's request says, each read on its own"
+)]
+pub(super) struct Going {
+    /// Even while it is awake.
+    pub(super) awake: bool,
+    /// With its memory, even while it is idle.
+    pub(super) keep_memory: bool,
+    /// Off a host on its way out. One this replica knows to be draining is
+    /// left for good whether this says so or not.
+    pub(super) leaving: bool,
+    /// Only if nothing of it is left to store, or it has long been on its
+    /// way.
+    pub(super) once_stored: bool,
 }
 
 /// What a drain that keeps programs does next with one sandbox of the host
@@ -411,19 +434,24 @@ impl<S: Store> Service<S> {
         host: HostId,
         awake: bool,
     ) -> Result<(), Failure> {
-        self.hand_off_keeping(row, host, awake, false).await
+        let going = Going {
+            awake,
+            ..Going::default()
+        };
+        self.hand_off_as(row, host, going).await
     }
 
-    /// [`Self::hand_off`], keeping its memory even while it is idle with
-    /// `keep_memory`.
-    async fn hand_off_keeping(
+    /// [`Self::hand_off`], as `going` says. A hand-off that ended while the
+    /// row moved on is done if the row no longer names `host`: whoever else
+    /// asked for it cleared the owner first.
+    pub(super) async fn hand_off_as(
         &self,
         row: &SandboxRow,
         host: HostId,
-        awake: bool,
-        keep_memory: bool,
+        going: Going,
     ) -> Result<(), Failure> {
         let epoch = row.ownership.epoch;
+        let leaving = going.leaving || self.view.draining(host);
         let target = self
             .view
             .target(host)
@@ -431,12 +459,19 @@ impl<S: Store> Service<S> {
         let request = Request::HandOff {
             id: row.id,
             owner_epoch: epoch.0,
-            awake,
-            keep_memory,
+            awake: going.awake,
+            keep_memory: going.keep_memory,
+            leaving,
+            once_stored: going.once_stored,
+        };
+        let wait = if leaving && going.awake {
+            LEAVING_WAIT
+        } else {
+            HAND_OFF_WAIT
         };
         let answered = self
             .hosts
-            .call(&target, Some(epoch), &request, HAND_OFF_WAIT)
+            .call(&target, Some(epoch), &request, wait)
             .await
             .map_err(|error| Failure::Unavailable(error.to_string()))?;
         let asked = Asked {
@@ -444,8 +479,18 @@ impl<S: Store> Service<S> {
             host,
             epoch,
         };
-        match self.settle(row.id, asked, &answered).await?.0 {
-            Next::Clear(_) => Ok(()),
+        let (next, now) = self.settle(row.id, asked, &answered).await?;
+        if matches!(next, Next::Clear(_)) {
+            return Ok(());
+        }
+        let off = matches!(answered.outcome(), Outcome::Done | Outcome::NotFound);
+        let owner = now.and_then(|now| now.ownership.owner);
+        match answered.outcome() {
+            _ if off && owner != Some(host) => Ok(()),
+            Outcome::Done => Err(Failure::Unavailable(format!(
+                "{} handed it off, and then took it up again before that was noted; try again",
+                target.name
+            ))),
             _ => Err(match answered.code() {
                 Some(ErrorCode::NotFound) => Failure::Unavailable(
                     "its host may still be creating it; try again in a few seconds".into(),
@@ -460,19 +505,28 @@ impl<S: Store> Service<S> {
 
     /// Drains the host named `name`: no new sandbox goes there, and each it
     /// owns that nothing holds awake is handed off; with `awake`, each it
-    /// owns at all.
+    /// owns at all, stored where it stands, which empties the host. One that
+    /// stays because it is in use leaves at a wake once it slept and is
+    /// stored ([`Service::wake`]). Refused as busy while another drain of
+    /// the host runs, on any replica.
     pub async fn drain(&self, name: &str, awake: bool) -> Result<Drained, Failure> {
         let known = self.view.named(name).ok_or(Failure::NotFound)?;
         let host = known.target.host;
         if known.state == HostState::Lost {
             return Err(Failure::Invalid(format!("{name} was given up on")));
         }
+        let _only = self.only_drain(name, host).await?;
         self.store
             .set_state(host, HostState::Live, HostState::Draining)
             .await?;
         let rows = self.store.owned_by(host).await?;
+        let going = Going {
+            awake,
+            leaving: true,
+            ..Going::default()
+        };
         let outcomes: Vec<Result<(), Failure>> = futures::stream::iter(rows)
-            .map(|row| async move { self.hand_off(&row, host, awake).await })
+            .map(|row| async move { self.hand_off_as(&row, host, going).await })
             .buffer_unordered(DRAIN_AT_ONCE)
             .collect()
             .await;
@@ -489,6 +543,15 @@ impl<S: Store> Service<S> {
         Ok(drained)
     }
 
+    /// The right to drain `host`, named `name`, held until dropped: two
+    /// drains of one host would each count the other's hand-offs.
+    async fn only_drain(&self, name: &str, host: HostId) -> Result<S::Drain, Failure> {
+        self.store
+            .try_drain(host)
+            .await?
+            .ok_or_else(|| Failure::Busy(format!("{name} is already being drained")))
+    }
+
     /// One pass of draining the host named `name` without costing any
     /// sandbox its programs, for the leader's removal of a host: no new
     /// sandbox goes there, each idle one still in its memory is put to
@@ -503,7 +566,8 @@ impl<S: Store> Service<S> {
     /// a host someone else drains is drained only if `adopted`, and stays
     /// theirs. A pass on a host that is not, or no longer, drained as it
     /// should be (someone else drained or undrained it, or it was given up
-    /// on) fails, so nothing removes it.
+    /// on) fails, so nothing removes it, and so does one while another
+    /// drain of the host runs ([`Self::drain`]).
     pub async fn drain_keeping_programs(
         &self,
         name: &str,
@@ -514,6 +578,7 @@ impl<S: Store> Service<S> {
         if known.state == HostState::Lost {
             return Err(Failure::Invalid(format!("{name} was given up on")));
         }
+        let _only = self.only_drain(name, host).await?;
         if adopted {
             if known.state != HostState::Draining {
                 return Err(Failure::Invalid(format!("{name} is no longer draining")));
@@ -562,14 +627,19 @@ impl<S: Store> Service<S> {
                             .sleep_keeping_programs(&row, host, generation)
                             .await
                             .map(|()| false),
-                        // Asked to keep its memory, the host decides by
-                        // the sandbox as it is then: one that woke and
-                        // paused again since the status was read keeps
-                        // what it ran meanwhile.
-                        Leaving::Goes | Leaving::NotHeld => self
-                            .hand_off_keeping(&row, host, false, true)
-                            .await
-                            .map(|()| true),
+                        // The host decides by the sandbox as it is then:
+                        // one that woke and paused again since the status
+                        // was read keeps what it ran meanwhile, and goes
+                        // once that is stored too.
+                        Leaving::Goes | Leaving::NotHeld => {
+                            let going = Going {
+                                awake: false,
+                                keep_memory: true,
+                                leaving: true,
+                                once_stored: true,
+                            };
+                            self.hand_off_as(&row, host, going).await.map(|()| true)
+                        }
                     }
                 }
             })
