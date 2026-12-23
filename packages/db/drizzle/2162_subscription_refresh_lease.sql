@@ -32,8 +32,8 @@
 --     whether the row still carries it. A holder on the organization route has
 --     no workspace and passes any one id as both setting and argument.
 --
--- A lease lasts 20 seconds and its holder renews it while it works, so a
--- process that died is replaced within 20 seconds.
+-- A lease lasts 60 seconds and its holder renews it until the provider
+-- answers, so a process that died is replaced within 60 seconds.
 --
 -- Rolling: the previous release sets neither, so its refreshes run as before,
 -- in one transaction under the refresh lock; a claim takes the same lock and
@@ -41,9 +41,11 @@
 -- lease, as it waited for the lock, and then reads the new credential. An
 -- organization administrator's usage read is the one refresh that reads the
 -- row directly: the restrictive policy refuses it with lock_not_available
--- while a lease is live. begin_* waits up to 30 seconds, longer than a dead
--- holder's lease. After a rollback, a lease nobody settled ends within 20
--- seconds.
+-- while a lease is live. begin_* waits up to 65 seconds, longer than a dead
+-- holder's lease. Outside a turn it waits before it takes the refresh lock, so
+-- model requests on the connection go on meanwhile; a turn of the previous
+-- release already holds the lock when it calls, so they wait with it. After a rollback, a lease nobody settled
+-- ends within 60 seconds.
 --
 -- Nullable or constant-default columns: no rewrite and no backfill. ALTER
 -- TABLE and CREATE POLICY hold ACCESS EXCLUSIVE for an instant; the runner
@@ -89,15 +91,17 @@ CREATE OR REPLACE FUNCTION opengeni_subscription_internal.set_subscription_refre
     $body$
   $create$, data_schema);
 
-  -- A caller that knows no leases waits for a live one, as it waits for the
-  -- refresh lock it already holds here.
+  -- A caller that knows no leases waits for a live one. Outside a turn,
+  -- begin_* calls this before it takes the refresh lock, which model requests
+  -- share, and every begin_* calls it under the lock, for a claim made in
+  -- between. A turn's caller took the lock before begin_*.
   EXECUTE pg_catalog.format($create$
 CREATE OR REPLACE FUNCTION opengeni_subscription_internal.await_subscription_refresh_lease(p_provider text, p_account_id uuid, p_workspace_id uuid, p_connection_id uuid) RETURNS void
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
     AS $body$
     DECLARE
-      wait_until timestamptz := pg_catalog.clock_timestamp() + interval '30 seconds';
+      wait_until timestamptz := pg_catalog.clock_timestamp() + interval '65 seconds';
       live boolean;
     BEGIN
       IF nullif(current_setting('opengeni.subscription_refresh_claim', true), '') IS NOT NULL
@@ -168,7 +172,7 @@ CREATE OR REPLACE FUNCTION opengeni_subscription_internal.claim_subscription_ref
         UPDATE subscription_connections connection
         SET refresh_lease_owner = pg_catalog.split_part(claim, ':', 1)::uuid,
             refresh_lease_generation = connection.refresh_lease_generation + 1,
-            refresh_lease_expires_at = pg_catalog.clock_timestamp() + interval '20 seconds'
+            refresh_lease_expires_at = pg_catalog.clock_timestamp() + interval '60 seconds'
         WHERE connection.account_id = p_account_id AND connection.id = p_connection_id
           AND connection.provider = p_provider
         RETURNING 'claimed:' || connection.refresh_lease_generation INTO result;
@@ -263,7 +267,7 @@ CREATE OR REPLACE FUNCTION opengeni_subscription_internal.renew_subscription_ref
       PERFORM opengeni_subscription_internal.set_subscription_refresh_row_access(
         p_provider, p_account_id, p_workspace_id, p_connection_id, true);
       UPDATE subscription_connections connection
-      SET refresh_lease_expires_at = pg_catalog.clock_timestamp() + interval '20 seconds'
+      SET refresh_lease_expires_at = pg_catalog.clock_timestamp() + interval '60 seconds'
       WHERE connection.account_id = p_account_id AND connection.id = p_connection_id
         AND connection.provider = p_provider
         AND connection.refresh_lease_owner = pg_catalog.split_part(lease, ':', 1)::uuid
@@ -455,6 +459,8 @@ CREATE OR REPLACE FUNCTION opengeni_private.begin_subscription_core_connection_r
         OR p_account_id IS DISTINCT FROM nullif(current_setting('opengeni.account_id', true), '')::uuid
         OR p_workspace_id IS DISTINCT FROM nullif(current_setting('opengeni.workspace_id', true), '')::uuid
       THEN RETURN; END IF;
+      PERFORM opengeni_subscription_internal.await_subscription_refresh_lease(
+        p_provider, p_account_id, p_workspace_id, p_connection_id);
       PERFORM pg_catalog.pg_advisory_xact_lock(
         pg_catalog.hashtextextended('subscription-refresh:' || p_connection_id::text, 0)
       );
@@ -505,6 +511,8 @@ CREATE OR REPLACE FUNCTION opengeni_private.begin_subscription_core_owned_connec
           p_provider, p_account_id, p_workspace_id, p_subject_id)
 
       THEN RETURN; END IF;
+      PERFORM opengeni_subscription_internal.await_subscription_refresh_lease(
+        p_provider, p_account_id, p_workspace_id, p_connection_id);
       PERFORM pg_catalog.pg_advisory_xact_lock(
         pg_catalog.hashtextextended('subscription-refresh:' || p_connection_id::text, 0)
       );
@@ -580,6 +588,8 @@ CREATE OR REPLACE FUNCTION opengeni_private.begin_subscription_codex_apps_refres
         OR p_workspace_id IS DISTINCT FROM nullif(current_setting('opengeni.workspace_id', true), '')::uuid
       THEN RETURN; END IF;
       -- The same key as chat refresh: one provider refresh per connection.
+      PERFORM opengeni_subscription_internal.await_subscription_refresh_lease(
+        'codex', p_account_id, p_workspace_id, p_connection_id);
       PERFORM pg_catalog.pg_advisory_xact_lock(
         pg_catalog.hashtextextended('subscription-refresh:' || p_connection_id::text, 0)
       );

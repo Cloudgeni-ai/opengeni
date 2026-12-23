@@ -335,26 +335,23 @@ describe.skipIf(!real)("subscription refresh lease", () => {
     await expect(bearer(two, down, unavailable).refresh()).rejects.toThrow("timed out");
   });
 
-  test("a dead holder is replaced within the short lease when the token has run out", async () => {
+  test("a dead holder is replaced when its lease ends if the token has run out", async () => {
     const state = await fixture();
     await die(one, state);
     const taken = await timed(() => bearer(two, state, async () => tokens("2")).getToken());
     expect(taken.value.accessToken).toBe("access-2");
     expect(taken.ms).toBeGreaterThan(REFRESH_LEASE_MS - 5_000);
     expect(taken.ms).toBeLessThan(REFRESH_LEASE_MS + 8_000);
-  }, 60_000);
+  }, 90_000);
 
-  test("a holder slower than one lease keeps it, and nobody else asks the provider", async () => {
+  test("the holder renews its lease while the provider answers", async () => {
     const state = await fixture();
     const first = heldRefresh(one, state, "2");
     await first.claimed;
-    const answered = Bun.sleep(REFRESH_LEASE_MS + 4_000).then(first.answer);
-    let sent = 0;
-    const second = await refresh(two, state, async () => (sent++, tokens("other")));
-    expect(await answered).toMatchObject({ status: "completed", recorded: true });
-    expect(second.kind).toBe("superseded");
-    expect(sent).toBe(0);
-    expect((await stored(state)).refreshToken).toBe("refresh-2");
+    await Bun.sleep(12_000);
+    // Unrenewed, twelve seconds would be gone.
+    expect((await stored(state)).pause! * 1_000).toBeGreaterThan(REFRESH_LEASE_MS - 10_000);
+    expect(await first.answer()).toMatchObject({ status: "completed", recorded: true });
   }, 60_000);
 
   test("the previous release waits through a dead holder and then refreshes", async () => {
@@ -369,6 +366,29 @@ describe.skipIf(!real)("subscription refresh lease", () => {
     );
     expect(waited.value).toEqual({ status: "completed", value: 1 });
     expect(waited.ms).toBeLessThan(REFRESH_LEASE_MS + 8_000);
+  }, 90_000);
+
+  test("outside a turn the previous release waits without blocking model requests", async () => {
+    const state = await fixture();
+    await die(one, state);
+    let done = false;
+    const waiting = withRlsContext(
+      two.db,
+      { accountId: state.accountId, workspaceId: state.workspaceId },
+      async (tx) =>
+        await tx.execute(sql`select * from opengeni_private.begin_subscription_codex_apps_refresh(
+          ${state.accountId}::uuid, ${state.workspaceId}::uuid, ${state.connectionId}::uuid)`),
+    ).finally(() => (done = true));
+    for (let second = 0; second < 3; second += 1) {
+      await Bun.sleep(1_000);
+      // Model requests share the refresh lock.
+      const [request] = await shared.admin`select pg_try_advisory_xact_lock_shared(
+        hashtextextended(${`subscription-refresh:${state.connectionId}`}, 0)) as free`;
+      expect(request!.free).toBe(true);
+      expect(done).toBe(false);
+    }
+    await expire(state);
+    await waiting;
   }, 60_000);
 
   test("a lost lease is not renewed", async () => {
@@ -393,7 +413,7 @@ describe.skipIf(!real)("subscription refresh lease", () => {
     expect((await stored(state)).pause!).toBeLessThan(0);
     expect(await renew(`${owner}:1:renew`)).toBe(true);
     const renewed = await stored(state);
-    expect(renewed.pause!).toBeGreaterThan(10);
+    expect(renewed.pause!).toBeGreaterThan(50);
     expect(renewed.failures).toBe(0);
     await holder.answer();
     expect(await renew(`${owner}:1:renew`)).toBe(false);

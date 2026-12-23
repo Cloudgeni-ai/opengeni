@@ -387,11 +387,12 @@ describe("the owner-only routines' predicates (0735)", () => {
   // that chat's own owner; apps/worker/test/meeting-summary-postgres.test.ts
   // exercises it.
   // 2162 lets the two refresh begins turn the access they checked into a
-  // refresh lease; subscription-refresh-lease-postgres.test.ts exercises it.
+  // refresh lease, and makes the previous release wait for a live one;
+  // subscription-refresh-lease-postgres.test.ts exercises it.
   // Every other authorization clause remains byte-identical to its prior body.
   const expectedBodies: Record<string, string> = {
     "opengeni_private.begin_subscription_core_owned_connection_refresh(text, uuid, uuid, text, uuid)":
-      "0abeaab588093639a817556a9b4137e7f4abee12a10498144f249ad49a80f099",
+      "b4f2a76f5e1fa1b3286049110a591afe8b03b0d66ba99e022d23a2d781d9b812",
     "opengeni_private.begin_subscription_core_refresh(text, uuid, uuid, uuid, uuid, text, text, uuid, text, bigint)":
       "8e1abcc4a530fff11321a5565512e6889da1063355d539d760614626fb0966da",
     "opengeni_private.connect_subscription_core_personal(text, uuid, uuid, text, text, text, text, text, jsonb, timestamp with time zone, timestamp with time zone, text, text, text)":
