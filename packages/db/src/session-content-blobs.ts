@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { perCatalogEntry } from "@opengeni/codemode";
 import type { AttemptToolCatalog, ModelContextSnapshot } from "@opengeni/contracts";
-import { and, eq, sql } from "drizzle-orm";
-import type { Database } from "./database";
+import { type SQL, and, eq, sql } from "drizzle-orm";
+import type { Answers, Database, Questions } from "./database";
 import { anyOf } from "./sql-arrays";
 import * as schema from "./schema";
 
@@ -948,9 +948,11 @@ export async function lockSessionContentShared(
   tx: Pick<Database, "execute">,
   sessionId: string,
 ): Promise<void> {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock_shared(hashtextextended(${`session-content-blobs:${sessionId}`}, 0))`,
-  );
+  await tx.execute(sessionContentLock(sessionId));
+}
+
+function sessionContentLock(sessionId: string): SQL {
+  return sql`select pg_advisory_xact_lock_shared(hashtextextended(${`session-content-blobs:${sessionId}`}, 0))`;
 }
 
 /**
@@ -1039,6 +1041,47 @@ export async function writeSessionContentBlobs(
     inserted += missing.length;
   }
   return inserted;
+}
+
+/**
+ * `writeSessionContentBlobs` for a transaction that asks everything at once and
+ * writes everything at once (see askThenWrite): what it asks, and the writes
+ * that follow from the answers. Each value is stored with the session itself.
+ */
+export function sessionContentBlobWrites(
+  db: Pick<Database, "insert">,
+  scope: SessionContentScope,
+  blobs: ReadonlyMap<string, unknown>,
+): { ask: Questions<string>; write: (answers: Answers<string>) => SQL[] } {
+  const digests = [...blobs.keys()];
+  if (digests.length === 0) return { ask: {}, write: () => [] };
+  const ask: Record<string, SQL> = { contentLock: sessionContentLock(scope.sessionId) };
+  const batches = new Map<string, string[]>();
+  const blobRows = schema.sessionContentBlobs;
+  for (let offset = 0; offset < digests.length; offset += BLOB_STATEMENT_BATCH) {
+    const batch = digests.slice(offset, offset + BLOB_STATEMENT_BATCH);
+    const name = `content${offset}`;
+    batches.set(name, batch);
+    ask[name] = sql`select ${blobRows.digest} as digest from ${blobRows} where ${and(
+      eq(blobRows.workspaceId, scope.workspaceId),
+      eq(blobRows.sessionId, scope.sessionId),
+      anyOf(blobRows.digest, batch),
+    )}`;
+  }
+  return {
+    ask,
+    write: (answers) =>
+      [...batches].flatMap(([name, batch]) => {
+        const known = new Set(answers[name]!<{ digest: string }>().map((row) => row.digest));
+        const missing = batch.filter((digest) => !known.has(digest));
+        if (missing.length === 0) return [];
+        return db
+          .insert(blobRows)
+          .values(missing.map((digest) => ({ ...scope, digest, value: blobs.get(digest) })))
+          .onConflictDoNothing()
+          .getSQL();
+      }),
+  };
 }
 
 /**
