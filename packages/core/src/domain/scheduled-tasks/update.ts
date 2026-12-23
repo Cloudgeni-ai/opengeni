@@ -84,6 +84,7 @@ import {
   withoutPatchedAgent,
   workspaceCustomModelCommitGuard,
 } from "./agent";
+import { assertScheduledModelServesRuns } from "./personal-model";
 import {
   requireScheduledTaskPinAuthor,
   scheduledTaskInitiatorForGrant,
@@ -806,6 +807,24 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     (input.payload.metadata !== undefined &&
       !isDeepStrictEqual(input.payload.metadata, input.existing.metadata)) ||
     (input.existing.status === "paused" && input.payload.status === "active");
+  // Choosing the model, starting to use it, or turning the schedule on.
+  if (
+    nextRunMode !== "existing_session" &&
+    !materializedReusable &&
+    (nextAgentConfig.model !== input.existing.agentConfig.model ||
+      nextRunMode !== input.existing.runMode ||
+      (input.existing.status === "paused" && input.payload.status === "active"))
+  )
+    await assertScheduledModelServesRuns({
+      db: input.db,
+      settings: input.settings,
+      accountId: input.existing.accountId,
+      workspaceId: input.existing.workspaceId,
+      model: nextAgentConfig.model,
+      subjectId: input.existing.ownerSubjectId,
+      authorizationSurface: input.authorizationSurface,
+      task: input.existing,
+    });
   if (
     materialExecutionChange &&
     nextRunMode !== "existing_session" &&

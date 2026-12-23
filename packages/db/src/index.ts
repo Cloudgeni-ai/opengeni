@@ -243,6 +243,7 @@ export * from "./subscription-core-codex-catalog";
 export * from "./subscription-settings";
 export {
   readSubscriptionCoreFunding,
+  subscriptionModelNeedsPersonalConnection,
   readSubscriptionCoreReadiness,
 } from "./subscription-core/funding-readiness";
 // The provider-parameterized runtimes, reachable by provider binding (design
