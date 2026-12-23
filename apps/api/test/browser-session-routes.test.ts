@@ -2536,6 +2536,7 @@ test("working copy routes carry the browser record's exact authority, and only a
         audits: [],
         adoptable: true,
         explainsExclusions: true,
+        touchedBy: ["person"],
       },
       {
         scenario: "status",
@@ -2638,6 +2639,8 @@ test("working copy routes carry the browser record's exact authority, and only a
         adoptable: true,
         explainsExclusions: true,
         routedThroughChild: true,
+        // An agent working for a person is not that person.
+        touchedBy: ["agent"],
       },
       {
         scenario: "child-elsewhere",
@@ -2669,6 +2672,15 @@ test("working copy routes carry the browser record's exact authority, and only a
         adoptable: true,
         explainsExclusions: true,
         routedThroughChild: true,
+      },
+      // The clean-up of unused browsers ended it: the answer says so.
+      {
+        scenario: "removed-unused",
+        status: 409,
+        calls: [],
+        exactAuthority: true,
+        audits: [],
+        message: "BrowserSession is not active: removed because it had gone unused.",
       },
     ]);
   } finally {
@@ -2725,6 +2737,8 @@ async function workingCopyRoutesFixture() {
   let authorized: string[] = [];
   let exactAuthority = true;
   let provisioned = 0;
+  let touchedBy: string[] = [];
+  const REMOVED_UNUSED = "BrowserSession is not active: removed because it had gone unused.";
   const tokenGeneration = () => (scenario === "adopt-token-rotated" ? 2 : 1);
   mock.module(resolveFromApi("@opengeni/db"), () => ({
     ...db,
@@ -2736,17 +2750,22 @@ async function workingCopyRoutesFixture() {
       session: {
         id: browserSessionId,
         workspaceId,
-        lifecycle: scenario.startsWith("lost") ? "lost" : "active",
+        lifecycle: scenario.startsWith("lost")
+          ? "lost"
+          : scenario === "removed-unused"
+            ? "ended"
+            : "active",
         placement,
         // A lost browser keeps no active binding; its last launch's
         // generation is retained by the expired resume instead.
-        controller: scenario.startsWith("lost")
-          ? null
-          : {
-              controllerId: "opengeni-browserd",
-              controllerGeneration,
-              placementInstanceId: instanceId,
-            },
+        controller:
+          scenario.startsWith("lost") || scenario === "removed-unused"
+            ? null
+            : {
+                controllerId: "opengeni-browserd",
+                controllerGeneration,
+                placementInstanceId: instanceId,
+              },
         driverId: "opengeni.cdp.v1",
         engine: "chromium",
         headless: true,
@@ -2771,7 +2790,11 @@ async function workingCopyRoutesFixture() {
                 ? randomUUID()
                 : machineId,
           },
-    touchBrowserSessionController: async () => scenario !== "holder-lost",
+    touchBrowserSessionController: async (_db: unknown, input: { usedByPerson?: boolean }) => {
+      touchedBy.push(input.usedByPerson ? "person" : "agent");
+      return scenario !== "holder-lost";
+    },
+    getUnusedBrowserRemovalMessage: async () => REMOVED_UNUSED,
     getExpiredBrowserSessionResume: async () =>
       scenario === "lost-no-copy" ? null : { controllerGeneration, settleable: false },
     terminalizeStaleConnectedInteractionPlacement: async () => ({ sourcePlacementChanged: false }),
@@ -2966,6 +2989,7 @@ async function workingCopyRoutesFixture() {
       "child-elsewhere",
       "lost-child-on-machine",
       "child-and-opener-on-machine",
+      "removed-unused",
     ]) {
       scenario = next;
       calls = [];
@@ -2973,10 +2997,12 @@ async function workingCopyRoutesFixture() {
       authorized = [];
       exactAuthority = true;
       provisioned = 0;
+      touchedBy = [];
       const inspection =
         next === "inspect" ||
         next === "lost-inspect" ||
         next === "lost-no-copy" ||
+        next === "removed-unused" ||
         next.includes("child");
       const response = inspection
         ? await app.request(`${base}/inspection`, {
@@ -3023,6 +3049,8 @@ async function workingCopyRoutesFixture() {
         result.provisioned = provisioned;
         if (response.status !== 200 && !next.includes("child")) result.message = body.message;
       }
+      if (next === "inspect" || next === "child-on-machine") result.touchedBy = touchedBy;
+      if (next === "removed-unused") result.message = body.message;
       if (next.includes("child")) result.routedThroughChild = authorized.includes(childSessionId);
       results.push(result);
     }

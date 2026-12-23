@@ -13,6 +13,7 @@ import {
   type BrowserSessionControlRecord,
   BrowserSessionStateError,
   getBrowserSessionControlRecord,
+  getUnusedBrowserRemovalMessage,
   markEphemeralBrowserSessionLost,
   recordBrowserSessionDisplay,
   recordLeaseControllerDataPlaneUrl,
@@ -141,6 +142,7 @@ async function recoverActiveBrowserController(
         workspaceId: record.session.workspaceId,
         browserSessionId: record.session.id,
         controllerGeneration: binding.controllerGeneration,
+        usedByPerson: usedByPerson(grant),
       }))
     ) {
       throw new BrowserSessionStateError("BrowserSession controller authority changed");
@@ -181,6 +183,13 @@ async function recoverActiveBrowserController(
     });
     throw error;
   }
+}
+
+/** Whether anyone but an agent is using the browser. An agent's own attempt is
+ * never a person, also when it works for one. An app or API key counts as a
+ * person, because its purpose is unknown and this only keeps the browser. */
+function usedByPerson(grant: AccessGrant): boolean {
+  return grant.principalKind !== "agent_attempt";
 }
 
 /** Runs work against a session's live controller, recovering one that restarted. */
@@ -252,6 +261,14 @@ export function createActiveBrowserControllers(deps: ApiRouteDeps, placements: B
       if (sourceRead.status === "rejected") throw sourceRead.reason;
       const sourceAuthorization = authorized.value;
       stages?.mark("authorize");
+      if (record.session.lifecycle === "ended") {
+        const removed = await getUnusedBrowserRemovalMessage(deps.db, {
+          accountId: grant.accountId,
+          workspaceId,
+          browserSessionId,
+        });
+        if (removed) throw new BrowserSessionStateError(removed);
+      }
       let sourceSession: Session | null = sourceRead.value;
       if (record.session.placement?.kind === "connected_machine") {
         if (sourceSession) {
@@ -280,6 +297,7 @@ export function createActiveBrowserControllers(deps: ApiRouteDeps, placements: B
         workspaceId,
         browserSessionId,
         controllerGeneration: binding.controllerGeneration,
+        usedByPerson: usedByPerson(grant),
       });
       if (!admitted) {
         throw new BrowserSessionStateError("BrowserSession controller authority changed");
@@ -420,6 +438,7 @@ export function createActiveBrowserControllers(deps: ApiRouteDeps, placements: B
                   workspaceId,
                   browserSessionId,
                   controllerGeneration: binding.controllerGeneration,
+                  usedByPerson: usedByPerson(grant),
                 }))
               ) {
                 throw new BrowserSessionStateError("BrowserSession controller authority changed");

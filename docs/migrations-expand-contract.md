@@ -393,6 +393,9 @@ and 1499 grants them; 1499 ships in the release after the one that contains 1487
 grants them; 2081 merges only once the pinned previous release and
 production contain 2036 (2050, which replaces the observing definer in place,
 keeps it withheld and shipped before).
+2174 created the list of agents' unused browsers withheld, with the same
+caller check: until a later migration grants it, the browser clean-up removes
+nothing, also where it is turned on.
 Pin only the binary production really runs
 (its healthz `deploymentRevision`), never one that merely reached staging.
 

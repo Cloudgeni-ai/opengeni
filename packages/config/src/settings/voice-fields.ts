@@ -42,6 +42,13 @@ export const voiceFields = {
   sessionArchiveEnabled: EnvBoolean.default(true),
   /** Days without a new turn before a session becomes eligible for the archive. */
   sessionArchiveIdleDays: z.coerce.number().int().min(1).max(3650).default(30),
+  /**
+   * Remove agents' browsers on Connected Machines that nobody has used for a
+   * while (docs/connected-machines.md). Off by default.
+   */
+  browserCleanupEnabled: EnvBoolean.default(false),
+  /** Days without use before such a browser may be removed. */
+  browserCleanupIdleDays: z.coerce.number().int().min(1).max(3650).default(30),
   voiceInputFfmpegPath: z.string().trim().min(1).max(1024).default("ffmpeg"),
   /**
    * Our own CPU speaker models for meeting recordings (apps/worker/speakers):

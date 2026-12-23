@@ -2682,6 +2682,38 @@ Connected Machine interaction creation must match the source session's current
 placement. Move the session first; a creation mismatch is a 422, while an existing
 resource on a retired placement retains the terminal stale-resource fence.
 
+#### Unused browsers
+
+A managed browser on a machine keeps its tabs and sign-ins until someone ends
+it. A deployment can have the ones agents left behind removed:
+
+| Setting | Helm value | Default |
+| --- | --- | --- |
+| `OPENGENI_BROWSER_CLEANUP_ENABLED` | `browserCleanup.enabled` | `false` |
+| `OPENGENI_BROWSER_CLEANUP_IDLE_DAYS` | `browserCleanup.idleDays` | `30` |
+
+When it is on, the control worker's browser maintenance (every 15 minutes)
+ends a browser that nobody has used for that many days, if all of this holds:
+
+- an agent opened it, and nobody but agents ever used, watched, stopped or
+  answered for it. An app or API key counts as a person, because its purpose is
+  unknown. `browser_sessions.person_last_used_at` records this; browsers from
+  before migration 2174 count as a person's and are never removed;
+- it does not work from a saved identity, and no sign-in run was made in it
+  (cookies from signing in by hand are not seen, so they do not keep it);
+- every chat it belongs to is archived or gone, private chats included;
+- no schedule reuses such a chat or names the browser.
+
+Every rule is checked again while the browser's row is locked, so a use that
+comes first keeps it. Ending it only changes the record: the machine removes the
+files of its ended browsers itself, an offline one when it is back. An agent
+that asks for a removed browser is told when it was last used and removed, and
+to open a new one.
+
+Migration 2174 withholds the list's runtime grant for one release (see
+[Migrations](migrations-expand-contract.md)). Until a later release grants it,
+the clean-up removes nothing and the worker says so in its log.
+
 Managed Chrome on Linux drains browser stderr through a private launch
 wrapper. The last 64 KiB are retained in the session's owner-only
 `chrome-launch/chrome-stderr.log`; launcher and pipe files are removed on browser

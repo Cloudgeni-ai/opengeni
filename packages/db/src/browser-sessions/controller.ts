@@ -54,6 +54,9 @@ export async function touchBrowserSessionController(
     workspaceId: string;
     browserSessionId: string;
     controllerGeneration: string;
+    /** The caller is not an agent's own attempt, also when it only watches.
+     * Such a browser is never removed as unused (unused.ts). */
+    usedByPerson?: boolean;
   },
 ): Promise<boolean> {
   return await withRlsContext(
@@ -125,7 +128,12 @@ export async function touchBrowserSessionController(
         const now = new Date();
         const [updated] = await tx
           .update(schema.browserSessions)
-          .set({ controllerHeartbeatAt: now, lastUsedAt: now, updatedAt: now })
+          .set({
+            controllerHeartbeatAt: now,
+            lastUsedAt: now,
+            ...(input.usedByPerson ? { personLastUsedAt: now } : {}),
+            updatedAt: now,
+          })
           .where(
             and(
               eq(schema.browserSessions.workspaceId, input.workspaceId),
