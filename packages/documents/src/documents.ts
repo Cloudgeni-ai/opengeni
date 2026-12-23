@@ -16,8 +16,8 @@ import {
 import { and, asc, desc, eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import {
+  canViewDocument,
   documentAccessConditions,
-  documentMatchesAccess,
   resolveDocumentAuthority,
   withDocumentRls,
 } from "./access";
@@ -90,7 +90,7 @@ export async function addDocumentToBase(
         )
         .limit(1);
       if (existing) {
-        if (!documentMatchesAccess(existing, input.workspaceId, input.access)) {
+        if (!canViewDocument(existing, input.access?.viewerSubjectId, input.workspaceId)) {
           throw new Error(`Document not found: ${existing.id}`);
         }
         assertOrganizationDocumentAuthority(
@@ -408,7 +408,7 @@ export async function getDocumentOriginalFile(
   },
 ): Promise<FileAsset | null> {
   const subjectId = cleanString(input.access.viewerSubjectId ?? null);
-  if (!subjectId || input.access.agentOnly) return null;
+  if (!subjectId) return null;
   return await resolveDocumentOriginalFileForSubject(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,

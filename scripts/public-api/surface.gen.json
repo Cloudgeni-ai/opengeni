@@ -17962,7 +17962,8 @@
       ],
       "shape": {
         "$": "object",
-        "$.authority": "ref(KnowledgeAuthority)!",
+        "$.authority": "object!",
+        "$.authority.kind": "ref(KnowledgeEntryScope)!",
         "$.content": "string!",
         "$.contentHash": "string!",
         "$.createdAt": "string!",
@@ -17975,7 +17976,7 @@
         "$.source.evidenceId": "string!",
         "$.status": "const!=[\"\\\"proposed\\\"\"]",
         "$.targetKey": "string! null",
-        "$.targetKind": "ref(KnowledgeChangeProposalTargetKind)!",
+        "$.targetKind": "ref(GovernedLearningActivationDestination)!",
         "$.targetScope": "string!"
       }
     },
@@ -23204,6 +23205,14 @@
         "$": "enum=[\"\\\"automatic\\\"\",\"\\\"human_confirmed\\\"\"]"
       }
     },
+    "GovernedLearningActivationDestination": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"instruction_policy\\\"\",\"\\\"preference\\\"\"]"
+      }
+    },
     "GovernedLearningActivationReceipt": {
       "io": [
         "output"
@@ -23215,7 +23224,7 @@
         "$.claimId": "string!",
         "$.createdAt": "string!",
         "$.decisionReceiptId": "string!",
-        "$.destination": "ref(KnowledgeChangeProposalTargetKind)!",
+        "$.destination": "ref(GovernedLearningActivationDestination)!",
         "$.destinationEventId": "string!",
         "$.destinationNewContentHash": "string!",
         "$.destinationNewVersion": "integer!",
@@ -23260,7 +23269,7 @@
         "$.accountId": "string!",
         "$.activationReceiptId": "string!",
         "$.createdAt": "string!",
-        "$.destination": "ref(KnowledgeChangeProposalTargetKind)!",
+        "$.destination": "ref(GovernedLearningActivationDestination)!",
         "$.destinationActivatedContentHash": "string!",
         "$.destinationActivatedRevisionId": "string!",
         "$.destinationEventId": "string!",
@@ -23335,7 +23344,7 @@
         "$.reasons": "array!",
         "$.reasons[]": "ref(GovernedLearningDecisionReason)",
         "$.reviewRevision": "integer!",
-        "$.reviewState": "ref(KnowledgeClaimReviewState)!",
+        "$.reviewState": "enum!=[\"\\\"approved\\\"\",\"\\\"proposed\\\"\",\"\\\"rejected\\\"\",\"\\\"revoked\\\"\"]",
         "$.sessionId": "string!",
         "$.sourceId": "string!",
         "$.sourceKind": "enum!=[\"\\\"scoped-knowledge-evidence\\\"\",\"\\\"task-note\\\"\"]",
@@ -25067,31 +25076,6 @@
         "$.scope": "const!=[\"\\\"user\\\"\"]",
         "$.sessionId": "string? null",
         "$.workspaceSharedAcknowledged": "boolean?"
-      }
-    },
-    "KnowledgeAuthority": {
-      "io": [
-        "output"
-      ],
-      "shape": {
-        "$": "object",
-        "$.kind": "ref(KnowledgeEntryScope)!"
-      }
-    },
-    "KnowledgeChangeProposalTargetKind": {
-      "io": [
-        "output"
-      ],
-      "shape": {
-        "$": "enum=[\"\\\"instruction_policy\\\"\",\"\\\"preference\\\"\"]"
-      }
-    },
-    "KnowledgeClaimReviewState": {
-      "io": [
-        "output"
-      ],
-      "shape": {
-        "$": "enum=[\"\\\"approved\\\"\",\"\\\"proposed\\\"\",\"\\\"rejected\\\"\",\"\\\"revoked\\\"\"]"
       }
     },
     "KnowledgeCollectionDescriptor": {

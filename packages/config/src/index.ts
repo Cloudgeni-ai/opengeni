@@ -50,7 +50,6 @@ export { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
 export * from "./claude-subscription-usage";
 export * from "./claude-subscription-oauth";
 export * from "./subscription-account-selection";
-export * from "./claude-subscription-capacity";
 export * from "./billing/index";
 export * from "./mcp/index";
 export * from "./models/index";
