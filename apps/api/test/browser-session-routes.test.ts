@@ -3019,6 +3019,7 @@ async function workingCopyRoutesFixture() {
             entry !== "controller" ||
             next.startsWith("adopt") ||
             next === "revert" ||
+            next === "machine-moved" ||
             next === "lost-adopt",
         ),
       };
