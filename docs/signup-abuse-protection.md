@@ -548,6 +548,19 @@ four digits and Stripe's card fingerprint). Prepaid cards and cards whose
 security code check failed are refused; the webhook logs such a refusal and
 acknowledges the event, since retrying would not change it. A late webhook
 for an older SetupIntent never replaces a newer card.
+
+Card attempts are bounded, so the page can't be used to find out which stolen
+cards work (`apps/api/src/routes/billing-card-attempts.ts`). In a day an
+organization, and a person across all their organizations, may start a checkout
+or have a card declined 15 times together. All declined cards from one network
+address are bounded at 60 a day; started checkouts don't count there, so people
+who share an address don't stop each other. Over a limit setup answers 429 with
+`Retry-After`, and the decline that reaches it closes the customer's open card
+checkouts. The counts live in `auth_rate_limits`; the network is a keyed hash,
+which also travels in the SetupIntent's metadata. Declines arrive with the
+`setup_intent.setup_failed` webhook event: subscribe the Stripe endpoint to it
+([Deployment](deployment.md)), otherwise only started checkouts count.
+
 `GET /v1/billing/card-verification` says whether an organization needs one
 and whether the caller (its owner) can add it. The console shows one Add a
 card action where a box was refused and continues the refused chat once the
@@ -658,6 +671,64 @@ bun scripts/operator/promotion-decisions.ts --network-velocity-set --card-verifi
 
 Rollback: `--card-verification-mode off`. Recorded cards and claims stay; with
 the gate off nothing reads them.
+
+## Clearing a hold with a card
+
+Migration `2161_verified_card_clears_signup_hold.sql` adds a deployment-wide
+setting, off until an operator turns it on. While it is on, an automatic hold
+asks for a card instead of leaving the person to wait for a review:
+
+- The rules match exactly as before, but the decision is stored as
+  `verification_required` with the same rule and evidence in history. Free
+  credit is held as with `held`. Starting a sandbox box needs the card
+  (`sandbox_card_required`), without a card trial.
+- A card verified by the owner (see
+  [Card verification](#card-verification)) clears it: `eligible`, actor
+  `service:card-verification`, rule `card-verified-v1`, with the cleared rule in
+  the evidence. That happens when the card is recorded. If that attempt fails,
+  the next model call or Free issuance tries again. A card that was there first
+  clears the hold as it is made.
+- After that only farm signals hold the organization again.
+
+These stay as they are, whatever card is added:
+
+- farm signals (`farm-signals-v1`), which are about what the organization does;
+- linked-owner holds (`linked-owner-v1`), which follow a denial or a remaining
+  hold of the same person. When the hold they follow is cleared later, the linked
+  one still needs a review;
+- denials and every other decision an operator made.
+
+One card and one person clear one organization. The claims are the same as for
+the Free grant (`opengeni_private.free_trial_card_claims`), so a card or person
+that already gave another organization Free credit doesn't clear a hold here. The
+notice then says so and points to buying credit or a review. Two organizations
+that verify the same card at once are taken one after the other, and only the
+first is cleared.
+
+An unanswered request for a card doesn't count against others: the denied
+network rule reads only denied and held organizations.
+
+The person sees that Free credit is on hold and that their own card lifts it
+without a charge, or that the owner has to add one. The notice never says which
+check matched.
+
+Turn it on after the release that carries it has finished rolling out (an older
+console shows the support text instead of the card). One command changes the
+setting and converts the automatic holds that exist, or converts open requests
+back. Try `--dry-run` first: it prints how many holds of each rule would change,
+how many of those have a card already, and how many stay held, and changes
+nothing. Running the command again changes nothing more; it also picks up
+organizations it had to skip because someone decided them meanwhile.
+
+```sh
+bun scripts/operator/promotion-decisions.ts --card-clears-holds on --dry-run \
+  --operator <operator-id> --reason 'Let a card clear signup holds'
+bun scripts/operator/promotion-decisions.ts --card-clears-holds on \
+  --operator <operator-id> --reason 'Let a card clear signup holds'
+```
+
+Rollback: the same command with `off`. Organizations a card has cleared stay
+cleared.
 
 ## Heedeo shadow scoring
 
@@ -883,8 +954,9 @@ that usage may consume held Free credit. This is intentional.
 Legacy unrestricted signup amounts that cannot be distinguished safely from paid
 funds are left untouched. Scoped signup grants and identifiable legacy Free plan
 period funding are covered. The billing UI shows available funds and free credit
-on hold, with a support path; there is no automated appeal or phone/card verification
-flow. `verification_required` is an operator-review status.
+on hold, with a support path. `verification_required` set by an operator is a
+review status. Set by an automatic rule it asks for a card, which clears it (see
+[Clearing a hold with a card](#clearing-a-hold-with-a-card)).
 
 ### Customer access and mistaken restrictions
 
