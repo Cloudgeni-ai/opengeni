@@ -179,12 +179,14 @@ export function usePaneTools({
   const sessionResourcesKey = stableJson(props.session.resources);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by content
   const stableSessionResources = useMemo(() => props.session.resources, [sessionResourcesKey]);
-  const reloadSessionAfterSetup = props.onReloadSession;
-  const refreshConnectionAccounts = connectionAccounts.refresh;
+  // Every message's renderer holds this, so it stays the same function and
+  // calls the newest reads; a new one would redraw the whole conversation.
+  const afterSetupReads = useRef({ reload: props.onReloadSession, accounts: connectionAccounts });
+  afterSetupReads.current = { reload: props.onReloadSession, accounts: connectionAccounts };
   const afterConnectionSetup = useCallback(async () => {
-    await reloadSessionAfterSetup();
-    await refreshConnectionAccounts();
-  }, [reloadSessionAfterSetup, refreshConnectionAccounts]);
+    await afterSetupReads.current.reload();
+    await afterSetupReads.current.accounts.refresh();
+  }, []);
 
   return {
     attachments,
