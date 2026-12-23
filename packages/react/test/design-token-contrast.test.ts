@@ -88,8 +88,20 @@ for (const [name, values] of Object.entries(themes)) {
           expect([text, ground, ratio >= 4.5]).toEqual([text, ground, true]);
         }
       }
+      // Raised fills: Surface 3, the selected row, and the hover wash over any
+      // surface. Subtle text takes the muted step there (raised-surface-text).
+      const wash = name === "dark" ? 0.08 : 0.06;
+      const raised = {
+        "surface-3": read("surface-3"),
+        selection: read("selection"),
+        ...Object.fromEntries(
+          grounds.map((ground) => [`hovered ${ground}`, over(read("fg"), wash, read(ground))]),
+        ),
+      };
       for (const text of ["fg", "fg-label", "fg-muted"]) {
-        expect([text, contrast(read(text), read("selection")) >= 4.5]).toEqual([text, true]);
+        for (const [where, ground] of Object.entries(raised)) {
+          expect([text, where, contrast(read(text), ground) >= 4.5]).toEqual([text, where, true]);
+        }
       }
     });
 

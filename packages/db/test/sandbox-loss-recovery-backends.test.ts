@@ -404,6 +404,18 @@ describe("system continuity after a lost sandbox on every backend", () => {
     );
     expect(again).toEqual([false, false, false]);
     expect(await notices()).toHaveLength(1);
+    // A turn start with nothing to deliver waits for nobody's locks.
+    await shared.admin.begin(async (tx) => {
+      await tx`select 1 from sandbox_leases where id = ${f.leaseId} for update`;
+      await tx`select 1 from sessions where id = ${f.sessionId} for update`;
+      expect(
+        await deliverPendingSandboxRestoreNotice(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          sessionId: f.sessionId,
+        }),
+      ).toBe(false);
+    });
   });
 
   for (const named of [true, false]) {

@@ -343,6 +343,75 @@ describe("decideScheduledTaskBlocker", () => {
     }
   });
 
+  test("a failed run's notice says what stopped it, what to do and what became of its event", () => {
+    const failed = (
+      turnFailure: Partial<NonNullable<ScheduledTaskBlockerRun["turnFailure"]>> & { code: string },
+      overrides: Partial<ScheduledTaskBlockerRun> = {},
+    ) =>
+      run("failed", {
+        error: "scheduled_turn_failed",
+        turnFailure: {
+          recoveryHint: "user",
+          waitReason: null,
+          refusal: null,
+          model: null,
+          ...turnFailure,
+        },
+        ...overrides,
+      });
+    const message = (runs: ScheduledTaskBlockerRun[], task = {}) => {
+      const decision = decideScheduledTaskBlocker(
+        facts(runs, { task: { schedule: { type: "manual" }, ...task } }),
+      );
+      expect(decision).toMatchObject({ kind: "block" });
+      if (decision.kind !== "block") throw new Error("expected a block");
+      // The chat's notice, the inbox and the automation page say the same.
+      expect(String(decision.notice?.payload.body)).toStartWith(decision.message);
+      return decision.message;
+    };
+    const events = { events: { once: false, completed: false } };
+    expect(
+      message(
+        [
+          failed(
+            { code: "subscription_account_refused", refusal: "access_lost" },
+            { event: true, sessionId: chatId },
+          ),
+        ],
+        events,
+      ),
+    ).toBe(
+      "The last run failed because it isn't allowed to use the model account it was given. Choose another model for it. A scheduled or event run can't use anyone's personal account in a shared workspace. It runs again when the next event arrives. The event that started it may not have been handled and isn't tried again.",
+    );
+    expect(
+      message([
+        failed({ code: "subscription_capacity_unavailable", waitReason: "no_eligible_capacity" }),
+      ]),
+    ).toContain("failed because no connected account had capacity for its model. Connect another");
+    // A refusal or reason a newer worker added still reads as its general cause.
+    expect(message([failed({ code: "subscription_account_refused", refusal: "new" })])).toContain(
+      "because its model account can't be used.",
+    );
+    // A failure this release doesn't word keeps the general text, never the code.
+    expect(message([failed({ code: "something_new" })])).toContain(
+      "Open the latest run to see why.",
+    );
+    // A run refused before it started did nothing with its event, paused or not.
+    expect(
+      message(
+        [
+          run("failed", {
+            error: "scheduled_model_unavailable",
+            admissionRefusal: { reason: "scheduled_model_unavailable", retryable: false },
+            event: true,
+            sessionId: chatId,
+          }),
+        ],
+        events,
+      ),
+    ).toEndWith("The event that started it wasn't handled and isn't tried again.");
+  });
+
   test("a daily, weekly or one-time schedule tells the owner on its first failed run", () => {
     for (const schedule of [
       daily,

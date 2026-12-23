@@ -219,7 +219,7 @@ export function AreaChart(props: {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 2 }}
             transition={{ duration: 0.15 }}
-            className="pointer-events-none absolute top-0 z-10 min-w-[7.5rem] rounded-lg border border-border bg-surface-3/95 px-2.5 py-2 shadow-sm backdrop-blur-md"
+            className="pointer-events-none absolute top-0 z-10 min-w-[7.5rem] rounded-lg border border-border bg-surface-3/95 og-raised px-2.5 py-2 shadow-sm backdrop-blur-md"
             data-chart-tooltip="aligned"
             data-chart-tooltip-position={tooltipPositionPercent}
             style={{

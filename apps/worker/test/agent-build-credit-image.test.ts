@@ -11,6 +11,7 @@ import { buildOpenGeniAgent, prepareAgentTools, type BuildAgentOptions } from "@
 import { functionCall, ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../src/activities/agent-turn/agent-build";
+import { plainAgentBuildReads } from "./fixtures/early-answers";
 import {
   hostedToolsBillCreditsForTurn,
   openAiHostedImageProviderBindingForTurn,
@@ -69,7 +70,6 @@ async function creditTurnImageGeneration(input: {
       governance: value.governance,
       layout: value.layout,
     })),
-    spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
   );
   const remembered: GeneratedImageReceipt[] = [];
   const options: Array<BuildAgentOptions | undefined> = [];
@@ -85,6 +85,7 @@ async function creditTurnImageGeneration(input: {
       trigger: { kind: "next" },
     },
     db: {} as BuildTurnAgentDeps["db"],
+    turnStartReads: plainAgentBuildReads(),
     runtime: {
       buildAgent: (runSettings: Settings, resources, buildOptions) => {
         options.push(buildOptions);

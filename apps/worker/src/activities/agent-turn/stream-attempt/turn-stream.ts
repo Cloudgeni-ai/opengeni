@@ -41,6 +41,7 @@ import { createModelResponseEventState } from "../model-usage/response-terminal"
 import { servedRouteProcessingResidency } from "../model-usage/settlement";
 import type { DeliveredSandboxDirectories, EagerOwnedSandboxSetup } from "../owned-sandbox-setup";
 import type { PromptEpochBinding } from "../prompt-epoch";
+import type { StoredWorkReads } from "../turn-start-reads";
 import type { WorkspaceMutationOptions } from "../sandbox-runtime";
 import type { startParallelSessionTitleGeneration } from "../session-title";
 import type { SteerWatch } from "../steer-watch";
@@ -161,6 +162,7 @@ export type TurnStreamAttemptDeps = {
   agent: ReturnType<ActivityServices["runtime"]["buildAgent"]>;
   /** The session's prompt epoch (docs/prompt-epochs.md); absent: requests go as rendered. */
   promptEpoch?: PromptEpochBinding;
+  storedWorkReads: StoredWorkReads;
   resolvedModel: ReturnType<ActivityServices["runtime"]["resolveTurnModel"]>;
   /** The turn's route fallback for an exhausted provider account, if any. */
   modelRouteFallback?: TurnModelRouteFallback | null;

@@ -35,6 +35,7 @@ import {
   initializeSessionStartAtomically,
   listOutstandingSessionSystemUpdates,
   listSessionSystemUpdatesForTurn,
+  recordUsageEvent,
   resolveAcceptedConnectionUse,
   saveComposerDraftInTransaction,
   SessionIdConflictError,
@@ -817,6 +818,156 @@ describe("immutable session turn initiators", () => {
     ).toEqual({ kind: "subject", subjectId: editor, label: "Editor" });
     expect((await getSessionTurn(client.db, grant.workspaceId!, steered.turnId))?.lineage).toEqual({
       actor: "human",
+    });
+  });
+
+  describe("usage records of a large initiator context", () => {
+    const agentHop = () => ({
+      kind: "agent",
+      sessionId: crypto.randomUUID(),
+      turnId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+    });
+    const agentHops = Array.from({ length: 32 }, agentHop);
+    const serviceHops = Array.from({ length: 32 }, () => ({
+      kind: "service",
+      sessionId: crypto.randomUUID(),
+      turnId: crypto.randomUUID(),
+      initiator: { kind: "service", subjectId: "internal-update", label: "Internal update" },
+      context: { updateIds: [crypto.randomUUID()] },
+    }));
+    const updateIds = Array.from({ length: 105 }, () => crypto.randomUUID());
+    const initiator = { kind: "subject" as const, subjectId: "user:person", label: "Åse Ærlig" };
+
+    async function record(context: Record<string, unknown>, label = initiator.label) {
+      const grant = await fixture();
+      const idempotencyKey = crypto.randomUUID();
+      await recordUsageEvent(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId!,
+        eventType: "agent_run.created",
+        quantity: 1,
+        unit: "run",
+        initiator: { ...initiator, label },
+        initiatorContext: context,
+        idempotencyKey,
+      });
+      const [row] = await shared.admin<
+        { initiator_subject_id: string; context: Record<string, any>; bytes: number }[]
+      >`
+        select initiator_subject_id, initiator_context as context,
+          octet_length(initiator_context::text) as bytes
+        from usage_events where idempotency_key = ${idempotencyKey}`;
+      return row!;
+    }
+
+    test("a long agent chain keeps who is responsible, the first hop and the nearest ones", async () => {
+      const row = await record({
+        credentialRestriction: "developer_setup",
+        updateIds: updateIds.slice(0, 1),
+        via: agentHops,
+      });
+      expect(row.initiator_subject_id).toBe(initiator.subjectId);
+      expect(row.context).toMatchObject({
+        label: initiator.label,
+        credentialRestriction: "developer_setup",
+        contextTruncated: true,
+        viaTruncated: true,
+      });
+      const via = row.context.via;
+      expect(via[0]).toEqual(agentHops[0]);
+      expect(via.slice(1)).toEqual(agentHops.slice(-(via.length - 1)));
+      // As many hops as fit: one more (199 bytes with its separator) would not.
+      expect(row.bytes).toBeGreaterThan(4096 - 200);
+    });
+
+    test("hops of internal turns are shortened to who and where", async () => {
+      const { context: _first, ...first } = serviceHops[0]!;
+      const { context: _last, ...last } = serviceHops.at(-1)!;
+      const row = await record({ via: serviceHops });
+      expect(row.context.via[0]).toEqual(first);
+      expect(row.context.via.at(-1)).toEqual(last);
+    });
+
+    test("a large update batch gives way to the whole chain", async () => {
+      const row = await record({ updateIds, via: agentHops.slice(0, 5) });
+      expect(row.context).toEqual({
+        label: initiator.label,
+        contextTruncated: true,
+        via: agentHops.slice(0, 5),
+      });
+    });
+
+    test("large host keys give way to the ends of the chain, smaller ones stay", async () => {
+      const row = await record({
+        occurrenceId: "run-42",
+        notes: "x".repeat(3900),
+        via: agentHops.slice(0, 3),
+      });
+      expect(row.context).toEqual({
+        label: initiator.label,
+        occurrenceId: "run-42",
+        contextTruncated: true,
+        via: agentHops.slice(0, 3),
+      });
+    });
+
+    test("any label is recorded", async () => {
+      const row = await record({ via: agentHops }, "🧱".repeat(3000));
+      expect(row.context.label).toBe("🧱".repeat(256));
+      expect(row.context.via.length).toBeGreaterThan(2);
+    });
+
+    test("a context is kept whole up to PostgreSQL's own limit", async () => {
+      const at = (size: number) => ({
+        nested: { quote: '"a:b,c"', list: [1, 2, { ø: null }] },
+        notes: "x".repeat(size),
+      });
+      const base = await record(at(1));
+      const whole = await record(at(4096 - base.bytes + 1));
+      expect(whole.bytes).toBe(4096);
+      expect(whole.context).toEqual({ ...at(4096 - base.bytes + 1), label: initiator.label });
+      const over = await record(at(4096 - base.bytes + 2));
+      expect(over.context).toMatchObject({ contextTruncated: true, nested: at(1).nested });
+      expect(over.context).not.toHaveProperty("notes");
+    });
+
+    test("a message whose sender has a long chain is accepted; its turn keeps the whole chain", async () => {
+      const grant = await fixture();
+      const session = await createSession(client.db, sessionInput(grant));
+      const sent = await withWorkspaceSubjectRls(
+        client.db,
+        grant.workspaceId!,
+        grant.subjectId,
+        (db) =>
+          db.transaction((tx) =>
+            submitHumanPromptInTransaction(tx as unknown as typeof db, {
+              accountId: grant.accountId,
+              workspaceId: grant.workspaceId!,
+              sessionId: session.id,
+              subjectId: grant.subjectId,
+              actor: {
+                type: "service",
+                subjectId: "host:relay",
+                subjectLabel: "Relay",
+                context: { via: agentHops },
+              },
+              operationKey: crypto.randomUUID(),
+              delivery: "send",
+              text: "work",
+              resources: [],
+              reasoningEffortFallback: "low",
+              source: "api",
+              recordAgentRunUsage: true,
+            }),
+          ),
+      );
+      const turn = await getSessionTurn(client.db, grant.workspaceId!, sent.turnId);
+      expect(turn?.initiatorContext.via).toEqual(agentHops);
+      const usage = await shared.admin`
+        select 1 from usage_events where turn_id = ${sent.turnId} and event_type = 'agent_run.created'`;
+      expect(usage).toHaveLength(1);
     });
   });
 

@@ -1,6 +1,7 @@
 import { type Settings, sandboxResourceClassForPlanTier } from "@opengeni/config";
 import type { AccessGrant } from "@opengeni/contracts";
 import { resolveSandboxPlanStandingInWorkspace } from "@opengeni/db";
+import type { Observability } from "@opengeni/observability";
 import { recordWorkspaceUsage } from "../../billing/limits";
 import type { ApiRouteDeps } from "../../dependencies";
 import type { CreateSessionOutcome, CreateSessionRequestOutcome } from "./outcomes";
@@ -33,7 +34,10 @@ export async function withSessionCreateUsageRecording(input: {
       });
     } catch (error) {
       usageRecording = "failed";
-      reportSessionUsageRecordingFailure(error);
+      reportSessionUsageRecordingFailure(input.deps.observability, error, {
+        workspaceId: input.workspaceId,
+        sessionId: input.createOutcome.session.id,
+      });
     }
   }
   return { ...input.createOutcome, usageRecording };
@@ -61,8 +65,23 @@ export async function organizationPlanAllowsLargeSandbox(
   }
 }
 
-/** @internal Fixed public projection; the committed session outcome remains authoritative. */
-export function reportSessionUsageRecordingFailure(_error: unknown): void {
+/** A session that started without its usage record. The committed session
+ * outcome remains authoritative, so this is the only trace of the missing
+ * record: an error naming the session and the database's reason. Without an
+ * observability sink, a fixed public projection only. */
+export function reportSessionUsageRecordingFailure(
+  observability: Pick<Observability, "error"> | null | undefined,
+  error: unknown,
+  session: { workspaceId: string; sessionId: string },
+): void {
+  if (observability) {
+    observability.error("session usage recording failed after committed create", {
+      ...session,
+      errorCode: "session_create_usage_recording_failed",
+      error,
+    });
+    return;
+  }
   console.warn(
     "[sessions] usage recording failed after committed session create; returning committed outcome",
     {

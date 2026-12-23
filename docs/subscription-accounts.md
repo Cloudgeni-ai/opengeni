@@ -235,9 +235,14 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   (`docs/recordings.md`), whose chat the database proved belongs to the
   owner of that Only me meeting, freezes that owner's own accounts as their
   first message in the chat would. Live membership, resource generation and effective
-  personal-account policy still apply. Verification:
+  personal-account policy still apply. The default model of a scheduled run
+  that names none follows the same rule: its owner's personal account counts
+  only when the task's frozen authority names its provider, so a run never
+  defaults to a model that only an account it may not use can serve.
+  Verification:
   `packages/db/test/helpers/subscription-core-conformance.ts`,
   `packages/db/test/subscription-shared-personal-choice-postgres.test.ts`,
+  `apps/api/test/antigravity-routes.test.ts`,
   `apps/worker/test/meeting-summary-postgres.test.ts`.
 - **SUB-ELIG-06** Unknown or stale quota stays unknown. Missing metadata never
   manufactures exhaustion: an account with unknown quota is eligible and
