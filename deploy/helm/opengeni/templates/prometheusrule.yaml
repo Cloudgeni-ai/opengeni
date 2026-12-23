@@ -1475,7 +1475,7 @@ spec:
             user_impact: 'A user''s sandbox vanished before its latest files were saved; they may lose recent work unless an earlier checkpoint is restored.'
             next_step: 'Check the session''s sandbox.box.terminated event and whether an earlier checkpoint can be restored.'
             description: The exact draining-to-cold commit recorded providerMissingBeforeCapture. Inspect the sandbox.box.terminated event and the current archive/recovery state; a prior checkpoint may still be restorable. This is observed loss, independent of overdue rotation backlog.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/run-lifecycle.md#automatic-continuity-after-a-missing-managed-provider
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/run-lifecycle/sandbox-recovery.md#automatic-continuity-after-a-missing-managed-provider
         - alert: OpenGeniModalCheckpointFallbackSelected
           # A newly created counter may have only one scrape sample. The offset
           # arm retains that first positive observation for the alert window.
@@ -1503,7 +1503,7 @@ spec:
             user_impact: 'Affected users continued from an older save, so their latest file changes may be missing.'
             next_step: 'Check archive selection and restore state for the session; tell the user if recent changes were lost.'
             description: A prior checkpoint was selected after a durable authorization receipt, for one session or for every session sharing the sandbox (outcome selected_shared). This is an operator signal even if the session later continues successfully; inspect archive selection and restore state. Selection does not prove restoration succeeded.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/run-lifecycle.md#automatic-continuity-after-a-missing-managed-provider
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/run-lifecycle/sandbox-recovery.md#automatic-continuity-after-a-missing-managed-provider
         - alert: OpenGeniModalFreshWorkspaceContinuity
           # Same first-sample arm as the checkpoint fallback: the durable ledger
           # keeps the signal if the deciding worker exits before a scrape.
@@ -1531,7 +1531,7 @@ spec:
             user_impact: 'Affected users lost their sandbox files and continued with an empty workspace (they were warned in the session).'
             next_step: 'Find out why no restorable checkpoint existed (capture cadence, deadline rotation, restore failures).'
             description: A definitively lost managed sandbox had no usable checkpoint, so its sessions continued on a new empty workspace after a durable decision that warned every group member. Files from before the loss are gone from the running sandbox; the previous archive and checkpoint references remain on the lease for review. Inspect why no restorable checkpoint existed (capture cadence, deadline rotation, restore failures).
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/run-lifecycle.md#empty-workspace-continuity-when-no-checkpoint-survives
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/run-lifecycle/sandbox-recovery.md#empty-workspace-continuity-when-no-checkpoint-survives
         - alert: OpenGeniSandboxCheckpointDeletionFailed
           expr: opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_failed"} > 0
           for: 15m
