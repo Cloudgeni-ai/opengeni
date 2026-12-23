@@ -30,6 +30,8 @@ import {
   computeSandboxOfEnrollment,
   createDb,
   databasePasswordFileOptions,
+  dedicatedDatabasePoolFor,
+  observeDatabasePool,
   databasePoolOptions,
   observeDatabaseCredentialEvents,
   defaultDatabasePreparedStatements,
@@ -377,6 +379,8 @@ export async function startApi(options: StartApiOptions = {}) {
     // Runtime login only: the files rotate this URL's password in place.
     ...databasePasswordFileOptions(settings),
     onCredentialEvent: observeDatabaseCredentialEvents("api", observability),
+    // Pool wait shows before requests time out (opengeni_database_pool_*{pool="api"}).
+    poolObserver: observeDatabasePool(observability, "api"),
   });
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   let workflowClient: Awaited<ReturnType<typeof createTemporalWorkflowClient>> | undefined;
@@ -493,6 +497,13 @@ export async function startApi(options: StartApiOptions = {}) {
   }
   const workflowEngineSpanLabel =
     settings.orchestrator === "postgres" ? "postgres_orchestrator" : "temporal";
+  // Readiness probes get one connection of their own, so they answer whether
+  // this replica can reach a usable database even while every shared
+  // connection is busy (AppDependencies.readinessDb). Opened on first probe.
+  const readinessDbClient = dedicatedDatabasePoolFor(dbClient.db, 1, {
+    onCredentialEvent: observeDatabaseCredentialEvents("api-readiness", observability),
+  });
+  const readinessDb = readinessDbClient?.db ?? dbClient.db;
   const { app, routeDeps, renewBrowserHolds, stopBillingAutoTopUps } = createAppComposition(
     {
       ...startApiSessionAuthorizationOverride(options),
@@ -513,8 +524,9 @@ export async function startApi(options: StartApiOptions = {}) {
           }
         : {}),
       observability,
+      readinessDb,
       readinessChecks: {
-        db: runtimeDatabaseReadyCheck(dbClient.db, databasePosture, reportDegradedPosture),
+        db: runtimeDatabaseReadyCheck(readinessDb, databasePosture, reportDegradedPosture),
       },
     },
     { startBillingAutoTopUps: true },
@@ -853,6 +865,7 @@ export async function startApi(options: StartApiOptions = {}) {
         bus.close(),
         workflowClient.close(),
         dbClient.close(),
+        readinessDbClient?.close(),
       ]);
     },
   };
