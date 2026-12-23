@@ -319,11 +319,6 @@ test("the sequence of a locked session comes only from its cursor", async () => 
   const sessionId = input.sessionIds[0]!;
   const [cursor] = await shared.admin`
     select last_sequence from session_event_cursors where session_id = ${sessionId}`;
-  // The retired projection on the session row disagrees with the cursor.
-  await shared.admin.begin(async (tx) => {
-    await tx`set local session_replication_role = replica`;
-    await tx`update sessions set last_sequence = last_sequence + 1000 where id = ${sessionId}`;
-  });
   for (const sessionLock of ["no_key_update", "key_share"] as const) {
     for (const rowProjection of ["event", "full"] as const) {
       const locks = await withWorkspaceRls(client.db, input.workspaceId, (tx) =>

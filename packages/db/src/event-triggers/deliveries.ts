@@ -52,6 +52,28 @@ export async function listGitHubEventRoutes(
     .limit(100);
 }
 
+/**
+ * Whether a workspace's source has recorded a delivery with this dedupe key
+ * (on the source's own stream when it has none): recording it again would
+ * only count a repeat. One probe of the source's dedupe index.
+ */
+export async function hasEventDelivery(
+  db: Database,
+  input: { workspaceId: string; sourceId: string; dedupeKey: string },
+): Promise<boolean> {
+  const dedupeKey = eventDeliveryDedupeKey("", input.dedupeKey);
+  return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
+    const rows = await rawRows<{ found: number }>(
+      scoped,
+      sql`select 1 as found from event_deliveries
+        where source_id = ${input.sourceId}::uuid and dedupe_key = ${dedupeKey}
+          and replay_of_delivery_id is null
+        limit 1`,
+    );
+    return rows.length > 0;
+  });
+}
+
 /** One normalized event, bounded to its columns. */
 export type StoredEventInput = {
   externalId: string | null;

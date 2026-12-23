@@ -41,9 +41,8 @@ export type SessionEventWriteLockInput = {
 /**
  * A session row with its event cursor's `last_sequence`, the only sequence
  * authority: the next event of the session is `lastSequence + 1`. The wide
- * `sessions.last_sequence` column is a compatibility projection: the event
- * cursor trigger advances it for semantic events only, raw appends leave it
- * behind, and no allocator of this release reads it.
+ * `sessions` row carries no sequence (migration 2113 dropped its old
+ * projection), so an event append never rewrites it.
  */
 export type SequencedSessionRow<Row = typeof schema.sessions.$inferSelect> = Row & {
   lastSequence: number;
