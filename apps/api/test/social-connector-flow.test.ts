@@ -421,6 +421,41 @@ describe("social connector end-to-end flow", () => {
     expect(stored).toMatchObject({ accessToken: "x-access-2", refreshToken: "x-refresh-2" });
   });
 
+  test("x: a wrong app secret keeps the account connected, and a token that still works is used", async () => {
+    if (!available) return;
+    for (const secondsLeft of [60, 0]) {
+      const workspace = await freshWorkspace();
+      const provider = fakeProvider();
+      const failing: SocialProviderFetch = async (url, init) => {
+        if (url !== "https://api.x.com/2/oauth2/token") {
+          return await provider.fetchImpl(url, init, "test");
+        }
+        const refresh = String(init.body).includes("grant_type=refresh_token");
+        return refresh
+          ? Response.json({ error: "invalid_client" }, { status: 401 })
+          : Response.json({
+              access_token: "x-access-1",
+              refresh_token: "x-refresh-1",
+              expires_in: secondsLeft || 0.001,
+            });
+      };
+      await connect(workspace, "x", failing);
+      await Bun.sleep(5);
+      const [connection] = await listSocialConnections(client.db, workspace.workspaceId);
+      const refreshed = freshSocialAccessToken(
+        { db: client.db, settings, providerFetch: failing },
+        { workspaceId: workspace.workspaceId, connectionId: connection!.id },
+      );
+      if (secondsLeft) {
+        expect((await refreshed).bundle.accessToken).toBe("x-access-1");
+      } else {
+        await expect(refreshed).rejects.toThrow("retry later");
+      }
+      const [after] = await listSocialConnections(client.db, workspace.workspaceId);
+      expect(after!.status).toBe("connected");
+    }
+  });
+
   test("x: search, mentions, and reply run the full loop", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();
