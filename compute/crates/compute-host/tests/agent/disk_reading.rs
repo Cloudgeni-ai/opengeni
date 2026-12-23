@@ -698,10 +698,10 @@ async fn a_disk_not_read_whole_books_all_it_may_take() {
     lab.assert_clean();
 }
 
-/// A running disk whose read does not return in time, as on a host whose
-/// file system makes extent reads wait (#6976), books all it may take for
-/// that reading, and as before once it can be read again. The agent never
-/// waits for it: the test is watched from outside its runtime.
+/// A running disk that cannot be read in time, and is not the file its
+/// latest reading was of, books all it may take for that reading, and as
+/// before once it can be read again. The agent never waits for it (#6976):
+/// the test is watched from outside its runtime.
 #[test]
 fn a_running_disk_read_late_books_all_it_may_take() {
     super::stuck_disk::within(|| async {
@@ -720,6 +720,43 @@ fn a_running_disk_read_late_books_all_it_may_take() {
             assert!(
                 Instant::now() < deadline,
                 "the disk was not booked as before once readable: {written} then {read}"
+            );
+        }
+        lab.assert_clean();
+    });
+}
+
+/// One running disk that takes longer to read than a sample waits, as one
+/// in a hundred thousand pieces does, makes no other book all it may take:
+/// the others go by their latest readings meanwhile. What their guests
+/// free is booked for them all the same.
+#[test]
+fn a_running_disk_read_late_makes_no_other_book_all_it_may_take() {
+    super::stuck_disk::within(|| async {
+        let gauge = DiskGauge::default();
+        let (lab, disk, _) = awake_with_written_disk(&gauge).await;
+        let slow = id(2);
+        lab.create(slow, NEVER).await;
+        lab.run(slow, &["set awake"]).await;
+        // Its disk holds nothing, so it books all it may take, stuck or not.
+        read_free(&gauge, &lab, None).await;
+        let written = read_free(&gauge, &lab, None).await;
+        let stuck = super::stuck_disk::Stuck::at(&lab.sandbox_dir(slow).join("root/disk.ext4"));
+        for _ in 0..4 {
+            assert_taken_again(written, read_free(&gauge, &lab, None).await);
+        }
+        let freed = disk.clone();
+        let raced = read_free(&gauge, &lab, Some(Box::new(move || trim(&freed)))).await;
+        assert_booked_again(written, raced);
+        assert_booked_again(written, read_free(&gauge, &lab, None).await);
+        // Read again, it books what it holds no more.
+        write_again(&disk);
+        drop(stuck);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while read_free(&gauge, &lab, None).await.abs_diff(written) > WRITTEN / 256 {
+            assert!(
+                Instant::now() < deadline,
+                "the disk was not booked as before once readable"
             );
         }
         lab.assert_clean();

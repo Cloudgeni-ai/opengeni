@@ -46,6 +46,7 @@ use crate::protocol::SandboxConfig;
 use crate::state::Record;
 use crate::store::{Claimed, OwnerEpoch, Store};
 
+use super::disk_meter::{Growth, RunningDisk};
 use super::{HostAgent, HostError, Reply};
 use crate::protocol::{Id, ImageId};
 
@@ -72,6 +73,15 @@ const PAGE: u64 = 4096;
 /// map; 256 KiB covers them with room to spare. Pages that write calls
 /// dirty count again here, so this bounds, not estimates.
 const DIRTIED_SLACK: u64 = 256 << 10;
+
+/// The most `wrote` may have taken of the host's disk.
+fn may_have_taken(wrote: Writes) -> u64 {
+    let pages = wrote.dirtied.div_ceil(PAGE);
+    wrote
+        .bytes
+        .saturating_add(wrote.calls.saturating_mul(WRITE_SLACK))
+        .saturating_add(pages.saturating_mul(DIRTIED_SLACK))
+}
 
 /// How long a sample waits for running VMs' writes to return (see
 /// [`Engine::settle_writes`]). A VM whose writes have not by then books
@@ -336,21 +346,29 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     ///
     /// The disks are read all together, off the loop (see
     /// [`HostAgent::read_running_disks`]), and only then are their writes
-    /// settled. A disk that cannot be read, or not in time, or whose VM's
-    /// writes cannot be counted or do not return within
-    /// [`SETTLE_WITHIN`], books all it may take, its whole bound, for this
-    /// reading.
+    /// settled. One not read in time goes by its latest reading, whose
+    /// bound holds as the disk is now, so what is said above holds for it
+    /// too; one read late counts its VM's writes from before that reading.
+    /// A disk with no reading that stands for it, or whose VM's writes
+    /// cannot be counted or do not return within [`SETTLE_WITHIN`], books
+    /// all it may take, its whole bound, for this reading.
     pub(super) async fn disk_growth_readings(&mut self, before: BeforeReading) -> Vec<Input> {
         let disks = before
             .writes
             .iter()
-            .filter_map(|(id, _)| Some((*id, self.slots.get(id)?.paths.disk.clone())))
+            .filter_map(|(id, wrote)| {
+                Some(RunningDisk {
+                    id: *id,
+                    path: self.slots.get(id)?.paths.disk.clone(),
+                    wrote: (*wrote)?,
+                })
+            })
             .collect();
-        let mut headrooms = self.read_running_disks(disks).await;
+        let mut growths = self.read_running_disks(disks).await;
         let mut readings = before.inputs;
-        let mut read = Vec::new();
+        let mut read: Vec<(SandboxId, Option<u64>, Vec<Growth>)> = Vec::new();
         let mut settling = JoinSet::new();
-        for (id, first) in before.writes {
+        for (id, _) in before.writes {
             let Some(slot) = self.slots.get(&id) else {
                 continue;
             };
@@ -358,15 +376,15 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 .records
                 .get(crate::protocol::Id(id))
                 .map(|record| self.record_size(&record).disk);
-            let headroom = headrooms.remove(&id);
-            if let (Some(first), Some(headroom), Some(live)) = (first, headroom, slot.vm.as_ref()) {
+            let growth = growths.remove(&id);
+            if let (Some(growth), Some(live)) = (growth, slot.vm.as_ref()) {
                 // Sent once polled, so after the disk's read.
                 let settled = self.engine.settle_writes(&live.vm);
                 let index = read.len();
                 settling.spawn(async move { (index, settled.await) });
-                read.push((id, whole, Some((first, headroom))));
+                read.push((id, whole, growth));
             } else {
-                read.push((id, whole, None));
+                read.push((id, whole, Vec::new()));
             }
         }
         let mut wrote: Vec<Option<Writes>> = vec![None; read.len()];
@@ -393,25 +411,20 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         }
         // Those still waiting book their whole bound; their requests end.
         settling.abort_all();
-        for ((id, whole, first), wrote) in read.into_iter().zip(wrote) {
-            let bytes = match (first, wrote) {
-                (Some((first, headroom)), Some(wrote)) => {
-                    let since = wrote.since(first);
+        for ((id, whole, growths), wrote) in read.into_iter().zip(wrote) {
+            let least = growths
+                .iter()
+                .filter_map(|growth| {
+                    let taken = may_have_taken(wrote?.since(growth.since));
+                    self.disks.keep_running(id, growth, taken);
                     // No disk takes more than its whole bound.
-                    let most = whole.unwrap_or(0).max(headroom.bound);
-                    let pages = since.dirtied.div_ceil(PAGE);
-                    headroom
-                        .left
-                        .saturating_add(since.bytes)
-                        .saturating_add(since.calls.saturating_mul(WRITE_SLACK))
-                        .saturating_add(pages.saturating_mul(DIRTIED_SLACK))
-                        .min(most)
-                }
-                _ => match whole {
-                    Some(whole) => whole,
-                    // Gone meanwhile: nothing of it is left to book.
-                    None => continue,
-                },
+                    let most = whole.unwrap_or(0).max(growth.bound);
+                    Some(growth.left.saturating_add(taken).min(most))
+                })
+                .min();
+            // Gone meanwhile: nothing of it is left to book.
+            let Some(bytes) = least.or(whole) else {
+                continue;
             };
             readings.push(Input::DiskGrowth { sandbox: id, bytes });
         }
