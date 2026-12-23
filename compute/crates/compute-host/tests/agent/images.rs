@@ -9,15 +9,15 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use compute_core::{Admission, DiskPolicy, DiskSpace, HostPolicy};
 use compute_engine::{CancellationToken, EngineError};
-use compute_host::protocol::{ErrorCode, Id, ImageId, Reply, Request, SandboxConfig};
+use compute_host::protocol::{ErrorCode, Id, ImageId, LevelName, Reply, Request, SandboxConfig};
 use compute_host::{
     Archive, Claimed, Directory, DiskGauge, FetchInto, FetchedMemory, HostAgent, HostError,
-    ImageSize, Owned, OwnerEpoch, Receipt, SavedFiles, Stamp, Store,
+    ImageSize, NoSeed, Owned, OwnerEpoch, Receipt, SavedFiles, Stamp, Store,
 };
 use tokio::sync::Semaphore;
 
@@ -202,7 +202,13 @@ struct Gated {
     sizes: Arc<Semaphore>,
     /// Each fetch of an image takes one, for a test that gives them.
     fetches: Option<Arc<Semaphore>>,
+    /// Each fetch of a disk takes one, for a test that gives them, and
+    /// says what it is fetched over.
+    disks: Option<(Arc<Semaphore>, Seeds)>,
 }
+
+/// What each disk was fetched over.
+type Seeds = Arc<Mutex<Vec<Result<PathBuf, NoSeed>>>>;
 
 impl Store for Gated {
     fn archive(
@@ -228,7 +234,14 @@ impl Store for Gated {
         id: Id,
         into: &FetchInto,
     ) -> impl Future<Output = Result<FetchedMemory, EngineError>> + Send {
-        self.inner.fetch(id, into)
+        let into = into.clone();
+        async move {
+            if let Some((permits, seeds)) = &self.disks {
+                seeds.lock().unwrap().push(into.seed.clone());
+                permits.acquire().await.expect("never closed").forget();
+            }
+            self.inner.fetch(id, &into).await
+        }
     }
 
     fn delete(
@@ -300,6 +313,7 @@ async fn a_create_waiting_for_its_image_keeps_its_room() {
         inner: store,
         sizes: Arc::clone(&sizes),
         fetches: None,
+        disks: None,
     };
     // Room for one sandbox of 256 MiB.
     let lab = Lab::start_stored_configured(root, Arc::default(), gated, |config| {
@@ -363,6 +377,7 @@ async fn a_create_keeps_its_room_however_long_its_image_takes() {
         inner: store,
         sizes: Arc::clone(&sizes),
         fetches: None,
+        disks: None,
     };
     let within = Duration::from_millis(300);
     // Room for one sandbox of 256 MiB.
@@ -428,6 +443,7 @@ async fn a_create_waiting_for_its_image_keeps_its_disk() {
         inner: store,
         sizes: Arc::new(Semaphore::new(1)),
         fetches: Some(Arc::clone(&fetches)),
+        disks: None,
     };
     let gauge = DiskGauge::default();
     gauge.give(DiskSpace {
@@ -484,5 +500,63 @@ async fn a_create_waiting_for_its_image_keeps_its_disk() {
     waiting.await.unwrap().unwrap();
     fed.abort();
     lab.remove(id(1)).await;
+    lab.assert_clean();
+}
+
+/// A disk is fetched over its image while the image stays: disk relief
+/// counts it as room before and after the fetch and never during it, when
+/// it could not go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_image_a_disk_is_fetched_over_is_no_room_until_the_fetch_ends() {
+    let root = Lab::root();
+    let store = Directory::new(root.join("store"));
+    let file = root.join("image.ext4");
+    std::fs::write(&file, vec![7; 1 << 20]).unwrap();
+    let image = store.put_rootfs(&file).await.unwrap();
+    let kept = root.join("state/rootfs").join(format!("{image}.ext4"));
+    let (permits, seeds) = (Arc::new(Semaphore::new(0)), Seeds::default());
+    let gated = Gated {
+        inner: store,
+        sizes: Arc::new(Semaphore::new(1 << 20)),
+        fetches: None,
+        disks: Some((Arc::clone(&permits), Arc::clone(&seeds))),
+    };
+    let lab = Lab::start_stored_configured(root, Arc::default(), gated, |config| {
+        config.policy.disk = Some(DiskPolicy {
+            reserve: 0,
+            reserve_inodes: 0,
+        });
+    })
+    .await;
+    let sandbox = id(1);
+    let config = SandboxConfig::new(1, 128, NEVER).with_image(image);
+    lab.handle.create(sandbox, config).await.unwrap();
+    lab.run(sandbox, &["set alive"]).await;
+    assert_eq!(lab.sleep_to(sandbox, LevelName::Remote).await, Reply::Done);
+    lab.wait_until("its disk to be only in the store", |status| {
+        let found = Lab::sandbox(status, sandbox);
+        found.level == LevelName::Remote && found.step.is_none()
+    })
+    .await;
+    let counted = async |what, counts: bool| {
+        lab.wait_until(what, |status| {
+            status
+                .disk
+                .is_some_and(|disk| (disk.reclaimable > 0) == counts)
+        })
+        .await;
+    };
+    counted("the image to count as room", true).await;
+
+    let woken = lab.run(sandbox, &["get"]);
+    let meanwhile = async {
+        counted("the image to count for nothing", false).await;
+        assert_eq!(*seeds.lock().unwrap(), [Ok(kept.clone())]);
+        assert!(kept.exists());
+        permits.add_permits(1);
+    };
+    let (answer, ()) = tokio::join!(woken, meanwhile);
+    assert_eq!(answer, ["alive"]);
+    counted("the image to count as room again", true).await;
     lab.assert_clean();
 }

@@ -25,6 +25,7 @@ import {
   createSession,
   createWorkspaceProviderCustomModel,
   projectSessionRealtimeDelegationTerminalInTransaction,
+  resolveSessionAppActionAuthority,
   upsertOrganizationModelProviderConnection,
   upsertWorkspaceModelPolicy,
   withBillingOriginOverride,
@@ -325,6 +326,56 @@ class Call {
       text: `<realtime_delegation>\n  <input>${words}</input>\n</realtime_delegation>`,
       payload: { inputTranscript: words, transcriptFenceTurnIds: [] },
     };
+  }
+
+  transcript(role: "user" | "assistant", text: string) {
+    return {
+      operationId: crypto.randomUUID(),
+      kind: `${role}_transcript`,
+      role,
+      text,
+      payload: { turnId: crypto.randomUUID() },
+    };
+  }
+
+  /** The person hangs up. */
+  async hangUp(): Promise<void> {
+    await this.request("DELETE", `/realtime/${this.realtimeId}`, {
+      ...this.proof,
+      expectedVersion: this.version,
+      reason: "user_stop",
+    });
+  }
+
+  /** The call's lease is over before its client renews it. */
+  async runOut(): Promise<void> {
+    await shared.admin`update session_realtime_modes
+      set last_heartbeat_at = now() - interval '1 minute',
+          lease_expires_at = now() - interval '1 second'
+      where id = ${this.realtimeId}`;
+    await this.request("PATCH", `/realtime/${this.realtimeId}/heartbeat`, {
+      ...this.proof,
+      expectedVersion: this.version,
+    }).catch(() => undefined);
+  }
+
+  /** The chat's starter gave it their full access. */
+  async giveFullAccess(): Promise<void> {
+    await shared.admin`insert into organization_agent_admin_access
+      (account_id, session_admin_access_allowed) values (${this.accountId}, true)`;
+    await shared.admin`insert into session_admin_access
+      (session_id, account_id, workspace_id, granted_by_subject_id)
+      values (${this.sessionId}, ${this.accountId}, ${this.workspaceId}, ${this.subjectId})`;
+  }
+
+  async actsAs(turnId: string) {
+    const { accountId, workspaceId, sessionId } = this;
+    return await resolveSessionAppActionAuthority(client.db, {
+      accountId,
+      workspaceId,
+      sessionId,
+      turnId,
+    });
   }
 
   /** A pick in the web or mobile composer: the draft save its client sends at once. */
@@ -1051,6 +1102,70 @@ describe("a request is admitted alike when typed and when spoken (routes, real P
       where id = ${call.sessionId}`;
     expect(await spoken(call)).toBe("accepted");
     expect(await typed(call, null)).toBe("accepted");
+  });
+});
+
+describe("a voice call acts for the person speaking (routes, real PostgreSQL)", () => {
+  /** The end of a call the voice did not pass on during it. */
+  const rest = (call: Call) => ({ entries: [call.transcript("user", "And archive the old one")] });
+  const lastTurn = async (call: Call) => (await call.turns()).at(-1)!.id;
+
+  test("with the chat's full access, for each request and for what was said last", async () => {
+    const call = await Call.chat();
+    await call.giveFullAccess();
+    await call.start();
+    await call.sync({ started: true });
+    const { accepted } = await call.sync({ entries: [call.delegation("Rename the workspace")] });
+    const requested = accepted[0]!.entry.turnId!;
+    const own = { kind: "full_access", subjectId: call.subjectId } as const;
+    expect(await call.actsAs(requested)).toEqual(own);
+    await call.sync(rest(call));
+    await call.hangUp();
+    const handedOff = await lastTurn(call);
+    expect(handedOff).not.toBe(requested);
+    expect(await call.actsAs(handedOff)).toEqual(own);
+  });
+
+  test("also when the call only had a hand-off, or ran out without a hang-up", async () => {
+    const short = await Call.chat();
+    await short.giveFullAccess();
+    await short.start();
+    await short.sync({ started: true });
+    await short.sync(rest(short));
+    await short.hangUp();
+    expect(await short.actsAs(await lastTurn(short))).toMatchObject({ kind: "full_access" });
+
+    const lost = await Call.chat();
+    await lost.giveFullAccess();
+    await lost.start();
+    await lost.sync({ started: true });
+    const { accepted } = await lost.sync({ entries: [lost.delegation("Rename it")] });
+    await lost.sync(rest(lost));
+    await lost.runOut();
+    const handedOff = await lastTurn(lost);
+    expect(handedOff).not.toBe(accepted[0]!.entry.turnId!);
+    expect(await lost.actsAs(handedOff)).toMatchObject({ kind: "full_access" });
+  });
+
+  test("never with another person's full access", async () => {
+    const owner = await Call.chat();
+    await owner.giveFullAccess();
+    const colleague = await owner.colleague();
+    await shared.admin`insert into workspace_memberships (account_id, workspace_id, subject_id)
+      values (${owner.accountId}, ${owner.workspaceId}, ${colleague.subjectId})`;
+    await colleague.start();
+    await colleague.sync({ started: true });
+    const { accepted } = await colleague.sync({ entries: [colleague.delegation("Rename it")] });
+    expect(await owner.actsAs(accepted[0]!.entry.turnId!)).toMatchObject({
+      kind: "read_only",
+      subjectId: colleague.subjectId,
+    });
+    await colleague.sync(rest(colleague));
+    await colleague.hangUp();
+    expect(await owner.actsAs(await lastTurn(owner))).toMatchObject({
+      kind: "read_only",
+      subjectId: colleague.subjectId,
+    });
   });
 });
 

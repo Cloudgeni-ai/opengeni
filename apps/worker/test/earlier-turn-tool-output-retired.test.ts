@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, spyOn, test } from "bun:test";
 import * as db from "@opengeni/db";
 import { prepareRunInput, type OpenGeniRuntime } from "@opengeni/runtime";
@@ -79,6 +80,7 @@ async function modelInput(runSettings: Record<string, unknown>) {
         occurredAt: new Date(START + 93 * MINUTE).toISOString(),
       },
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         turnId: rows.at(-1)!.turnId as string,
         providerApi: "responses",
         fileAuthority: { accountId: crypto.randomUUID(), subjectId: null },

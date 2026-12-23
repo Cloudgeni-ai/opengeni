@@ -13,6 +13,7 @@ use crate::image::overlaps;
 use crate::protocol::Id;
 use futures::TryStreamExt as _;
 
+mod over_image;
 mod packs;
 
 /// The key `chunk` is stored under by an archive of `store` this hour.
@@ -356,7 +357,7 @@ fn into(dir: &Path, memory: bool) -> FetchInto {
         scratch: dir.join("scratch"),
         profile: dir.join("profile"),
         memory,
-        seed: None,
+        seed: Err(NoSeed::Missing),
     }
 }
 
@@ -428,7 +429,7 @@ async fn a_disk_fetched_over_its_base_downloads_only_what_differs() {
         store.fetch(sandbox, &into).await.is_err(),
         "without the base the deleted chunks are needed"
     );
-    into.seed = Some(base.clone());
+    into.seed = Ok(base.clone());
     store.fetch(sandbox, &into).await.unwrap();
     assert_eq!(
         fs::read(saved.disk.path()).unwrap(),
@@ -487,7 +488,7 @@ async fn seeds_are_kept_per_file_and_taken_once_per_version() {
     assert_eq!(hashed.load(Ordering::SeqCst), 3);
 
     fs::remove_file(&other).unwrap();
-    assert!(get(other.clone()).await.is_none());
+    assert_eq!(get(other.clone()).await.unwrap_err(), NoSeed::Missing);
     assert_eq!(hashed.load(Ordering::SeqCst), 3);
     let held = || {
         let mut held: Vec<PathBuf> = seeds.by_path.lock().unwrap().keys().cloned().collect();
@@ -497,10 +498,10 @@ async fn seeds_are_kept_per_file_and_taken_once_per_version() {
     assert_eq!(held(), std::slice::from_ref(&one));
 
     // An image retired after its seed was taken, never asked for again.
-    assert!(get(retired.clone()).await.is_some());
+    assert!(get(retired.clone()).await.is_ok());
     assert_eq!(held(), [one.clone(), retired.clone()]);
     fs::remove_file(&retired).unwrap();
-    assert!(get(one.clone()).await.is_some());
+    assert!(get(one.clone()).await.is_ok());
     assert_eq!(held(), [one]);
     assert_eq!(hashed.load(Ordering::SeqCst), 4);
 }
@@ -1326,7 +1327,7 @@ async fn a_disk_made_from_a_stored_image_stores_only_what_it_changed() {
     assert_eq!(receipt, receipt_again, "the same copy");
 
     // It comes back byte for byte, over the image or without it.
-    for seed in [Some(path.clone()), None] {
+    for seed in [Ok(path.clone()), Err(NoSeed::Missing)] {
         let restored = tempfile::tempdir().unwrap();
         let mut into = into(restored.path(), false);
         into.seed = seed;

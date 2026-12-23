@@ -13,6 +13,7 @@ import {
   prepareConnectorActionApproval,
   recordTurnAppActionGrant,
   resolveSessionAppActionAuthority,
+  resolveSessionPermissionMode,
   resolveSessionAdminAuthority,
   sessionStartedByPerson,
   setOrganizationAgentAdminAccess,
@@ -245,9 +246,12 @@ describe("app actions in a chat", () => {
       permissions: [...SENT_PERMISSIONS],
     });
 
+    expect(await resolveSessionPermissionMode(db, key)).toBe("approvals");
+
     // A scheduled or other unattended turn in the same chat has nobody to ask.
     await shared!
       .admin`update session_turns set source = 'scheduled_task' where id = ${turn.turnId}`;
+    expect(await resolveSessionPermissionMode(db, key)).toBe("nobody_confirms");
     expect(await resolveSessionAppActionAuthority(db, key)).toEqual({
       kind: "unavailable",
       reason: "no_person_present",
@@ -295,6 +299,17 @@ describe("app actions in a chat", () => {
       kind: "full_access",
       subjectId: org.member,
     });
+    // The chat's mode, also in a turn nobody answers.
+    expect(await resolveSessionPermissionMode(db, key)).toBe("full_access");
+    await shared!
+      .admin`update session_turns set source = 'scheduled_task' where id = ${turn.turnId}`;
+    expect(await resolveSessionPermissionMode(db, key)).toBe("full_access");
+    await setOrganizationAgentAdminAccess(db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      sessionAdminAccessAllowed: false,
+    });
+    expect(await resolveSessionPermissionMode(db, key)).toBe("nobody_confirms");
   });
 
   test("full access runs as the person who gave it only in turns they caused", async () => {

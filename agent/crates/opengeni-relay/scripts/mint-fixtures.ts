@@ -39,6 +39,14 @@ const ogs = await signStreamToken(secret, {
 });
 const ogr = await signRelayToken(secret, { workspaceId, agentId, exp });
 
+// The same claims as the signers produced them before tokens carried a signed
+// `kind`. Kept verbatim: producer tokens in this format live up to 30 days, so the
+// relay must keep accepting them.
+const unlabelledOgs =
+  "ogs_eyJ3b3Jrc3BhY2VJZCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsInNlc3Npb25JZCI6IjIyMjIyMjIyLTIyMjItNDIyMi04MjIyLTIyMjIyMjIyMjIyMiIsInZpZXdlcklkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwibGVhc2VFcG9jaCI6NywibW9kZSI6InZpZXciLCJwb3J0Ijo3NjgxLCJleHAiOjQxMDI0NDQ4MDB9.kckqm1ccbsgshZi1dH6S_O6rgSqvFvxV_gs5iBPjoRQ";
+const unlabelledOgr =
+  "ogr_eyJ3b3Jrc3BhY2VJZCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsImFnZW50SWQiOiI0NDQ0NDQ0NC00NDQ0LTQ0NDQtODQ0NC00NDQ0NDQ0NDQ0NDQiLCJleHAiOjQxMDI0NDQ4MDB9.-1OF29Iixp6WgIkfsiIGH4xn_k7GBaXGBTo5zyMsZCw";
+
 const body = [
   "# Cross-stack token fixtures — minted by the TypeScript control plane",
   "# (packages/contracts signStreamToken / signRelayToken) and verified by the Rust",
@@ -58,6 +66,9 @@ const body = [
   `port=${port}`,
   `ogs=${ogs}`,
   `ogr=${ogr}`,
+  "# The same claims without a signed kind (the earlier format).",
+  `unlabelledOgs=${unlabelledOgs}`,
+  `unlabelledOgr=${unlabelledOgr}`,
   "",
 ].join("\n");
 
