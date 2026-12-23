@@ -229,6 +229,46 @@ describe("Gmail complete mailbox operations", () => {
     expect(message.mimeParts.map((part: any) => part.partId)).toEqual(["", "0", "1"]);
   });
 
+  test("a text body reads correctly whatever charset its header still names", async () => {
+    const text = "Møte på fredag, café";
+    const read = async (bytes: Uint8Array, charset: string) => {
+      const server = make(async () =>
+        Response.json({
+          id: "m",
+          payload: {
+            partId: "0",
+            mimeType: "text/plain",
+            headers: [{ name: "Content-Type", value: `text/plain; charset="${charset}"` }],
+            body: { data: b64(bytes), size: bytes.length },
+          },
+        }),
+      );
+      const message = await value(server, "get_message", { messageId: "m" });
+      return { body: message.plaintextBody, errors: message.decodingErrors };
+    };
+    // Gmail converts the bytes to UTF-8 and leaves the header alone.
+    for (const charset of ["iso-8859-1", "windows-1252", "us-ascii", "utf-16", "x-unknown"])
+      expect(await read(Buffer.from(text), charset)).toEqual({ body: text, errors: [] });
+    // Bytes that were not converted still follow the header.
+    expect(await read(Buffer.from(text, "latin1"), "iso-8859-1")).toEqual({
+      body: text,
+      errors: [],
+    });
+    expect(await read(Buffer.from("Hei", "utf16le"), "utf-16le")).toEqual({
+      body: "Hei",
+      errors: [],
+    });
+    expect(await read(Buffer.from("\x1b$B$3$s\x1b(B", "latin1"), "iso-2022-jp")).toEqual({
+      body: "こん",
+      errors: [],
+    });
+    // One bad byte costs one character, not the body, and is still reported.
+    expect(await read(Buffer.from("ok \xff ok", "latin1"), "utf-8")).toEqual({
+      body: "ok \ufffd ok",
+      errors: ["0"],
+    });
+  });
+
   for (const inline of [false, true])
     test(`exact binary download ${inline ? "inline" : "external"} keeps bytes private and checks authority`, async () => {
       const bytes = Buffer.from([0, 255, 128, 10]);
