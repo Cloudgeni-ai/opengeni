@@ -7,10 +7,10 @@ import {
   type PasswordBreachLookup,
 } from "./password-breach";
 import {
-  currentHeedeoSignupRequest,
   heedeoSignupAdmission,
+  heedeoSignupAdmissionBeforeAnswer,
+  heedeoSignupContinuation,
   recordHeedeoSignupAfterCreate,
-  runWithHeedeoSignup,
 } from "./heedeo-signup";
 import {
   currentSignupChallengeVerified,
@@ -70,7 +70,7 @@ import {
   synchronizeCanonicalHumanLoginBindings,
 } from "@opengeni/db/canonical-human-identities";
 import type { Observability } from "@opengeni/observability";
-import { betterAuth } from "better-auth";
+import { BASE_ERROR_CODES, betterAuth } from "better-auth";
 import { APIError, createEmailVerificationToken } from "better-auth/api";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { sql } from "drizzle-orm";
@@ -452,16 +452,20 @@ type ManagedAuthObservability = Pick<Observability, "warn" | "incrementCounter" 
 /** Better Auth 1.7's warning when a password reset names no account. */
 export const BETTER_AUTH_RESET_USER_NOT_FOUND = "Reset Password: User not found";
 
+/** Password length limits (Better Auth's defaults, stated so hooks can read them). */
+const MANAGED_AUTH_MIN_PASSWORD_LENGTH = 8;
+const MANAGED_AUTH_MAX_PASSWORD_LENGTH = 128;
+
 /**
  * Re-enters the email sign-up's own contexts (its signup challenge proof and
- * Heedeo request), which the user-create hook reads, for a replay that runs
- * outside the request.
+ * Heedeo request and verdict), which the user-create hook reads, for a replay
+ * that runs outside the request.
  */
 function managedSignUpContexts(): <T>(operation: () => Promise<T>) => Promise<T> {
   const challenge = currentSignupChallengeVerified();
-  const heedeo = currentHeedeoSignupRequest();
+  const heedeo = heedeoSignupContinuation();
   return <T>(operation: () => Promise<T>): Promise<T> => {
-    const withHeedeo = heedeo ? () => runWithHeedeoSignup(heedeo, operation) : operation;
+    const withHeedeo = heedeo ? () => heedeo(operation) : operation;
     return challenge === undefined ? withHeedeo() : runWithSignupChallenge(challenge, withHeedeo);
   };
 }
@@ -832,9 +836,34 @@ export function createManagedAuth(
           // sign-up signs the person in, and an existing address is refused
           // openly, so nothing is hidden there.
           if (requireEmailVerification) {
-            return await deferSignedOutManagedAuthEmail(ctx, {
+            const deferred = await deferSignedOutManagedAuthEmail(ctx, {
               runIn: managedSignUpContexts(),
             });
+            // Heedeo scores a deferred sign-up here, before the answer and
+            // whatever the address, so its refusal keeps its answer (the
+            // generic one the user-create hook gives) without showing
+            // whether the address has an account. The hook keeps this verdict.
+            // A password the endpoint refuses is left to that refusal, as
+            // before, without scoring.
+            const password = (body as { password?: unknown } | undefined)?.password;
+            if (
+              deferred &&
+              typeof email === "string" &&
+              typeof password === "string" &&
+              password.length >= MANAGED_AUTH_MIN_PASSWORD_LENGTH &&
+              password.length <= MANAGED_AUTH_MAX_PASSWORD_LENGTH &&
+              (await heedeoSignupAdmissionBeforeAnswer({
+                settings,
+                db,
+                user: { email: email.toLowerCase(), emailVerified: false },
+                providerId: "credential",
+                ...(options.heedeoFetcher ? { fetcher: options.heedeoFetcher } : {}),
+                warn: (message, attributes) => options.observability?.warn(message, attributes),
+              })) === "refuse"
+            ) {
+              throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.FAILED_TO_CREATE_USER);
+            }
+            return deferred;
           }
         },
       ),
@@ -1028,6 +1057,8 @@ export function createManagedAuth(
       storeIdentifier: "hashed",
     },
     emailAndPassword: {
+      minPasswordLength: MANAGED_AUTH_MIN_PASSWORD_LENGTH,
+      maxPasswordLength: MANAGED_AUTH_MAX_PASSWORD_LENGTH,
       enabled: true,
       // Sign-in, password reset, and verification stay enabled; only new
       // account creation is refused while sign-ups are paused.

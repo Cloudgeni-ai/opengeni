@@ -543,6 +543,13 @@ describe("email sign-up", () => {
     const shortPassword = await signUpRequest(freshAddress("short"), "short");
     expect(shortPassword.status).toBe(400);
     expect(((await shortPassword.json()) as { code?: string }).code).toBe("PASSWORD_TOO_SHORT");
+    // A reserved `.invalid` address reaches no one and is refused as before.
+    const reserved = await signUpRequest(
+      `reserved-${crypto.randomUUID()}@people.invalid`,
+      PASSWORD,
+    );
+    expect(reserved.status).toBe(400);
+    expect(((await reserved.json()) as { code?: string }).code).toBe("FAILED_TO_CREATE_USER");
     await settleDeferredManagedAuthEmails();
     expect(attempts.length).toBe(before);
   }, 60_000);

@@ -56,6 +56,11 @@ type HeedeoSignupContext = {
   request: HeedeoSignupRequest;
   /** The hook's verdict, recorded once the user row exists. */
   pending: SignupHeedeoEvaluationRecord | null;
+  /**
+   * Already scored before the answer (a deferred email sign-up, whose account
+   * is created after it); the user-create hook then doesn't score it again.
+   */
+  scored: boolean;
 };
 
 const storage = new AsyncLocalStorage<HeedeoSignupContext>();
@@ -90,12 +95,31 @@ export function heedeoSignupRequestFrom(request: Request, token: unknown): Heede
 
 /** Runs one signup attempt with its Heedeo request, for the user-create hook. */
 export function runWithHeedeoSignup<T>(request: HeedeoSignupRequest, operation: () => T): T {
-  return storage.run({ request, pending: null }, operation);
+  return storage.run({ request, pending: null, scored: false }, operation);
 }
 
-/** The current signup attempt's Heedeo request, to start it again elsewhere. */
-export function currentHeedeoSignupRequest(): HeedeoSignupRequest | undefined {
-  return storage.getStore()?.request;
+/**
+ * Continues the current signup attempt's Heedeo context (its request and
+ * pending verdict) for work that runs outside it, such as a sign-up finished
+ * after its answer; undefined outside an attempt.
+ */
+export function heedeoSignupContinuation(): (<T>(operation: () => T) => T) | undefined {
+  const context = storage.getStore();
+  return context ? <T>(operation: () => T): T => storage.run(context, operation) : undefined;
+}
+
+/**
+ * Scores the current attempt now, before its answer, for an email sign-up
+ * whose account is created after it. The user-create hook then keeps this
+ * verdict instead of scoring again. Same result as `heedeoSignupAdmission`.
+ */
+export async function heedeoSignupAdmissionBeforeAnswer(
+  options: Parameters<typeof heedeoSignupAdmission>[0],
+): Promise<"allow" | "refuse"> {
+  const admission = await heedeoSignupAdmission(options);
+  const context = storage.getStore();
+  if (context) context.scored = true;
+  return admission;
 }
 
 /** The Heedeo token a Google or GitHub start keeps in server-owned OAuth state. */
@@ -338,6 +362,8 @@ export async function heedeoSignupAdmission(options: {
   record?: WriteVerdict;
   warn?: Warn;
 }): Promise<"allow" | "refuse"> {
+  // Scored before the answer; the verdict is already pending.
+  if (storage.getStore()?.scored) return "allow";
   let mode: HeedeoSignupMode;
   try {
     mode = await (options.readMode ?? readHeedeoSignupMode)(options.db);

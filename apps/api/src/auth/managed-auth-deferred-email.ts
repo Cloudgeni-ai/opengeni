@@ -87,9 +87,11 @@ const scopes = new AsyncLocalStorage<DeferredEmailScope>();
 export const MANAGED_AUTH_DEFERRED_EMAIL_STAND_IN = `deferred-${randomUUID()}@account-lookup.invalid`;
 
 /**
- * Replays running at once in one process. Past it, a signed-out request is
- * refused with a retryable 503 before any lookup, so the refusal says nothing
- * about the account and no email is lost after a success.
+ * Replays of one endpoint running at once in one process. Past it, a
+ * signed-out request to that endpoint is refused with a retryable 503 before
+ * any lookup, so the refusal says nothing about the account and no email is
+ * lost after a success. Each endpoint has its own, so a burst of sign-ups
+ * can't hold up password resets.
  */
 export const MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT = 1_000;
 
@@ -136,6 +138,7 @@ const ENDPOINT_LABELS: Record<ManagedAuthDeferredEmailPath, string> = {
 };
 
 const inFlight = new Set<Promise<void>>();
+const inFlightByPath = new Map<ManagedAuthDeferredEmailPath, number>();
 
 // Bound at module load, outside any request: a replay must not inherit the
 // request's Better Auth state or sign-up, session and attempt contexts.
@@ -194,11 +197,15 @@ export async function deferSignedOutManagedAuthEmail(
   const parsed = BODY_SCHEMAS[path].safeParse(ctx.body);
   if (!parsed.success || !parsed.data || typeof parsed.data !== "object") return undefined;
   // Sign-up checks the address in the endpoint, which only sees the stand-in.
-  if (
-    path === "/sign-up/email" &&
-    !z.email().safeParse((parsed.data as { email?: unknown }).email).success
-  ) {
-    return undefined;
+  // A reserved `.invalid` address reaches no one, and the user-create hook
+  // refuses it as before (only a passkey account's random placeholder has
+  // one), so it isn't deferred either.
+  if (path === "/sign-up/email") {
+    const email = (parsed.data as { email?: unknown }).email;
+    if (!z.email().safeParse(email).success) return undefined;
+    if (typeof email === "string" && email.trim().toLowerCase().endsWith(".invalid")) {
+      return undefined;
+    }
   }
   // A signed-in resend stays in the request. Managed auth carries sessions
   // only in the cookie; the session read here is the one the endpoint reuses.
@@ -209,7 +216,7 @@ export async function deferSignedOutManagedAuthEmail(
   ) {
     return undefined;
   }
-  if (inFlight.size >= MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT) {
+  if ((inFlightByPath.get(path) ?? 0) >= MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT) {
     scope.busy = path;
     throw new ManagedAuthDeferredEmailBusyError();
   }
@@ -337,8 +344,10 @@ function startDeferredManagedAuthEmail(
     )
     .finally(() => {
       inFlight.delete(task);
+      inFlightByPath.set(deferred.path, (inFlightByPath.get(deferred.path) ?? 1) - 1);
     });
   inFlight.add(task);
+  inFlightByPath.set(deferred.path, (inFlightByPath.get(deferred.path) ?? 0) + 1);
 }
 
 function replayErrorClass(error: unknown): string {

@@ -672,11 +672,7 @@ default:
 - `enforce`: as shadow, and a signup in Heedeo's top band, `block` (its
   `suggested`; a person pressed Trust on is `allow`), is refused with the
   existing generic refusal and no account is created. A flagged signup in a
-  lower band (`review`) is stored and let through. Where email verification is
-  required, email sign-up is scored after its answer (so the answer can't show
-  whether the address has an account; docs/deployment.md), so a refused email
-  sign-up gets the usual "check your email" answer, and no account or email.
-  Heedeo answers `block` only
+  lower band (`review`) is stored and let through. Heedeo answers `block` only
   once its workspace has a Block threshold (Settings, thresholds; none by
   default), so without one enforce refuses no one.
 
@@ -710,6 +706,14 @@ How it works:
   takes at most `OPENGENI_HEEDEO_TIMEOUT_MS`, retrying a 5xx once within it. A
   timeout, network error, 4xx (including 401/403 and 429), 5xx or malformed
   answer fails open in every mode and is stored as `error`.
+- Where email verification is required, an email sign-up is answered before
+  its address is looked up and its account is created after the answer
+  (docs/deployment.md), so the answer can't show whether the address already
+  has an account. Its `signup` event is therefore sent in the request, after
+  the same refusals, for every such sign-up, including a repeated one for an
+  address that already has an account; a `block` in `enforce` gets the same
+  generic refusal whatever the address. The verdict is stored against the
+  account once it is created; a repeated sign-up stores none unless refused.
 
 Stored: `opengeni_private.signup_heedeo_evaluations`, one row per evaluated,
 skipped or refused signup while the mode is on, kept 180 days (each API process deletes older rows at most every ten

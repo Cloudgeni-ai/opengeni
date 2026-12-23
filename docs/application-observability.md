@@ -60,8 +60,9 @@ once in
 (`endpoint`: `request_password_reset`, `send_verification_email` or
 `sign_up_email`;
 `outcome`: `completed`, `failed` or `refused`). A `failed` send also logs
-`Deferred managed auth email request failed`. A `refused` request (1,000
-already in flight in one API process) was answered 503 `EMAIL_REQUESTS_BUSY`
+`Deferred managed auth email request failed`. A `refused` request (1,000 of
+its endpoint already in flight in one API process) was answered 503
+`EMAIL_REQUESTS_BUSY`
 with `Retry-After: 5` before any lookup, and logs
 `Deferred managed auth email request refused: too many in flight`. Both
 warnings keep only `endpoint` and a bounded `errorClass`, never the address or

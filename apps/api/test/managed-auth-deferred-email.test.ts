@@ -308,9 +308,24 @@ describe("deferring a signed-out email request", () => {
         attributes: { endpoint: "request_password_reset" },
       },
     ]);
+    // Each endpoint has its own limit: a full reset queue doesn't refuse
+    // verification emails.
+    const { handler: resendHandler } = handlerDeferring("/send-verification-email", {
+      email: "a@b.co",
+    });
+    const resend = await handleManagedAuthRequest(
+      new Request("http://opengeni.test/v1/auth/send-verification-email", { method: "POST" }),
+      resendHandler,
+      async () => {
+        replays += 1;
+        await blocked;
+      },
+      observability,
+    );
+    expect(resend.status).toBe(200);
     releaseAll();
     await settleDeferredManagedAuthEmails();
-    expect(replays).toBe(MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT);
+    expect(replays).toBe(MANAGED_AUTH_DEFERRED_EMAIL_MAX_IN_FLIGHT + 1);
     expect(deferredManagedAuthEmailsInFlight()).toBe(0);
     // Room again: the next request is accepted.
     expect((await send("a@b.co")).status).toBe(200);

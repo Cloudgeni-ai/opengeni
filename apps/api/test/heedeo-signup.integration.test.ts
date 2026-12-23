@@ -166,6 +166,12 @@ test("signups carry the browser's Heedeo token into one evaluation; only enforce
       reason_codes: ["repeat_action"],
     }),
   ]);
+  // A repeated sign-up is scored too, before its answer like every email
+  // sign-up, and creates no second verdict.
+  expect((await signUp(shadowEmail, "tok-again")).status).toBe(200);
+  expect(evaluations).toHaveLength(2);
+  expect(evaluations[1]).toMatchObject({ token: "tok-again", email: shadowEmail });
+  expect(await verdicts(shadowUser, 2)).toHaveLength(1);
 
   // Google: the start keeps the token in server-owned OAuth state (a value
   // the browser forged in additionalData is replaced) and the callback that
@@ -230,9 +236,10 @@ test("signups carry the browser's Heedeo token into one evaluation; only enforce
   answer = () => Response.json({ flagged: true, no_token: true, score: 200, suggested: "block" });
   const refusedEmail = `refused-${id}@example.test`;
   const refused = await signUp(refusedEmail);
-  // Answered like every sign-up, before the address is looked up; the
-  // refusal comes after the answer, and no email is sent.
-  expect(refused.status).toBe(200);
+  // Scored before the answer, whatever the address, so the refusal keeps
+  // the user-create hook's generic answer.
+  expect(refused.status).toBe(400);
+  expect(((await refused.json()) as { code?: string }).code).toBe("FAILED_TO_CREATE_USER");
   expect(await userId(refusedEmail)).toBeNull();
   expect(evaluations.at(-1)).not.toHaveProperty("token");
   expect((await verdicts(null)).at(-1)).toMatchObject({
@@ -242,6 +249,16 @@ test("signups carry the browser's Heedeo token into one evaluation; only enforce
     token_present: false,
     band: "block",
   });
+  // An address that has an account is scored and refused alike, so the
+  // refusal doesn't show which addresses have one.
+  const scoredBefore = evaluations.length;
+  const refusedExisting = await signUp(reviewEmail);
+  expect(refusedExisting.status).toBe(400);
+  expect(await refusedExisting.json()).toEqual(
+    await (await signUp(`other-${id}@example.test`)).json(),
+  );
+  expect(evaluations).toHaveLength(scoredBefore + 2);
+  expect(evaluations.at(-2)).toMatchObject({ email: reviewEmail });
 
   // Enforce: a Heedeo failure lets the signup through.
   for (const [index, failure] of [
