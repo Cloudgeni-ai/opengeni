@@ -5906,13 +5906,15 @@ memory protection. Temporal's cgroup-aware slot tuner closes new admission at
 backpressure and does not restart a worker. An admitted long-running turn can
 still retain native or external memory afterward. After each terminal model
 response is durably reconciled into exact conversation truth, the worker
-schedules one process-wide forced GC on a later task when JavaScript heap or
-external memory has reached 512 MiB. Concurrent response checkpoints coalesce,
-and collection runs at most once per 30 seconds. This does not trim history,
-recycle the worker, or restart an activity: active turns and all exact context
-they still own remain strongly reachable while completed request serialization
-and stream buffers can be reclaimed. The worker also samples the
-most pressured finite process cgroup or ancestor, falling back to whole-host
+schedules one process-wide forced GC on a later task when the JavaScript heap,
+which in Bun includes external memory, has reached 512 MiB and has grown by a
+quarter since the last such collection: most of a busy worker's heap is live
+chats, and walking it again before then frees almost nothing. Concurrent
+response checkpoints coalesce, and collection runs at most once per 30 seconds.
+This does not trim history, recycle the worker, or restart an activity: active
+turns and all exact context they still own remain strongly reachable while
+completed request serialization and stream buffers can be reclaimed. The worker
+also samples the most pressured finite process cgroup or ancestor, falling back to whole-host
 `MemAvailable` only without a finite cgroup. Process RSS pressure receives a
 bounded asynchronous GC opportunity first. Only if the authoritative scope
 stays at or above the separate

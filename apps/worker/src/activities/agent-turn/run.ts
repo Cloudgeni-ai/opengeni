@@ -136,13 +136,18 @@ export const TURN_CLAIM_STALL_MS = 10 * 60_000;
 
 /** Lifecycle orchestrator: claim → capacity → governance → sandbox → tools → stream. */
 export function createRunAgentTurnActivity(services: () => Promise<ActivityServices>) {
-  const modelCheckpointMemoryCollector = createModelCheckpointMemoryCollector();
+  const heapAfterCollection = { bytes: 0 };
+  const modelCheckpointMemoryCollector = createModelCheckpointMemoryCollector({
+    heapAfterCollection,
+  });
   // The session workflow's goal step, run at a turn's end (finalization).
   const turnEndGoalStep = createTurnEndGoalStep(services);
   // Keep a distinct cooldown for terminal collection. A collection at the
   // final model checkpoint happens while the activity still owns its complete
   // turn graph and must not suppress collection after that graph is released.
-  const turnCompletionMemoryCollector = createModelCheckpointMemoryCollector();
+  const turnCompletionMemoryCollector = createModelCheckpointMemoryCollector({
+    heapAfterCollection,
+  });
   const runAgentTurn = async (
     input: RunAgentTurnInput,
     resolvedServices: ActivityServices,
