@@ -177,7 +177,7 @@ test("each sign that an attempt ended is enough by itself", async () => {
   const closed = await runningChat(ws);
   await byHand(
     (sql) => sql`update session_turn_attempts
-        set state = 'closed', closed_at = now() where id = ${closed.attemptId}`,
+        set state = 'closed', outcome = 'completed', closed_at = now() where id = ${closed.attemptId}`,
   );
   expect(await ended(closed)).toBe(true);
 

@@ -86,12 +86,11 @@ export class RunningTurnChecks {
   }
 
   async check(): Promise<void> {
-    // A read that hangs leaves its turns without a current check, which is what
-    // their heartbeat acts on; a second read would only wait behind it.
-    const due = [...this.workspaces.values()].filter((workspace) => !workspace.reading);
     const free = MAX_READS - this.reads;
     if (free <= 0) return;
-    await forEachWithConcurrency(due, free, async (workspace) => {
+    await forEachWithConcurrency([...this.workspaces.values()], free, async (workspace) => {
+      // A read that hangs leaves its turns without a current check, which is
+      // what their heartbeat acts on; a second one would only wait behind it.
       if (workspace.reading || workspace.turns.size === 0) return;
       workspace.reading = true;
       this.reads += 1;
