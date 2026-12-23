@@ -474,6 +474,66 @@ test("a long reply opens in place; a short one offers nothing more", async () =>
   }
 });
 
+test("an inbox refresh behind the Answer dialog keeps the person at the question they reached", async () => {
+  const question = item(1, {
+    kind: "question",
+    title: "Which region?",
+    sourceKey: "30000000-0000-4000-8000-000000000001",
+  });
+  const { context, reads } = fixture([question]);
+  const ask = (id: string, kind: "single_select" | "text", labels: string[] = []) => ({
+    id,
+    kind,
+    prompt: id,
+    label: null,
+    helpText: null,
+    options: labels.map((label) => ({ id: label, label, description: null })),
+    required: true,
+  });
+  let loads = 0;
+  Object.assign(context.client, {
+    getHumanInputRequest: async () => {
+      loads += 1;
+      return {
+        id: question.sourceKey,
+        workspaceId,
+        sessionId: question.sessionId,
+        status: "pending",
+        allowSkip: true,
+        questions: [ask("region", "single_select", ["eu", "us"]), ask("reason", "text")],
+      };
+    },
+  });
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const press = (root: Element, label: string) =>
+    actRun(() =>
+      [...root.querySelectorAll("button")]
+        .find((button) => button.textContent?.trim() === label)!
+        .click(),
+    );
+  try {
+    await settle();
+    await press(view.container, "Answer");
+    await settle();
+    await actRun(() => dialog().querySelector<HTMLInputElement>('input[type="radio"]')!.click());
+    await press(dialog(), "Next");
+    expect(dialog().textContent).toMatch(/Question\s2\sof\s2/);
+    const field = dialog().querySelector("textarea");
+    expect(field).not.toBeNull();
+    const before = reads();
+    await actRun(() => inboxStoreFor(context).refresh());
+    await settle();
+    expect(reads()).toBeGreaterThan(before);
+    expect(loads).toBe(1);
+    expect(dialog().textContent).toMatch(/Question\s2\sof\s2/);
+    // The same field, so what is typed and the cursor stay where they were.
+    expect(dialog().querySelector("textarea")).toBe(field);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("Inbox settings live in Preferences; the Inbox page has no subtitle and one settings icon", async () => {
   const { context } = fixture([item(1)]);
   const inbox = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
