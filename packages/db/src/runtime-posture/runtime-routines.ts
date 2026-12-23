@@ -225,12 +225,12 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted them.
  * 2036 withheld the workspace archive retirement definers and 2081 granted
  * them (retirement itself stays off by default).
+ * 2148 withheld the check of allowance balances against the credit ledger and
+ * 2158 granted it.
  * 2111 withholds the check of which subscription pools may run out and the
  * notice about one; until both are granted, nobody is told.
  * 2127 withholds the due list that also names automations with a held event;
  * until it is granted, the dispatcher uses the first version.
- * 2148 withholds the allowance balance check; until it is granted, balances
- * are not compared with the ledger and the worker exports none of its gauges.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -249,7 +249,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "list_due_event_trigger_tasks_v2(integer)",
-  "check_usage_allowance_balances_v1(integer, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**

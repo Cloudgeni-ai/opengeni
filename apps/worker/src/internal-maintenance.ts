@@ -277,8 +277,8 @@ export async function internalMaintenanceCadences(input: {
     });
   }
   if (jobs.has("usage-allowance-balance-check")) {
-    // Nothing to do until a release grants the definer
-    // (DEFERRED_RUNTIME_PRIVATE_ROUTINES).
+    // Nothing to do until 2158 has granted the definer: during a rolling
+    // update a worker may start before the migration.
     let available = false;
     // A check that throws reports nothing itself, so its age keeps growing here.
     let completedAt: number | null = null;
