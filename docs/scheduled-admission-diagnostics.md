@@ -12,6 +12,13 @@ require the scheduled authority and owner triggers from migrations 0275 and 0478
 Historical migration fixtures that deliberately withhold those prerequisites
 must replay this migration after them, just like an ordered production upgrade.
 
+The person's own GitHub account is refused the same way, with server
+`github:personal`, no connection id and the reason `account_inactive` (no active
+account of theirs matches the schedule's repositories) or
+`selection_unavailable` (what they chose no longer covers what the schedule
+uses). Admission reads this from the database, never from GitHub, so an outage
+there doesn't refuse a run.
+
 The worker records a refusal only for the exact active task revision and digest.
 An existing receipt wins concurrent delivery: refused occurrences remain refused,
 and accepted occurrences retain their existing recovery path. A diagnostic row
@@ -65,8 +72,8 @@ runs from before the last edit or resume do not count):
 - When no later run can start until a person acts, the schedule pauses itself
   in the same pass (Temporal follows through the schedule outbox) and its owner
   gets one inbox/phone notice naming the schedule, the reason and what would
-  unblock it. That covers a pinned connected account that can no longer be used
-  (`admissionDiagnostic`), any non-retryable refusal above, a paused chat
+  unblock it. That covers a pinned connected account or the owner's own GitHub
+  account that can no longer be used (`admissionDiagnostic`), any non-retryable refusal above, a paused chat
   (`scheduled_session_paused`), a chat that ended or no longer exists
   (`session_cancelled` outside new-chat-per-run mode,
   `scheduled_target_session_unavailable`), an unavailable model, an agent

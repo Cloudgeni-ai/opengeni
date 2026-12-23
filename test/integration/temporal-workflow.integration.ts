@@ -3701,6 +3701,150 @@ describe("Temporal workflow integration", () => {
     }
   }, 180_000);
 
+  test.each([
+    ["a repository", "disconnected", "account_inactive"],
+    ["a repository", "no longer chosen", "selection_unavailable"],
+    ["all repositories", "no longer chosen", "selection_unavailable"],
+  ] as const)(
+    "a schedule with %s of a personal GitHub that is %s is refused once and paused; an outage is retried",
+    async (uses, gone, reason) => {
+      const { createControlActivities } = await import("../../apps/worker/src/activities-control");
+      const { createScheduledTaskActivities } =
+        await import("../../apps/worker/src/activities/scheduled-tasks/activities");
+      const { reviewScheduledTaskBlockerInventory } =
+        await import("../../apps/api/src/scheduled-task-blockers");
+      const { personalGitHubSchedule } =
+        await import("../../apps/worker/test/fixtures/personal-github-schedule");
+      const {
+        createDb,
+        disconnectConnectionIdempotently,
+        getScheduledTask,
+        getScheduledTaskBlockers,
+        listScheduledTaskRuns,
+      } = await import("@opengeni/db");
+      const { acquireSharedTestDatabase } = await import("@opengeni/testing/shared-pg");
+      const { MemoryEventBus } = await import("@opengeni/testing/fakes");
+      const { testSettings } = await import("@opengeni/testing/settings");
+      const shared = await acquireSharedTestDatabase("scheduled-personal-github");
+      if (!shared) throw new Error("Real PostgreSQL is required");
+      const db = createDb(shared.appUrl);
+      try {
+        const f = await personalGitHubSchedule(shared.admin, db.db, uses);
+        const { workspaceId, accountId, task } = f;
+        const bus = new MemoryEventBus();
+        const control = createControlActivities({
+          db: db.db,
+          bus,
+          settings: testSettings({ databaseUrl: shared.appUrl }),
+        });
+        const { dispatchScheduledTaskRun } = createScheduledTaskActivities(
+          async () => ({ settings: f.settings, db: db.db, bus }) as never,
+        );
+        const attempts: number[] = [];
+        let before = async (_attempt: number) => {};
+        const activities = {
+          ...control,
+          dispatchScheduledTaskRun: async (
+            input: Parameters<typeof dispatchScheduledTaskRun>[0],
+          ) => {
+            const { attempt } = currentActivityContext()!.info;
+            attempts.push(attempt);
+            await before(attempt);
+            return await dispatchScheduledTaskRun(input);
+          },
+          wakeSessionWorkflow: async () => undefined,
+        };
+        const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+        const worker =
+          backend === "postgres"
+            ? await postgresJobWorker(
+                orchestratorDatabase!,
+                activities as unknown as Record<string, (...args: any[]) => Promise<unknown>>,
+              )
+            : await Worker.create({
+                connection: nativeConnection,
+                taskQueue,
+                workflowsPath: workflowDefinitionsPath,
+                activities,
+              });
+        const run = worker.run();
+        const fire = async () => {
+          attempts.length = 0;
+          const handle = await sessionClient(connection).workflow.start(
+            "scheduledTaskFireWorkflow",
+            {
+              taskQueue,
+              workflowId: `scheduled-fire-${crypto.randomUUID()}`,
+              args: [{ accountId, workspaceId, taskId: task.id, triggerType: "scheduled" }],
+            },
+          );
+          await handle.result();
+        };
+        const review = async () => {
+          await reviewScheduledTaskBlockerInventory({ db: db.db, bus });
+          return (await getScheduledTask(db.db, workspaceId, task.id))!.status;
+        };
+        const newestRun = async () =>
+          (await listScheduledTaskRuns(db.db, workspaceId, task.id))[0]!;
+        try {
+          // What an outage looks like here: a read that fails and works again.
+          before = async (attempt) => {
+            if (attempt < 3) throw new Error("synthetic outage");
+          };
+          await fire();
+          expect(attempts).toEqual([1, 2, 3]);
+          expect(await newestRun()).toMatchObject({ status: "dispatched", error: null });
+          expect(await review()).toBe("active");
+          before = async () => {};
+
+          if (gone === "disconnected") {
+            await disconnectConnectionIdempotently(db.db, {
+              accountId,
+              workspaceId,
+              subjectId: f.subjectId,
+              connectionId: f.connection.id,
+              expectedVersion: f.connection.version,
+              idempotencyKey: crypto.randomUUID(),
+              metadata: {},
+            });
+          } else {
+            await f.chooseNoRepositories();
+          }
+          await fire();
+          expect(attempts).toEqual([1]);
+          const refused = await newestRun();
+          expect(refused).toMatchObject({
+            status: "failed",
+            error: "connection_account_unavailable",
+            sessionId: null,
+            admissionDiagnostic: {
+              version: 1,
+              reason: "selected_account_unavailable",
+              accounts: [{ serverId: "github:personal", connectionId: null, reason }],
+            },
+          });
+          expect(await review()).toBe("paused");
+          expect(await review()).toBe("paused");
+          expect(
+            (await getScheduledTaskBlockers(db.db, workspaceId, [task.id])).get(task.id),
+          ).toMatchObject({
+            state: "paused",
+            reason: "connection_account_unavailable",
+            runId: refused.id,
+          });
+          expect(await listScheduledTaskRuns(db.db, workspaceId, task.id)).toHaveLength(2);
+        } finally {
+          worker.shutdown();
+          await run;
+        }
+      } finally {
+        await db.close();
+        await shared.release();
+      }
+    },
+    180_000,
+  );
+
   test("a scheduled fire whose chat is cancelled before the run's bind is skipped, not failed", async () => {
     // The engine's fire workflow runs the real dispatch activity; a person
     // cancels the target chat after the run was admitted and before it is
