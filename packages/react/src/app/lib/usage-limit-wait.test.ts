@@ -35,24 +35,14 @@ describe("usage-limit wait", () => {
   test("names the waiting turn's provider, whatever the chat was switched to", () => {
     // Switched from Claude to Codex while an older run waits for Claude.
     const claude = usageLimitWait(chat, [claudeWait(3)])!;
-    expect(claude).toEqual({ provider: "claude", resetsAt, scheduled: false });
-    expect(usageLimitHeadline(claude, "codex")).toBe("Earlier run: Claude usage limit reached.");
-    expect(usageLimitHeadline(claude, "claude")).toBe("Claude usage limit reached.");
+    expect(claude).toEqual({ provider: "claude", resetsAt });
+    expect(usageLimitHeadline("claude", "codex")).toBe("Earlier run: Claude usage limit reached.");
+    expect(usageLimitHeadline("claude", "claude")).toBe("Claude usage limit reached.");
     // And the other way round.
     const codex = usageLimitWait(chat, [codexWait(3)])!;
     expect(codex.provider).toBe("codex");
-    expect(usageLimitHeadline(codex, "claude")).toBe("Earlier run: Codex usage limit reached.");
-    expect(usageLimitHeadline(codex, "codex")).toBe("Codex usage limit reached.");
-  });
-
-  test("says when a schedule started the waiting turn", () => {
-    const queued = (turnId: string) =>
-      event("turn.queued", 1, { source: "scheduled_task", turnId }, null);
-    const wait = usageLimitWait(chat, [queued("turn-1"), claudeWait(3)])!;
-    expect(usageLimitHeadline(wait, "codex")).toBe(
-      "Earlier scheduled run: Claude usage limit reached.",
-    );
-    expect(usageLimitWait(chat, [queued("turn-0"), claudeWait(3)])?.scheduled).toBe(false);
+    expect(usageLimitHeadline("codex", "claude")).toBe("Earlier run: Codex usage limit reached.");
+    expect(usageLimitHeadline("codex", "codex")).toBe("Codex usage limit reached.");
   });
 
   test("a wait that ended is not current, and a newer one replaces it", () => {

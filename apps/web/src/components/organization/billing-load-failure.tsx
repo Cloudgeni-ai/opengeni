@@ -5,6 +5,8 @@ import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { apiErrorAdvice, apiErrorDetails, isPermissionDenied } from "@opengeni/react/ui/api-error";
 
+const SERVER_ERROR_ADVICE = apiErrorAdvice({ status: 500 });
+
 /**
  * A billing read that failed: a calm line without Try again when the viewer
  * lacks the permission, otherwise what happened and what to do. A caller that
@@ -12,7 +14,8 @@ import { apiErrorAdvice, apiErrorDetails, isPermissionDenied } from "@opengeni/r
  * answers at once and a second failure says so.
  */
 export function BillingLoadFailure(props: {
-  title: string;
+  /** What didn't load, for "Couldn't load …". */
+  what: string;
   denied: string;
   error: Error;
   retrying?: boolean | undefined;
@@ -24,10 +27,13 @@ export function BillingLoadFailure(props: {
   if (isPermissionDenied(props.error)) {
     return <p className="text-xs leading-[18px] text-fg-muted">{props.denied}</p>;
   }
+  // A server error's advice is only "try again", which the button already says.
+  const advice = apiErrorAdvice(props.error);
+  const load = tried && !retrying ? "Still couldn't load" : "Couldn't load";
   return (
     <ErrorMessage
       variant="inline"
-      title={props.title}
+      title={`${load} ${props.what}.`}
       announce
       action={
         <RowButton
@@ -47,7 +53,7 @@ export function BillingLoadFailure(props: {
       }
       {...apiErrorDetails(props.error)}
     >
-      {`${tried && !retrying ? "That didn't work. " : ""}${apiErrorAdvice(props.error)}`}
+      {advice === SERVER_ERROR_ADVICE ? null : advice}
     </ErrorMessage>
   );
 }

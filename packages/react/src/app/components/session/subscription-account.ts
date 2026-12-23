@@ -59,7 +59,7 @@ export type SubscriptionAccountState = {
   unavailable: boolean;
   /** Accounts this person can pick for the next turn. */
   accounts: SubscriptionAccount[];
-  /** The account the chat runs on (or will next), when this person can see it. */
+  /** The chat's account: serving it, chosen for it or last used, when this person can see it. */
   current: SubscriptionAccount | null;
   /** The chat runs on a chosen or serving account this person cannot see. */
   currentHidden: boolean;
@@ -233,7 +233,7 @@ export function subscriptionAccountMenuContent(
       : !state.automatic && !unknown && (!current || current.id === state.chosenId)
         ? "Chosen account"
         : current
-          ? "Current account"
+          ? "Last used account"
           : "Account selection";
   const currentUsage = current
     ? subscriptionAccountUsage(provider, current.usage, now, current.plan)
@@ -284,7 +284,7 @@ export function subscriptionAccountMenuContent(
       mark:
         account.id === selectedId
           ? "next_turn"
-          : account.id === current?.id && !state.currentHidden
+          : state.serving && account.id === current?.id
             ? "in_use"
             : null,
       windows: rowUsage?.windows ?? null,
@@ -343,6 +343,8 @@ export function subscriptionAccountMenuContent(
           ? "Selection saved for the next turn."
           : state.waiting
             ? "Changing accounts retries the waiting turn."
-            : "Applies next turn. The current turn keeps its account.",
+            : state.serving
+              ? "Applies next turn. The current turn keeps its account."
+              : "Applies next turn.",
   };
 }

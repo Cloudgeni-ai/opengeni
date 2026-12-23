@@ -301,10 +301,10 @@ export function usePaneUsage({
       ? {
           headline: usageWait
             ? usageLimitHeadline(
-                usageWait,
+                usageWait.provider,
                 subscriptionAccountProvider(model, selectedPolicyRow?.catalog),
               )
-            : usageLimitHeadline({ provider: "codex", scheduled: false }, "codex"),
+            : usageLimitHeadline("codex", "codex"),
           resetText: codexUsageResetText(usageWait ? usageWait.resetsAt : codexUsageResetsAtValue),
           continueAtReset,
           pending: usageContinuation?.pending || composer.pausing || composer.resuming,

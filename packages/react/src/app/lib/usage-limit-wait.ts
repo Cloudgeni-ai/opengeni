@@ -81,8 +81,6 @@ export type UsageLimitWait = {
   /** The waiting turn's subscription (`codex`, `claude`, `xai`, `antigravity`). */
   provider: string;
   resetsAt: string;
-  /** A schedule started the waiting turn. */
-  scheduled: boolean;
 };
 
 /**
@@ -100,30 +98,17 @@ export function usageLimitWait(
   const provider = wait && waitEventProvider(wait);
   const resetsAt = wait && usageEventResetsAt(wait);
   if (!wait || !provider || !resetsAt || !waitEventIsUsageLimit(wait)) return null;
-  const turnId = wait.turnId ?? session.activeTurnId;
-  return {
-    provider,
-    resetsAt,
-    scheduled: events.some((event) => {
-      if (event.type !== "turn.queued") return false;
-      const payload = payloadRecord(event);
-      return payload.source === "scheduled_task" && (payload.turnId ?? event.turnId) === turnId;
-    }),
-  };
+  return { provider, resetsAt };
 }
 
 /**
  * "Claude usage limit reached." When the next message goes to another
- * provider, it says whose limit it is: "Earlier scheduled run: Claude usage
- * limit reached."
+ * provider, it says whose limit it is: "Earlier run: Claude usage limit
+ * reached."
  */
-export function usageLimitHeadline(
-  wait: Pick<UsageLimitWait, "provider" | "scheduled">,
-  nextProvider: string | null,
-): string {
-  const limit = `${subscriptionProviderPresentation(wait.provider).name} usage limit reached.`;
-  if (wait.provider === nextProvider) return limit;
-  return `${wait.scheduled ? "Earlier scheduled run" : "Earlier run"}: ${limit}`;
+export function usageLimitHeadline(provider: string, nextProvider: string | null): string {
+  const limit = `${subscriptionProviderPresentation(provider).name} usage limit reached.`;
+  return provider === nextProvider ? limit : `Earlier run: ${limit}`;
 }
 
 function payloadRecord(event: SessionEvent): Record<string, unknown> {

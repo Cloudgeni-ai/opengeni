@@ -954,7 +954,7 @@ test("Try again answers at once, reads once, and says when it failed again", asy
     const state = useSubscriptionCatalog(client, "org-a", "org-a", plan);
     return state.error ? (
       <BillingLoadFailure
-        title="Couldn't load subscription options."
+        what="subscription options"
         denied="Denied"
         error={state.error as Error}
         retrying={state.retrying}
@@ -969,7 +969,9 @@ test("Try again answers at once, reads once, and says when it failed again", asy
   await act(async () => reads[0]!.reject(unavailable()));
   const button = container.querySelector("button")!;
   expect(button.textContent).toBe("Try again");
-  expect(container.textContent).not.toContain("That didn't work.");
+  // The button says what to do, so the message doesn't repeat it.
+  const message = () => container.querySelector("[role=alert] p > span > span")?.textContent;
+  expect(message()).toBe("Couldn't load subscription options.");
 
   button.focus();
   await act(async () => button.click());
@@ -985,10 +987,10 @@ test("Try again answers at once, reads once, and says when it failed again", asy
   await act(async () => reads[1]!.reject(unavailable()));
   expect(button.textContent).toBe("Try again");
   expect(button.hasAttribute("aria-disabled")).toBe(false);
-  expect(container.querySelector("[role=alert]")?.textContent).toContain("That didn't work.");
+  expect(message()).toBe("Still couldn't load subscription options.");
 
   await act(async () => button.click());
-  expect(container.textContent).not.toContain("That didn't work.");
+  expect(message()).toBe("Couldn't load subscription options.");
   await act(async () =>
     reads[2]!.resolve({ accountId: "org-a", revision: 1, plans: previewPlans, plan }),
   );

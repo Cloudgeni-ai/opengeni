@@ -15,6 +15,7 @@ import {
   type DocumentSelection,
 } from "../src/artifacts-document";
 import {
+  breakableCellText,
   displayFontFamily,
   fittedTableLayout,
 } from "../src/components/artifacts/document-editor/display-style";
@@ -173,10 +174,8 @@ describe("artifact document surface", () => {
     expect(table.className).toContain("w-full");
     expect(table.style.width).toBe("");
     expect(table.style.maxWidth).toBe("450pt");
-    // Without room for readable columns (54 + 54 + 45) it keeps its authored
-    // width and scrolls. The test DOM drops min(), so check the value itself.
-    expect(fittedTableLayout({ columnWidthsPt: [225, 180, 45], widthPt: 450 }).minWidth).toBe(
-      "min(450pt, calc((153pt - 100%) * 9999))",
+    expect(rendered.container.querySelector('[role="document"]')!.className).toContain(
+      "[scrollbar-gutter:stable]",
     );
     expect([...table.querySelectorAll("col")].map((col) => col.style.width)).toEqual([
       "50%",
@@ -217,6 +216,46 @@ describe("artifact document surface", () => {
     await custom.unmount();
   });
 
+  test("lets a long token in a table cell break without changing its text", async () => {
+    const url = "https://example.com/reports/2026/0123456789abcdef";
+    const text = `See ${url} and ${url}, a counterrevolutionary word`;
+    const pieces = breakableCellText(text);
+    expect(pieces.join("")).toBe(text);
+    // No unbreakable stretch is longer than an ordinary word.
+    expect(Math.max(...pieces.flatMap((piece) => piece.split(" ")).map((s) => s.length))).toBe(20);
+    for (const plain of ["", "Taylor", "a counterrevolutionary word", "漢字".repeat(20)]) {
+      expect(breakableCellText(plain)).toEqual([plain]);
+    }
+
+    const document = Document.create();
+    document.blocks.addTable([[text, "Short"]], { columnWidthsPt: [400, 50], widthPt: 450 });
+    const rendered = await renderComponent(<DocumentEditor document={document} />);
+    await flush();
+    const cells = rendered.container.querySelectorAll("td");
+    expect(cells[0]!.textContent).toBe(text);
+    expect(cells[0]!.querySelectorAll("wbr").length).toBe(pieces.length - 1);
+    expect(cells[1]!.querySelector("wbr")).toBeNull();
+    await rendered.unmount();
+  });
+
+  test("scrolls a table at its authored width when its columns can't stay readable", () => {
+    // The test DOM drops min(), so check the value: below this width the table scrolls.
+    const scrollsBelow = (cells: string[], style: { columnWidthsPt?: number[]; widthPt: number }) =>
+      fittedTableLayout({ rows: [cells.map((text) => [{ text, style: {} }])], style }).minWidth;
+    // 30% of 225, the 54pt minimum, and the authored 45.
+    expect(scrollsBelow(["a", "b", "c"], { columnWidthsPt: [225, 180, 45], widthPt: 450 })).toBe(
+      "min(450pt, calc((167pt - 100%) * 9999))",
+    );
+    // A long word needs its own width: 16 letters at 6.05pt plus 12pt padding.
+    expect(
+      scrollsBelow(["Responsibilities", "b"], { columnWidthsPt: [225, 225], widthPt: 450 }),
+    ).toBe("min(450pt, calc((177pt - 100%) * 9999))");
+    // Without column widths the authored total is shared equally.
+    expect(scrollsBelow(["a", "b", "c", "d"], { widthPt: 240 })).toBe(
+      "min(240pt, calc((216pt - 100%) * 9999))",
+    );
+  });
+
   test("shows a font the device lacks in a generic of its own kind", async () => {
     const families: Array<[string, string]> = [
       ["Aptos", '"Aptos", sans-serif'],
@@ -227,7 +266,15 @@ describe("artifact document surface", () => {
       ["Courier New", '"Courier New", monospace'],
       ["Inter, Arial, sans-serif", '"Inter", "Arial", sans-serif'],
       ["'Segoe UI', Georgia", '"Segoe UI", "Georgia", sans-serif'],
+      ['"Courier New", serif', '"Courier New", serif'],
+      ['"Times New Roman"', '"Times New Roman", serif'],
+      ["Arial, 'Foo, Bar' , serif", '"Arial", "Foo, Bar", serif'],
       ["serif", "serif"],
+      ["Century", '"Century", serif'],
+      ["Century Gothic", '"Century Gothic", sans-serif'],
+      ["TimesNewRomanPSMT", '"TimesNewRomanPSMT", serif'],
+      ["CourierNewPSMT", '"CourierNewPSMT", monospace'],
+      ["Inconsolata", '"Inconsolata", monospace'],
     ];
     for (const [authored, shown] of families) expect(displayFontFamily(authored)).toBe(shown);
     expect(displayFontFamily(undefined)).toBeUndefined();

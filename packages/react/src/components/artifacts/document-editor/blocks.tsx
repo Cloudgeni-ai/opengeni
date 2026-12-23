@@ -1,5 +1,12 @@
 import { MessageSquareTextIcon } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, memo, useRef } from "react";
+import {
+  type CSSProperties,
+  Fragment,
+  type KeyboardEvent as ReactKeyboardEvent,
+  memo,
+  useMemo,
+  useRef,
+} from "react";
 import { cn } from "../../../lib/cn";
 import { useOpenGeniText } from "../../../messages/runtime";
 import { annotateRuns, toRunStyle } from "./annotations";
@@ -10,7 +17,7 @@ import {
   stabilizeCaretAfterTrailingNewline,
   syncTrailingBreak,
 } from "./caret";
-import { displayFontFamily, fittedTableLayout } from "./display-style";
+import { breakableCellText, displayFontFamily, fittedTableLayout } from "./display-style";
 import {
   type DocumentViewBlock,
   type DocumentViewChange,
@@ -331,7 +338,7 @@ function DocumentTableView({
   table: DocumentViewTable;
   viewBlockId: string;
 }) {
-  const layout = fittedTableLayout(table.style);
+  const layout = useMemo(() => fittedTableLayout(table), [table]);
   const headerColor = tableHeaderTextColor(table.style.headerFill);
   return (
     <div
@@ -383,7 +390,14 @@ function DocumentTableView({
                       // Run position is stable within the immutable cell projection.
                       // oxlint-disable-next-line react/no-array-index-key
                       <span key={index} style={toRunStyle(run.style)}>
-                        {run.text}
+                        {breakableCellText(run.text).map((piece, pieceIndex) => (
+                          // Piece position is stable within the immutable run.
+                          // oxlint-disable-next-line react/no-array-index-key
+                          <Fragment key={pieceIndex}>
+                            {pieceIndex > 0 ? <wbr /> : null}
+                            {piece}
+                          </Fragment>
+                        ))}
                       </span>
                     ))}
                   </Cell>

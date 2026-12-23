@@ -156,7 +156,7 @@ test("Try again answers at once, keeps focus and says when it fails again", asyn
     await flush();
     expect(retry.isConnected).toBe(true);
     expect(document.activeElement).toBe(retry);
-    expect(container.textContent).toContain("That didn't work.");
+    expect(container.textContent).toMatch(/Still couldn't load (more )?receipts\./);
   };
   await retryFails();
   // The next page fails and recovers the same way.

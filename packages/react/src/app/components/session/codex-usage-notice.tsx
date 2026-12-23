@@ -68,18 +68,21 @@ export function CodexUsageNotice({ choice }: { choice: CodexUsageChoice }) {
     <div
       role="status"
       data-testid="codex-usage-notice"
-      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-3.5 pt-2.5 text-sm md:px-4"
+      className="flex min-w-0 items-start gap-2 px-3.5 pt-2.5 text-sm md:px-4"
     >
-      <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-og-status-waiting" />
-      <p className="min-w-0 flex-1 text-og-fg-muted">
-        <span className="font-medium text-og-fg">{choice.headline}</span> {choice.resetText}
-      </p>
-      <ContinueAtResetSwitch {...choice} />
-      {choice.error ? (
-        <p role="alert" className="basis-full text-xs text-og-fg-muted">
-          {choice.error}
+      <CircleAlertIcon aria-hidden className="mt-[3px] size-3.5 shrink-0 text-og-status-waiting" />
+      {/* The text's basis moves the switch to its own line on a phone. */}
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5">
+        <p className="min-w-0 grow basis-60 text-og-fg-muted">
+          <span className="font-medium text-og-fg">{choice.headline}</span> {choice.resetText}
         </p>
-      ) : null}
+        <ContinueAtResetSwitch {...choice} />
+        {choice.error ? (
+          <p role="alert" className="basis-full text-xs text-og-fg-muted">
+            {choice.error}
+          </p>
+        ) : null}
+      </div>
     </div>
   );
 }
