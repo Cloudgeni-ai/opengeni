@@ -48,6 +48,8 @@ import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { userErrorText } from "@opengeni/react/ui/api-error";
+import { inboxStoreFor } from "@opengeni/react/app/lib/inbox";
+import { Switch } from "@opengeni/react/ui/switch";
 import { accessSearchOf, accessViewOf, type AccessSearch } from "@/lib/access-route";
 import { orgLabel } from "@opengeni/react/app/lib/org";
 import { useOrganizationName } from "@/lib/use-organization-name";
@@ -574,6 +576,7 @@ function WorkspaceGeneralSettings({
         <>
           <Section title="Chats">
             <BusySendPreferenceRow workspaceId={workspaceId} canManage={canManageSettings} />
+            <DecisionCardsPreferenceRow workspaceId={workspaceId} canManage={canManageSettings} />
           </Section>
 
           <Section title="Meetings">
@@ -803,6 +806,57 @@ function BusySendPreferenceRow({
             disabled: saving || !canManage,
             ...(reason ? { disabledReason: reason } : {}),
           }))}
+        />
+      }
+    />
+  );
+}
+
+/**
+ * Decision cards (docs/decision-cards.md): agents put what they need a person
+ * for on cards in that person's Inbox. Off hides its cards and keeps them.
+ */
+export function DecisionCardsPreferenceRow({
+  workspaceId,
+  canManage,
+}: {
+  workspaceId: string;
+  canManage: boolean;
+}) {
+  const context = useAppContext();
+  const workspace = context.workspaces.find((candidate) => candidate.id === workspaceId) ?? null;
+  const [saving, setSaving] = useState(false);
+  const { cards } = inboxStoreFor(context);
+
+  async function change(on: boolean) {
+    const accepted = context.captureWorkspaceInvocation(workspaceId);
+    if (!accepted) return;
+    setSaving(true);
+    try {
+      const updated = await context.updateWorkspaceSettings(workspaceId, {
+        decisionCardsEnabled: on,
+      });
+      // The Inbox becomes the stack, or the list again, at once.
+      if (updated) void cards?.refresh();
+    } catch (error) {
+      if (context.ownsWorkspaceInvocation(workspaceId, accepted))
+        toast.error(userErrorText(error, "Couldn't save that. Try again."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <SettingRow
+      label="Decision cards"
+      description="Agents put what they need from you on cards in your Inbox, the most important first. Each says what happens if you wait. Answer with a tap, a swipe or a few words."
+      control={
+        <Switch
+          checked={workspace?.settings?.decisionCardsEnabled === true}
+          pending={saving}
+          disabled={!canManage}
+          {...(canManage ? {} : { disabledReason: "Only workspace admins can change this." })}
+          onCheckedChange={(checked) => void change(checked)}
         />
       }
     />

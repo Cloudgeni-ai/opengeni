@@ -186,7 +186,6 @@ function Picture(props: {
       className={cn(
         "relative grid max-h-[420px] w-full place-items-center overflow-hidden rounded-[12px] border border-og-border-strong bg-og-surface-2",
         "transition-[border-color,box-shadow] duration-[120ms] enabled:cursor-zoom-in",
-        "",
         props.selected &&
           "border-og-accent ring-2 ring-og-accent ring-offset-2 ring-offset-og-surface-1",
       )}

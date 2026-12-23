@@ -11,6 +11,7 @@ import { Section } from "@opengeni/react/ui/section";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { Switch } from "@opengeni/react/ui/switch";
+import { CardKeeperRow } from "./card-keeper-row";
 
 /** The id the Inbox page's settings icon opens Preferences at. */
 export const INBOX_SETTINGS_ANCHOR = "inbox";
@@ -102,6 +103,7 @@ export function InboxSettingsSections({
           <SkeletonRows count={3} />
         ) : (
           <SettingRowGroup>
+            <CardKeeperRow workspaceId={workspaceId} />
             <SettingRow
               label="Paused goals"
               description="When an agent pauses a goal it's working on for you. Off keeps them in their sessions only."

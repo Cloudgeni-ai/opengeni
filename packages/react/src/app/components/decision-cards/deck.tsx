@@ -492,7 +492,11 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
                   {panel === "none" ? (
                     <>
-                      <Key keys={["←", "→"]} does={t("decisionCards.hintAnswer")} />
+                      <Key
+                        // One answer, one key.
+                        keys={decisionCardNo(current) ? ["←", "→"] : ["→"]}
+                        does={t("decisionCards.hintAnswer")}
+                      />
                       {voice ? <Key keys={["M"]} does={t("decisionCards.hintSpeak")} /> : null}
                       <Key keys={["L"]} does={t("decisionCards.hintLater")} />
                       <Key keys={["U"]} does={t("decisionCards.hintUndo")} />
