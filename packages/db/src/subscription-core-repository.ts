@@ -638,76 +638,35 @@ export async function acquireSubscriptionTurnLease(
 }
 
 /**
- * Persist one successful token refresh through the private database seam.
- * Call only inside withSubscriptionCoreRefreshLock for the same provider,
- * immediately after the provider returns. SQL consumes the one-shot
- * authorization that begin_subscription_core_refresh minted in the same
- * transaction and writes
- * under the refresh lock and refresh-generation compare-and-swap, so a caller
- * cannot turn the helper into a general credential update API, and a rotated
- * token is not discarded because the lease or visibility changed meanwhile.
+ * Store one rotated credential, and the plan it reports, on the lease the
+ * caller claimed (`subscription-core/refresh-lease.ts`). Only inside the
+ * settling transaction that names that lease: SQL checks it and writes under
+ * the refresh-generation compare-and-swap, so this is no general credential
+ * update, and a rotated token is not discarded because access changed
+ * meanwhile. A NULL plan keeps the recorded plan; a changed plan clears the
+ * connection's model cooldowns.
  */
-export async function persistSubscriptionCoreRefresh(
+export async function persistSubscriptionCoreRefreshWithPlan(
   db: Database,
   input: {
     provider: ProviderId;
     accountId: string;
     workspaceId: string;
-    sessionId: string;
-    turnId: string;
     connectionId: string;
     expectedRefreshGeneration: number;
     credentialEncrypted: string;
     expiresAt: Date | null;
     lastRefreshAt: Date;
-  },
-): Promise<boolean> {
-  subscriptionCoreProvider(input.provider);
-  assertPositiveGeneration(input.expectedRefreshGeneration);
-  const [row] = await rawRows<{ persisted: boolean }>(
-    db,
-    sql`select opengeni_private.persist_subscription_core_refresh(${input.provider},
-      ${input.accountId}::uuid, ${input.workspaceId}::uuid,
-      ${input.sessionId}::uuid, ${input.turnId}::uuid,
-      ${input.connectionId}::uuid, ${input.expectedRefreshGeneration}::bigint,
-      ${input.credentialEncrypted}, ${input.expiresAt?.toISOString() ?? null}::timestamptz,
-      ${input.lastRefreshAt.toISOString()}::timestamptz
-    ) as persisted`,
-  );
-  return row?.persisted === true;
-}
-
-/**
- * persistSubscriptionCoreRefresh plus the plan the rotated credential reports
- * (M3 PR 2a). Same one-shot authorization, advisory lock and
- * refresh-generation compare-and-swap; a NULL plan keeps the recorded plan,
- * and a changed plan clears the connection's model cooldowns.
- *
- * Every refresh path persists through it, with no session or turn, on the
- * lease it claimed (`subscription-core/refresh-lease.ts`). Naming a session
- * and turn consumes the authorization begin_subscription_core_refresh minted
- * in the same transaction instead.
- */
-export async function persistSubscriptionCoreRefreshWithPlan(
-  db: Database,
-  input: Omit<Parameters<typeof persistSubscriptionCoreRefresh>[1], "sessionId" | "turnId"> & {
-    /** The chat turn's session and turn; both null for a refresh outside a turn. */
-    sessionId: string | null;
-    turnId: string | null;
     planType: string | null;
   },
 ): Promise<boolean> {
   subscriptionCoreProvider(input.provider);
   assertPositiveGeneration(input.expectedRefreshGeneration);
-  if ((input.sessionId === null) !== (input.turnId === null)) {
-    throw new Error("A subscription refresh names both its session and turn, or neither");
-  }
   const planType = subscriptionRefreshPlanValue(input.planType);
   const [row] = await rawRows<{ persisted: boolean }>(
     db,
     sql`select opengeni_private.persist_subscription_core_refresh_with_plan(${input.provider},
-      ${input.accountId}::uuid, ${input.workspaceId}::uuid,
-      ${input.sessionId}::uuid, ${input.turnId}::uuid,
+      ${input.accountId}::uuid, ${input.workspaceId}::uuid, null::uuid, null::uuid,
       ${input.connectionId}::uuid, ${input.expectedRefreshGeneration}::bigint,
       ${input.credentialEncrypted}, ${input.expiresAt?.toISOString() ?? null}::timestamptz,
       ${input.lastRefreshAt.toISOString()}::timestamptz, ${planType}

@@ -20,7 +20,6 @@ import {
 import { REFRESH_LEASE_MS } from "../src/refresh-lease";
 import { settleSubscriptionRefreshes } from "../src/subscription-core/background-refresh";
 import { renewSubscriptionCoreRefresh } from "../src/subscription-core-repository";
-import { withSubscriptionCoreCodexRefreshLock } from "../src/subscription-core-codex-bindings";
 import { SUBSCRIPTION_CORE_CODEX } from "../src/subscription-core-codex-adapter";
 import { claimSubscriptionCoreTurnRefresh } from "../src/subscription-core-placement-world";
 import {
@@ -28,6 +27,7 @@ import {
   ownerlessRefreshKey,
   ownerlessRefreshSettings,
 } from "./fixtures/ownerless-codex-refresh";
+import { previousReleaseCodexRefresh } from "./fixtures/previous-release-subscription-refresh";
 
 const real = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let shared: SharedTestDatabase;
@@ -382,7 +382,7 @@ describe.skipIf(!real)("subscription refresh lease", () => {
     const state = await fixture();
     await die(one, state);
     const waited = await timed(() =>
-      withSubscriptionCoreCodexRefreshLock(
+      previousReleaseCodexRefresh(
         two.db,
         { ...state.identity, ...state.lease },
         async (_tx, credential) => credential.refreshGeneration,
@@ -617,14 +617,14 @@ describe.skipIf(!real)("subscription refresh lease", () => {
 
   // The previous release's chat, operation and Apps refreshes run the begin
   // routine, the provider call and the write in one transaction under the
-  // refresh lock, which withSubscriptionCoreCodexRefreshLock still does.
+  // refresh lock (`previousReleaseCodexRefresh`).
   test("the previous release and this one never send the same token together", async () => {
     // It is mid-call: this release waits, then sees that nothing is left to do.
     const state = await fixture();
     const answer = Promise.withResolvers<void>();
     const asked = Promise.withResolvers<void>();
     const previousRefresh = (during: () => Promise<void>) =>
-      withSubscriptionCoreCodexRefreshLock(
+      previousReleaseCodexRefresh(
         two.db,
         { ...state.identity, ...state.lease },
         async (tx, credential) => {
@@ -710,7 +710,7 @@ describe.skipIf(!real)("subscription refresh lease", () => {
     await abandoned.claimed;
     await expire(state);
     expect(
-      await withSubscriptionCoreCodexRefreshLock(
+      await previousReleaseCodexRefresh(
         two.db,
         { ...state.identity, ...state.lease },
         async (_tx, credential) => credential.refreshGeneration,

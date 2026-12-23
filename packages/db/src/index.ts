@@ -174,15 +174,10 @@ export {
   withSubscriptionCoreAcceptedTurn,
   type SubscriptionCoreAcceptedTurnAccessResult,
   type SubscriptionCoreAcceptedTurnIdentity,
-  type SubscriptionCoreRefreshResult,
   type SubscriptionCorePlacementWorldRequest,
   type SubscriptionCorePlacementWorldResult,
 } from "./subscription-core-placement-world";
-export {
-  codexSubscriptionAuthorityV2ForAcceptanceInTransaction,
-  persistSubscriptionCodexRefresh,
-  withSubscriptionCoreCodexRefreshLock,
-} from "./subscription-core-codex-bindings";
+export { codexSubscriptionAuthorityV2ForAcceptanceInTransaction } from "./subscription-core-codex-bindings";
 export { getScheduledTaskSubscriptionAuthority } from "./accepted-subscription-authority";
 export {
   OrganizationApiKeyChangedError,

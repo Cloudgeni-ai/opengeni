@@ -559,7 +559,7 @@ read, administered connection, Codex Apps) runs in three steps
 1. **Claim**, in one short transaction. The path's own begin routine takes
    the advisory key `subscription-refresh:<connection id>`, checks access
    exactly as described below, and turns it into a lease on the connection's
-   row: an owner, a generation that only grows, and an expiry 20 seconds away.
+   row: an owner, a generation that only grows, and an expiry 60 seconds away.
    The holder renews it every 5 seconds until it is done.
 2. **Ask the provider** outside any transaction, for at most 30 seconds.
 3. **Store** the answer in a second transaction, which needs only the lease:
@@ -570,10 +570,13 @@ read, administered connection, Codex Apps) runs in three steps
 
 The rules:
 
-- A request whose access token still works never waits: it uses that token
-  while somebody else refreshes, during the pause after a failed attempt, and
-  when its own attempt fails. Only an expired token or a forced refresh waits.
-- A process that died is replaced within 20 seconds.
+- A request whose access token still works uses that token at once: while
+  somebody else refreshes, during the pause after a failed attempt, and while
+  the refresh it started itself runs in the background
+  (`subscription-core/background-refresh.ts`). Only an expired token or a
+  forced refresh waits. A shutdown waits for background refreshes.
+- A process that died is replaced within 60 seconds.
+- Every provider request checks the lease's deadline right before it is sent.
 - Only the holder of the current lease sends the refresh token. Others poll
   without holding a database connection, and fail along with an attempt that
   fails, so an outage never makes a queue ask one after another.
@@ -581,7 +584,8 @@ The rules:
   of the token, so the next use sends the same one again, after a pause of 1,
   2, 4 and then 8 seconds. Only the provider's refusal asks for a new sign-in.
 - A holder that lost its lease can store nothing. An answer whose storing
-  failed is stored again for up to 55 seconds after the claim.
+  failed is stored again until 5 seconds before the lease ends: for up to 55
+  seconds, at least 25.
 - Any new credential clears the lease (the refresh-generation trigger).
 - A release that predates leases refreshes in one transaction under the
   advisory key. Its begin routines wait for a live lease; its organization

@@ -137,8 +137,6 @@ export async function withSubscriptionRefreshLease<R>(
                 provider: target.provider,
                 accountId: target.accountId,
                 workspaceId,
-                sessionId: null,
-                turnId: null,
                 connectionId: target.connectionId,
                 expectedRefreshGeneration: lease.refreshGeneration,
                 credentialEncrypted: input.credentialEncrypted,
