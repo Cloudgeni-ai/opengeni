@@ -47,6 +47,7 @@ import {
   type HistoryProviderApi,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
+import { permissionModeLine, type PermissionMode } from "./agent-turn/permission-mode";
 import { mapConcurrently } from "./concurrently";
 import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt";
 import {
@@ -199,6 +200,8 @@ export type TurnInputOptions = {
   sandboxSizeNote?: string;
   /** The chat's attendance differs from how it started (see `attendanceChangeNote`). */
   attendanceNote?: string;
+  /** Tells the model how app-action changes run (see `permissionModeLine`). */
+  permissionMode?: { offersAppActions: boolean; mode: () => Promise<PermissionMode | undefined> };
   /**
    * File resources mounted into the sandbox for this turn. The system
    * instructions never list them, so each one must appear in the turn's
@@ -1489,6 +1492,7 @@ async function messageInput(
     | "servingProviderId"
     | "omitRemoteCompactionItems"
     | "searchRecords"
+    | "permissionMode"
   > &
     Partial<Pick<TurnInputOptions, "turnId" | "recordingMediaContext" | "loadSandboxEnvelope">>,
 ): Promise<PreparedTurnInput> {
@@ -1513,6 +1517,15 @@ async function messageInput(
       earlierTexts: recordingMediaEarlierTexts(stored, preparationOptions.turnId),
     });
     internalContext = joinInternalContext(internalContext, recordingContext);
+  }
+  if (preparationOptions.permissionMode) {
+    const permissionLine = await permissionModeLine({
+      ...preparationOptions.permissionMode,
+      rows: stored,
+      turnId: preparationOptions.turnId,
+      besideOtherNotes: internalContext !== undefined,
+    });
+    internalContext = joinInternalContext(internalContext, permissionLine);
   }
   const searchRecords = preparationOptions.searchRecords;
   const storedIds = new Set(stored.map((row) => row.id));

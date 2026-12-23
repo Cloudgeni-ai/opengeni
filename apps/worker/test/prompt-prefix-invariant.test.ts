@@ -472,6 +472,17 @@ export const TRANSITIONS: readonly Transition[] = [
   { name: "the session's instructions are removed", after: { sessionInstructions: null } },
   { name: "the chat gets a title", before: { titled: false }, after: { titled: true } },
   { name: "the chat is switched to work unattended", after: { unattendedNow: true } },
+  { name: "full access is turned on", after: { permissionMode: "full_access" } },
+  {
+    name: "full access is turned off",
+    before: { permissionMode: "full_access" },
+    after: { permissionMode: "approvals" },
+  },
+  {
+    name: "full access ends where nobody can confirm a change",
+    before: { permissionMode: "full_access" },
+    after: { permissionMode: "nobody_confirms" },
+  },
   { name: "the workspace turns off agent questions", after: { humanInputEnabled: false } },
   { name: "the workspace turns Knowledge learning off", after: { knowledgeLearning: "off" } },
 ];
@@ -724,6 +735,39 @@ for (const wire of WIRES) {
       expect(sentTool(chat.requests.at(-1)!, QUESTION_TOOL)).toBeUndefined();
       await chat.turn(INITIAL_STATE, MESSAGE);
       expect(sentTool(chat.requests.at(-1)!, QUESTION_TOOL)).toBe(rendered);
+    }, 60_000);
+    test("permission mode: one appended line when the chat starts, when it changes and after a compaction", async () => {
+      const chat = prefixChat(wire);
+      const modes = [
+        "approvals",
+        "approvals",
+        "nobody_confirms",
+        "full_access",
+        "full_access",
+        "nobody_confirms",
+        "nobody_confirms",
+        "approvals",
+      ] as const;
+      for (const permissionMode of modes) {
+        await chat.turn({ ...INITIAL_STATE, permissionMode }, MESSAGE);
+      }
+      for (let index = 1; index < chat.requests.length; index++) {
+        expect(prefixBreaks(chat.requests[index - 1]!, chat.requests[index]!)).toEqual([]);
+      }
+      const lines = () =>
+        chat.requests
+          .at(-1)!
+          .prefix.items.join("\n")
+          .match(/\[Opengeni permissions\] (?:Approvals are on|Full access is (?:on|off))/g);
+      expect(lines()).toEqual([
+        "[Opengeni permissions] Approvals are on",
+        "[Opengeni permissions] Full access is on",
+        "[Opengeni permissions] Full access is off",
+        "[Opengeni permissions] Approvals are on",
+      ]);
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(lines()).toEqual(["[Opengeni permissions] Approvals are on"]);
     }, 60_000);
     test("recorded calls: the notice is one new item once per chat, and the recording tools are never listed", async () => {
       const chat = prefixChat(wire);

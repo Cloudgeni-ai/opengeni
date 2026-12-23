@@ -8,6 +8,7 @@ import {
   nextSessionHistoryPosition,
   readSandboxReducedSave,
   readUnseenSandboxStop,
+  resolveSessionPermissionMode,
 } from "@opengeni/db";
 import { readToolFailureHistory, seedToolFailureLoopGuard } from "@opengeni/runtime";
 import { recordTurnStartupPhase } from "../../../observability-metrics/turn-startup";
@@ -130,6 +131,8 @@ export async function prepareRunAttemptInput(run: TurnStream) {
     runCredentialsNote,
     mcpAvailabilityNote,
     attendanceNote,
+    offersAppActions,
+    unattended,
     knowledgeSourcePreparationNote,
     fileAuthoritySubjectId,
     activeSandboxBackend,
@@ -250,6 +253,30 @@ export async function prepareRunAttemptInput(run: TurnStream) {
       ...(runCredentialsNote ? { runCredentialsNote } : {}),
       ...(mcpAvailabilityNote ? { mcpAvailabilityNote } : {}),
       ...(attendanceNote ? { attendanceNote } : {}),
+      // Not for compaction maintenance, whose summary no turn note may join.
+      ...(turn.source !== "compaction"
+        ? {
+            permissionMode: {
+              offersAppActions,
+              mode: async () => {
+                // The line only informs the model; the calls are checked anyway.
+                const mode = await resolveSessionPermissionMode(db, {
+                  accountId: input.accountId,
+                  workspaceId: input.workspaceId,
+                  sessionId: input.sessionId,
+                  turnId: run.activeTurnId,
+                }).catch((error: unknown) => {
+                  observability.warn("session permission mode could not be read", {
+                    ...safeErrorDiagnostic(error),
+                    origin: "worker",
+                  });
+                  return undefined;
+                });
+                return mode === "approvals" && unattended ? "nobody_confirms" : mode;
+              },
+            },
+          }
+        : {}),
       ...(knowledgeSourcePreparationNote ? { knowledgeSourcePreparationNote } : {}),
       mountedFileResources: turn.resources.filter((resource) => resource.kind === "file"),
       toolOutputTruncationTokens: await replayedToolOutputTruncationTokens(

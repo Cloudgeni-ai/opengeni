@@ -1730,6 +1730,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     connectorActionPolicy,
     mcpServers: runSettings.mcpServers,
     mcpAvailabilityNote,
+    selectsAppActions: selectedFirstPartyMcpTools.includes("admin_action_call"),
     generateSessionTitleInParallel: titleToolPlan.generateTitleInParallel,
     postToolPreparationStartedAt,
     // Set when buildTurnAgent reports the "tools" step at the eager list join.

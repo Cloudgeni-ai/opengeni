@@ -82,6 +82,10 @@ import {
   createPromptEpochBinding,
   replayedToolOutputTruncationTokens,
 } from "../../src/activities/agent-turn/prompt-epoch";
+import {
+  permissionModeLine,
+  type PermissionMode,
+} from "../../src/activities/agent-turn/permission-mode";
 import { startTurnStartReads } from "../../src/activities/agent-turn/turn-start-reads";
 import {
   modelInputFileMediaTypesForTurn,
@@ -524,6 +528,8 @@ export type SessionState = {
   agentInstructions: string;
   /** The "Work without me" switch, now. */
   unattendedNow: boolean;
+  /** How the chat's app-action changes run (`resolveSessionPermissionMode`). */
+  permissionMode: PermissionMode;
   /** The chat has used tool search before. */
   toolRouterInHistory: boolean;
   /** The chat has a title. */
@@ -551,6 +557,7 @@ export const INITIAL_STATE: SessionState = {
   personalInstructions: "Keep answers short.",
   agentInstructions: "You help the team ship.",
   unattendedNow: false,
+  permissionMode: "approvals",
   toolRouterInHistory: false,
   titled: true,
   humanInputEnabled: true,
@@ -1649,6 +1656,20 @@ export function prefixChat(
                 turnId,
               ),
             });
+      const permissionLine =
+        options.resume || trigger.kind === "answer"
+          ? undefined
+          : await permissionModeLine({
+              rows: history.map((item) => ({
+                turnId: rows.get(item)?.turnId ?? null,
+                item: item as Record<string, unknown>,
+              })),
+              turnId,
+              offersAppActions: toolRuntime.selectsAppActions,
+              mode: async () => state.permissionMode,
+              besideOtherNotes: recordingContext !== undefined,
+            });
+      const internalContext = [recordingContext, permissionLine].filter(Boolean).join("\n\n");
 
       const api =
         resolvedModel.provider.api === "anthropic-messages"
@@ -1709,7 +1730,7 @@ export function prefixChat(
           supportsImageInput: true,
           inputFileMediaTypes: modelInputFileMediaTypesForTurn([], resolvedModel),
         }) as AgentInputItem[],
-        ...(recordingContext ? { internalContext: recordingContext } : {}),
+        ...(internalContext ? { internalContext } : {}),
         modelInputAlreadyProjected: true,
       });
       const first = requests.length;

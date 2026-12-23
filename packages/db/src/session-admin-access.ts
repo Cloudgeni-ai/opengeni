@@ -689,7 +689,34 @@ export async function resolveSessionAppActionAuthority(
   | { kind: "confirm" | "read_only"; subjectId: string; permissions: Permission[] }
   | { kind: "unavailable"; reason: SessionAppActionUnavailableReason }
 > {
+  return await resolveTurnAppActionAuthority(
+    db,
+    input,
+    await resolveSessionAdminAuthority(db, input),
+  );
+}
+
+/**
+ * How the session's app-action changes run, for telling the model: the
+ * session's own full access whoever caused this turn, else whether the person
+ * of this turn can confirm them. It grants nothing; every call is still
+ * checked with {@link resolveSessionAppActionAuthority}.
+ */
+export async function resolveSessionPermissionMode(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
+): Promise<"full_access" | "approvals" | "nobody_confirms"> {
   const full = await resolveSessionAdminAuthority(db, input);
+  if (full) return "full_access";
+  const turn = await resolveTurnAppActionAuthority(db, input, null);
+  return turn.kind === "confirm" ? "approvals" : "nobody_confirms";
+}
+
+async function resolveTurnAppActionAuthority(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
+  full: Awaited<ReturnType<typeof resolveSessionAdminAuthority>>,
+): ReturnType<typeof resolveSessionAppActionAuthority> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },

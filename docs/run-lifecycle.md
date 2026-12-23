@@ -7098,6 +7098,17 @@ including when replayed for remote compaction. Their status is historical on
 later turns; current authorization and tool availability remain independently
 enforced. Other unscoped synthetic system messages remain excluded.
 
+The notice also carries how changes made with app actions run in the chat
+(`permission-mode.ts` in the worker): full access is on, approvals are on, or
+full access is off. The line is decided from the live history and the current
+grant: it is sent when the live history has none (a new chat, or after a
+compaction) and when the mode changed, never repeated in every turn. Approvals
+are not mentioned in a chat without the app action tools or in a turn where
+nobody can confirm, but a live line that says full access is on is always
+followed by one that says it ended. The line only informs the model; every call
+is still checked when it is made. Without a readable mode the turn runs without
+the line.
+
 Attachment receipt text derives only from the durable file reference and mount
 directory. Resolving or renaming live file metadata does not rewrite that text,
 and losing it does so only as described below. Active image bytes still require

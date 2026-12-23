@@ -118,7 +118,7 @@ import { prepareTurnToolPolicy } from "./tool-environment/policy";
 import { prepareTurnToolRuntime } from "./tool-environment/runtime";
 import { ToolResultStore } from "./tool-result-store";
 import { type EventingState, createTurnContext } from "./turn-context";
-import { attendanceChangeNote } from "./unattended";
+import { attendanceChangeNote, sessionUnattendedNow } from "./unattended";
 import { untilWorkerShutdown } from "./worker-shutdown-handoff";
 import { selectXaiTurnCapacity } from "./xai-core";
 
@@ -1736,6 +1736,12 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               runCredentialsNote,
               mcpAvailabilityNote,
               attendanceNote: attendanceChangeNote(session),
+              // As the first-party server lists them: in a chat a person started.
+              offersAppActions:
+                toolRuntime.selectsAppActions &&
+                session.createdBy.kind === "subject" &&
+                session.parentSessionId === null,
+              unattended: sessionUnattendedNow(session),
               knowledgeSourcePreparationNote,
               fileAuthoritySubjectId,
               activeSandboxBackend,
