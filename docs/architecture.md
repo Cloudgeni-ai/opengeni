@@ -1037,7 +1037,7 @@ Canonical: `packages/runtime/src/sandbox/selfhosted/`,
 `packages/core/src/domain/scheduled-tasks/`,
 `apps/worker/src/activities/scheduled-tasks/`,
 `agent/proto/opengeni_agent.proto`, [`connected-machines.md`](connected-machines.md),
-and [`../AGENTS.md`](../AGENTS.md) Sandbox Notes.
+and [`rules/connected-machines.md`](rules/connected-machines.md).
 
 ### 3.9 Compute routing and sandbox ownership stay explicit
 
@@ -3599,7 +3599,7 @@ SQL names and bytes remain immutable, including historical duplicate ordinals.
 The source guard permits a duplicate group already present together on one
 protected base (`origin/main` or `origin/production`, not a custom comparison
 base); independent cross-branch allocations and new collisions still
-fail. See [migration delivery rules](../AGENTS.md#deployment-work-notes).
+fail. See [migration rules](rules/migrations.md).
 Managed PostgreSQL may preinstall pgvector for restricted migrators. The
 explicit initial-migration opt-in verifies its public extension-owned type;
 see [deployment](deployment.md#database-identities-and-runtime-posture).
@@ -3754,7 +3754,7 @@ Host ports/in-process composition: [`embedding.md`](embedding.md).
 
 ## 13. If you are changing X, read Y first
 
-Topics: [`README.md`](README.md).
+Topics: [`README.md`](README.md). Rules for each area, short and required reading: [`rules/`](rules), indexed in [`../AGENTS.md`](../AGENTS.md).
 
 ### Runtime and orchestration
 
@@ -3819,7 +3819,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Standalone inline MCP credential rotation | `packages/core/src/application/session-mcp-credential-rotation.ts`, `packages/db/src/session-mcp-credential-rotation.ts` | [`session-mcp-servers.md`](session-mcp-servers.md#standalone-inline-credential-rotation) |
 | Web search (hosted vs provider), search adapters, or their billing | `packages/config/src/web-search.ts`, `packages/runtime/src/web-search/`, `apps/worker/src/activities/agent-turn/web-search.ts`, `packages/core/src/domain/web-search-billing.ts` | [`web-search.md`](web-search.md) |
 | Capabilities or integration definitions | `packages/capabilities/`, `packages/core/src/domain/capabilities.ts` | [`capabilities.md`](capabilities.md) |
-| Sandbox backend or provider registry | `packages/runtime/src/sandbox/providers/`, `packages/contracts/src/sandbox/backends.ts` | §3.9 and [`../AGENTS.md`](../AGENTS.md) Sandbox Notes |
+| Sandbox backend or provider registry | `packages/runtime/src/sandbox/providers/`, `packages/contracts/src/sandbox/backends.ts` | §3.9 and [`rules/sandboxes.md`](rules/sandboxes.md) |
 | Lease, snapshot, reaper, or active target | `apps/worker/src/activities/sandbox-lease.ts`, `packages/runtime/src/sandbox/routing/` | §8 and [`connected-machines.md`](connected-machines.md) |
 | Connected Machine agent or protocol | `agent/`, `agent/proto/opengeni_agent.proto`, `packages/runtime/src/sandbox/selfhosted/` | [`connected-machines.md`](connected-machines.md) |
 | Browser or computer interaction | `packages/interaction/`, `packages/browserd/`, `apps/browser-extension/` | [`connected-machines.md`](connected-machines.md), [experimental context pooling](design/ephemeral-chromium-context-pool.md) |
@@ -3881,7 +3881,7 @@ release gate. See [merge batcher](merge-batcher.md) and [main CI](main-ci.md).
 | --- | --- | --- |
 | Deployment profile, Helm, Terraform, or conformance | `packages/deployment/`, `deploy/` | [`deployment.md`](deployment.md) |
 | Build, CI, publishing, or release evidence | `package.json`, `.github/workflows/`, `scripts/release/` | [`../CONTRIBUTING.md`](../CONTRIBUTING.md), [`../AGENTS.md`](../AGENTS.md), [`main-ci.md`](main-ci.md) |
-| Merge batcher and batch CI | `scripts/batcher/`, `.github/workflows/merge-batcher.yml`, `.github/workflows/ci.yml` | [`merge-batcher.md`](merge-batcher.md), [`../AGENTS.md`](../AGENTS.md) |
+| Merge batcher and batch CI | `scripts/batcher/`, `.github/workflows/merge-batcher.yml`, `.github/workflows/ci.yml` | [`merge-batcher.md`](merge-batcher.md), [`rules/delivery.md`](rules/delivery.md) |
 | Logs, traces, metrics, or dashboards | `packages/observability/`, `deploy/observability/` | [`application-observability.md`](application-observability.md), [`deployment.md`](deployment.md) Observability |
 | Per-turn timing profiles (where a turn's time went) | `packages/db/src/turn-timing-profile.ts`, `packages/db/src/turn-timing-profile-store.ts`, `apps/worker/src/activities/turn-timing-profiles.ts` | [`turn-timing-profiles.md`](turn-timing-profiles.md) |
 

@@ -13,6 +13,7 @@ const sourceRoots = [
   ".agents",
   "README.md",
   "AGENTS.md",
+  "docs/rules",
   ".env.example",
 ];
 

@@ -214,7 +214,7 @@ Keep these concepts straight while working:
 
 For architecture, documentation, implementation, debugging, or operational work, create a current picture from code:
 
-1. Read `AGENTS.md` and `README.md` for operator intent and warnings.
+1. Read `AGENTS.md` and `README.md` for operator intent and warnings, then the file in `docs/rules/` for the area you change.
 2. Read contracts for names and public shapes.
 3. Read API routes for current endpoints and behavior.
 4. Read DB schema and event append/list code for durable state and ordering.
@@ -346,8 +346,8 @@ The executable contract is `.github/workflows/source-admission.yml` plus
 `scripts/check-source-admission.mjs`: freeze-head admission applies only to
 `hotfix/*` PRs into `production`. Ordinary PRs into `main` use focused CI
 without that workflow. Immutable stale-event hotfix heads remain admissible
-while protected `production` advances. `AGENTS.md` owns the full repository
-delivery invariant.
+while protected `production` advances. `docs/rules/delivery.md` owns the full
+repository delivery invariant.
 
 After edits, run the smallest relevant verification first, then broader checks if behavior crosses boundaries. Common checks are:
 
