@@ -539,8 +539,8 @@ export async function sessionToolFacts(
   input: { accountId: string; workspaceId: string; sessionId: string },
 ): Promise<{
   startedByPerson: boolean;
-  /** Whether another chat's agent started it. */
-  worker: boolean;
+  /** The chat whose agent started it; null for a top-level chat. */
+  parentSessionId: string | null;
   workspaceSettings: unknown;
   agentSetup: { agentSetup: unknown } | null;
 }> {
@@ -566,7 +566,7 @@ export async function sessionToolFacts(
         .limit(1);
       return {
         startedByPerson: session?.createdByKind === "subject" && session.parentSessionId === null,
-        worker: session?.parentSessionId != null,
+        parentSessionId: session?.parentSessionId ?? null,
         workspaceSettings: session?.workspaceSettings ?? null,
         agentSetup:
           session?.agentSetup !== null && session?.agentSetup !== undefined

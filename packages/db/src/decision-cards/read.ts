@@ -1,6 +1,6 @@
 import type { DecisionCardAnswerKind, DecisionCardKind, SessionAvatar } from "@opengeni/contracts";
 import { DECISION_CARD_SETTLED_HOURS } from "@opengeni/contracts";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import {
   type Database,
   rawRows,
@@ -8,9 +8,17 @@ import {
   withWorkspaceRls,
   withWorkspaceSubjectRls,
 } from "../database";
-import { decisionCardPlaces, decisionCardSettings, sessions, workspaces } from "../schema";
+import {
+  decisionCardAlerts,
+  decisionCardPlaces,
+  decisionCards,
+  decisionCardSettings,
+  sessions,
+  workspaces,
+} from "../schema";
 import { anyOf } from "../sql-arrays";
 import { TURN_ADDITION_TARGET_METADATA_KEY } from "../turn-additions";
+import { namedSubjectLeftWorkspace } from "../workspaces/authority";
 import type { StackScope } from "./order";
 
 export type DecisionCardAnswerRow = {
@@ -45,7 +53,10 @@ export type DecisionCardRow = {
   state: "waiting" | "with_agent" | "done" | "withdrawn";
   failed: boolean;
   deciders: string[];
+  /** Oldest first; only the newest ones when the reader asked for fewer. */
   answers: DecisionCardAnswerRow[];
+  /** How many answers the card has got. */
+  answersTotal: number;
   eventSequence: number | null;
   createdAt: string;
   updatedAt: string;
@@ -73,6 +84,7 @@ type CardRecord = {
   turn_status: string | null;
   deciders: string[];
   answers: DecisionCardAnswerRow[];
+  answers_total: number;
   event_sequence: number | null;
   created_at: string;
   updated_at: string;
@@ -109,21 +121,30 @@ function mapCard(row: CardRecord): DecisionCardRow {
     failed: row.state === "answered" && status !== null && STOPPED.has(status),
     deciders: row.deciders,
     answers: row.answers.map((answer) => ({ ...answer, createdAt: iso(answer.createdAt) })),
+    answersTotal: row.answers_total,
     eventSequence: row.event_sequence,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
 }
 
+type WhichCards =
+  | { ids: readonly string[] }
+  | { sessionId: string; key: string }
+  /** The chat's newest cards, those that wait first. */
+  | { sessionId: string; newest: number };
+
 /**
- * Cards whose chat the current row-security context can see. The state of an
- * answered card follows the turn that read the answer: the message's own, or
- * the running turn it was added to.
+ * Cards whose chat the current row-security context can see, each with its
+ * newest `answers`, or all of them. The state of an answered card follows the
+ * turn that read the answer: the message's own, or the running turn it was
+ * added to.
  */
 async function readCards(
   tx: Database,
   workspaceId: string,
-  which: { ids: readonly string[] } | { sessionId: string },
+  which: WhichCards,
+  answers: number | null = null,
 ): Promise<DecisionCardRow[]> {
   const rows = await rawRows<CardRecord>(
     tx,
@@ -141,8 +162,11 @@ async function readCards(
             'agentSessionId', given.agent_session_id, 'answer', given.answer,
             'choiceId', given.choice_id, 'said', given.said, 'createdAt', given.created_at)
             order by given.created_at, given.id), '[]'::jsonb)
-          from decision_card_answers given
-          where given.workspace_id = card.workspace_id and given.card_id = card.id) as answers
+          from (select * from decision_card_answers each
+            where each.workspace_id = card.workspace_id and each.card_id = card.id
+            order by each.created_at desc, each.id desc limit ${answers}::integer) given) as answers,
+        (select count(*)::integer from decision_card_answers each
+          where each.workspace_id = card.workspace_id and each.card_id = card.id) as answers_total
       from decision_cards card
       join sessions session
         on session.workspace_id = card.workspace_id and session.id = card.session_id
@@ -159,7 +183,14 @@ async function readCards(
           "ids" in which
             ? anyOf(sql`card.id`, which.ids, "uuid")
             : sql`card.session_id = ${which.sessionId}::uuid`
-        }`,
+        }
+        ${"key" in which ? sql`and card.card_key = ${which.key}` : sql``}
+      ${
+        "newest" in which
+          ? sql`order by card.state = 'waiting' desc, card.updated_at desc, card.id
+              limit ${which.newest}::integer`
+          : sql``
+      }`,
   );
   return rows.map(mapCard);
 }
@@ -186,14 +217,23 @@ export async function getDecisionCard(
   });
 }
 
-/** Which of these people can see a chat, and whether only its owner can. */
+/**
+ * Which of these people can see a chat, and whether only its owner can. Someone
+ * who left the workspace can't.
+ */
 export async function decisionCardChatAudience(
   db: Database,
-  input: { workspaceId: string; sessionId: string; subjectIds: readonly string[] },
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    subjectIds: readonly string[];
+  },
 ): Promise<{ private: boolean; canSee: Set<string> }> {
   const canSee = new Set<string>();
   let isPrivate = false;
   for (const subjectId of new Set(input.subjectIds)) {
+    if (await namedSubjectLeftWorkspace(db, { ...input, subjectId })) continue;
     const [chat] = await withWorkspaceSubjectRls(db, input.workspaceId, subjectId, (tx) =>
       tx
         .select({ visibility: sessions.visibility })
@@ -207,15 +247,44 @@ export async function decisionCardChatAudience(
   return { private: isPrivate, canSee };
 }
 
-/** Every card a chat posted, newest first. */
+/** The card a chat posted under this key; null when it has none. */
+export async function getSessionDecisionCard(
+  db: Database,
+  input: { workspaceId: string; sessionId: string; key: string },
+): Promise<DecisionCardRow | null> {
+  const [card] = await withWorkspaceRls(db, input.workspaceId, (tx) =>
+    readCards(tx, input.workspaceId, { sessionId: input.sessionId, key: input.key }),
+  );
+  return card ?? null;
+}
+
+/**
+ * A chat's cards, those that wait first and then the latest, up to `limit` and
+ * each with its newest `answers`; and how many cards it has.
+ */
 export async function listSessionDecisionCards(
   db: Database,
-  input: { workspaceId: string; sessionId: string },
-): Promise<DecisionCardRow[]> {
-  const cards = await withWorkspaceRls(db, input.workspaceId, (tx) =>
-    readCards(tx, input.workspaceId, { sessionId: input.sessionId }),
-  );
-  return cards.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  input: { workspaceId: string; sessionId: string; limit: number; answers: number },
+): Promise<{ cards: DecisionCardRow[]; total: number }> {
+  return await withWorkspaceRls(db, input.workspaceId, async (tx) => {
+    const cards = await readCards(
+      tx,
+      input.workspaceId,
+      { sessionId: input.sessionId, newest: input.limit },
+      input.answers,
+    );
+    if (cards.length < input.limit) return { cards, total: cards.length };
+    const [count] = await tx
+      .select({ total: sql<number>`count(*)::integer` })
+      .from(decisionCards)
+      .where(
+        and(
+          eq(decisionCards.workspaceId, input.workspaceId),
+          eq(decisionCards.sessionId, input.sessionId),
+        ),
+      );
+    return { cards, total: count?.total ?? cards.length };
+  });
 }
 
 export type DecisionCardPlaceRow = {
@@ -269,6 +338,8 @@ export async function readPlacedDecisionCards(
   db: Database,
   subjectId: string,
   places: readonly DecisionCardPlaceRow[],
+  /** Only each card's newest answers; all of them when omitted. */
+  answers: number | null = null,
 ): Promise<PlacedDecisionCardRow[]> {
   const byWorkspace = new Map<string, string[]>();
   for (const place of places) {
@@ -280,7 +351,7 @@ export async function readPlacedDecisionCards(
   const cards = new Map<string, DecisionCardRow>();
   for (const [workspaceId, ids] of byWorkspace) {
     const found = await withWorkspaceSubjectRls(db, workspaceId, subjectId, (tx) =>
-      readCards(tx, workspaceId, { ids }),
+      readCards(tx, workspaceId, { ids }, answers),
     );
     for (const card of found) cards.set(card.id, card);
   }
@@ -307,6 +378,105 @@ export async function listWorkspacesWithDecisionCards(
       );
     return rows.map((row) => row.id);
   });
+}
+
+/** A waiting card in someone's stack, without what it says. */
+export type DecisionStackEntry = DecisionCardPlaceRow & {
+  sessionId: string;
+  key: string;
+  /** Whether only its owner can see the card's chat. */
+  sessionPrivate: boolean;
+};
+
+/**
+ * The person's waiting cards from the top, as they themselves see them, and the
+ * ids of those they don't: the chat is no longer theirs to open, they left the
+ * workspace, or it turned cards off. Such a card keeps its place, but it counts
+ * for nothing.
+ */
+export async function readDecisionStack(
+  db: Database,
+  scope: StackScope,
+): Promise<{ entries: DecisionStackEntry[]; hidden: Set<string> }> {
+  const places = (await listDecisionCardPlaces(db, scope)).filter((place) => place.open);
+  const seen = new Map<string, Pick<DecisionStackEntry, "sessionId" | "key" | "sessionPrivate">>();
+  const on = new Set(
+    places.length === 0 ? [] : await listWorkspacesWithDecisionCards(db, scope.accountId),
+  );
+  for (const workspaceId of new Set(places.map((place) => place.workspaceId))) {
+    if (!on.has(workspaceId)) continue;
+    if (await namedSubjectLeftWorkspace(db, { ...scope, workspaceId })) continue;
+    const ids = places.flatMap((place) =>
+      place.workspaceId === workspaceId ? [place.cardId] : [],
+    );
+    const cards = await withWorkspaceSubjectRls(db, workspaceId, scope.subjectId, (tx) =>
+      tx
+        .select({
+          id: decisionCards.id,
+          sessionId: decisionCards.sessionId,
+          key: decisionCards.cardKey,
+          visibility: sessions.visibility,
+        })
+        .from(decisionCards)
+        .innerJoin(
+          sessions,
+          and(
+            eq(sessions.workspaceId, decisionCards.workspaceId),
+            eq(sessions.id, decisionCards.sessionId),
+          ),
+        )
+        .where(
+          and(
+            eq(decisionCards.workspaceId, workspaceId),
+            anyOf(decisionCards.id, ids),
+            isNull(sessions.archivedAt),
+            isNull(sessions.contentArchiveState),
+          ),
+        ),
+    );
+    for (const { id, visibility, ...card } of cards) {
+      seen.set(id, { ...card, sessionPrivate: visibility === "user_private" });
+    }
+  }
+  return {
+    entries: places.flatMap((place) => {
+      const card = seen.get(place.cardId);
+      return card ? [{ ...place, ...card }] : [];
+    }),
+    hidden: new Set(places.flatMap((place) => (seen.has(place.cardId) ? [] : [place.cardId]))),
+  };
+}
+
+/**
+ * Whether a queued phone alert about a card may still go out: the alert is
+ * there, and its person can still open the chat. Deleting a chat takes its
+ * alerts along, not what was queued from them.
+ */
+export async function decisionCardAlertStands(
+  db: Database,
+  input: { workspaceId: string; subjectId: string; cardId: string; alertKey: string },
+): Promise<boolean> {
+  const [alert] = await withWorkspaceSubjectRls(
+    db,
+    input.workspaceId,
+    input.subjectId,
+    (tx) =>
+      tx
+        .select({ accountId: decisionCardAlerts.accountId })
+        .from(decisionCardAlerts)
+        .where(
+          and(
+            eq(decisionCardAlerts.workspaceId, input.workspaceId),
+            eq(decisionCardAlerts.cardId, input.cardId),
+            eq(decisionCardAlerts.subjectId, input.subjectId),
+            eq(decisionCardAlerts.alertKey, input.alertKey),
+          ),
+        ),
+    undefined,
+    "none",
+  );
+  if (!alert) return false;
+  return !(await namedSubjectLeftWorkspace(db, { ...input, accountId: alert.accountId }));
 }
 
 export type DecisionCardKeeper = { workspaceId: string; sessionId: string };

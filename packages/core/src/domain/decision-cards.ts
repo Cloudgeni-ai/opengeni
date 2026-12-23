@@ -9,12 +9,15 @@ import {
 } from "@opengeni/contracts";
 import {
   type Database,
+  DecisionCardAnswerIdError,
   type DecisionCardAnswerRow,
   DecisionCardConflictError,
   DecisionCardNotFoundError,
+  type DecisionCardRow,
   type PlacedDecisionCardRow,
   getDecisionCard,
   readWorkspacePeople,
+  SessionCommandIdempotencyError,
   settleDecisionCardInTransaction,
   withWorkspaceSubjectRls,
 } from "@opengeni/db";
@@ -28,7 +31,7 @@ type Labels = ReadonlyMap<string, string>;
 /** The names of everyone who answered these cards, by subject. */
 export async function decisionCardLabels(
   db: Database,
-  cards: readonly PlacedDecisionCardRow[],
+  cards: readonly DecisionCardRow[],
 ): Promise<Labels> {
   const byWorkspace = new Map<string, Set<string>>();
   for (const card of cards) {
@@ -163,7 +166,8 @@ const theAnswer = (
 /**
  * Answer a card as the signed-in person. Sending the same answer id again
  * changes nothing; a card that someone answered, changed or withdrew
- * meanwhile throws {@link DecisionCardConflictError}.
+ * meanwhile throws {@link DecisionCardConflictError}, and an id that belongs
+ * to another answer {@link DecisionCardAnswerIdError}.
  */
 export async function answerDecisionCard(
   deps: AcceptSessionUserMessageDependencies,
@@ -210,19 +214,36 @@ export async function answerDecisionCard(
     });
   if (said === "") {
     // Read, with nothing to say: the agent isn't woken for it.
-    await withWorkspaceSubjectRls(deps.db, workspaceId, subjectId, (tx) => settle(tx, null));
+    try {
+      await withWorkspaceSubjectRls(deps.db, workspaceId, subjectId, (tx) => settle(tx, null));
+    } catch (error) {
+      if (!(error instanceof DecisionCardConflictError)) throw error;
+      // The same answer, sent twice at once: the other one got here first.
+      const now = await read();
+      if (theAnswer(now, request.answerId)?.subjectId !== subjectId) throw error;
+      return now;
+    }
     return await read();
   }
-  await acceptSessionUserMessage(deps, grant, workspaceId, card.sessionId, {
-    text: said,
-    modelContext: decisionCardAnswerContext(card, how),
-    clientEventId: `card-answer:${request.answerId}`,
-    // A working agent reads it at its next step; an idle one wakes.
-    delivery: "add_or_send",
-    timeZone: request.timeZone ?? null,
-    dictationRecordingIds: request.dictationRecordingIds ?? null,
-    authorization,
-    withAcceptedTurn: settle,
-  });
-  return await read();
+  try {
+    await acceptSessionUserMessage(deps, grant, workspaceId, card.sessionId, {
+      text: said,
+      modelContext: decisionCardAnswerContext(card, how),
+      clientEventId: `card-answer:${request.answerId}`,
+      // A working agent reads it at its next step; an idle one wakes.
+      delivery: "add_or_send",
+      timeZone: request.timeZone ?? null,
+      dictationRecordingIds: request.dictationRecordingIds ?? null,
+      authorization,
+      withAcceptedTurn: settle,
+    });
+  } catch (error) {
+    if (error instanceof SessionCommandIdempotencyError) throw new DecisionCardAnswerIdError();
+    throw error;
+  }
+  const settled = await read();
+  // The chat had a message with this id already, for another card or for an
+  // answer the person took back, so nothing was recorded here.
+  if (!theAnswer(settled, request.answerId)) throw new DecisionCardAnswerIdError();
+  return settled;
 }

@@ -7,7 +7,8 @@ import { DecisionCardPlaceError } from "./errors";
 // One person's stack spans the account's workspaces. Decisions come first,
 // then FYIs, each half in `place` order. Every change of the order holds the
 // person's stack lock, so two agents moving cards at once both land where they
-// asked, one after the other.
+// asked, one after the other. So does every other change of a place row, or a
+// change of several (an archived chat) could deadlock with a move.
 
 /** Where a card goes in its half of the stack. */
 export type DecisionCardPlacement = "top" | "bottom" | { before: string } | { after: string };
@@ -18,13 +19,20 @@ const GAP = 1 << 20;
 export type StackScope = { accountId: string; subjectId: string };
 
 /**
- * Hold one person's stack order until the transaction ends. Taken after any
- * session and card row lock, and for several people in subject order.
+ * Hold these people's stack order until the transaction ends. Taken after any
+ * session and card row lock, before any place row, and at most once per
+ * transaction: always in the same order, so two holders never wait in a ring.
  */
-export async function lockDecisionStack(tx: Database, scope: StackScope): Promise<void> {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`decision-stack:${scope.accountId}:${scope.subjectId}`}, 0))`,
-  );
+export async function lockDecisionStacks(
+  tx: Database,
+  accountId: string,
+  subjectIds: readonly string[],
+): Promise<void> {
+  for (const subjectId of [...new Set(subjectIds)].sort()) {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`decision-stack:${accountId}:${subjectId}`}, 0))`,
+    );
+  }
 }
 
 /** The person's open cards in one half of the stack, from the top. Requires the stack lock to act on. */
@@ -56,12 +64,19 @@ async function openPlaces(
 
 /**
  * The sort key that puts a card where asked, and whether it is then the first
- * card the person sees in its half. Requires the stack lock.
+ * card the person sees in its half: `hidden` cards, whose chat they can't open,
+ * don't count. Requires the stack lock.
  */
 export async function choosePlace(
   tx: Database,
   scope: StackScope,
-  input: { cardId: string; kind: DecisionCardKind; placement: DecisionCardPlacement; now: Date },
+  input: {
+    cardId: string;
+    kind: DecisionCardKind;
+    placement: DecisionCardPlacement;
+    hidden?: ReadonlySet<string> | undefined;
+    now: Date;
+  },
 ): Promise<{ place: number; first: boolean }> {
   const others = await openPlaces(tx, scope, input.kind, input.cardId);
   const index = ((): number => {
@@ -79,7 +94,11 @@ export async function choosePlace(
   })();
   const first = !others
     .slice(0, index)
-    .some((other) => other.awayUntil === null || other.awayUntil <= input.now);
+    .some(
+      (other) =>
+        !input.hidden?.has(other.cardId) &&
+        (other.awayUntil === null || other.awayUntil <= input.now),
+    );
   const above = others[index - 1]?.place;
   const below = others[index]?.place;
   if (above === undefined && below === undefined) return { place: 0, first };
@@ -87,8 +106,24 @@ export async function choosePlace(
   if (below === undefined) return { place: above + GAP, first };
   const middle = Math.floor((above + below) / 2);
   if (middle > above && middle < below) return { place: middle, first };
-  // No room left between these two: space the half out again.
+  // No room left between these two: space the half out again. A row that
+  // someone holds without the stack lock belongs to a chat being deleted;
+  // waiting for it could deadlock with that, and it needs no place.
+  const free = await tx
+    .select({ cardId: decisionCardPlaces.cardId })
+    .from(decisionCardPlaces)
+    .where(
+      and(
+        eq(decisionCardPlaces.accountId, scope.accountId),
+        eq(decisionCardPlaces.subjectId, scope.subjectId),
+        eq(decisionCardPlaces.open, true),
+        eq(decisionCardPlaces.kind, input.kind),
+      ),
+    )
+    .for("update", { skipLocked: true });
+  const movable = new Set(free.map((row) => row.cardId));
   for (const [position, other] of others.entries()) {
+    if (!movable.has(other.cardId)) continue;
     await tx
       .update(decisionCardPlaces)
       .set({ place: (position < index ? position : position + 1) * GAP })
