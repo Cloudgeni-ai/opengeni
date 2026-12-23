@@ -22,6 +22,7 @@ import {
   createDb,
   createEventSource,
   createFileUpload,
+  createRecording,
   createScheduledTask,
   createSession,
   createWorkspaceArtifact,
@@ -841,6 +842,16 @@ async function withAudiences(f: Fixture) {
       sourceExecutionGeneration: null,
       persistContent: async () => {},
     } as never);
+    await shared.admin`update workspace_artifacts set package_id = ${siteId}
+      where id = ${siteId}`;
+    await createRecording(client.db, {
+      ...scope,
+      subjectId: owner,
+      recordingId: crypto.randomUUID(),
+      title: `${name}_MEETING`,
+      visibility: isPrivate ? "private" : "workspace",
+      tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+    });
     return { sourceId: source.id, agentId: agent.id, taskId: task.id, siteId };
   };
   const theirs = await make("PRIVATE", true);
@@ -858,7 +869,9 @@ async function withAudiences(f: Fixture) {
       "/event-sources",
       "/published-artifacts",
       "/artifact-catalog?kind=site",
+      "/app-packages/status",
       `/sessions/${f.sessionId}`,
+      "/sessions",
     ]) {
       const { status, text } = await agent.request(path);
       expect([path, status, status === 200 ? "" : text]).toEqual([path, 200, ""]);
@@ -881,6 +894,7 @@ async function withAudiences(f: Fixture) {
       const source = await agent.tool("event_sources_list", { sourceId: things.sourceId });
       seen[`${whose} event types`] = String(!source.isError);
     }
+    note("meetings_search", (await agent.tool("meetings_search", {})).text);
     note("scheduled_tasks_list", (await agent.tool("scheduled_tasks_list", {})).text);
     const sources = JSON.parse((await agent.tool("event_sources_list", {})).text);
     note("event_sources_list", JSON.stringify(sources));
@@ -920,10 +934,21 @@ test.each(["suspend", "offboard"] as const)(
       expect(await things.read(agent)).toEqual({
         ...before,
         [`/sessions/${f.sessionId}`]: "SHARED",
+        "/sessions": "SHARED",
       });
     }
   },
 );
+
+test("removed from only the workspace, a chat names none of their Only me schedules it waits for", async () => {
+  const f = await fixture("the workspace");
+  const things = await withAudiences(f);
+  // Unlike the other two, this leaves their schedules active.
+  await shared.admin`delete from workspace_memberships
+    where workspace_id = ${f.workspaceId} and subject_id = ${f.person.subjectId}`;
+  const after = await things.read(f.agent);
+  expect([after[`/sessions/${f.sessionId}`], after["/sessions"]]).toEqual(["SHARED", "SHARED"]);
+});
 
 /** The chat becomes the person's own Only me chat. */
 const makeOnlyMe = async (f: Fixture) =>

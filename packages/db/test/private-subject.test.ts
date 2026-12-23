@@ -77,3 +77,9 @@ test("only a statement that resolved the person types its column", () => {
   expect(typed).toEqual(using(/\bprivateSubjectSql\(/));
   expect(typed.every((path) => path.startsWith("packages/db/src/"))).toBe(true);
 });
+
+test("no reader takes a viewer that carries only the raw id", () => {
+  // `SiteViewer` fits such a parameter, so the type check would not object.
+  const raw = /\bviewer\??: \{ subjectId: string \| null \}/;
+  expect(using(raw).filter((path) => path.startsWith("packages/db/src/"))).toEqual([]);
+});
