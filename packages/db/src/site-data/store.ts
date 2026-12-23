@@ -33,7 +33,7 @@ import {
   syncBadgeMatches,
 } from "./badges";
 import { normalizeSiteDataCollectionDefinition } from "./definitions";
-import { audienceLocked, databaseErrorCode, validationError } from "./errors";
+import { audienceLocked, databaseErrorCode, validationError, withUnstorableErrors } from "./errors";
 import {
   assertFilterValue,
   compileFilter,
@@ -602,13 +602,21 @@ export function createPostgresSiteDataStore(
     return reach === "all" || (reach === "own" && row.owner_principal === caller.principal);
   };
 
-  /** Turn a malformed cursor's value errors into validation, never a 500. */
-  const withCursorErrors = async <T>(hasCursor: boolean, run: () => Promise<T>): Promise<T> => {
+  /** Turn a malformed cursor's or filter's value errors into validation, never a 500. */
+  const withValueErrors = async <T>(
+    given: { cursor: boolean; filters: boolean },
+    run: () => Promise<T>,
+  ): Promise<T> => {
     try {
       return await run();
     } catch (error) {
-      if (hasCursor && databaseErrorCode(error).startsWith("22"))
-        throw validationError("Invalid cursor for this query");
+      if (databaseErrorCode(error).startsWith("22")) {
+        if (given.cursor) throw validationError("Invalid cursor for this query");
+        if (given.filters)
+          throw validationError(
+            "A filter value can't be compared: check for impossible dates, numbers out of range, and NUL or broken Unicode characters",
+          );
+      }
       throw error;
     }
   };
@@ -724,21 +732,22 @@ export function createPostgresSiteDataStore(
       if (caller.role !== "manager" || caller.framed)
         throw new SiteDataError("forbidden", "Only the app's managers can define collections");
       const definition = normalizeSiteDataCollectionDefinition(input);
-      return writing(caller, async (tx, changes) => {
-        // The usage lock, then the collection's row lock (as writes), so the
-        // audience kept or checked below is the current one.
-        const usage = await lockUsage(tx, caller);
-        const existing = await loadCollection(tx, caller, definition.name, true);
-        if (!existing) {
-          if (usage.collectionCount >= limits.maxCollectionsPerSite)
-            throw new SiteDataError(
-              "quota_exceeded",
-              `An app can have at most ${limits.maxCollectionsPerSite} collections`,
-              { quota: "collections", limit: limits.maxCollectionsPerSite },
-            );
-          const [row] = await rawRows<CollectionRow>(
-            tx,
-            sql`insert into site_data_collections
+      const run = () =>
+        writing(caller, async (tx, changes) => {
+          // The usage lock, then the collection's row lock (as writes), so the
+          // audience kept or checked below is the current one.
+          const usage = await lockUsage(tx, caller);
+          const existing = await loadCollection(tx, caller, definition.name, true);
+          if (!existing) {
+            if (usage.collectionCount >= limits.maxCollectionsPerSite)
+              throw new SiteDataError(
+                "quota_exceeded",
+                `An app can have at most ${limits.maxCollectionsPerSite} collections`,
+                { quota: "collections", limit: limits.maxCollectionsPerSite },
+              );
+            const [row] = await rawRows<CollectionRow>(
+              tx,
+              sql`insert into site_data_collections
                 (account_id, workspace_id, site_id, name, access_mode, private_records, guest_access,
                  audience, json_schema, indexed_fields, unique_fields, badge, created_by, updated_by)
               values (${caller.accountId}, ${caller.workspaceId}, ${caller.siteId}, ${definition.name},
@@ -750,38 +759,38 @@ export function createPostgresSiteDataStore(
                 ${definition.badge ? JSON.stringify(definition.badge) : null}::jsonb,
                 ${caller.actor}, ${caller.actor})
               returning *`,
-          );
-          await applyUsage(
+            );
+            await applyUsage(
+              tx,
+              caller,
+              { collections: 1 },
+              { changes, fact: { kind: "collection", collections: [definition.name] } },
+            );
+            if (definition.badge)
+              await hintBadgeChanges(tx, caller, { everyone: true, principals: new Set() });
+            return { collection: toCollection(row!), created: true };
+          }
+          if (
+            existing.recordCount > 0 &&
+            (existing.accessMode !== definition.accessMode ||
+              existing.privateRecords !== definition.privateRecords)
+          )
+            throw new SiteDataError(
+              "conflict",
+              "Change who can read and write a collection only while it is empty",
+              { reason: "access_mode_locked" },
+            );
+          // Widening is refused while it holds records: they may be data from
+          // the workspace's shared accounts. Writes take the same usage lock,
+          // so none lands between this check and the update; the row lock
+          // keeps a members audience set meanwhile by a sync's first run.
+          const audience = definition.audience ?? existing.audience;
+          if (existing.audience === "members" && audience !== "members" && existing.recordCount > 0)
+            throw audienceLocked(existing.name);
+          const badge = definition.badge === undefined ? existing.badge : definition.badge;
+          const [row] = await rawRows<CollectionRow>(
             tx,
-            caller,
-            { collections: 1 },
-            { changes, fact: { kind: "collection", collections: [definition.name] } },
-          );
-          if (definition.badge)
-            await hintBadgeChanges(tx, caller, { everyone: true, principals: new Set() });
-          return { collection: toCollection(row!), created: true };
-        }
-        if (
-          existing.recordCount > 0 &&
-          (existing.accessMode !== definition.accessMode ||
-            existing.privateRecords !== definition.privateRecords)
-        )
-          throw new SiteDataError(
-            "conflict",
-            "Change who can read and write a collection only while it is empty",
-            { reason: "access_mode_locked" },
-          );
-        // Widening is refused while it holds records: they may be data from
-        // the workspace's shared accounts. Writes take the same usage lock,
-        // so none lands between this check and the update; the row lock
-        // keeps a members audience set meanwhile by a sync's first run.
-        const audience = definition.audience ?? existing.audience;
-        if (existing.audience === "members" && audience !== "members" && existing.recordCount > 0)
-          throw audienceLocked(existing.name);
-        const badge = definition.badge === undefined ? existing.badge : definition.badge;
-        const [row] = await rawRows<CollectionRow>(
-          tx,
-          sql`update site_data_collections set
+            sql`update site_data_collections set
               access_mode = ${definition.accessMode},
               private_records = ${definition.privateRecords},
               guest_access = ${definition.guestAccess ?? existing.guestAccess},
@@ -794,45 +803,46 @@ export function createPostgresSiteDataStore(
               updated_at = now()
             where workspace_id = ${caller.workspaceId} and id = ${existing.id}
             returning *`,
-        );
-        const updated = toCollection(row!);
-        const valuesChanged =
-          JSON.stringify(existing.indexedFields) !== JSON.stringify(updated.indexedFields) ||
-          JSON.stringify(existing.uniqueFields) !== JSON.stringify(updated.uniqueFields);
-        if (valuesChanged && existing.recordCount > 0) {
-          // Re-derive every record's values in set-based statements.
-          await tx.execute(
-            sql`delete from site_data_record_values where workspace_id = ${caller.workspaceId} and collection_id = ${existing.id}`,
           );
-          const conflict = await syncValues(
+          const updated = toCollection(row!);
+          const valuesChanged =
+            JSON.stringify(existing.indexedFields) !== JSON.stringify(updated.indexedFields) ||
+            JSON.stringify(existing.uniqueFields) !== JSON.stringify(updated.uniqueFields);
+          if (valuesChanged && existing.recordCount > 0) {
+            // Re-derive every record's values in set-based statements.
+            await tx.execute(
+              sql`delete from site_data_record_values where workspace_id = ${caller.workspaceId} and collection_id = ${existing.id}`,
+            );
+            const conflict = await syncValues(
+              tx,
+              caller,
+              updated,
+              sql`r.workspace_id = ${caller.workspaceId} and r.collection_id = ${existing.id}`,
+            );
+            if (conflict)
+              throw uniqueConflict(conflict, "Existing records repeat %s, so it cannot be unique");
+          }
+          // A changed count rule recounts every record once, here; writes then
+          // keep the count current. Giving the same rule again changes nothing
+          // (remove it and give it again to recount). Access decides who reads
+          // which records, so it changes counts too, but only while empty.
+          const countChanged =
+            stableJson(existing.badge?.count ?? null) !== stableJson(updated.badge?.count ?? null);
+          if (countChanged) await syncBadgeMatches(tx, caller, updated, null);
+          if (
+            stableJson(existing.badge) !== stableJson(updated.badge) ||
+            (updated.badge && existing.accessMode !== updated.accessMode)
+          )
+            await hintBadgeChanges(tx, caller, { everyone: true, principals: new Set() });
+          await applyUsage(
             tx,
             caller,
-            updated,
-            sql`r.workspace_id = ${caller.workspaceId} and r.collection_id = ${existing.id}`,
+            {},
+            { changes, fact: { kind: "collection", collections: [definition.name] } },
           );
-          if (conflict)
-            throw uniqueConflict(conflict, "Existing records repeat %s, so it cannot be unique");
-        }
-        // A changed count rule recounts every record once, here; writes then
-        // keep the count current. Giving the same rule again changes nothing
-        // (remove it and give it again to recount). Access decides who reads
-        // which records, so it changes counts too, but only while empty.
-        const countChanged =
-          stableJson(existing.badge?.count ?? null) !== stableJson(updated.badge?.count ?? null);
-        if (countChanged) await syncBadgeMatches(tx, caller, updated, null);
-        if (
-          stableJson(existing.badge) !== stableJson(updated.badge) ||
-          (updated.badge && existing.accessMode !== updated.accessMode)
-        )
-          await hintBadgeChanges(tx, caller, { everyone: true, principals: new Set() });
-        await applyUsage(
-          tx,
-          caller,
-          {},
-          { changes, fact: { kind: "collection", collections: [definition.name] } },
-        );
-        return { collection: updated, created: false };
-      });
+          return { collection: updated, created: false };
+        });
+      return withUnstorableErrors([definition], run);
     },
 
     async setCollectionAudience(caller, name, audience) {
@@ -1020,14 +1030,16 @@ export function createPostgresSiteDataStore(
               sql`, `,
             )})`
           : sql`'[]'::jsonb`;
-        const rows = await withCursorErrors(Boolean(query.cursor), () =>
-          rawRows<RecordRow>(
-            tx,
-            sql`select r.*, ${cursorValues} as cursor_values from site_data_records r
+        const rows = await withValueErrors(
+          { cursor: Boolean(query.cursor), filters: where.length > 0 },
+          () =>
+            rawRows<RecordRow>(
+              tx,
+              sql`select r.*, ${cursorValues} as cursor_values from site_data_records r
               where ${filtered} ${paging.length ? sql`and ${paging[0]}` : sql``}
               order by ${order}
               limit ${limit + 1}`,
-          ),
+            ),
         );
         const page = rows.slice(0, limit);
         const last = page.at(-1);
@@ -1042,9 +1054,11 @@ export function createPostgresSiteDataStore(
           // An unfiltered count of everything readable uses the maintained counter.
           if (where.length === 0 && !own) result.count = collection.recordCount;
           else {
-            const [counted] = await rawRows<{ count: string | number }>(
-              tx,
-              sql`select count(*) as count from site_data_records r where ${filtered}`,
+            const [counted] = await withValueErrors({ cursor: false, filters: true }, () =>
+              rawRows<{ count: string | number }>(
+                tx,
+                sql`select count(*) as count from site_data_records r where ${filtered}`,
+              ),
             );
             result.count = num(counted?.count);
           }
@@ -1054,11 +1068,13 @@ export function createPostgresSiteDataStore(
     },
 
     async get(caller, name, ref) {
-      return scoped(caller, async (tx) => {
-        const collection = await requireCollection(tx, caller, name);
-        const row = await findRecord(tx, caller, collection, ref, false);
-        return row && readable(caller, collection, row) ? toRecord(row) : null;
-      });
+      const run = () =>
+        scoped(caller, async (tx) => {
+          const collection = await requireCollection(tx, caller, name);
+          const row = await findRecord(tx, caller, collection, ref, false);
+          return row && readable(caller, collection, row) ? toRecord(row) : null;
+        });
+      return withUnstorableErrors([ref], run);
     },
 
     async write(caller, ops, options) {
@@ -1066,499 +1082,514 @@ export function createPostgresSiteDataStore(
         throw validationError("Give at least one operation");
       if (ops.length > SITE_DATA_MAX_BATCH)
         throw validationError(`A batch has at most ${SITE_DATA_MAX_BATCH} operations`);
-      return writing(caller, async (tx, changes) => {
-        const usage = await lockUsage(tx, caller);
-        await assertWritableSite(tx, caller);
-        // What this transaction changes, for the change outbox.
-        const changedCollections = new Set<string>();
-        const opCounts: Record<string, number> = {};
-        // Distinct ids; one past the cap is kept so the row says it is truncated.
-        const changedIdSet = new Set<string>();
-        // Per-record changes, for App change events (app.record.*).
-        const appChanges: AppRecordChange[] = [];
-        // Collections with a badge rule whose records this write changed: the
-        // records whose match must be recomputed (a delete's goes with it),
-        // their owners, and whether any was deleted. Rewriting the same data
-        // (a sync's refresh) changes no badge.
-        const badgeTouched = new Map<
-          string,
-          {
-            collection: SiteDataCollection;
-            ids: Set<string>;
-            owners: Set<string>;
-            deleted: boolean;
-          }
-        >();
-        const changed = (
-          collection: SiteDataCollection,
-          op: string,
-          id: string,
-          app?: { change: AppRecordChange["change"]; record: SiteDataRecord },
-        ) => {
-          changedCollections.add(collection.name);
-          opCounts[op] = (opCounts[op] ?? 0) + 1;
-          if (changedIdSet.size <= SITE_DATA_CHANGE_RECORD_IDS) changedIdSet.add(id);
-          if (collection.badge && app) {
-            let touched = badgeTouched.get(collection.id);
-            if (!touched) {
-              touched = { collection, ids: new Set(), owners: new Set(), deleted: false };
-              badgeTouched.set(collection.id, touched);
+      const run = () =>
+        writing(caller, async (tx, changes) => {
+          const usage = await lockUsage(tx, caller);
+          await assertWritableSite(tx, caller);
+          // What this transaction changes, for the change outbox.
+          const changedCollections = new Set<string>();
+          const opCounts: Record<string, number> = {};
+          // Distinct ids; one past the cap is kept so the row says it is truncated.
+          const changedIdSet = new Set<string>();
+          // Per-record changes, for App change events (app.record.*).
+          const appChanges: AppRecordChange[] = [];
+          // Collections with a badge rule whose records this write changed: the
+          // records whose match must be recomputed (a delete's goes with it),
+          // their owners, and whether any was deleted. Rewriting the same data
+          // (a sync's refresh) changes no badge.
+          const badgeTouched = new Map<
+            string,
+            {
+              collection: SiteDataCollection;
+              ids: Set<string>;
+              owners: Set<string>;
+              deleted: boolean;
             }
-            touched.owners.add(app.record.owner);
-            if (op === "delete") touched.deleted = true;
-            else touched.ids.add(id);
-          }
-          if (app)
-            appChanges.push({
-              change: app.change,
-              collection: {
-                name: collection.name,
-                accessMode: collection.accessMode,
-                privateRecords: collection.privateRecords,
-              },
-              record: {
-                id: app.record.id,
-                key: app.record.key,
-                owner: app.record.owner,
-                version: app.record.version,
-                data: app.record.data,
-              },
-            });
-        };
-        const collections = new Map<string, SiteDataCollection>();
-        const collectionFor = async (name: string) => {
-          const cached = collections.get(name);
-          if (cached) return cached;
-          const loaded = await requireCollection(tx, caller, name);
-          // Checked under the usage lock, so a definition can't widen it meanwhile.
-          if (caller.sharedAccount === true && loaded.audience !== "members")
-            throw new SiteDataError(
-              "forbidden",
-              `${name} isn't for workspace members only, so data from the workspace's shared accounts can't be stored in it. Set its audience to members with app_data_set_audience, then try again.`,
-              { reason: "audience_too_broad", collection: name },
-            );
-          collections.set(name, loaded);
-          return loaded;
-        };
-        const summary: SiteDataWriteSummary = {
-          operations: ops.length,
-          bytesWritten: 0,
-          recordDelta: 0,
-          byteDelta: 0,
-        };
-        const perCollection = new Map<string, { records: number; bytes: number }>();
-        const account = (collection: SiteDataCollection, records: number, bytes: number) => {
-          const current = perCollection.get(collection.id) ?? { records: 0, bytes: 0 };
-          current.records += records;
-          current.bytes += bytes;
-          perCollection.set(collection.id, current);
-          summary.recordDelta += records;
-          summary.byteDelta += bytes;
-        };
-        const results: SiteDataWriteResultItem[] = [];
+          >();
+          const changed = (
+            collection: SiteDataCollection,
+            op: string,
+            id: string,
+            app?: { change: AppRecordChange["change"]; record: SiteDataRecord },
+          ) => {
+            changedCollections.add(collection.name);
+            opCounts[op] = (opCounts[op] ?? 0) + 1;
+            if (changedIdSet.size <= SITE_DATA_CHANGE_RECORD_IDS) changedIdSet.add(id);
+            if (collection.badge && app) {
+              let touched = badgeTouched.get(collection.id);
+              if (!touched) {
+                touched = { collection, ids: new Set(), owners: new Set(), deleted: false };
+                badgeTouched.set(collection.id, touched);
+              }
+              touched.owners.add(app.record.owner);
+              if (op === "delete") touched.deleted = true;
+              else touched.ids.add(id);
+            }
+            if (app)
+              appChanges.push({
+                change: app.change,
+                collection: {
+                  name: collection.name,
+                  accessMode: collection.accessMode,
+                  privateRecords: collection.privateRecords,
+                },
+                record: {
+                  id: app.record.id,
+                  key: app.record.key,
+                  owner: app.record.owner,
+                  version: app.record.version,
+                  data: app.record.data,
+                },
+              });
+          };
+          const collections = new Map<string, SiteDataCollection>();
+          const collectionFor = async (name: string) => {
+            const cached = collections.get(name);
+            if (cached) return cached;
+            const loaded = await requireCollection(tx, caller, name);
+            // Checked under the usage lock, so a definition can't widen it meanwhile.
+            if (caller.sharedAccount === true && loaded.audience !== "members")
+              throw new SiteDataError(
+                "forbidden",
+                `${name} isn't for workspace members only, so data from the workspace's shared accounts can't be stored in it. Set its audience to members with app_data_set_audience, then try again.`,
+                { reason: "audience_too_broad", collection: name },
+              );
+            collections.set(name, loaded);
+            return loaded;
+          };
+          const summary: SiteDataWriteSummary = {
+            operations: ops.length,
+            bytesWritten: 0,
+            recordDelta: 0,
+            byteDelta: 0,
+          };
+          const perCollection = new Map<string, { records: number; bytes: number }>();
+          const account = (collection: SiteDataCollection, records: number, bytes: number) => {
+            const current = perCollection.get(collection.id) ?? { records: 0, bytes: 0 };
+            current.records += records;
+            current.bytes += bytes;
+            perCollection.set(collection.id, current);
+            summary.recordDelta += records;
+            summary.byteDelta += bytes;
+          };
+          const results: SiteDataWriteResultItem[] = [];
 
-        const prepare = (collection: SiteDataCollection, data: unknown, index: number) => {
-          if (!isPlainJsonObject(data))
-            throw validationError("Record data must be a JSON object", { index });
-          const size = recordBytes(data);
-          if (size > options.limits.maxRecordBytes)
-            throw new SiteDataError(
-              "quota_exceeded",
-              `A record can be at most ${Math.floor(options.limits.maxRecordBytes / 1024)} KB`,
-              { quota: "record_bytes", limit: options.limits.maxRecordBytes, index },
+          const prepare = (collection: SiteDataCollection, data: unknown, index: number) => {
+            if (!isPlainJsonObject(data))
+              throw validationError("Record data must be a JSON object", { index });
+            const size = recordBytes(data);
+            if (size > options.limits.maxRecordBytes)
+              throw new SiteDataError(
+                "quota_exceeded",
+                `A record can be at most ${Math.floor(options.limits.maxRecordBytes / 1024)} KB`,
+                { quota: "record_bytes", limit: options.limits.maxRecordBytes, index },
+              );
+            if (collection.jsonSchema && options.validate) {
+              const problem = options.validate(collection.jsonSchema, data);
+              if (problem)
+                throw validationError(`Record does not match the collection schema: ${problem}`, {
+                  index,
+                });
+            }
+            return size;
+          };
+          const storeValues = async (
+            collection: SiteDataCollection,
+            recordId: string,
+            replacing: boolean,
+            index: number,
+          ) => {
+            if (collection.uniqueFields.length === 0 && collection.indexedFields.length === 0)
+              return;
+            if (replacing) await deleteValues(tx, caller, recordId);
+            const conflict = await syncValues(
+              tx,
+              caller,
+              collection,
+              sql`r.workspace_id = ${caller.workspaceId} and r.id = ${recordId}`,
             );
-          if (collection.jsonSchema && options.validate) {
-            const problem = options.validate(collection.jsonSchema, data);
-            if (problem)
-              throw validationError(`Record does not match the collection schema: ${problem}`, {
-                index,
-              });
-          }
-          return size;
-        };
-        const storeValues = async (
-          collection: SiteDataCollection,
-          recordId: string,
-          replacing: boolean,
-          index: number,
-        ) => {
-          if (collection.uniqueFields.length === 0 && collection.indexedFields.length === 0) return;
-          if (replacing) await deleteValues(tx, caller, recordId);
-          const conflict = await syncValues(
-            tx,
-            caller,
-            collection,
-            sql`r.workspace_id = ${caller.workspaceId} and r.id = ${recordId}`,
-          );
-          if (conflict)
-            throw uniqueConflict(conflict, "Another record already has this %s", { index });
-        };
-        const insertRecord = async (
-          collection: SiteDataCollection,
-          key: string | null,
-          data: Record<string, unknown>,
-          index: number,
-        ) => {
-          if (!mayCreate(caller, collection))
-            throw new SiteDataError(
-              "forbidden",
-              `Only the app's managers can add to ${collection.name}`,
-              { index },
-            );
-          const size = prepare(collection, data, index);
-          const keyScope = siteDataScopedPerViewer(collection.accessMode) ? caller.principal : "";
-          if (key !== null) {
-            const existing = await findRecord(tx, caller, collection, { key }, false);
-            if (existing)
-              throw new SiteDataError("conflict", `A record with key ${key} already exists`, {
-                reason: "key_exists",
-                index,
-              });
-          }
-          const [row] = await rawRows<RecordRow>(
-            tx,
-            sql`insert into site_data_records
+            if (conflict)
+              throw uniqueConflict(conflict, "Another record already has this %s", { index });
+          };
+          const insertRecord = async (
+            collection: SiteDataCollection,
+            key: string | null,
+            data: Record<string, unknown>,
+            index: number,
+          ) => {
+            if (!mayCreate(caller, collection))
+              throw new SiteDataError(
+                "forbidden",
+                `Only the app's managers can add to ${collection.name}`,
+                { index },
+              );
+            const size = prepare(collection, data, index);
+            const keyScope = siteDataScopedPerViewer(collection.accessMode) ? caller.principal : "";
+            if (key !== null) {
+              const existing = await findRecord(tx, caller, collection, { key }, false);
+              if (existing)
+                throw new SiteDataError("conflict", `A record with key ${key} already exists`, {
+                  reason: "key_exists",
+                  index,
+                });
+            }
+            const [row] = await rawRows<RecordRow>(
+              tx,
+              sql`insert into site_data_records
                 (account_id, workspace_id, site_id, collection_id, key_scope, record_key, data,
                  owner_principal, created_by, updated_by, size_bytes)
               values (${caller.accountId}, ${caller.workspaceId}, ${caller.siteId}, ${collection.id},
                 ${keyScope}, ${key}, ${JSON.stringify(data)}::jsonb, ${caller.principal},
                 ${caller.actor}, ${caller.actor}, ${size})
               returning *`,
-          );
-          await storeValues(collection, row!.id, false, index);
-          summary.bytesWritten += size;
-          account(collection, 1, siteDataChargedBytes(size));
-          return toRecord(row!);
-        };
-        const targetFor = async (
-          collection: SiteDataCollection,
-          ref: SiteDataRecordRef,
-          index: number,
-        ) => {
-          const row = await findRecord(tx, caller, collection, ref, true);
-          if (!row || !readable(caller, collection, row)) return null;
-          const modify = modifyReach(caller, collection);
-          if (modify === "none" || (modify === "own" && row.owner_principal !== caller.principal))
-            throw new SiteDataError(
-              "forbidden",
-              `You cannot change records in ${collection.name}`,
-              {
-                index,
-              },
             );
-          return row;
-        };
-        const checkVersion = (
-          row: RecordRow | null,
-          expected: number | undefined,
-          index: number,
-        ) => {
-          if (expected === undefined) return;
-          if (!Number.isInteger(expected) || expected < 0)
-            throw validationError("expectedVersion must be a non-negative integer", { index });
-          const actual = row?.version ?? 0;
-          if (actual !== expected)
-            throw new SiteDataError(
-              "conflict",
-              expected === 0 ? "The record already exists" : "The record changed since you read it",
-              { reason: "version", expectedVersion: expected, currentVersion: actual, index },
-            );
-        };
-        const replaceRecord = async (
-          collection: SiteDataCollection,
-          row: RecordRow,
-          data: Record<string, unknown>,
-          index: number,
-        ) => {
-          const size = prepare(collection, data, index);
-          const [updated] = await rawRows<RecordRow>(
-            tx,
-            sql`update site_data_records set data = ${JSON.stringify(data)}::jsonb,
+            await storeValues(collection, row!.id, false, index);
+            summary.bytesWritten += size;
+            account(collection, 1, siteDataChargedBytes(size));
+            return toRecord(row!);
+          };
+          const targetFor = async (
+            collection: SiteDataCollection,
+            ref: SiteDataRecordRef,
+            index: number,
+          ) => {
+            const row = await findRecord(tx, caller, collection, ref, true);
+            if (!row || !readable(caller, collection, row)) return null;
+            const modify = modifyReach(caller, collection);
+            if (modify === "none" || (modify === "own" && row.owner_principal !== caller.principal))
+              throw new SiteDataError(
+                "forbidden",
+                `You cannot change records in ${collection.name}`,
+                {
+                  index,
+                },
+              );
+            return row;
+          };
+          const checkVersion = (
+            row: RecordRow | null,
+            expected: number | undefined,
+            index: number,
+          ) => {
+            if (expected === undefined) return;
+            if (!Number.isInteger(expected) || expected < 0)
+              throw validationError("expectedVersion must be a non-negative integer", { index });
+            const actual = row?.version ?? 0;
+            if (actual !== expected)
+              throw new SiteDataError(
+                "conflict",
+                expected === 0
+                  ? "The record already exists"
+                  : "The record changed since you read it",
+                { reason: "version", expectedVersion: expected, currentVersion: actual, index },
+              );
+          };
+          const replaceRecord = async (
+            collection: SiteDataCollection,
+            row: RecordRow,
+            data: Record<string, unknown>,
+            index: number,
+          ) => {
+            const size = prepare(collection, data, index);
+            const [updated] = await rawRows<RecordRow>(
+              tx,
+              sql`update site_data_records set data = ${JSON.stringify(data)}::jsonb,
                 size_bytes = ${size}, version = version + 1, updated_by = ${caller.actor}, updated_at = now()
               where workspace_id = ${caller.workspaceId} and id = ${row.id}
               returning *`,
-          );
-          await storeValues(collection, row.id, true, index);
-          summary.bytesWritten += size;
-          account(collection, 0, size - row.size_bytes);
-          return toRecord(updated!);
-        };
-        const idempotencyKeyOf = (key: unknown, index: number): string | null => {
-          if (key === undefined || key === null) return null;
-          if (typeof key !== "string" || key.length === 0 || key.length > SITE_DATA_MAX_KEY_LENGTH)
-            throw validationError(
-              `Idempotency keys are 1 to ${SITE_DATA_MAX_KEY_LENGTH} characters`,
-              { index },
             );
-          return key;
-        };
-        let prunedKeys = false;
-        /** The record an earlier insert with this idempotency key created, if it still exists. */
-        const keyedInsert = async (collection: SiteDataCollection, key: string) => {
-          if (!prunedKeys) {
-            prunedKeys = true;
-            await tx.execute(
-              sql`delete from site_data_insert_keys
+            await storeValues(collection, row.id, true, index);
+            summary.bytesWritten += size;
+            account(collection, 0, size - row.size_bytes);
+            return toRecord(updated!);
+          };
+          const idempotencyKeyOf = (key: unknown, index: number): string | null => {
+            if (key === undefined || key === null) return null;
+            if (
+              typeof key !== "string" ||
+              key.length === 0 ||
+              key.length > SITE_DATA_MAX_KEY_LENGTH
+            )
+              throw validationError(
+                `Idempotency keys are 1 to ${SITE_DATA_MAX_KEY_LENGTH} characters`,
+                { index },
+              );
+            return key;
+          };
+          let prunedKeys = false;
+          /** The record an earlier insert with this idempotency key created, if it still exists. */
+          const keyedInsert = async (collection: SiteDataCollection, key: string) => {
+            if (!prunedKeys) {
+              prunedKeys = true;
+              await tx.execute(
+                sql`delete from site_data_insert_keys
                 where workspace_id = ${caller.workspaceId} and site_id = ${caller.siteId}
                   and created_at < now() - interval '1 day'`,
-            );
-          }
-          const [row] = await rawRows<RecordRow>(
-            tx,
-            sql`select r.* from site_data_insert_keys k
+              );
+            }
+            const [row] = await rawRows<RecordRow>(
+              tx,
+              sql`select r.* from site_data_insert_keys k
               join site_data_records r on r.workspace_id = k.workspace_id and r.id = k.record_id
               where k.workspace_id = ${caller.workspaceId} and k.collection_id = ${collection.id}
                 and k.principal = ${caller.principal} and k.idempotency_key = ${key}`,
-          );
-          return row ? toRecord(row) : null;
-        };
-        const keyOf = (key: unknown, index: number): string | null => {
-          if (key === undefined || key === null) return null;
-          if (typeof key !== "string" || key.length === 0 || key.length > SITE_DATA_MAX_KEY_LENGTH)
-            throw validationError(`Record keys are 1 to ${SITE_DATA_MAX_KEY_LENGTH} characters`, {
-              index,
-            });
-          return key;
-        };
-        const refOf = (op: SiteDataRecordRef, index: number): SiteDataRecordRef => {
-          if (op.id !== undefined) return { id: op.id };
-          if (op.key !== undefined) return { key: keyOf(op.key, index)! };
-          throw validationError("Give a record id or key", { index });
-        };
+            );
+            return row ? toRecord(row) : null;
+          };
+          const keyOf = (key: unknown, index: number): string | null => {
+            if (key === undefined || key === null) return null;
+            if (
+              typeof key !== "string" ||
+              key.length === 0 ||
+              key.length > SITE_DATA_MAX_KEY_LENGTH
+            )
+              throw validationError(`Record keys are 1 to ${SITE_DATA_MAX_KEY_LENGTH} characters`, {
+                index,
+              });
+            return key;
+          };
+          const refOf = (op: SiteDataRecordRef, index: number): SiteDataRecordRef => {
+            if (op.id !== undefined) return { id: op.id };
+            if (op.key !== undefined) return { key: keyOf(op.key, index)! };
+            throw validationError("Give a record id or key", { index });
+          };
 
-        for (const [index, op] of ops.entries()) {
-          if (!op || typeof op !== "object") throw validationError("Invalid operation", { index });
-          const collection = await collectionFor(op.collection);
-          switch (op.op) {
-            case "insert": {
-              const idempotencyKey = idempotencyKeyOf(op.idempotencyKey, index);
-              if (idempotencyKey !== null) {
-                const original = await keyedInsert(collection, idempotencyKey);
-                if (original) {
-                  results.push({ op: "insert", record: original, replayed: true });
-                  break;
+          for (const [index, op] of ops.entries()) {
+            if (!op || typeof op !== "object")
+              throw validationError("Invalid operation", { index });
+            const collection = await collectionFor(op.collection);
+            switch (op.op) {
+              case "insert": {
+                const idempotencyKey = idempotencyKeyOf(op.idempotencyKey, index);
+                if (idempotencyKey !== null) {
+                  const original = await keyedInsert(collection, idempotencyKey);
+                  if (original) {
+                    results.push({ op: "insert", record: original, replayed: true });
+                    break;
+                  }
                 }
-              }
-              const record = await insertRecord(collection, keyOf(op.key, index), op.data, index);
-              if (idempotencyKey !== null)
-                await tx.execute(
-                  sql`insert into site_data_insert_keys
+                const record = await insertRecord(collection, keyOf(op.key, index), op.data, index);
+                if (idempotencyKey !== null)
+                  await tx.execute(
+                    sql`insert into site_data_insert_keys
                       (account_id, workspace_id, site_id, collection_id, principal, idempotency_key,
                        record_id)
                     values (${caller.accountId}, ${caller.workspaceId}, ${caller.siteId},
                       ${collection.id}, ${caller.principal}, ${idempotencyKey}, ${record.id})`,
-                );
-              changed(collection, "insert", record.id, { change: "added", record });
-              results.push({ op: "insert", record });
-              break;
-            }
-            case "put": {
-              const key = keyOf(op.key, index);
-              if (key === null) throw validationError("put needs a key", { index });
-              const row = await findRecord(tx, caller, collection, { key }, true);
-              const visible = row && readable(caller, collection, row) ? row : null;
-              if (row && !visible)
-                throw new SiteDataError("conflict", `A record with key ${key} already exists`, {
-                  reason: "key_exists",
-                  index,
-                });
-              checkVersion(visible, op.expectedVersion, index);
-              const record = visible
-                ? await replaceRecord(
-                    collection,
-                    (await targetFor(collection, { id: visible.id }, index))!,
-                    op.data,
+                  );
+                changed(collection, "insert", record.id, { change: "added", record });
+                results.push({ op: "insert", record });
+                break;
+              }
+              case "put": {
+                const key = keyOf(op.key, index);
+                if (key === null) throw validationError("put needs a key", { index });
+                const row = await findRecord(tx, caller, collection, { key }, true);
+                const visible = row && readable(caller, collection, row) ? row : null;
+                if (row && !visible)
+                  throw new SiteDataError("conflict", `A record with key ${key} already exists`, {
+                    reason: "key_exists",
                     index,
-                  )
-                : await insertRecord(collection, key, op.data, index);
-              changed(
-                collection,
-                "put",
-                record.id,
-                // Putting the same data again (a sync's refresh) is no App event.
-                visible && sameJson(visible.data, record.data)
-                  ? undefined
-                  : { change: visible ? "changed" : "added", record },
-              );
-              results.push({ op: "put", record });
-              break;
-            }
-            case "patch": {
-              const row = await targetFor(collection, refOf(op, index), index);
-              if (!row) throw new SiteDataError("not_found", "Record not found", { index });
-              checkVersion(row, op.expectedVersion, index);
-              if (!isPlainJsonObject(op.data))
-                throw validationError("Patch data must be a JSON object", { index });
-              const record = await replaceRecord(
-                collection,
-                row,
-                { ...row.data, ...op.data },
-                index,
-              );
-              changed(
-                collection,
-                "patch",
-                record.id,
-                sameJson(row.data, record.data) ? undefined : { change: "changed", record },
-              );
-              results.push({ op: "patch", record });
-              break;
-            }
-            case "delete": {
-              const row = await targetFor(collection, refOf(op, index), index);
-              if (!row) throw new SiteDataError("not_found", "Record not found", { index });
-              checkVersion(row, op.expectedVersion, index);
-              await tx.execute(
-                sql`delete from site_data_records where workspace_id = ${caller.workspaceId} and id = ${row.id}`,
-              );
-              account(collection, -1, -siteDataChargedBytes(row.size_bytes));
-              changed(collection, "delete", row.id, { change: "removed", record: toRecord(row) });
-              results.push({ op: "delete", deleted: { id: row.id } });
-              break;
-            }
-            case "increment": {
-              const segments = parseSiteDataPath(op.field);
-              if (!segments) throw validationError(`Invalid field: ${String(op.field)}`, { index });
-              const by = op.by ?? 1;
-              if (typeof by !== "number" || !Number.isFinite(by))
-                throw validationError("increment needs a finite number", { index });
-              const ref = refOf(op, index);
-              const row = await targetFor(collection, ref, index);
-              if (!row) {
-                if (ref.key === undefined)
-                  throw new SiteDataError("not_found", "Record not found", { index });
-                const record = await insertRecord(
+                  });
+                checkVersion(visible, op.expectedVersion, index);
+                const record = visible
+                  ? await replaceRecord(
+                      collection,
+                      (await targetFor(collection, { id: visible.id }, index))!,
+                      op.data,
+                      index,
+                    )
+                  : await insertRecord(collection, key, op.data, index);
+                changed(
                   collection,
-                  ref.key,
-                  writeSiteDataPath({}, segments, by),
+                  "put",
+                  record.id,
+                  // Putting the same data again (a sync's refresh) is no App event.
+                  visible && sameJson(visible.data, record.data)
+                    ? undefined
+                    : { change: visible ? "changed" : "added", record },
+                );
+                results.push({ op: "put", record });
+                break;
+              }
+              case "patch": {
+                const row = await targetFor(collection, refOf(op, index), index);
+                if (!row) throw new SiteDataError("not_found", "Record not found", { index });
+                checkVersion(row, op.expectedVersion, index);
+                if (!isPlainJsonObject(op.data))
+                  throw validationError("Patch data must be a JSON object", { index });
+                const record = await replaceRecord(
+                  collection,
+                  row,
+                  { ...row.data, ...op.data },
                   index,
                 );
-                changed(collection, "increment", record.id, { change: "added", record });
+                changed(
+                  collection,
+                  "patch",
+                  record.id,
+                  sameJson(row.data, record.data) ? undefined : { change: "changed", record },
+                );
+                results.push({ op: "patch", record });
+                break;
+              }
+              case "delete": {
+                const row = await targetFor(collection, refOf(op, index), index);
+                if (!row) throw new SiteDataError("not_found", "Record not found", { index });
+                checkVersion(row, op.expectedVersion, index);
+                await tx.execute(
+                  sql`delete from site_data_records where workspace_id = ${caller.workspaceId} and id = ${row.id}`,
+                );
+                account(collection, -1, -siteDataChargedBytes(row.size_bytes));
+                changed(collection, "delete", row.id, { change: "removed", record: toRecord(row) });
+                results.push({ op: "delete", deleted: { id: row.id } });
+                break;
+              }
+              case "increment": {
+                const segments = parseSiteDataPath(op.field);
+                if (!segments)
+                  throw validationError(`Invalid field: ${String(op.field)}`, { index });
+                const by = op.by ?? 1;
+                if (typeof by !== "number" || !Number.isFinite(by))
+                  throw validationError("increment needs a finite number", { index });
+                const ref = refOf(op, index);
+                const row = await targetFor(collection, ref, index);
+                if (!row) {
+                  if (ref.key === undefined)
+                    throw new SiteDataError("not_found", "Record not found", { index });
+                  const record = await insertRecord(
+                    collection,
+                    ref.key,
+                    writeSiteDataPath({}, segments, by),
+                    index,
+                  );
+                  changed(collection, "increment", record.id, { change: "added", record });
+                  results.push({ op: "increment", record });
+                  break;
+                }
+                const current = readSiteDataPath(row.data, segments);
+                if (current !== undefined && current !== null && typeof current !== "number")
+                  throw validationError(`${op.field} is not a number`, { index });
+                const record = await replaceRecord(
+                  collection,
+                  row,
+                  writeSiteDataPath(row.data, segments, (current ?? 0) + by),
+                  index,
+                );
+                changed(collection, "increment", record.id, { change: "changed", record });
                 results.push({ op: "increment", record });
                 break;
               }
-              const current = readSiteDataPath(row.data, segments);
-              if (current !== undefined && current !== null && typeof current !== "number")
-                throw validationError(`${op.field} is not a number`, { index });
-              const record = await replaceRecord(
-                collection,
-                row,
-                writeSiteDataPath(row.data, segments, (current ?? 0) + by),
-                index,
-              );
-              changed(collection, "increment", record.id, { change: "changed", record });
-              results.push({ op: "increment", record });
-              break;
+              default:
+                throw validationError(`Unknown operation: ${String((op as { op?: unknown }).op)}`, {
+                  index,
+                });
             }
-            default:
-              throw validationError(`Unknown operation: ${String((op as { op?: unknown }).op)}`, {
-                index,
-              });
           }
-        }
-        for (const collection of collections.values()) {
-          const delta = perCollection.get(collection.id);
-          if (!delta) continue;
-          if (
-            delta.records > 0 &&
-            collection.recordCount + delta.records > options.limits.maxRecordsPerCollection
-          )
-            throw new SiteDataError(
-              "quota_exceeded",
-              `A collection can have at most ${options.limits.maxRecordsPerCollection} records`,
-              {
-                quota: "collection_records",
-                limit: options.limits.maxRecordsPerCollection,
-                collection: collection.name,
-              },
-            );
-          await tx.execute(
-            sql`update site_data_collections set
+          for (const collection of collections.values()) {
+            const delta = perCollection.get(collection.id);
+            if (!delta) continue;
+            if (
+              delta.records > 0 &&
+              collection.recordCount + delta.records > options.limits.maxRecordsPerCollection
+            )
+              throw new SiteDataError(
+                "quota_exceeded",
+                `A collection can have at most ${options.limits.maxRecordsPerCollection} records`,
+                {
+                  quota: "collection_records",
+                  limit: options.limits.maxRecordsPerCollection,
+                  collection: collection.name,
+                },
+              );
+            await tx.execute(
+              sql`update site_data_collections set
                 record_count = greatest(0, record_count + ${delta.records}),
                 record_bytes = greatest(0, record_bytes + ${delta.bytes})
               where workspace_id = ${caller.workspaceId} and id = ${collection.id}`,
-          );
-        }
-        if (summary.byteDelta > 0) {
-          if (usage.recordBytes + summary.byteDelta > options.limits.recordBytesPerSite)
-            throw new SiteDataError(
-              "quota_exceeded",
-              "This app's records are full. Delete records to make room.",
-              { quota: "site_record_bytes", limit: options.limits.recordBytesPerSite },
             );
-          if (
-            (await workspaceBytes(tx, caller)) + summary.byteDelta >
-            options.limits.workspaceBytes
-          )
-            throw new SiteDataError(
-              "quota_exceeded",
-              "This workspace's app data is full. Delete records or files to make room.",
-              { quota: "workspace_bytes", limit: options.limits.workspaceBytes },
-            );
-        }
-        const imported = options.changeKind === "import";
-        await applyUsage(
-          tx,
-          caller,
-          { records: summary.recordDelta, recordBytes: summary.byteDelta },
-          {
-            changes,
-            // A batch of replayed inserts changed nothing.
-            fact:
-              changedCollections.size === 0
-                ? null
-                : {
-                    kind: imported ? "import" : "write",
-                    collections: [...changedCollections],
-                    opCounts,
-                    recordIds: imported ? [] : [...changedIdSet],
-                  },
-          },
-        );
-        // Imports are bulk loads, not record-by-record changes: they send no App events.
-        if (!imported)
-          await recordAppRecordChangesInTransaction(
+          }
+          if (summary.byteDelta > 0) {
+            if (usage.recordBytes + summary.byteDelta > options.limits.recordBytesPerSite)
+              throw new SiteDataError(
+                "quota_exceeded",
+                "This app's records are full. Delete records to make room.",
+                { quota: "site_record_bytes", limit: options.limits.recordBytesPerSite },
+              );
+            if (
+              (await workspaceBytes(tx, caller)) + summary.byteDelta >
+              options.limits.workspaceBytes
+            )
+              throw new SiteDataError(
+                "quota_exceeded",
+                "This workspace's app data is full. Delete records or files to make room.",
+                { quota: "workspace_bytes", limit: options.limits.workspaceBytes },
+              );
+          }
+          const imported = options.changeKind === "import";
+          await applyUsage(
             tx,
             caller,
+            { records: summary.recordDelta, recordBytes: summary.byteDelta },
             {
-              principal: caller.principal,
-              writerKind: siteDataActorKind(caller),
-              automationId: caller.automationId ?? null,
-              automationRunId: caller.automationRunId ?? null,
-              chainDepth: caller.chainDepth ?? 0,
+              changes,
+              // A batch of replayed inserts changed nothing.
+              fact:
+                changedCollections.size === 0
+                  ? null
+                  : {
+                      kind: imported ? "import" : "write",
+                      collections: [...changedCollections],
+                      opCounts,
+                      recordIds: imported ? [] : [...changedIdSet],
+                    },
             },
-            appChanges,
           );
-        await options.afterWrite?.(tx, summary);
-        // Badges last, just before commit: the dot's stamp is then as late as
-        // it can be, so an open before the commit never hides this change.
-        if (badgeTouched.size > 0) {
-          const hint = { everyone: false, principals: new Set<string>() };
-          for (const { collection, ids, owners, deleted } of badgeTouched.values()) {
-            const everyone = badgeReadByEveryone(collection);
-            const counted =
-              collection.badge?.count &&
-              ((await syncBadgeMatches(tx, caller, collection, [...ids])) || deleted);
-            if (counted) {
-              if (everyone) hint.everyone = true;
-              else for (const owner of owners) hint.principals.add(owner);
+          // Imports are bulk loads, not record-by-record changes: they send no App events.
+          if (!imported)
+            await recordAppRecordChangesInTransaction(
+              tx,
+              caller,
+              {
+                principal: caller.principal,
+                writerKind: siteDataActorKind(caller),
+                automationId: caller.automationId ?? null,
+                automationRunId: caller.automationRunId ?? null,
+                chainDepth: caller.chainDepth ?? 0,
+              },
+              appChanges,
+            );
+          await options.afterWrite?.(tx, summary);
+          // Badges last, just before commit: the dot's stamp is then as late as
+          // it can be, so an open before the commit never hides this change.
+          if (badgeTouched.size > 0) {
+            const hint = { everyone: false, principals: new Set<string>() };
+            for (const { collection, ids, owners, deleted } of badgeTouched.values()) {
+              const everyone = badgeReadByEveryone(collection);
+              const counted =
+                collection.badge?.count &&
+                ((await syncBadgeMatches(tx, caller, collection, [...ids])) || deleted);
+              if (counted) {
+                if (everyone) hint.everyone = true;
+                else for (const owner of owners) hint.principals.add(owner);
+              }
+              if (collection.badge?.dot) {
+                const dotted = await stampBadgeChanges(
+                  tx,
+                  caller,
+                  collection,
+                  everyone ? [BADGE_EVERYONE] : [...owners],
+                );
+                for (const owner of dotted)
+                  if (owner === BADGE_EVERYONE) hint.everyone = true;
+                  else hint.principals.add(owner);
+              }
             }
-            if (collection.badge?.dot) {
-              const dotted = await stampBadgeChanges(
-                tx,
-                caller,
-                collection,
-                everyone ? [BADGE_EVERYONE] : [...owners],
-              );
-              for (const owner of dotted)
-                if (owner === BADGE_EVERYONE) hint.everyone = true;
-                else hint.principals.add(owner);
-            }
+            if (hint.everyone || hint.principals.size > 0) await hintBadgeChanges(tx, caller, hint);
           }
-          if (hint.everyone || hint.principals.size > 0) await hintBadgeChanges(tx, caller, hint);
-        }
-        return { results, summary };
-      });
+          return { results, summary };
+        });
+      return withUnstorableErrors(ops, run, true);
     },
 
     async listFiles(caller, options = {}) {
@@ -1572,7 +1603,7 @@ export function createPostgresSiteDataStore(
           const decoded = decodeCursor(options.cursor, "files");
           after = sql`(f.created_at, f.id) < (${cursorTimestamp(decoded.v[0])}, ${decoded.id}::uuid)`;
         }
-        const rows = await withCursorErrors(Boolean(after), () =>
+        const rows = await withValueErrors({ cursor: Boolean(after), filters: false }, () =>
           rawRows<FileRow & { cursor_at: string }>(
             tx,
             sql`select f.*, to_jsonb(f.created_at) #>> '{}' as cursor_at from site_data_files f
@@ -1620,42 +1651,44 @@ export function createPostgresSiteDataStore(
 
     async insertFile(caller, file, options) {
       refuseGuestFileWrites(caller);
-      return writing(caller, async (tx, changes) => {
-        const usage = await lockUsage(tx, caller);
-        await assertWritableSite(tx, caller);
-        await fileQuota(tx, caller, usage, file.sizeBytes, options.limits);
-        const [row] = await rawRows<FileRow>(
-          tx,
-          sql`insert into site_data_files
+      const run = () =>
+        writing(caller, async (tx, changes) => {
+          const usage = await lockUsage(tx, caller);
+          await assertWritableSite(tx, caller);
+          await fileQuota(tx, caller, usage, file.sizeBytes, options.limits);
+          const [row] = await rawRows<FileRow>(
+            tx,
+            sql`insert into site_data_files
               (id, account_id, workspace_id, site_id, name, content_type, size_bytes, sha256, object_key,
                scope, owner_principal, created_by)
             values (${file.id}, ${caller.accountId}, ${caller.workspaceId}, ${caller.siteId}, ${file.name},
               ${file.contentType}, ${file.sizeBytes}, ${file.sha256}, ${file.objectKey}, ${file.scope},
               ${caller.principal}, ${caller.actor})
             returning *`,
-        );
-        await applyUsage(
-          tx,
-          caller,
-          { files: 1, fileBytes: file.sizeBytes },
-          {
-            changes,
-            fact: {
-              kind: "files",
-              collections: [SITE_DATA_FILES_CHANGE],
-              opCounts: { upload: 1 },
-              recordIds: [row!.id],
+          );
+          await applyUsage(
+            tx,
+            caller,
+            { files: 1, fileBytes: file.sizeBytes },
+            {
+              changes,
+              fact: {
+                kind: "files",
+                collections: [SITE_DATA_FILES_CHANGE],
+                opCounts: { upload: 1 },
+                recordIds: [row!.id],
+              },
             },
-          },
-        );
-        await options.afterWrite?.(tx, {
-          operations: 1,
-          bytesWritten: file.sizeBytes,
-          recordDelta: 0,
-          byteDelta: file.sizeBytes,
+          );
+          await options.afterWrite?.(tx, {
+            operations: 1,
+            bytesWritten: file.sizeBytes,
+            recordDelta: 0,
+            byteDelta: file.sizeBytes,
+          });
+          return publicSiteDataFile(toFile(row!));
         });
-        return publicSiteDataFile(toFile(row!));
-      });
+      return withUnstorableErrors([file.name, file.contentType], run);
     },
 
     async deleteFile(caller, fileId) {

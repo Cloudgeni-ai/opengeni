@@ -417,6 +417,19 @@ test("a failing tool fails the run in history and shows as the App's last sync e
   expect(status.json.syncs[0].lastRun.error).toContain("rate limited");
   const listed = await f.request(f.owner, "GET", `/${f.siteId}/syncs`);
   expect(listed.json.syncs[0].lastRun.error).toContain("rate limited");
+
+  // An error or a record holding a NUL character, which the database can't
+  // store, still settles the run with a reason.
+  const nulError: AppSyncToolCaller = async () =>
+    ({ isError: true, content: [{ type: "text", text: "bad\u0000 gateway" }] }) as never;
+  const settled = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, nulError);
+  expect(settled.lastRun).toMatchObject({ status: "failed" });
+  const recorded = await f.request(f.owner, "GET", `/${f.siteId}/syncs`);
+  expect(recorded.json.syncs[0].lastRun.error).toContain("bad gateway");
+  const nulRecord = fakeTool(() => [{ id: "o-1", note: "a\u0000b" }]);
+  const refused = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, nulRecord.callTool);
+  expect(refused.lastRun).toMatchObject({ status: "failed" });
+  expect(refused.lastRun.error).toContain("NUL character");
 });
 
 test("a run the database fails records a plain error, never the SQL or the records' values", async () => {
@@ -1121,6 +1134,29 @@ test("changing what a personal sync runs clears its opt-ins", async () => {
     schedule: { type: "interval", everySeconds: 3600 },
   });
   expect(renamed.status, JSON.stringify(renamed.json)).toBe(200);
+  expect(await optedIn()).toBe(true);
+
+  // Ending the opt-ins is part of the change: when it fails, nothing is saved.
+  const trigger = `keep_opt_ins_${f.workspace.id.replaceAll("-", "")}`;
+  await shared.admin.unsafe(
+    `create function ${trigger}() returns trigger language plpgsql security definer as $$
+      begin raise exception 'injected opt-in failure'; end $$`,
+  );
+  await shared.admin.unsafe(
+    `create trigger ${trigger} before delete on app_sync_subscriptions for each row
+      when (old.workspace_id = '${f.workspace.id}') execute function ${trigger}()`,
+  );
+  try {
+    const failed = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
+      arguments: { status: "all" },
+    });
+    expect(failed.status).toBeGreaterThanOrEqual(500);
+  } finally {
+    await shared.admin.unsafe(`drop trigger ${trigger} on app_sync_subscriptions`);
+    await shared.admin.unsafe(`drop function ${trigger}()`);
+  }
+  const kept = await f.request(f.owner, "GET", `/${f.siteId}/syncs`);
+  expect(kept.json.syncs[0].arguments).toEqual({ status: "open" });
   expect(await optedIn()).toBe(true);
 
   // New arguments: people opt in again.
