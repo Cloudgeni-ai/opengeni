@@ -12,16 +12,19 @@
 --    signals and linked-owner holds stay `held`: the first is about what the
 --    organization does, the second follows a denial or a remaining hold of the
 --    same person. Operator decisions and denials are stored as given.
--- 2. A card the owner verified clears it, in the transaction that records the
---    card (a trigger, so an earlier API release clears it too) or, when the
---    card came first, in the transaction that would have held the
---    organization. It becomes `eligible` with the actor
+-- 2. A card the owner verified clears it: free_plan_credit_eligible, which
+--    every model call admission, Free issuance and now also recording a card
+--    call, tries the card. When the card came first, it clears the hold in the
+--    transaction that would have held the organization. No trigger: earlier
+--    releases refuse to start with an owner trigger they do not know, and
+--    they already call free_plan_credit_eligible.
+--    It becomes `eligible` with the actor
 --    service:card-verification, so no rule but farm signals holds it again.
 --    One card and one person clear one organization: the same claims that
 --    give one Free grant per card and person (1494), taken under the same
 --    locks in the same order.
--- 3. free_plan_credit_eligible tries again for an organization that has a
---    card and still waits, so a clearing that failed is not lost.
+-- 3. An organization that has a card and still waits is tried again at each of
+--    those checks, so a clearing that failed is not lost.
 --
 -- An unanswered card request never counts against other organizations: the
 -- denied-network rule matches only `denied` and `held` (1375).
@@ -30,7 +33,7 @@
 -- decisions until the operator command converts them
 -- (scripts/operator/promotion-decisions.ts --card-clears-holds on).
 --
--- Rolling: one nullable column, two owner-only routines and small edits to
+-- Rolling: one nullable column, one owner-only routine and small edits to
 -- known routines, whose signatures, owners and grants stay. The previous
 -- release already treats `verification_required` like `held` for Free credit.
 SET LOCAL lock_timeout = '5s';
@@ -147,21 +150,6 @@ BEGIN
   RETURN to_jsonb(result);
 END $$;
 
--- Recording a card never fails because of the hold it could clear: the next
--- evaluation (free_plan_credit_eligible) tries again.
-CREATE FUNCTION opengeni_private.card_verification_clears_hold() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
-BEGIN
-  BEGIN
-    PERFORM opengeni_private.clear_promotion_hold_with_card(NEW.account_id);
-  EXCEPTION WHEN OTHERS THEN
-    RAISE WARNING 'promotion hold not cleared by the verified card (%)', SQLSTATE;
-  END;
-  RETURN NULL;
-END $$;
-CREATE TRIGGER card_verification_clears_hold AFTER INSERT OR UPDATE ON billing_card_verifications
-  FOR EACH ROW EXECUTE FUNCTION opengeni_private.card_verification_clears_hold();
-
 -- Small edits to known routines. Each fragment must be there exactly once, so
 -- a routine that is not the expected version fails the migration.
 CREATE FUNCTION pg_temp.edit_routine(p_routine regprocedure, p_edits text[])
@@ -235,7 +223,7 @@ DECLARE data_schema text := current_schema(); routine regprocedure;
 BEGIN
   FOR routine IN SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'opengeni_private' AND p.proname IN ('set_promotion_decision',
-      'clear_promotion_hold_with_card', 'card_verification_clears_hold')
+      'clear_promotion_hold_with_card')
   LOOP
     EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, %I, opengeni_private, pg_temp', routine, data_schema);
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', routine);

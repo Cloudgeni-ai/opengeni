@@ -134,8 +134,27 @@ export async function subjectVerifiedCardInTransaction(
 
 /** Records (or replaces) the organization's verified card. Idempotent for the
  * same SetupIntent; a late webhook for an older SetupIntent leaves the newer
- * card in place (and returns it). */
+ * card in place (and returns it). The card then clears an automatic signup
+ * hold that asked for it (migration 2161). */
 export async function recordCardVerification(
+  db: Database,
+  input: RecordCardVerificationInput,
+): Promise<BillingCardVerification> {
+  const recorded = await writeCardVerification(db, input);
+  try {
+    await withAccountRls(db, input.accountId, (tx) =>
+      tx.execute(sql`select free_plan_credit_eligible(${input.accountId}::uuid)`),
+    );
+  } catch (error) {
+    // The card is recorded; the next model call or Free issuance tries again.
+    console.warn("a verified card did not clear a signup hold yet", {
+      error: error instanceof Error ? error.name : "unknown",
+    });
+  }
+  return recorded;
+}
+
+async function writeCardVerification(
   db: Database,
   input: RecordCardVerificationInput,
 ): Promise<BillingCardVerification> {

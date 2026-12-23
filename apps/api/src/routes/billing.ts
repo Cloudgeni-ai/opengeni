@@ -72,6 +72,7 @@ import {
   handleCardVerificationWebhookSession,
   registerBillingCardVerificationRoutes,
 } from "./billing-card-verification";
+import { handleFailedCardAttempt } from "./billing-card-attempts";
 import {
   billingReturnOrigins,
   checkoutReturnUrl,
@@ -778,6 +779,9 @@ export async function handleStripeWebhookEvent(
     case "checkout.session.async_payment_failed":
       // A delayed payment method failed. Completion reported it `unpaid`, so
       // no credit was granted and there is nothing to reverse.
+      return;
+    case "setup_intent.setup_failed":
+      await handleFailedCardAttempt(deps, stripe, event.data.object as Stripe.SetupIntent);
       return;
     case "payment_intent.succeeded":
     case "payment_intent.payment_failed":

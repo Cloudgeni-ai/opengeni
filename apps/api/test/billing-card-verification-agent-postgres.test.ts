@@ -8,6 +8,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { createDb, ensureManagedAccessForUser, type DbClient } from "@opengeni/db";
 import { stampDelegatedHumanAuthorization, type ApiRouteDeps } from "@opengeni/core";
 import { cardVerificationConfirmationSettled, type Permission } from "@opengeni/contracts";
+import { apiRequestBindingsForTransportPeer } from "../src/http/request-source";
 
 // Card verification started by an agent acting as the organization's owner
 // (an app action the server runs in process: no cookie, no bearer). Stripe is
@@ -16,6 +17,7 @@ import { cardVerificationConfirmationSettled, type Permission } from "@opengeni/
 const createSession = mock(async (_params: Record<string, unknown>, _options?: unknown) => ({
   url: "https://checkout.stripe.test/c/pay/cs_test_agent",
 }));
+const expireSession = mock(async (id: string) => ({ id }));
 /** What Stripe answers for the checkout being confirmed. */
 const returned: {
   session: Record<string, unknown> | null;
@@ -26,13 +28,27 @@ class FakeStripe {
     create: async (params: { email?: string }) => ({ id: "cus_agent", email: params.email }),
     update: async (id: string, params: { email?: string }) => ({ id, email: params.email }),
   };
-  checkout = { sessions: { create: createSession, retrieve: async () => returned.session } };
+  checkout = {
+    sessions: {
+      create: createSession,
+      retrieve: async () => returned.session,
+      list: async () => ({
+        data: [
+          { id: "cs_open_card", metadata: { opengeni_card_verification: "1" } },
+          { id: "cs_open_credits", metadata: {} },
+        ],
+      }),
+      expire: expireSession,
+    },
+  };
   setupIntents = { retrieve: async () => returned.setupIntent!() };
   paymentMethods = { retrieve: async () => ({ id: "pm_1", type: "card", livemode: false }) };
 }
 mock.module("stripe", () => ({ default: FakeStripe }));
 const { registerBillingCardVerificationRoutes } =
   await import("../src/routes/billing-card-verification");
+const { admitCardAttempt, cardAttemptNetwork, handleFailedCardAttempt } =
+  await import("../src/routes/billing-card-attempts");
 
 let fixture: RestrictedRuntimeTestDatabase | null = null,
   client: DbClient | null = null;
@@ -49,7 +65,10 @@ afterAll(async () => {
   await client?.close();
   await fixture?.release();
 }, 180_000);
-beforeEach(() => createSession.mockClear());
+beforeEach(() => {
+  createSession.mockClear();
+  expireSession.mockClear();
+});
 
 async function organization() {
   const id = crypto.randomUUID();
@@ -213,4 +232,123 @@ test("confirming answers a rejected card for good, and a Stripe failure as one t
   const failed = await confirm();
   expect(failed).toBe(500);
   expect(cardVerificationConfirmationSettled(failed)).toBe(false);
+}, 180_000);
+
+function attemptDeps() {
+  return {
+    db: client!.db,
+    settings: testSettings({ billingMode: "stripe", betterAuthSecret: "s".repeat(32) }),
+  } as ApiRouteDeps;
+}
+/** Stripe reports a card that failed in a card verification checkout. */
+async function fail(input: { accountId?: string; subjectId?: string; network?: string }) {
+  return await handleFailedCardAttempt(
+    attemptDeps(),
+    new FakeStripe() as never,
+    {
+      customer: "cus_agent",
+      metadata: {
+        opengeni_card_verification: "1",
+        opengeni_account_id: input.accountId ?? crypto.randomUUID(),
+        opengeni_setup_subject: input.subjectId ?? `user:${crypto.randomUUID()}`,
+        ...(input.network ? { opengeni_setup_network: input.network } : {}),
+      },
+    } as never,
+  );
+}
+const refused = async (input: Parameters<typeof admitCardAttempt>[1]) => {
+  try {
+    await admitCardAttempt(attemptDeps(), input);
+    return null;
+  } catch (error) {
+    return error as { status: number; message: string; details: { retryAfterSeconds: number } };
+  }
+};
+
+test("an organization's card checkouts are bounded per day, and refused before Stripe is asked", async () => {
+  if (!client) return;
+  // The fake Stripe has one customer; an earlier test's organization holds it.
+  await fixture!.admin`delete from billing_customers`;
+  const owner = await organization();
+  const hono = app();
+  const start = () =>
+    setup(hono, owner, ["billing:read", "billing:manage"], { idempotencyKey: crypto.randomUUID() });
+  for (let n = 0; n < 15; n += 1) expect((await start()).status).toBe(200);
+  const over = await start();
+  expect(over.status).toBe(429);
+  expect(over.text).toContain("Too many attempts to add a card today");
+  expect(createSession).toHaveBeenCalledTimes(15);
+  // Another organization is unaffected.
+  const other = await organization();
+  expect(await refused({ ...other, network: null })).toBeNull();
+}, 180_000);
+
+test("failed cards count for the organization, the person and the network, and the last one closes the open checkout", async () => {
+  if (!client) return;
+  // One organization, a new person each time.
+  const accountId = crypto.randomUUID();
+  for (let n = 0; n < 14; n += 1) await fail({ accountId });
+  expect(expireSession).not.toHaveBeenCalled();
+  await fail({ accountId });
+  // Only card checkouts are closed, not one that buys credit.
+  expect(expireSession.mock.calls).toEqual([["cs_open_card"]]);
+  expect(await refused({ accountId, subjectId: "user:new", network: null })).toMatchObject({
+    status: 429,
+  });
+
+  // One person across organizations.
+  const subjectId = `user:${crypto.randomUUID()}`;
+  for (let n = 0; n < 15; n += 1) await fail({ subjectId });
+  expect(await refused({ accountId: crypto.randomUUID(), subjectId, network: null })).toMatchObject(
+    { status: 429 },
+  );
+
+  // One network across people and organizations. Starting checkouts there
+  // never counts against the others on it.
+  const network = "ab".repeat(32);
+  const fresh = () => ({
+    accountId: crypto.randomUUID(),
+    subjectId: `user:${crypto.randomUUID()}`,
+    network,
+  });
+  for (let n = 0; n < 70; n += 1) expect(await refused(fresh())).toBeNull();
+  for (let n = 0; n < 59; n += 1) await fail({ network });
+  expect(await refused(fresh())).toBeNull();
+  await fail({ network });
+  const over = await refused(fresh());
+  expect(over).toMatchObject({ status: 429 });
+  expect(over!.details.retryAfterSeconds).toBeGreaterThan(23 * 3600);
+  expect(await refused({ ...fresh(), network: "cd".repeat(32) })).toBeNull();
+}, 180_000);
+
+test("a failed SetupIntent of anything else is not a card attempt; the network is a keyed hash or unknown", async () => {
+  if (!client) return;
+  expect(
+    await handleFailedCardAttempt(
+      attemptDeps(),
+      new FakeStripe() as never,
+      {
+        customer: "cus_agent",
+        metadata: {},
+      } as never,
+    ),
+  ).toBe(false);
+  const seen: (string | null)[] = [];
+  const hono = new Hono();
+  hono.get("/", (c) => {
+    seen.push(cardAttemptNetwork(c, attemptDeps()));
+    return c.text("ok");
+  });
+  const at = (address: string | null) =>
+    hono.fetch(new Request("http://api.test/"), apiRequestBindingsForTransportPeer(address));
+  await at("198.51.100.7");
+  await at("198.51.100.7");
+  await at("2001:db8:1:2::1");
+  await at("2001:db8:1:2::ffff");
+  await at(null);
+  expect(seen[0]).toMatch(/^[0-9a-f]{64}$/);
+  expect(seen[1]).toBe(seen[0]!);
+  expect(seen[3]).toBe(seen[2]!);
+  expect(seen[2]).not.toBe(seen[0]);
+  expect(seen[4]).toBeNull();
 }, 180_000);
