@@ -851,6 +851,72 @@ describe("CodemodeAttemptDispatcher", () => {
     }
   }
 
+  test("keeps a finished call's result when the database connection drops while storing it", async () => {
+    if (!available || !shared) return;
+    let executions = 0;
+    const { scope, environment } = await fixture(async () => {
+      executions++;
+      return "the real result";
+    });
+    const operationId = crypto.randomUUID();
+    const id = operationId.replaceAll("-", "");
+    // The first write that stores this operation's outcome loses its connection.
+    await shared.admin.unsafe(`
+      create sequence drop_once_${id};
+      grant usage on sequence drop_once_${id} to public;
+      create function drop_once_${id}() returns trigger language plpgsql as $$
+      begin
+        if nextval('drop_once_${id}') = 1 then
+          perform pg_terminate_backend(pg_backend_pid());
+          perform pg_sleep(1);
+        end if;
+        return new;
+      end $$;
+      create trigger drop_once_${id} before update on session_attempt_codemode_calls
+        for each row when (new.operation_id = '${operationId}' and new.state = 'completed')
+        execute function drop_once_${id}();`);
+    const bus = new MemoryEventBus();
+    const dispatcher = new CodemodeAttemptDispatcher(client.db, bus, environment, scope);
+    dispatcher.start();
+    try {
+      await submitCodemodeOperation(client.db, {
+        ...scope,
+        call: {
+          operationId,
+          catalogDigest: environment.catalog.digest,
+          identity: { serverId: "docs", toolName: "search" },
+          arguments: {},
+          caller: { kind: "codemode", subjectId: `sandbox:${scope.attemptId}` },
+        },
+      });
+      await bus.request(
+        codemodeDispatchSubject(scope.workspaceId, scope.attemptId),
+        encodeCodemodeDispatchRequest({
+          version: 1,
+          operationId,
+          catalogDigest: environment.catalog.digest,
+        }),
+        { timeoutMs: 5_000 },
+      );
+      expect(await waitForTerminal(scope, operationId)).toMatchObject({
+        state: "completed",
+        result: { content: [{ type: "text", text: "the real result" }] },
+      });
+      expect(executions).toBe(1);
+      expect(
+        (await waitForToolEventCount(scope, 2)).filter(
+          (event) => event.type === "agent.toolCall.output",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await dispatcher.close();
+      await shared.admin.unsafe(`
+        drop trigger drop_once_${id} on session_attempt_codemode_calls;
+        drop function drop_once_${id}();
+        drop sequence drop_once_${id};`);
+    }
+  });
+
   test("keeps the API's error when a started call fails with an outcome it cannot confirm", async () => {
     if (!available) return;
     // A mutating tool whose API call answered 500: the same error a direct

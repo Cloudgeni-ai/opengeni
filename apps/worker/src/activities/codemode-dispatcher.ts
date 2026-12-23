@@ -42,6 +42,8 @@ import {
   markCodemodeOperationExecutionStarted,
   renewCodemodeOperationClaim,
   codemodeSettlementOutput,
+  isDatabaseConnectionLoss,
+  isRetryableDatabaseTransportFailure,
   settleCodemodeOperationWithOutput,
   type Database,
 } from "@opengeni/db";
@@ -182,9 +184,17 @@ export class CodemodeAttemptDispatcher {
           if (claim.status === "claimed") {
             const execution = withMcpCallIdentity(claim.operation.operationId, () =>
               this.execute(claim.operation, claim.claimId, claim.reclaimed),
-            ).finally(() => {
-              this.inFlight.delete(request.operationId);
-            });
+            )
+              .catch(() => {
+                // Nobody awaits this promise before close(). The row keeps its
+                // claim, so the next dispatch settles it once the lease ends.
+                console.error("[worker] Code Mode operation ended without a stored outcome", {
+                  operationId: request.operationId,
+                });
+              })
+              .finally(() => {
+                this.inFlight.delete(request.operationId);
+              });
             this.inFlight.set(request.operationId, execution);
             return encodeCodemodeDispatchAck({
               version: 1,
@@ -520,12 +530,9 @@ export class CodemodeAttemptDispatcher {
       claimAuthority,
     );
     if (!crossedExecutionBoundary) return;
+    let result: AttemptToolResult;
     try {
-      const result = await preparedCall.execute();
-      await this.settleWithOutput(operation, claimId, {
-        state: "completed",
-        result,
-      });
+      result = await preparedCall.execute();
     } catch (error) {
       const knownPreExecution =
         error instanceof AttemptToolApprovalRequiredError ||
@@ -542,6 +549,18 @@ export class CodemodeAttemptDispatcher {
           : this.unattended && error instanceof AttemptToolApprovalRequiredError
             ? UNATTENDED_APPROVAL_REFUSAL_TEXT
             : safeErrorMessage(error),
+      });
+      return;
+    }
+    try {
+      await this.settleWithOutput(operation, claimId, { state: "completed", result });
+    } catch (error) {
+      // The call finished but its result cannot be stored (for example, it is
+      // too large), so the program must not read it as a clean failure.
+      await this.settleWithOutput(operation, claimId, {
+        state: "outcome_unknown",
+        errorCode: errorCode(error, signal, true),
+        errorMessage: outcomeUnknownMessage(error, signal),
       });
     }
   }
@@ -655,14 +674,16 @@ export class CodemodeAttemptDispatcher {
     settlement: Parameters<CodemodeAttemptDispatcher["settleWithOutput"]>[2],
   ): Promise<void> {
     const eventOutput = await this.redactedEventOutput(operation, settlement);
-    const result = await settleCodemodeOperationWithOutput(this.db, {
-      ...this.scope,
-      operationId: operation.operationId,
-      claimId,
-      producerId: operation.caller.subjectId,
-      ...(eventOutput ? { eventOutput } : {}),
-      settlement,
-    });
+    const result = await retryDatabaseConnectionLoss(() =>
+      settleCodemodeOperationWithOutput(this.db, {
+        ...this.scope,
+        operationId: operation.operationId,
+        claimId,
+        producerId: operation.caller.subjectId,
+        ...(eventOutput ? { eventOutput } : {}),
+        settlement,
+      }),
+    );
     if (!result.committed || result.events.length === 0) return;
     recordToolApproval(settlement.state === "outcome_unknown" ? "unknown" : settlement.state);
     await publishDurableSessionEvents(
@@ -706,6 +727,28 @@ export class CodemodeAttemptDispatcher {
       errorCode: failureCode,
       errorMessage: failureMessage,
     });
+  }
+}
+
+const SETTLEMENT_RETRY_BUDGET_MS = 15_000;
+const SETTLEMENT_RETRY_MAX_DELAY_MS = 4_000;
+
+/**
+ * The tool has already run, so a dropped database connection must not lose its
+ * outcome. Repeating a settlement is safe: it only applies while the row is
+ * still running under this claim, so one that did commit is left alone.
+ */
+async function retryDatabaseConnectionLoss<T>(write: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + SETTLEMENT_RETRY_BUDGET_MS;
+  for (let delayMs = 250; ; delayMs = Math.min(delayMs * 2, SETTLEMENT_RETRY_MAX_DELAY_MS)) {
+    try {
+      return await write();
+    } catch (error) {
+      const connectionLost =
+        isDatabaseConnectionLoss(error) || isRetryableDatabaseTransportFailure(error);
+      if (!connectionLost || Date.now() + delayMs > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
   }
 }
 
