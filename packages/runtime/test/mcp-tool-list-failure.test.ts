@@ -93,6 +93,33 @@ test("a required server's lost list is counted too, and still fails the turn", a
   expect(failures.map((failure) => failure.reason)).toEqual(["server_error"]);
 });
 
+test("a paged list with no valid tool is a lost list, not an empty server", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  cleanups.push(() => warn.mockRestore());
+  const startPaged = () => {
+    let page = 0;
+    return startServer((id) => {
+      page += 1;
+      const more = page % 2 === 1 ? { nextCursor: `page-${page}` } : {};
+      return Response.json({ jsonrpc: "2.0", id, result: { tools: [{ name: 7 }], ...more } });
+    });
+  };
+
+  const failures: McpToolListFailure[] = [];
+  const optional = await prepare(startPaged(), true, failures);
+  cleanups.push(() => optional.close());
+  for (const server of optional.mcpServers) expect(await server.listTools()).toEqual([]);
+  expect(failures.map((failure) => failure.serverId)).toEqual(["docs"]);
+
+  const required = async () => {
+    const prepared = await prepare(startPaged(), false, failures);
+    cleanups.push(() => prepared.close());
+    for (const server of prepared.mcpServers) await server.listTools();
+  };
+  await expect(required()).rejects.toThrow();
+  expect(failures).toHaveLength(2);
+});
+
 test("a list that loads reports nothing", async () => {
   const failures: McpToolListFailure[] = [];
   const tools = [{ name: "search", inputSchema: { type: "object" } }];
