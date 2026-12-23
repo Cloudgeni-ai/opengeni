@@ -29,6 +29,7 @@ import { useOpenGeniText } from "../../../messages";
 import { LightboxProvider } from "../../../timeline/screenshot-lightbox";
 import { Button } from "../../../ui/button";
 import { Sheet, SheetClose, SheetContent, SheetTitle } from "../../../ui/sheet";
+import { useWindowBarTitle } from "../../../ui/window-bar-title";
 import { cn } from "../../lib/utils";
 import { DecisionCardView, type CardMode, type SwipeSide } from "./card";
 import { DecisionCardFooter, type DecisionCardPanel } from "./footer";
@@ -77,6 +78,7 @@ function layerOpen(): boolean {
 export function DecisionDeck(props: DecisionDeckProps) {
   const { askedCardId, store, subjectId } = props;
   const t = useOpenGeniText();
+  const titleInWindowBar = useWindowBarTitle(t("decisionCards.inbox"));
   const stack = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const { current, next, notice, undoable, waiting } = stack;
 
@@ -302,9 +304,17 @@ export function DecisionDeck(props: DecisionDeckProps) {
     <DecisionCardList stack={stack} onShow={(card) => show(card.id)} onBringBack={bringBack} />
   );
   const title = (
-    <h1 className="min-w-0 flex-1 truncate text-xl leading-7 font-semibold tracking-[-0.01em] text-og-fg">
-      {t("decisionCards.inbox")}
-    </h1>
+    <div className="min-w-0 flex-1">
+      <h1
+        className={cn(
+          "truncate text-xl leading-7 font-semibold tracking-[-0.01em] text-og-fg",
+          // Kept for assistive tech; the desktop app's window bar shows it.
+          titleInWindowBar && "sr-only",
+        )}
+      >
+        {t("decisionCards.inbox")}
+      </h1>
+    </div>
   );
 
   return (

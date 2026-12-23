@@ -14,7 +14,9 @@ import {
 } from "react";
 
 import {
+  DECISION_CARD_SWIPE_ANSWER_SHOWN,
   DECISION_CARD_SWIPE_ANSWERS,
+  DECISION_CARD_SWIPE_NAME_GONE,
   decisionCardSwipeAnswer,
   type DecisionCardWay,
 } from "../../../decision-cards-model";
@@ -112,11 +114,14 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     if (!node) return;
     const side = dx > 0 ? props.yes : props.no;
     const shown = side ? dx : dx * RESISTANCE;
-    const flag = side ? Math.min(1, (Math.abs(dx) / DECISION_CARD_SWIPE_ANSWERS) * 1.8) : 0;
+    const span = DECISION_CARD_SWIPE_ANSWER_SHOWN - DECISION_CARD_SWIPE_NAME_GONE;
+    const past = (Math.abs(dx) - DECISION_CARD_SWIPE_NAME_GONE) / span;
+    const flag = side ? Math.min(1, Math.max(0, past)) : 0;
+    const who = side ? Math.max(0, 1 - Math.abs(dx) / DECISION_CARD_SWIPE_NAME_GONE) : 1;
     node.style.transform = dx ? `translate3d(${shown}px, 0, 0) rotate(${shown * 0.018}deg)` : "";
     node.style.setProperty("--card-right", String(dx > 0 ? flag : 0));
     node.style.setProperty("--card-left", String(dx < 0 ? flag : 0));
-    node.style.setProperty("--card-who", String(1 - flag));
+    node.style.setProperty("--card-who", String(who));
     setReady(side !== null && Math.abs(dx) >= DECISION_CARD_SWIPE_ANSWERS);
   };
 

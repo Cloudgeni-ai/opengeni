@@ -52,6 +52,7 @@ test("the Dock counts what needs the person with the shared rule, connection car
     accounts: () => [{ id: "a", label: null }],
     client: async () => ({ listInbox: async () => inbox }) as unknown as OpenGeniClient,
     open: () => undefined,
+    openCard: () => undefined,
     unauthorized: () => undefined,
     setBadge: (count) => badges.push(count),
   });
@@ -94,6 +95,7 @@ test("a change during a read is read again, so the Dock never keeps the older co
         },
       }) as unknown as OpenGeniClient,
     open: () => undefined,
+    openCard: () => undefined,
     unauthorized: () => undefined,
     setBadge: (count) => badges.push(count),
   });
