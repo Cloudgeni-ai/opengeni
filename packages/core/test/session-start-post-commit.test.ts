@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { parseSync } from "oxc-parser";
 import { normalizeMessageTimeZone } from "@opengeni/contracts";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { measureSessionStartPhase } from "../src/domain/session-start-timing";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 /**
  * Runs the exact production statements of `finishStartSession` from the atomic
@@ -12,13 +12,13 @@ import { measureSessionStartPhase } from "../src/domain/session-start-timing";
  * must never wait for the immediate Temporal wake or live fanout.
  */
 function productionDispatch() {
-  const source = readFileSync(new URL("../src/domain/sessions.ts", import.meta.url), "utf8");
+  const source = moduleSource("packages/core/src/domain/sessions");
   const parsed = parseSync("sessions.ts", source);
   expect(parsed.errors).toEqual([]);
   const fn = (name: string) => {
-    const node = parsed.program.body.find(
-      (item) => item.type === "FunctionDeclaration" && item.id?.name === name,
-    );
+    const node = parsed.program.body
+      .map((item) => (item.type === "ExportNamedDeclaration" ? item.declaration : item))
+      .find((item) => item?.type === "FunctionDeclaration" && item.id?.name === name);
     if (node?.type !== "FunctionDeclaration") throw new Error(`Missing ${name}`);
     return node;
   };

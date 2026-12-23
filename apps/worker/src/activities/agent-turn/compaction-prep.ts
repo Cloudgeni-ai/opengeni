@@ -56,25 +56,25 @@ import type {
 import {
   recordContextCompaction,
   recordContextCompactionStarted,
-} from "../../observability-metrics";
+} from "../../observability-metrics/compaction";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { type SessionEvent } from "@opengeni/contracts";
 import { sessionStartedUnattended } from "./unattended";
 
 import { promptCacheKeyForTurn } from "./prompt-cache-key";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
 import {
-  safeErrorDiagnostic,
   compactionFailureProviderMessage,
   compactionFailureTurnEventPayload,
   isCompactionSummaryFailure,
-  shouldRecoverCompactionProviderFailure,
-} from "./errors";
+} from "./errors/compaction";
+import { shouldRecoverCompactionProviderFailure } from "./errors/compaction-recovery";
 import {
   createCompactionModelUsageEventState,
   processCompactionModelUsageEvent,
-  servedRouteProcessingResidency,
-} from "./model-usage";
+} from "./model-usage/auxiliary-calls";
+import { servedRouteProcessingResidency } from "./model-usage/settlement";
 import { waitForTurnOperation } from "./sandbox-provision";
 import { recordProviderRecoveryOutcome } from "./provider-recovery-metrics";
 

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
 import { PersonalResourceAttachmentIntent, SessionVisibility } from "../access/user-resources";
-import { AgentConfigRequest } from "../agent-config";
+import { AgentConfigRequest } from "../agent-config/config";
 import { AgentLearningOverrides } from "../agent-learning";
 import { SessionAvatar, SessionDescription } from "../bots";
 import { BundledSkillSelection } from "../bundled-skills";

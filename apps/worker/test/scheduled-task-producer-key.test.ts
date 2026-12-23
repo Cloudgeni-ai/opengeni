@@ -1,8 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  scheduledTaskGeneratedSessionCreateIdempotencyKey,
-  scheduledTaskRunProducerKey,
-} from "../src/activities/scheduled-tasks";
+import { scheduledTaskGeneratedSessionCreateIdempotencyKey } from "../src/activities/scheduled-tasks/session-binding";
+import { scheduledTaskRunProducerKey } from "../src/activities/scheduled-tasks/occurrence";
 
 describe("scheduled task legacy producer identity", () => {
   test("workflow retry, reset, and activity re-execution keep one logical producer", () => {

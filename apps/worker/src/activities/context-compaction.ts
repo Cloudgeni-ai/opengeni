@@ -58,7 +58,7 @@ import {
   withAttachmentOccurrence,
   type AttachmentOccurrence,
 } from "./run-input";
-import { historyImagesToOmitForTurn } from "./retained-screenshots";
+import { historyImagesToOmitForTurn } from "./retained-screenshots/history-omission";
 import { TurnAttemptFencedError } from "./turn-attempt-fenced";
 import {
   compactionTrimFallbackReason,

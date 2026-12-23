@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { buildOpenAIClientFromSettings } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 
 // Google's OpenAI-compatible endpoints answer errors as a JSON array. Synthetic body.
 const server = Bun.serve({

@@ -19,9 +19,9 @@ import { sandboxManifestEnvironmentNamePredicate, type Settings } from "@opengen
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import type { SharedActivityServices } from "../types";
 import { compactGeneratedImageHistory } from "../generated-images";
-import { compactRetainedScreenshotHistory } from "../retained-screenshots";
+import { compactRetainedScreenshotHistory } from "../retained-screenshots/run-state";
 import type { turnInput } from "../run-input";
-import { safeErrorDiagnostic } from "./errors";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
 import {
   historyRowsToAppend,
   isModelOrToolProgressHistoryItem,

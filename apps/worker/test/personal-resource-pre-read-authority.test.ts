@@ -1,14 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 describe("personal-resource direct-read authority", () => {
   // Native Google Drive publication admission retired with the Drive MCP
   // connection; the local title admission remains.
   test("local title admission uses the linked effective permission ceiling", async () => {
-    const source = await readFile(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-      "utf8",
-    );
+    const source = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     const start = source.indexOf("const needsTitle = shouldRequestMissingSessionTitle(");
     const end = source.indexOf("const attemptConnectorActionBindings", start);
     expect(start).toBeGreaterThan(-1);
@@ -24,10 +22,7 @@ describe("personal-resource direct-read authority", () => {
       new URL("../src/activities/agent-turn/governance-model.ts", import.meta.url),
       "utf8",
     );
-    const toolEnvironment = await readFile(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-      "utf8",
-    );
+    const toolEnvironment = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     const orchestrator = await readFile(
       new URL("../src/activities/agent-turn/run.ts", import.meta.url),
       "utf8",

@@ -8,10 +8,8 @@ import {
   codexPlanEntitlementFailurePayload,
   codexRequestRejectedFailurePayload,
 } from "../src/activities/agent-turn/codex-plan-entitlement";
-import {
-  agentRunFailurePayload,
-  classifyCodexCredentialFailure,
-} from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { classifyCodexCredentialFailure } from "../src/activities/agent-turn/errors/codex-credentials";
 
 const model = "codex/gpt-6-sol";
 const now = new Date("2026-09-27T12:00:00.000Z");

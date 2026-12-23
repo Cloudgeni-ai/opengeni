@@ -21,7 +21,7 @@ import {
   resolveOrganizationPrivacy,
   type PrivacySettings,
 } from "../application/organization-privacy";
-import { creationInitiatorForGrant } from "./sessions";
+import { creationInitiatorForGrant } from "./sessions/initiator";
 
 /**
  * Who is reading schedules: the person (or the person an agent acts for),

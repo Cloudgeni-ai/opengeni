@@ -77,7 +77,7 @@ Then open the smallest source files that answer the question:
   `packages/db/src/session-background-commands.ts` before diagnosing retention.
 - Parallel title cleanup settles completed results and their separate Codex
   custody before failure recovery; pending/unknown requests remain fenced.
-- Startup telemetry: `apps/worker/src/observability-metrics.ts` separates blocking
+- Startup telemetry: `apps/worker/src/observability-metrics/` separates blocking
   preparation from background MCP work. Phase durations can overlap; use durable
   milestones for elapsed startup latency. Runtime stream initialization is not
   the provider wire-dispatch milestone. See `docs/run-lifecycle.md`.

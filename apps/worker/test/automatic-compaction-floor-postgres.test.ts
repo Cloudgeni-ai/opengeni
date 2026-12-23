@@ -105,11 +105,12 @@ describe("automatic compaction when the fixed request floor is above its trigger
     >["client"];
     const productionRuntime = createProductionAgentRuntime({ model: scriptedModel });
     const toolResults: string[] = [];
-    // The current model stream's compaction signal, counted per stream.
-    let responseSignal: NonNullable<
-      Parameters<OpenGeniRuntime["runStream"]>[3]
-    >["contextCompactionSignal"];
-    let callsBeforeStream = 0;
+    const stream: {
+      callsBefore: number;
+      contextSignal: NonNullable<
+        Parameters<OpenGeniRuntime["runStream"]>[3]
+      >["contextCompactionSignal"];
+    } = { callsBefore: 0, contextSignal: undefined };
     const runtime: OpenGeniRuntime = {
       ...productionRuntime,
       configure: () => undefined,
@@ -136,10 +137,10 @@ describe("automatic compaction when the fixed request floor is above its trigger
           hostedWebSearch: false,
         },
       }),
-      runStream: (...args) => {
-        responseSignal = args[3]?.contextCompactionSignal;
-        callsBeforeStream = scriptedModel.calls;
-        return productionRuntime.runStream(...args);
+      runStream: async (agent, prepared, settings, options) => {
+        stream.callsBefore = scriptedModel.calls;
+        stream.contextSignal = options?.contextCompactionSignal;
+        return await productionRuntime.runStream(agent, prepared, settings, options);
       },
       buildAgent: (...args: Parameters<typeof productionRuntime.buildAgent>) => {
         const agent = productionRuntime.buildAgent(...args);
@@ -149,15 +150,14 @@ describe("automatic compaction when the fixed request floor is above its trigger
             description: "Do one checklist step.",
             parameters: z.object({ step: z.number() }),
             execute: async ({ step }) => {
-              // A real tool takes long enough for the worker to settle the
-              // response that called it. This instant fixture waits until the
-              // compaction check of the next request can see that response:
-              // its token count follows the usage event, after the ledger
-              // writes, so the saved event is not proof of it.
-              const response = scriptedModel.calls - callsBeforeStream;
+              // A real tool takes long enough for the worker to keep this
+              // response's provider usage before the next request is
+              // prepared; this instant fixture waits for exactly that. The
+              // usage event is visible earlier, so it is not a safe sign.
+              const responses = scriptedModel.calls - stream.callsBefore;
               const deadline = Date.now() + 60_000;
-              while ((responseSignal?.()?.revision ?? 0) < response) {
-                if (Date.now() > deadline) throw new Error("The response was never settled");
+              while ((stream.contextSignal?.()?.revision ?? 0) < responses) {
+                if (Date.now() > deadline) throw new Error("the response's usage never arrived");
                 await Bun.sleep(5);
               }
               const result = `Result of checklist step ${step}: ${"observed detail ".repeat(

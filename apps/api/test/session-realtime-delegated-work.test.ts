@@ -16,6 +16,7 @@ import {
   applyCreditLedgerEntry,
   bootstrapWorkspace,
   claimSessionRealtimeConnectionInTransaction,
+  claimSessionWorkForAttempt,
   completeSessionRealtimeConnectionInTransaction,
   connectSubscriptionCoreAntigravityConnection,
   createConnection,
@@ -564,6 +565,37 @@ describe("a live voice hears that its work waits (sync route, real PostgreSQL)",
     const told = notices((await call.sync()).outbound);
     expect(told).toHaveLength(1);
     expect(told[0]!.text).toStartWith("<session_work_waiting>");
+    expect((await call.sync()).outbound).toEqual([]);
+  });
+
+  test("a refused request is told as replaced once a newer one has read it", async () => {
+    const call = await (await Call.chat()).start();
+    await call.sync({ started: true });
+    const { accepted } = await call.sync({ entries: [call.delegation("Check the report")] });
+    const refusedTurnId = accepted[0]!.entry.turnId!;
+    // What a refused claim leaves.
+    await shared.admin`update session_turns
+      set metadata = metadata || '{"claimRefusal":"refused"}'::jsonb where id = ${refusedTurnId}`;
+    await call.block("personal_resource_grant_required");
+    expect(notices((await call.sync()).outbound)[0]!.text).toContain("waiting_not_running");
+
+    const next = await call.sync({ entries: [call.delegation("Do this instead")] });
+    const nextTurnId = next.accepted[0]!.entry.turnId!;
+    const claimed = await claimSessionWorkForAttempt(client.db, call.workspaceId, {
+      sessionId: call.sessionId,
+      workflowId: `session-${call.sessionId}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+    expect(claimed).toMatchObject({ action: "claimed", turn: { id: nextTurnId } });
+    const [refused] = await shared.admin`select status from session_turns
+      where id = ${refusedTurnId}`;
+    expect(refused!.status).toBe("superseded");
+    await call.run(nextTurnId, 30);
+    const [replaced] = notices((await call.sync()).outbound);
+    expect(replaced!.text).toContain("<status>replaced_and_running</status>");
     expect((await call.sync()).outbound).toEqual([]);
   });
 

@@ -60,11 +60,11 @@ import {
   prepareCompaction,
   type CompactionPrepDeps,
 } from "../src/activities/agent-turn/compaction-prep";
+import { prepareTurnToolPolicy } from "../src/activities/agent-turn/tool-environment/policy";
 import {
-  prepareTurnToolPolicy,
   prepareTurnToolRuntime,
   type PrepareTurnToolRuntimeDeps,
-} from "../src/activities/agent-turn/tool-environment";
+} from "../src/activities/agent-turn/tool-environment/runtime";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import { workspacePromptCacheKey } from "../src/activities/agent-turn/prompt-cache-key";
 import { lazyToolRuntimeForAgent } from "../../../packages/runtime/src/lazy-tool-transport";

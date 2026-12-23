@@ -18,7 +18,7 @@ import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createActivityTestHarness } from "../src/activities";
-import { runtimeMetricsHooksForObservability } from "../src/observability-metrics";
+import { runtimeMetricsHooksForObservability } from "../src/observability-metrics/runtime-hooks";
 import { testTool } from "../../../deploy/helm/opengeni/test/queue-demand-tooling";
 
 // End to end (production worker, real PostgreSQL, the chart's own alert

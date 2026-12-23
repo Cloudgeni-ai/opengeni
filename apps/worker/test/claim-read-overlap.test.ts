@@ -5,7 +5,7 @@ import * as core from "@opengeni/core";
 import * as config from "@opengeni/config";
 import * as dbPorts from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
-import { measureTurnStartupPhase } from "../src/observability-metrics";
+import { measureTurnStartupPhase } from "../src/observability-metrics/turn-startup";
 import { claimTurnAttempt, type ClaimTurnDeps } from "../src/activities/agent-turn/claim";
 import * as admission from "../src/activities/agent-turn/admission";
 import * as servingClaim from "../src/activities/agent-turn/subscription-serving-claim";

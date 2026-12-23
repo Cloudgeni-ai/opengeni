@@ -22,7 +22,7 @@ import {
   type DbClient,
 } from "@opengeni/db";
 import { connectionTokenResolverForTurn } from "../../worker/src/activities/mcp-credentials";
-import { createScheduledTaskActivities } from "../../worker/src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../../worker/src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../../worker/src/activities/types";
 import { registerSessionRoutes } from "../src/routes/sessions";
 import { registerConnectionRoutes } from "../src/routes/connections";

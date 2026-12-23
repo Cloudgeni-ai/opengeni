@@ -1,7 +1,7 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
 import { BillingMode, ProductAccessMode } from "../access/deployment-modes";
-import { ClientAgentConfig } from "../agent-config";
+import { ClientAgentConfig } from "../agent-config/config";
 import { InferenceFeatureAvailability } from "../inference-residency";
 import { defineModelContractSchema } from "../models/capabilities";
 import { ClientModel, ModelAvailabilityV1 } from "../models/catalog";

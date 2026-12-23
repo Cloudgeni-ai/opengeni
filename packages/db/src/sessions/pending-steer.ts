@@ -1,16 +1,49 @@
 import * as schema from "../schema";
-import { and, asc, eq, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import type { Database } from "../database";
 import { notWaitingForMachineOwnerSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
 import { rawRows } from "../database";
+import { steerClaimRefusedSql, steerGivenSequenceSql } from "../steer-order";
+
+/** Sources of a turn that a person's message started. */
+const PERSON_TURN_SOURCES = ["user", "api"];
 
 /**
- * The first queued Steer message that can take over from this current turn, or
- * null. It counts however it was accepted: while the turn ran, or before the
- * turn was claimed (it then carries no deferral facts). A Steer that waits for
- * the personal machine's owner cannot run, so it must not hand the owner's
- * turn over to it. The model-step handover and the handover of an ownerless
- * wait (`resolveWaitingSteerInTransaction`) both read this.
+ * When the current turn's own direction was given, or null when any Steer may
+ * take over from it: a turn no person's message started (a goal continuation,
+ * an automation, an agent message), or one whose time is unknown.
+ */
+async function currentTurnGivenSequence(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<number | null> {
+  const [current] = await db
+    .select({ given: steerGivenSequenceSql() })
+    .from(schema.sessionTurns)
+    .where(
+      and(
+        eq(schema.sessionTurns.workspaceId, workspaceId),
+        eq(schema.sessionTurns.sessionId, sessionId),
+        eq(schema.sessionTurns.id, turnId),
+        inArray(schema.sessionTurns.source, PERSON_TURN_SOURCES),
+      ),
+    )
+    .limit(1);
+  return current?.given == null ? null : Number(current.given);
+}
+
+/**
+ * The next queued Steer message that can take over from this current turn, or
+ * null. The newest direction wins: only a Steer given after the current turn's
+ * own message takes over. It counts however it was accepted: while the turn
+ * ran, before the turn was claimed (it then carries no deferral facts), or as
+ * an older queued message Steered later. A Steer that waits for the personal
+ * machine's owner cannot run, so it must not hand the owner's turn over to it.
+ * One whose claim was refused comes after every other one.
+ * The model-step handover and the handover of an ownerless wait
+ * (`resolveWaitingSteerInTransaction`) both read this.
  */
 export async function pendingSteerPromptId(
   db: Database,
@@ -18,32 +51,142 @@ export async function pendingSteerPromptId(
   sessionId: string,
   turnId: string,
 ): Promise<string | null> {
-  const first = async (runnable: SQL | undefined): Promise<string | null> => {
-    const [row] = await db
-      .select({ id: schema.sessionTurns.id })
-      .from(schema.sessionTurns)
-      .where(
-        and(
-          eq(schema.sessionTurns.workspaceId, workspaceId),
-          eq(schema.sessionTurns.sessionId, sessionId),
-          eq(schema.sessionTurns.status, "queued"),
-          ne(schema.sessionTurns.id, turnId),
-          sql`${schema.sessionTurns.metadata} ->> 'delivery' = 'steer'`,
-          runnable,
-        ),
-      )
-      .orderBy(
-        asc(schema.sessionTurns.position),
-        asc(schema.sessionTurns.createdAt),
-        asc(schema.sessionTurns.id),
-      )
-      .limit(1);
-    return row?.id ?? null;
-  };
-  const steer = await first(undefined);
-  if (steer === null) return null;
+  const turns = schema.sessionTurns;
+  const waiting = await db
+    .select({
+      id: turns.id,
+      refused: sql<boolean>`${steerClaimRefusedSql()}`,
+    })
+    .from(turns)
+    .where(
+      and(
+        eq(turns.workspaceId, workspaceId),
+        eq(turns.sessionId, sessionId),
+        eq(turns.status, "queued"),
+        ne(turns.id, turnId),
+        sql`${turns.metadata} ->> 'delivery' = 'steer'`,
+      ),
+    )
+    .orderBy(asc(turns.position), asc(turns.createdAt), asc(turns.id));
+  // Nearly always there is none, and this runs before every model request.
+  // Planning the event lookups costs more than running them, so every time
+  // needed is read in one plain query.
+  if (waiting.length === 0) return null;
+  const times = await db
+    .select({ id: turns.id, source: turns.source, given: steerGivenSequenceSql() })
+    .from(turns)
+    .where(
+      and(
+        eq(turns.workspaceId, workspaceId),
+        inArray(turns.id, [turnId, ...waiting.map((row) => row.id)]),
+      ),
+    );
+  const givenAt = new Map(
+    times.map((row) => [row.id, row.given === null ? Infinity : Number(row.given)]),
+  );
+  const own = times.find((row) => row.id === turnId);
+  const current =
+    own?.given != null && PERSON_TURN_SOURCES.includes(own.source) ? Number(own.given) : -Infinity;
+  const given = (row: { id: string }) => givenAt.get(row.id) ?? Infinity;
+  const newer = waiting.filter((row) => given(row) > current);
+  if (newer.length === 0) return null;
   const owner = await sessionMachineOwnerSubject(db, { accountId: null, workspaceId, sessionId });
-  return owner === null ? steer : await first(notWaitingForMachineOwnerSql(owner));
+  const runnable = new Set(
+    (
+      await db
+        .select({ id: turns.id })
+        .from(turns)
+        .where(
+          and(
+            eq(turns.workspaceId, workspaceId),
+            inArray(
+              turns.id,
+              newer.map((row) => row.id),
+            ),
+            notWaitingForMachineOwnerSql(owner),
+          ),
+        )
+    ).map((row) => row.id),
+  );
+  const [next] = newer
+    .filter((row) => runnable.has(row.id))
+    .sort(
+      (left, right) =>
+        Number(left.refused) - Number(right.refused) ||
+        (given(left) === given(right) ? 0 : given(left) - given(right)),
+    );
+  return next?.id ?? null;
+}
+
+/** The chat's pending Agent Steer. There is at most one: a newer one replaces it. */
+export async function pendingAgentSteerUpdateId(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<string | null> {
+  const updates = schema.sessionSystemUpdates;
+  const [pending] = await db
+    .select({ id: updates.id })
+    .from(updates)
+    .where(
+      and(
+        eq(updates.workspaceId, workspaceId),
+        eq(updates.sessionId, sessionId),
+        eq(updates.kind, "agent_steer_instruction"),
+        eq(updates.state, "pending"),
+      ),
+    )
+    .limit(1);
+  return pending?.id ?? null;
+}
+
+/**
+ * Whether the pending Agent Steer was given after `sequence`. Its own
+ * `steer_requested` event says when. Only Steers given since are read, and a
+ * newer one always replaces the pending one, so this stays a point lookup
+ * however long the chat is.
+ */
+export async function agentSteerGivenAfter(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  updateId: string,
+  sequence: number,
+): Promise<boolean> {
+  const events = schema.sessionEvents;
+  const [given] = await db
+    .select({ id: events.id })
+    .from(events)
+    .where(
+      and(
+        eq(events.workspaceId, workspaceId),
+        eq(events.sessionId, sessionId),
+        eq(events.type, "session.control.steer_requested"),
+        gt(events.sequence, sequence),
+        sql`${events.payload} ->> 'targetUpdateId' = ${updateId}`,
+      ),
+    )
+    .limit(1);
+  return given !== undefined;
+}
+
+/**
+ * A pending Agent Steer that takes over from this current turn, or null. One
+ * given before the turn's own message can still be pending: a voice delegation
+ * takes no session updates in, and neither does a turn whose person did not
+ * cause it. The person's newer direction then runs, and the instruction after it.
+ */
+export async function pendingAgentSteerId(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<string | null> {
+  const pending = await pendingAgentSteerUpdateId(db, workspaceId, sessionId);
+  if (pending === null) return null;
+  const given = await currentTurnGivenSequence(db, workspaceId, sessionId, turnId);
+  if (given === null) return pending;
+  return (await agentSteerGivenAfter(db, workspaceId, sessionId, pending, given)) ? pending : null;
 }
 
 /** The single predicate for a Steer waiting for a running turn's next model step. */
@@ -54,19 +197,7 @@ export async function pendingSteerExists(
   turnId: string,
 ): Promise<boolean> {
   if ((await pendingSteerPromptId(db, workspaceId, sessionId, turnId)) !== null) return true;
-  const [agentSteer] = await db
-    .select({ id: schema.sessionSystemUpdates.id })
-    .from(schema.sessionSystemUpdates)
-    .where(
-      and(
-        eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
-        eq(schema.sessionSystemUpdates.sessionId, sessionId),
-        eq(schema.sessionSystemUpdates.kind, "agent_steer_instruction"),
-        eq(schema.sessionSystemUpdates.state, "pending"),
-      ),
-    )
-    .limit(1);
-  if (agentSteer) return true;
+  if ((await pendingAgentSteerId(db, workspaceId, sessionId, turnId)) !== null) return true;
   return await pendingAutomationSteerExists(db, workspaceId, sessionId, turnId);
 }
 

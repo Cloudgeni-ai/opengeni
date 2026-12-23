@@ -9,13 +9,15 @@ import type { Observability } from "@opengeni/observability";
 import type { EstablishedSandboxSession } from "@opengeni/runtime";
 import {
   assertRigVerificationComputeAdmitted,
-  RIG_VERIFICATION_OWNERS_DISABLED_MESSAGE,
   RigVerificationComputeUnavailableError,
   runWithOwnedRigVerificationSandbox,
-  type RigVerificationActivityLifecycle,
   type RigVerificationOwnershipDependencies,
   type RigVerificationSandboxRunContext,
-} from "../src/activities/rig-verification";
+} from "../src/activities/rig-verification/owned-sandbox";
+import {
+  RIG_VERIFICATION_OWNERS_DISABLED_MESSAGE,
+  type RigVerificationActivityLifecycle,
+} from "../src/activities/rig-verification/lifecycle";
 
 const ACCOUNT_ID = "11111111-1111-4111-8111-111111111111";
 const WORKSPACE_ID = "22222222-2222-4222-8222-222222222222";

@@ -19,7 +19,7 @@ import {
   isProviderCommandObservationUnavailableError,
 } from "../src/sandbox/provider-command-session";
 import { ModalCommandStartOutcomeUnknownError } from "../src/sandbox/providers/modal-command-start-errors";
-import { agentRunFailurePayload } from "../../../apps/worker/src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../../../apps/worker/src/activities/agent-turn/errors/failure-payload";
 import { ModalCommandStartRejectedError } from "../src/sandbox/providers/modal-command-router-wire";
 import { isModalCommandObservationTransportError } from "../src/sandbox/providers/modal-command-observation-errors";
 import { testSettings } from "@opengeni/testing/settings";

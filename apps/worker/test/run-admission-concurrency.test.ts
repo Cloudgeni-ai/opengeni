@@ -11,7 +11,7 @@ import {
   SessionUsageLimitReachedError,
   TurnAdmissionRefusedError,
 } from "../src/activities/agent-turn/admission";
-import { isPostClaimDatabaseRecoveryCandidate } from "../src/activities/agent-turn/errors";
+import { isPostClaimDatabaseRecoveryCandidate } from "../src/activities/agent-turn/errors/database";
 import * as custody from "../src/activities/agent-turn/session-usage-custody";
 
 // The checks before each model request read concurrently, but the refusal

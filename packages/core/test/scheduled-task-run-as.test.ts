@@ -10,7 +10,7 @@ import {
   workspaceRunTargetExceedsCeiling,
 } from "../src/domain/scheduled-task-run-as";
 import type { AccessGrantAuthorization } from "../src/access";
-import { scheduledTaskAuthorityUpdateForGrant } from "../src/domain/scheduled-tasks";
+import { scheduledTaskAuthorityUpdateForGrant } from "../src/domain/scheduled-tasks/update";
 
 const WORKSPACE = "00000000-0000-4000-8000-0000000000aa";
 

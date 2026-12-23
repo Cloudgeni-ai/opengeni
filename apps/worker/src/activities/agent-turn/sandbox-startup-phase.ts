@@ -1,6 +1,9 @@
 import type { Observability } from "@opengeni/observability";
-import { measureTurnStartupPhase, recordTurnStartupPhase } from "../../observability-metrics";
-import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage";
+import {
+  measureTurnStartupPhase,
+  recordTurnStartupPhase,
+} from "../../observability-metrics/turn-startup";
+import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage/events";
 
 export type SandboxStartupPhase =
   | "credential_resolution"

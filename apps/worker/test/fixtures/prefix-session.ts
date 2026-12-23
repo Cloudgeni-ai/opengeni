@@ -90,17 +90,11 @@ import {
   recordingMediaEarlierTexts,
   withAttachmentOccurrence,
 } from "../../src/activities/run-input";
-import {
-  compactRetainedScreenshotHistory,
-  historyImagesToOmitForTurn,
-  materializeRetainedScreenshotHistory,
-  omitOlderHistoryImages,
-} from "../../src/activities/retained-screenshots";
-import {
-  prepareTurnToolPolicy,
-  prepareTurnToolRuntime,
-  type PrepareTurnToolRuntimeDeps,
-} from "../../src/activities/agent-turn/tool-environment";
+import { compactRetainedScreenshotHistory } from "../../src/activities/retained-screenshots/run-state";
+import { historyImagesToOmitForTurn, omitOlderHistoryImages } from "../../src/activities/retained-screenshots/history-omission";
+import { materializeRetainedScreenshotHistory } from "../../src/activities/retained-screenshots/history";
+import { prepareTurnToolPolicy } from "../../src/activities/agent-turn/tool-environment/policy";
+import { prepareTurnToolRuntime, type PrepareTurnToolRuntimeDeps } from "../../src/activities/agent-turn/tool-environment/runtime";
 import { createTurnContext } from "../../src/activities/agent-turn/turn-context";
 
 const SCOPE = {
