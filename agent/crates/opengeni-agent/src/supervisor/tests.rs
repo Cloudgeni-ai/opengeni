@@ -3441,11 +3441,51 @@ async fn a_link_still_sending_a_large_reply_is_not_silent() {
         "a link still sending was taken for a dead one"
     );
     stall.send(true).expect("slow server running");
-    tokio::time::timeout(step * 60, &mut silent)
+    tokio::time::timeout(step * 80, &mut silent)
         .await
         .expect("a link that stopped sending is dead");
     sending.abort();
     server.abort();
+}
+
+/// The operating system can hold a whole reply that a slow link is still
+/// sending, so nothing moves here while the answer waits behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_reply_the_system_still_holds_earns_more_time() {
+    let Some(nats_bin) = it::find_nats_server() else {
+        eprintln!("SKIP a_large_reply_the_system_still_holds_earns_more_time: no nats-server");
+        return;
+    };
+    let port = it::free_local_port();
+    let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+    let upstream = format!("127.0.0.1:{port}");
+    let _ready =
+        it::connect_with_retry(&format!("nats://{upstream}"), Duration::from_secs(5)).await;
+    let gate = it::SilentGate::start(upstream).await;
+    gate.forward(1);
+    let client = async_nats::connect(format!("nats://{}", gate.addr))
+        .await
+        .expect("connect through the gate");
+    gate.freeze();
+
+    let step = Duration::from_millis(100);
+    let mut silent = std::pin::pin!(server_silent_by(&client, step, std::time::SystemTime::now));
+    assert!(
+        tokio::time::timeout(step, &mut silent).await.is_err(),
+        "the check has only begun"
+    );
+    client
+        .publish("fixture.reply", vec![0_u8; 1024 * 1024].into())
+        .await
+        .expect("queue a large reply");
+    // Without the reply it gives up after fifteen steps.
+    assert!(
+        tokio::time::timeout(step * 22, &mut silent).await.is_err(),
+        "a link with a large reply on its way was taken for a dead one"
+    );
+    tokio::time::timeout(step * 80, &mut silent)
+        .await
+        .expect("a dead connection is noticed despite the reply");
 }
 
 /// A stop that came while nothing waited for one (as while a hello is

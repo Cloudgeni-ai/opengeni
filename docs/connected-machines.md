@@ -75,7 +75,8 @@ An open socket does not prove that its other end is there: sleep, a network
 change or a lost NAT mapping leaves it looking healthy. The agent therefore asks
 the server behind each control connection for an answer and redials after about
 a minute of silence, or about 15 seconds when the machine just slept. Any byte
-received, and a large reply still draining, count as an answer. A dial has 60
+received counts as an answer. A large reply that may still be leaving earns more
+time, up to four minutes of silence. A dial has 60
 seconds to finish on an enrolled machine. Terminal, browser and desktop streams
 ping the relay the same way, but only treat silence as a loss once that relay
 has answered a ping, so an older relay is never dropped for not answering.

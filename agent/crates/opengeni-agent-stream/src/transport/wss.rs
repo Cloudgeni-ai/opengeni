@@ -30,8 +30,9 @@ use super::RelayTransport;
 /// rather than elapsed time, so a sleep, or a pump that was busy elsewhere,
 /// counts as one.
 const STEP: Duration = Duration::from_secs(5);
-/// The most handed to the socket at once. Windows takes a write of any size into
-/// its buffer, which would hide whether a large message is still moving.
+/// The most one plain write hands to the socket. Windows takes a write of any
+/// size into its buffer, which would hide whether a large message is still
+/// moving. TLS writes are vectored, and rustls already bounds what it holds.
 const WRITE_BYTES: usize = 256 << 10;
 
 /// Steps between pings.

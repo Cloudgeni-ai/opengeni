@@ -36,6 +36,14 @@ const SLEPT: Duration = Duration::from_secs(20);
 /// counts.
 const DRAINING_BYTES: u64 = 16 * 1024;
 
+/// Bytes that earn one more silent step while they may still be on their way.
+/// The operating system takes megabytes at once and a slow uplink sends them
+/// long after, holding back the answer behind them.
+const BACKLOG_BYTES_PER_STEP: u64 = 32 * 1024;
+
+/// The most steps a backlog earns, which makes four minutes of silence in all.
+const MAX_BACKLOG_STEPS: u32 = 36;
+
 /// Resolves once the server behind `client` has stopped answering. Any byte it
 /// sends counts as an answer.
 pub(super) async fn server_silent(client: &async_nats::Client) {
@@ -52,6 +60,8 @@ pub(super) async fn server_silent_by(
     let received = || statistics.in_bytes.load(Ordering::Relaxed);
     let sent = || statistics.out_bytes.load(Ordering::Relaxed);
     let mut wall = now();
+    // An answer proves that everything sent before its question arrived.
+    let mut arrived = sent();
     loop {
         let mut silent = 0;
         for _ in 0..STEPS_BETWEEN_QUESTIONS {
@@ -59,10 +69,12 @@ pub(super) async fn server_silent_by(
             if slept_since(&mut wall, now(), step) {
                 info!("the machine slept; checking its connection");
                 silent = SILENT_STEPS - SILENT_STEPS_AFTER_SLEEP;
+                arrived = sent();
                 break;
             }
         }
 
+        let asked = sent();
         let mut question = std::pin::pin!(client.round_trip());
         let (mut last_received, mut last_sent) = (received(), sent());
         loop {
@@ -74,6 +86,7 @@ pub(super) async fn server_silent_by(
                     if let Err(error) = answer {
                         debug!(%error, "connection ended before it answered");
                     }
+                    arrived = asked;
                     break;
                 }
                 () = tokio::time::sleep(step) => {}
@@ -89,12 +102,20 @@ pub(super) async fn server_silent_by(
             if slept_since(&mut wall, now(), step) {
                 info!("the machine slept; checking its connection");
                 silent = SILENT_STEPS - SILENT_STEPS_AFTER_SLEEP;
+                arrived = now_sent;
             }
-            if silent >= SILENT_STEPS {
+            if silent >= SILENT_STEPS + backlog_steps(now_sent.saturating_sub(arrived)) {
                 return;
             }
         }
     }
+}
+
+/// How many more silent steps `backlog` bytes that may still be leaving are given.
+fn backlog_steps(backlog: u64) -> u32 {
+    u32::try_from(backlog / BACKLOG_BYTES_PER_STEP)
+        .unwrap_or(u32::MAX)
+        .min(MAX_BACKLOG_STEPS)
 }
 
 /// Whether the machine slept during the step that began at `since`, which moves
@@ -109,6 +130,14 @@ fn slept_since(since: &mut SystemTime, now: SystemTime, step: Duration) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backlog_earns_time_up_to_a_limit() {
+        assert_eq!(backlog_steps(0), 0);
+        assert_eq!(backlog_steps(BACKLOG_BYTES_PER_STEP - 1), 0);
+        assert_eq!(backlog_steps(1024 * 1024), 32);
+        assert_eq!(backlog_steps(u64::MAX), MAX_BACKLOG_STEPS);
+    }
 
     #[test]
     fn only_a_long_wall_clock_step_is_a_sleep() {
