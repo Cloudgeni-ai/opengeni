@@ -6,6 +6,7 @@ import {
   decisionCardNoticeWords,
   decisionCardPictures,
   decisionCardSwipeHint,
+  decisionCardsUnsentWords,
   decisionCardWay,
   decisionCardYes,
   type DecisionCardMove,
@@ -271,8 +272,13 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
       .map((each) => ({ card: each.card, mode: "leaving" as const, way: each.way, from: each })),
   ];
   const under = waiting.length - 1;
+  // What hasn't gone out matters more than how to swipe.
+  const unsent = decisionCardsUnsentWords(stack, t);
   const hint =
-    current && decisionCardSwipeHint(current, picks[current.id] ?? current.suggestedChoiceId, t);
+    unsent ??
+    (current && !swiped
+      ? decisionCardSwipeHint(current, picks[current.id] ?? current.suggestedChoiceId, t)
+      : null);
 
   const undoCard =
     undoable &&
@@ -463,14 +469,15 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             );
           })}
         </View>
-        <View style={{ height: hint && !swiped ? 40 : 18, justifyContent: "flex-end" }}>
+        <View style={{ height: hint ? 40 : 18, justifyContent: "flex-end" }}>
           {/* A card doesn't swipe while you write, speak or pick a date. */}
-          {hint && !swiped && panel === "none" ? (
+          {hint && panel === "none" ? (
             <Text
               numberOfLines={1}
               maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
-              accessibilityElementsHidden
-              importantForAccessibility="no"
+              // VoiceOver answers with the card's own buttons, not with a swipe.
+              accessibilityElementsHidden={unsent === null}
+              importantForAccessibility={unsent === null ? "no" : "auto"}
               style={{
                 ...fontStyle(theme),
                 textAlign: "center",

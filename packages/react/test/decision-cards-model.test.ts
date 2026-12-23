@@ -18,6 +18,7 @@ import {
   decisionCardMoveWords,
   decisionCardSwipeAnswer,
   decisionCardSwipeHint,
+  decisionCardsUnsentWords,
   decisionCardWay,
   decisionCardWhen,
   decisionCardYes,
@@ -58,6 +59,8 @@ const card = (id: string, over: Partial<DecisionCard> = {}): DecisionCard => ({
   updatedAt: "2026-01-05T08:00:00.000Z",
   ...over,
 });
+
+const t = createOpenGeniText({});
 
 /** A server that keeps cards, as the API does. */
 function server(cards: DecisionCard[]) {
@@ -225,6 +228,9 @@ describe("answering", () => {
     store.move(store.getSnapshot().current!, yes);
     await pass(DECISION_CARD_UNDO_MS);
     expect(store.getSnapshot().unsent.get("a")?.delayed).toBe(true);
+    expect(decisionCardsUnsentWords(store.getSnapshot(), t)).toBe(
+      "1\u00a0not sent yet. It goes out when you're online.",
+    );
     expect(ids(store.getSnapshot().withAgents)).toEqual(["a"]);
     store.retry();
     await settle();
@@ -232,6 +238,7 @@ describe("answering", () => {
     expect(api.answers).toHaveLength(3);
     expect(new Set(api.answers.map((each) => each.answerId)).size).toBe(1);
     expect(store.getSnapshot().unsent.size).toBe(0);
+    expect(decisionCardsUnsentWords(store.getSnapshot(), t)).toBeNull();
   });
 
   test("an answer given before the app closed goes out when it opens", async () => {
@@ -471,7 +478,6 @@ test("when letting go answers, and which way the card leaves", () => {
 });
 
 describe("what a card says about itself", () => {
-  const t = createOpenGeniText({});
   const answer = (over: Partial<DecisionCard["answers"][number]> = {}) => ({
     id: "a",
     revision: 1,

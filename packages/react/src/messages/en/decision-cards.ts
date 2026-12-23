@@ -67,6 +67,8 @@ export const decisionCardsMessages = {
   "decisionCards.tooLateBy": "Too late by then",
   "decisionCards.tryAgain": "Try again",
   "decisionCards.undo": "Undo",
+  "decisionCards.unsentCount_one": "{count} not sent yet. It goes out when you're online.",
+  "decisionCards.unsentCount_other": "{count} not sent yet. They go out when you're online.",
   "decisionCards.waitingCount_one": "{count} card is waiting. Show all cards",
   "decisionCards.waitingCount_other": "{count} cards are waiting. Show all cards",
   "decisionCards.waitingOnYou": "Waiting on you",
