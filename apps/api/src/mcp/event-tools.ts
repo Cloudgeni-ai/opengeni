@@ -220,6 +220,35 @@ function webhookRegistration(source: Pick<EventSource, "webhookUrl" | "format">)
     : { registerUrl: source.webhookUrl };
 }
 
+const eventSourcesListInput = { sourceId: EventSourceRef.optional() };
+
+const eventsGetInput = {
+  eventId: z4.string().uuid().optional(),
+  scheduledTaskRunId: z4.string().uuid().optional(),
+  offset: z4.number().int().nonnegative().max(10_000).optional(),
+};
+
+const eventSourcesCreateWebhookInput = {
+  name: EventSourceName,
+  preset: z4
+    .enum(WEBHOOK_FORMAT_PRESET_NAMES as [WebhookFormatPreset, ...WebhookFormatPreset[]])
+    .optional(),
+  format: FormatInput,
+  signingSecret: EventSourceSigningSecretInput.optional(),
+  visibility: EventSourceVisibility.optional(),
+};
+
+const eventSourcesUpdateInput = {
+  sourceId: z4.string().uuid(),
+  name: EventSourceName.optional(),
+  visibility: EventSourceVisibility.optional(),
+  status: z4.enum(["active", "disabled"]).optional(),
+  signingSecret: EventSourceSigningSecretInput.optional(),
+  format: FormatInput,
+};
+
+const eventSourcesDeleteInput = { sourceId: z4.string().uuid() };
+
 /**
  * The agent's access to event sources and stored events. Creating and
  * changing triggers goes through scheduled_tasks_create and _update. Sources
@@ -265,7 +294,7 @@ export function registerEventTools(
     {
       description:
         "List the event sources automations can trigger on: connected apps such as GitHub, Slack and Gmail, webhook endpoints, and MCP connections that offer events. readyToAdd lists sources that need no setup (MCP servers the user is signed in to that offer events, their Gmail, This workspace for meetings and app data changes): a readyToAdd id works anywhere a source id does, and the user's source is added the first time it is used. Pass sourceId to get the event types that source offers, the fields conditions can match, and an MCP event type's subscription arguments. Use them in the events field of scheduled_tasks_create and scheduled_tasks_update. A source with triggersBlocked still works: fix what statusReason says rather than adding another.",
-      inputSchema: { sourceId: EventSourceRef.optional() },
+      inputSchema: eventSourcesListInput,
     },
     async ({ sourceId }) => {
       const reader = await viewer();
@@ -381,11 +410,7 @@ export function registerEventTools(
     {
       description:
         "Read stored events. Pass eventId for one event with all its stored data, or scheduledTaskRunId for the events an automation run carried, paged with offset. Events are kept for 30 days.",
-      inputSchema: {
-        eventId: z4.string().uuid().optional(),
-        scheduledTaskRunId: z4.string().uuid().optional(),
-        offset: z4.number().int().nonnegative().max(10_000).optional(),
-      },
+      inputSchema: eventsGetInput,
     },
     async ({ eventId, scheduledTaskRunId, offset }) => {
       if ((eventId === undefined) === (scheduledTaskRunId === undefined))
@@ -452,15 +477,7 @@ export function registerEventTools(
     {
       description:
         "Add a webhook source so another app's webhooks can start automations. Pass preset for Linear, Sentry, Tailscale or Azure Monitor (azure-monitor), or a format written from the app's webhook docs as the event-triggers Skill explains. Pass signingSecret as a saved secret's reference; without it the source refuses deliveries until event_sources_update sets one. Give the app the returned registerUrl, then check its deliveries with event_sources_list and the sourceId.",
-      inputSchema: {
-        name: EventSourceName,
-        preset: z4
-          .enum(WEBHOOK_FORMAT_PRESET_NAMES as [WebhookFormatPreset, ...WebhookFormatPreset[]])
-          .optional(),
-        format: FormatInput,
-        signingSecret: EventSourceSigningSecretInput.optional(),
-        visibility: EventSourceVisibility.optional(),
-      },
+      inputSchema: eventSourcesCreateWebhookInput,
     },
     async ({ name, preset, format, signingSecret, visibility }) => {
       if ((preset === undefined) === (format === undefined))
@@ -496,14 +513,7 @@ export function registerEventTools(
     {
       description:
         "Change an event source you manage: its name, visibility or status, or a custom webhook's signingSecret (a saved secret's reference) or format. Setting a waiting webhook's first secret turns it on.",
-      inputSchema: {
-        sourceId: z4.string().uuid(),
-        name: EventSourceName.optional(),
-        visibility: EventSourceVisibility.optional(),
-        status: z4.enum(["active", "disabled"]).optional(),
-        signingSecret: EventSourceSigningSecretInput.optional(),
-        format: FormatInput,
-      },
+      inputSchema: eventSourcesUpdateInput,
     },
     async ({ sourceId, format, ...changes }) => {
       assertResolvedSecret(changes.signingSecret);
@@ -538,7 +548,7 @@ export function registerEventTools(
     {
       description:
         "Delete an event source you manage, with its stored deliveries and events. Remove the triggers automations have on it first.",
-      inputSchema: { sourceId: z4.string().uuid() },
+      inputSchema: eventSourcesDeleteInput,
     },
     async ({ sourceId }) => {
       await deleteEventSourceForViewer({

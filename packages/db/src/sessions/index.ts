@@ -39,8 +39,6 @@ export {
   type SessionAuthorizationFacts,
   getSessionAuthorizationFacts,
   getSessionAuthorizationFactsBatch,
-  resolveSessionMemoryAgentScope,
-  memoryAgentScopeForSessionAccess,
 } from "./authorization";
 export {
   SessionBackgroundCommandAdoptionFencedError,

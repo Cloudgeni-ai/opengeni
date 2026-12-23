@@ -62,6 +62,10 @@ describe("a desktop sign-in that returns to a signed-out browser signs in, then 
     for (const step of [
       "/v1/integrations/provider-oauth/callback?code=c&state=s",
       "/v1/integrations/github-personal/oauth/callback?code=c&state=s",
+      "/v1/integrations/slack/callback?code=c&state=s",
+      "/v1/integrations/fiken/callback?code=c&state=s",
+      "/v1/social/oauth/callback?code=c&state=s",
+      "/v1/github/oauth/callback?code=c&state=s",
       "/v1/integrations/nango/connect?state=s",
     ])
       expect(oauthSignInToFinishTarget(`?next=${encodeURIComponent(step)}`, console)).toBe(
