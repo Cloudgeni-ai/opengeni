@@ -10,7 +10,11 @@ import {
   renewOrchestratorTurnDispatchLeases,
   type OrchestratorTurnDispatchRow,
 } from "../sql/sessions";
-import type { Database } from "@opengeni/db";
+import {
+  isDatabaseConnectionLoss,
+  isRetryableDatabaseTransportFailure,
+  type Database,
+} from "@opengeni/db";
 import type {
   OrchestratorNotification,
   OrchestratorNotificationSource,
@@ -489,11 +493,7 @@ export class PostgresTurnRunner {
         failure = encoded;
       }
       try {
-        if (turn.lost) return;
-        const settled = await completeOrchestratorTurnDispatch(this.config.db, {
-          id: row.id,
-          sessionId: row.sessionId,
-          owner: this.owner,
+        const settled = await this.completeTurn(turn, {
           state,
           ...(state === "completed" ? { result: result ?? null } : { failure }),
         });
@@ -515,6 +515,47 @@ export class PostgresTurnRunner {
         this.kick();
       }
     })();
+  }
+
+  /**
+   * Record how a turn ended. A lost connection must not turn a finished turn
+   * into a lost one, so the write is repeated while the lease lasts; it is
+   * fenced on the running row and its owner, so a repeat after a commit whose
+   * reply was lost changes nothing. Null when the turn is no longer ours.
+   */
+  private async completeTurn(
+    turn: RunningTurn,
+    outcome: { state: "completed" | "failed" | "cancelled"; result?: unknown; failure?: unknown },
+  ): Promise<Awaited<ReturnType<typeof completeOrchestratorTurnDispatch>>> {
+    while (!turn.lost) {
+      // The activity is over, so nothing else heartbeats while its outcome waits.
+      turn.lastHeartbeatAtMs = performance.now();
+      turn.heartbeatSinceRenewal = true;
+      const answer = await settleWithin(
+        completeOrchestratorTurnDispatch(this.config.db, {
+          id: turn.row.id,
+          sessionId: turn.row.sessionId,
+          owner: this.owner,
+          ...outcome,
+        }).then(
+          (settled) => ({ settled }),
+          (error: unknown) => ({ error }),
+        ),
+        this.renewTimeoutMs(),
+        () => ({ error: null }),
+      );
+      if ("settled" in answer) return answer.settled;
+      const error = answer.error ?? new Error(`no answer within ${this.renewTimeoutMs()} ms`);
+      const connectionLost =
+        answer.error === null ||
+        isDatabaseConnectionLoss(error) ||
+        isRetryableDatabaseTransportFailure(error);
+      // Once stopped, no timer ends the lease any more: leave it to the sweeper.
+      if (!connectionLost || this.stopped) throw error;
+      this.recordError("Postgres turn completion failed; retrying", error);
+      await new Promise((resolve) => setTimeout(resolve, this.options.renewRetryMs));
+    }
+    return null;
   }
 
   /** Single-flight lease renewal; a failure retries every `renewRetryMs` until one succeeds. */

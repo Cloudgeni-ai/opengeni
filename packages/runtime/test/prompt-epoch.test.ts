@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Model, ModelRequest, ModelResponse } from "@openai/agents";
 import {
+  PROMPT_EPOCH_MAX_TOOLS_WITH_KEPT,
   applyPromptEpochPrefix,
   extendPromptEpochTools,
   promptEpochPrefix,
@@ -87,17 +88,62 @@ describe("applyPromptEpochPrefix", () => {
     expect(applied.tools[1]).toBe(changed as never);
   });
 
-  test("new tools follow the epoch's tools; tools that are gone are not sent", () => {
+  test("new tools follow the epoch's tools; a gone function tool is still sent, a hosted one is not", () => {
     const added = fn("deploy", "Deploy.");
     const applied = applyPromptEpochPrefix(
       request("x", [added, fn("search", "Search. (v2)", { query: { type: "string" } })]),
       EPOCH,
     );
-    expect(applied.tools.map((tool) => (tool as { name: string }).name)).toEqual([
-      "search",
-      "deploy",
+    expect(JSON.stringify(applied.tools)).toBe(
+      JSON.stringify([
+        fn("read_file", "Read a file. (v1)", {
+          path: { type: "string", description: "Path (v1)" },
+        }),
+        fn("search", "Search. (v1)", { query: { type: "string" } }),
+        added,
+      ]),
+    );
+  });
+
+  test("a gone tool is not sent beside another tool with its name, or without its settings", () => {
+    const names = (epoch: PromptEpochPrefix, tools: unknown[]) =>
+      applyPromptEpochPrefix(request("x", tools), epoch).tools.map((tool) => [
+        tool.type,
+        (tool as { name: string }).name,
+      ]);
+    const hosted = { type: "hosted_tool", name: "search", providerData: {} };
+    expect(names(EPOCH, [hosted])).toEqual([
+      ["function", "read_file"],
+      ["hosted_tool", "search"],
     ]);
-    expect((applied.tools[0] as { description: string }).description).toBe("Search. (v1)");
+    // An epoch from before settings were recorded cannot repeat the exact tool.
+    const earlier = {
+      ...EPOCH,
+      tools: EPOCH.tools.map(({ settings: _settings, ...tool }) => tool),
+    };
+    expect(names(earlier, [])).toEqual([]);
+    // A request that still has the tools completes it.
+    const completed = extendPromptEpochTools(
+      earlier.tools,
+      promptEpochPrefix(
+        request("x", [
+          fn("read_file", "Read a file. (v2)", { path: { type: "string" } }),
+          fn("search", "Search. (v2)", { query: { type: "string" } }),
+        ]),
+      ).tools,
+    )!;
+    expect(completed).toEqual(EPOCH.tools);
+  });
+
+  test("gone tools never take a request past the most tools a provider accepts", () => {
+    const many = Array.from({ length: PROMPT_EPOCH_MAX_TOOLS_WITH_KEPT - 2 }, (_, index) =>
+      fn(`tool_${index}`, "A tool."),
+    );
+    expect(applyPromptEpochPrefix(request("x", many), EPOCH).tools).toHaveLength(
+      PROMPT_EPOCH_MAX_TOOLS_WITH_KEPT,
+    );
+    const more = [...many, fn("one_more", "A tool.")];
+    expect(applyPromptEpochPrefix(request("x", more), EPOCH).tools).toHaveLength(more.length);
   });
 
   test("a request rendered without instructions keeps none", () => {
@@ -137,6 +183,14 @@ describe("applyPromptEpochPrefix", () => {
     ).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, async () => null)).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, undefined)).toBe(fresh);
+    // Names an earlier request kept are not carried over to it.
+    let kept: ReadonlySet<string> = new Set(["gone"]);
+    await resolvePromptEpoch(
+      fresh,
+      async () => null,
+      (names) => (kept = names),
+    );
+    expect([...kept]).toEqual([]);
   });
 });
 
@@ -388,6 +442,7 @@ describe("extendPromptEpochTools", () => {
     );
     expect(sentLater.slice(0, sentFirst.length)).toEqual(sentFirst);
     expect(names(sentLater.map((tool) => JSON.parse(tool) as { name: string }))).toEqual([
+      "read_file",
       "search",
       "zeta",
       "alpha",
@@ -428,7 +483,7 @@ describe("the model wrapper", () => {
     );
     expect(seen[0]?.instructions).toBe("You are helpful. (v2)");
     expect(sent[0]?.systemInstructions).toBe("You are helpful. (v1)");
-    expect((sent[0]!.tools[0] as { description: string }).description).toBe("Search. (v1)");
+    expect((sent[0]!.tools[1] as { description: string }).description).toBe("Search. (v1)");
     const checkpoint = preparedCompactionRequest(agent);
     expect(checkpoint.systemInstructions).toBe("You are helpful. (v1)");
     expect(JSON.stringify(checkpoint.tools)).toBe(JSON.stringify(sent[0]?.tools));

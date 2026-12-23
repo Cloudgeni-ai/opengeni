@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use super::{Cache, Missing};
 use crate::protocol::ImageId;
 use crate::state::Ownership;
-use crate::store::{Directory, NoStore};
+use crate::store::{Directory, NoSeed, NoStore};
 
 const WEEK: Duration = Duration::from_secs(7 * 86_400);
 
@@ -572,4 +572,40 @@ async fn a_fetch_an_earlier_agent_left_is_removed() {
     names.sort();
     assert_eq!(names, [format!("{image}.ext4"), "not-an-image".to_owned()]);
     assert!(cache.hold(image).await.is_some());
+}
+
+/// A disk is fetched over the host's image without waiting for anything:
+/// the image is held and marked used, whether or not it was checked since
+/// a restart, or the fetch is told why there is none.
+#[tokio::test]
+async fn an_image_is_held_at_once_for_a_fetch_or_the_reason_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, image) = stored(dir.path(), b"an image").await;
+    let rootfs = dir.path().join("rootfs");
+    let cache = Cache::open(rootfs.clone(), WEEK, Ownership::detached()).unwrap();
+    let why = async |cache: &Cache| cache.hold_now(image).await.err();
+    assert_eq!(why(&cache).await, Some(NoSeed::Missing));
+    {
+        let _fetch = cache.locks(image).work.lock_owned().await;
+        assert_eq!(why(&cache).await, Some(NoSeed::Arriving));
+    }
+    drop(cache.get(image, &store).await.unwrap());
+    {
+        let _removal = cache.locks(image).file.write_owned().await;
+        assert_eq!(why(&cache).await, Some(NoSeed::Leaving));
+    }
+
+    // As an earlier agent left it, with no stamp.
+    fs::remove_file(rootfs.join("checked").join(image.to_string())).unwrap();
+    let cache = Cache::open(rootfs, WEEK, Ownership::detached()).unwrap();
+    assert!(!cache.has(image), "not checked yet");
+    age_use(&cache, image, 2 * WEEK);
+    let held = cache.hold_now(image).await.ok().unwrap();
+    assert_eq!(fs::read(&held.path).unwrap(), b"an image");
+    let used = cache.last_used(image).unwrap();
+    assert!(used.elapsed().unwrap() < WEEK, "a wake is a use of it");
+    assert!(!cache.remove(image).await, "held");
+    drop(held);
+    assert!(cache.remove(image).await);
+    assert_eq!(why(&cache).await, Some(NoSeed::Missing));
 }

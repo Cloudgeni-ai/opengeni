@@ -338,7 +338,7 @@ test("the sequence of a locked session comes only from its cursor", async () => 
     lockSessionEventWriteRows(tx, {
       ...input,
       controlLock: "none",
-      rowProjection: "full",
+      rowProjection: "event",
       sessionLock: "share",
     }),
   );

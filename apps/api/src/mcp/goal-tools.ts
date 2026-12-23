@@ -85,6 +85,99 @@ export async function assertGoalReactivationAllowed(
 export const WAIT_FOR_INPUT_DESCRIPTION =
   "End this turn and wait out of turn. If you are only waiting for the person's answer, do not call it: reply and end your turn, and their answer arrives as a new message. Use it only while something you started is still running or for an explicit timer, not for work you can still advance; for a long or uncertain wait, use it in place of sleeping or polling inside the turn. When this turn answers a person's message, put the complete answer in reply, shown exactly as written; text written before this call may reach them only as a short summary. On success the runtime ends the turn after this tool batch. A new message, scheduled input, the result of work you started through your tools (outside systems such as CI only through a configured event trigger or schedule), or the deadline starts the next turn. timeoutSeconds is a safety deadline, not a blocking wait: choose it for the dependency or an explicit check or update cadence, potentially hours or days within the schema limits, not for reassurance; no short wait or status check is needed first, and the deadline never cancels a command. The turn's first absolute deadline persists and repeated calls do not extend it: after answering a question during a wait, keep the same reason and pass the time remaining. If less than the schema minimum remains or the deadline has passed, a turn that only answered a question and consumed no other machine input may end without a new wait, and the deadline still wakes you once to recheck what you were waiting for; otherwise register a valid wait if still needed and say how the deadline changed.";
 
+const goalCompleteInput = {
+  evidence: z4.string().min(1).max(8192).describe("Short ledger proof; not the final answer."),
+  // Read by the runtime, which ends the turn with it as the final
+  // answer once the completion succeeds; the ledger never stores it.
+  reply: z4
+    .string()
+    .nullish()
+    .describe(
+      "Your final answer, shown verbatim (Markdown, tables and artifact images work); do not also write it before this call.",
+    ),
+  reportDeliveries: SessionGoalReportDeliveries.optional(),
+};
+
+// Each tool's description states its byte limits and the normal-spacing,
+// ledger-not-answer rule once; the schema enforces the limit per field.
+const boundedGoalToolString = (maxBytes: number, field: string, purpose: string) =>
+  z4
+    .string()
+    .min(1)
+    .max(maxBytes)
+    .describe(purpose)
+    .refine((value) => sessionGoalUtf8Bytes(value) <= maxBytes, {
+      message: `${field} exceeds ${maxBytes} UTF-8 bytes`,
+    });
+const goalText = boundedGoalToolString(
+  SESSION_GOAL_TEXT_MAX_BYTES,
+  "goal text",
+  "The human-readable standing objective, not a progress report.",
+);
+const successCriteriaSchema = boundedGoalToolString(
+  SESSION_GOAL_SUCCESS_CRITERIA_MAX_BYTES,
+  "goal success criteria",
+  "Human-readable conditions that prove the full objective is achieved.",
+);
+const goalRationale = boundedGoalToolString(
+  SESSION_GOAL_RATIONALE_MAX_BYTES,
+  "goal rationale",
+  "A short human-readable explanation of the goal change or blocker and what must happen next.",
+);
+const progressNoteSchema = boundedGoalToolString(
+  SESSION_GOAL_PROGRESS_MAX_BYTES,
+  "goal progress note",
+  "A short human-readable status of concrete progress toward the unchanged goal.",
+);
+const inputWaitReasonSchema = boundedGoalToolString(
+  2 * 1024,
+  "session input wait reason",
+  "One short human-readable sentence explaining the dependency being awaited.",
+).refine((value) => value.trim().length > 0, {
+  message: "session input wait reason must not be blank",
+});
+
+const goalSetInput = {
+  text: goalText,
+  successCriteria: successCriteriaSchema.optional(),
+  reportRequirements: SessionGoalReportRequirements.optional(),
+};
+
+const goalUpdateInput = {
+  text: goalText.optional(),
+  successCriteria: successCriteriaSchema.nullable().optional(),
+  changeKind: z4.enum(["refinement", "adaptation", "replacement"]),
+  rationale: goalRationale,
+  expectedObjectiveRevision: z4.number().int().positive(),
+  idempotencyKey: z4.guid(),
+};
+
+const goalProgressInput = {
+  progressNote: progressNoteSchema,
+  idempotencyKey: z4.guid(),
+  reportRequirements: SessionGoalReportRequirements.optional(),
+};
+
+const waitForInputInput = {
+  reply: z4
+    .string()
+    .nullish()
+    .describe(
+      "Your complete message to the person, shown verbatim (Markdown, tables and artifact images work); do not also write it before this call.",
+    ),
+  reason: inputWaitReasonSchema.describe(
+    "Shown directly to the user (at most 2048 UTF-8 bytes): one short, natural sentence with normal spacing saying what you are waiting for, without internal IDs, cursors, commit hashes, paths or continuation instructions. Example: Waiting for the build and database checks to finish.",
+  ),
+  timeoutSeconds: z4
+    .number()
+    .int()
+    .min(SESSION_INPUT_WAIT_MIN_SECONDS)
+    .max(SESSION_INPUT_WAIT_MAX_SECONDS),
+  idempotencyKey: z4.guid().optional(),
+};
+
+const goalPauseInput = { rationale: goalRationale };
+
 export function registerGoalTools(
   server: McpServer,
   deps: ApiRouteDeps,
@@ -92,44 +185,6 @@ export function registerGoalTools(
   sessionId: string,
   json: (value: unknown) => { content: Array<{ type: "text"; text: string }> },
 ): void {
-  // Each tool's description states its byte limits and the normal-spacing,
-  // ledger-not-answer rule once; the schema enforces the limit per field.
-  const boundedGoalToolString = (maxBytes: number, field: string, purpose: string) =>
-    z4
-      .string()
-      .min(1)
-      .max(maxBytes)
-      .describe(purpose)
-      .refine((value) => sessionGoalUtf8Bytes(value) <= maxBytes, {
-        message: `${field} exceeds ${maxBytes} UTF-8 bytes`,
-      });
-  const goalText = boundedGoalToolString(
-    SESSION_GOAL_TEXT_MAX_BYTES,
-    "goal text",
-    "The human-readable standing objective, not a progress report.",
-  );
-  const successCriteriaSchema = boundedGoalToolString(
-    SESSION_GOAL_SUCCESS_CRITERIA_MAX_BYTES,
-    "goal success criteria",
-    "Human-readable conditions that prove the full objective is achieved.",
-  );
-  const goalRationale = boundedGoalToolString(
-    SESSION_GOAL_RATIONALE_MAX_BYTES,
-    "goal rationale",
-    "A short human-readable explanation of the goal change or blocker and what must happen next.",
-  );
-  const progressNoteSchema = boundedGoalToolString(
-    SESSION_GOAL_PROGRESS_MAX_BYTES,
-    "goal progress note",
-    "A short human-readable status of concrete progress toward the unchanged goal.",
-  );
-  const inputWaitReasonSchema = boundedGoalToolString(
-    2 * 1024,
-    "session input wait reason",
-    "One short human-readable sentence explaining the dependency being awaited.",
-  ).refine((value) => value.trim().length > 0, {
-    message: "session input wait reason must not be blank",
-  });
   server.registerTool(
     "goal_set",
     {
@@ -139,11 +194,7 @@ export function registerGoalTools(
       // API/scheduled-task pacing configuration, and an agent that set its own
       // cap used to silence its orchestration for hours. Continuation pacing is
       // the deployment's input-aware idle backoff instead.
-      inputSchema: {
-        text: goalText,
-        successCriteria: successCriteriaSchema.optional(),
-        reportRequirements: SessionGoalReportRequirements.optional(),
-      },
+      inputSchema: goalSetInput,
     },
     async ({ text, successCriteria, reportRequirements }) => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.goal.write");
@@ -207,14 +258,7 @@ export function registerGoalTools(
     {
       description:
         "Maintain your operational goal as user direction or meaningful new evidence clarifies the intended outcome. text and successCriteria each allow 8192 UTF-8 bytes; rationale allows 2048 UTF-8 bytes for a short human-readable explanation. These are ledger fields, not the final answer: use normal spaces and summarize instead of squeezing words. Changes apply directly unless the user explicitly configured review_changes; refinement, adaptation, and replacement are audit classifications, not approval gates under the default policy. Use the exact expected objective revision. Updating a goal grants no additional authority and cannot change root constraints. Progress notes belong in goal_progress (8192 UTF-8 bytes), not a semantic goal rewrite; deliver the answer in your final reply.",
-      inputSchema: {
-        text: goalText.optional(),
-        successCriteria: successCriteriaSchema.nullable().optional(),
-        changeKind: z4.enum(["refinement", "adaptation", "replacement"]),
-        rationale: goalRationale,
-        expectedObjectiveRevision: z4.number().int().positive(),
-        idempotencyKey: z4.guid(),
-      },
+      inputSchema: goalUpdateInput,
     },
     async ({
       text,
@@ -270,11 +314,7 @@ export function registerGoalTools(
     {
       description:
         "Record concrete progress toward the unchanged active goal. progressNote is a short human-readable status with useful milestones, at most 8192 UTF-8 bytes. Use normal spaces and sentences; summarize instead of compressing words. It is not the deliverable, a raw command transcript, or instructions for the next turn; the final answer still belongs in chat. Optionally append reportRequirements for secondary user-facing reports discovered during other work; existing requirement IDs and titles cannot be changed or removed. This does not change goal text, success criteria, mutation policy, or objective revision. Do not use it merely to keep the continuation loop alive.",
-      inputSchema: {
-        progressNote: progressNoteSchema,
-        idempotencyKey: z4.guid(),
-        reportRequirements: SessionGoalReportRequirements.optional(),
-      },
+      inputSchema: goalProgressInput,
     },
     async ({ progressNote, idempotencyKey, reportRequirements }) => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.goal.write");
@@ -311,33 +351,21 @@ export function registerGoalTools(
       // when to end a turn on one, and only for the features a session has,
       // so this text names no tool or feature a session may lack.
       description: WAIT_FOR_INPUT_DESCRIPTION,
-      inputSchema: {
-        reply: z4
-          .string()
-          .nullish()
-          .describe(
-            "Your complete message to the person, shown verbatim (Markdown, tables and artifact images work); do not also write it before this call.",
-          ),
-        reason: inputWaitReasonSchema.describe(
-          "Shown directly to the user (at most 2048 UTF-8 bytes): one short, natural sentence with normal spacing saying what you are waiting for, without internal IDs, cursors, commit hashes, paths or continuation instructions. Example: Waiting for the build and database checks to finish.",
-        ),
-        timeoutSeconds: z4
-          .number()
-          .int()
-          .min(SESSION_INPUT_WAIT_MIN_SECONDS)
-          .max(SESSION_INPUT_WAIT_MAX_SECONDS),
-        idempotencyKey: z4.guid().optional(),
-      },
+      inputSchema: waitForInputInput,
     },
     async ({ reason, timeoutSeconds, idempotencyKey }) => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.control");
       const context = exactAgentCommandContext(grant, sessionId);
-      const operationKey =
-        idempotencyKey ??
-        `wait-for-input:${context.callerTurnId}:${createHash("sha256")
-          .update(JSON.stringify({ reason, timeoutSeconds }))
-          .digest("hex")
-          .slice(0, 32)}`;
+      // A key identifies one wait of the calling turn. Agents reuse keys, and an
+      // earlier turn's receipt would answer for a wait that has already ended.
+      const operationKey = `wait-for-input:${context.callerTurnId}:${
+        idempotencyKey
+          ? `key:${idempotencyKey}`
+          : createHash("sha256")
+              .update(JSON.stringify({ reason, timeoutSeconds }))
+              .digest("hex")
+              .slice(0, 32)
+      }`;
       const { events, operationId, replay, deadlineAt } = await waitForSessionInputWithEvent(
         deps.db,
         grant.workspaceId,
@@ -375,22 +403,7 @@ export function registerGoalTools(
     {
       description:
         "Mark the session goal as completed with short concrete proof for the goal ledger (evidence: at most 8192 characters). Evidence is not the deliverable; do not squeeze a report into it or remove spaces to fit. Put your final answer to the user in reply (the requested deliverable, or its summary and retained artifact link): it is shown exactly as written and the runtime ends the turn after this tool batch, so call this tool on its own after you have seen your last results. Without reply, reply to the user after this tool succeeds. Completion stops automatic goal continuations. Every persisted report requirement must have a matching reportDeliveries entry with a native document artifactId and its server-issued inspectionReceiptId from a post-edit body inspection; missing, stale, inaccessible or summary-only proof fails, so inspect again after an edit. Omit reportDeliveries only when no reports were declared.",
-      inputSchema: {
-        evidence: z4
-          .string()
-          .min(1)
-          .max(8192)
-          .describe("Short ledger proof; not the final answer."),
-        // Read by the runtime, which ends the turn with it as the final
-        // answer once the completion succeeds; the ledger never stores it.
-        reply: z4
-          .string()
-          .nullish()
-          .describe(
-            "Your final answer, shown verbatim (Markdown, tables and artifact images work); do not also write it before this call.",
-          ),
-        reportDeliveries: SessionGoalReportDeliveries.optional(),
-      },
+      inputSchema: goalCompleteInput,
     },
     async ({ evidence, reply, reportDeliveries }) => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.goal.write");
@@ -460,7 +473,7 @@ export function registerGoalTools(
     {
       description:
         "Pause the session goal with an evidence-based rationale when no meaningful authorized progress remains. rationale (at most 2048 UTF-8 bytes; keep normal spaces and summarize instead of compressing words) states the blocker and what must change to resume. Investigate recoverable failures and try plausible safe alternatives that could materially help; no fixed turn or retry count is required. A task that seems infeasible, missing data or a result you cannot verify is not by itself a reason to pause: if you still pause after trying those alternatives, name the ones you tried. A definitive missing permission or required human decision can justify pausing immediately. Work already in flight or a meaningful timed recheck uses the available waiting mechanism instead. Tool approvals remain human-only. No further continuation turns are synthesized until the goal is resumed or replaced.",
-      inputSchema: { rationale: goalRationale },
+      inputSchema: goalPauseInput,
     },
     async ({ rationale }) => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.goal.write");

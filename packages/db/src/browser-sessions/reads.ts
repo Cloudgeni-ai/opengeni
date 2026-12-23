@@ -6,7 +6,7 @@ import {
   NetworkRouteConfiguration,
   NetworkRouteConsistency,
 } from "@opengeni/contracts";
-import { and, desc, eq, inArray, lt, ne, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext } from "../database";
 import { readWorkspaceInteractionRevision } from "../interaction-revisions";
@@ -99,6 +99,47 @@ export async function listBrowserCapacitySuspendCandidates(
     },
     CONSISTENT_READ,
   );
+}
+
+/**
+ * Of these browsers of one Connected Machine, which its controller holds none
+ * of, the ones that can never be used again, so their files there can go:
+ * ended or failed, or lost when their chat moved to another machine. A lost
+ * one may still name the controller it had; that controller no longer holds
+ * it. Any other lost browser may still be continued from its files and is left
+ * out, as is an id with no record.
+ */
+export async function listFinishedMachineBrowserSessions(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    connectedSandboxId: string;
+    browserSessionIds: readonly string[];
+  },
+): Promise<string[]> {
+  if (input.browserSessionIds.length === 0) return [];
+  return await withRlsContext(db, input, async (scopedDb) => {
+    const rows = await scopedDb
+      .select({ id: schema.browserSessions.id })
+      .from(schema.browserSessions)
+      .where(
+        and(
+          eq(schema.browserSessions.workspaceId, input.workspaceId),
+          eq(schema.browserSessions.placementKind, "connected_machine"),
+          eq(schema.browserSessions.connectedSandboxId, input.connectedSandboxId),
+          inArray(schema.browserSessions.id, [...input.browserSessionIds]),
+          or(
+            inArray(schema.browserSessions.lifecycle, [...TERMINAL_INTERACTION_LIFECYCLES]),
+            and(
+              eq(schema.browserSessions.lifecycle, "lost"),
+              eq(schema.browserSessions.failureCode, "source_placement_changed"),
+            ),
+          ),
+        ),
+      );
+    return rows.map((row) => row.id);
+  });
 }
 
 export async function listBrowserSessions(

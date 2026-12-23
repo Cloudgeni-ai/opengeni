@@ -205,6 +205,11 @@ export class DeferredPreparedMcpServer implements MCPServer {
     return this.preparedTarget?.toolReference(name);
   }
 
+  /** Whether the listed tool the model calls `modelName` says it only reads. */
+  modelToolOnlyReads(modelName: string): boolean {
+    return this.preparedTarget?.modelToolOnlyReads(modelName) === true;
+  }
+
   /** The connected account this server reaches, once prepared. */
   connectedAccountRoute(): McpAccountRouteLabel | undefined {
     return this.preparedTarget?.connectedAccountRoute();

@@ -126,6 +126,7 @@ import {
   onlyReadsFromAnnotations,
 } from "./tool-annotations";
 import type { McpToolListCacheBinding } from "./tool-list-cache-binding";
+import { type McpToolListFailure, mcpToolListFailureReason } from "./tool-list-failure";
 import {
   MCP_TOOL_OUTCOME_UNCERTAIN_ERROR,
   boundedMcpToolResult,
@@ -189,6 +190,9 @@ export class PrefixedMcpServer implements MCPServer {
   // doesn't spam the log when the SDK re-lists across model turns.
   private readonly bestEffort: boolean;
   private loggedListToolsFailure = false;
+  /** Told once per attempt when this server's whole tool list is unavailable. */
+  onToolListFailure: ((failure: McpToolListFailure) => void) | undefined;
+  private reportedListFailure = false;
   /** Where this server records that some or all of its tools are unavailable this attempt. */
   unavailableSink: Map<string, string> | undefined;
   /** Where this server records that it could not be reached this attempt (see `unreachableMcpServers`). */
@@ -217,7 +221,7 @@ export class PrefixedMcpServer implements MCPServer {
   private readonly eagerToolNames: ReadonlySet<string>;
   private readonly firstRequestModelNames = new Set<string>();
   private frozenTools: Promise<RuntimeMcpTool[]> | null = null;
-  private rawToolList: Promise<unknown[]> | null = null;
+  private rawToolList: Promise<readonly unknown[]> | null = null;
   private readonly originalToolNames = new Map<string, string>();
   private readonly displayMetadata = new Map<string, ToolDisplayMetadata>();
   /**
@@ -557,7 +561,7 @@ export class PrefixedMcpServer implements MCPServer {
     );
   }
 
-  private rawTools(): Promise<unknown[]> {
+  private rawTools(): Promise<readonly unknown[]> {
     if (!this.rawToolList) {
       if (this.listSizeRefusal) this.listSizeRefusal.refused = false;
       const setup = this.destinationPolicyFailure;
@@ -609,7 +613,7 @@ export class PrefixedMcpServer implements MCPServer {
    * turn's own setup used. A due entry is refreshed in the background over
    * this turn's connection; this turn keeps the list it was served.
    */
-  private cachedRawTools(): unknown[] | null {
+  private cachedRawTools(): readonly unknown[] | null {
     const binding = this.toolListCache;
     const setupCredential = binding?.recorder.setupCredentialDigest;
     if (!binding || !setupCredential) return null;
@@ -799,6 +803,12 @@ export class PrefixedMcpServer implements MCPServer {
     }
   }
 
+  /** Whether the listed tool the model calls `modelName` says it only reads. */
+  modelToolOnlyReads(modelName: string): boolean {
+    const toolName = this.originalToolNames.get(modelName);
+    return toolName !== undefined && this.readOnlyTools.has(toolName);
+  }
+
   /**
    * True when Opengeni's own in-process bridge (trusted code, for example
    * Gmail, Calendar or a Nango integration) lists `toolName` (unprefixed) as
@@ -985,6 +995,7 @@ export class PrefixedMcpServer implements MCPServer {
       const tooLarge = isMcpPayloadTooLargeError(error) || this.listSizeRefusal?.refused === true;
       if (tooLarge) recordToolCatalogLimit("response_byte_limit", "rejected");
       await this.reportDestinationPolicyFailure();
+      this.reportToolListFailure(error, tooLarge);
       // A REQUIRED server's tools/list failure is fatal (fail-loud default): the
       // caller explicitly requested it, so its absence must fail the turn.
       if (!this.bestEffort && !tooLarge) {
@@ -1044,6 +1055,28 @@ export class PrefixedMcpServer implements MCPServer {
         this.unreachableSink?.add(this.registryId);
       this.releaseAggregateBudget();
       return [];
+    }
+  }
+
+  /**
+   * Counts a lost list once per server and attempt, required or best effort.
+   * A list the owner stopped waiting for did not fail.
+   */
+  private reportToolListFailure(error: unknown, tooLarge: boolean): void {
+    if (this.reportedListFailure || this.setupCancelled?.() === true) return;
+    this.reportedListFailure = true;
+    try {
+      this.onToolListFailure?.({
+        serverId: this.registryId,
+        reason: mcpToolListFailureReason(error, {
+          tooLarge,
+          authNeeded: this.setupAuthNeededReasons?.has(this.registryId) === true,
+          destinationBlocked: this.destinationPolicyFailure?.reason !== undefined,
+        }),
+        origin: this.serverOrigin,
+      });
+    } catch {
+      // Telemetry must never change what the turn does with the failure.
     }
   }
 

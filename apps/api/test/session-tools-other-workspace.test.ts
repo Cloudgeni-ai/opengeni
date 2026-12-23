@@ -470,7 +470,7 @@ describe("session tools on a chat in another workspace", () => {
       workspaceId: other,
     });
     expect(colleagueRead.isError).toBe(true);
-    expect(colleagueRead.text).toContain("no longer has full access");
+    expect(colleagueRead.text).toContain("still has full access, but this turn can't use it");
     expect(colleagueRead.text).not.toContain(target);
     const colleagueAction = await call(withFullAccess(), "admin_action_call", {
       id: "listWorkspaceMembers",

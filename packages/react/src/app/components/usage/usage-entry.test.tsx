@@ -7,16 +7,26 @@ import { createRoot, type Root } from "react-dom/client";
 const workspaces = [
   { id: "personal-limited", accountId: "account", kind: "personal" },
   { id: "personal-unlimited", accountId: "account", kind: "personal" },
+  { id: "personal-unlimited-twice", accountId: "account", kind: "personal" },
   { id: "shared", accountId: "account", kind: "shared" },
 ];
 const context = { workspaces, managedSelfContext: null, client: {} };
 mock.module("../../app-context", () => ({ useAppContext: () => context }));
 
 const reads: string[] = [];
+const signals: AbortSignal[] = [];
 const answers = new Map<string, WorkspaceUsageResponse>();
+/** Holds a read back until the promise for its position settles. */
+const held = new Map<number, Promise<void>>();
 mock.module("@opengeni/sdk/usage-allowances", () => ({
-  getMyUsage: async (_client: unknown, workspaceId: string) => {
-    reads.push(workspaceId);
+  getMyUsage: async (
+    _client: unknown,
+    workspaceId: string,
+    _query: unknown,
+    options: { signal: AbortSignal },
+  ) => {
+    signals.push(options.signal);
+    await held.get(reads.push(workspaceId) - 1);
     return answers.get(workspaceId)!;
   },
 }));
@@ -61,6 +71,8 @@ afterAll(() => {
 
 beforeEach(() => {
   reads.length = 0;
+  signals.length = 0;
+  held.clear();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -91,6 +103,31 @@ describe("ComposerUsageNotice", () => {
     await render("personal-unlimited", "running");
     await render("personal-unlimited", "idle-again");
     expect(reads).toEqual(["personal-unlimited"]);
+    expect(container.textContent).toBe("");
+    act(() => root.unmount());
+  });
+
+  // The account menu and the composer both read usage. Once the first answer
+  // says "unlimited", later reads are skipped, but one already under way must
+  // run to its end instead of being cancelled halfway.
+  test("lets a read under way finish when another one finds the workspace unlimited", async () => {
+    answers.set("personal-unlimited-twice", usage(0, null));
+    const second = Promise.withResolvers<void>();
+    held.set(1, second.promise);
+    const both = (refreshKey: string) => (
+      <>
+        <ComposerUsageNotice workspaceId="personal-unlimited-twice" refreshKey={refreshKey} />
+        <ComposerUsageNotice workspaceId="personal-unlimited-twice" />
+      </>
+    );
+    await act(async () => root.render(both("idle")));
+    expect(reads).toHaveLength(2);
+    await act(async () => root.render(both("idle")));
+    expect(signals.map((signal) => signal.aborted)).toEqual([false, false]);
+    second.resolve();
+    await act(async () => {});
+    await act(async () => root.render(both("running")));
+    expect(reads).toHaveLength(2);
     expect(container.textContent).toBe("");
     act(() => root.unmount());
   });
