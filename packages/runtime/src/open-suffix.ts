@@ -6,6 +6,7 @@ import { MCP_ERROR_RESULT_MARKER, mcpResultFromCustomData } from "./mcp-result-c
 import { agentModelToolResultStoringTool } from "./model-tool-result-store";
 import { agentSecretRedactingTool } from "./tool-output-secret-redaction";
 import { agentToolResultFollowingTool } from "./tool-result-follow-up";
+import { currentNameOfStoredToolCall } from "./tools/tool-name-resolution";
 import { normalizeProtocolJsonValue } from "./protocol-json";
 import {
   extractOpenSuffixMembers,
@@ -201,8 +202,14 @@ export async function invokePreparedAgentTool(input: {
     typeof input.agent.getMcpTools === "function"
       ? await input.agent.getMcpTools(new RunContext())
       : [];
-  const mcp = mcpTools.find((tool) => tool.type === "function" && tool.name === input.toolName);
-  const listed = hosted ?? mcp;
+  const mcpTool = (name: string) =>
+    mcpTools.find((tool) => tool.type === "function" && tool.name === name);
+  let listed = hosted ?? mcpTool(input.toolName);
+  if (!listed) {
+    // The tool may have been renamed while the call awaited its approval.
+    const currentName = await currentNameOfStoredToolCall(input.agent, input.toolName);
+    if (currentName !== undefined) listed = mcpTool(currentName);
+  }
   let failed = false;
   const found =
     listed?.type === "function"

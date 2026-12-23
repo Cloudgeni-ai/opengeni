@@ -1,5 +1,6 @@
 import { OFFICIAL_DRIVE_MCP_URL } from "../src/drive-mcp";
 
+export const STUB_NANGO_URL = "https://api.nango.test";
 type Hints = [readOnly: boolean, destructive: boolean, idempotent: boolean, openWorld: boolean];
 const READ: Hints = [true, false, true, false];
 const ADD: Hints = [false, false, false, true];
@@ -59,7 +60,11 @@ export function documentedDriveTools(): StubDriveTool[] {
 }
 
 /** A real local HTTP MCP server standing in for Google's, and a fetch that reaches only it. */
-export function startStubDriveServer(tools: () => StubDriveTool[] = documentedDriveTools) {
+export function startStubDriveServer(
+  tools: () => StubDriveTool[] = documentedDriveTools,
+  /** Answers a Drive REST request; without it every request succeeds. */
+  rest: (request: Request, url: URL) => Response = () => Response.json({ id: "file-1" }),
+) {
   const mcpCalls: string[] = [];
   const restCalls: { method: string; path: string; body: unknown }[] = [];
   const server = Bun.serve({
@@ -70,7 +75,7 @@ export function startStubDriveServer(tools: () => StubDriveTool[] = documentedDr
       if (url.pathname.startsWith("/drive/v3/")) {
         const body = request.body ? await request.json() : undefined;
         restCalls.push({ method: request.method, path: url.pathname, body });
-        return Response.json({ id: "file-1" });
+        return rest(request, url);
       }
       if (request.method !== "POST") return new Response(null, { status: 405 });
       const message = (await request.json()) as {
@@ -108,12 +113,18 @@ export function startStubDriveServer(tools: () => StubDriveTool[] = documentedDr
     fetch: async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const request = new Request(input, init);
       const url = new URL(request.url);
+      // The Nango proxy forwards the same Drive path to Google.
+      const nango = url.origin === STUB_NANGO_URL && url.pathname.startsWith("/proxy/drive/v3/");
+      if (nango) url.pathname = url.pathname.slice("/proxy".length);
       const google =
-        request.url === OFFICIAL_DRIVE_MCP_URL || url.origin === "https://www.googleapis.com";
+        nango ||
+        request.url === OFFICIAL_DRIVE_MCP_URL ||
+        url.origin === "https://www.googleapis.com";
       if (!google) throw new Error(`Unexpected destination ${url.origin}`);
       return await fetch(new URL(`${url.pathname}${url.search}`, server.url), {
         method: request.method,
         headers: request.headers,
+        signal: request.signal,
         ...(request.body ? { body: await request.arrayBuffer() } : {}),
       });
     },

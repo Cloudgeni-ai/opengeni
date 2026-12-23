@@ -1,4 +1,4 @@
-import Stripe from "stripe";
+import type Stripe from "stripe";
 import type { BillingAutoTopUpSettings } from "@opengeni/contracts";
 import {
   autoTopUpCreditKey,
@@ -9,6 +9,7 @@ import {
   type AutoTopUpSettingsRow,
   type AutoTopUpStore,
 } from "@opengeni/db";
+import { stripeSdk } from "./stripe-sdk-loader";
 
 export type AutoTopUpDecision =
   | "off"
@@ -148,7 +149,7 @@ export class StripeAutoTopUps {
       } catch (error) {
         if (
           error instanceof AutoTopUpPrerequisiteError ||
-          (error instanceof Stripe.errors.StripeInvalidRequestError &&
+          (error instanceof stripeSdk().errors.StripeInvalidRequestError &&
             error.code === "resource_missing")
         ) {
           await account.failBeforePayment(
@@ -352,7 +353,7 @@ export class StripeAutoTopUps {
       } catch (error) {
         // Even a card error can race a webhook. Re-read Stripe instead of
         // treating a transport error or local rollback as payment failure.
-        if (!(error instanceof Stripe.errors.StripeCardError)) throw error;
+        if (!(error instanceof stripeSdk().errors.StripeCardError)) throw error;
         payment = await this.stripe.paymentIntents.retrieve(current.payment_intent_id, {
           expand: ["latest_charge"],
         });
