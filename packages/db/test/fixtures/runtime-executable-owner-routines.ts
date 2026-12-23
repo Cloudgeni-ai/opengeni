@@ -422,6 +422,7 @@ export const RUNTIME_EXECUTABLE_OWNER_DEFINERS: readonly string[] = [
   "opengeni_private.list_command_containment_candidates(integer,bigint)",
   "opengeni_private.list_due_event_source_feeds_v1(integer)",
   "opengeni_private.list_due_event_trigger_tasks_v1(integer)",
+  "opengeni_private.list_due_event_trigger_tasks_v2(integer)",
   "opengeni_private.list_due_mcp_event_subscriptions_v1(integer)",
   "opengeni_private.list_due_recording_retention_v1(integer)",
   "opengeni_private.list_due_workspace_pause_timers(integer)",

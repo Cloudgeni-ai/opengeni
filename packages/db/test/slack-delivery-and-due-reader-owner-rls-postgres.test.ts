@@ -709,3 +709,36 @@ test("the claim's grants and the owner-only policies that test them are in place
     expect(table).toEqual({ table: table.table, forced: true, owner: shared.ownerRole });
   }
 }, 60_000);
+
+test("a held automation event's retry is found under either owner posture", async () => {
+  const { b } = await fixtures();
+  const taskId = crypto.randomUUID();
+  const results = await underEachPosture(() =>
+    rolledBack(async (tx) => {
+      const retryAt = async (at: Date) => {
+        await tx`reset role`;
+        await tx`set local session_replication_role = replica`;
+        await tx`delete from scheduled_task_event_inbox where task_id = ${taskId}`;
+        await tx`insert into scheduled_task_event_inbox
+          (task_id, account_id, workspace_id, event_id, trigger_ids, occurred_at, status, retry_at)
+          values (${taskId}, ${b.accountId}, ${b.workspaceId}, ${crypto.randomUUID()},
+            array[gen_random_uuid()], now(), 'held', ${at})`;
+        await tx`set local session_replication_role = origin`;
+        await tx`set local role opengeni_app`;
+      };
+      const soon = new Date(Date.now() + 60_000);
+      await retryAt(soon);
+      const [next] = await tx<{ due: Date }[]>`
+        select opengeni_private.queue_earliest_due_v1('event_trigger') as due`;
+      await retryAt(new Date(Date.now() - 60_000));
+      const listed = await tx<{ task_id: string }[]>`
+        select task_id from opengeni_private.list_due_event_trigger_tasks_v2(200)`;
+      return {
+        next: next!.due.getTime() === soon.getTime(),
+        listed: listed.some((row) => row.task_id === taskId),
+      };
+    }),
+  );
+  const found = { next: true, listed: true };
+  expect(results).toEqual({ nobypassrls: found, bypassrls: found });
+}, 60_000);

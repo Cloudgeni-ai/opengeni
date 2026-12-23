@@ -80,7 +80,7 @@ export async function listDueEventTriggerTasks(
 ): Promise<Array<{ taskId: string; workspaceId: string }>> {
   const rows = await rawRows<{ task_id: string; workspace_id: string }>(
     db,
-    sql`select * from opengeni_private.list_due_event_trigger_tasks_v1(${limit})`,
+    sql`select * from opengeni_private.list_due_event_trigger_tasks_v2(${limit})`,
   );
   return rows.map((row) => ({ taskId: row.task_id, workspaceId: row.workspace_id }));
 }

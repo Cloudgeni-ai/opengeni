@@ -1,0 +1,832 @@
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { sql } from "drizzle-orm";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+  DEFAULT_FIRST_PARTY_MCP_TOOLS,
+  TurnExecutionPolicyV1,
+} from "@opengeni/contracts";
+import {
+  addSessionSystemUpdateWithSourceMutation,
+  appendSessionEvents,
+  appendSessionEventsForTurnAttempt,
+  applySessionTurnSettlement,
+  bindScheduledTaskRunSessionInTransaction,
+  bootstrapWorkspace,
+  claimEventTriggerDispatch,
+  claimSessionWorkForAttempt,
+  createDb,
+  createEventSource,
+  createScheduledTask,
+  createScheduledTaskRun,
+  createSession,
+  deleteSessionTreeIfQuiescent,
+  ensureManagedAccessForUser,
+  eventOccurrenceProducerKey,
+  getEventOccurrenceForRun,
+  getOrganizationPrivateSessionSettings,
+  getScheduledTargetSessionExecution,
+  getScheduledTaskPersonalResourceAuthoritySubject,
+  getScheduledTaskRevisionAuthority,
+  getScheduledTaskRunAcceptedExecution,
+  initializeSessionStartAtomically,
+  listDueEventTriggerTasks,
+  markEventOccurrenceStarted,
+  queueEarliestDueInMs,
+  recordEventDelivery,
+  recordScheduledTaskAdmissionRefusal,
+  setScheduledTaskEvents,
+  settleScheduledTaskRunInTransaction,
+  updateOrganizationPrivateSessionSettings,
+  withWorkspaceRls,
+  withWorkspaceSubjectRls,
+  type Database,
+} from "../src/index";
+import { rawRows } from "../src/database";
+
+// An event run that fails before the model answered gives its events back to the
+// automation's inbox; one that worked on them has used them up (migration 2131).
+
+let shared: SharedTestDatabase;
+let client: ReturnType<typeof createDb>;
+
+setDefaultTimeout(60_000);
+
+beforeAll(async () => {
+  const acquired = await acquireSharedTestDatabase("held-events");
+  if (!acquired) throw new Error("PostgreSQL test database unavailable");
+  shared = acquired;
+  client = createDb(shared.appUrl);
+}, 180_000);
+
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+}, 60_000);
+
+type Grant = { accountId: string; workspaceId: string; subjectId: string };
+
+async function workspace(onlyMe = false): Promise<Grant> {
+  if (onlyMe) return await privateChatWorkspace();
+  const suffix = crypto.randomUUID();
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "held-events",
+    accountExternalId: `account-${suffix}`,
+    accountName: "Held events",
+    workspaceExternalSource: "held-events",
+    workspaceExternalId: `workspace-${suffix}`,
+    workspaceName: "Held events",
+    subjectId: `subject-${suffix}`,
+  });
+  const grant = access.workspaceGrants[0]!;
+  return {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId!,
+    subjectId: grant.subjectId,
+  };
+}
+
+/** A workspace whose person may keep chats to themself. */
+async function privateChatWorkspace(): Promise<Grant> {
+  const userId = `held-events-${crypto.randomUUID()}`;
+  const subjectId = `user:${userId}`;
+  const context = await ensureManagedAccessForUser(client.db, {
+    userId,
+    email: `${userId}@example.test`,
+    name: "Held events owner",
+  });
+  const grant = context.workspaceGrants.find(
+    (candidate) => candidate.workspaceId !== context.defaultWorkspaceId,
+  );
+  if (!grant?.workspaceId) throw new Error("managed human has no personal workspace");
+  const settings = await getOrganizationPrivateSessionSettings(client.db, {
+    organizationId: grant.accountId,
+    actorSubjectId: subjectId,
+  });
+  if (!settings.enabled) {
+    await updateOrganizationPrivateSessionSettings(client.db, {
+      organizationId: grant.accountId,
+      actorSubjectId: subjectId,
+      enabled: true,
+      expectedVersion: settings.version,
+      operationId: crypto.randomUUID(),
+    });
+  }
+  return { accountId: grant.accountId, workspaceId: grant.workspaceId, subjectId };
+}
+
+async function claim(grant: Grant, sessionId: string) {
+  const attemptId = crypto.randomUUID();
+  const claimed = await claimSessionWorkForAttempt(client.db, grant.workspaceId, {
+    sessionId,
+    workflowId: `session-${sessionId}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: `dispatch-${crypto.randomUUID()}`,
+    trigger: { kind: "next" },
+  });
+  if (claimed.action !== "claimed") throw new Error(`unexpected claim: ${claimed.action}`);
+  return { turn: claimed.turn, attemptId };
+}
+
+/** A chat on the first model whose first turn already finished. */
+async function idleChat(grant: Grant) {
+  const session = await createSession(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    initialMessage: "do the work",
+    resources: [],
+    tools: [],
+    metadata: {},
+    createdBy: { kind: "subject", subjectId: grant.subjectId },
+    model: "first-model",
+    reasoningEffort: "medium" as const,
+    latencyMode: "standard" as const,
+    sandboxBackend: "none",
+  });
+  await initializeSessionStartAtomically(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    sessionId: session.id,
+    clientEventId: `initial:${session.id}`,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+    goal: null,
+  });
+  const first = await claim(grant, session.id);
+  const settled = await applySessionTurnSettlement(client.db, grant.workspaceId, {
+    sessionId: session.id,
+    turnId: first.turn.id,
+    triggerEventId: first.turn.triggerEventId,
+    attemptId: first.attemptId,
+    turnStatus: "completed",
+    sessionStatus: "idle",
+    activeTurnId: null,
+    events: [{ type: "turn.completed", payload: { reason: "test" } }],
+  });
+  if (settled.action !== "settled") throw new Error(`first turn not settled: ${settled.action}`);
+  return session;
+}
+
+function firstModelPolicy() {
+  return TurnExecutionPolicyV1.parse({
+    schemaVersion: 1,
+    productModelId: "first-model",
+    requestedModelId: null,
+    modelSource: "session",
+    reasoningEffort: "medium",
+    reasoningSource: "session",
+    latencyMode: "standard",
+    latencyModeSource: "session",
+    providerId: "scripted-provider",
+    upstreamModelId: "first-upstream",
+    wireApi: "responses",
+    credentialSource: { kind: "deployment", mechanism: "api_key" },
+    billing: { upstreamPayer: "deployment", metering: "opengeni_credits" },
+    definitionVersion: `sha256:${"a".repeat(64)}`,
+  });
+}
+
+/** One event for the automation, claimed into an occurrence. */
+async function takeEvent(grant: Grant, taskId: string, once = false) {
+  const { source } = await createEventSource(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    createdBySubjectId: grant.subjectId,
+    kind: "webhook",
+    adapter: "standard",
+    name: "Deploys",
+    ownerSubjectId: grant.subjectId,
+    visibility: "workspace",
+    secretEncrypted: "encrypted-secret",
+  });
+  await setScheduledTaskEvents(client.db, {
+    ...grant,
+    taskId,
+    triggers: [{ sourceId: source.id, eventTypes: ["*"], conditions: [], includeOwnEvents: false }],
+    once,
+  });
+  await recordEventDelivery(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    sourceId: source.id,
+    status: "accepted",
+    reason: null,
+    dedupeKey: `webhook-id:${crypto.randomUUID()}`,
+    body: new TextEncoder().encode("{}"),
+    bodyBytes: 2,
+    bodySha256: "0".repeat(64),
+    headers: {},
+    events: [
+      {
+        externalId: null,
+        streamKey: "",
+        type: "deploy",
+        occurredAt: new Date(),
+        subject: "deploy-1",
+        summary: "deploy happened",
+        url: null,
+        actor: { kind: "person", name: "Ada" },
+        data: {},
+        dataTruncated: false,
+        gapBefore: false,
+      },
+    ],
+    match: () => true,
+    settleMs: 0,
+  });
+  const { start } = await claimEventTriggerDispatch(client.db, grant.workspaceId, taskId);
+  await markEventOccurrenceStarted(client.db, grant.workspaceId, start[0]!.id);
+  return start[0]!.id;
+}
+
+/** An automation of the chat, one event for it, and the run that takes the event. */
+async function admitOccurrence(grant: Grant, sessionId: string, once = false) {
+  const task = await createScheduledTask(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    name: "Nightly check-in",
+    status: "active",
+    schedule: { type: "manual" },
+    temporalScheduleId: `chat-model-${crypto.randomUUID()}`,
+    runMode: "existing_session",
+    overlapPolicy: "allow_concurrent",
+    agentConfig: { prompt: "Check in on the work", resources: [], tools: [], metadata: {} },
+    createdBy: { kind: "service", subjectId: "scheduler" },
+    targetSessionId: sessionId,
+    metadata: {},
+  });
+  const occurrenceId = await takeEvent(grant, task.id, once);
+  const personalResourceAuthoritySubjectId = await getScheduledTaskPersonalResourceAuthoritySubject(
+    client.db,
+    {
+      accountId: task.accountId,
+      workspaceId: task.workspaceId,
+      taskId: task.id,
+      taskAuthorityRevision: task.authorityRevision,
+    },
+  );
+  const targetSessionExecution = await getScheduledTargetSessionExecution(
+    client.db,
+    task.workspaceId,
+    sessionId,
+    personalResourceAuthoritySubjectId,
+  );
+  if (!targetSessionExecution) throw new Error("scheduled target execution is unavailable");
+  const causalHumanAuthority = await getScheduledTaskRevisionAuthority(client.db, {
+    accountId: task.accountId,
+    workspaceId: task.workspaceId,
+    taskId: task.id,
+    taskAuthorityRevision: task.authorityRevision,
+  });
+  const runId = crypto.randomUUID();
+  const run = await createScheduledTaskRun(client.db, {
+    runId,
+    workspaceId: task.workspaceId,
+    taskId: task.id,
+    taskAuthorityRevision: task.authorityRevision,
+    taskExecutionDigest: task.executionDigest,
+    triggerType: "event",
+    producerKey: eventOccurrenceProducerKey(occurrenceId),
+    acceptedExecutionSnapshot: {
+      version: 1,
+      task,
+      resolvedModel: targetSessionExecution.model,
+      resolvedReasoningEffort: targetSessionExecution.reasoningEffort,
+      resolvedLatencyMode: targetSessionExecution.latencyMode,
+      turnExecutionPolicy: firstModelPolicy(),
+      resolvedSandboxBackend: targetSessionExecution.sandboxBackend,
+      resolvedSandboxOs: targetSessionExecution.sandboxOs,
+      resolvedTools: targetSessionExecution.tools,
+      resolvedFirstPartyMcpTools: targetSessionExecution.firstPartyMcpTools ?? [
+        ...DEFAULT_FIRST_PARTY_MCP_TOOLS,
+      ],
+      resolvedFirstPartyMcpPermissions: targetSessionExecution.firstPartyMcpPermissions ?? [
+        ...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+      ],
+      resolvedVariableSet: null,
+      resolvedRig: null,
+      resolvedSlackBotConnection: null,
+      targetSessionExecution,
+      generatedSessionBinding: null,
+      personalConnectionDelegations: [],
+      personalResourceAuthoritySubjectId,
+      causalHumanSubjectId:
+        personalResourceAuthoritySubjectId ?? causalHumanAuthority?.subjectId ?? null,
+      causalHumanAuthority,
+      xaiProviderAccountAuthoritySnapshot: { version: 1, scope: "workspace" },
+      claudeProviderAccountAuthoritySnapshot: { version: 1 as const, scope: "workspace" as const },
+      claudeAuthoritySubjectId: null,
+      xaiAuthoritySubjectId: null,
+      connectionAuthoritySubjectId: null,
+      triggerInitiator: { kind: "service", subjectId: "scheduler" },
+      agentRunUsageIdempotencyKey: null,
+      incidentPreflightRequired: false,
+      alertOccurrenceLabels: null,
+    },
+  });
+  await bindScheduledTaskRunSessionInTransaction(client.db, {
+    accountId: task.accountId,
+    workspaceId: task.workspaceId,
+    runId: run.id,
+    sessionId,
+  });
+  const accepted = await getScheduledTaskRunAcceptedExecution(client.db, {
+    workspaceId: task.workspaceId,
+    runId: run.id,
+  });
+  if (!accepted) throw new Error("scheduled run is missing its accepted execution");
+  return { task, run, accepted, occurrenceId };
+}
+
+/** Hands the admitted occurrence to the chat, as the scheduler does once it can take it. */
+async function deliver(
+  grant: Grant,
+  sessionId: string,
+  { task, run, accepted, occurrenceId }: Awaited<ReturnType<typeof admitOccurrence>>,
+) {
+  const occurrence = (await getEventOccurrenceForRun(client.db, grant.workspaceId, occurrenceId))!;
+  const delivered = await addSessionSystemUpdateWithSourceMutation(
+    client.db,
+    {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId,
+      kind: "scheduled_occurrence",
+      classification: "info",
+      sourceId: run.id,
+      dedupeKey: `scheduled-task-run:${run.id}`,
+      summary: task.agentConfig.prompt,
+      payload: {
+        type: "scheduled_occurrence",
+        text: task.agentConfig.prompt,
+        scheduledTaskId: task.id,
+        scheduledTaskRunId: run.id,
+        events: {
+          occurrenceId,
+          eventCount: occurrence.eventCount,
+          gapBefore: occurrence.gapBefore,
+          events: occurrence.summaries.map((summary) => ({
+            ...summary,
+            data: {},
+            dataTruncated: false,
+          })),
+        },
+      },
+      lineage: {
+        scheduledTaskId: task.id,
+        scheduledTaskRunId: run.id,
+        causalHumanSubjectId: accepted.causalHumanSubjectId,
+      },
+      personalConnectionDelegations: accepted.personalConnectionDelegations,
+      xaiProviderAccountAuthoritySnapshot: accepted.xaiProviderAccountAuthoritySnapshot,
+      scheduledTaskRunId: run.id,
+    },
+    async (tx, wakeEventId) => {
+      if (!wakeEventId) throw new Error("scheduled occurrence produced no wake event");
+      await settleScheduledTaskRunInTransaction(tx, {
+        workspaceId: grant.workspaceId,
+        runId: run.id,
+        sessionId,
+        triggerEventId: wakeEventId,
+        status: "dispatched",
+      });
+    },
+  );
+  if (!delivered.added) throw new Error("scheduled occurrence was not delivered");
+}
+
+type Started = Awaited<ReturnType<typeof startRun>>;
+
+/** The run's turn, claimed by a worker and about to send its first request. */
+async function startRun({ once = false, onlyMe = false } = {}) {
+  const grant = await workspace(onlyMe);
+  const session = await idleChat(grant);
+  const admitted = await admitOccurrence(grant, session.id, once);
+  await deliver(grant, session.id, admitted);
+  const claimed = await claim(grant, session.id);
+  expect(claimed.turn.triggerEventId).toBeTruthy();
+  if (onlyMe) {
+    // Its person made the chat Only me; row security then hides it from others.
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set visibility = 'user_private' where id = ${session.id}`;
+      await tx`update session_turn_attempts attempt set authority_visibility = 'user_private',
+          authority_owner_organization_membership_id = chat.owner_organization_membership_id
+        from sessions chat where chat.id = attempt.session_id and attempt.id = ${claimed.attemptId}`;
+    });
+    const seenBy = (subjectId: string) =>
+      withWorkspaceSubjectRls(client.db, grant.workspaceId, subjectId, (scoped) =>
+        rawRows(scoped, sql`select 1 from session_events where session_id = ${session.id} limit 1`),
+      );
+    expect(await seenBy(grant.subjectId)).toHaveLength(1);
+    expect(await seenBy("user:someone-else")).toHaveLength(0);
+  }
+  return { grant, sessionId: session.id, ...admitted, ...claimed };
+}
+
+function settle(started: Started, turnStatus: "failed" | "completed" | "cancelled") {
+  return applySessionTurnSettlement(client.db, started.grant.workspaceId, {
+    sessionId: started.sessionId,
+    turnId: started.turn.id,
+    triggerEventId: started.turn.triggerEventId,
+    attemptId: started.attemptId,
+    turnStatus,
+    sessionStatus: "idle",
+    activeTurnId: null,
+    events: [{ type: `turn.${turnStatus}`, payload: { reason: "test", code: "test_failure" } }],
+  });
+}
+
+type OutputType =
+  | "agent.message.delta"
+  | "agent.message.completed"
+  | "agent.reasoning.delta"
+  | "agent.toolCall.created"
+  | "agent.toolCall.output";
+
+/** Agent output as the turn's worker saves it, behind the turn's own fence. */
+async function output(
+  started: Pick<Started, "grant" | "sessionId" | "turn" | "attemptId">,
+  type: OutputType,
+) {
+  return await appendSessionEventsForTurnAttempt(
+    client.db,
+    started.grant.workspaceId,
+    started.sessionId,
+    started.turn.id,
+    started.turn.executionGeneration,
+    started.attemptId,
+    [{ type, payload: { text: "done", callId: "call-1", name: "shell", output: "ok" } }] as never,
+  );
+}
+
+/** The held events a new attempt may take, as the dispatcher asks: as the automation's owner. */
+function take(grant: Grant, taskId: string, dueOnly = false, db: Database = client.db) {
+  return withWorkspaceSubjectRls(db, grant.workspaceId, grant.subjectId, async (scoped) => {
+    const rows = await rawRows<{ id: string }>(
+      scoped,
+      sql`select id from take_held_events(${grant.workspaceId}, ${taskId}, ${dueOnly}) as id`,
+    );
+    return rows.length;
+  });
+}
+
+async function facts(grant: Grant, taskId: string) {
+  const [row] = await withWorkspaceRls(client.db, grant.workspaceId, (scoped) =>
+    rawRows<{
+      status: string;
+      attempts: number;
+      held_reason: string | null;
+      retry_in: number | null;
+      returned: boolean;
+      undecided: boolean;
+    }>(
+      scoped,
+      sql`select inbox.status, inbox.attempts, inbox.held_reason,
+          extract(epoch from inbox.retry_at - now())::float8 as retry_in,
+          occurrence.returned_at is not null as returned,
+          occurrence.undecided_at is not null as undecided
+        from scheduled_task_event_inbox inbox
+        join scheduled_task_event_occurrences occurrence on occurrence.id = inbox.occurrence_id
+        where inbox.task_id = ${taskId}`,
+    ),
+  );
+  return row!;
+}
+
+const usedUp = { status: "batched", attempts: 0, returned: false, undecided: false };
+const heldOnce = { status: "held", attempts: 1, returned: true, undecided: false };
+
+test("a run that fails before the model answers gives its event back", async () => {
+  const started = await startRun();
+  // The request went out and was refused: nothing was done yet.
+  await appendSessionEvents(client.db, started.grant.workspaceId, started.sessionId, [
+    { type: "agent.model.request", turnId: started.turn.id, payload: { phase: "started" } },
+  ] as Parameters<typeof appendSessionEvents>[3]);
+  await settle(started, "failed");
+  const held = await facts(started.grant, started.task.id);
+  expect(held).toMatchObject({ ...heldOnce, held_reason: "scheduled_turn_failed" });
+  // It left a chat behind, so the next attempt waits ten minutes.
+  expect(held.retry_in).toBeGreaterThan(590);
+  expect(held.retry_in).toBeLessThanOrEqual(600);
+});
+
+test.each<OutputType>([
+  "agent.message.delta",
+  "agent.message.completed",
+  "agent.reasoning.delta",
+  "agent.toolCall.created",
+  "agent.toolCall.output",
+])("a run with %s has used its event up, though it failed", async (type) => {
+  const started = await startRun();
+  expect((await output(started, type)).accepted).toBe(true);
+  await settle(started, "failed");
+  expect(await facts(started.grant, started.task.id)).toMatchObject(usedUp);
+});
+
+test("a tool call that is closed while the turn ends still counts", async () => {
+  const started = await startRun();
+  await shared.admin`insert into session_pending_tool_calls (account_id, workspace_id, session_id,
+      turn_id, execution_generation, attempt_id, call_id, call_type, call_item, call_item_codec_version)
+    values (${started.grant.accountId}, ${started.grant.workspaceId}, ${started.sessionId},
+      ${started.turn.id}, ${started.turn.executionGeneration}, ${started.attemptId}, 'call-1',
+      'function_call', ${shared.admin.json({ type: "function_call", callId: "call-1", name: "shell", arguments: "{}" })}, 1)`;
+  await settle(started, "failed");
+  // Nothing but the ending itself recorded it.
+  const open = await shared.admin`select 1 from session_pending_tool_calls
+    where session_id = ${started.sessionId}`;
+  expect(open).toHaveLength(0);
+  expect(await facts(started.grant, started.task.id)).toMatchObject(usedUp);
+});
+
+test("output being saved wins over the run's end, which waits for it", async () => {
+  const started = await startRun();
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  let saved!: () => void;
+  const written = new Promise<void>((resolve) => (saved = resolve));
+  const saving = client.db.transaction(async (tx) => {
+    const result = await appendSessionEventsForTurnAttempt(
+      tx as unknown as Database,
+      started.grant.workspaceId,
+      started.sessionId,
+      started.turn.id,
+      started.turn.executionGeneration,
+      started.attemptId,
+      [{ type: "agent.message.delta", payload: { text: "I" } }] as never,
+    );
+    expect(result.accepted).toBe(true);
+    saved();
+    await hold;
+  });
+  await written;
+  let ended = false;
+  const ending = settle(started, "failed").then(() => (ended = true));
+  await Bun.sleep(300);
+  expect(ended).toBe(false);
+  release();
+  await Promise.all([saving, ending]);
+  expect(await facts(started.grant, started.task.id)).toMatchObject(usedUp);
+});
+
+test("nothing can be saved for a turn after its run gave the event back", async () => {
+  const started = await startRun();
+  await settle(started, "failed");
+  expect((await output(started, "agent.message.completed")).accepted).toBe(false);
+  expect(await facts(started.grant, started.task.id)).toMatchObject(heldOnce);
+});
+
+/** The chat's next turn after the failed run, whose history still holds the event. */
+async function nextTurn(started: Started) {
+  const later = await admitOccurrence(started.grant, started.sessionId);
+  await deliver(started.grant, started.sessionId, later);
+  return { ...started, ...later, ...(await claim(started.grant, started.sessionId)) };
+}
+
+test("a new attempt may take the event once, and only when it is due", async () => {
+  const started = await startRun();
+  await settle(started, "failed");
+  expect(await take(started.grant, started.task.id, true)).toBe(0);
+  expect(await take(started.grant, started.task.id)).toBe(1);
+  await shared.admin`update scheduled_task_event_inbox set retry_at = now()
+    where task_id = ${started.task.id}`;
+  expect(await take(started.grant, started.task.id, true)).toBe(1);
+});
+
+test("an event the old chat worked on later is used up, never tried again", async () => {
+  const started = await startRun();
+  await settle(started, "failed");
+  const next = await nextTurn(started);
+  // While that chat works, a new attempt waits.
+  expect(await take(started.grant, started.task.id)).toBe(0);
+  expect((await facts(started.grant, started.task.id)).status).toBe("held");
+  await output(next, "agent.message.completed");
+  await settle(next, "completed");
+  expect(await take(started.grant, started.task.id)).toBe(0);
+  expect(await facts(started.grant, started.task.id)).toMatchObject({
+    status: "batched",
+    retry_in: null,
+    undecided: false,
+  });
+});
+
+test("every chat an attempt left the event in is checked, not only the last one", async () => {
+  const started = await startRun();
+  await settle(started, "failed");
+  // A second attempt in another chat of the same person failed as well.
+  const other = await idleChat(started.grant);
+  const [second] = await shared.admin`insert into scheduled_task_event_occurrences
+      (account_id, workspace_id, task_id, trigger_ids, event_count, event_ids, events,
+        status, started_at, returned_at, session_id, after_sequence)
+    select account_id, workspace_id, task_id, trigger_ids, event_count, event_ids, events,
+      'started', now(), now(), ${other.id}, 1000000
+    from scheduled_task_event_occurrences where id = ${started.occurrenceId} returning id`;
+  await shared.admin`update scheduled_task_event_inbox set attempts = 2, occurrence_id = ${second!.id},
+    held_occurrence_ids = held_occurrence_ids || ${second!.id}::uuid where task_id = ${started.task.id}`;
+  const next = await nextTurn(started);
+  await output(next, "agent.message.completed");
+  await settle(next, "completed");
+  expect(await take(started.grant, started.task.id)).toBe(0);
+  expect((await facts(started.grant, started.task.id)).status).toBe("batched");
+});
+
+test("continuing the old chat and a new attempt exclude each other", async () => {
+  const started = await startRun();
+  await settle(started, "failed");
+  // Someone holds the old chat to continue it: the attempt doesn't wait, it backs off.
+  await shared.admin`update scheduled_task_event_inbox set retry_at = now()
+    where task_id = ${started.task.id}`;
+  await shared.admin.begin(async (tx) => {
+    await tx`update sessions set updated_at = now() where id = ${started.sessionId}`;
+    expect(await take(started.grant, started.task.id, true)).toBe(0);
+  });
+  expect((await facts(started.grant, started.task.id)).retry_in).toBeGreaterThan(590);
+  // The attempt has the event first: continuing the chat waits until it is taken.
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  let taken!: () => void;
+  const locked = new Promise<void>((resolve) => (taken = resolve));
+  const attempt = client.db.transaction(async (tx) => {
+    expect(await take(started.grant, started.task.id, false, tx as unknown as Database)).toBe(1);
+    taken();
+    await hold;
+  });
+  await locked;
+  let continued = false;
+  const continuing = shared.admin`update sessions set status = 'queued'
+    where id = ${started.sessionId}`.then(() => (continued = true));
+  await Bun.sleep(300);
+  expect(continued).toBe(false);
+  release();
+  await Promise.all([attempt, continuing]);
+});
+
+test("a run in an Only me chat is judged by what is really in it", async () => {
+  const quiet = await startRun({ onlyMe: true });
+  await settle(quiet, "failed");
+  expect(await facts(quiet.grant, quiet.task.id)).toMatchObject(heldOnce);
+  expect(await take(quiet.grant, quiet.task.id)).toBe(1);
+  const working = await startRun({ onlyMe: true });
+  expect((await output(working, "agent.message.delta")).accepted).toBe(true);
+  await settle(working, "failed");
+  expect(await facts(working.grant, working.task.id)).toMatchObject(usedUp);
+});
+
+test("an Only me chat the caller can't see is undecided, never free to repeat", async () => {
+  const started = await startRun({ onlyMe: true });
+  await settle(started, "failed");
+  const stranger = { ...started.grant, subjectId: `user:stranger-${crypto.randomUUID()}` };
+  expect(await take(stranger, started.task.id)).toBe(0);
+  expect(await facts(started.grant, started.task.id)).toMatchObject({
+    status: "batched",
+    undecided: true,
+  });
+});
+
+test("a chat the event reached can't be deleted, so it can always tell", async () => {
+  const started = await startRun();
+  await output(started, "agent.message.completed");
+  await settle(started, "failed");
+  // Not because the automation continues it: let that one make new chats.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update scheduled_tasks set run_mode = 'new_session_per_run', reusable_session_id = null
+      where id = ${started.task.id}`;
+  });
+  const deleted = await deleteSessionTreeIfQuiescent(client.db, {
+    workspaceId: started.grant.workspaceId,
+    subjectId: started.grant.subjectId,
+    sessionId: started.sessionId,
+  });
+  expect(deleted.status).toBe("externally_referenced");
+  expect(await facts(started.grant, started.task.id)).toMatchObject(usedUp);
+});
+
+test("an attempt that gave its event back can't start a run any more, and one with a run decides itself", async () => {
+  const { grant, task, occurrenceId, refuse } = await unstarted();
+  const giveBack = async () => {
+    const [row] = await withWorkspaceRls(client.db, grant.workspaceId, (scoped) =>
+      rawRows<{ returned: number }>(
+        scoped,
+        sql`select return_unstarted_event_occurrence(
+          ${grant.workspaceId}, ${occurrenceId}, 'start_failed') as returned`,
+      ),
+    );
+    return row!.returned;
+  };
+  expect(await giveBack()).toBe(1);
+  expect(await giveBack()).toBe(0);
+  await expect(refuse("insufficient_credits", true)).rejects.toThrow();
+  expect(await facts(grant, task.id)).toMatchObject({ ...heldOnce, held_reason: "start_failed" });
+
+  const started = await startRun();
+  const [row] = await shared.admin`select return_unstarted_event_occurrence(
+    ${started.grant.workspaceId}, ${started.occurrenceId}, 'start_failed') as returned`;
+  expect(row!.returned).toBe(0);
+  expect(await facts(started.grant, started.task.id)).toMatchObject(usedUp);
+});
+
+test("a run a person stopped keeps its event", async () => {
+  const started = await startRun();
+  await settle(started, "cancelled");
+  expect(await facts(started.grant, started.task.id)).toMatchObject({
+    status: "batched",
+    returned: false,
+  });
+});
+
+/** An event claimed into an occurrence that has no run yet. */
+async function unstarted() {
+  const grant = await workspace();
+  const task = await createScheduledTask(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    name: "On deploy",
+    status: "active",
+    schedule: { type: "manual" },
+    temporalScheduleId: `held-${crypto.randomUUID()}`,
+    runMode: "new_session_per_run",
+    overlapPolicy: "allow_concurrent",
+    agentConfig: { prompt: "Check the deploy", resources: [], tools: [], metadata: {} },
+    createdBy: { kind: "service", subjectId: "scheduler" },
+    metadata: {},
+  });
+  const occurrenceId = await takeEvent(grant, task.id);
+  const refuse = (reason: string, retryable: boolean) =>
+    recordScheduledTaskAdmissionRefusal(client.db, {
+      workspaceId: grant.workspaceId,
+      taskId: task.id,
+      taskAuthorityRevision: task.authorityRevision,
+      taskExecutionDigest: task.executionDigest,
+      triggerType: "event",
+      producerKey: eventOccurrenceProducerKey(occurrenceId),
+      reason,
+      retryable,
+    } as Parameters<typeof recordScheduledTaskAdmissionRefusal>[1]);
+  return { grant, task, occurrenceId, refuse };
+}
+
+/** The same, with its run refused before a chat exists. */
+async function refused(reason: string, retryable: boolean) {
+  const { grant, task, refuse } = await unstarted();
+  await Promise.all([refuse(reason, retryable), refuse(reason, retryable)]);
+  return { grant, task };
+}
+
+test.each([
+  ["insufficient_credits", true],
+  ["scheduled_model_unavailable", false],
+])("a run refused before it started (%s) gives its event back once", async (reason, retryable) => {
+  const { grant, task } = await refused(reason, retryable);
+  const held = await facts(grant, task.id);
+  expect(held).toMatchObject({ ...heldOnce, held_reason: reason });
+  expect(held.retry_in).toBeGreaterThan(0);
+  expect(held.retry_in).toBeLessThanOrEqual(5);
+  // The earlier dispatcher never sees it; the due list names it once it's due.
+  expect((await claimEventTriggerDispatch(client.db, grant.workspaceId, task.id)).start).toEqual(
+    [],
+  );
+  const listed = async () =>
+    (await listDueEventTriggerTasks(client.db, 200)).some((due) => due.taskId === task.id);
+  await shared.admin`update scheduled_task_event_settings set dispatch_due_at = null
+    where task_id = ${task.id}`;
+  expect(await listed()).toBe(false);
+  // A dispatcher that starts now sleeps no longer than until the retry.
+  await shared.admin`update scheduled_task_event_inbox set retry_at = now() + interval '5 seconds'
+    where task_id = ${task.id}`;
+  expect(await queueEarliestDueInMs(client.db, "event_trigger")).toBeLessThanOrEqual(5_000);
+  await shared.admin`update scheduled_task_event_inbox set retry_at = now()
+    where task_id = ${task.id}`;
+  expect(await listed()).toBe(true);
+});
+
+test("a rule of the automation that leaves an event out keeps it left out", async () => {
+  const { grant, task } = await refused("owner_only_event", true);
+  expect(await facts(grant, task.id)).toMatchObject({ status: "batched", returned: false });
+});
+
+test("nothing retries by itself once the event is a day old", async () => {
+  const started = await startRun();
+  await shared.admin`update scheduled_task_event_inbox set created_at = now() - interval '23 hours 55 minutes'
+    where task_id = ${started.task.id}`;
+  await settle(started, "failed");
+  expect(await facts(started.grant, started.task.id)).toMatchObject({
+    ...heldOnce,
+    retry_in: null,
+  });
+});
+
+test("a run-once automation isn't finished while its event is held", async () => {
+  const started = await startRun({ once: true });
+  await settle(started, "failed");
+  const exhausted = async () => {
+    const [row] =
+      await shared.admin`select scheduled_task_is_exhausted(${started.task.id}) as done`;
+    return row!.done;
+  };
+  expect(await exhausted()).toBe(false);
+  await shared.admin`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
+    where task_id = ${started.task.id}`;
+  expect(await exhausted()).toBe(true);
+});

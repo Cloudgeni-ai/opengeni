@@ -1235,6 +1235,13 @@ describe("dispatch", () => {
       kind: "none",
       reviewedRunId: facts.runs[0]?.id ?? null,
     }));
+    // Its event came back unhandled (migration 2131), so it isn't finished yet.
+    expect(await inboxStatuses(space, automation.id)).toEqual(["held"]);
+    expect(await retireExhaustedScheduledTask(client.db, space.workspaceId, automation.id)).toBe(
+      false,
+    );
+    await shared!.admin`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
+      where task_id = ${automation.id}`;
     expect(await retireExhaustedScheduledTask(client.db, space.workspaceId, automation.id)).toBe(
       true,
     );

@@ -1,0 +1,331 @@
+-- deployment-mode: rolling
+-- An automation's event is used up only when a run has worked on it.
+--
+-- Until now a run took its events for good when it was claimed, so a run that
+-- ended before the model answered lost them. Now a run that fails gives them
+-- back to the automation's inbox (2127 describes the columns), to be tried
+-- again for 24 hours after they arrived.
+--
+-- Work has begun once the chat has agent output (text, reasoning) or a tool
+-- call after the events reached it. That is decided when the run ends, in the
+-- transaction that ends its turn: every write of output or a tool call locks
+-- the turn first, so none can follow. Nothing is marked while a turn runs.
+--
+-- Never twice:
+--   an attempt gives back once: its occurrence row is locked and returned_at
+--   set in the same transaction as the inbox rows;
+--   an attempt that gave back can't start a run any more (insert trigger);
+--   one run per attempt (scheduled_task_runs_producer_key_uq, unchanged);
+--   before another attempt, take_held_events locks every chat an earlier
+--   attempt left the event in and checks that nobody worked there since.
+--
+-- Lock order: chat, run, occurrence, inbox for an ending run. The dispatcher
+-- holds the inbox rows when it reaches the chats, so it skips a locked chat.
+--
+-- Rolling and rollback: the earlier release claims only 'pending' inbox rows,
+-- so a held event waits for a dispatcher of this release. A run any release
+-- starts and ends goes through these triggers.
+DO $hold_unstarted_events$
+BEGIN
+  EXECUTE pg_catalog.replace(pg_catalog.replace($definition$
+-- Whether the chat has agent output or a tool call from p_after_sequence on.
+-- Null when the caller can't see the chat (or it is gone): the event rows
+-- would then look empty.
+CREATE OR REPLACE FUNCTION event_chat_has_worked(
+  p_workspace_id uuid, p_session_id uuid, p_after_sequence integer
+) RETURNS boolean
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM sessions chat
+    WHERE chat.workspace_id = p_workspace_id AND chat.id = p_session_id)
+  THEN RETURN NULL; END IF;
+  RETURN EXISTS (SELECT 1 FROM session_events event
+      WHERE event.workspace_id = p_workspace_id AND event.session_id = p_session_id
+        AND event.type IN ('agent.message.delta', 'agent.message.completed',
+          'agent.reasoning.delta', 'agent.toolCall.created', 'agent.toolCall.output')
+        AND event.sequence >= p_after_sequence)
+    OR EXISTS (SELECT 1 FROM session_pending_tool_calls call
+      WHERE call.workspace_id = p_workspace_id AND call.session_id = p_session_id);
+END
+$$;
+
+-- Give an attempt's events back unless somebody worked on them. Returns how
+-- many. p_run_id is the attempt's ended run; without one, nothing is given
+-- back if the attempt has a run, which then decides itself. Attempts that each
+-- leave a chat behind are spaced further apart (10 minutes doubling to 4
+-- hours) than ones refused before a chat exists (5 seconds to 10 minutes).
+CREATE OR REPLACE FUNCTION return_unstarted_event_occurrence(
+  p_workspace_id uuid, p_occurrence_id uuid, p_reason text, p_run_id uuid DEFAULT NULL
+) RETURNS integer
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
+    AS $$
+DECLARE
+  occurrence scheduled_task_event_occurrences%ROWTYPE;
+  chat uuid;
+  delivered_turn uuid;
+  began integer;
+  worked boolean;
+  returned integer;
+  earliest timestamptz;
+BEGIN
+  SELECT candidate.* INTO occurrence FROM scheduled_task_event_occurrences candidate
+    WHERE candidate.workspace_id = p_workspace_id AND candidate.id = p_occurrence_id
+    FOR UPDATE;
+  IF NOT FOUND OR occurrence.returned_at IS NOT NULL THEN RETURN 0; END IF;
+  IF p_run_id IS NULL THEN
+    IF EXISTS (SELECT 1 FROM scheduled_task_runs run
+      WHERE run.workspace_id = p_workspace_id
+        AND run.producer_key = 'scheduled-task-event:' || p_occurrence_id::text)
+    THEN RETURN 0; END IF;
+  ELSE
+    SELECT run.session_id INTO chat FROM scheduled_task_runs run
+      WHERE run.workspace_id = p_workspace_id AND run.id = p_run_id;
+  END IF;
+  IF chat IS NOT NULL THEN
+    -- The turn the events were for. None: they never reached the chat.
+    SELECT turn.id INTO delivered_turn FROM session_turns turn
+      WHERE turn.workspace_id = p_workspace_id AND turn.scheduled_task_run_id = p_run_id;
+    IF delivered_turn IS NULL THEN
+      SELECT delivered.delivered_turn_id INTO delivered_turn FROM session_system_updates delivered
+        WHERE delivered.workspace_id = p_workspace_id AND delivered.session_id = chat
+          AND delivered.scheduled_task_run_id = p_run_id AND delivered.state = 'delivered'
+        LIMIT 1;
+    END IF;
+    IF delivered_turn IS NOT NULL THEN
+      SELECT min(event.sequence) INTO began FROM session_events event
+        WHERE event.workspace_id = p_workspace_id AND event.turn_id = delivered_turn;
+      began := coalesce(began, 0);
+    END IF;
+    worked := event_chat_has_worked(p_workspace_id, chat, coalesce(began, 2147483647));
+    IF worked IS NULL THEN
+      UPDATE scheduled_task_event_occurrences SET undecided_at = now() WHERE id = occurrence.id;
+      RETURN 0;
+    END IF;
+    -- A tool call still open in a chat the events never reached isn't theirs.
+    IF worked AND delivered_turn IS NOT NULL THEN RETURN 0; END IF;
+  END IF;
+  UPDATE scheduled_task_event_occurrences SET returned_at = now(),
+    session_id = CASE WHEN began IS NOT NULL THEN chat END, after_sequence = began,
+    status = 'started', started_at = coalesce(started_at, now())
+    WHERE id = occurrence.id;
+  WITH due AS (
+    SELECT inbox.id, inbox.created_at, now() + pg_catalog.make_interval(secs =>
+      CASE WHEN chat IS NOT NULL
+        THEN least(14400, 600 * pg_catalog.power(2, least(inbox.attempts, 5)))
+        ELSE least(600, 5 * pg_catalog.power(2, least(inbox.attempts, 8))) END::double precision
+    ) AS at
+    FROM scheduled_task_event_inbox inbox
+    WHERE inbox.workspace_id = p_workspace_id AND inbox.task_id = occurrence.task_id
+      AND inbox.occurrence_id = occurrence.id AND inbox.status = 'batched'
+    ORDER BY inbox.id FOR UPDATE
+  ), held AS (
+    UPDATE scheduled_task_event_inbox inbox
+    SET status = 'held', attempts = inbox.attempts + 1, held_reason = left(p_reason, 128),
+      held_occurrence_ids = CASE WHEN began IS NULL THEN inbox.held_occurrence_ids
+        ELSE coalesce(inbox.held_occurrence_ids, '{}') || occurrence.id END,
+      retry_at = CASE WHEN due.at < due.created_at + interval '24 hours' THEN due.at END
+    FROM due WHERE inbox.id = due.id
+    RETURNING inbox.retry_at
+  )
+  SELECT count(*)::integer, min(held.retry_at) INTO returned, earliest FROM held;
+  IF earliest IS NOT NULL THEN
+    PERFORM pg_catalog.pg_notify('opengeni_queue_wakes', pg_catalog.jsonb_build_object(
+      'queue', 'event_trigger', 'schema', '{{schema_name}}',
+      'in', greatest(0, ceil(extract(epoch FROM earliest - clock_timestamp()) * 1000))::bigint
+    )::text);
+  END IF;
+  RETURN returned;
+END
+$$;
+
+-- Every way an event run ends goes through its row, so this is the one place
+-- that decides. A run that failed gives its events back, and so does one
+-- refused before it started for a cause that isn't a rule of the automation.
+-- A run a person stopped, an overlap 'skip' and the rules that leave events
+-- out (chain limit, one run per agent, owner-only) keep theirs. A run can't
+-- be recorded for an attempt that already gave its events back.
+CREATE OR REPLACE FUNCTION hold_unstarted_event_run() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
+    AS $$
+DECLARE occurrence uuid;
+BEGIN
+  occurrence := pg_catalog.substring(NEW.producer_key, '^scheduled-task-event:([0-9a-f-]{36})$')::uuid;
+  IF occurrence IS NULL THEN RETURN NULL; END IF;
+  IF TG_OP = 'INSERT' THEN
+    PERFORM 1 FROM scheduled_task_event_occurrences attempt
+      WHERE attempt.workspace_id = NEW.workspace_id AND attempt.id = occurrence
+      FOR UPDATE;
+    PERFORM 1 FROM scheduled_task_event_occurrences attempt
+      WHERE attempt.workspace_id = NEW.workspace_id AND attempt.id = occurrence
+        AND attempt.returned_at IS NOT NULL;
+    IF FOUND THEN
+      RAISE EXCEPTION 'this attempt already gave its events back' USING ERRCODE = '55000';
+    END IF;
+  END IF;
+  IF NEW.status = 'failed' OR (NEW.status = 'skipped' AND (
+    NEW.error IS NOT DISTINCT FROM 'scheduled_workspace_paused'
+    OR (NEW.admission_refusal IS NOT NULL AND coalesce(NEW.error, '')
+      NOT IN ('chain_limit', 'duplicate_agent_run', 'owner_only_event'))))
+  THEN
+    PERFORM return_unstarted_event_occurrence(NEW.workspace_id, occurrence, NEW.error, NEW.id);
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+-- The held events another attempt may take now, locked. The caller holds the
+-- automation's settings row and reads as the automation's owner. p_due_only:
+-- the dispatcher, for events whose retry is due; otherwise a person's Run,
+-- for every held event. Each chat an earlier attempt left the event in is
+-- locked against new work until the caller commits. An event somebody worked
+-- on there since is used up; one whose chat works right now waits; one whose
+-- chat can't be seen is used up as undecided.
+CREATE OR REPLACE FUNCTION take_held_events(
+  p_workspace_id uuid, p_task_id uuid, p_due_only boolean
+) RETURNS SETOF uuid
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
+    AS $$
+DECLARE
+  held scheduled_task_event_inbox%ROWTYPE;
+  attempt_id uuid;
+  attempt scheduled_task_event_occurrences%ROWTYPE;
+  chat_status text;
+  chat_turn uuid;
+  worked boolean;
+  verdict text;
+BEGIN
+  FOR held IN
+    SELECT inbox.* FROM scheduled_task_event_inbox inbox
+    WHERE inbox.workspace_id = p_workspace_id AND inbox.task_id = p_task_id
+      AND inbox.attempts > 0 AND inbox.status = 'held'
+      AND (NOT p_due_only OR inbox.retry_at <= now())
+    ORDER BY inbox.id FOR UPDATE
+  LOOP
+    IF p_due_only AND held.created_at + interval '24 hours' <= now() THEN
+      UPDATE scheduled_task_event_inbox SET retry_at = NULL WHERE id = held.id;
+      CONTINUE;
+    END IF;
+    verdict := 'free';
+    FOREACH attempt_id IN ARRAY coalesce(held.held_occurrence_ids, '{}') LOOP
+      SELECT earlier.* INTO attempt FROM scheduled_task_event_occurrences earlier
+        WHERE earlier.workspace_id = p_workspace_id AND earlier.id = attempt_id;
+      worked := event_chat_has_worked(p_workspace_id, attempt.session_id, attempt.after_sequence);
+      IF worked IS NULL THEN
+        UPDATE scheduled_task_event_occurrences SET undecided_at = now()
+          WHERE workspace_id = p_workspace_id AND id = attempt_id;
+        verdict := 'used';
+        EXIT;
+      END IF;
+      SELECT chat.status, chat.active_turn_id INTO chat_status, chat_turn FROM sessions chat
+        WHERE chat.workspace_id = p_workspace_id AND chat.id = attempt.session_id
+        FOR SHARE SKIP LOCKED;
+      IF NOT FOUND OR chat_turn IS NOT NULL OR chat_status IN
+          ('queued', 'running', 'recovering', 'waiting_capacity', 'requires_action')
+        OR EXISTS (SELECT 1 FROM session_goals goal WHERE goal.workspace_id = p_workspace_id
+          AND goal.session_id = attempt.session_id AND goal.status = 'active')
+      THEN
+        verdict := 'busy';
+      -- Again under the lock: nothing can be added from here on.
+      ELSIF event_chat_has_worked(p_workspace_id, attempt.session_id, attempt.after_sequence)
+        IS NOT FALSE
+      THEN
+        verdict := 'used';
+        EXIT;
+      END IF;
+    END LOOP;
+    IF verdict = 'free' THEN
+      RETURN NEXT held.id;
+    ELSIF verdict = 'used' THEN
+      UPDATE scheduled_task_event_inbox SET status = 'batched', retry_at = NULL WHERE id = held.id;
+    ELSIF p_due_only THEN
+      UPDATE scheduled_task_event_inbox SET retry_at = CASE
+        WHEN now() + interval '10 minutes' < held.created_at + interval '24 hours'
+        THEN now() + interval '10 minutes' END
+        WHERE id = held.id;
+    END IF;
+  END LOOP;
+END
+$$;
+$definition$, '{{schema_name}}', pg_catalog.replace(current_schema()::text, '''', '''''')),
+    '{{schema}}', pg_catalog.quote_ident(current_schema()));
+END
+$hold_unstarted_events$;
+
+-- Only a change of status counts: deleting a chat also updates its runs, to
+-- detach them, and must not give a used event back. (A chat the events reached
+-- can't be deleted: scheduled_occurrence evidence is kept.)
+CREATE OR REPLACE TRIGGER hold_unstarted_event_run_insert_v1
+  AFTER INSERT ON scheduled_task_runs FOR EACH ROW
+  WHEN (NEW.trigger_type = 'event' AND NEW.producer_key IS NOT NULL)
+  EXECUTE FUNCTION hold_unstarted_event_run();
+CREATE OR REPLACE TRIGGER hold_unstarted_event_run_update_v1
+  AFTER UPDATE OF status ON scheduled_task_runs FOR EACH ROW
+  WHEN (NEW.trigger_type = 'event' AND NEW.producer_key IS NOT NULL
+    AND NEW.status IS DISTINCT FROM OLD.status)
+  EXECUTE FUNCTION hold_unstarted_event_run();
+
+-- The dispatcher sleeps until the earliest due time, so that counts retries too.
+DO $earliest_due_counts_retries$
+DECLARE
+  definition text := pg_catalog.pg_get_functiondef(
+    'opengeni_private.queue_earliest_due_v1(text)'::regprocedure);
+  branch constant text := 'WHEN ''event_trigger'' THEN';
+  tail constant text := 'ORDER BY S.dispatch_due_at LIMIT 1)';
+BEGIN
+  IF strpos(definition, 'held.retry_at') > 0 THEN RETURN; END IF;
+  IF (length(definition) - length(replace(definition, branch, ''))) / length(branch) <> 1
+    OR (length(definition) - length(replace(definition, tail, ''))) / length(tail) <> 1 THEN
+    RAISE EXCEPTION '2131 earliest due time drift' USING ERRCODE = '55000';
+  END IF;
+  EXECUTE replace(replace(definition, branch, branch || ' LEAST('), tail, tail || format($r$,
+          (SELECT held.retry_at FROM %I.scheduled_task_event_inbox held
+            WHERE held.retry_at > pg_catalog.now() ORDER BY held.retry_at LIMIT 1))$r$,
+    current_schema()));
+END
+$earliest_due_counts_retries$;
+
+-- A run-once automation isn't finished while its event is still held.
+DO $once_waits_for_held_events$
+DECLARE
+  definition text;
+BEGIN
+  definition := pg_catalog.pg_get_functiondef(pg_catalog.format(
+    '%I.scheduled_task_is_exhausted(uuid)', pg_catalog.current_schema())::regprocedure);
+  IF strpos(definition, 'held.status') > 0 THEN RETURN; END IF;
+  definition := replace(definition,
+    'AND settings.once AND settings.completed_at IS NOT NULL',
+    $r$AND settings.once AND settings.completed_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM scheduled_task_event_inbox held
+          WHERE held.task_id = task.id AND held.workspace_id = task.workspace_id
+            AND held.attempts > 0 AND held.status = 'held')$r$);
+  IF strpos(definition, 'held.status') = 0 THEN
+    RAISE EXCEPTION '2131 exhausted automation drift' USING ERRCODE = '55000';
+  END IF;
+  EXECUTE definition;
+END
+$once_waits_for_held_events$;
+
+DO $grant_due_list$
+DECLARE
+  application_role text;
+BEGIN
+  FOR application_role IN
+    SELECT role_value.rolname
+    FROM pg_catalog.jsonb_array_elements_text(
+      coalesce(nullif(current_setting('opengeni.migration_application_roles', true), ''), '[]')::jsonb
+    ) configured(value)
+    JOIN pg_catalog.pg_roles role_value ON role_value.rolname = configured.value
+    UNION SELECT 'opengeni_app'
+      WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'opengeni_app')
+  LOOP
+    EXECUTE pg_catalog.format(
+      'GRANT EXECUTE ON FUNCTION opengeni_private.list_due_event_trigger_tasks_v2(integer) TO %I',
+      application_role);
+  END LOOP;
+END
+$grant_due_list$;
