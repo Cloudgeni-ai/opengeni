@@ -190,7 +190,12 @@ install a host by hand as [bootstrap/README.md](bootstrap/README.md) says.
   (`docs/self-hosting.md#check-that-it-works`).
 
 Upgrades: change the tfvars (commit, images, bundle) and apply; machines
-re-apply in place within 5 minutes and are never replaced. `terraform
+re-apply in place within 5 minutes and are never replaced. The machine doesn't
+stop Opengeni or back up its database first, and after an interrupted upgrade
+it rolls back to the old version before trying again. So before you apply a
+commit that skips releases, stop Opengeni and back up the database yourself
+(steps 1 and 2 of `docs/self-hosting.md#upgrade-and-roll-back`; here the
+names start with `og-opengeni-` instead of `opengeni-`). `terraform
 destroy` removes everything a root created. Chart upgrades, backups and
 troubleshooting: `docs/self-hosting.md#upgrade-and-roll-back`,
 `#back-up` and `#troubleshooting`.

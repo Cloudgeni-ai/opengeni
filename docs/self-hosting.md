@@ -572,12 +572,30 @@ the new version, save the Secrets (see [Back up](#back-up)), and delete
      -l 'app.kubernetes.io/component in (api,worker-control,worker-turns)'
    ```
 
-2. Back up the database:
+   With [Opengeni compute](#sandboxes) on, also stop its control service,
+   which keeps its data in the same database:
 
    ```bash
-   kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
-     pg_dump -U opengeni -Fc opengeni > opengeni-before-upgrade.dump
+   kubectl -n opengeni scale deployment --replicas=0 opengeni-compute-control
+   kubectl -n opengeni wait --for=delete pod --timeout=5m \
+     -l app.kubernetes.io/component=compute-control
    ```
+
+2. Back up the database to a new file, and read it back to check that it is
+   complete. The second command prints nothing if it is:
+
+   ```bash
+   backup="opengeni-before-upgrade-$(date +%Y%m%d-%H%M%S).dump"
+   kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
+     pg_dump -U opengeni -Fc opengeni > "$backup"
+   kubectl -n opengeni exec -i opengeni-postgres-0 -c postgres -- \
+     pg_restore -f /dev/null < "$backup"
+   ls -l "$backup"
+   ```
+
+   Note which version it belongs to. If the upgrade fails and you try again or
+   install a newer version, keep this file: a later backup may already hold
+   the new version's data, which the old version can't use.
 
 3. Run the same install command (step 5). It updates the database and then
    starts Opengeni again. Always pass all three values files, in the same
@@ -586,8 +604,9 @@ the new version, save the Secrets (see [Back up](#back-up)), and delete
    deployments back to 1 afterwards.
 4. Run the [check](#check-that-it-works).
 
-If the upgrade fails, Opengeni stays stopped. Fix the cause and run the
-command again, or restore the backup.
+If the upgrade fails, Opengeni may be stopped or already running the new
+version; `kubectl -n opengeni get pods` shows which. Fix the cause and run the
+command again, or [restore the backup](#restore-the-backup).
 
 An upgrade that changes the bundled PostgreSQL, as the one that adds its
 startup probe does, also restarts it. Opengeni has no database until it is
@@ -604,6 +623,10 @@ helm history opengeni --namespace opengeni
 helm rollback opengeni <revision> --namespace opengeni
 kubectl -n opengeni get pods
 ```
+
+`<revision>` is the number in the first column of `helm history`. Pick the
+latest row whose `CHART` is the version you want and whose `STATUS` is
+`superseded` or `deployed`.
 
 Helm reports success before the old version has started, so check that its
 pods become ready. If they don't, the old version can't use the upgraded
@@ -626,7 +649,17 @@ after 30 idle days), read
 [what a database backup doesn't cover](backups.md#coverage-limits) and make its
 checks before you start Opengeni again.
 
-Stop Opengeni as in step 1 of the upgrade, then restore the backup:
+Stop Opengeni as in step 1 of the upgrade, including its compute control
+service if you use it. Then check that the backup you made before the upgrade
+is complete; go on only if this prints nothing:
+
+```bash
+backup=<backup file>
+kubectl -n opengeni exec -i opengeni-postgres-0 -c postgres -- \
+  pg_restore -f /dev/null < "$backup"
+```
+
+Replace the database with it:
 
 ```bash
 kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
@@ -635,14 +668,18 @@ kubectl -n opengeni exec opengeni-postgres-0 -c postgres -- \
   createdb -U opengeni opengeni
 kubectl -n opengeni exec -i opengeni-postgres-0 -c postgres -- \
   pg_restore -U opengeni -d opengeni --exit-on-error \
-  < opengeni-before-upgrade.dump
+  < "$backup"
 ```
 
-Then start the version the backup was made with, which `helm history` lists:
+Then start the version the backup was made with, picking its
+[revision](#roll-back) from `helm history`:
 
 ```bash
 helm rollback opengeni <revision> --namespace opengeni
+kubectl -n opengeni get pods
 ```
+
+If you turned on autoscaling, also scale the three deployments back to 1.
 
 ## Back up
 
@@ -673,7 +710,7 @@ On a cloud VM, scheduled disk snapshots cover Postgres and files together.
 | The install stops with a message naming a setting | Set that setting in `my-values.yaml` and run the install again. |
 | The install failed at the `opengeni-generated-secrets` hook | `kubectl -n opengeni logs job/opengeni-generated-secrets` shows why; if the Job was never created, the reason is in the `helm` output. Fix it and run the install again; a successful run removes the hook's temporary access. If you give up instead, remove it: `kubectl -n opengeni delete serviceaccount,role,rolebinding,configmap opengeni-generated-secrets`. |
 | The browser warns about the certificate | `kubectl -n opengeni describe certificate`. Let's Encrypt needs the DNS record to point at the machine and port 80 to be open. |
-| An upgrade stops with "another operation (install/upgrade/rollback) is in progress" | An earlier upgrade was cut off. Find the last `deployed` revision with `helm history opengeni -n opengeni`, run `helm rollback opengeni <revision> -n opengeni`, stop Opengeni again (step 1 of [the upgrade](#upgrade-and-roll-back)), then run the install command again. Keep the backup you made before the upgrade. |
+| An upgrade stops with "another operation (install/upgrade/rollback) is in progress" | An earlier upgrade was cut off. Don't use `helm rollback`: it starts the old version on a database that may already be upgraded. Make sure the earlier `helm` command is no longer running, stop Opengeni (step 1 of [the upgrade](#upgrade-and-roll-back)), and find the revision marked `pending-upgrade` with `helm history opengeni -n opengeni`. Delete only that record, `kubectl -n opengeni delete secret sh.helm.release.v1.opengeni.v<revision>`, then run the install command again. Keep the backup you made before the upgrade. |
 | Pods keep restarting long after the install | `kubectl -n opengeni get pods`, then `kubectl -n opengeni logs <pod>`. A setting error in the log names the variable to fix. |
 | Sign-up says the address is not allowed | Add it to `OPENGENI_ALLOWED_USER_EMAILS` and run the install again. |
 | Emails don't arrive | `kubectl -n opengeni logs -l app.kubernetes.io/component=api --tail=-1 \| grep ManagedEmail` names the error and the fix. With SES in the sandbox, verify the recipient or request production access. |
