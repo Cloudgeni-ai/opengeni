@@ -148,7 +148,12 @@ test("batch and main CI restore every commit without old file contents", () => {
     const history = job(file, name).steps.find(
       (step: any) => step.name === "Restore complete checkout history without listing refs",
     );
-    expect(history.run).toContain("fetch_args=(--filter=blob:none)");
+    // Browser acceptance also runs PR heads, which may predate git-blobs.ts.
+    expect(history.run).toMatch(
+      file === "ci.yml"
+        ? /fetch_args=\(--filter=blob:none\)/
+        : /if \[ -f scripts\/ci\/git-blobs\.ts \]; then\s+fetch_args\+=\(--filter=blob:none\)\s+fi/,
+    );
     expect(history.run).toContain("fetch_args+=(--unshallow)");
     expect(history.run).toContain('is-shallow-repository 2>/dev/null)" != false');
   }
