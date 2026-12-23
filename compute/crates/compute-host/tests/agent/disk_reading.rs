@@ -275,12 +275,13 @@ async fn a_registering_host_refuses_work_waiting_for_a_disk_reading() {
     let host = Host::start(Some(gate.clone())).await;
     let (first, save) = host.measure(id(1)).await;
 
-    // Two sandboxes more leave room neither for another's first files and
-    // first wake nor for the image's fetch, until a reading shows what
-    // their first files wrote.
-    host.read(3 * save + 2 * first + 1).await;
-    host.create(id(2), None).await.unwrap().unwrap();
-    host.create(id(5), None).await.unwrap().unwrap();
+    // Four sandboxes more leave room neither for another's first files and
+    // first wake nor for the image's fetch with those of its create, until
+    // a reading shows what their first files wrote.
+    host.read(5 * save + 4 * first + 1).await;
+    for n in [2, 5, 6, 7] {
+        host.create(id(n), None).await.unwrap().unwrap();
+    }
     let create = host.create(id(3), None);
     let fetch = host.create(id(4), Some(host.image));
     sleep(WAITS).await;
@@ -299,7 +300,7 @@ async fn a_registering_host_refuses_work_waiting_for_a_disk_reading() {
     .expect("the list does not wait for work only a reading could decide");
     let mut held: Vec<Id> = listed.sandboxes.iter().map(|held| held.id).collect();
     held.sort_unstable();
-    assert_eq!(held, [id(1), id(2), id(5)]);
+    assert_eq!(held, [1, 2, 5, 6, 7].map(id));
     for refused in [create.await.unwrap(), fetch.await.unwrap()] {
         assert!(
             matches!(refused, Err(HostError::NotAdmitted)),

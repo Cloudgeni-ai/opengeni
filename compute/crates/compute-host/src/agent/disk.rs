@@ -44,7 +44,7 @@ use crate::disk_growth;
 use crate::layout::{Paths, copy_size, vm_spec};
 use crate::protocol::SandboxConfig;
 use crate::state::Record;
-use crate::store::{Claimed, OwnerEpoch, Store};
+use crate::store::{Claimed, ImageSize, OwnerEpoch, Store};
 
 use super::disk_meter::{Growth, RunningDisk};
 use super::{HostAgent, HostError, Reply};
@@ -53,7 +53,7 @@ use crate::protocol::{Id, ImageId};
 /// Inodes a new sandbox's or a ready sandbox's files take at most: its
 /// directories, disk, kernel link, image files and record, with room to
 /// spare.
-const FIRST_FILES_INODES: u64 = 32;
+pub(super) const FIRST_FILES_INODES: u64 = 32;
 
 /// The most one write call may take of the host's disk beyond the bytes it
 /// writes. A file system widens a write to whole blocks at each end, XFS
@@ -154,8 +154,9 @@ pub(super) enum AfterReading {
     /// first wake with the copy's disk fits only once disk relief is in
     /// (see [`HostAgent::copy_claimed`]); its id is reserved meanwhile.
     Claimed(Box<Record>, Box<Claimed>, Reply<()>),
-    /// The fetch of an image whose file is `length` bytes long.
-    Fetch(ImageId, u64),
+    /// The fetch of an image whose file is this large, which with what the
+    /// creates waiting for it need may not fit.
+    Fetch(ImageId, ImageSize),
     /// A request, under `generation` if one is named, that sandbox `id`
     /// sleep to `level` or deeper, whose save may not fit; see
     /// [`compute_core::Host::save_room`].
@@ -306,13 +307,17 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     }
 
     /// What each sandbox with a VM has written, and whether its memory
-    /// image is still being filled from object storage. Read just before
-    /// the disk reading of the same sample, which then shows what the fill
-    /// wrote; the disks themselves are read after it, by
+    /// image is still being filled from object storage, and what each image
+    /// fetch still has to write. Read just before the disk reading of the
+    /// same sample, which then shows what the fill or fetch wrote; the
+    /// disks themselves are read after it, by
     /// [`Self::disk_growth_readings`]. Disks at rest are measured apart,
     /// off the loop (see [`super::disk_meter`]).
-    pub(super) fn disk_readings(&self) -> BeforeReading {
-        let mut before = BeforeReading::default();
+    pub(super) fn disk_readings(&mut self) -> BeforeReading {
+        let mut before = BeforeReading {
+            inputs: self.fetch_readings(),
+            ..BeforeReading::default()
+        };
         for (id, slot) in &self.slots {
             let Some(live) = slot.vm.as_ref() else {
                 continue;
@@ -501,7 +506,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 AfterReading::Claimed(record, claimed, reply) => {
                     self.copy_claimed(*record, *claimed, reply);
                 }
-                AfterReading::Fetch(image, length) => self.image_sized(image, Ok(Some(length))),
+                AfterReading::Fetch(image, size) => self.image_sized(image, Ok(Some(size))),
                 AfterReading::Sleep(id, generation, level, reply) => {
                     self.sleep(id, generation, level, reply);
                 }
