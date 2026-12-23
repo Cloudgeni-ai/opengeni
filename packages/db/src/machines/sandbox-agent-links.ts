@@ -714,7 +714,8 @@ export async function revokeSandboxEnrollment(
 
 /**
  * The rule of {@link computeSandboxNamed}, shared by the exact check and the
- * sweep's batch read: values for one sandbox, or columns of a candidate row.
+ * sweep's batch read: values for one sandbox, or columns of a candidate row
+ * (for which `offset 0` rules out a second plan that hashes the workspace).
  */
 export function computeSandboxNamedSql(input: {
   workspaceId: string;
@@ -741,6 +742,7 @@ export function computeSandboxNamedSql(input: {
               or lease.resume_state #>> '{sessionState,providerState,enrollmentId}' =
                 ${input.enrollmentId}
             )
+          offset 0
         )`;
 }
 
