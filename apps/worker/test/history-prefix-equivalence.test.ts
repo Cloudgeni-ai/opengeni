@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { normalizeProtocolJsonValue, sanitizeHistoryItemsForModel } from "@opengeni/runtime";
@@ -278,10 +279,12 @@ test("a tampered, shortened or reordered durable prefix is still rejected at the
     const current = new HistoryPrefixGuard();
     legacy.seed(history, history.length);
     current.seed(history, history.length);
-    const expected = outcome(() => legacy.verify(changed));
+    const expected = outcome(() =>
+      legacy.verify(changed, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    );
     expect(expected, name).toStartWith("throw:Conversation history durable prefix changed");
     expect(
-      outcome(() => current.verify(changed)),
+      outcome(() => current.verify(changed, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)),
       name,
     ).toBe(expected);
   }
@@ -290,7 +293,9 @@ test("a tampered, shortened or reordered durable prefix is still rejected at the
   const live = history.map((entry) => structuredClone(entry));
   current.seed(live, live.length);
   (live[8]!.content as Array<{ text: string }>)[0]!.text += "!";
-  expect(() => current.verify(live)).toThrow("durable prefix changed at item 8");
+  expect(() => current.verify(live, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toThrow(
+    "durable prefix changed at item 8",
+  );
 });
 
 test("sameCanonicalJson matches JSON equality of canonical trees", () => {

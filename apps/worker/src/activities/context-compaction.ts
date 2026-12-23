@@ -633,7 +633,13 @@ async function summarizeTranscriptInBoundedRequests(
       ...(summaryBody === undefined ? [] : [buildSummaryItem(summaryBody)]),
       ...(await projectForWire(items.slice(from, end))),
     ];
-    if (!summarize.measureInputBytes) return prepareCompactionPromptInput(history, trimTo);
+    if (!summarize.measureInputBytes) {
+      return prepareCompactionPromptInput(
+        history,
+        trimTo,
+        settings.modelToolOutputTruncationTokens,
+      );
+    }
     const input = buildCompactionPromptInput(
       omitOpaqueArtifactsFromPortableCompactionHistory(history),
     );
@@ -1348,7 +1354,11 @@ export async function summarizeWithCodexOverflowTrimming(
   );
   const prefixTokens = Math.max(0, Math.ceil(summarize.estimatePrefixTokens?.() ?? 0));
   const initialBudget = Math.max(0, structuralBudget - prefixTokens);
-  let preparation = prepareCompactionPromptInput(activeHistory, initialBudget);
+  let preparation = prepareCompactionPromptInput(
+    activeHistory,
+    initialBudget,
+    settings.modelToolOutputTruncationTokens,
+  );
   // A checkpoint prompt without source history cannot summarize that history.
   // Do not let a plausible-sounding reply replace durable active context.
   const requireHistory = () => {
@@ -1377,7 +1387,11 @@ export async function summarizeWithCodexOverflowTrimming(
     const retryBudget = Math.floor(
       Math.min(initialBudget * 0.4, preparation.estimatedInputTokens * 0.4),
     );
-    preparation = prepareCompactionPromptInput(activeHistory, retryBudget);
+    preparation = prepareCompactionPromptInput(
+      activeHistory,
+      retryBudget,
+      settings.modelToolOutputTruncationTokens,
+    );
     requireHistory();
     return {
       summaryBody: await summarize(settings, preparation.input),

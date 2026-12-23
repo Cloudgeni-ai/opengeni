@@ -211,6 +211,7 @@ describe("automation words", () => {
       "scheduled_session_not_idle",
       "scheduled_session_waiting_capacity",
       "scheduled_session_paused",
+      "scheduled_replaced_by_newer_run",
       "session_cancelled",
       "scheduled_target_session_unavailable",
       "scheduled_agent_unavailable",
