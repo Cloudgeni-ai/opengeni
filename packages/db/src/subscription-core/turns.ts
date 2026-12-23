@@ -43,7 +43,8 @@ import {
   type SubscriptionQuota,
 } from "@opengeni/subscriptions";
 
-import { rawRows, withRlsContext, type Database } from "../database";
+import { type Answer, type Database, rawRows, withRlsContext } from "../database";
+import { sent } from "../sent-together";
 
 import {
   withSubscriptionCoreAcceptedTurn,
@@ -63,6 +64,7 @@ import {
   subscriptionTurnLeaseHeldSql,
   writeSubscriptionSessionBinding,
   type SubscriptionSessionBinding,
+  subscriptionTurnLeaseCurrentSql,
 } from "../subscription-core-repository";
 import { decodeSubscriptionQuota } from "./quota-codec";
 
@@ -1353,28 +1355,53 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     return row?.authorized === true;
   }
 
-  /** Exact accepted turn + live lease + (for personal) frozen v2 authority. */
+  /**
+   * Exact accepted turn + live lease + (for personal) frozen v2 authority. They
+   * leave together with what the operation reads first, which finds nothing
+   * without access or a live lease.
+   */
   async function withLeasedConnection<T>(
     db: Database,
     identity: SubscriptionCoreTurnIdentity,
-    lease: SubscriptionCoreLeaseRef,
-    operation: (tx: Database) => Promise<T>,
+    ref: SubscriptionCoreLeaseRef,
+    operation: (tx: Database, first: Answer) => Promise<T>,
+    /** Its statement: one read of the leased connection, whose WHERE holds `allowed`. */
+    read?: (allowed: SQL) => SQL,
   ): Promise<{ status: "not_visible" } | { status: "lease_lost" } | { status: "ok"; value: T }> {
-    const access = await withSubscriptionCoreAcceptedTurn(db, identity, async (tx) => {
-      const current = await assertSubscriptionTurnLeaseCurrent(tx, {
-        accountId: identity.accountId,
-        workspaceId: identity.workspaceId,
-        sessionId: identity.sessionId,
-        turnId: identity.turnId,
-        provider: providerId,
-        connectionId: lease.connectionId,
-        holderId: lease.holderId,
-        generation: lease.generation,
-      });
-      if (!current) return { status: "lease_lost" } as const;
-      await authorizeSubscriptionCoreFrozenPersonal(tx, identity);
-      return { status: "ok", value: await operation(tx) } as const;
-    });
+    const held = {
+      accountId: identity.accountId,
+      workspaceId: identity.workspaceId,
+      sessionId: identity.sessionId,
+      turnId: identity.turnId,
+      provider: providerId,
+      connectionId: ref.connectionId,
+      holderId: ref.holderId,
+      generation: ref.generation,
+    };
+    const current = subscriptionTurnLeaseCurrentSql(held);
+    const personal = subscriptionCoreFrozenPersonalAccess(identity);
+    const access = await withSubscriptionCoreAcceptedTurn<
+      { status: "lease_lost" } | { status: "ok"; value: T },
+      "lease" | "personal" | "first"
+    >(
+      db,
+      identity,
+      async (tx, { lease, first }) => {
+        if (!lease<{ current: boolean }>()[0]?.current) return { status: "lease_lost" } as const;
+        // It checks the lease itself, which may have ended after the first check.
+        if (read && !first().length && !(await assertSubscriptionTurnLeaseCurrent(tx, held)))
+          return { status: "lease_lost" } as const;
+        return { status: "ok", value: await operation(tx, first) } as const;
+      },
+      undefined,
+      (granted) => ({
+        lease: sql`select ${current} as current where ${granted}`,
+        // Grants personal access when the turn has it; what follows finds the
+        // connection or not, whatever it answers.
+        personal: personal && sql`select ${personal} as authorized where ${granted} and ${current}`,
+        first: read?.(sql`${granted} and ${current}`),
+      }),
+    );
     return access.status === "not_visible" ? access : access.value;
   }
 
@@ -1405,32 +1432,33 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     lease: SubscriptionCoreLeaseRef,
   ): Promise<SubscriptionCoreCredentialLoad> {
     const key = encryptionKey(settings);
-    const access = await withLeasedConnection(db, identity, lease, async (tx) => {
-      const [row] = await rawRows<{
-        id: string;
-        kind: string;
-        status: string;
-        ownership: "shared" | "personal";
-        scope_kind: string;
-        credential_encrypted: string;
-        expires_at: Date | string | null;
-        last_refresh_at: Date | string | null;
-        refresh_generation: number | string;
-        provider_account_id: string | null;
-        plan_type: string | null;
-        provider_state: Record<string, unknown> | null;
-      }>(
-        tx,
-        sql`select id::text as id, kind, status, ownership, scope_kind, credential_encrypted,
-          expires_at, last_refresh_at, refresh_generation, provider_account_id, plan_type,
-          provider_state
+    const access = await withLeasedConnection(
+      db,
+      identity,
+      lease,
+      async (_tx, first) =>
+        first<{
+          id: string;
+          kind: string;
+          status: string;
+          ownership: "shared" | "personal";
+          scope_kind: string;
+          credential_encrypted: string;
+          expires_at: Date | string | null;
+          last_refresh_at: Date | string | null;
+          refresh_generation: number | string;
+          provider_account_id: string | null;
+          plan_type: string | null;
+          provider_state: Record<string, unknown> | null;
+        }>()[0] ?? null,
+      (allowed) => sql`select id::text as id, kind, status, ownership, scope_kind,
+          credential_encrypted, expires_at, last_refresh_at, refresh_generation,
+          provider_account_id, plan_type, provider_state
         from subscription_connections
         where account_id = ${identity.accountId}::uuid and provider = ${providerId}
-          and id = ${lease.connectionId}::uuid
+          and id = ${lease.connectionId}::uuid and ${allowed}
         limit 1`,
-      );
-      return row ?? null;
-    });
+    );
     if (access.status !== "ok") return { kind: access.status };
     const row = access.value;
     if (!row) return { kind: "not_visible" };
@@ -1580,51 +1608,57 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     lease: SubscriptionCoreLeaseRef,
     observation: SubscriptionQuota,
   ): Promise<{ applied: boolean; recovered: boolean }> {
-    const access = await withLeasedConnection(db, identity, lease, async (tx) => {
-      const [connection] = await rawRows<{ refresh_generation: number | string }>(
-        tx,
-        sql`select refresh_generation from subscription_connections
-        where account_id = ${identity.accountId}::uuid and provider = ${providerId}
-          and id = ${lease.connectionId}::uuid`,
-      );
-      if (!connection) return { applied: false, recovered: false };
-      if (observation.source === "usage_endpoint" || observation.source === "response_headers")
-        await recordSubscriptionUsageReading(
+    const access = await withLeasedConnection(
+      db,
+      identity,
+      lease,
+      async (tx, first) => {
+        const [connection] = first<{ refresh_generation: number | string }>();
+        if (!connection) return { applied: false, recovered: false };
+        const reading =
+          observation.source === "usage_endpoint" || observation.source === "response_headers"
+            ? sent(
+                recordSubscriptionUsageReading(
+                  tx,
+                  identity.accountId,
+                  lease.connectionId,
+                  providerId,
+                  observation,
+                ),
+              )
+            : undefined;
+        const refreshGeneration = Number(connection.refresh_generation);
+        const reads = rawRows<{
+          quota: unknown;
+          quota_revision: number | string | null;
+          quota_observed_refresh_generation: number | string | null;
+          quota_updated_at: Date | string | null;
+        }>(
           tx,
-          identity.accountId,
-          lease.connectionId,
-          providerId,
-          observation,
-        );
-      const refreshGeneration = Number(connection.refresh_generation);
-      const [row] = await rawRows<{
-        quota: unknown;
-        quota_revision: number | string | null;
-        quota_observed_refresh_generation: number | string | null;
-        quota_updated_at: Date | string | null;
-      }>(
-        tx,
-        sql`select quota, revision as quota_revision,
+          sql`select quota, revision as quota_revision,
           observed_refresh_generation as quota_observed_refresh_generation,
           updated_at as quota_updated_at
         from subscription_connection_quota
         where account_id = ${identity.accountId}::uuid and connection_id = ${lease.connectionId}::uuid
         for update`,
-      );
-      const current = row ? decodeSubscriptionQuota(row) : null;
-      const next = applyQuotaObservation({ refreshGeneration, quota: current }, observation, {
-        usageReadingsComplete: provider.adapter.usageReadingsComplete === true,
-      });
-      if (!next || next === current) return { applied: false, recovered: false };
-      const observedNow = observation.observedAt ?? Date.now();
-      const recovered =
-        current !== null &&
-        quotaCapacity(current, observedNow).kind === "exhausted" &&
-        quotaCapacity(next, observedNow).kind !== "exhausted";
-      const stored = withSubscriptionUsageReading(storedQuotaDocument(next), observation);
-      const observedAt = new Date(next.observedAt ?? Date.now()).toISOString();
-      await tx.execute(
-        sql`insert into subscription_connection_quota (
+        );
+        const quota = sent(reads);
+        await reading;
+        const [row] = await quota;
+        const current = row ? decodeSubscriptionQuota(row) : null;
+        const next = applyQuotaObservation({ refreshGeneration, quota: current }, observation, {
+          usageReadingsComplete: provider.adapter.usageReadingsComplete === true,
+        });
+        if (!next || next === current) return { applied: false, recovered: false };
+        const observedNow = observation.observedAt ?? Date.now();
+        const recovered =
+          current !== null &&
+          quotaCapacity(current, observedNow).kind === "exhausted" &&
+          quotaCapacity(next, observedNow).kind !== "exhausted";
+        const stored = withSubscriptionUsageReading(storedQuotaDocument(next), observation);
+        const observedAt = new Date(next.observedAt ?? Date.now()).toISOString();
+        await tx.execute(
+          sql`insert into subscription_connection_quota (
           account_id, connection_id, quota, observed_refresh_generation, revision, updated_at
         ) values (
           ${identity.accountId}::uuid, ${lease.connectionId}::uuid, ${JSON.stringify(stored)}::jsonb,
@@ -1636,9 +1670,13 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
               revision = subscription_connection_quota.revision + 1,
               updated_at = excluded.updated_at
           where subscription_connection_quota.account_id = excluded.account_id`,
-      );
-      return { applied: true, recovered };
-    });
+        );
+        return { applied: true, recovered };
+      },
+      (allowed) => sql`select refresh_generation from subscription_connections
+        where account_id = ${identity.accountId}::uuid and provider = ${providerId}
+          and id = ${lease.connectionId}::uuid and ${allowed}`,
+    );
     return access.status === "ok" ? access.value : { applied: false, recovered: false };
   }
 

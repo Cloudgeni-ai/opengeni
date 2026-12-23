@@ -13,12 +13,16 @@ import {
   type ReselectionPoint,
 } from "@opengeni/subscriptions";
 import {
+  askTogether,
   isTransactionHandle,
   rawRows,
+  throwUnanswered,
   withRlsContext,
   withSessionRlsActorContext,
   type Answer,
+  type Answers,
   type Database,
+  type Questions,
 } from "./database";
 import type { RlsTransactionConfig } from "./plan-affinity";
 import {
@@ -429,12 +433,20 @@ function acceptedTurnAuthorityMatches(
  * then run an operation only for the immutable accepted turn. Secret-bearing
  * consumers should use this wrapper rather than opening workspace-only RLS.
  */
-export async function withSubscriptionCoreAcceptedTurn<T>(
+export async function withSubscriptionCoreAcceptedTurn<T, Name extends string = never>(
   db: Database,
   request: SubscriptionCoreAcceptedTurnIdentity,
-  operation: (tx: Database) => Promise<T>,
-  transactionConfig?: RlsTransactionConfig,
+  operation: (tx: Database, answers: Answers<Name>) => Promise<T>,
+  transactionConfig?: Omit<RlsTransactionConfig, "sendFirst">,
+  /**
+   * What the operation reads first. It leaves together with the access check,
+   * so each question carries `granted` (see askSubscriptionCoreAcceptedTurn).
+   */
+  ask?: (granted: SQL) => Questions<Name>,
 ): Promise<SubscriptionCoreAcceptedTurnAccessResult<T>> {
+  const turn = askSubscriptionCoreAcceptedTurn(request);
+  const questions = { ...turn.ask, ...(ask?.(turn.granted) as Questions<Name>) };
+  let asked: ReturnType<typeof askTogether<Name | keyof typeof turn.ask>> | undefined;
   const actorInitiatingHuman = request.sessionOwnerSubjectId
     ? (request.initiatingHumanSubjectId ?? request.sessionOwnerSubjectId)
     : null;
@@ -448,12 +460,17 @@ export async function withSubscriptionCoreAcceptedTurn<T>(
         db,
         { accountId: request.accountId, workspaceId: request.workspaceId },
         async (tx) => {
-          if (!(await assertSubscriptionCoreAcceptedTurn(tx, request))) {
-            return { status: "not_visible" } as const;
-          }
-          return { status: "completed", value: await operation(tx) } as const;
+          const answers = await (asked ?? askTogether(tx, questions));
+          if (!turn.judge(answers)) return { status: "not_visible" } as const;
+          throwUnanswered(answers);
+          return { status: "completed", value: await operation(tx, answers) } as const;
         },
-        transactionConfig,
+        {
+          ...transactionConfig,
+          sendFirst: (opening) => {
+            asked = askTogether(opening, questions);
+          },
+        },
       ),
   );
 }
