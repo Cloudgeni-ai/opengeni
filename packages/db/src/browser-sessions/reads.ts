@@ -6,7 +6,7 @@ import {
   NetworkRouteConfiguration,
   NetworkRouteConsistency,
 } from "@opengeni/contracts";
-import { and, desc, eq, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext } from "../database";
 import { readWorkspaceInteractionRevision } from "../interaction-revisions";
@@ -102,11 +102,12 @@ export async function listBrowserCapacitySuspendCandidates(
 }
 
 /**
- * Of these browsers of one Connected Machine, the ones that can never be used
- * again, so their files there can go: ended or failed, or lost when their chat
- * moved to another machine and already stopped there. Any other lost browser
- * may still be continued from its files and is left out, as is an id with no
- * record.
+ * Of these browsers of one Connected Machine, which its controller holds none
+ * of, the ones that can never be used again, so their files there can go:
+ * ended or failed, or lost when their chat moved to another machine. A lost
+ * one may still name the controller it had; that controller no longer holds
+ * it. Any other lost browser may still be continued from its files and is left
+ * out, as is an id with no record.
  */
 export async function listFinishedMachineBrowserSessions(
   db: Database,
@@ -133,7 +134,6 @@ export async function listFinishedMachineBrowserSessions(
             and(
               eq(schema.browserSessions.lifecycle, "lost"),
               eq(schema.browserSessions.failureCode, "source_placement_changed"),
-              isNull(schema.browserSessions.controllerGeneration),
             ),
           ),
         ),

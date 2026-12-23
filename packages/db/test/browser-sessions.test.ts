@@ -418,7 +418,7 @@ describe("durable BrowserSession lifecycle", () => {
       ended: ["ended", null, null],
       failed: ["failed", "create_failed", null],
       movedAway: ["lost", "source_placement_changed", null],
-      // Its controller may still run on the machine its chat left.
+      // Names the controller it had, which reports holding no browser for it.
       movedStillBound: ["lost", "source_placement_changed", crypto.randomUUID()],
       // May be continued from its files.
       resumable: ["lost", "controller_transition_expired", null],
@@ -459,7 +459,7 @@ describe("durable BrowserSession lifecycle", () => {
       ).sort();
     // An id with no record is never named.
     expect(await finished([...Object.values(ids), elsewhere, crypto.randomUUID()])).toEqual(
-      [ids.ended!, ids.failed!, ids.movedAway!].sort(),
+      [ids.ended!, ids.failed!, ids.movedAway!, ids.movedStillBound!].sort(),
     );
     expect(await finished([ids.failed!])).toEqual([ids.failed!]);
     expect(await finished([])).toEqual([]);
