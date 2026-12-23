@@ -168,6 +168,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/rigs/provider-images.ts",
   "packages/db/src/rigs/rigs.ts",
   "packages/db/src/rigs/versions.ts",
+  "packages/db/src/runtime-posture/access-contract.ts",
   "packages/db/src/runtime-posture/authority-routines.ts",
   "packages/db/src/runtime-posture/contract.ts",
   "packages/db/src/runtime-posture/contract/artifact-checks.ts",
