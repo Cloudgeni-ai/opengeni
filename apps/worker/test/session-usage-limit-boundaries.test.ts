@@ -10,6 +10,7 @@ import {
   ensureSessionUsageLimitAllowsBetweenModelCalls,
 } from "../src/activities/agent-turn/admission";
 import { runTurnStreamAttempt } from "../src/activities/agent-turn/stream-attempt";
+import { noStoredWork } from "./fixtures/early-answers";
 
 // Per-task usage limit admission at the paid-request boundaries that a
 // session-level test cannot isolate: the first request with the parallel
@@ -157,8 +158,6 @@ test("a reached limit refuses the first request and the parallel title request b
   const position = spyOn(db, "nextSessionHistoryPosition").mockResolvedValue(2);
   // No explicit workspace recovery adds a discontinuity notice here.
   const recoveryNotice = spyOn(db, "getSandboxRecoveryDiscontinuity").mockResolvedValue(null);
-  const operations = spyOn(db, "listTurnCodemodeApprovals").mockResolvedValue([]);
-  const gatewayRequests = spyOn(db, "listTurnGitHubGatewayApprovals").mockResolvedValue([]);
   const check = fresh(
     spyOn(db, "checkSessionUsageLimitAdmission").mockResolvedValue({
       allowed: false,
@@ -189,6 +188,7 @@ test("a reached limit refuses the first request and the parallel title request b
     let error: unknown;
     try {
       await runTurnStreamAttempt({
+        storedWorkReads: noStoredWork(),
         input,
         settings,
         runSettings: settings,
@@ -241,8 +241,6 @@ test("a reached limit refuses the first request and the parallel title request b
     suffix.mockRestore();
     position.mockRestore();
     recoveryNotice.mockRestore();
-    operations.mockRestore();
-    gatewayRequests.mockRestore();
     check.mockRestore();
     allowance.mockRestore();
   }

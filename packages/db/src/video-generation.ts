@@ -20,6 +20,7 @@ import {
   withRlsContext,
   withSessionRlsActorContext,
   withWorkspaceRls,
+  readInWorkspace,
 } from "./database";
 import { privateFileReadable } from "./file-read-authority";
 import * as schema from "./schema";
@@ -81,7 +82,7 @@ export async function getWorkspaceVideoGenerationPolicy(
   db: Database,
   workspaceId: string,
 ): Promise<VideoGenerationPolicyValue> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select()
       .from(schema.workspaceVideoGenerationPolicies)

@@ -12,12 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use compute_core::{Admission, HostPolicy};
+use compute_core::{Admission, DiskPolicy, DiskSpace, HostPolicy};
 use compute_engine::{CancellationToken, EngineError};
 use compute_host::protocol::{ErrorCode, Id, ImageId, Reply, Request, SandboxConfig};
 use compute_host::{
-    Archive, Claimed, Directory, FetchInto, FetchedMemory, HostAgent, HostError, Owned, OwnerEpoch,
-    Receipt, SavedFiles, Stamp, Store,
+    Archive, Claimed, Directory, DiskGauge, FetchInto, FetchedMemory, HostAgent, HostError,
+    ImageSize, Owned, OwnerEpoch, Receipt, SavedFiles, Stamp, Store,
 };
 use tokio::sync::Semaphore;
 
@@ -200,6 +200,8 @@ async fn an_image_the_host_is_asked_to_keep_is_here_before_its_first_create() {
 struct Gated {
     inner: Directory,
     sizes: Arc<Semaphore>,
+    /// Each fetch of an image takes one, for a test that gives them.
+    fetches: Option<Arc<Semaphore>>,
 }
 
 impl Store for Gated {
@@ -253,14 +255,14 @@ impl Store for Gated {
         self.inner.forget_memory(id, change)
     }
 
-    fn image_len(
+    fn image_size(
         &self,
         image: ImageId,
-    ) -> impl Future<Output = Result<Option<u64>, EngineError>> + Send {
+    ) -> impl Future<Output = Result<Option<ImageSize>, EngineError>> + Send {
         let sizes = Arc::clone(&self.sizes);
         async move {
             sizes.acquire().await.expect("never closed").forget();
-            self.inner.image_len(image).await
+            self.inner.image_size(image).await
         }
     }
 
@@ -270,7 +272,13 @@ impl Store for Gated {
         path: &Path,
         seed: Option<&Path>,
     ) -> impl Future<Output = Result<bool, EngineError>> + Send {
-        self.inner.fetch_image(image, path, seed)
+        let fetches = self.fetches.clone();
+        async move {
+            if let Some(fetches) = fetches {
+                fetches.acquire().await.expect("never closed").forget();
+            }
+            self.inner.fetch_image(image, path, seed).await
+        }
     }
 }
 
@@ -291,6 +299,7 @@ async fn a_create_waiting_for_its_image_keeps_its_room() {
     let gated = Gated {
         inner: store,
         sizes: Arc::clone(&sizes),
+        fetches: None,
     };
     // Room for one sandbox of 256 MiB.
     let lab = Lab::start_stored_configured(root, Arc::default(), gated, |config| {
@@ -353,6 +362,7 @@ async fn a_create_keeps_its_room_however_long_its_image_takes() {
     let gated = Gated {
         inner: store,
         sizes: Arc::clone(&sizes),
+        fetches: None,
     };
     let within = Duration::from_millis(300);
     // Room for one sandbox of 256 MiB.
@@ -398,6 +408,81 @@ async fn a_create_keeps_its_room_however_long_its_image_takes() {
 
     sizes.add_permits(1 << 20);
     waiting.await.unwrap().unwrap();
+    lab.remove(id(1)).await;
+    lab.assert_clean();
+}
+
+/// A create waiting for its image keeps the disk it needs once the image is
+/// here booked while it comes: one after it that would take that room, of
+/// the same image or not, is refused at once, and the waiting one goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_waiting_for_its_image_keeps_its_disk() {
+    const PLENTY: u64 = 1 << 50;
+    let root = Lab::root();
+    let store = Directory::new(root.join("store"));
+    let file = root.join("image.ext4");
+    std::fs::write(&file, vec![0xab; 32 << 20]).unwrap();
+    let image = store.put_rootfs(&file).await.unwrap();
+    let fetches = Arc::new(Semaphore::new(0));
+    let gated = Gated {
+        inner: store,
+        sizes: Arc::new(Semaphore::new(1)),
+        fetches: Some(Arc::clone(&fetches)),
+    };
+    let gauge = DiskGauge::default();
+    gauge.give(DiskSpace {
+        bytes: 100 * MIB,
+        inodes: PLENTY,
+    });
+    let lab = Lab::start_stored_configured(root, Arc::default(), gated, |config| {
+        config.disk_reading = Some(gauge.clone());
+        config.policy = HostPolicy {
+            disk: Some(DiskPolicy {
+                reserve: 0,
+                reserve_inodes: 0,
+            }),
+            ..HostPolicy::default()
+        };
+    })
+    .await;
+    lab.wait_until("the disk reading", |status| {
+        status.disk.is_some_and(|disk| disk.free == 100 * MIB)
+    })
+    .await;
+    let sandbox = SandboxConfig::new(1, 256, NEVER).with_image(image);
+    let create = |n: u128| {
+        let (handle, config) = (lab.handle.clone(), sandbox.clone());
+        tokio::spawn(async move { handle.create(id(n), config).await })
+    };
+    let waiting = create(1);
+    // The image, a copy of it, and what its guest may write.
+    lab.wait_until("the waiting create's disk booked", |status| {
+        status.disk.is_some_and(|disk| disk.booked >= 96 * MIB)
+    })
+    .await;
+    let refused = tokio::time::timeout(Duration::from_secs(5), create(2))
+        .await
+        .expect("it does not wait for the image")
+        .unwrap();
+    assert!(
+        matches!(refused, Err(HostError::HostFull { id: full, .. }) if full == id(2)),
+        "{refused:?}"
+    );
+    assert!(!waiting.is_finished());
+
+    fetches.add_permits(1);
+    // What the fetch wrote stays booked until a reading shows it.
+    let fed = tokio::spawn(async move {
+        loop {
+            gauge.give(DiskSpace {
+                bytes: 68 * MIB,
+                inodes: PLENTY,
+            });
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    waiting.await.unwrap().unwrap();
+    fed.abort();
     lab.remove(id(1)).await;
     lab.assert_clean();
 }

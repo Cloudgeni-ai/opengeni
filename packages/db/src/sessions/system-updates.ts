@@ -17,7 +17,12 @@ import {
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { sharedPoolSubscriptionAuthoritySnapshotsInTransaction } from "../accepted-subscription-authority";
-import { type Database, withSessionActivityRlsContext, withWorkspaceRls } from "../database";
+import {
+  type Database,
+  withSessionActivityRlsContext,
+  withWorkspaceRls,
+  readInWorkspace,
+} from "../database";
 import { sessionQueueIsEmptyInTransaction } from "../empty-session-queue";
 import {
   fromPostgresLosslessJson,
@@ -846,7 +851,7 @@ export async function listSessionSystemUpdatesForTurn(
   sessionId: string,
   turnId: string,
 ): Promise<SessionSystemUpdate[]> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const rows = await scopedDb
       .select()
       .from(schema.sessionSystemUpdates)
