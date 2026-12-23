@@ -24,6 +24,7 @@ import {
 import { type Database, dbBindingFor } from "./client";
 import { rawRows } from "./raw-rows";
 import { readsAreShared, shareRead } from "./shared-reads";
+import { proveTenant } from "./tenant-proof";
 
 export type RlsContext = {
   accountId: string;
@@ -451,61 +452,6 @@ async function applyRlsScope(db: Database, input: RlsScopeInput): Promise<Applie
   };
 }
 
-async function readRlsContextSettings(db: Database): Promise<RlsContextSettings> {
-  const [settings] = await rawRows<{
-    account_id: string | null;
-    workspace_id: string | null;
-    subject_id: string | null;
-    private_file_owner: string | null;
-    initiating_human_subject_id: string | null;
-    personal_resource_human_subject_id: string | null;
-    personal_resource_actor_subject_id: string | null;
-    agent_root_session_id: string | null;
-    site_id: string | null;
-    site_viewer_principal: string | null;
-  }>(
-    db,
-    sql`select
-      current_setting('opengeni.account_id', true) as account_id,
-      current_setting('opengeni.workspace_id', true) as workspace_id,
-      current_setting('opengeni.subject_id', true) as subject_id,
-      current_setting('opengeni.private_file_owner', true) as private_file_owner,
-      current_setting('opengeni.initiating_human_subject_id', true) as initiating_human_subject_id,
-      current_setting('opengeni.personal_resource_human_subject_id', true) as personal_resource_human_subject_id,
-      current_setting('opengeni.personal_resource_actor_subject_id', true) as personal_resource_actor_subject_id,
-      current_setting('opengeni.agent_root_session_id', true) as agent_root_session_id,
-      current_setting('opengeni.site_id', true) as site_id,
-      current_setting('opengeni.site_viewer_principal', true) as site_viewer_principal`,
-  );
-  return {
-    accountId: settings?.account_id ?? "",
-    workspaceId: settings?.workspace_id ?? "",
-    subjectId: settings?.subject_id ?? "",
-    privateFileOwnerSubjectId: settings?.private_file_owner ?? "",
-    initiatingHumanSubjectId: settings?.initiating_human_subject_id ?? "",
-    personalResourceHumanSubjectId: settings?.personal_resource_human_subject_id ?? "",
-    personalResourceActorSubjectId: settings?.personal_resource_actor_subject_id ?? "",
-    agentRootSessionId: settings?.agent_root_session_id ?? "",
-    siteId: settings?.site_id ?? "",
-    siteViewerPrincipal: settings?.site_viewer_principal ?? "",
-  };
-}
-
-export async function assertRlsContextApplied(db: Database, context: RlsContext): Promise<void> {
-  const applied = await readRlsContextSettings(db);
-  const expectedWorkspaceId = context.workspaceId ?? "";
-  if (applied.accountId !== context.accountId) {
-    throw new Error(
-      `RLS context not applied on the active backend: expected account ${context.accountId}, got "${applied.accountId}"`,
-    );
-  }
-  if (applied.workspaceId !== expectedWorkspaceId) {
-    throw new Error(
-      `RLS context not applied on the active backend: expected workspace "${expectedWorkspaceId}", got "${applied.workspaceId}"`,
-    );
-  }
-}
-
 async function restoreRlsContextSettings(
   db: Database,
   settings: RlsContextSettings,
@@ -659,6 +605,11 @@ function openingExecutor(db: Database, driver: postgres.Sql): Database {
   return { dialect, execute } as unknown as Database;
 }
 
+type ProvenRlsScopeInput = Omit<RlsScopeInput, "readParent"> & {
+  /** Refuse to commit if `fn` left another tenant applied (see tenant-proof.ts). */
+  proveTenantAtEnd?: boolean | undefined;
+};
+
 /**
  * Run `fn` in one transaction (or savepoint, when nested) whose RLS scope is
  * established by a single statement (see applyRlsScope). The callback gets the
@@ -668,12 +619,13 @@ function openingExecutor(db: Database, driver: postgres.Sql): Database {
  */
 export async function withRlsScope<T>(
   db: Database,
-  scope: Omit<RlsScopeInput, "readParent">,
+  { proveTenantAtEnd, ...scope }: ProvenRlsScopeInput,
   fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
   transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
-  if (!transactionConfig?.sharedRead || !readsAreShared() || isTransactionHandle(db)) {
-    return await withOwnRlsScope(db, scope, fn, transactionConfig);
+  const mayShare = transactionConfig?.sharedRead && !proveTenantAtEnd;
+  if (!mayShare || !readsAreShared() || isTransactionHandle(db)) {
+    return await withOwnRlsScope(db, { ...scope, proveTenantAtEnd }, fn, transactionConfig);
   }
   // The transaction resolves the account from the workspace, so a read that
   // names it and one that does not can share; one that names another account
@@ -692,7 +644,7 @@ export async function withRlsScope<T>(
 
 async function withOwnRlsScope<T>(
   db: Database,
-  scope: Omit<RlsScopeInput, "readParent">,
+  { proveTenantAtEnd, ...scope }: ProvenRlsScopeInput,
   fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
   transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
@@ -717,8 +669,9 @@ async function withOwnRlsScope<T>(
   const admission = startDatabaseTiming(
     restoreParentScope ? "savepoint_admission" : "transaction_admission",
   );
+  let proving: Promise<void> | undefined;
   try {
-    return await withDatabaseTransactionProvenance(
+    const result = await withDatabaseTransactionProvenance(
       db,
       async (tx) => {
         admission("completed");
@@ -736,6 +689,9 @@ async function withOwnRlsScope<T>(
         let value: T;
         try {
           value = await fn(scoped, applied.context);
+          if (proveTenantAtEnd) proving = proveTenant(scoped, applied.context);
+          // A savepoint's parent goes on after it, so a nested scope waits here.
+          if (restoreParentScope) await proving;
           callback("completed");
         } catch (error) {
           callback("failed");
@@ -750,6 +706,8 @@ async function withOwnRlsScope<T>(
       transactionConfig,
       applyFirst,
     );
+    await proving;
+    return result;
   } catch (error) {
     // No-op after callback entry; only admission failures are counted here.
     admission("failed");
