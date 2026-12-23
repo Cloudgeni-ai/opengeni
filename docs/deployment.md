@@ -239,19 +239,20 @@ later. Reading stays available while it is off, and turning it off later stops
 new changes without removing text already saved. See
 [workspace instruction policies](workspace-instruction-policies.md#organization-instructions).
 
-## Workspace list pages (1893, 1917)
+## Workspace list pages (1893, 1917, 2149)
 
-Both migrations are rolling. `1893_workspaces_account_created_idx.sql` builds
-`workspaces_account_created_idx` on `(account_id, created_at, id)`
+All three migrations are rolling. `1893_workspaces_account_created_idx.sql`
+builds `workspaces_account_created_idx` on `(account_id, created_at, id)`
 concurrently, so it takes no write lock. `1917_organization_workspace_page.sql`
 creates `opengeni_private.list_organization_workspace_page_v1`, which selects
-one page of an organization's shared workspaces on that index, and grants it
-to nobody: the previous release refuses a runtime grant on a definer it does
-not know. Until a later migration grants it, an organization key's
-`GET /v1/workspaces?view=page` reads the organization's workspace inventory
-for each page, as the complete list always has. Grant it in a rolling
-migration once a release containing 1917 is the pinned previous release
-([expand/contract](migrations-expand-contract.md)). No configuration is needed.
+one page of an organization's shared workspaces on that index, withheld from
+the runtime. `2149_grant_organization_workspace_page.sql` grants it, and from
+that release readiness requires the grant: an organization key's
+`GET /v1/workspaces?view=page` reads only its page. The release before it
+accepts the grant and uses it as soon as it exists, so both run side by side
+and rolling back needs no database change. A release older than 1917 refuses
+the grant; to go back that far, first revoke it from the runtime role. No
+configuration is needed.
 
 ## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931, 1968, 1989)
 
