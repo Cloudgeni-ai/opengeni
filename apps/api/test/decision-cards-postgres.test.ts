@@ -19,6 +19,7 @@ import {
   listSessionEvents,
   registerNativePushDevice,
   sessionToolFacts,
+  setMemberNotificationsAllowed,
   synchronizeCanonicalHumanLoginBindings,
 } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -453,6 +454,38 @@ describe("an answer id", () => {
     expect(await other.messages()).toHaveLength(0);
   });
 
+  test("of an answer they took back is refused, and the card waits again", async () => {
+    const { ada, agent, answer, http, stack } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    const path = `/v1/workspaces/${release.workspaceId}/sessions/${release.session.id}`;
+    const takeBack: Record<string, Record<string, unknown>> = {
+      delete: {},
+      edit: { expectedDraftRevision: 0, replaceDraft: true },
+    };
+    for (const [how, body] of Object.entries(takeBack)) {
+      const answerId = crypto.randomUUID();
+      expect((await answer(release, cardId, { answerId, answer: "yes" })).status).toBe(200);
+      expect((await stack())[0]!.state).toBe("with_agent");
+      const queue = await http(ada, "GET", `${path}/queue`);
+      expect(queue.json.items).toHaveLength(1);
+      const [message] = queue.json.items as { id: string; version: number }[];
+      const taken = await http(ada, "POST", `${path}/queue/${message!.id}/${how}`, {
+        clientEventId: crypto.randomUUID(),
+        expectedTurnVersion: message!.version,
+        ...body,
+      });
+      expect([how, taken.status]).toEqual([how, 200]);
+      expect(await stack()).toMatchObject([{ state: "waiting", answers: [] }]);
+      // A phone that never heard it went through sends it once more.
+      expect(await answer(release, cardId, { answerId, answer: "yes" })).toMatchObject({
+        status: 409,
+        json: { code: "DECISION_CARD_ANSWER_ID_USED" },
+      });
+      expect(await stack()).toMatchObject([{ state: "waiting", answers: [] }]);
+    }
+  });
+
   test("sent five times at once marks an FYI read once", async () => {
     const { agent, answer } = await team();
     const release = await agent();
@@ -513,6 +546,7 @@ describe("who may see and answer", () => {
       async () => {
         expect(await stack()).toHaveLength(2);
         expect((await answer(release, cardId, { answer: "yes" })).status).toBe(404);
+        expect((await answer(release, note.cardId, { answer: "seen" })).status).toBe(404);
       },
     );
     expect((await stack()).map((each) => each.state)).toEqual(["waiting", "waiting"]);
@@ -602,6 +636,23 @@ describe("who may see and answer", () => {
     expect(await stack(bea)).toEqual([]);
     expect((await answer(release, cardId, { answer: "yes" }, bea)).status).toBe(403);
     expect(await release.messages()).toHaveLength(0);
+  });
+
+  test("someone else is asked only when they let other people's agents reach them", async () => {
+    const { accountId, main, ada, bea, agent, stack } = await team();
+    const release = await agent();
+    const ask = () =>
+      release.tool({ action: "post", key: "r", card: card("Ship?"), deciders: [ada, bea] });
+    await expect(ask()).rejects.toThrow("hasn't allowed other people's agents");
+    expect(await stack()).toEqual([]);
+    await setMemberNotificationsAllowed(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: bea,
+      allowed: true,
+    });
+    await ask();
+    expect(await stack(bea)).toMatchObject([{ title: "Ship?", state: "waiting" }]);
   });
 
   test("a shared chat's agent isn't told of the person's private cards", async () => {

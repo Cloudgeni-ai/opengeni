@@ -290,6 +290,14 @@ describe("a card's life", () => {
     expect(await titles()).toEqual(["waiting", "elsewhere"]);
     // Still away until the person's own date, and still telling them then.
     expect((await alerts(waiting.cardId)).map((alert) => alert.due)).toEqual([awayUntil]);
+    // The same once the moment to undo has passed.
+    const earlier = new Date(Date.now() - 600_000);
+    await requestSessionArchive(db, { ...scope, sessionId: session.id, subjectId: ada }, earlier);
+    expect(await titles()).toEqual(["elsewhere"]);
+    expect((await unarchiveSession(db, { ...scope, sessionId: session.id }))?.outcome).not.toBe(
+      "undone",
+    );
+    expect(await titles()).toEqual(["waiting", "elsewhere"]);
   });
 });
 
