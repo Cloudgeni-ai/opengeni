@@ -8,6 +8,8 @@ export function ShowMoreRow(props: {
   reveal: number | undefined;
   loading: boolean;
   failed: boolean;
+  /** `start` puts the label in line with the titles of a plain list. */
+  align?: "center" | "start" | undefined;
   onPress: () => void;
 }) {
   const theme = useNativeTimelineTheme();
@@ -29,7 +31,9 @@ export function ShowMoreRow(props: {
       onPress={props.onPress}
       style={({ pressed }) => ({
         minHeight: 44,
-        alignItems: "center",
+        alignItems: props.align === "start" ? "flex-start" : "center",
+        // A plain row's inset, status dot and gap, so the label starts where titles do.
+        paddingLeft: props.align === "start" ? 28 : 0,
         justifyContent: "center",
         borderRadius: theme.radius.md,
         backgroundColor: pressed ? c.hover : "transparent",

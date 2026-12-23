@@ -14,7 +14,6 @@ import {
   bundledSkillSelectionForAgentConfig,
   connectionCardNotice,
   messageDictationIds,
-  promptEpochModelKey,
   resolveAgentToolFamilies,
   sessionSlackAgent,
   toolResultReaderInEveryRequest,
@@ -43,28 +42,23 @@ import {
   beginConnectorActionExecution,
   buildSlackApiRateLimiter,
   completeConnectorActionExecution,
-  getExternalLinkTurnAuthorization,
+  authorizeExternalLinkTurnSnapshot,
   getSessionCanUseChain,
   getSessionChainRoot,
   getSessionRepositoryMembershipForAuthority,
   getSessionTitleOperation,
   getSessionTurnForAttempt,
-  getWorkspaceVideoGenerationPolicy,
-  listSkillDescriptors,
   namedSubjectHasLiveWorkspaceAuthority,
   persistAttemptToolCatalog,
   prepareConnectorActionApproval,
   previewConnectorActionApproval,
-  readLatestSessionPromptEpoch,
   readPreparedBotMessage,
   readRecordingMediaIndex,
   recordNangoUsageEvent,
   recordUsageEvent,
-  requireWorkspace,
   resolveAttemptConnectorToolDecision,
   resolveInitiatingHuman,
   resolveSessionAppActionAuthority,
-  sessionHasToolRouterHistory,
   sessionRepositoryRemoved,
   settleSessionFirstRequestToolsRevision,
   subscriptionCoreCodexAppsRequestAuth,
@@ -96,6 +90,7 @@ import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { buildGitHubRestMcpForTurn } from "../../../github-rest-mcp";
 import {
   recordMcpToolListCacheLookup,
+  recordMcpToolListFailure,
   recordToolPreparationPhase,
 } from "../../../observability-metrics/tool-preparation";
 import { recordSkillCheckout, recordSkillRead } from "../../../observability-metrics/skills";
@@ -205,10 +200,10 @@ import {
   sessionStartedUnattended,
   sessionUnattendedNow,
 } from "../unattended";
+import { sessionOffersVideoSkill, type TurnStartReads } from "../turn-start-reads";
 import { userSetupCardPoster } from "../user-setup-card";
 import { turnWebSearchPlan, webSearchToolDefinitions } from "../web-search";
 import {
-  PERSONAL_SKILL_MARKDOWN_MAX_BYTES,
   type PrepareTurnToolPolicyOk,
   connectedMcpConnectors,
   linkedTurnFirstPartyPermissions,
@@ -274,6 +269,8 @@ export type PrepareTurnToolRuntimeDeps = {
   /** Present when this turn resolves host-managed run credentials. */
   runCredentialRenewals?: RenewalState | undefined;
   runMcpCredentials?: RunMcpCredentials;
+  turnStartReads: TurnStartReads;
+  workspaceSettings: GovernanceModelOk["workspaceSettings"];
   /** The accepted turn's frozen effective learning modes (instructions rendering only). */
   learningModes?: AgentLearningDefaults | undefined;
 };
@@ -317,6 +314,8 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     retainsOptionalRepository,
     throwIfWorkerShuttingDown,
     throwIfTurnCancelled,
+    turnStartReads,
+    workspaceSettings,
   } = deps;
   // One reader per command for the whole attempt: each look continues from
   // the last instead of replaying everything again.
@@ -500,18 +499,16 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   // the rest of preparation. It decides how repository_skill_read is offered
   // (repository-skill-reader.ts). A failed read lists the reader, as every
   // request did before.
-  const promptEpochRead = readLatestSessionPromptEpoch(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    modelKey: promptEpochModelKey(turnExecutionPolicy),
-  }).catch((error: unknown) => {
-    observability.warn("Prompt epoch read failed; repository_skill_read stays listed", {
-      sessionId: input.sessionId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  });
+  const promptEpochRead = turnStartReads.promptEpochs.take().then(
+    (epochs) => epochs.latest,
+    (error: unknown) => {
+      observability.warn("Prompt epoch read failed; repository_skill_read stays listed", {
+        sessionId: input.sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    },
+  );
   const githubRestMcp = await buildGitHubRestMcpForTurn({
     db,
     settings: runSettings,
@@ -549,13 +546,9 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         connectionId: codexAppsCoreConnectionId,
       })
     : undefined;
-  const linkedAuthority = await getExternalLinkTurnAuthorization(
+  const linkedAuthority = await authorizeExternalLinkTurnSnapshot(
     db,
-    {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-    },
-    turn.id,
+    await turnStartReads.externalLink.take(),
   );
   if (linkedAuthority && !linkedAuthority.authorized)
     throw new Error("Native identity link was revoked");
@@ -575,8 +568,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     session.bundledSkillIds,
     session.agent,
   );
-  const videoSkillSelected =
-    bundledSkillIds === undefined || bundledSkillIds.includes("builtin:video-generation");
+  const videoSkillSelected = sessionOffersVideoSkill(session);
   // The tools follow how the chat started, so its tool list never changes
   // under earlier requests; refusing what would wait follows the current setting.
   const startedUnattended = sessionStartedUnattended(session);
@@ -604,34 +596,24 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         })
       : Promise.resolve({ agents: [], setups: [] });
   const toolRouterHistoryRead = session.agent
-    ? sessionHasToolRouterHistory(db, {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-      })
+    ? turnStartReads.toolRouterHistory.take()
     : Promise.resolve(false);
-  const [workspaceResult, skillConfigurationResult, sharedSkillsResult] = await Promise.allSettled([
-    scheduledTurnMcpServerIds(turn) === null
-      ? requireWorkspace(db, input.workspaceId)
-      : Promise.resolve(null),
+  // Frozen per session, recorded before its first model request: whether
+  // list_models and privacy_facts are searchable rather than in every request.
+  const firstRequestToolsRevisionRead = settleSessionFirstRequestToolsRevision(db, {
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    attemptId: input.attemptId,
+  });
+  const [skillConfigurationResult, sharedSkillsResult] = await Promise.allSettled([
     toolFamilies.skills === false || !videoSkillSelected
       ? Promise.resolve(null)
-      : getWorkspaceVideoGenerationPolicy(db, input.workspaceId),
-    toolFamilies.skills === false
-      ? Promise.resolve([])
-      : listSkillDescriptors(
-          db,
-          {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            ...(deps.fileAuthoritySubjectId ? { subjectId: deps.fileAuthoritySubjectId } : {}),
-          },
-          { personalSkillMarkdownMaxBytes: PERSONAL_SKILL_MARKDOWN_MAX_BYTES },
-        ),
+      : turnStartReads.videoGenerationPolicy.take(),
+    toolFamilies.skills === false ? Promise.resolve([]) : turnStartReads.skillDescriptors.take(),
     canUseChainRead,
     toolRouterHistoryRead,
+    firstRequestToolsRevisionRead,
   ]);
-  if (workspaceResult.status === "rejected") throw workspaceResult.reason;
   if (skillConfigurationResult.status === "rejected") throw skillConfigurationResult.reason;
   if (sharedSkillsResult.status === "rejected") throw sharedSkillsResult.reason;
   const skillConfiguration = skillConfigurationResult.value;
@@ -644,7 +626,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
             runSettings,
             scheduledTurnFirstPartyMcpTools(turn) ?? session.firstPartyMcpTools,
           )
-        : resolveSessionFirstPartyMcpTools(runSettings, session, workspaceResult.value!.settings),
+        : resolveSessionFirstPartyMcpTools(runSettings, session, workspaceSettings),
     ),
     startedUnattended,
   );
@@ -1262,13 +1244,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   // Frozen per turn: router history, the prepared refs, the first-party
   // selection and the function tools. Decides whether anything is deferred.
   const toolRouterInHistory = await toolRouterHistoryRead;
-  // Frozen per session, recorded before its first model request: whether
-  // list_models and privacy_facts are searchable rather than in every request.
-  const firstRequestToolsRevision = await settleSessionFirstRequestToolsRevision(db, {
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    attemptId: input.attemptId,
-  });
+  const firstRequestToolsRevision = await firstRequestToolsRevisionRead;
   const toolRouterExpected = turnToolRouterExpected({
     agentConfig: session.agent,
     routerInHistory: toolRouterInHistory,
@@ -1649,6 +1625,12 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         // Remote servers' tool lists are kept across this worker's turns.
         mcpToolListCache: processMcpToolListCache,
         onMcpToolListCacheLookup: (outcome) => recordMcpToolListCacheLookup(observability, outcome),
+        onMcpToolListFailure: (failure) =>
+          recordMcpToolListFailure(
+            observability,
+            { workspaceId: input.workspaceId, sessionId: input.sessionId, turnId: turn.id },
+            failure,
+          ),
         onAttemptToolCatalog: async (catalog) => {
           await persistAttemptToolCatalog(db, catalog);
         },

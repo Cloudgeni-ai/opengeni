@@ -21,6 +21,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import type { Hono } from "hono";
 import { createApp } from "../src/app";
+import { oauthBrowserBindingDigest } from "../src/integrations/oauth-browser-binding";
 import {
   completeSocialOAuthCallback,
   type SocialProviderFetch,
@@ -290,10 +291,24 @@ function jsonHeaders(human: ManagedHuman): Record<string, string> {
   return { cookie: human.cookie, "content-type": "application/json" };
 }
 
-async function startedState(response: Response, urlField = "authorizationUrl"): Promise<string> {
-  expect(response.status).toBe(200);
-  const body = (await response.json()) as Record<string, unknown>;
-  return new URL(String(body[urlField])).searchParams.get("state")!;
+/** The binding cookie a start response set in the browser that started it. */
+function bindingCookie(start: Response): string {
+  return start.headers.get("set-cookie")!.split(";")[0]!;
+}
+
+/** A started consent: its state, and the browser that may finish it. */
+async function startedConsent(start: Response) {
+  expect(start.status).toBe(200);
+  const body = (await start.json()) as { authorizationUrl: string };
+  const cookie = bindingCookie(start);
+  return {
+    state: new URL(body.authorizationUrl).searchParams.get("state")!,
+    headers: { cookie },
+    browser: {
+      bindingDigests: [oauthBrowserBindingDigest(cookie.slice(cookie.indexOf("=") + 1))],
+      signedInSubjectId: null,
+    },
+  };
 }
 
 async function connectionCount(workspaceId: string, providerDomain: string): Promise<number> {
@@ -327,6 +342,7 @@ async function completeConnectAttempt(
   const state = new URL(attempt.nextAction.url).searchParams.get("state")!;
   const response = await app.request(
     `${callbackPath}?${new URLSearchParams({ code: "fixture-auth-code", state })}`,
+    { headers: { cookie: bindingCookie(begin) } },
   );
   expect(response.status).toBe(302);
   expect(response.headers.get("location")).toBe(returnUrl);
@@ -365,15 +381,16 @@ describe("OAuth connectors in the owner's Personal workspace", () => {
     const human = await provisionManagedHuman();
     const provider = fakeFiken();
     const app = buildApp({ fikenFetch: provider.fetch });
-    const state = await startedState(
+    const { state, headers } = await startedConsent(
       await app.request(
         `/v1/workspaces/${human.personalWorkspaceId}/connections/fiken/oauth/start`,
         { method: "POST", headers: jsonHeaders(human), body: JSON.stringify({}) },
       ),
     );
-    // The browser returns from the provider without the Opengeni cookie.
+    // The provider returns to the browser that started it, without its Opengeni sign-in.
     const response = await app.request(
       `/v1/integrations/fiken/callback?${new URLSearchParams({ code: "fixture-auth-code", state })}`,
+      { headers },
     );
     expect(response.status).toBe(302);
     const location = new URL(response.headers.get("location")!);
@@ -413,7 +430,7 @@ describe("OAuth connectors in the owner's Personal workspace", () => {
     const human = await provisionManagedHuman();
     const provider = fakeSlack();
     const app = buildApp({ slackFetch: provider.fetch });
-    const state = await startedState(
+    const { state, headers } = await startedConsent(
       await app.request(
         `/v1/workspaces/${human.personalWorkspaceId}/connections/slack-bot/install`,
         { method: "POST", headers: jsonHeaders(human), body: JSON.stringify({}) },
@@ -421,6 +438,7 @@ describe("OAuth connectors in the owner's Personal workspace", () => {
     );
     const response = await app.request(
       `/v1/integrations/slack/callback?${new URLSearchParams({ code: "fixture-code", state })}`,
+      { headers },
     );
     expect(response.status).toBe(302);
     expect(response.headers.get("location")).toContain("slack=connected");
@@ -444,7 +462,7 @@ describe("OAuth connectors in the owner's Personal workspace", () => {
     if (!shared || !client) return;
     const human = await provisionManagedHuman();
     const provider = fakeX();
-    const state = await startedState(
+    const { state, browser } = await startedConsent(
       await buildApp().request(`/v1/workspaces/${human.personalWorkspaceId}/social/oauth/start`, {
         method: "POST",
         headers: jsonHeaders(human),
@@ -457,6 +475,7 @@ describe("OAuth connectors in the owner's Personal workspace", () => {
       {
         code: "provider-code",
         state,
+        browser,
         requestUrl: "https://app.example.test/v1/social/oauth/callback",
       },
     );
@@ -476,7 +495,7 @@ describe("OAuth connectors in the owner's Personal workspace", () => {
     const provider = fakeX();
     // The start runs the full settings check; the callback re-checks that the
     // verified owner still owns the Personal workspace.
-    const state = await startedState(
+    const { state, browser } = await startedConsent(
       await app.request(`/v1/workspaces/${human.personalWorkspaceId}/social/oauth/start`, {
         method: "POST",
         headers: jsonHeaders(human),
@@ -488,6 +507,7 @@ describe("OAuth connectors in the owner's Personal workspace", () => {
       {
         code: "provider-code",
         state,
+        browser,
         requestUrl: "https://app.example.test/v1/social/oauth/callback",
       },
     );
@@ -576,7 +596,7 @@ describe("OAuth connectors in the owner's Personal workspace", () => {
     const app = buildApp({ fikenFetch: provider.fetch });
     // A genuine start from the member's own Personal workspace in this
     // organization, signed while the membership was live.
-    const state = await startedState(
+    const { state, headers } = await startedConsent(
       await app.request(
         `/v1/workspaces/${member.personalWorkspaceId}/connections/fiken/oauth/start`,
         { method: "POST", headers: jsonHeaders(member), body: JSON.stringify({}) },
@@ -599,6 +619,7 @@ describe("OAuth connectors in the owner's Personal workspace", () => {
     });
     const response = await app.request(
       `/v1/integrations/fiken/callback?${new URLSearchParams({ code: "fixture-auth-code", state })}`,
+      { headers },
     );
     const location = new URL(response.headers.get("location")!);
     expect(location.searchParams.get("fiken")).toBe("error");
@@ -613,7 +634,7 @@ describe("OAuth connectors in the owner's Personal workspace", () => {
     const provider = fakeFiken();
     // A genuine Slack bot install state for the same person and workspace,
     // signed with the same integrations secret, replayed into Fiken.
-    const slackState = await startedState(
+    const { state: slackState } = await startedConsent(
       await buildApp({ slackFetch: fakeSlack().fetch }).request(
         `/v1/workspaces/${human.personalWorkspaceId}/connections/slack-bot/install`,
         { method: "POST", headers: jsonHeaders(human), body: JSON.stringify({}) },

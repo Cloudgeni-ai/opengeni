@@ -41,9 +41,8 @@ export type SessionEventWriteLockInput = {
 /**
  * A session row with its event cursor's `last_sequence`, the only sequence
  * authority: the next event of the session is `lastSequence + 1`. The wide
- * `sessions.last_sequence` column is a compatibility projection: the event
- * cursor trigger advances it for semantic events only, raw appends leave it
- * behind, and no allocator of this release reads it.
+ * `sessions` row carries no sequence (migration 2113 dropped its old
+ * projection), so an event append never rewrites it.
  */
 export type SequencedSessionRow<Row = typeof schema.sessions.$inferSelect> = Row & {
   lastSequence: number;
@@ -102,6 +101,11 @@ type SessionEventWriteProjectionInput = SessionEventWriteLockInput & {
    * with the last lock statements instead of waiting a round trip after them.
    */
   pendingInterruptionProbe?: { sessionId: string; attemptId: string };
+  /**
+   * Sends the caller's own statements (marked with `sent`) in the same flight,
+   * behind the locks. They run even if the locked rows then refuse the caller.
+   */
+  behindLocks?: () => void;
 };
 
 /**
@@ -185,9 +189,8 @@ export type SessionEventWriteFenceLocks = {
  * The read-only admission form (`sessionLock: "share"`) reads no event cursor,
  * so its session rows carry no sequence: it allocates none.
  */
-export type SessionEventWriteAdmissionLocks = Omit<SessionEventWriteLocks, "sessions"> & {
-  sessions: Array<typeof schema.sessions.$inferSelect>;
-  pendingInterruptionId?: string | null;
+export type SessionEventWriteAdmissionLocks = Omit<SessionEventWriteFenceLocks, "sessions"> & {
+  sessions: Array<Pick<typeof schema.sessions.$inferSelect, keyof typeof eventSessionColumns>>;
 };
 
 /**
@@ -231,7 +234,7 @@ export type SessionEventWriteAdmissionLocks = Omit<SessionEventWriteLocks, "sess
  */
 export function lockSessionEventWriteRows(
   db: Database,
-  input: SessionEventWriteProjectionInput & { sessionLock: "share"; rowProjection: "full" },
+  input: SessionEventWriteProjectionInput & { sessionLock: "share"; rowProjection: "event" },
 ): Promise<SessionEventWriteAdmissionLocks>;
 
 export function lockSessionEventWriteRows(
@@ -391,6 +394,7 @@ export async function lockSessionEventWriteRows(
           .limit(1),
       )
     : null;
+  input.behindLocks?.();
 
   const control = await lockingControl;
   const workspace = (await lockingWorkspace)[0] ?? null;
@@ -404,7 +408,7 @@ export async function lockSessionEventWriteRows(
     ? { pendingInterruptionId: interruptions[0]?.id ?? null }
     : {};
   if (sessionLock === "share") {
-    // The admission overload requires the full row projection.
+    // The admission overload requires the event projection and carries no sequence.
     return {
       control,
       workspace,

@@ -364,24 +364,6 @@ export type CoreCodexReconcileResult =
   | { action: "resumed" | "paused" | "superseded" | "stale" };
 
 /**
- * Reconcile one core waiter for the workflow (timer, signal, queue wake or
- * recovery). Returns null when the waiter id is not a core waiter, so the
- * caller falls back to the legacy Codex waiter with the same reference.
- */
-export async function reconcileCoreCodexCapacityWait(
-  services: CoreCodexWakeServices & { bus: EventBus },
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sessionId: string;
-    waiterId: string;
-    generation: number;
-  },
-): Promise<CoreCodexReconcileResult | null> {
-  return await reconcileCoreCapacityWait(services, CODEX_CORE_WAIT_BINDING, input);
-}
-
-/**
  * The same reconcile for any provider: the waiter is looked up by the exact
  * id and generation the workflow recorded. Null when the id names no core
  * waiter of the binding's provider.

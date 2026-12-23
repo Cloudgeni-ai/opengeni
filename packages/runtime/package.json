@@ -29,6 +29,10 @@
       "types": "./src/skill-library.ts",
       "default": "./src/skill-library.ts"
     },
+    "./mcp-list-repair": {
+      "types": "./src/mcp-list-repair.ts",
+      "default": "./src/mcp-list-repair.ts"
+    },
     "./mcp-network": {
       "types": "./src/mcp-network.ts",
       "default": "./src/mcp-network.ts"

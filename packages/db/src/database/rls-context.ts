@@ -23,6 +23,8 @@ import {
 } from "./actor-context";
 import { type Database, dbBindingFor } from "./client";
 import { rawRows } from "./raw-rows";
+import { readsAreShared, shareRead } from "./shared-reads";
+import { proveTenant } from "./tenant-proof";
 
 export type RlsContext = {
   accountId: string;
@@ -88,8 +90,21 @@ type AppliedRlsScope = {
   parent: RlsContextSettings | null;
 };
 
+const SESSION_TENANCY_LOCK_PREFIX = "session-tenancy:";
+
 export function sessionTenancyLock(workspaceId: string): RlsScopeLock {
-  return { key: `session-tenancy:${workspaceId}`, mode: "shared", hash: "extended" };
+  return { key: `${SESSION_TENANCY_LOCK_PREFIX}${workspaceId}`, mode: "shared", hash: "extended" };
+}
+
+/** Which of the scope's locks is the workspace's session-tenancy fence, or -1.
+ * Its position is part of the statement's shape. */
+function sessionTenancyLockIndex(locks: readonly RlsScopeLock[]): number {
+  return locks.findIndex(
+    (lock) =>
+      typeof lock.key === "string" &&
+      lock.hash === "extended" &&
+      lock.key.startsWith(SESSION_TENANCY_LOCK_PREFIX),
+  );
 }
 
 function rlsScopeLockCall(lock: RlsScopeLock, keyValue: unknown): SQL {
@@ -121,6 +136,27 @@ export type RlsScopeValues = {
   lockKeys: string[];
 };
 
+/** The scope's values: what the caller asked for, completed with the ambient
+ * session actor and site viewer. */
+function rlsScopeValues(scope: Omit<RlsScopeInput, "readParent">): RlsScopeValues {
+  const actor = sessionRlsActorContext.getStore();
+  const siteViewer = siteViewerRlsContext.getStore();
+  return {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    settingsWorkspaceId: scope.workspaceId ?? "",
+    agentRootSessionId: actor?.agentRootSessionId ?? "",
+    siteId: siteViewer?.siteId ?? "",
+    siteViewerPrincipal: siteViewer?.principal ?? "",
+    subjectId: scope.subjectId ?? actor?.subjectId,
+    privateFileOwner: actor ? (actor.privateFileOwnerSubjectId ?? "") : undefined,
+    initiatingHumanSubjectId: actor ? (actor.initiatingHumanSubjectId ?? "") : undefined,
+    lockKeys: scope.locks.map((lock) =>
+      typeof lock.key === "string" ? lock.key : lock.key.accountPrefix,
+    ),
+  };
+}
+
 type RlsScopeSlots = { [K in Exclude<keyof RlsScopeValues, "lockKeys">]: unknown } & {
   lockKeys: unknown[];
 };
@@ -151,6 +187,15 @@ export function buildRlsScopeStatement(input: RlsScopeInput, values: RlsScopeSlo
   ];
   if (input.genericPlans) {
     settings.push(sql`set_config('plan_cache_mode', 'force_generic_plan', true)`);
+  }
+  // Tells the fence trigger on session tables (2135) which fence this
+  // transaction takes below, so it need not search every lock on the server
+  // for it. Only a hint: the trigger takes the lock itself to be sure.
+  const fence = sessionTenancyLockIndex(input.locks);
+  if (fence !== -1) {
+    settings.push(
+      sql`set_config('opengeni.session_tenancy_fence', ${values.lockKeys[fence]}::text, true)`,
+    );
   }
   if (values.subjectId !== undefined) {
     settings.push(sql`set_config('opengeni.subject_id', ${values.subjectId}::text, true)`);
@@ -226,6 +271,7 @@ function rlsScopeShape(input: RlsScopeInput, values: RlsScopeValues): string {
     values.subjectId === undefined ? "-" : "subject",
     values.privateFileOwner === undefined ? "-" : "actor",
     input.genericPlans ? "generic" : "-",
+    sessionTenancyLockIndex(input.locks),
     ...input.locks.map(
       (lock) => `${typeof lock.key === "string" ? "key" : "prefix"}:${lock.hash}:${lock.mode}`,
     ),
@@ -344,9 +390,8 @@ async function applyRlsScope(db: Database, input: RlsScopeInput): Promise<Applie
   if (input.subjectId !== undefined && !input.subjectId.trim()) {
     throw new Error("setSubjectRlsContext: a non-empty subjectId is required");
   }
-  const actor = sessionRlsActorContext.getStore();
-  const siteViewer = siteViewerRlsContext.getStore();
-  const subjectId = input.subjectId ?? actor?.subjectId;
+  const values = rlsScopeValues(input);
+  const { subjectId } = values;
   const [row] = await rawRows<{
     resolved_account_id: string;
     account_id: string | null;
@@ -362,23 +407,7 @@ async function applyRlsScope(db: Database, input: RlsScopeInput): Promise<Applie
     parent_agent_root_session_id: string | null;
     parent_site_id: string | null;
     parent_site_viewer_principal: string | null;
-  }>(
-    db,
-    rlsScopeStatement(db, input, {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      settingsWorkspaceId: input.workspaceId ?? "",
-      agentRootSessionId: actor?.agentRootSessionId ?? "",
-      siteId: siteViewer?.siteId ?? "",
-      siteViewerPrincipal: siteViewer?.principal ?? "",
-      subjectId,
-      privateFileOwner: actor ? (actor.privateFileOwnerSubjectId ?? "") : undefined,
-      initiatingHumanSubjectId: actor ? (actor.initiatingHumanSubjectId ?? "") : undefined,
-      lockKeys: input.locks.map((lock) =>
-        typeof lock.key === "string" ? lock.key : lock.key.accountPrefix,
-      ),
-    }),
-  );
+  }>(db, rlsScopeStatement(db, input, values));
   if (!row) {
     if (input.accountId === null) throw new WorkspaceNotFoundError(input.workspaceId!);
     throw new Error("RLS context could not be applied on the active backend");
@@ -421,61 +450,6 @@ async function applyRlsScope(db: Database, input: RlsScopeInput): Promise<Applie
         }
       : null,
   };
-}
-
-async function readRlsContextSettings(db: Database): Promise<RlsContextSettings> {
-  const [settings] = await rawRows<{
-    account_id: string | null;
-    workspace_id: string | null;
-    subject_id: string | null;
-    private_file_owner: string | null;
-    initiating_human_subject_id: string | null;
-    personal_resource_human_subject_id: string | null;
-    personal_resource_actor_subject_id: string | null;
-    agent_root_session_id: string | null;
-    site_id: string | null;
-    site_viewer_principal: string | null;
-  }>(
-    db,
-    sql`select
-      current_setting('opengeni.account_id', true) as account_id,
-      current_setting('opengeni.workspace_id', true) as workspace_id,
-      current_setting('opengeni.subject_id', true) as subject_id,
-      current_setting('opengeni.private_file_owner', true) as private_file_owner,
-      current_setting('opengeni.initiating_human_subject_id', true) as initiating_human_subject_id,
-      current_setting('opengeni.personal_resource_human_subject_id', true) as personal_resource_human_subject_id,
-      current_setting('opengeni.personal_resource_actor_subject_id', true) as personal_resource_actor_subject_id,
-      current_setting('opengeni.agent_root_session_id', true) as agent_root_session_id,
-      current_setting('opengeni.site_id', true) as site_id,
-      current_setting('opengeni.site_viewer_principal', true) as site_viewer_principal`,
-  );
-  return {
-    accountId: settings?.account_id ?? "",
-    workspaceId: settings?.workspace_id ?? "",
-    subjectId: settings?.subject_id ?? "",
-    privateFileOwnerSubjectId: settings?.private_file_owner ?? "",
-    initiatingHumanSubjectId: settings?.initiating_human_subject_id ?? "",
-    personalResourceHumanSubjectId: settings?.personal_resource_human_subject_id ?? "",
-    personalResourceActorSubjectId: settings?.personal_resource_actor_subject_id ?? "",
-    agentRootSessionId: settings?.agent_root_session_id ?? "",
-    siteId: settings?.site_id ?? "",
-    siteViewerPrincipal: settings?.site_viewer_principal ?? "",
-  };
-}
-
-export async function assertRlsContextApplied(db: Database, context: RlsContext): Promise<void> {
-  const applied = await readRlsContextSettings(db);
-  const expectedWorkspaceId = context.workspaceId ?? "";
-  if (applied.accountId !== context.accountId) {
-    throw new Error(
-      `RLS context not applied on the active backend: expected account ${context.accountId}, got "${applied.accountId}"`,
-    );
-  }
-  if (applied.workspaceId !== expectedWorkspaceId) {
-    throw new Error(
-      `RLS context not applied on the active backend: expected workspace "${expectedWorkspaceId}", got "${applied.workspaceId}"`,
-    );
-  }
 }
 
 async function restoreRlsContextSettings(
@@ -529,7 +503,7 @@ async function restoreRlsContextSettings(
 async function withDatabaseTransactionProvenance<T>(
   db: Database,
   fn: (db: Database) => Promise<T>,
-  { planFamily, ...transactionConfig }: RlsTransactionConfig = {},
+  { planFamily, sharedRead: _shared, ...transactionConfig }: RlsTransactionConfig = {},
   first?: TransactionOpening["first"],
 ): Promise<T> {
   // An empty configuration would still cost a SET TRANSACTION round trip.
@@ -631,15 +605,46 @@ function openingExecutor(db: Database, driver: postgres.Sql): Database {
   return { dialect, execute } as unknown as Database;
 }
 
+type ProvenRlsScopeInput = Omit<RlsScopeInput, "readParent"> & {
+  /** Refuse to commit if `fn` left another tenant applied (see tenant-proof.ts). */
+  proveTenantAtEnd?: boolean | undefined;
+};
+
 /**
  * Run `fn` in one transaction (or savepoint, when nested) whose RLS scope is
  * established by a single statement (see applyRlsScope). The callback gets the
  * resolved tenant context. A nested scope restores its parent's tenant and
- * actor settings when it returns.
+ * actor settings when it returns. A `sharedRead` inside `withSharedReads` may
+ * run in a transaction that other reads of the same scope use too.
  */
 export async function withRlsScope<T>(
   db: Database,
-  scope: Omit<RlsScopeInput, "readParent">,
+  { proveTenantAtEnd, ...scope }: ProvenRlsScopeInput,
+  fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
+  transactionConfig?: RlsTransactionConfig,
+): Promise<T> {
+  const mayShare = transactionConfig?.sharedRead && !proveTenantAtEnd;
+  if (!mayShare || !readsAreShared() || isTransactionHandle(db)) {
+    return await withOwnRlsScope(db, { ...scope, proveTenantAtEnd }, fn, transactionConfig);
+  }
+  // The transaction resolves the account from the workspace, so a read that
+  // names it and one that does not can share; one that names another account
+  // than the workspace's must not, and gets its answer alone.
+  const shared = scope.workspaceId ? { ...scope, accountId: null } : scope;
+  return await shareRead<T, AppliedRlsScope["context"]>({
+    db,
+    scopeKey: JSON.stringify([rlsScopeValues(shared), scope.locks, transactionConfig]),
+    fits: (context) => scope.accountId === null || scope.accountId === context.accountId,
+    read: fn,
+    open: (body) =>
+      withOwnRlsScope(db, shared, body, { ...transactionConfig, accessMode: "read only" }),
+    alone: () => withOwnRlsScope(db, scope, fn, transactionConfig),
+  });
+}
+
+async function withOwnRlsScope<T>(
+  db: Database,
+  { proveTenantAtEnd, ...scope }: ProvenRlsScopeInput,
   fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
   transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
@@ -664,8 +669,9 @@ export async function withRlsScope<T>(
   const admission = startDatabaseTiming(
     restoreParentScope ? "savepoint_admission" : "transaction_admission",
   );
+  let proving: Promise<void> | undefined;
   try {
-    return await withDatabaseTransactionProvenance(
+    const result = await withDatabaseTransactionProvenance(
       db,
       async (tx) => {
         admission("completed");
@@ -683,6 +689,9 @@ export async function withRlsScope<T>(
         let value: T;
         try {
           value = await fn(scoped, applied.context);
+          if (proveTenantAtEnd) proving = proveTenant(scoped, applied.context);
+          // A savepoint's parent goes on after it, so a nested scope waits here.
+          if (restoreParentScope) await proving;
           callback("completed");
         } catch (error) {
           callback("failed");
@@ -697,6 +706,8 @@ export async function withRlsScope<T>(
       transactionConfig,
       applyFirst,
     );
+    await proving;
+    return result;
   } catch (error) {
     // No-op after callback entry; only admission failures are counted here.
     admission("failed");

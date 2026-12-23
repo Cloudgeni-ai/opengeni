@@ -279,7 +279,7 @@ function DrawerPanel(props: {
               flexDirection: "row",
               alignItems: "center",
               minHeight: 44,
-              paddingLeft: 4,
+              paddingLeft: 8,
             }}
           >
             <Text
@@ -299,12 +299,16 @@ function DrawerPanel(props: {
               accessibilityLabel="Close sessions"
               hitSlop={8}
               onPress={closeSessionsDrawer}
-              style={{
+              style={({ pressed }) => ({
                 width: 44,
                 height: 44,
+                // The cross ends where the rows' times and arrows do.
+                marginRight: -4,
                 alignItems: "center",
                 justifyContent: "center",
-              }}
+                borderRadius: theme.radius.md,
+                backgroundColor: pressed ? c.hover : "transparent",
+              })}
             >
               <Icon name="x" size={20} color={c["fg-muted"]} />
             </Pressable>

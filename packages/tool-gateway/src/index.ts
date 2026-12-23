@@ -1,4 +1,3 @@
-import { Buffer } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import {
   bindMcpTelemetry,
@@ -22,8 +21,6 @@ import {
   ATTEMPT_TOOL_CATALOG_MAX_ENTRIES,
   TOOL_GATEWAY_CATALOG_VERSION,
   ToolGatewayCallRequest,
-  ToolGatewayCatalog,
-  ToolGatewayCatalogEntry,
   ToolGatewayResult,
   isModelToolResultStoreView,
   executableToolSchema,
@@ -38,7 +35,14 @@ import {
   compareCanonicalStrings,
   digestCanonicalJson,
   digestToolGatewayCatalog,
+  parseToolGatewayCatalog,
 } from "./catalog";
+import {
+  admitCatalogEntry,
+  catalogEntryCanonicalJson,
+  catalogEntryJsonBytes,
+  isKnownCatalogEntry,
+} from "./known-entries";
 import {
   ToolGatewayApprovalRequiredError,
   ToolGatewayBlockedError,
@@ -583,12 +587,12 @@ function admitToolGatewayDefinitions(
   definitions: readonly ToolGatewayDefinition[],
   warnings: ToolGatewayCatalogWarning[],
 ): AdmittedDefinition[] {
-  const parsed: (AdmittedDefinition & { key: string; content: string })[] = [];
-  const contentsByIdentity = new Map<string, Set<string>>();
+  const parsed: (AdmittedDefinition & { key: string })[] = [];
+  const firstByIdentity = new Map<string, AdmittedDefinition>();
+  const conflicting = new Set<string>();
   for (const definition of definitions) {
     const about = warningSubject(definition);
     let entry: ToolGatewayCatalogEntryValue;
-    let content: string;
     try {
       if (
         definition.approvalAuthorityDigest !== undefined &&
@@ -614,14 +618,9 @@ function admitToolGatewayDefinitions(
         ...entryInput
       } = definition;
       // Validate with the tool's own projected path; the final path may differ.
-      entry = ToolGatewayCatalogEntry.parse({
+      entry = admitCatalogEntry({
         ...entryInput,
         codemodePath: projectToolGatewayPath(definition),
-      });
-      content = digestCanonicalJson({
-        entry,
-        approvalAuthorityDigest: definition.approvalAuthorityDigest ?? null,
-        effectAuthorityDigest: definition.effectAuthorityDigest ?? null,
       });
     } catch (error) {
       warnings.push({
@@ -632,17 +631,17 @@ function admitToolGatewayDefinitions(
       continue;
     }
     const key = identityKey(entry.identity);
-    parsed.push({ definition, entry, key, content });
-    const contents = contentsByIdentity.get(key) ?? new Set<string>();
-    contents.add(content);
-    contentsByIdentity.set(key, contents);
+    parsed.push({ definition, entry, key });
+    const first = firstByIdentity.get(key);
+    if (!first) firstByIdentity.set(key, { definition, entry });
+    else if (!sameDefinition(first, { definition, entry })) conflicting.add(key);
   }
   const admitted: AdmittedDefinition[] = [];
   const admittedIdentities = new Set<string>();
   const modelNames = new Set<string>();
   for (const { definition, entry, key } of parsed) {
     const about = warningSubject(definition);
-    if (contentsByIdentity.get(key)!.size > 1) {
+    if (conflicting.has(key)) {
       // Different definitions claim one identity. Identity is the routing key
       // for every caller, so no choice between them is safe: leave all out.
       warnings.push({ ...about, code: "conflicting_identity" });
@@ -663,6 +662,17 @@ function admitToolGatewayDefinitions(
     admitted.push({ definition, entry });
   }
   return admitted;
+}
+
+function sameDefinition(left: AdmittedDefinition, right: AdmittedDefinition): boolean {
+  return (
+    (left.definition.approvalAuthorityDigest ?? null) ===
+      (right.definition.approvalAuthorityDigest ?? null) &&
+    (left.definition.effectAuthorityDigest ?? null) ===
+      (right.definition.effectAuthorityDigest ?? null) &&
+    (left.entry === right.entry ||
+      catalogEntryCanonicalJson(left.entry) === catalogEntryCanonicalJson(right.entry))
+  );
 }
 
 function warningSubject(
@@ -707,7 +717,7 @@ const TOOL_GATEWAY_CATALOG_ENVELOPE_RESERVE_BYTES = 64 * 1024;
  * (`mcp`, `codex_apps`) tools; within each group, tools are kept in order of
  * server id and tool name. The catalog keeps its definition order.
  */
-function fitToolGatewayCatalogLimits<T extends AdmittedDefinition & { path: string[] }>(
+function fitToolGatewayCatalogLimits<T extends AdmittedDefinition>(
   candidates: readonly T[],
   warnings: ToolGatewayCatalogWarning[],
   limits: { maxEntries: number; maxBytes: number } = {
@@ -728,11 +738,7 @@ function fitToolGatewayCatalogLimits<T extends AdmittedDefinition & { path: stri
   const kept = new Set<T>();
   let bytes = 2;
   for (const candidate of order) {
-    const size = Buffer.byteLength(
-      JSON.stringify({ ...candidate.entry, codemodePath: candidate.path }),
-      "utf8",
-    );
-    const added = size + (kept.size > 0 ? 1 : 0);
+    const added = catalogEntryJsonBytes(candidate.entry) + (kept.size > 0 ? 1 : 0);
     if (kept.size + 1 > limits.maxEntries) {
       warnings.push({ ...warningSubject(candidate.definition), code: "catalog_entry_limit" });
     } else if (bytes + added > limits.maxBytes) {
@@ -755,7 +761,11 @@ export function prepareToolGatewayDefinitions(
   const admitted = fitToolGatewayCatalogLimits(
     admittedDefinitions.flatMap((candidate, index) => {
       const path = paths[index];
-      return path ? [{ ...candidate, path }] : [];
+      if (!path) return [];
+      if (path.join(".") === candidate.entry.codemodePath.join(".")) return [candidate];
+      return [
+        { ...candidate, entry: admitCatalogEntry({ ...candidate.entry, codemodePath: path }) },
+      ];
     }),
     warnings,
   );
@@ -768,61 +778,59 @@ export function prepareToolGatewayDefinitions(
   }
   let schemaValidators: SchemaValidators | undefined;
   let diagnosticValidators: SchemaValidators | undefined;
-  const compiled = admitted.map(
-    ({ definition, entry: admittedEntry, path }): CompiledDefinition => {
-      const { execute, approvalAuthorityDigest, effectAuthorityDigest, preflightCall, lifecycle } =
-        definition;
-      const entry: ToolGatewayCatalogEntryValue = { ...admittedEntry, codemodePath: path };
-      // Compilation used to snapshot these at preparation. Keep that boundary
-      // even though the compiler is now reached only by a call to this tool.
-      const inputSchema = structuredClone(entry.inputSchema);
-      const outputSchema = entry.outputSchema ? structuredClone(entry.outputSchema) : null;
-      let validators:
-        | {
-            input: ValidateFunction<unknown>;
-            output: ValidateFunction<unknown> | null;
-          }
-        | undefined;
-      let compilationFailure: ToolGatewaySchemaCompilationError | undefined;
-      const compile = () => {
-        if (validators) return validators;
-        if (compilationFailure) throw compilationFailure;
-        try {
-          const compiler = (schemaValidators ??= createSchemaValidators("first_error"));
-          // Compile both before argument admission, authorization or execution.
-          // A broken output schema must never fail after a side effect has run.
-          validators = {
-            input: compileCatalogSchema(compiler, inputSchema),
-            output: outputSchema ? compileCatalogSchema(compiler, outputSchema) : null,
-          };
-          return validators;
-        } catch (error) {
-          compilationFailure = new ToolGatewaySchemaCompilationError(error);
-          throw compilationFailure;
+  const compiled = admitted.map(({ definition, entry }): CompiledDefinition => {
+    const { execute, approvalAuthorityDigest, effectAuthorityDigest, preflightCall, lifecycle } =
+      definition;
+    // A call to this tool may come much later and must compile the schemas
+    // admitted here. A known entry can't change; any other is copied now.
+    const { inputSchema, outputSchema = null } = isKnownCatalogEntry(entry)
+      ? entry
+      : structuredClone({ inputSchema: entry.inputSchema, outputSchema: entry.outputSchema });
+    let validators:
+      | {
+          input: ValidateFunction<unknown>;
+          output: ValidateFunction<unknown> | null;
         }
-      };
-      let diagnoseInput: ValidateFunction<unknown> | undefined;
-      return {
-        entry,
-        execute,
-        approvalAuthorityDigest,
-        effectAuthorityDigest,
-        preflightCall,
-        lifecycle,
-        get validateInput() {
-          return compile().input;
-        },
-        diagnoseInput: () =>
-          (diagnoseInput ??= compileCatalogSchema(
-            (diagnosticValidators ??= createSchemaValidators("all_errors")),
-            inputSchema,
-          )),
-        get validateOutput() {
-          return compile().output;
-        },
-      };
-    },
-  );
+      | undefined;
+    let compilationFailure: ToolGatewaySchemaCompilationError | undefined;
+    const compile = () => {
+      if (validators) return validators;
+      if (compilationFailure) throw compilationFailure;
+      try {
+        const compiler = (schemaValidators ??= createSchemaValidators("first_error"));
+        // Compile both before argument admission, authorization or execution.
+        // A broken output schema must never fail after a side effect has run.
+        validators = {
+          input: compileCatalogSchema(compiler, inputSchema),
+          output: outputSchema ? compileCatalogSchema(compiler, outputSchema) : null,
+        };
+        return validators;
+      } catch (error) {
+        compilationFailure = new ToolGatewaySchemaCompilationError(error);
+        throw compilationFailure;
+      }
+    };
+    let diagnoseInput: ValidateFunction<unknown> | undefined;
+    return {
+      entry,
+      execute,
+      approvalAuthorityDigest,
+      effectAuthorityDigest,
+      preflightCall,
+      lifecycle,
+      get validateInput() {
+        return compile().input;
+      },
+      diagnoseInput: () =>
+        (diagnoseInput ??= compileCatalogSchema(
+          (diagnosticValidators ??= createSchemaValidators("all_errors")),
+          inputSchema,
+        )),
+      get validateOutput() {
+        return compile().output;
+      },
+    };
+  });
   return new PreparedToolGatewayDefinitions(compiled, warnings);
 }
 
@@ -854,7 +862,7 @@ export function createWorkspaceToolGateway(input: {
     createdAt: (input.createdAt ?? new Date()).toISOString(),
     entries: [...prepared.entries],
   };
-  const catalog = ToolGatewayCatalog.parse({
+  const catalog = parseToolGatewayCatalog({
     ...unsigned,
     digest: digestToolGatewayCatalog(unsigned),
   });
@@ -1211,6 +1219,14 @@ function identityKey(identity: ToolGatewayIdentity): string {
 }
 
 export * from "./catalog";
+export {
+  catalogJsonBytes,
+  digestCatalogRecord,
+  hasKnownCatalogEntries,
+  isKnownCatalogEntry,
+  perCatalogEntry,
+  withKnownCatalogEntries,
+} from "./known-entries";
 export * from "./declarations";
 export * from "./errors";
 export * from "./input-issues";
