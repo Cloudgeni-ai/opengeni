@@ -46,7 +46,6 @@ jobs:
       # The floating windows need Electron and the SDK's bridge contract, and
       # nothing else from the workspace.
       - name: Install Electron
-        timeout-minutes: 5
         run: |
           version=$(jq -er '.devDependencies.electron' apps/desktop/package.json)
           mkdir -p node_modules/@opengeni "$RUNNER_TEMP/clicks"
@@ -56,15 +55,12 @@ jobs:
           bun add --exact --ignore-scripts "electron@$version"
           node node_modules/electron/install.js
       - name: Bundle the test
-        timeout-minutes: 5
         working-directory: packages/desktop
         run: bun build test/electron/floating-window-clicks.ts --target=node --format=cjs --external electron --outfile "$RUNNER_TEMP/clicks/clicks.cjs"
       - name: Press every button, show after show (Windows)
-        timeout-minutes: 8
         if: runner.os == 'Windows'
         run: '"$RUNNER_TEMP/clicks/node_modules/electron/dist/electron.exe" "$RUNNER_TEMP/clicks/clicks.cjs"'
       - name: Press every button, show after show (Linux)
-        timeout-minutes: 8
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq

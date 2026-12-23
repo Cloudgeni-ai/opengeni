@@ -70,7 +70,7 @@
     },
     {
       "path": ".github/workflows/desktop-floating-windows.yml",
-      "sha256": "0969a18e04324a87808bff1308f4779ba4163deeafe02f13d926096121b525c1"
+      "sha256": "4483ecbeee7e5b9ad9b27e149e928bee60df06e1211f946a7bfd5180e55fb33e"
     },
     {
       "path": ".github/workflows/local-startup.yml",
@@ -1602,6 +1602,30 @@
       "job": "desktop-image",
       "step": "Install dependencies",
       "sha256": "13753204e14b60ac778c84fa19b0c08b7a529710253a322d3ef40f64119448fa"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Bundle the test",
+      "sha256": "e63c58a7aae98af3ceb4628cd728ae613d693a3883e5362e5931d855d6eddcec"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Install Electron",
+      "sha256": "0bc897e4c4b889a978d12765a117c16e32bf33d0d104f080b29a53cd94de4596"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Press every button, show after show (Linux)",
+      "sha256": "78e000e8bbd5392d952a639d0001eb0f3f8d85fedafa78f49357cb780ec46a16"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Press every button, show after show (Windows)",
+      "sha256": "4a492ac56d9e7d0d5961f1ca524f2ef2a2abb03739ce8049602525ac49b6d608"
     },
     {
       "workflow": ".github/workflows/main-approval-superseded.yml",
