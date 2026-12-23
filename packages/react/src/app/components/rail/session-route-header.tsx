@@ -120,6 +120,7 @@ export function SessionRouteHeader({
         findPickerRow(catalog.rows, accountModelId)?.catalog,
       )
     : null;
+  const lastProvider = subscriptionAccountProvider(displayModelId, selectedRow?.catalog);
   const repliesMute = useSessionRepliesMute(session);
   const sessionAdminAccess = useSessionAdminAccess(session);
   const adminAccess = useSessionUiFeature("adminAccess") ? sessionAdminAccess : null;
@@ -224,6 +225,7 @@ export function SessionRouteHeader({
       modelLabel={selectedRow?.label}
       modelLogoUrl={selectedRow?.catalog.logoUrl}
       policyLoading={policyLoading}
+      accountForNextModel={accountProvider !== null && accountProvider !== lastProvider}
       accessSlot={<SessionAccessSlot session={session} events={events} />}
       sandboxSlot={
         <SessionComputeIndicator sessionId={session.id} sandboxBackend={session.sandboxBackend} />
