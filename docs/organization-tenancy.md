@@ -2077,9 +2077,21 @@ advisory 'organization-membership:<organization id>'
        workspace_inference_controls FOR SHARE
        workspaces FOR KEY SHARE
   -> organization_memberships FOR UPDATE (UUID ordered)
-  -> sessions FOR NO KEY UPDATE -> session_turns FOR UPDATE
-  -> session_turn_attempts FOR UPDATE
+  -> sessions FOR NO KEY UPDATE -> session_event_cursors FOR UPDATE
+  -> session_turns FOR UPDATE -> session_turn_attempts FOR UPDATE
 ```
+
+Migration 2120 added the event cursors to that list. Until then a teardown
+reached the cursor only at its first event, after it had locked the turns and
+attempts. A stream-delta append holds its session only `FOR KEY SHARE`, which
+`FOR NO KEY UPDATE` does not conflict with, then the cursor, and then waits for
+the turn, so removing, suspending or offboarding a member with a streaming turn
+deadlocked (40P01). Three other writers had the same inversion and take the
+cursor early too: `change_connected_machine_audience`, whose interruption holds
+the attempt through its foreign key; `setActiveSandbox`, when an agent moves its
+own turn to a personal machine and the admission check holds both rows; and the
+work-claim writers, whose authority check holds both before they update the
+session.
 
 The 0345 session-tenancy cutover extends the same prefix to every privileged
 membership lifecycle entry point, including the preparation seam and the
