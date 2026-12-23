@@ -1,0 +1,169 @@
+// A saved reference to a connected vault's field keeps reading that field
+// when the provider reorders fields that share a name, deletes one of them or
+// adds another (migration 2133): names follow the provider's field ids.
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { parseSecretReference, type SecretPrincipal } from "@opengeni/contracts";
+import { createSecretResolver, syncLinkedProviderVault } from "@opengeni/core";
+import {
+  createDb,
+  ensureManagedAccessForUser,
+  linkProviderVault,
+  type DbClient,
+  type VaultDbContext,
+} from "@opengeni/db";
+import { createVaultProviderRegistry } from "@opengeni/vaults";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import type { SdkItem } from "../../../packages/vaults-onepassword/src/sdk";
+import {
+  createFakeOnePasswordSdk,
+  fakeServiceAccountToken,
+} from "../../../packages/vaults-onepassword/test/fake-sdk";
+
+setDefaultTimeout(180_000);
+
+const VAULT = "stickyvault0000000000000000";
+const ITEM = "dooritem000000000000000000";
+let shared: SharedTestDatabase | null = null;
+let client: DbClient | null = null;
+
+beforeAll(async () => {
+  shared = await acquireSharedTestDatabase("vault-field-names-follow-fields");
+  if (!shared) {
+    if (process.env.OPENGENI_REQUIRE_REAL_DB === "1")
+      throw new Error("Real PostgreSQL is required");
+    return;
+  }
+  client = createDb(shared.appUrl, { max: 4 });
+}, 180_000);
+
+afterAll(async () => {
+  await client?.close().catch(() => undefined);
+  await shared?.release();
+}, 180_000);
+
+function pin(id: string): SdkItem["fields"][number] {
+  return { id, title: "pin", fieldType: "Concealed", value: `value-of-${id}` } as never;
+}
+
+test("a saved field reference keeps its field when same-named fields are reordered, deleted or added", async () => {
+  if (!client) return;
+  const db = client.db;
+  const userId = `vault-field-names-${crypto.randomUUID()}`;
+  const access = await ensureManagedAccessForUser(db, {
+    userId,
+    email: `${userId}@example.test`,
+    name: "Field names",
+  });
+  const grant = access.workspaceGrants[0]!;
+  const subjectId = `user:${userId}`;
+  const context: VaultDbContext = {
+    kind: "subject",
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    subjectId,
+  };
+  const principal: SecretPrincipal = {
+    kind: "human",
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    subjectId,
+    verifiedHuman: true,
+    viaApiKey: false,
+  };
+  const fake = createFakeOnePasswordSdk({
+    vaults: [
+      {
+        id: VAULT,
+        title: "Company",
+        writable: true,
+        items: [{ id: ITEM, title: "Door", category: "Login", fields: [pin("fa"), pin("fb")] }],
+      },
+    ],
+  });
+  const { createOnePasswordVaultProvider, OnePasswordClientCache } =
+    await import("@opengeni/vaults-onepassword");
+  const provider = createOnePasswordVaultProvider({
+    token: fakeServiceAccountToken(),
+    planTier: "family",
+    sdk: fake.sdk,
+    clientCache: new OnePasswordClientCache(),
+  });
+  const providers = createVaultProviderRegistry({ host: async () => provider });
+  const vault = await linkProviderVault(db, context, {
+    ownerKind: "workspace",
+    name: "Company",
+    source: "host",
+    providerVaultRef: VAULT,
+    mode: "read_only",
+  });
+  const resolver = createSecretResolver({ db, encryptionKey: null, providers }, principal, {
+    capabilityEnabled: true,
+  });
+  const use = { surface: "browser", toolName: "browser_act" } as const;
+  // Built at runtime so tooling never treats it as a live reference.
+  const reference = (path: string) =>
+    parseSecretReference(["{{secret", `Company/${path}}}`].join(":"));
+  const read = async (path: string) => {
+    const resolved = await resolver.resolve([reference(path)], use);
+    return ([...resolved.values()][0]!.material as { value: string }).value;
+  };
+  const fieldsAre = async (fields: SdkItem["fields"]) => {
+    const stored = fake.vaults.get(VAULT)!;
+    const item = stored.items.get(ITEM)!;
+    stored.items.set(ITEM, { ...item, fields, version: item.version + 1, updatedAt: new Date() });
+    stored.contentVersion += 1;
+    await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+  };
+  const mirrored = async () =>
+    (
+      await shared!.admin<{ name: string; ref: string }[]>`
+        select field.name, field.provider_field_ref as ref
+        from vault_item_fields field join vault_items item on item.id = field.item_id
+        where item.vault_id = ${vault.id} order by field.position`
+    ).map(({ name, ref }) => [name, ref]);
+
+  await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+  expect(await mirrored()).toEqual([
+    ["pin", "fa"],
+    ["pin (2)", "fb"],
+  ]);
+  expect(await read("Door/pin")).toBe("value-of-fa");
+
+  // Reordered in the provider: each name stays on its field.
+  await fieldsAre([pin("fb"), pin("fa")]);
+  expect(await mirrored()).toEqual([
+    ["pin (2)", "fb"],
+    ["pin", "fa"],
+  ]);
+  expect(await read("Door/pin")).toBe("value-of-fa");
+  expect(await read("Door/pin (2)")).toBe("value-of-fb");
+
+  // A new duplicate, listed first, takes the next number.
+  await fieldsAre([pin("fc"), pin("fb"), pin("fa")]);
+  expect(await mirrored()).toEqual([
+    ["pin (3)", "fc"],
+    ["pin (2)", "fb"],
+    ["pin", "fa"],
+  ]);
+  expect(await read("Door/pin (3)")).toBe("value-of-fc");
+
+  // The first duplicate is deleted: its name is retired, not handed on.
+  await fieldsAre([pin("fc"), pin("fb")]);
+  expect(await mirrored()).toEqual([
+    ["pin (3)", "fc"],
+    ["pin (2)", "fb"],
+  ]);
+  await expect(read("Door/pin")).rejects.toMatchObject({ failures: [{ code: "not_found" }] });
+  expect(await read("Door/pin (2)")).toBe("value-of-fb");
+  expect(await read("Door/pin (3)")).toBe("value-of-fc");
+
+  // Another new one, listed first, takes neither the retired nor a used name.
+  await fieldsAre([pin("fd"), pin("fc"), pin("fb")]);
+  expect(await mirrored()).toEqual([
+    ["pin (4)", "fd"],
+    ["pin (3)", "fc"],
+    ["pin (2)", "fb"],
+  ]);
+  await expect(read("Door/pin")).rejects.toMatchObject({ failures: [{ code: "not_found" }] });
+  expect(await read("Door/pin (4)")).toBe("value-of-fd");
+});

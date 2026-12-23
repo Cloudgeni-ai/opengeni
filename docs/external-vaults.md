@@ -316,6 +316,22 @@ provider does not take) refuses with `vault_operation_unsupported`; its
 `details` name the `operation` and, for item types, the `allowedItemTypes`.
 Neither is retried by Opengeni.
 
+## Item and field names
+
+When two items of a vault, or two fields of an item, share a name, the later
+one is numbered: `pin`, `pin (2)`. Once mirrored, an item or field keeps its
+name for as long as the provider lists it, matched by the provider's id
+(`upsert_provider_vault_items`). Reordering, deleting or adding same-named
+fields in the provider therefore never moves a reference to another field. A
+new field whose name is taken, or whose name family already has a mirrored
+field, takes the number above the highest one in use, so a deleted field's
+name is not given to a remaining field and a reference to it fails as not
+found. Only existing fields are remembered: once the highest-numbered or only
+field of a family is gone, a new field can take its name again. 1Password
+field ids are stable. Keeper, Proton Pass and Bitwarden have no ids for custom
+fields, so their adapters derive one from the label and its occurrence, and
+fields that share a label there are still told apart by their order.
+
 ## Switching providers
 
 A reference names an item and a field, so it keeps working after a move when

@@ -100,10 +100,11 @@ async function fileText(
 
 describe("1Password adapter", () => {
   test("field names stay what earlier versions listed, so saved references keep their field", async () => {
-    // The mirror binds each listed name to the field listed under it on every
-    // sync, and turns U+0080-U+009F into "-" itself. Renumbering these fields
-    // here would point `Door/- (3)` at another field after a sync, a deploy
-    // or a rollback between versions.
+    // The mirror names new fields from these listed names (and, before
+    // migration 2133, renamed every field from them on each sync), and turns
+    // U+0080-U+009F into "-" itself. Renumbering these fields here would point
+    // `Door/- (3)` at another field after a sync, a deploy or a rollback
+    // between versions.
     const fake = createFakeOnePasswordSdk({
       vaults: [
         {
