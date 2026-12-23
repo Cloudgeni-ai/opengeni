@@ -783,6 +783,31 @@ test("a ledger write that fails after the usage commit is finished once by failu
   expect(await sweep()).toBe(0);
   const { settled: settledThrough, last } = await mark();
   expect(settledThrough).toBe(last);
+  // A response this version can't read is never taken as settled.
+  await sql.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`
+      insert into session_events (
+        account_id, workspace_id, session_id, turn_id, turn_attempt_id, turn_generation,
+        turn_association, sequence, type, payload, occurred_at, created_at
+      )
+      select account_id, workspace_id, session_id, turn_id, turn_attempt_id, turn_generation,
+        turn_association, ${last + 1}, type,
+        payload || ${tx.json({
+          sourceKey: "unreadable",
+          settlement: { version: 99, charges: { completionKey: `${session.id}:unreadable` } },
+        })},
+        now(), now()
+      from session_events
+      where session_id = ${session.id} and type = 'agent.model.usage'
+        and turn_association = 'current'
+      limit 1`;
+    await tx`
+      update session_event_cursors set last_sequence = ${last + 1}
+      where session_id = ${session.id}`;
+  });
+  expect(await sweep()).toBe(0);
+  expect(await mark()).toEqual({ settled: settledThrough, last: last + 1 });
   expect((await durableTurnState(ctx, session.id)).ledger.length).toBe(before);
   // No tool of the failed response ran twice.
   expect(new Set(executions).size).toBe(executions.length);

@@ -7,8 +7,7 @@
 --
 -- Rolling: a constant default needs no table rewrite. The previous release
 -- never reads or writes the column; it keeps reading the 24 hours. Zero means
--- "nothing checked yet", so a session's first sweep reads as before.
-SET LOCAL lock_timeout = '5s';
+-- "nothing checked yet", so a session's first sweep reads its 24 hours.
 SET LOCAL statement_timeout = '5min';
 
 ALTER TABLE session_event_cursors

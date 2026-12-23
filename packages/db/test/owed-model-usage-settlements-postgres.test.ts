@@ -305,3 +305,58 @@ test("a sweep after a settled one reads only what the session recorded since", a
     await seed.end();
   }
 });
+
+test("an event committed while a sweep reads its list stays for the next one", async () => {
+  if (!shared) return;
+  const base = await scope();
+  const seed = postgres(shared.adminUrl, { max: 1 });
+  const usage = (name: string) =>
+    insertEvent(seed, base, {
+      turnId: crypto.randomUUID(),
+      type: "agent.model.usage",
+      association: "current",
+      payload: usagePayload(name, `${base.sessionId}:${name}`),
+    });
+  // The list, with its snapshot taken, waits at the first ledger row it finds.
+  const gate = 7_140_114;
+  try {
+    await usage("settled");
+    await seed`
+      insert into usage_events (
+        account_id, workspace_id, session_id, event_type, quantity, unit,
+        idempotency_key, occurred_at, recorded_at
+      ) values (
+        ${base.accountId}, ${base.workspaceId}, ${base.sessionId}, 'model.tokens', 1, 'count',
+        ${`${base.sessionId}:settled`}, now(), now()
+      )`;
+    await seed.unsafe(`
+      create policy wait_at_gate on usage_events as restrictive for select
+        using (pg_advisory_xact_lock_shared(${gate})::text = '')`);
+    await seed`select pg_advisory_lock(${gate})`;
+    const reading = sweep(client, base);
+    let waiting = false;
+    for (let attempt = 0; attempt < 500 && !waiting; attempt++) {
+      await Bun.sleep(10);
+      const [row] = await seed<{ waiting: boolean }[]>`
+        select exists (
+          select 1 from pg_locks
+          where locktype = 'advisory' and objid = ${gate} and not granted
+        ) as waiting`;
+      waiting = row!.waiting;
+    }
+    expect(waiting).toBe(true);
+    const late = await usage("late");
+    await seed`select pg_advisory_unlock(${gate})`;
+    const swept = await reading;
+    expect(swept.owed).toEqual([]);
+
+    await markModelUsageSettled(client.db, base.workspaceId, {
+      sessionId: base.sessionId,
+      through: swept.through,
+    });
+    expect((await sweep(client, base)).owed.map((row) => row.id)).toEqual([late]);
+  } finally {
+    await seed.unsafe("drop policy if exists wait_at_gate on usage_events");
+    await seed.end();
+  }
+});

@@ -59,20 +59,29 @@ export async function listModelUsageOwedSinceSettled(
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     // Read before the list. The transaction that appends an event advances
     // `last_sequence`, so the list sees every event up to it.
+    const events = schema.sessionEvents;
     const [cursor] = await scopedDb
       .select({
         through: schema.sessionEventCursors.lastSequence,
         settled: schema.sessionEventCursors.usageSettledSequence,
+        // Where the window starts, so a session without a mark, or with one
+        // that a response holds back, doesn't read its whole past.
+        windowStart: sql<number | null>`(
+          select ${events.sequence} from ${events}
+          where ${events.workspaceId} = ${workspaceId}::uuid
+            and ${events.sessionId} = ${input.sessionId}::uuid
+            and ${events.createdAt} >= ${input.since.toISOString()}::timestamptz
+          order by ${events.createdAt} limit 1)`,
       })
       .from(schema.sessionEventCursors)
       .where(sessionCursor(workspaceId, input.sessionId))
       .limit(1);
-    if (!cursor || cursor.settled >= cursor.through) {
+    if (!cursor || cursor.windowStart === null || cursor.settled >= cursor.through) {
       return { owed: [], through: cursor?.through ?? 0 };
     }
     const owed = await listOwedIn(scopedDb, workspaceId, {
       ...input,
-      afterSequence: cursor.settled,
+      afterSequence: Math.max(cursor.settled, cursor.windowStart - 1),
     });
     return { owed, through: cursor.through };
   });
