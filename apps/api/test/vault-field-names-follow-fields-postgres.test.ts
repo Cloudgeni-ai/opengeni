@@ -195,4 +195,50 @@ test("a saved field reference keeps its field when same-named fields are reorder
   ]);
   await expect(read("Door/pin")).rejects.toMatchObject({ failures: [{ code: "not_found" }] });
   expect(await read("Door/pin (4)")).toBe("value-of-fd");
+
+  // A change by field id never reaches another field through its name.
+  const before = valuesAre();
+  const actor = { grant, viaApiKey: false } as Parameters<typeof service.updateItem>[0];
+  const [door] = await shared!.admin<{ id: string }[]>`
+    select id from vault_items where vault_id = ${vault.id}`;
+  const rowIds = await shared!.admin<{ id: string; ref: string }[]>`
+    select id, provider_field_ref as ref from vault_item_fields where item_id = ${door!.id}`;
+  const update = async (field: {
+    fieldId: string;
+    name: string;
+    value?: string;
+    remove?: true;
+  }) => {
+    const { generation } = (
+      await shared!.admin<{ generation: string }[]>`
+      select generation from vault_items where id = ${door!.id}`
+    )[0]!;
+    return await service.updateItem(actor, grant.workspaceId, door!.id, {
+      expectedGeneration: Number(generation),
+      fields: [field],
+    });
+  };
+  const fc = rowIds.find((row) => row.ref === "fc")!.id;
+  for (const change of [{ value: "overwritten" }, { remove: true as const }]) {
+    await expect(update({ fieldId: fc, name: "pin (2)", ...change })).rejects.toMatchObject({
+      code: "vault_name_conflict",
+    });
+    await expect(
+      update({ fieldId: crypto.randomUUID(), name: "pin (2)", ...change }),
+    ).rejects.toMatchObject({ code: "vault_field_not_found" });
+  }
+  expect(valuesAre()).toEqual(before);
+  await update({ fieldId: fc, name: "pin (3)", value: "changed by id" });
+  expect(await read("Door/pin (3)")).toBe("changed by id");
+
+  // A deleted "password" is not mistaken for another provider's name of "value".
+  const named = (id: string, title: string) => ({ ...pin(id), title });
+  await fieldsAre([named("p1", "password"), named("p2", "password"), named("v", "value")]);
+  expect(await read("Door/password")).toBe("value-of-p1");
+  await fieldsAre([named("p2", "password"), named("v", "value")]);
+  await expect(read("Door/password")).rejects.toMatchObject({ failures: [{ code: "not_found" }] });
+  expect(await read("Door/password (2)")).toBe("value-of-p2");
+  // Without one, the names still stand in for each other.
+  await fieldsAre([named("v", "value")]);
+  expect(await read("Door/password")).toBe("value-of-v");
 });

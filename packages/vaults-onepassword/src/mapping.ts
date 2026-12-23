@@ -648,6 +648,13 @@ export function applyWrite(item: SdkItem, write: ProviderWriteItem): SdkItem {
         : isNotesField(next.category, field);
     if (field.externalFieldId && !target && !notes && field.kind !== "file")
       throw fieldNotFound(field);
+    // Both are skipped below; a new field of that name would be lost.
+    if (
+      !field.externalFieldId &&
+      ((target?.source === "file" && field.kind !== "file") ||
+        (target?.source === "sshDetail" && write.externalItemId))
+    )
+      throw nameInUse(field.name);
     if (target?.source === "file" || (!target && field.kind === "file")) {
       if (!target && !field.remove) ensureOpengeniSection(next);
       continue;

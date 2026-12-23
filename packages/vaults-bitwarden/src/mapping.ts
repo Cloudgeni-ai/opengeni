@@ -903,15 +903,15 @@ export function updateRequest(
     }
     const entry = fields[existing.index]!;
     // A mirrored name keeps its number when same-named fields come and go, so
-    // a name that differs only there is no rename.
-    if (nameStem(field.name) !== nameStem(target.name)) {
+    // a name that differs only there is a rename only when the caller made it.
+    if (field.renamed || nameStem(field.name) !== nameStem(target.name)) {
+      names.delete(nameKey(target.name));
       if (names.has(nameKey(field.name))) {
         throw new WriteRefused(
           "provider_conflict",
           `The item already has a field named "${field.name}"`,
         );
       }
-      names.delete(nameKey(target.name));
       names.add(nameKey(field.name));
       entry.name = encryptString(field.name, key);
     }

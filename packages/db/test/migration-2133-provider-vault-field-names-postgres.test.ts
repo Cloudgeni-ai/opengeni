@@ -131,6 +131,9 @@ const routinePosture = async () =>
       pg_get_function_arguments(p.oid) as args
     from pg_proc p where p.oid = 'upsert_provider_vault_items(uuid,text,jsonb,jsonb)'::regprocedure`;
 
+// Earlier syncs cut this title through its number.
+const LONG = `${"y".repeat(108)} (2024)`;
+
 test("names the previous routine stored stay, and then follow their fields", async () => {
   if (!client) return;
   const { sync, mirrored, names } = await linkedVault();
@@ -150,6 +153,7 @@ test("names the previous routine stored stay, and then follow their fields", asy
       field("d4", "- (3)"),
     ]),
     item("case", "Case", [field("upper", "PIN"), field("lower", "pin (2)")]),
+    item("long", "Long", [field("la", LONG), field("lb", `${LONG} (2)`)]),
   ];
   await sync(listing);
   await sync(listing);
@@ -164,7 +168,14 @@ test("names the previous routine stored stay, and then follow their fields", asy
   expect(await routinePosture()).toEqual(posture);
 
   await sync(listing);
-  expect(await mirrored()).toEqual(before);
+  const { long, ...rest } = await mirrored();
+  const { long: longBefore, ...restBefore } = before;
+  expect(rest).toEqual(restBefore);
+  // The previous routine cut both long names alike and mirrored one field.
+  expect(longBefore).toHaveLength(1);
+  expect(long).toHaveLength(2);
+  expect(long).toContainEqual(longBefore![0]!);
+  before.long = long!;
   expect((await names()).door).toEqual([
     ["pin", "fa"],
     ["pin (2)", "fb"],
@@ -190,11 +201,12 @@ test("names the previous routine stored stay, and then follow their fields", asy
       field("d1", "- (3)"),
     ]),
     item("case", "Case", [field("lower", "pin"), field("upper", "PIN (2)")]),
+    item("long", "Long", [field("lb", LONG), field("la", `${LONG} (2)`)]),
   ]);
   const reversed = await mirrored();
   const rowOf = (rows: string[][]) =>
     Object.fromEntries(rows.map(([name, ref, id]) => [ref, [name, id]]));
-  for (const key of ["door", "dash", "case"]) {
+  for (const key of ["door", "dash", "case", "long"]) {
     expect(rowOf(reversed[key]!)).toEqual(rowOf(before[key]!));
   }
   expect((await names()).door!.slice(0, 3)).toEqual([
@@ -335,11 +347,32 @@ test("a title that ends in a number is not a duplicate's number", async () => {
   ]);
 });
 
+test("titles that really are numbered keep their numbers next to the plain title", async () => {
+  if (!client) return;
+  // Titles that really are "key (3)" and "key (2)" keep them next to "key".
+  const keys = await linkedVault();
+  await keys.sync([item("keys", "Keys", [field("k1", "key")])]);
+  await keys.sync([
+    item("keys", "Keys", [field("k1", "key"), field("k3", "key (3)"), field("k2", "key (2)")]),
+  ]);
+  expect((await keys.names()).keys).toEqual([
+    ["key", "k1"],
+    ["key (3)", "k3"],
+    ["key (2)", "k2"],
+  ]);
+});
+
 test("same-named fields with names around and over the length limit follow their fields too", async () => {
   if (!client) return;
-  for (const length of [107, 108, 109, 110, 111, 112, 113, 118, 120]) {
+  const labels = [
+    ...[107, 108, 109, 110, 111, 112, 113, 118, 120].map((length) => "x".repeat(length)),
+    // Titles that end in a number of their own, cut by the adapters at 120.
+    ...[100, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 118].flatMap((length) =>
+      [" (2024)", " (2024) (7)"].map((number) => ("x".repeat(length) + number).slice(0, 120)),
+    ),
+  ];
+  for (const label of labels) {
     const { sync, names } = await linkedVault();
-    const label = "x".repeat(length);
     // The adapters cut a name at 120 characters, before the number they add.
     const second = `${label.slice(0, 116)} (2)`;
     await sync([item("door", "Door", [field("fa", label), field("fb", second)])]);
@@ -348,7 +381,7 @@ test("same-named fields with names around and over the length limit follow their
     expect(before.fa).not.toBe(before.fb);
     await sync([item("door", "Door", [field("fb", label), field("fa", second)])]);
     const after = Object.fromEntries((await names()).door!.map(([name, ref]) => [ref, name]));
-    expect(after).toEqual(before);
+    expect({ label, ...after }).toEqual({ label, ...before });
     await sync([item("door", "Door", [field("fb", label)])]);
     expect((await names()).door).toEqual([[before.fb!, "fb"]]);
   }
@@ -387,6 +420,28 @@ test("the item's own value and its one-time code stay on their field after a reo
   // Both name the item rather than a field, so they go to its next one.
   await sync(listing([field("p2", "password"), field("t2", "code", "totp")], "p2"));
   expect([await primary(), await oneTimeCode()]).toEqual(["p2", "t2"]);
+});
+
+test("the item's own value stays on its field when a file and a one-time code change places", async () => {
+  if (!client) return;
+  const { sync, primary } = await linkedVault();
+  const file = field("f", "key", "file");
+  const code = field("t", "code", "totp");
+  for (const [first, second, expected] of [
+    [file, code, "f"],
+    [code, file, "t"],
+  ] as const) {
+    await sync([]);
+    await sync([{ ...item("door", "Door", [first, second]), primaryFieldRef: null }]);
+    expect(await primary()).toBe(expected);
+    await sync([{ ...item("door", "Door", [second, first]), primaryFieldRef: null }]);
+    expect(await primary()).toBe(expected);
+    // A secret the listing names is a better pick.
+    await sync([
+      { ...item("door", "Door", [second, first, field("s", "pin")]), primaryFieldRef: "s" },
+    ]);
+    expect(await primary()).toBe("s");
+  }
 });
 
 test("a better pick for the item's own value still replaces the current one", async () => {

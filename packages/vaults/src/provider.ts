@@ -116,9 +116,15 @@ export interface ProviderWriteField {
   externalFieldId?: string;
   /**
    * The mirrored name. For an existing field it can differ from the listed
-   * one in trailing numbers ("pin (2)" for "pin"), which is no rename.
+   * one in trailing numbers ("pin (2)" for "pin"), which is no rename
+   * unless `renamed` is set.
    */
   name: string;
+  /**
+   * The caller gave an existing field another name than its mirrored one. Not
+   * sent to HTTP vault hosts, whose released versions refuse unknown keys.
+   */
+  renamed?: true;
   kind: VaultFieldKind;
   value?: string;
   /**

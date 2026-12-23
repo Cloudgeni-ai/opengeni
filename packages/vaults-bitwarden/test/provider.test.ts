@@ -787,14 +787,20 @@ describe("Bitwarden adapter beyond the contract", () => {
         (item) => item.externalItemId === id,
       )!;
       const target = listed.fields.find((field) => field.externalFieldId !== "login.password")!;
-      const write = (name: string) =>
+      const write = (name: string, renamed?: true) =>
         provider.writeItem(context(), PERSONAL_VAULT_ID, {
           externalItemId: id,
           name: "Door",
           type: "login",
           websites: [],
           fields: [
-            { externalFieldId: target.externalFieldId, name, kind: "concealed", value: "new" },
+            {
+              externalFieldId: target.externalFieldId,
+              name,
+              ...(renamed ? { renamed } : {}),
+              kind: "concealed",
+              value: "new",
+            },
           ],
         });
       await write(mirrored);
@@ -810,6 +816,48 @@ describe("Bitwarden adapter beyond the contract", () => {
       await write("door code");
       expect(stored()).toEqual([["door code", "new"]]);
     }
+  });
+
+  test("a rename the caller made only in the number goes through", async () => {
+    const fake = await FakeBitwarden.create();
+    const custom = (name: string) => ({
+      name: encryptString(name, fake.userKey),
+      value: encryptString("old", fake.userKey),
+      type: 1,
+      linkedId: null,
+    });
+    const { provider } = await connect(fake);
+    const id = fake.addCipher({
+      ...fake.login("Door", {}),
+      fields: [custom("Key (1)"), custom("Key (4)")],
+    });
+    const listed = (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+      (item) => item.externalItemId === id,
+    )!;
+    const target = listed.fields.find((field) => field.name === "Key (1)")!;
+    const rename = (name: string) =>
+      provider.writeItem(context(), PERSONAL_VAULT_ID, {
+        externalItemId: id,
+        name: "Door",
+        type: "login",
+        websites: [],
+        fields: [
+          {
+            externalFieldId: target.externalFieldId,
+            name,
+            renamed: true,
+            kind: "concealed",
+            value: "new",
+          },
+        ],
+      });
+    await expect(rename("Key (4)")).rejects.toMatchObject({ code: "provider_conflict" });
+    await rename("Key (2)");
+    expect(
+      fake.ciphers
+        .get(id)!
+        .fields.map((field: { name: string }) => decryptString(field.name, fake.userKey)),
+    ).toEqual(["Key (2)", "Key (4)"]);
   });
 
   test("attachments are added, replaced and removed", async () => {

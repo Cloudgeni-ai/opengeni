@@ -326,7 +326,9 @@ adding same-named fields in the provider therefore does not move a reference
 to another field:
 
 - A new field whose name is taken, or that shares its name with mirrored
-  fields, takes the number above the highest one in use.
+  fields, takes the number above the highest one in use. A title that itself ends in a
+  number, such as `Key (3)`, keeps it unless a mirrored field has that number
+  or a higher one.
 - A deleted field's name is not given to a remaining field; a reference to it
   fails as not found. Only existing fields are remembered: once the
   highest-numbered or only field of a name is gone, a new field can take that
@@ -357,7 +359,9 @@ bridged: the main secret of an API key is named `credential` in 1Password,
 vaults. When a reference names one of these three and the item it found has
 no field with that name, it resolves to the item's single concealed field
 among the other two. Nothing else is guessed: an item with two of them, or a
-differently named field, still fails with a missing field, naming the item.
+differently named field, still fails with a missing field, naming the item. So
+does an item of a connected vault that still has a numbered field of that name,
+such as `password (2)`: there the named field was deleted.
 
 Standard fields of cards, identities and SSH keys have fixed names in every
 vault (see [Item types](#item-types)), so a moved item keeps them. A reference

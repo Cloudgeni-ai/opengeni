@@ -314,7 +314,8 @@ export function createFakeVaultProvider(
           : change.value;
         if (existing) {
           // A name that differs only in its number is no rename.
-          if (nameStem(existing.name) !== nameStem(change.name)) existing.name = change.name;
+          if (change.renamed || nameStem(existing.name) !== nameStem(change.name))
+            existing.name = change.name;
           existing.kind = change.kind;
           if (value !== undefined) existing.value = value;
         } else {

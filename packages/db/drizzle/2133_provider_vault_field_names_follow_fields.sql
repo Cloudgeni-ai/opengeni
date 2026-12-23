@@ -17,7 +17,8 @@
 --   * A new field takes its listed name unless that name is taken or it is
 --     listed as one of several that share a name of which one is mirrored
 --     already; then it takes one above the highest number in use there
---     ("pin (3)" next to "pin" and "pin (2)"). A title that itself ends in a
+--     ("pin (3)" next to "pin" and "pin (2)"), or keeps its listed number
+--     when that is above every mirrored one. A title that itself ends in a
 --     number ("Tax (2022)") is no such duplicate and keeps it, as far as the
 --     listing can tell: it lists no "Tax" and "Tax (2)" ... "Tax (2021)".
 --   * A deleted field's row goes, and no remaining field takes its name, so a
@@ -27,8 +28,8 @@
 --   * A field listed without an id, or with an id an earlier field of the item
 --     already used, keeps the row that has its name, or else the first unused
 --     one that differs only in trailing numbers.
---   * Names over 112 characters are cut before the number, not through it, so
---     long duplicates are told apart (and mirrored) too.
+--   * Names over 112 characters are cut before their trailing numbers, not
+--     through them, so long duplicates are told apart (and mirrored) too.
 --   * The item's own value (a reference without a field) and its one-time
 --     code stay on their field when same-named fields are reordered. When
 --     that field is deleted they follow the item's next one.
@@ -99,6 +100,7 @@ DECLARE
   field_count integer;
   matched integer;
   next_number integer;
+  kept_number integer;
 BEGIN
   PERFORM opengeni_private.vault_capability_open('write');
   context := opengeni_private.vault_context(p_principal);
@@ -218,11 +220,16 @@ BEGIN
     FOR field_input IN SELECT element FROM pg_catalog.jsonb_array_elements(coalesce(item_input -> 'fields', '[]'::jsonb)) element LOOP
       raw_name := field_input ->> 'name';
       field_name := opengeni_private.vault_sanitize_legacy_name(raw_name);
-      -- Sanitizing cuts at 112 characters; a duplicate's number stays whole.
-      IF pg_catalog.length(raw_name) > 112 AND raw_name ~ ' \([0-9]{1,5}\)$' THEN
-        number_text := pg_catalog.substring(raw_name, ' \([0-9]{1,5}\)$');
-        field_name := opengeni_private.vault_sanitize_legacy_name(
-          pg_catalog.left(raw_name, -pg_catalog.length(number_text))) || number_text;
+      -- Sanitizing cuts at 112 characters; trailing numbers stay whole. The
+      -- adapters cut a long title at 120, maybe through a number of its own:
+      -- what is left of that one goes.
+      IF pg_catalog.length(raw_name) > 112 THEN
+        raw_name := pg_catalog.regexp_replace(raw_name, '( \([0-9]*)? *( \([0-9]{1,5}\))$', '\2');
+        raw_name := pg_catalog.regexp_replace(raw_name, ' \([0-9]*$', '');
+        number_text := coalesce(pg_catalog.substring(raw_name, '(?: \([0-9]{1,5}\)){1,4}$'), '');
+        field_name := pg_catalog.left(opengeni_private.vault_sanitize_legacy_name(
+          pg_catalog.left(raw_name, pg_catalog.length(raw_name) - pg_catalog.length(number_text))),
+          120 - pg_catalog.length(number_text)) || number_text;
       END IF;
       IF vault_name_key(field_name) = 'otp' THEN
         field_name := 'otp code';
@@ -231,7 +238,8 @@ BEGIN
       suffix := 1;
       WHILE vault_name_key(candidate) = ANY (in_keys) LOOP
         suffix := suffix + 1;
-        candidate := pg_catalog.left(field_name, 112) || ' (' || suffix || ')';
+        candidate := pg_catalog.left(field_name, 120 - pg_catalog.length(' (' || suffix || ')'))
+          || ' (' || suffix || ')';
       END LOOP;
       in_names := in_names || candidate;
       in_keys := in_keys || vault_name_key(candidate);
@@ -270,12 +278,14 @@ BEGIN
         in_bases[i] := pg_catalog.left(in_bases[i], -(pg_catalog.length(number_text) + 3));
       END LOOP;
     END LOOP;
-    -- Earlier syncs could cut a 112-character name through its number.
-    ex_stems := ARRAY(SELECT CASE WHEN pg_catalog.length(existing.key) = 112
-          AND existing.key !~ ' \([0-9]+\)$'
-        THEN pg_catalog.regexp_replace(existing.key, '( \([0-9]+\))* \([0-9]*$', '')
-        ELSE pg_catalog.regexp_replace(existing.key, '( \([0-9]+\))+$', '') END
-      FROM pg_catalog.unnest(ex_keys) WITH ORDINALITY AS existing(key, ordinal) ORDER BY existing.ordinal);
+    -- Earlier syncs cut a long name at 112 characters, maybe through a number,
+    -- and could add another after that.
+    ex_stems := ARRAY(SELECT CASE WHEN pg_catalog.length(existing.stem) BETWEEN 111 AND 112
+        THEN pg_catalog.regexp_replace(existing.stem, '( \([0-9]+\))* \([0-9]*$', '')
+        ELSE existing.stem END
+      FROM (SELECT pg_catalog.regexp_replace(mirrored.key, '( \([0-9]+\))+$', '') AS stem, mirrored.ordinal
+        FROM pg_catalog.unnest(ex_keys) WITH ORDINALITY AS mirrored(key, ordinal)) existing
+      ORDER BY existing.ordinal);
     ex_taken := pg_catalog.array_fill(false, ARRAY[pg_catalog.cardinality(ex_ids)]);
     bound_ids := pg_catalog.array_fill(NULL::uuid, ARRAY[field_count]);
     final_names := pg_catalog.array_fill(NULL::text, ARRAY[field_count]);
@@ -326,9 +336,29 @@ BEGIN
       END LOOP;
     END LOOP;
     -- 3. Every other field takes its listed name: first titles that are no
-    --    duplicate's, then the rest. When the name is taken, or others that
-    --    share it were mirrored (a deleted field's name is not handed on), it
-    --    takes one above the highest number in use among them.
+    --    duplicate's, and numbers above all those mirrored, then the rest.
+    --    When the name is taken, or others that share it were mirrored (a
+    --    deleted field's name is not handed on), it takes one above the
+    --    highest number in use among them.
+    FOR i IN 1 .. field_count LOOP
+      CONTINUE WHEN final_names[i] IS NOT NULL OR in_keys[i] = ANY (claimed)
+        OR NOT (in_families[i] = ANY (kept_families));
+      number_text := pg_catalog.substring(in_keys[i], ' \(([1-9][0-9]{0,4})\)$');
+      CONTINUE WHEN number_text IS NULL
+        OR in_keys[i] <> in_families[i] || ' (' || number_text || ')';
+      kept_number := 1;
+      FOR j IN 1 .. field_count LOOP
+        IF bound_ids[j] IS NOT NULL AND final_names[j] IS NOT NULL AND in_families[j] = in_families[i]
+          AND vault_name_key(final_names[j]) <> in_families[j] THEN
+          kept_number := greatest(kept_number,
+            pg_catalog.substring(vault_name_key(final_names[j]), ' \(([0-9]{1,5})\)$')::integer);
+        END IF;
+      END LOOP;
+      IF number_text::integer > kept_number THEN
+        final_names[i] := in_names[i];
+        claimed := claimed || in_keys[i];
+      END IF;
+    END LOOP;
     FOR pass IN 1 .. 2 LOOP
       FOR i IN 1 .. field_count LOOP
         CONTINUE WHEN final_names[i] IS NOT NULL OR (pass = 1 AND (in_families[i] <> in_keys[i]
@@ -384,16 +414,18 @@ BEGIN
         (field.kind <> 'text') DESC, field.position
       LIMIT 1);
     -- The current primary field stays while it is as good a pick: it shares
-    -- the picked field's name, or neither was picked for its name.
+    -- the picked field's name, or neither was picked for its name (nor, when
+    -- the kinds differ, by the listing's `primaryFieldRef`).
     IF previous_primary IS DISTINCT FROM picked_primary AND EXISTS (
       SELECT 1 FROM vault_item_fields current_field, vault_item_fields picked,
         LATERAL (SELECT pg_catalog.regexp_replace(current_field.name_key, '( \([0-9]+\))+$', '') AS current_stem,
           pg_catalog.regexp_replace(picked.name_key, '( \([0-9]+\))+$', '') AS picked_stem) stems
       WHERE current_field.id = previous_primary AND current_field.item_id = item_row.id
         AND picked.id = picked_primary
-        AND (current_field.kind = 'totp') = (picked.kind = 'totp')
-        AND (stems.current_stem = stems.picked_stem
-          OR (current_field.kind = picked.kind AND NOT coalesce(stems.picked_stem = ANY (
+        AND (((current_field.kind = 'totp') = (picked.kind = 'totp') AND stems.current_stem = stems.picked_stem)
+          OR ((current_field.kind = picked.kind
+              OR (current_field.kind <> 'text' AND picked.kind <> 'text'
+                AND picked.provider_field_ref IS DISTINCT FROM item_input ->> 'primaryFieldRef')) AND NOT coalesce(stems.picked_stem = ANY (
             ARRAY['password', 'value', 'credential', 'note', default_field]), false)))) THEN
       picked_primary := previous_primary;
     END IF;

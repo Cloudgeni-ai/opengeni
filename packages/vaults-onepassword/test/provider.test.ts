@@ -526,6 +526,40 @@ describe("1Password adapter", () => {
       expect(stored().fields.map(({ id, value }) => [id, value])).toEqual([["fb", "b"]]);
     });
 
+    test("a new field is not saved under a file field's name", async () => {
+      const { fake, stored, write } = setup();
+      await write([
+        { name: "cert", kind: "file", file: { name: "cert", bytes: new Uint8Array([1]) } },
+      ]);
+      const before = structuredClone(stored());
+      expect(before.files).toHaveLength(1);
+      for (const field of [
+        { name: "cert", kind: "concealed", value: "new" },
+        { name: "cert", kind: "concealed", remove: true },
+      ] as const) {
+        await expect(write([field])).rejects.toMatchObject({ code: "provider_conflict" });
+      }
+      expect(fake.vaults.get(RW)!.items.get(door)).toEqual(before);
+    });
+
+    test("a new field is not saved under the name of a derived SSH detail", async () => {
+      const { stored, write } = setup({
+        fields: [
+          {
+            id: "k",
+            title: "deploy",
+            fieldType: "SshKey",
+            value: "key",
+            details: { type: "SshKey", content: { fingerprint: "SHA256:x" } },
+          },
+        ],
+      });
+      await expect(
+        write([{ name: "fingerprint", kind: "concealed", value: "lost" }]),
+      ).rejects.toMatchObject({ code: "provider_conflict" });
+      expect(stored().fields).toHaveLength(1);
+    });
+
     test("notes are filled when empty and otherwise changed by id only", async () => {
       const { stored, write } = setup({
         notes: "",
