@@ -1013,10 +1013,22 @@ test("dismissed events never start", async () => {
 test("an automation that paused itself keeps its events, and turning it on tries them", async () => {
   const { grant, task } = await refused("insufficient_credits", true);
   await retryNow(task.id);
-  await shared.admin`insert into scheduled_task_blocker_reviews
-      (task_id, account_id, workspace_id, state, reason, message)
-    values (${task.id}, ${grant.accountId}, ${grant.workspaceId}, 'paused', 'x', 'x')`;
-  await shared.admin`update scheduled_tasks set status = 'paused' where id = ${task.id}`;
+  const { paused } = await reviewScheduledTaskBlockers(
+    client.db,
+    grant.workspaceId,
+    task.id,
+    ({ runs }) => ({
+      kind: "block",
+      state: "paused",
+      reason: "insufficient_credits",
+      message: "No credits left.",
+      blockedRunId: runs[0]!.id,
+      blockedSince: runs[0]!.createdAt,
+      reviewedRunId: runs[0]!.id,
+      notice: null,
+    }),
+  );
+  expect(paused).toBe(true);
   expect((await claimDue(grant, task.id)).start).toEqual([]);
   expect(await facts(grant, task.id)).toMatchObject({ status: "held", retry_in: null });
   await updateScheduledTask(client.db, grant.workspaceId, task.id, { status: "active" });
