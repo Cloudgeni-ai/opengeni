@@ -39,7 +39,6 @@ import {
   sniffModelImageType,
   type HeifImageKind,
   projectHistoryForProvider,
-  projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
   hasOpaqueProviderArtifact,
   MODEL_ATTACHMENT_OCCURRENCE_FIELD,
@@ -148,17 +147,6 @@ export function projectRejectedProviderArtifacts(
   return out;
 }
 
-/** Build the attempt-local RunState view after an explicit provider rejection. */
-export function resumeRunState(state: {
-  serializedRunState: string;
-  providerArtifactInvalidatedAt?: Date | null;
-}): string {
-  if (!state.providerArtifactInvalidatedAt) {
-    return state.serializedRunState;
-  }
-  return projectRejectedProviderArtifactsFromSerializedRunState(state.serializedRunState);
-}
-
 /** Prepared input and its exact durable-history prefix length for reconciliation. */
 export type PreparedTurnInput = {
   input: Awaited<ReturnType<OpenGeniRuntime["prepareInput"]>>;
@@ -174,7 +162,6 @@ export type PreparedTurnInput = {
   providerArtifactCandidates: {
     knownHistoryItemIds: string[];
     historyItemIds: string[];
-    runStateId?: string;
   };
 };
 

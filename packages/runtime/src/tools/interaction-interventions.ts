@@ -28,7 +28,7 @@ export function interactionRequestArgumentsProblem(serialized: string): string |
  * Turn the canonical interaction-request tool into a typed SDK interruption.
  * Its MCP/Codemode catalog entry and execution stay unchanged; this projection
  * only makes Runner freeze before the first execution so the worker can persist
- * the exact Browser/Computer intervention beside the saved RunState.
+ * the exact Browser/Computer intervention beside the open call.
  */
 export function installInteractionInterventionPolicy(
   agent: ApprovalCapableAgent,

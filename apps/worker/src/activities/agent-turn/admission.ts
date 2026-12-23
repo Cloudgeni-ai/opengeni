@@ -369,7 +369,6 @@ export function stableInteractionInterventionUuid(
 export class BudgetExhaustedError extends Error {
   constructor(
     message: string,
-    readonly serializedRunState: string | null,
     readonly allowance: AllowanceRefusal | null = null,
     /** A reached per-task usage limit: its own stop marker, never credits. */
     readonly sessionUsageLimit: SessionUsageLimitReachedRefusal | null = null,
@@ -467,7 +466,7 @@ export async function ensureSessionUsageLimitAllowsBetweenModelCalls(
     await ensureSessionUsageLimitAllows(db, input);
   } catch (error) {
     if (!(error instanceof SessionUsageLimitReachedError)) throw error;
-    throw new BudgetExhaustedError(error.message, null, null, error.refusal);
+    throw new BudgetExhaustedError(error.message, null, error.refusal);
   }
 }
 
@@ -503,7 +502,6 @@ export async function ensureRunAllowedBetweenModelCalls(input: {
   byok?: boolean;
   /** Served by the person's own subscription: needs a paid plan, no fee. */
   ownSubscription?: boolean;
-  serializedRunState?: () => string | null;
 }): Promise<number | undefined> {
   try {
     return await ensureRunAllowed(
@@ -529,15 +527,8 @@ export async function ensureRunAllowedBetweenModelCalls(input: {
     // recovery lane retries the turn, and is never presented as a credit or
     // usage-limit stop that would settle the turn with no answer.
     if (!isAdmissionRefusal(limitError)) throw limitError;
-    let serializedRunState: string | null = null;
-    try {
-      serializedRunState = input.serializedRunState?.() ?? null;
-    } catch {
-      // Durable history remains authoritative when the SDK state cannot serialize.
-    }
     throw new BudgetExhaustedError(
       errorMessage(limitError),
-      serializedRunState,
       limitError instanceof AllowanceExhaustedError ? limitError.refusal : null,
       limitError instanceof SessionUsageLimitReachedError ? limitError.refusal : null,
     );

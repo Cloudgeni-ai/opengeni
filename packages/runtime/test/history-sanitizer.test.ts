@@ -8,13 +8,13 @@ import {
   computerCallNormalizingFetch,
   elideSupersededViewImagePairs,
   extractOpenSuffixMembers,
+  hasOpaqueProviderArtifact,
   normalizeComputerCallActions,
+  projectRejectedReasoningArtifact,
   repairHistoryProtocolItems,
-  projectRejectedProviderArtifactsFromSerializedRunState,
   rewriteComputerCallsToActionsOnly,
   rewriteEmptyComputerCallOutputImageUrls,
   sanitizeHistoryItemsForModel,
-  serializedRunStateHasOpaqueProviderArtifact,
 } from "../src/history-sanitizer";
 
 // The legible "screen capture failed" error card the wire-level backstop now
@@ -685,158 +685,36 @@ describe("computerCallNormalizingFetch — empty image_url backstop (action-time
   });
 });
 
-describe("projectRejectedProviderArtifactsFromSerializedRunState", () => {
-  // This projection is used only after an explicit provider rejection. It
-  // creates one temporary view; the durable RunState is never modified.
-
-  const fullBlob = () =>
-    JSON.stringify({
-      $schemaVersion: "1.12",
-      originalInput: [
-        {
-          type: "reasoning",
-          id: "rs_orig",
-          content: [{ type: "input_text", text: "t" }],
-          providerData: { encrypted_content: "enc-orig", keep: "yes" },
-        },
-        { type: "compaction", encrypted_content: "comp-blob", summary: "kept" },
-        {
-          type: "tool_search_call",
-          call_id: "search-1",
-          execution: "client",
-          arguments: { query: "mail" },
-        },
-        {
-          type: "tool_search_output",
-          call_id: "search-1",
-          execution: "client",
-          tools: [],
-        },
-        { type: "message", role: "user", content: "the question" },
-      ],
-      modelResponses: [
-        {
-          output: [
-            {
-              type: "reasoning",
-              id: "rs_resp",
-              content: [],
-              providerData: { encryptedContent: "enc-resp-camel" },
-            },
-            { type: "function_call", callId: "call_1", name: "t", arguments: "{}" },
-          ],
-        },
-      ],
-      lastModelResponse: {
-        output: [
-          {
-            type: "reasoning",
-            id: "rs_last",
-            content: [],
-            providerData: { encrypted_content: "enc-last" },
-          },
-        ],
-      },
-      generatedItems: [
-        {
-          type: "reasoning_item",
-          rawItem: {
-            type: "reasoning",
-            id: "rs_gen",
-            content: [],
-            providerData: { encrypted_content: "enc-gen" },
-          },
-        },
-        {
-          type: "message_output_item",
-          rawItem: {
-            type: "message",
-            role: "assistant",
-            content: [{ type: "output_text", text: "the answer" }],
-          },
-        },
-      ],
-    });
-
-  test("strips encrypted_content (snake+camel) and the rs_ id from reasoning in every location", () => {
-    const durable = fullBlob();
-    const out = projectRejectedProviderArtifactsFromSerializedRunState(durable);
-    const parsed = JSON.parse(out);
-    // No encrypted blob survives anywhere…
-    for (const enc of ["enc-orig", "enc-resp-camel", "enc-last", "enc-gen"]) {
-      expect(out).not.toContain(enc);
+describe("opaque provider artifacts", () => {
+  test("a rejected reasoning item loses its id and either spelling of the blob, nothing else", () => {
+    for (const spelling of ["encrypted_content", "encryptedContent"]) {
+      const item = {
+        type: "reasoning",
+        id: "rs_1",
+        content: [{ type: "input_text", text: "t" }],
+        providerData: { [spelling]: "blob", keep: "yes" },
+      };
+      expect(projectRejectedReasoningArtifact(item)).toEqual({
+        type: "reasoning",
+        content: [{ type: "input_text", text: "t" }],
+        providerData: { keep: "yes" },
+      } as unknown as typeof item);
+      expect(item.providerData[spelling]).toBe("blob");
     }
-    // …no foreign rs_ id survives anywhere…
-    for (const id of ["rs_orig", "rs_resp", "rs_last", "rs_gen"]) {
-      expect(out).not.toContain(id);
-    }
-    // …a non-blob providerData sibling on a reasoning item is preserved…
-    expect(parsed.originalInput[0].providerData.keep).toBe("yes");
-    // …and all message / tool content survives.
-    expect(out).toContain("the question");
-    expect(out).toContain("the answer");
-    expect(out).toContain("call_1");
-    expect(out).not.toContain("comp-blob");
-    expect(out).not.toContain('"type":"compaction"');
-    expect(out).toContain('"execution":"client"');
-    expect(durable).toContain("enc-orig");
-    expect(durable).toContain("comp-blob");
+    const plain = { type: "reasoning", content: [] };
+    expect(projectRejectedReasoningArtifact(plain)).toBe(plain);
   });
 
-  test("returns the SAME string reference when there is no reasoning to strip (no-op)", () => {
-    const blob = JSON.stringify({
-      $schemaVersion: "1.12",
-      originalInput: [{ type: "message", role: "user", content: "hi" }],
-      modelResponses: [],
-      generatedItems: [
-        {
-          type: "message_output_item",
-          rawItem: {
-            type: "message",
-            role: "assistant",
-            content: [{ type: "output_text", text: "ok" }],
-          },
-        },
-      ],
-    });
-    expect(projectRejectedProviderArtifactsFromSerializedRunState(blob)).toBe(blob);
-  });
-
-  test("omits opaque compaction items from the recovery view", () => {
-    const blob = JSON.stringify({
-      $schemaVersion: "1.12",
-      originalInput: [{ type: "compaction", encrypted_content: "comp-blob", summary: "kept" }],
-      modelResponses: [],
-      generatedItems: [],
-    });
-    const out = projectRejectedProviderArtifactsFromSerializedRunState(blob);
-    expect(out).not.toBe(blob);
-    expect(out).not.toContain("comp-blob");
-    expect(blob).toContain("comp-blob");
-  });
-
-  test("forwards a non-JSON string unchanged (same reference)", () => {
-    const sentinel = "not-json-cleared-state-sentinel";
-    expect(projectRejectedProviderArtifactsFromSerializedRunState(sentinel)).toBe(sentinel);
-  });
-
-  test("opaque detection reads only SDK history locations, not nested tool payload data", () => {
-    const nestedData = JSON.stringify({
-      originalInput: [
-        {
-          type: "function_call_result",
-          callId: "call-1",
-          output: {
-            type: "reasoning",
-            providerData: { encrypted_content: "user-data-not-provider-state" },
-          },
-        },
-      ],
-      generatedItems: [],
-      modelResponses: [],
-    });
-    expect(serializedRunStateHasOpaqueProviderArtifact(nestedData)).toBe(false);
-    expect(serializedRunStateHasOpaqueProviderArtifact(fullBlob())).toBe(true);
+  test("a tool payload that looks like one is not an artifact", () => {
+    const artifact = { type: "reasoning", providerData: { encrypted_content: "blob" } };
+    expect(hasOpaqueProviderArtifact(artifact)).toBe(true);
+    expect(
+      hasOpaqueProviderArtifact({
+        type: "function_call_result",
+        callId: "call-1",
+        output: artifact,
+      }),
+    ).toBe(false);
   });
 });
 

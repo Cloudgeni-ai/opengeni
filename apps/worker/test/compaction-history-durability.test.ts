@@ -25,7 +25,6 @@ import {
   type TurnHistorySinkDeps,
 } from "../src/activities/agent-turn/history-sink";
 import { checkpointHistoryBeforeProviderDispatch } from "../src/activities/agent-turn/provider-dispatch-barrier";
-import { prepareRunInput } from "@opengeni/runtime";
 
 const checkpoint = { type: "compaction", encrypted_content: "offline-checkpoint" };
 const message = (content: string) => ({ type: "message", role: "user", content });
@@ -34,44 +33,6 @@ const seed = [
   checkpoint,
   message("Investigate"),
 ];
-
-test("legacy approval resume establishes ownership before measuring the saved prefix", async () => {
-  let executions = 0;
-  const gated = tool({
-    name: "gated",
-    description: "Approval fixture",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
-    strict: false,
-    needsApproval: true,
-    execute: async () => {
-      executions++;
-      return "approved result";
-    },
-  });
-  const model = new ScriptedModel([
-    { output: [functionCall("gated", {}, "approval-call")] },
-    { output: [assistantMessage("approved answer")] },
-  ]);
-  const agent = new Agent({ name: "approval-resume", model, tools: [gated] });
-  const runner = new Runner({ tracingDisabled: true });
-  const first = await runner.run(agent, seed as AgentInputItem[], { historyOwnership: "external" });
-  expect(executions).toBe(0);
-  const legacy = JSON.parse(first.state.toString());
-  delete legacy.historyOwnership;
-  const prepared = await prepareRunInput(agent, {
-    kind: "approval",
-    serializedRunState: JSON.stringify(legacy),
-    approvalId: "approval-call",
-    decision: "approve",
-  });
-  expect(prepared.persistedHistoryCount).toBe(seed.length);
-  const guard = new HistoryPrefixGuard();
-  guard.seed(seed, seed.length);
-  const result = await runner.run(agent, prepared.input, { historyOwnership: "external" });
-  expect(executions).toBe(1);
-  expect(() => guard.verify(result.history as Array<Record<string, unknown>>)).not.toThrow();
-  expect(result.history.slice(0, seed.length)).toEqual(seed);
-});
 
 test("a first message may seed an empty durable prefix", () => {
   const sink = createTurnHistorySink({

@@ -45,46 +45,17 @@ export function protocolItemsFromGeneratedItems(generatedItems: unknown): Histor
   return items;
 }
 
-export function extractOpenSuffixFromSerializedRunState(serialized: string): OpenSuffixMember[] {
-  try {
-    const parsed = JSON.parse(serialized) as {
-      generatedItems?: unknown;
-      _generatedItems?: unknown;
-    };
-    return extractOpenSuffixMembers(
-      protocolItemsFromGeneratedItems(parsed.generatedItems ?? parsed._generatedItems),
-    );
-  } catch {
-    return [];
-  }
-}
-
+/** The open calls of a live run, which holds its own items in `_generatedItems`. */
 export function extractOpenSuffixFromRunState(state: unknown): OpenSuffixMember[] {
   if (!state || typeof state !== "object") {
     return [];
   }
-  const record = state as {
-    generatedItems?: unknown;
-    _generatedItems?: unknown;
-    history?: unknown;
-    toString?: () => string;
-  };
-  const generatedItems = record.generatedItems ?? record._generatedItems;
-  if (Array.isArray(generatedItems)) {
-    // A programmatic approval can pause with every SDK call already paired.
-    // An empty suffix is complete evidence, not a reason to serialize history.
-    return extractOpenSuffixMembers(protocolItemsFromGeneratedItems(generatedItems));
-  }
-  if (Array.isArray(record.history)) {
-    return extractOpenSuffixMembers(record.history as HistoryItem[]);
-  }
-  if (typeof record.toString === "function") {
-    const serialized = record.toString();
-    if (serialized !== "[object Object]") {
-      return extractOpenSuffixFromSerializedRunState(serialized);
-    }
-  }
-  return [];
+  const record = state as { generatedItems?: unknown; _generatedItems?: unknown };
+  // A programmatic approval can pause with every SDK call already paired: an
+  // empty suffix is complete evidence.
+  return extractOpenSuffixMembers(
+    protocolItemsFromGeneratedItems(record.generatedItems ?? record._generatedItems),
+  );
 }
 
 export function interruptionKindForCallItem(

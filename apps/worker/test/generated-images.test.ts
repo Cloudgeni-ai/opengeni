@@ -1,10 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { Agent, RunContext, RunState } from "@openai/agents-core";
 import {
   assertGeneratedImageHistoryRetained,
   collectGeneratedImageArtifactReceipts,
   compactGeneratedImageHistory,
-  compactGeneratedImageRunState,
   compactGeneratedImageSdkEvent,
   decodeGeneratedImageBase64,
   generatedImageFromSdkEvent,
@@ -13,7 +11,6 @@ import {
   generatedImagesFromHistory,
   generatedImageReceiptFromUnknown,
   projectGeneratedImageHistoryForModel,
-  projectGeneratedImageRunStateForModel,
   validateGeneratedImage,
   type GeneratedImageReceipt,
 } from "../src/activities/generated-images";
@@ -244,90 +241,6 @@ describe("generated image retention boundary", () => {
     const history = compactGeneratedImageHistory([raw], receipts);
     expect(history[0]?.output).toEqual(receipt);
     expect(JSON.stringify(history)).not.toContain(base64);
-
-    const state = JSON.stringify({
-      originalInput: [raw],
-      generatedItems: [
-        {
-          type: "tool_call_item",
-          rawItem: raw,
-          agent: { name: "image-test" },
-        },
-      ],
-      lastProcessedResponse: {
-        newItems: [
-          {
-            type: "tool_call_item",
-            rawItem: raw,
-            agent: { name: "image-test" },
-          },
-        ],
-      },
-    });
-    const compactedState = compactGeneratedImageRunState(state, receipts);
-    expect(compactedState).not.toContain(base64);
-    expect(compactedState).toContain("generated_image");
-    const parsed = JSON.parse(compactedState);
-    expect(typeof parsed.generatedItems[0].rawItem.output).toBe("string");
-    expect(typeof parsed.lastProcessedResponse.newItems[0].rawItem.output).toBe("string");
-  });
-
-  test("projects compact receipts to valid assistant facts on SDK resume", async () => {
-    const agent = new Agent({ name: "image-test", instructions: "test" });
-    const state = new RunState(new RunContext(), "hello", agent, null);
-    const root = JSON.parse(state.toString());
-    const raw = {
-      type: "hosted_tool_call",
-      id: "ig_resume",
-      name: "image_generation_call",
-      status: "completed",
-      output: JSON.stringify(receipt),
-      providerData: { type: "image_generation_call" },
-    };
-    const wrapper = {
-      type: "tool_call_item",
-      rawItem: raw,
-      agent: { name: agent.name },
-    };
-    root.originalInput = [raw];
-    root.generatedItems = [wrapper];
-    root.modelResponses = [{ usage: root.context.usage, output: [raw] }];
-    root.lastModelResponse = {
-      usage: root.context.usage,
-      output: [raw],
-    };
-    root.lastProcessedResponse = {
-      newItems: [wrapper],
-      toolsUsed: [],
-      handoffs: [],
-      functions: [],
-      computerActions: [],
-    };
-
-    const projected = projectGeneratedImageRunStateForModel(JSON.stringify(root));
-    expect(projected).not.toContain("image_generation_call");
-    expect(projected).not.toContain("ig_resume");
-    expect(projected).toContain(receipt.artifact.artifactId);
-    const projectedRoot = JSON.parse(projected);
-    expect(projectedRoot.generatedItems[0]).toMatchObject({
-      type: "message_output_item",
-      rawItem: {
-        type: "message",
-        role: "assistant",
-        status: "completed",
-      },
-    });
-    expect(projectedRoot.lastProcessedResponse.newItems[0].type).toBe("message_output_item");
-
-    const resumed = await RunState.fromString(agent, projected);
-    const reparsed = JSON.parse(resumed.toString());
-    expect(reparsed.generatedItems[0].type).toBe("message_output_item");
-    expect(reparsed.generatedItems[0].rawItem.content[0].text).toContain(
-      "generated-images/generated-image-33333333-3333-4333-8333-333333333333.png",
-    );
-    expect(reparsed.generatedItems[0].rawItem.content[0].text).not.toContain(
-      "/workspace/generated-images/",
-    );
   });
 
   test("parses only the closed permanent receipt shape", () => {

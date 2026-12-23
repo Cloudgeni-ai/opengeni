@@ -2,7 +2,6 @@ import {
   type Agent,
   type CallModelInputFilter,
   type ResolveMissingFunctionTool,
-  RunState,
   Runner,
   type run,
 } from "@openai/agents";
@@ -122,7 +121,7 @@ import { deliverHeldSandboxSetupNotices, sandboxSetupNoticeSink } from "./turn-n
 
 export async function runAgentStream(
   agent: Agent<any, any>,
-  input: PreparedAgentInput | string | RunState<any, any>,
+  input: PreparedAgentInput | string,
   settings: Settings,
   overrides: RunAgentStreamOptions = {},
 ) {
@@ -187,17 +186,13 @@ export async function runAgentStream(
 
 async function runAgentStreamInternal(
   agent: Agent<any, any>,
-  input: PreparedAgentInput | string | RunState<any, any>,
+  input: PreparedAgentInput | string,
   settings: Settings,
   overrides: RunAgentStreamOptions = {},
   inputWaitYield?: InputWaitYieldStream,
 ) {
   const prepared: PreparedAgentInput =
-    typeof input === "string"
-      ? { input, persistedHistoryCount: 0 }
-      : input instanceof RunState
-        ? { input, persistedHistoryCount: input.history.length }
-        : input;
+    typeof input === "string" ? { input, persistedHistoryCount: 0 } : input;
   const environment = overrides.sandboxEnvironment ?? collectSandboxEnvironment(settings);
   const codemodeTokenFile = codemodeTokenFileForAgent(
     agent,

@@ -416,15 +416,9 @@ export function stripInternalResumeMarker<T extends HistoryItem>(item: T): T {
 }
 
 /**
- * Build a one-attempt recovery view of a serialized RunState after the provider
- * explicitly rejected an opaque artifact. The durable RunState string is never
- * rewritten. Reasoning provider identity is removed and opaque remote compaction
- * entries are omitted only from this retry view. Messages and all tool records,
- * including tool_search, remain exactly as stored.
- *
- * A parse failure or no-op returns the original string by reference. The walk is
- * deliberately limited to the SDK's known RunState item locations rather than a
- * generic recursive rewrite.
+ * A reasoning item as sent again after the provider rejected its opaque
+ * artifact: without its provider id and encrypted content, everything else as
+ * stored. An item that carries neither is returned as it is.
  */
 export function projectRejectedReasoningArtifact<T extends Record<string, unknown>>(item: T): T {
   if (item.type !== "reasoning") return item;
@@ -463,93 +457,6 @@ export function projectRejectedReasoningArtifact<T extends Record<string, unknow
   return (changed ? projected : item) as T;
 }
 
-export function projectRejectedProviderArtifactsFromSerializedRunState(serialized: string): string {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(serialized);
-  } catch {
-    // Not JSON (e.g. a cleared-state sentinel handled elsewhere): forward as-is.
-    return serialized;
-  }
-  if (!parsed || typeof parsed !== "object") {
-    return serialized;
-  }
-  let changed = false;
-  const scrubItemArray = (arr: unknown): void => {
-    if (Array.isArray(arr)) {
-      for (let index = arr.length - 1; index >= 0; index -= 1) {
-        const item = arr[index];
-        if (
-          item &&
-          typeof item === "object" &&
-          (item as Record<string, unknown>).type === "compaction" &&
-          hasOpaqueProviderArtifact(item)
-        ) {
-          arr.splice(index, 1);
-          changed = true;
-        } else {
-          const projected =
-            item && typeof item === "object"
-              ? projectRejectedReasoningArtifact(item as Record<string, unknown>)
-              : item;
-          if (projected !== item) {
-            arr[index] = projected;
-            changed = true;
-          }
-        }
-      }
-    }
-  };
-  const root = parsed as Record<string, unknown>;
-  // 1. originalInput is either a string (no items) or an array of protocol items.
-  scrubItemArray(root.originalInput);
-  // 2. generatedItems are SDK run-item wrappers; a `reasoning_item` carries the
-  //    protocol reasoning shape under `rawItem`.
-  if (Array.isArray(root.generatedItems)) {
-    for (let index = root.generatedItems.length - 1; index >= 0; index -= 1) {
-      const wrapper = root.generatedItems[index];
-      if (
-        wrapper &&
-        typeof wrapper === "object" &&
-        "rawItem" in (wrapper as Record<string, unknown>)
-      ) {
-        const rawItem = (wrapper as Record<string, unknown>).rawItem;
-        if (
-          rawItem &&
-          typeof rawItem === "object" &&
-          (rawItem as Record<string, unknown>).type === "compaction" &&
-          hasOpaqueProviderArtifact(rawItem)
-        ) {
-          root.generatedItems.splice(index, 1);
-          changed = true;
-        } else if (rawItem && typeof rawItem === "object") {
-          const projected = projectRejectedReasoningArtifact(rawItem as Record<string, unknown>);
-          if (projected !== rawItem) {
-            (wrapper as Record<string, unknown>).rawItem = projected;
-            changed = true;
-          }
-        }
-      }
-    }
-  }
-  // 3. modelResponses[].output and lastModelResponse.output hold protocol items.
-  const scrubResponseOutput = (response: unknown): void => {
-    if (response && typeof response === "object") {
-      scrubItemArray((response as Record<string, unknown>).output);
-    }
-  };
-  if (Array.isArray(root.modelResponses)) {
-    for (const response of root.modelResponses) {
-      scrubResponseOutput(response);
-    }
-  }
-  scrubResponseOutput(root.lastModelResponse);
-  if (!changed) {
-    return serialized;
-  }
-  return JSON.stringify(parsed);
-}
-
 export function hasOpaqueProviderArtifact(item: unknown): boolean {
   if (!item || typeof item !== "object") return false;
   const record = item as Record<string, unknown>;
@@ -567,47 +474,6 @@ export function hasOpaqueProviderArtifact(item: unknown): boolean {
       providerData.encrypted_content.length > 0) ||
       (typeof providerData.encryptedContent === "string" &&
         providerData.encryptedContent.length > 0)),
-  );
-}
-
-export function serializedRunStateHasOpaqueProviderArtifact(serialized: string): boolean {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(serialized);
-  } catch {
-    return false;
-  }
-  if (!parsed || typeof parsed !== "object") return false;
-  const root = parsed as Record<string, unknown>;
-  const itemArrayHasOpaque = (value: unknown): boolean =>
-    Array.isArray(value) && value.some(hasOpaqueProviderArtifact);
-  if (itemArrayHasOpaque(root.originalInput)) return true;
-  if (
-    Array.isArray(root.generatedItems) &&
-    root.generatedItems.some(
-      (wrapper) =>
-        wrapper !== null &&
-        typeof wrapper === "object" &&
-        hasOpaqueProviderArtifact((wrapper as Record<string, unknown>).rawItem),
-    )
-  ) {
-    return true;
-  }
-  if (
-    Array.isArray(root.modelResponses) &&
-    root.modelResponses.some(
-      (response) =>
-        response !== null &&
-        typeof response === "object" &&
-        itemArrayHasOpaque((response as Record<string, unknown>).output),
-    )
-  ) {
-    return true;
-  }
-  return Boolean(
-    root.lastModelResponse &&
-    typeof root.lastModelResponse === "object" &&
-    itemArrayHasOpaque((root.lastModelResponse as Record<string, unknown>).output),
   );
 }
 

@@ -75,7 +75,6 @@ import {
 import { recordRefusedUpdate } from "../../observability-metrics/refused-updates";
 import { turnLifecycleMetricsFor } from "../../observability-metrics/turn-lifecycle";
 import { createTurnCredentialLeases } from "./credential-leases";
-import { createTurnMediaArtifacts } from "./media-artifacts";
 import { readTurnExecutionPolicyV1 } from "@opengeni/contracts";
 import { turnCredentialRestriction } from "./credential-restriction";
 import { readProviderRecoveryObservation } from "./provider-recovery-metrics";
@@ -143,7 +142,6 @@ export type ClaimTurnDeps = {
   sandboxState: SandboxRuntimeState;
   eventing: EventingState;
   leases: ReturnType<typeof createTurnCredentialLeases>;
-  media: ReturnType<typeof createTurnMediaArtifacts>;
   claimedResult: ClaimedResult;
   acknowledgeLostAttemptOwnership: () => void;
 };
@@ -250,7 +248,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     sandboxState,
     eventing,
     leases,
-    media,
     claimedResult,
     acknowledgeLostAttemptOwnership,
   } = deps;
@@ -958,14 +955,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       producerId,
       producerSeq: ++producerSeq,
     }));
-    const runState = inputSettlement.runState
-      ? {
-          ...inputSettlement.runState,
-          serializedRunState: media.compactMediaRunState(
-            inputSettlement.runState.serializedRunState,
-          ),
-        }
-      : undefined;
     const result = await applySessionTurnSettlement(
       db,
       input.workspaceId,
@@ -984,7 +973,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           ? { allowanceGoalPause: inputSettlement.allowanceGoalPause }
           : {}),
         events: inputs,
-        ...(runState ? { runState } : {}),
+        ...(inputSettlement.runState ? { runState: inputSettlement.runState } : {}),
         ...(compactionRequestFailure ? { compactionRequestFailure } : {}),
         ...(dropProactiveCompactionRequest ? { dropProactiveCompactionRequest } : {}),
         ...(inputSettlement.notStartedToolCallIds?.length

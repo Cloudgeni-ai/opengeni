@@ -496,108 +496,9 @@ export function projectGeneratedImageHistoryForModel(
       continue;
     }
     changed = true;
-    projected.push(generatedImageModelMessage(receipt, "history"));
+    projected.push(generatedImageModelMessage(receipt));
   }
   return changed ? projected : history;
-}
-
-/**
- * Build the attempt-local RunState view consumed by the Agents SDK on resume.
- *
- * OpenAI serializes a hosted image call from `providerData.result`, not from
- * the SDK item's generic `output`. Our durable state deliberately replaces
- * those bytes with a compact receipt, so replaying the hosted item would send
- * a counterfeit `result: null`. Convert it to the same provider-neutral fact
- * used for ordinary history instead. Durable state is never modified.
- */
-export function projectGeneratedImageRunStateForModel(serialized: string): string {
-  const parsed = parseRunState(serialized);
-  if (!parsed) return serialized;
-  let changed = false;
-
-  visitRunStateProtocolItems(parsed, (items) => {
-    const projected = projectGeneratedImageRunStateItemsForModel(items);
-    if (projected !== items) {
-      items.splice(0, items.length, ...projected);
-      changed = true;
-    }
-  });
-  visitRunStateItemWrappers(parsed, (wrappers) => {
-    for (let index = 0; index < wrappers.length; index += 1) {
-      const projected = projectGeneratedImageRunItemWrapper(wrappers[index]!);
-      if (projected !== wrappers[index]) {
-        wrappers[index] = projected;
-        changed = true;
-      }
-    }
-  });
-
-  return changed ? JSON.stringify(parsed) : serialized;
-}
-
-function projectGeneratedImageRunStateItemsForModel(
-  items: Array<Record<string, unknown>>,
-): Array<Record<string, unknown>> {
-  let changed = false;
-  const projected = items.map((item) => {
-    const receipt = generatedImageReceiptFromHostedItem(item);
-    if (!receipt) return item;
-    changed = true;
-    return generatedImageModelMessage(receipt, "run_state");
-  });
-  return changed ? projected : items;
-}
-
-export function compactGeneratedImageRunState(
-  serialized: string,
-  receiptsByProviderItemId: ReadonlyMap<string, GeneratedImageReceipt>,
-): string {
-  if (receiptsByProviderItemId.size === 0) return serialized;
-  let parsed: Record<string, unknown>;
-  try {
-    const value: unknown = JSON.parse(serialized);
-    if (!value || typeof value !== "object" || Array.isArray(value)) return serialized;
-    parsed = value as Record<string, unknown>;
-  } catch {
-    return serialized;
-  }
-  let changed = false;
-  visitRunStateProtocolItems(parsed, (items) => {
-    const compacted = compactGeneratedImageRunStateItems(items, receiptsByProviderItemId);
-    if (compacted.some((item, index) => item !== items[index])) {
-      items.splice(0, items.length, ...compacted);
-      changed = true;
-    }
-  });
-  visitRunStateItemWrappers(parsed, (wrappers) => {
-    for (const wrapper of wrappers) {
-      if (!isRecord(wrapper) || !isRecord(wrapper.rawItem)) continue;
-      const compacted = compactGeneratedImageRunStateItems(
-        [wrapper.rawItem],
-        receiptsByProviderItemId,
-      )[0];
-      if (compacted && compacted !== wrapper.rawItem) {
-        wrapper.rawItem = compacted;
-        changed = true;
-      }
-    }
-  });
-  return changed ? JSON.stringify(parsed) : serialized;
-}
-
-function compactGeneratedImageRunStateItems(
-  items: Array<Record<string, unknown>>,
-  receiptsByProviderItemId: ReadonlyMap<string, GeneratedImageReceipt>,
-): Array<Record<string, unknown>> {
-  const compacted = compactGeneratedImageHistory(items, receiptsByProviderItemId);
-  let serializedReceipt = false;
-  const serialized = compacted.map((item) => {
-    const receipt = generatedImageReceiptFromUnknown(item.output);
-    if (!receipt || typeof item.output === "string") return item;
-    serializedReceipt = true;
-    return { ...item, output: JSON.stringify(receipt) };
-  });
-  return serializedReceipt ? serialized : compacted;
 }
 
 export function generatedImageReceiptFromUnknown(value: unknown): GeneratedImageReceipt | null {
@@ -624,63 +525,6 @@ export function generatedImageReceiptFromUnknown(value: unknown): GeneratedImage
   return parsed.success ? parsed.data : null;
 }
 
-function visitRunStateProtocolItems(
-  root: Record<string, unknown>,
-  visitor: (items: Array<Record<string, unknown>>) => void,
-): void {
-  if (Array.isArray(root.originalInput)) {
-    visitor(root.originalInput as Array<Record<string, unknown>>);
-  }
-  if (Array.isArray(root.modelResponses)) {
-    for (const response of root.modelResponses) {
-      if (!response || typeof response !== "object" || Array.isArray(response)) continue;
-      const output = (response as Record<string, unknown>).output;
-      if (Array.isArray(output)) visitor(output as Array<Record<string, unknown>>);
-    }
-  }
-  if (root.lastModelResponse && typeof root.lastModelResponse === "object") {
-    const output = (root.lastModelResponse as Record<string, unknown>).output;
-    if (Array.isArray(output)) visitor(output as Array<Record<string, unknown>>);
-  }
-}
-
-function visitRunStateItemWrappers(
-  root: Record<string, unknown>,
-  visitor: (items: Array<Record<string, unknown>>) => void,
-): void {
-  if (Array.isArray(root.generatedItems)) {
-    visitor(root.generatedItems as Array<Record<string, unknown>>);
-  }
-  const processed = root.lastProcessedResponse;
-  if (isRecord(processed) && Array.isArray(processed.newItems)) {
-    visitor(processed.newItems as Array<Record<string, unknown>>);
-  }
-}
-
-function projectGeneratedImageRunItemWrapper(
-  value: Record<string, unknown>,
-): Record<string, unknown> {
-  if (value.type !== "tool_call_item" || !isRecord(value.rawItem) || !isRecord(value.agent)) {
-    return value;
-  }
-  const receipt = generatedImageReceiptFromHostedItem(value.rawItem);
-  if (!receipt) return value;
-  return {
-    type: "message_output_item",
-    rawItem: generatedImageModelMessage(receipt, "run_state"),
-    agent: value.agent,
-  };
-}
-
-function generatedImageReceiptFromHostedItem(
-  item: Record<string, unknown>,
-): GeneratedImageReceipt | null {
-  if (item.type !== "hosted_tool_call" || item.name !== "image_generation_call") {
-    return null;
-  }
-  return generatedImageReceiptFromUnknown(item.output);
-}
-
 function generatedImageModelFact(receipt: GeneratedImageReceipt): string {
   return [
     "Generated image artifact:",
@@ -691,28 +535,8 @@ function generatedImageModelFact(receipt: GeneratedImageReceipt): string {
   ].join("\n");
 }
 
-function generatedImageModelMessage(
-  receipt: GeneratedImageReceipt,
-  shape: "history" | "run_state",
-): Record<string, unknown> {
-  const text = generatedImageModelFact(receipt);
-  return shape === "history"
-    ? { type: "message", role: "assistant", content: text }
-    : {
-        type: "message",
-        role: "assistant",
-        status: "completed",
-        content: [{ type: "output_text", text }],
-      };
-}
-
-function parseRunState(serialized: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(serialized);
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+function generatedImageModelMessage(receipt: GeneratedImageReceipt): Record<string, unknown> {
+  return { type: "message", role: "assistant", content: generatedImageModelFact(receipt) };
 }
 
 export function retainedGeneratedImageFromArtifact(

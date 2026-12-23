@@ -96,7 +96,7 @@ test.each([null, "openai_native", "codex_native", "generic_dispatch"] as const)(
   async (lazy) => {
     const admissionStarted = deferred();
     const releaseAdmission = deferred();
-    const exhausted = new BudgetExhaustedError("member allowance exhausted", null, {
+    const exhausted = new BudgetExhaustedError("member allowance exhausted", {
       code: "allowance_exhausted",
       scope: "member",
       subjectId: "user:frozen",
@@ -230,7 +230,7 @@ test("literal provider fetch revalidates admission after settled response and re
   const started = deferred();
   const released = deferred();
   const controller = new AbortController();
-  const exhausted = new BudgetExhaustedError("workspace allowance exhausted", null);
+  const exhausted = new BudgetExhaustedError("workspace allowance exhausted");
   const barrier = createModelCallAdmission({
     signal: controller.signal,
     admit: async () => {
@@ -331,7 +331,7 @@ test("transport checks of one model call join its entry admission", async () => 
 });
 
 test("a refused admission is never joined by a later transport check", async () => {
-  const refused = new BudgetExhaustedError("workspace allowance exhausted", null);
+  const refused = new BudgetExhaustedError("workspace allowance exhausted");
   let admissions = 0;
   const barrier = createModelCallAdmission({
     signal: new AbortController().signal,
