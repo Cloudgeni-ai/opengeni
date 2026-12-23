@@ -97,7 +97,7 @@ import {
 import { useMeetingRecorder } from "../recorder-context";
 import { liveSpeakerName, recorderLiveLines, useOnline } from "../recorder-panel";
 import { useMeetingScreenPicker } from "../screen-picker";
-import { StickyBarEdge, useStuckToTop } from "../sticky-bar-edge";
+import { StickyBarColumn, StickyBarEdge } from "../sticky-bar-edge";
 import { useShowTranscriptionModels } from "../transcription-model-names";
 import {
   MeetingReachDialog,
@@ -264,10 +264,6 @@ export function MeetingDetailPageForRecording({
     enabled: previewing && !recordingHere,
   });
   const player = useRef<MeetingPlayerHandle>(null);
-  // The player's bar pins to the top while the page scrolls; pinned, it covers
-  // the host scroller's top padding too (sticky-bar-edge.tsx).
-  const [playerBar, setPlayerBar] = useState<HTMLDivElement | null>(null);
-  const playerPinned = useStuckToTop(playerBar);
   const [position, setPosition] = useState(0);
   const [renaming, setRenaming] = useState(false);
   const [choosingReach, setChoosingReach] = useState(false);
@@ -1294,6 +1290,8 @@ export function MeetingDetailPageForRecording({
     </>
   );
 
+  const showPlayer = sources.length > 0 && !recording.audioDeletedAt;
+
   return (
     <LightboxProvider>
       <DetailPage back={{ label: msg("meetings.detailPage.meetings"), onClick: onBack }}>
@@ -1331,94 +1329,97 @@ export function MeetingDetailPageForRecording({
             </Notice>
           ) : null}
         </div>
-        {sources.length > 0 && !recording.audioDeletedAt ? (
-          // A direct child of the page, so it stays in view through the whole transcript.
-          <div ref={setPlayerBar} className="sticky top-0 z-10 -mx-1 mt-4 bg-og-bg px-1 pt-2 pb-2">
-            {playerPinned ? <StickyBarEdge edge="top" /> : null}
-            <MeetingPlayer
-              ref={player}
-              sources={sources}
-              durationMilliseconds={recording.durationMilliseconds}
-              onTime={setPosition}
-              onSourceError={reload}
-              markers={imageMarkers}
-            />
-          </div>
-        ) : null}
-        <DetailPageBody aside={aside}>
-          {tabbed ? (
-            // One column under the tabs; Ask keeps its draft across Summary and
-            // Transcript. The Summary stays mounted while hidden, so an edit in
-            // progress survives a look at the transcript.
-            <div className="flex min-w-0 flex-col">
-              {tab === null ? (
-                <DetailSection>
-                  <div aria-busy="true" className="grid gap-3">
-                    <Skeleton className="h-4 w-2/3" />
-                    <Skeleton className="h-4 w-full" />
-                    <Skeleton className="h-4 w-1/2" />
-                  </div>
-                </DetailSection>
-              ) : (
-                <>
-                  <div hidden={tab !== "summary"} data-meeting-tab="summary">
-                    <DetailSection className={askable ? "pb-2" : undefined}>
-                      <MeetingSummary
-                        notes={notes}
-                        // The chat that wrote the notes stays its owner's.
-                        onOpenChat={readOnly ? undefined : onOpenChat}
-                        mentions={mentions}
-                        readOnly={readOnly}
-                        transcript={notesTranscript}
-                        transcriptReadyAt={transcriptReadyAt}
-                      />
-                    </DetailSection>
-                  </div>
-                  {tab === "transcript" ? (
-                    <DetailSection key="transcript" className={askable ? "pb-2" : undefined}>
-                      {transcriptBody}
-                    </DetailSection>
-                  ) : tab === "notepad" ? (
-                    <DetailSection key="notepad">
-                      <MeetingNotepad notes={notes} readOnly={readOnly} />
-                    </DetailSection>
-                  ) : null}
-                </>
-              )}
-              {askable && onAsk && tab !== "notepad" ? (
-                <MeetingAsk
-                  onAsk={(question) => onAsk(recording.id, question)}
-                  request={askRequest}
-                  onRequestTaken={() => setAskRequest(null)}
-                />
-              ) : null}
-            </div>
-          ) : (
-            // Recording here: the notepad first, then the live preview, as one page.
-            <>
-              <MeetingNotesSection
-                notes={notes}
-                capturing={recording.state === "capturing"}
-                onOpenChat={onOpenChat}
-                mentions={mentions}
+        {/* The player and all of the page under it, so the player stays in view
+            through the whole transcript. */}
+        <StickyBarColumn className={showPlayer ? "mt-4" : undefined}>
+          {showPlayer ? (
+            <div className="sticky top-0 z-10 -mx-1 bg-og-bg px-1 pt-2 pb-2">
+              <StickyBarEdge edge="top" />
+              <MeetingPlayer
+                ref={player}
+                sources={sources}
+                durationMilliseconds={recording.durationMilliseconds}
+                onTime={setPosition}
+                onSourceError={reload}
+                markers={imageMarkers}
               />
-              {images.images.length > 0 || imageAdder.pending.length > 0 ? (
-                <DetailSection title={msg("meetings.images.images")}>
-                  <MeetingImageGrid
-                    images={images.images}
-                    pending={imageAdder.pending}
-                    onSeek={null}
-                    columns={4}
-                    onDelete={addsImages ? deleteImage : null}
+            </div>
+          ) : null}
+          <DetailPageBody aside={aside}>
+            {tabbed ? (
+              // One column under the tabs; Ask keeps its draft across Summary and
+              // Transcript. The Summary stays mounted while hidden, so an edit in
+              // progress survives a look at the transcript.
+              <StickyBarColumn className="flex flex-col">
+                {tab === null ? (
+                  <DetailSection>
+                    <div aria-busy="true" className="grid gap-3">
+                      <Skeleton className="h-4 w-2/3" />
+                      <Skeleton className="h-4 w-full" />
+                      <Skeleton className="h-4 w-1/2" />
+                    </div>
+                  </DetailSection>
+                ) : (
+                  <>
+                    <div hidden={tab !== "summary"} data-meeting-tab="summary">
+                      <DetailSection className={askable ? "pb-2" : undefined}>
+                        <MeetingSummary
+                          notes={notes}
+                          // The chat that wrote the notes stays its owner's.
+                          onOpenChat={readOnly ? undefined : onOpenChat}
+                          mentions={mentions}
+                          readOnly={readOnly}
+                          transcript={notesTranscript}
+                          transcriptReadyAt={transcriptReadyAt}
+                        />
+                      </DetailSection>
+                    </div>
+                    {tab === "transcript" ? (
+                      <DetailSection key="transcript" className={askable ? "pb-2" : undefined}>
+                        {transcriptBody}
+                      </DetailSection>
+                    ) : tab === "notepad" ? (
+                      <DetailSection key="notepad">
+                        <MeetingNotepad notes={notes} readOnly={readOnly} />
+                      </DetailSection>
+                    ) : null}
+                  </>
+                )}
+                {askable && onAsk && tab !== "notepad" ? (
+                  <MeetingAsk
+                    onAsk={(question) => onAsk(recording.id, question)}
+                    request={askRequest}
+                    onRequestTaken={() => setAskRequest(null)}
                   />
+                ) : null}
+              </StickyBarColumn>
+            ) : (
+              // Recording here: the notepad first, then the live preview, as one page.
+              <>
+                <MeetingNotesSection
+                  notes={notes}
+                  capturing={recording.state === "capturing"}
+                  onOpenChat={onOpenChat}
+                  mentions={mentions}
+                />
+                {images.images.length > 0 || imageAdder.pending.length > 0 ? (
+                  <DetailSection title={msg("meetings.images.images")}>
+                    <MeetingImageGrid
+                      images={images.images}
+                      pending={imageAdder.pending}
+                      onSeek={null}
+                      columns={4}
+                      onDelete={addsImages ? deleteImage : null}
+                    />
+                  </DetailSection>
+                ) : null}
+                <DetailSection title={msg("meetings.detailPage.transcript")}>
+                  {transcriptBody}
                 </DetailSection>
-              ) : null}
-              <DetailSection title={msg("meetings.detailPage.transcript")}>
-                {transcriptBody}
-              </DetailSection>
-            </>
-          )}
-        </DetailPageBody>
+              </>
+            )}
+          </DetailPageBody>
+        </StickyBarColumn>
         <RenameDialog
           open={renaming}
           title={shownTitle}
