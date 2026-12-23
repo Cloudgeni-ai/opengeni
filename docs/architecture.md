@@ -1146,9 +1146,9 @@ provider. Issued helpers retain independent physical joins after original retain
 registration. See [run lifecycle](run-lifecycle.md).
 Global Modal inventory uses an owner-only SELECT capability under FORCE RLS (0497).
 
-`packages/db/src/modal-native-live-origin.ts` is an inert, trusted-server-only
-LIVE-origin projection (0632), not a host authenticator or custody grant. Its
-transaction joins the exact accepted attempt, immutable initiating human,
+`lock_live_native_original_origin_v2` (0632) is an inert,
+trusted-server-only LIVE-origin projection, not a host authenticator or custody
+grant. Only its tests call it. Its transaction joins the exact accepted attempt, immutable initiating human,
 current membership/Personal pointer, control, route and execution-authority
 floor before any lease acquisition. Function-lifetime owner-only read
 capabilities preserve private-session isolation without changing the caller's

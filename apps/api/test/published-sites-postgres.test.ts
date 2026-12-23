@@ -45,7 +45,6 @@ import {
   replacePersonalGitHubRepositorySelections,
   readSitePlatformTotals,
   readSessionUsageLimit,
-  recordSitePlatformUsage,
   releaseSiteRuntimeConversationStart,
   reserveSiteRuntimeConversationWork,
   settleSiteRuntimeConversationSpend,
@@ -77,6 +76,7 @@ import {
   SITE_EFFECT_CONCURRENCY,
   sitePublishingEffects,
 } from "../src/site-publishing/service";
+import { recordSitePlatformUsage } from "../../../packages/db/test/helpers/workspace-rows";
 
 // Published Sites run the real management, sign-in and site-runtime routes
 // against PostgreSQL as the restricted application role. The gateway is played

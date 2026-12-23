@@ -1,4 +1,4 @@
-import { Column, getTableName, is, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { SessionEventType } from "@opengeni/contracts";
 
 /** Probe by type, not by walking every background output chunk since completion.
@@ -52,16 +52,6 @@ export function reportedChildIdleEpisodeSql(
       (select sequence from session_events where workspace_id = ${workspace} and session_id = ${child}
         and type <> 'session.status.changed' order by sequence desc limit 1) as latest
     from candidate cross join boundary where candidate.sequence >= boundary.first`;
-}
-
-function correlatedReference(reference: SQLWrapper): SQLWrapper {
-  // Drizzle's single-table SELECT projection removes Column table qualifiers,
-  // including inside nested SQL. Here that would bind workspace_id/session_id
-  // to the inner event row and turn correlation into a tautology. Identifiers
-  // retain the exact outer table (or alias) through that projection rewrite.
-  return is(reference, Column)
-    ? sql`${sql.identifier(getTableName(reference.table))}.${sql.identifier(reference.name)}`
-    : reference;
 }
 
 /** Attention is conversational output or an actionable boundary, not activity.
@@ -228,21 +218,6 @@ export function completeMeaningfulSessionEventSql(alias: string): SQL {
   return sql`${meaningfulAttentionIndexPredicateSql(alias)}
     and coalesce(${e}.payload -> 'truncation' ->> 'truncated', 'false') <> 'true'
     and coalesce(${e}.payload ->> 'sourceOmitted', 'false') <> 'true'`;
-}
-
-/** One reverse partial-index probe, independent of the raw-delta tail length.
- * Derivation also repairs historical bookkeeping-only dots without changing
- * personal state or rewriting append-only events. */
-export function meaningfulSessionSequenceSql(
-  workspaceId: SQLWrapper,
-  sessionId: SQLWrapper,
-): SQL<number> {
-  return sql<number>`coalesce((
-      select meaningful.sequence from session_events meaningful
-      where meaningful.workspace_id = ${correlatedReference(workspaceId)} and meaningful.session_id = ${correlatedReference(sessionId)}
-        and ${meaningfulSessionEventSql("meaningful")}
-      order by meaningful.sequence desc limit 1
-    ), 0)`;
 }
 
 /** The child's newest ordinary turn outcomes, newest first. Only a

@@ -24,10 +24,8 @@ import {
   releaseEnrollmentConnection,
   renewEnrollmentConnection,
   revokeEnrollment,
-  revokeEnrollmentByGeneration,
   sessionsWithActiveOpOnEnrollment,
   setActiveSandbox,
-  setEnrollmentWentOffline,
   recordEnrollmentExpiredCredentials,
   touchEnrollmentLastSeen,
   updateEnrollmentOperationPolicy,
@@ -35,6 +33,7 @@ import {
   type Database,
   type DbClient,
 } from "../src/index";
+import { setEnrollmentWentOffline } from "./helpers/workspace-rows";
 
 // M2 (bring-your-own-compute): the 0024 sandboxes/enrollments/metrics DAOs +
 // the per-session epoch-fenced active-sandbox pointer + the mapSession round-trip
@@ -396,69 +395,6 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
     expect(offline?.connectionLeaseExpiresAt).toBeNull();
     expect(offline?.wentOfflineReason).toBe("GOING_OFFLINE_REASON_USER_STOP");
     expect(await getLiveEnrollmentConnection(db, workspaceId, enrollment.id)).toBeNull();
-  }, 60_000);
-
-  test("generation-fenced self-revoke is retry-safe, stale-proof, and tenant-isolated", async () => {
-    if (!available) return;
-    const a = await freshWorkspace();
-    const b = await freshWorkspace();
-    const first = await createEnrollment(db, {
-      accountId: a.accountId,
-      workspaceId: a.workspaceId,
-      pubkey: "ed25519:GENERATION-FENCE",
-    });
-    expect(first.credentialGeneration).toBe(1);
-
-    const revoked = await revokeEnrollmentByGeneration(db, {
-      workspaceId: a.workspaceId,
-      enrollmentId: first.id,
-      credentialGeneration: 1,
-    });
-    expect(revoked).toEqual({ matched: true, revoked: true });
-    const lostResponseRetry = await revokeEnrollmentByGeneration(db, {
-      workspaceId: a.workspaceId,
-      enrollmentId: first.id,
-      credentialGeneration: 1,
-    });
-    expect(lostResponseRetry).toEqual({ matched: true, revoked: false });
-
-    const second = await createEnrollment(db, {
-      accountId: a.accountId,
-      workspaceId: a.workspaceId,
-      pubkey: "ed25519:GENERATION-FENCE",
-    });
-    expect(second.id).toBe(first.id);
-    expect(second.credentialGeneration).toBe(2);
-    expect(second.status).toBe("active");
-
-    // The old family cannot revoke the active re-enrollment.
-    expect(
-      await revokeEnrollmentByGeneration(db, {
-        workspaceId: a.workspaceId,
-        enrollmentId: second.id,
-        credentialGeneration: 1,
-      }),
-    ).toEqual({ matched: false, revoked: false });
-    expect((await getEnrollment(db, a.workspaceId, second.id))?.status).toBe("active");
-
-    // Workspace B cannot resolve or mutate A's enrollment even with the right id
-    // and current generation; the FORCE-RLS scoped lookup is intentionally flat.
-    expect(
-      await revokeEnrollmentByGeneration(db, {
-        workspaceId: b.workspaceId,
-        enrollmentId: second.id,
-        credentialGeneration: 2,
-      }),
-    ).toEqual({ matched: false, revoked: false });
-    expect((await getEnrollment(db, a.workspaceId, second.id))?.status).toBe("active");
-
-    expect(
-      await revokeEnrollmentByGeneration(db, {
-        workspaceId: a.workspaceId,
-        enrollmentId: second.id,
-        credentialGeneration: 2,
-      }),
-    ).toEqual({ matched: true, revoked: true });
   }, 60_000);
 
   test("expired-credential diagnostics are generation-fenced, deduplicated and cannot override a live runner", async () => {
