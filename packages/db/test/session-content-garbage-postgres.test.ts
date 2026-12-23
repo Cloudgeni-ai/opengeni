@@ -1738,6 +1738,12 @@ describe("session content garbage under the content lock", () => {
         rows: `{${rows.slice(1).join(",")}}`,
       }),
     ).rejects.toThrow(/each candidate needs its row/);
+    // So is a choice that doesn't say which rows it read.
+    for (const unknown of [{ snapshotRows: null }, { catalogRows: null }]) {
+      await expect(
+        deleteChosen(shared.admin, scope, { ...found, ...unknown } as unknown as Chosen),
+      ).rejects.toThrow(/the rows the choice read are needed/);
+    }
 
     // Their own rows delete exactly them.
     expect(await deleteChosen(shared.admin, scope, found)).toBe(stale.length);

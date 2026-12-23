@@ -167,8 +167,14 @@ BEGIN
       v_chosen jsonb;
       v_deleted integer;
     BEGIN
+      -- The rows must come from since_v2 in the same outer statement: only that
+      -- statement's snapshot keeps their places from being given to later rows.
       IF cardinality(p_candidates) IS DISTINCT FROM cardinality(p_candidate_rows) THEN
         RAISE EXCEPTION 'each candidate needs its row';
+      END IF;
+      -- Compared with NULL, no row would be read and nothing would protect a blob.
+      IF p_snapshot_rows IS NULL OR p_catalog_rows IS NULL THEN
+        RAISE EXCEPTION 'the rows the choice read are needed';
       END IF;
       -- The caller holds the session's content lock exclusively, so every
       -- writer that named a blob after the candidates were chosen has
