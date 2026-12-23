@@ -319,10 +319,10 @@ $$;
 
 -- Try an automation's held events now. p_requested: a person asked, for all
 -- of them, also those whose 24 hours are over; the caller holds the settings
--- row, as the dispatcher does. Otherwise the automation was edited or turned on, which may have
--- fixed what stopped them: only those still within their 24 hours, leaving
--- rows a dispatcher holds to it (the caller holds the automation's row, which
--- the dispatcher may need). Returns how many.
+-- row, as the dispatcher does. Otherwise the automation was edited or turned
+-- on, which may have fixed what stopped them: only those still within their 24
+-- hours, leaving rows a dispatcher holds to it (the caller holds the
+-- automation's row, which the dispatcher may need). Returns how many.
 CREATE OR REPLACE FUNCTION retry_held_events(
   p_workspace_id uuid, p_task_id uuid, p_requested boolean
 ) RETURNS integer

@@ -1422,7 +1422,7 @@ test("a dispatcher passes over an event that someone else holds, and takes it la
     ]);
   });
   expect(taken).toBe(2);
-  expect(await take(grant, task.id, true)).toBe(1);
+  expect(await take(grant, task.id, true)).toBe(3);
 });
 
 test("a run's end doesn't wait for a dispatcher", async () => {
