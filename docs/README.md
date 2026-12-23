@@ -22,6 +22,7 @@ This map defines who each doc tier serves and where volatile facts belong.
 | Signup CAPTCHA, promotional funding holds, and automatic free-credit abuse detection | `docs/signup-abuse-protection.md` | Deployment and billing docs link here for policy, evidence, and activation. |
 | Architecture & package layout | `docs/architecture.md` | `README.md`, `AGENTS.md`, package READMEs should link or summarize lightly. |
 | Rules for changing each area (what must not break, and why) | `docs/rules/`, one short file per area, indexed in `AGENTS.md` | Topic docs explain how an area works and link to its rules; `AGENTS.md` keeps only the rules that apply to every change. |
+| Where code goes, homes for shared helpers, and the code structure guard | `docs/code-structure.md` | `AGENTS.md` and `docs/architecture.md` link here; `scripts/check-code-structure.ts` is authoritative for the limits. |
 | Local development stack, manual startup, `.env` configuration, and web-app walkthrough | `docs/local-development.md` | `README.md` keeps only the one-command quick start; `CONTRIBUTING.md`, `docs-site/run-locally.mdx`, and `docs/deployment.md` § Local Development Stack (launcher internals) link here. |
 | HTTP route families | `docs/http-api.md` | `README.md`, `packages/sdk/README.md`, and topic docs link instead of re-listing routes; typed method details stay in `packages/sdk/README.md`. |
 | Roadmap | `docs/roadmap.md` | `README.md` links; issues carry discussion. |

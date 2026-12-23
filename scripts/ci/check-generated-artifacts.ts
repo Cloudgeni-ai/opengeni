@@ -96,6 +96,16 @@ export const GENERATED_ARTIFACT_CHECKS: readonly GeneratedArtifactCheck[] = [
     regenerate: "bun scripts/generate-visualization-assets.ts",
     batchEnforcedBy: "packages/react/test/inline-html-document.test.ts",
   },
+  {
+    // Not a render: the command removes entries the code no longer needs and
+    // fails when the code got worse, so a conflict between two PRs that each
+    // shrank the baseline resolves itself.
+    name: "Code structure baseline",
+    artifacts: ["scripts/code-structure-baseline.json"],
+    check: ["bun", "scripts/check-code-structure.ts"],
+    regenerate: "bun scripts/check-code-structure.ts --update",
+    batchEnforcedBy: "scripts/check-code-structure.test.ts",
+  },
 ];
 
 export type RegeneratedArtifact = Pick<

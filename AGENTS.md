@@ -59,6 +59,7 @@ These need no Temporal, NATS, Postgres, sandbox or model credentials. For one fi
 - Public clients talk only to the API.
 - Domain/access/billing helpers now live in `@opengeni/core` under `packages/core/src`; `apps/api` routes are HTTP adapters over them.
 - **Database code lives in the module that owns it**, `packages/db/src/<domain>/<module>.ts`. `packages/db/src/index.ts` and each folder's `index.ts` only export; export a function there only when another package needs it. Import siblings directly, without cycles.
+- **Look for a helper before you write one,** and split a file by responsibility before it reaches 2,000 lines. `bun run check:code-structure` refuses copies, long files and import cycles. See [`docs/code-structure.md`](docs/code-structure.md).
 - **Never break the public API.** Routes, shapes, event types, documented behaviour and SDK or React exports that customers can reach only grow; a major release doesn't permit a break. See [`docs/rules/public-api.md`](docs/rules/public-api.md) and [`api-compatibility-policy.md`](docs/design/api-compatibility-policy.md).
 - Postgres is the durable event store and replay source.
 - Temporal is orchestration only. Token streams do not go through workflow history.

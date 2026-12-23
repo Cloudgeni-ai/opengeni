@@ -32,6 +32,8 @@ export const ENTRY_ONLY: Readonly<Record<string, string>> = {
     "the web bundle manifest is keyed by the lazily loaded route module",
   "packages/react/src/timeline/projection.ts":
     "the Metro fixture edits one import of the entry module",
+  "packages/db/src/schema.ts":
+    "the code structure guard follows the entry's re-exports into the folder",
 };
 
 /** A path inside a workspace; what a command runs from scripts/ or test/ fails loudly by itself. */
