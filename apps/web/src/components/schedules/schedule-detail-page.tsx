@@ -1173,10 +1173,7 @@ function RunsList({
           });
           const sessionId = run.sessionId;
           const meta = [
-            durationLabel(run),
-            scheduledTaskRunTriggerIsRedundant(run.triggerType)
-              ? null
-              : scheduledTaskRunTriggerLabel(run.triggerType),
+            // First: on a narrow row the last facts are the ones cut off.
             sessionAccess === "restricted" ? (
               <span key="lock" className="inline-flex items-center gap-1">
                 <LockIcon aria-hidden="true" className="size-3" />
@@ -1185,6 +1182,10 @@ function RunsList({
             ) : sessionAccess === "deleted" ? (
               "Its chat was deleted"
             ) : null,
+            durationLabel(run),
+            scheduledTaskRunTriggerIsRedundant(run.triggerType)
+              ? null
+              : scheduledTaskRunTriggerLabel(run.triggerType),
           ].filter((part) => part !== null);
           return (
             <ListRow
