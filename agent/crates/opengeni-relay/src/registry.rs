@@ -40,7 +40,7 @@ use opengeni_agent_stream::{ChannelKey, PTY_STREAM_PORT};
 
 use crate::config::RelayConfig;
 use crate::metrics::RelayMetrics;
-use crate::outbox::{Abort, Outbox, Progress, Refused};
+use crate::outbox::{message_len, Abort, Outbox, Progress, Refused};
 use crate::rate_limit::LeakyBucket;
 use crate::ring::ReplayRing;
 
@@ -399,7 +399,7 @@ impl ChannelRegistry {
             RelayMessage::Frame(frame) => Some(frame),
             _ => None,
         };
-        let bytes = frame.map_or(0, |frame| frame.data.len() as u64);
+        let bytes = message_len(message) as u64;
         // Every picture stands alone; a terminal byte or an input does not.
         let lossless = frame.is_none() || key.port == PTY_STREAM_PORT;
 
@@ -450,9 +450,10 @@ impl ChannelRegistry {
             .push(frame.clone());
         self.metrics.observe_buffer_depth(depth);
         if delivered {
+            let data = frame.data.len() as u64;
             match from_role {
-                Role::Agent => self.metrics.record_agent_to_viewer(bytes),
-                Role::Client => self.metrics.record_viewer_to_agent(bytes),
+                Role::Agent => self.metrics.record_agent_to_viewer(data),
+                Role::Client => self.metrics.record_viewer_to_agent(data),
             }
         }
         Attempt::Done(true)
@@ -1059,6 +1060,33 @@ mod tests {
             .unwrap();
         let replayed: Vec<u64> = attached.replay.iter().map(|f| f.seq).collect();
         assert_eq!(replayed, vec![0, 1, 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sender_waiting_on_a_replaced_peer_continues_with_its_successor() {
+        let reg = registry();
+        let key = key();
+        // The first connection stays alive and takes nothing.
+        let (agent, _agent_rx, _stuck_rx) = attach_pair(&reg, &key, 1);
+        assert!(reg.forward_now(&key, Role::Agent, agent, frame(0, "tty")));
+        let started = tokio::time::Instant::now();
+        let send = reg.forward(&key, Role::Agent, agent, frame(1, "tty"));
+        let reconnect = async {
+            tokio::task::yield_now().await;
+            let (tx, rx) = channel(16, 1024);
+            let viewer = ViewerEpochs::lease_only(0);
+            reg.attach(&key, Role::Client, viewer, 0, tx, Instant::now())
+                .unwrap();
+            rx
+        };
+        let (delivered, mut rx) = tokio::join!(send, reconnect);
+        assert!(delivered);
+        assert_eq!(started.elapsed(), Duration::ZERO, "nothing waited");
+        assert_eq!(seq(&rx.try_recv().unwrap()), 1);
+        assert!(reg
+            .metrics()
+            .render_prometheus()
+            .contains("opengeni_relay_stalled_disconnects_total 0"));
     }
 
     #[tokio::test(start_paused = true)]

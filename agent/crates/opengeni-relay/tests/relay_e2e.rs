@@ -917,6 +917,81 @@ async fn a_terminal_viewer_that_stopped_reading_does_not_hold_the_producer() {
     }
 }
 
+/// A plain TCP hop in front of `base`, as a proxy is. Its buffers hold megabytes that
+/// the relay cannot see.
+async fn hop(base: &str) -> String {
+    let target = base
+        .trim_start_matches("ws://")
+        .trim_end_matches("/stream")
+        .to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("ws://{}/stream", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut near, _) = listener.accept().await.unwrap();
+        let mut far = tokio::net::TcpStream::connect(target).await.unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+    });
+    base
+}
+
+/// With the default queue and stall limits: read the first `fast` frames at full
+/// speed, then 30 KB/s for 45 seconds, far longer than the stall timeout.
+async fn read_30_kb_per_second(other_replica: bool, through_hop: bool, fast: u64) {
+    let defaults = |c: &mut RelayConfig| {
+        c.advertise_ip = Some("127.0.0.1".parse().unwrap());
+        c.rate_burst_bytes = 1 << 30;
+        c.ring_frames = 1_024;
+        c.ring_bytes = 16 * 1024 * 1024;
+        c.splice_buffer = 256;
+        c.splice_buffer_bytes = 4 * 1024 * 1024;
+        c.stall_timeout_secs = 10;
+    };
+    let (base, _shutdown, metrics) = start_relay(defaults).await;
+    let (edge, _edge_shutdown, _) = start_relay(defaults).await;
+    let producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+        .await
+        .unwrap();
+    let route = producer.channel().relay_route.clone();
+    let mut viewer_base = if other_replica { edge } else { base };
+    if through_hop {
+        viewer_base = hop(&viewer_base).await;
+    }
+    let (mut viewer, ack) = Viewer::connect_routed(&viewer_base, PTY_PORT, 0, 0, route.as_deref())
+        .await
+        .unwrap();
+    assert!(ack.accepted);
+    let bulk = produce_bulk(producer);
+    for seq in 0..fast {
+        assert_eq!(viewer.recv_frame().await.unwrap().seq, seq);
+    }
+    let started = tokio::time::Instant::now();
+    let mut pace = tokio::time::interval(Duration::from_micros(8_192 * 1_000_000 / 30_000));
+    let mut next = fast;
+    while started.elapsed() < Duration::from_secs(45) {
+        pace.tick().await;
+        let frame = viewer.recv_frame().await.expect("still connected");
+        assert_eq!(frame.seq, next);
+        next += 1;
+    }
+    assert!(!bulk.is_finished(), "the producer waits for the viewer");
+    assert!(metrics
+        .render_prometheus()
+        .contains("opengeni_relay_stalled_disconnects_total 0"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slowly_reading_terminal_viewer_stays_connected() {
+    tokio::join!(
+        read_30_kb_per_second(false, false, 0),
+        read_30_kb_per_second(false, false, 1_000),
+        read_30_kb_per_second(false, true, 0),
+        read_30_kb_per_second(false, true, 1_000),
+        read_30_kb_per_second(true, false, 0),
+        read_30_kb_per_second(true, true, 0),
+        read_30_kb_per_second(true, true, 1_000),
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_over_the_size_limit_ends_the_connection() {
     use tokio_tungstenite::tungstenite::protocol::frame::{

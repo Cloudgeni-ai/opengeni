@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use opengeni_agent_stream::codec::RelayMessage;
+use prost::Message as _;
 use tokio::sync::{watch, Notify};
 
 #[derive(Default)]
@@ -37,7 +38,8 @@ struct Shared {
     ready: Notify,
     /// Tells the owning connection to end now, delivering nothing further.
     abort: Notify,
-    /// Bumped each time the connection takes a message (while `queue` is locked).
+    /// Bumped each time the connection takes a message (while `queue` is locked), when
+    /// its peer shows that it reads, and when either half is dropped.
     taken: watch::Sender<u64>,
 }
 
@@ -47,13 +49,14 @@ impl Shared {
     }
 }
 
-/// Observes one connection taking messages. Obtained under the queue lock, so a
+/// Observes one connection taking messages or ending. Obtained under the queue lock, so a
 /// message taken right after a refused push is never missed.
 #[derive(Debug)]
 pub struct Progress(watch::Receiver<u64>);
 
 impl Progress {
-    /// Resolves when the connection has taken another message or has gone away.
+    /// Resolves when the connection has taken another message, its peer has read
+    /// earlier ones, or it was replaced, detached or has gone away.
     pub async fn next(&mut self) {
         let _ = self.0.changed().await;
     }
@@ -75,10 +78,20 @@ pub struct Outbox(Arc<Shared>);
 /// The receiving half, drained by the connection onto its socket.
 pub struct OutboxReceiver(Arc<Shared>);
 
+/// Reports that the connection's peer is taking data, from outside its receiver.
+pub struct Reporter(Arc<Shared>);
+
+impl Reporter {
+    /// The peer read something the connection wrote earlier.
+    pub fn progressed(&self) {
+        self.0.taken.send_modify(|taken| *taken += 1);
+    }
+}
+
 /// Ends the connection that owns an [`OutboxReceiver`].
 pub struct Abort(Arc<Shared>);
 
-/// A queue holding at most `max_messages` messages and `max_bytes` of data.
+/// A queue holding at most `max_messages` messages and `max_bytes` of them, encoded.
 #[must_use]
 pub fn channel(max_messages: usize, max_bytes: usize) -> (Outbox, OutboxReceiver) {
     let shared = Arc::new(Shared {
@@ -92,10 +105,16 @@ pub fn channel(max_messages: usize, max_bytes: usize) -> (Outbox, OutboxReceiver
     (Outbox(shared.clone()), OutboxReceiver(shared))
 }
 
-fn data_len(message: &RelayMessage) -> usize {
+/// The encoded size of a message, whatever its kind: what the queue and the byte
+/// rate count.
+#[must_use]
+pub fn message_len(message: &RelayMessage) -> usize {
     match message {
-        RelayMessage::Frame(frame) => frame.data.len(),
-        _ => 0,
+        RelayMessage::Open(m) => m.encoded_len(),
+        RelayMessage::OpenAck(m) => m.encoded_len(),
+        RelayMessage::Frame(m) => m.encoded_len(),
+        RelayMessage::Close(m) => m.encoded_len(),
+        RelayMessage::DesktopInput(m) => m.encoded_len(),
     }
 }
 
@@ -107,7 +126,7 @@ impl Outbox {
     }
 
     fn append(&self, queue: &mut Queue, message: RelayMessage) {
-        queue.bytes += data_len(&message);
+        queue.bytes += message_len(&message);
         queue.messages.push_back(message);
         self.0.ready.notify_one();
     }
@@ -120,11 +139,11 @@ impl Outbox {
         if queue.gone {
             return None;
         }
-        let len = data_len(&message);
+        let len = message_len(&message);
         let mut removed = 0;
         while !self.fits(&queue, len) {
             if let Some(old) = queue.messages.pop_front() {
-                queue.bytes -= data_len(&old);
+                queue.bytes -= message_len(&old);
                 removed += 1;
             }
         }
@@ -143,7 +162,7 @@ impl Outbox {
         if queue.gone {
             return Err(Refused::Gone);
         }
-        if !self.fits(&queue, data_len(message)) {
+        if !self.fits(&queue, message_len(message)) {
             return Err(Refused::Full(Progress(self.0.taken.subscribe())));
         }
         self.append(&mut queue, message.clone());
@@ -176,6 +195,8 @@ impl Drop for Outbox {
     fn drop(&mut self) {
         self.0.queue().ended = true;
         self.0.ready.notify_one();
+        // A sender waiting for room here looks again for the current connection.
+        self.0.taken.send_modify(|taken| *taken += 1);
     }
 }
 
@@ -198,7 +219,7 @@ impl OutboxReceiver {
 
     fn take(&self, queue: &mut Queue) -> Option<RelayMessage> {
         let message = queue.messages.pop_front()?;
-        queue.bytes -= data_len(&message);
+        queue.bytes -= message_len(&message);
         self.progressed();
         Some(message)
     }
@@ -207,6 +228,12 @@ impl OutboxReceiver {
     /// replay), so a sender waiting for room sees a working connection.
     pub fn progressed(&self) {
         self.0.taken.send_modify(|taken| *taken += 1);
+    }
+
+    /// A handle that reports progress while this receiver is being drained.
+    #[must_use]
+    pub fn reporter(&self) -> Reporter {
+        Reporter(self.0.clone())
     }
 
     /// A future resolving when the connection must end now.
@@ -286,6 +313,60 @@ mod tests {
         drop(tx);
         assert!(matches!(rx.recv().await, Some(RelayMessage::Frame(f)) if f.seq == 1));
         assert!(rx.recv().await.is_none());
+    }
+
+    #[test]
+    fn taking_messages_makes_room_again() {
+        let (tx, mut rx) = channel(100, 100);
+        for seq in 0..50 {
+            tx.push_lossless(&frame(seq, 60)).unwrap();
+            assert!(matches!(
+                tx.push_lossless(&frame(seq, 60)),
+                Err(Refused::Full(_))
+            ));
+            assert_eq!(drain(&mut rx), vec![seq]);
+        }
+        // Several small messages fit together again, not only one at a time.
+        tx.push_lossless(&frame(50, 20)).unwrap();
+        tx.push_lossless(&frame(51, 20)).unwrap();
+        assert_eq!(tx.push_latest(frame(52, 80)), Some(2));
+        assert_eq!(tx.push_latest(frame(53, 1)), Some(0));
+        assert_eq!(drain(&mut rx), vec![52, 53]);
+    }
+
+    #[test]
+    fn every_message_kind_counts_its_encoded_size() {
+        let text = "x".repeat(1_000);
+        let messages = [
+            RelayMessage::Open(v1::StreamOpen {
+                token: text.clone(),
+                ..Default::default()
+            }),
+            RelayMessage::OpenAck(v1::StreamOpenAck {
+                relay_route: Some(text.clone()),
+                ..Default::default()
+            }),
+            frame(0, 1_000),
+            RelayMessage::Close(v1::StreamClose {
+                channel_id: text.clone(),
+                ..Default::default()
+            }),
+            RelayMessage::DesktopInput(v1::DesktopInput {
+                channel_id: text,
+                ..Default::default()
+            }),
+        ];
+        for message in messages {
+            // The wire form adds one tag byte.
+            assert_eq!(message_len(&message), message.encode().len() - 1);
+            let (tx, _rx) = channel(100, 1_500);
+            tx.push_lossless(&message).unwrap();
+            assert!(
+                matches!(tx.push_lossless(&message), Err(Refused::Full(_))),
+                "{:?} counts toward the byte bound",
+                message.tag()
+            );
+        }
     }
 
     #[tokio::test]
