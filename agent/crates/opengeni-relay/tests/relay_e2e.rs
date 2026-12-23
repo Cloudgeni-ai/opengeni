@@ -921,9 +921,16 @@ fn unmetered(config: &mut RelayConfig) {
 const BULK_FRAMES: u64 = 4_000;
 
 /// Produce 32 MB of terminal output as fast as the relay takes it.
-fn produce_bulk(mut producer: RelayChannel) -> tokio::task::JoinHandle<RelayChannel> {
+fn produce_bulk(producer: RelayChannel) -> tokio::task::JoinHandle<RelayChannel> {
+    produce_frames(producer, BULK_FRAMES)
+}
+
+fn produce_frames(
+    mut producer: RelayChannel,
+    frames: u64,
+) -> tokio::task::JoinHandle<RelayChannel> {
     tokio::spawn(async move {
-        for _ in 0..BULK_FRAMES {
+        for _ in 0..frames {
             producer.send_frame(vec![b'x'; 8_192].into()).await.unwrap();
         }
         producer
@@ -999,6 +1006,156 @@ async fn a_terminal_viewer_that_stopped_reading_does_not_hold_the_producer() {
             .unwrap();
         assert_eq!(frame.seq, expected);
     }
+}
+
+/// A plain TCP hop in front of `base`, as a proxy is. Its buffers hold megabytes that
+/// the relay cannot see.
+async fn hop(base: &str) -> String {
+    let target = base
+        .trim_start_matches("ws://")
+        .trim_end_matches("/stream")
+        .to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("ws://{}/stream", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut near, _) = listener.accept().await.unwrap();
+        let mut far = tokio::net::TcpStream::connect(target).await.unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+    });
+    base
+}
+
+/// With the default queue and stall limits: read the first `fast` frames at full
+/// speed, then 30 KB/s for 45 seconds, far longer than the stall timeout.
+async fn read_30_kb_per_second(other_replica: bool, through_hop: bool, fast: u64) {
+    let defaults = |c: &mut RelayConfig| {
+        c.advertise_ip = Some("127.0.0.1".parse().unwrap());
+        c.rate_burst_bytes = 1 << 30;
+        c.ring_frames = 1_024;
+        c.ring_bytes = 16 * 1024 * 1024;
+        c.splice_buffer = 256;
+        c.splice_buffer_bytes = 4 * 1024 * 1024;
+        c.stall_timeout_secs = 10;
+    };
+    let (base, _shutdown, metrics) = start_relay(defaults).await;
+    let (edge, _edge_shutdown, _) = start_relay(defaults).await;
+    let producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+        .await
+        .unwrap();
+    let route = producer.channel().relay_route.clone();
+    let mut viewer_base = if other_replica { edge } else { base };
+    if through_hop {
+        viewer_base = hop(&viewer_base).await;
+    }
+    let (mut viewer, ack) = Viewer::connect_routed(&viewer_base, PTY_PORT, 0, 0, route.as_deref())
+        .await
+        .unwrap();
+    assert!(ack.accepted);
+    // 128 MB: far more than every socket buffer on the way can hold, so output
+    // still waits at the end on any machine.
+    let bulk = produce_frames(producer, 16_000);
+    for seq in 0..fast {
+        assert_eq!(viewer.recv_frame().await.unwrap().seq, seq);
+    }
+    let started = tokio::time::Instant::now();
+    let mut pace = tokio::time::interval(Duration::from_micros(8_192 * 1_000_000 / 30_000));
+    let mut next = fast;
+    while started.elapsed() < Duration::from_secs(45) {
+        pace.tick().await;
+        let frame = viewer.recv_frame().await.expect("still connected");
+        assert_eq!(frame.seq, next);
+        next += 1;
+    }
+    assert!(!bulk.is_finished(), "the producer waits for the viewer");
+    assert!(metrics
+        .render_prometheus()
+        .contains("opengeni_relay_stalled_disconnects_total 0"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slowly_reading_terminal_viewer_stays_connected() {
+    tokio::join!(
+        read_30_kb_per_second(false, false, 0),
+        read_30_kb_per_second(false, false, 1_000),
+        read_30_kb_per_second(false, true, 0),
+        read_30_kb_per_second(false, true, 1_000),
+        read_30_kb_per_second(true, false, 0),
+        read_30_kb_per_second(true, true, 0),
+        read_30_kb_per_second(true, true, 1_000),
+    );
+}
+
+/// A viewer that returned to 8 MB of replayed output, while the producer has more and
+/// waits for it. The relay ends a connection without progress after three seconds.
+async fn viewer_with_a_full_replay() -> (
+    Viewer,
+    tokio::task::JoinHandle<RelayChannel>,
+    (tokio::sync::oneshot::Sender<()>, RelayMetrics),
+) {
+    let (base, shutdown, metrics) = start_relay(|c| {
+        c.rate_burst_bytes = 1 << 30;
+        c.ring_frames = 1_024;
+        c.ring_bytes = 16 * 1024 * 1024;
+        c.stall_timeout_secs = 3;
+    })
+    .await;
+    let producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+        .await
+        .unwrap();
+    let producer = produce_frames(producer, 1_024).await.unwrap();
+    // The relay has read all of it once a viewer gets the last frame.
+    let (mut first, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    while first.recv_frame().await.unwrap().seq < 1_023 {}
+    drop(first);
+    let (viewer, ack) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    assert!(ack.accepted);
+    let bulk = produce_frames(producer, 16_000);
+    (viewer, bulk, (shutdown, metrics))
+}
+
+fn assert_no_stall(bulk: &tokio::task::JoinHandle<RelayChannel>, metrics: &RelayMetrics) {
+    assert!(!bulk.is_finished(), "the producer waits for the viewer");
+    assert!(metrics
+        .render_prometheus()
+        .contains("opengeni_relay_stalled_disconnects_total 0"));
+}
+
+/// Its answers to the pings between the replayed frames show that it is reading: the
+/// socket buffers take no more for longer than the stall timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_viewer_reading_its_replay_slowly_stays_connected() {
+    let (mut viewer, bulk, (_shutdown, metrics)) = viewer_with_a_full_replay().await;
+    let started = tokio::time::Instant::now();
+    let mut pace = tokio::time::interval(Duration::from_millis(80));
+    let mut next = 0;
+    while started.elapsed() < Duration::from_secs(20) {
+        pace.tick().await;
+        let frame = viewer.recv_frame().await.expect("still connected");
+        assert_eq!(frame.seq, next);
+        next += 1;
+    }
+    assert!(next < 1_024, "still in the replay");
+    assert_no_stall(&bulk, &metrics);
+}
+
+/// Replayed output that is written counts as progress by itself, without an answer to
+/// a ping.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_viewer_taking_its_replay_without_answering_pings_stays_connected() {
+    use tokio::io::AsyncReadExt as _;
+    let (mut viewer, bulk, (_shutdown, metrics)) = viewer_with_a_full_replay().await;
+    // Read past the WebSocket client, which would answer the pings: 1 MB per second.
+    let stream = viewer.socket.get_mut();
+    let mut pace = tokio::time::interval(Duration::from_millis(50));
+    let mut chunk = vec![0; 50_000];
+    for _ in 0..140 {
+        pace.tick().await;
+        stream
+            .read_exact(&mut chunk)
+            .await
+            .expect("still connected");
+    }
+    assert_no_stall(&bulk, &metrics);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

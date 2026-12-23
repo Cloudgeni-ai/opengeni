@@ -41,6 +41,11 @@ use crate::registry::ChannelRegistry;
 /// part of what bounds one connection.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
+/// A ping follows each this much data to a connection. The peer answers it once it has
+/// read that far, so its answers show that it is still taking data even while buffers
+/// between the relay and the peer (the system's, a proxy's) hold megabytes.
+const PING_EVERY_BYTES: usize = 32 * 1024;
+
 /// The shared server state every handler reads.
 #[derive(Clone)]
 pub struct RelayState {
@@ -488,16 +493,21 @@ pub(crate) mod conn {
             ends_at,
         };
         let aborted = peer_rx.aborted();
+        let answered = peer_rx.reporter();
         let outbound = async {
+            let mut unpinged = 0;
             for frame in replay {
-                if write_msg(ws_tx, &RelayMessage::Frame(frame)).await.is_err() {
+                if write_pinged(ws_tx, &RelayMessage::Frame(frame), &mut unpinged)
+                    .await
+                    .is_err()
+                {
                     return;
                 }
                 peer_rx.progressed();
             }
             // Ends when the registry dropped our queue (channel closed or replaced).
             while let Some(msg) = peer_rx.recv().await {
-                if write_msg(ws_tx, &msg).await.is_err() {
+                if write_pinged(ws_tx, &msg, &mut unpinged).await.is_err() {
                     return;
                 }
                 if matches!(msg, RelayMessage::Close(_)) {
@@ -516,15 +526,16 @@ pub(crate) mod conn {
             // Warn once per connection on the first unauthorized message; the rest are
             // counted in `opengeni_relay_unauthorized_drops_total` only.
             let mut warned_unauthorized = false;
-            while handle_inbound(
-                ws_rx.next().await,
-                &mut sender,
-                query,
-                state,
-                &mut warned_unauthorized,
-            )
-            .await
-            {}
+            loop {
+                let item = ws_rx.next().await;
+                if matches!(item, Some(Ok(WsMessage::Pong(_)))) {
+                    answered.progressed();
+                } else if !handle_inbound(item, &mut sender, query, state, &mut warned_unauthorized)
+                    .await
+                {
+                    return;
+                }
+            }
         };
         tokio::select! {
             () = outbound => {}
@@ -970,6 +981,12 @@ pub(crate) mod conn {
                             break;
                         }
                     }
+                    // The peer's answers tell the owner that it is still reading.
+                    WsMessage::Pong(payload) => {
+                        if peer_tx.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
                     WsMessage::Close(_) => break,
                     _ => {}
                 }
@@ -980,6 +997,11 @@ pub(crate) mod conn {
                 match message {
                     Message::Binary(bytes) => {
                         if ws_tx.send(WsMessage::Binary(bytes)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Message::Ping(payload) => {
+                        if ws_tx.send(WsMessage::Ping(payload)).await.is_err() {
                             break;
                         }
                     }
@@ -1002,6 +1024,24 @@ pub(crate) mod conn {
     ) -> Result<(), ()> {
         ws_tx
             .send(WsMessage::Binary(msg.encode()))
+            .await
+            .map_err(|_| ())
+    }
+
+    /// [`write_msg`], followed by a ping after each [`PING_EVERY_BYTES`](super::PING_EVERY_BYTES).
+    async fn write_pinged(
+        ws_tx: &mut futures_util::stream::SplitSink<WebSocket, WsMessage>,
+        msg: &RelayMessage,
+        unpinged: &mut usize,
+    ) -> Result<(), ()> {
+        write_msg(ws_tx, msg).await?;
+        *unpinged += outbox::message_len(msg);
+        if *unpinged < super::PING_EVERY_BYTES {
+            return Ok(());
+        }
+        *unpinged = 0;
+        ws_tx
+            .send(WsMessage::Ping(Vec::new()))
             .await
             .map_err(|_| ())
     }

@@ -5869,7 +5869,10 @@ a picture stream drops its oldest waiting frames and keeps the newest; terminal
 output and all input are never dropped, and the relay stops reading from the
 sender until there is room. A connection that takes nothing for the stall timeout
 (10 seconds) while terminal data or input waits is disconnected, so its sender
-continues, and resumes from the replay buffer when it reconnects. A missing token secret makes the relay reject
+continues, and resumes from the replay buffer when it reconnects. A slow connection
+that keeps reading stays connected: the relay sends it regular WebSocket pings, and
+each answer counts as taking data. A proxy in front of the relay must pass pings and
+their answers through, or answer them itself. A missing token secret makes the relay reject
 every connection (fail-closed).
 
 ### Agent binary distribution
