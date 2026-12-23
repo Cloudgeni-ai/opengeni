@@ -185,7 +185,9 @@ same rule. Every document that existed before audiences stays shared with the
 workspace and has no owner, so nobody can limit it.
 
 An Only me one opens only for its owner: the owner themselves, or an agent
-turn acting for them or running in their own Only me chat. Colleagues,
+turn acting for them or running in their own Only me chat, while they have
+[access to the workspace](agent-session-authority.md#when-the-person-a-turn-works-for-has-left).
+Colleagues,
 workspace administrators, keys and services cannot read, edit, export or open
 a live session on it, and the artifact library does not list it for them.
 This is decided once, in `opengeni_private.authorize_editable_artifact_actor`,

@@ -4,8 +4,9 @@ import {
   type TurnInitiator,
   type TurnInitiatorContext,
 } from "@opengeni/contracts";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Database } from "./database";
+import { type PrivateSubjectId, privateSubjectFromRow, privateSubjectSql } from "./private-subject";
 import type { SessionCommandActor } from "./session-control/types";
 import * as schema from "./schema";
 
@@ -19,6 +20,8 @@ export type FrozenTurnInitiator = {
   context: TurnInitiatorContext;
   /** Exact causal human frozen only after the caller/attempt authority is validated. */
   initiatingHumanSubjectId?: string | null;
+  /** For an agent attempt read with `privateSubject`: whose Only me things it may read. */
+  privateSubject?: PrivateSubjectId | null;
 };
 
 /** The scheduler label is frozen authority proof shared with migrations 0275/0414,
@@ -208,6 +211,7 @@ export async function frozenInitiatorForCommandActor(
   workspaceId: string,
   actor: SessionCommandActor,
   subjectLabel?: string,
+  read: { privateSubject?: true } = {},
 ): Promise<FrozenTurnInitiator> {
   if (actor.type === "service") {
     return {
@@ -240,6 +244,17 @@ export async function frozenInitiatorForCommandActor(
       initiatingHumanSubjectId: schema.sessionTurns.initiatingHumanSubjectId,
       metadata: schema.sessionTurns.metadata,
       sessionMetadata: schema.sessions.metadata,
+      ...(read.privateSubject
+        ? {
+            privateSubject: sql<string | null>`${privateSubjectSql({
+              accountId: sql`${schema.sessionTurns.accountId}`,
+              workspaceId,
+              subjectId: sql`coalesce(${schema.sessionTurns.initiatingHumanSubjectId},
+                case when ${schema.sessionTurns.initiatorKind} = 'subject'
+                  then ${schema.sessionTurns.initiatorSubjectId} end)`,
+            })}`,
+          }
+        : {}),
     })
     .from(schema.sessionTurns)
     .innerJoin(
@@ -294,5 +309,6 @@ export async function frozenInitiatorForCommandActor(
     initiatingHumanSubjectId:
       turn.initiatingHumanSubjectId ??
       (turn.initiatorKind === "subject" ? turn.initiatorSubjectId : null),
+    ...(read.privateSubject ? { privateSubject: privateSubjectFromRow(turn.privateSubject) } : {}),
   };
 }

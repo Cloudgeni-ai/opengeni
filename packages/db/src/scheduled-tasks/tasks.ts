@@ -23,6 +23,7 @@ import { canonicalSecretPermissions } from "../canonical-secret-permissions";
 import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
 import { wakeScheduledTaskEventSubscriptions } from "../event-triggers/subscriptions";
 import { cloneExternalLinkTaskAuthority } from "../external-link-work";
+import type { PrivateSubjectId } from "../private-subject";
 import { enqueueScheduledTaskScheduleReconciliation } from "../scheduled-task-lifecycle";
 import {
   type AgentSessionCreationActor,
@@ -698,7 +699,7 @@ export async function listScheduledTasks(
    * schedule. Given: shared schedules plus this person's own Only me ones;
    * null reads shared schedules only.
    */
-  viewerSubjectId?: string | null,
+  viewerSubjectId?: PrivateSubjectId | null,
   /**
    * Only automations whose runs are chats with this agent, or one of these
    * (`agentConfig.agentId`). `activeFirst` lists active ones before paused

@@ -5,6 +5,7 @@ export {
   type ScheduledTaskCreatorPolicy,
   scheduledTaskMutationOwnerMatches,
   scheduledTaskViewerSubject,
+  type AudienceSubjects,
   meetingSummarySessionScope,
   requireScheduledTaskIncidentAuthorityInTransaction,
   getScheduledTaskXaiProviderAccountAuthoritySnapshot,

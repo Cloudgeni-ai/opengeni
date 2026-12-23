@@ -275,7 +275,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     const viewer = await siteViewerForGrant(deps.db, grant);
     return {
       workspaceId: grant.workspaceId,
-      subjectId: viewer.subjectId ?? grant.subjectId,
+      subjectId: viewer.privateSubject ?? grant.subjectId,
       only: summary?.recordingId ?? null,
     };
   }

@@ -268,10 +268,13 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
       throw new HTTPException(403, { message: "An app page cannot read sidebar badges" });
     if (outsideAgentReach(grant)) return context.json(AppBadgesResponse.parse({ badges: [] }));
     const viewer = await siteViewerForGrant(deps.db, grant);
-    if (!viewer.subjectId) return context.json(AppBadgesResponse.parse({ badges: [] }));
+    if (!viewer.privateSubject) return context.json(AppBadgesResponse.parse({ badges: [] }));
     return context.json(
       AppBadgesResponse.parse({
-        badges: await listAppBadges(deps.db, { workspaceId, subjectId: viewer.subjectId }),
+        badges: await listAppBadges(deps.db, {
+          workspaceId,
+          subjectId: viewer.privateSubject,
+        }),
       }),
     );
   });

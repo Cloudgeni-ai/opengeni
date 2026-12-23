@@ -1,3 +1,4 @@
+import { ownPrivateSubject } from "../src/private-subject";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -569,7 +570,7 @@ test("the artifact catalog lists the workspace's artifacts and the viewer's own 
         {
           query: { status: "active", sort: "recent", limit: 50 } as never,
           kinds: ["document"],
-          siteViewer: { subjectId },
+          siteViewer: { privateSubject: subjectId === null ? null : ownPrivateSubject(subjectId) },
           snapshotAt: new Date(Date.now() + 60_000).toISOString(),
           limit: 50,
         },

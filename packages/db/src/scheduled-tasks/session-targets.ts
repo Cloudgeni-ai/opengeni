@@ -2,6 +2,7 @@ import type { EventSourceKind, SessionAutomationWaitSummary } from "@opengeni/co
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withWorkspaceRls } from "../database";
+import type { PrivateSubjectId } from "../private-subject";
 import { anyOf } from "../sql-arrays";
 
 export class ScheduledTaskTargetConflictError extends Error {
@@ -260,7 +261,7 @@ function mergedWaitEventTypes(left: readonly string[], right: readonly string[])
 function automationWaitSummaries(
   rows: readonly AutomationWaitRow[],
   now: Date,
-  viewerSubjectId: string | null | undefined,
+  viewerSubjectId: PrivateSubjectId | null | undefined,
 ): Map<string, SessionAutomationWaitSummary> {
   const visible = (visibility: string | null, owner: string | null, shared: string) =>
     viewerSubjectId === undefined ||
@@ -343,7 +344,7 @@ export async function sessionScheduleTargets(
      * Only me automation or a private source targets these sessions; null
      * then describes shared ones, a subject also their own.
      */
-    viewer?: () => Promise<string | null>;
+    viewer?: () => Promise<PrivateSubjectId | null>;
   } = {},
 ): Promise<SessionScheduleTargets> {
   const now = options.now ?? new Date();

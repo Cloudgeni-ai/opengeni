@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { ownPrivateSubject } from "@opengeni/db";
 import {
   agentEditableBy,
   agentManageableBy,
@@ -10,10 +11,14 @@ import {
 // can edit" set to everyone, so may anyone in its workspace who can start
 // chats. Who can use or edit it, and deleting it, stay with creator and admins.
 
-const creator: AgentViewer = { subjectId: "user:alice", admin: false, contributor: true };
-const member: AgentViewer = { subjectId: "user:bob", admin: false, contributor: true };
-const reader: AgentViewer = { subjectId: "user:carol", admin: false, contributor: false };
-const admin: AgentViewer = { subjectId: "user:admin", admin: true, contributor: true };
+const person = (subjectId: string) => ({
+  subjectId,
+  privateSubject: ownPrivateSubject(subjectId),
+});
+const creator: AgentViewer = { ...person("user:alice"), admin: false, contributor: true };
+const member: AgentViewer = { ...person("user:bob"), admin: false, contributor: true };
+const reader: AgentViewer = { ...person("user:carol"), admin: false, contributor: false };
+const admin: AgentViewer = { ...person("user:admin"), admin: true, contributor: true };
 
 function agent(
   editAccess: "creator_and_admins" | "everyone",

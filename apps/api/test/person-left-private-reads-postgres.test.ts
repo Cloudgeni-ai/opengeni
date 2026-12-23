@@ -3,7 +3,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { signDelegatedAccessToken, type AccessGrant, type Permission } from "@opengeni/contracts";
-import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
+import {
+  resolveNewArtifactAudience,
+  siteViewerForGrant,
+  type ApiRouteDeps,
+  type SessionWorkflowClient,
+} from "@opengeni/core";
 import {
   acceptSessionFileAttachments,
   addSessionSystemUpdate,
@@ -13,16 +18,22 @@ import {
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   completeFileUpload,
+  createAgent,
   createDb,
+  createEventSource,
   createFileUpload,
+  createScheduledTask,
   createSession,
+  createWorkspaceArtifact,
   getFile,
   getGeneratedImageArtifact,
   getGeneratedImageArtifacts,
   getGeneratedVideoArtifact,
+  getSessionAgentMemoryState,
   initializeSessionStartAtomically,
   saveKnowledgeEntry,
   savePersonalInstructions,
+  setScheduledTaskEvents,
   updateOrganizationMember,
   withSessionRlsActorContext,
   type DbClient,
@@ -37,8 +48,10 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { withAccessGrantSessionRlsContext } from "../src/access-grant-rls";
+import { resolveDelegationAgent } from "../src/agent-delegation";
 import { createApp } from "../src/app";
 import { registerKnowledgeEntryTools } from "../src/mcp/knowledge-entries";
+import { buildOpenGeniMcpServer } from "../src/mcp/server";
 
 // What an agent's own requests may read once the person its chat learns for has
 // lost access to the workspace. Real PostgreSQL under the restricted runtime
@@ -55,6 +68,11 @@ const PERMISSIONS: Permission[] = [
   "sessions:control",
   "files:read",
   "files:upload",
+  "sessions:create",
+  "scheduled_tasks:manage",
+  "scheduled_tasks:run",
+  "artifacts:read",
+  "artifacts:publish",
 ];
 let shared: RestrictedRuntimeTestDatabase;
 let client: DbClient;
@@ -77,6 +95,7 @@ const settings = testSettings({
   environmentsEncryptionKey: Buffer.alloc(32, 41).toString("base64"),
   sandboxBackend: "none",
   mcpServers: [],
+  eventTriggersEnabled: true,
 });
 
 const objectStorage = {
@@ -115,6 +134,11 @@ async function fixture(learnsFor: "the person" | "the workspace") {
   });
   const bootstrap = access.workspaceGrants[0]!;
   const scope = { accountId: bootstrap.accountId, workspaceId: bootstrap.workspaceId! };
+  const addToWorkspace = async (subjectId: string, role: "owner" | "member") =>
+    await shared.admin`insert into workspace_memberships
+        (account_id, workspace_id, subject_id, role, permissions)
+      values (${scope.accountId}, ${scope.workspaceId}, ${subjectId}, ${role},
+        '["sessions:read","sessions:control"]'::jsonb)`;
   const join = async (role: "owner" | "member") => {
     const subjectId = `user:${crypto.randomUUID()}`;
     const [personal] = await shared.admin`insert into workspaces
@@ -125,10 +149,7 @@ async function fixture(learnsFor: "the person" | "the workspace") {
         (account_id, subject_id, role, status, personal_workspace_id, authorization_revision)
       values (${scope.accountId}, ${subjectId}, ${role}, 'active', ${personal!.id}, 1)
       returning id`;
-    await shared.admin`insert into workspace_memberships
-        (account_id, workspace_id, subject_id, role, permissions)
-      values (${scope.accountId}, ${scope.workspaceId}, ${subjectId}, ${role},
-        '["sessions:read","sessions:control"]'::jsonb)`;
+    await addToWorkspace(subjectId, role);
     return { subjectId, membershipId: String(membership!.id) };
   };
   const colleague = await join("owner");
@@ -343,6 +364,7 @@ async function fixture(learnsFor: "the person" | "the workspace") {
     ...scope,
     sessionId,
     person,
+    colleague,
     files,
     skills,
     privateFact,
@@ -350,6 +372,18 @@ async function fixture(learnsFor: "the person" | "the workspace") {
     next,
     agent: await agentOf({ ...scope, sessionId, ...theirs }),
     leave: async (kind: "suspend" | "offboard") => await next(kind, "person"),
+    /** Back in the organization, and added to the workspace again. */
+    comeBack: async () => {
+      const operationId = crypto.randomUUID();
+      await updateOrganizationMember(client.db, {
+        organizationId: scope.accountId,
+        actorSubjectId: colleague.subjectId,
+        operationId,
+        membershipId: person.membershipId,
+        transition: { kind: "reactivate", expectedAuthorizationRevision: 2, operationId },
+      });
+      await addToWorkspace(person.subjectId, "member");
+    },
   };
 }
 
@@ -384,11 +418,12 @@ async function agentOf(input: {
     principalKind: "agent_attempt",
     metadata: claims,
   };
+  const workflowClient = {} as SessionWorkflowClient;
   const app = createApp({
     settings,
     db: client.db,
     bus: new MemoryEventBus(),
-    workflowClient: {} as SessionWorkflowClient,
+    workflowClient,
     objectStorage,
   } as never);
   const authorization = `Bearer ${await signDelegatedAccessToken(SECRET, {
@@ -401,27 +436,52 @@ async function agentOf(input: {
     exp: Math.floor(Date.now() / 1000) + 3_600,
   })}`;
   const deps = { db: client.db, settings } as unknown as ApiRouteDeps;
+  /** One tool call to a server built inside the request context the MCP route installs. */
+  const callOn = async (
+    build: () => Pick<McpServer, "connect">,
+    name: string,
+    args: Record<string, unknown>,
+  ) =>
+    await withAccessGrantSessionRlsContext(deps, grant, async () => {
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const mcp = new Client({ name: "person-left", version: "1" });
+      await build().connect(serverTransport);
+      await mcp.connect(clientTransport);
+      try {
+        const result = await mcp.callTool({ name, arguments: args });
+        const text = (result.content as Array<{ text?: string }>)[0]?.text ?? "";
+        return { isError: Boolean(result.isError), text };
+      } finally {
+        await mcp.close();
+      }
+    });
   return {
+    grant,
     /** What any first-party tool sees, in the request context the MCP route installs. */
     within: async <T>(read: () => Promise<T>) =>
       await withAccessGrantSessionRlsContext(deps, grant, read),
-    /** One tool call inside the request context the MCP route installs. */
+    /** One knowledge tool call. */
     call: async (name: string, args: Record<string, unknown>) =>
-      await withAccessGrantSessionRlsContext(deps, grant, async () => {
-        const server = new McpServer({ name: "person-left", version: "1" });
-        registerKnowledgeEntryTools(server, deps, grant, sessionId);
-        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-        const mcp = new Client({ name: "person-left", version: "1" });
-        await server.connect(serverTransport);
-        await mcp.connect(clientTransport);
-        try {
-          const result = await mcp.callTool({ name, arguments: args });
-          const text = (result.content as Array<{ text?: string }>)[0]?.text ?? "";
-          return { isError: Boolean(result.isError), text };
-        } finally {
-          await mcp.close();
-        }
-      }),
+      await callOn(
+        () => {
+          const server = new McpServer({ name: "person-left", version: "1" });
+          registerKnowledgeEntryTools(server, deps, grant, sessionId);
+          return server;
+        },
+        name,
+        args,
+      ),
+    /** One call to a tool of the whole first-party server. */
+    tool: async (name: string, args: Record<string, unknown>) =>
+      await callOn(
+        () =>
+          buildOpenGeniMcpServer(
+            { ...deps, bus: new MemoryEventBus(), workflowClient, objectStorage } as ApiRouteDeps,
+            { ...grant, metadata: { ...claims, firstPartyMcpTools: [name] } },
+          ),
+        name,
+        args,
+      ),
     /** One HTTP request through the whole API. */
     request: async (path: string, body?: unknown) => {
       const response = await app.request(`http://x/v1/workspaces/${workspaceId}${path}`, {
@@ -701,4 +761,226 @@ test("their personal Skills are gone from every read of saved preferences", asyn
     detail: gone,
     content: gone,
   });
+});
+
+/**
+ * Two of everything with an audience: the person's Only me one and a shared
+ * one. The shared schedule is a colleague's: the person's own are paused once
+ * they leave.
+ */
+async function withAudiences(f: Fixture) {
+  const scope = { accountId: f.accountId, workspaceId: f.workspaceId };
+  const owner = f.person.subjectId;
+  const make = async (name: string, isPrivate: boolean) => {
+    const scheduler = isPrivate ? owner : f.colleague.subjectId;
+    const { source } = await createEventSource(client.db, {
+      ...scope,
+      createdBySubjectId: scheduler,
+      kind: "webhook",
+      adapter: "standard",
+      name: `${name}_SOURCE`,
+      ownerSubjectId: scheduler,
+      visibility: isPrivate ? "private" : "workspace",
+      secretEncrypted: "encrypted-secret",
+    });
+    const { agent } = await createAgent(client.db, scope, {
+      visibility: isPrivate ? "private" : "workspace",
+      ownerSubjectId: isPrivate ? owner : null,
+      name: `${name}_AGENT`,
+      description: "",
+      avatar: null,
+      instructions: `${name}_AGENT_INSTRUCTIONS`,
+      firstMessage: "",
+      memoryEnabled: false,
+      origin: "bot_template",
+      sourceSessionId: null,
+      createdBySubjectId: owner,
+      maxPerWorkspace: 500,
+    });
+    const task = await createScheduledTask(client.db, {
+      ...scope,
+      name: `${name}_TASK`,
+      status: "active",
+      schedule: { type: "manual" },
+      temporalScheduleId: crypto.randomUUID(),
+      runMode: "existing_session",
+      overlapPolicy: "skip",
+      targetSessionId: f.sessionId,
+      agentConfig: { prompt: `${name}_PROMPT`, resources: [], tools: [], metadata: {} },
+      createdBy: { kind: "subject", subjectId: scheduler },
+      visibility: isPrivate ? "user_private" : "workspace_shared",
+      metadata: {},
+    });
+    await setScheduledTaskEvents(client.db, {
+      ...scope,
+      taskId: task.id,
+      triggers: [
+        { sourceId: source.id, eventTypes: ["*"], conditions: [], includeOwnEvents: false },
+      ],
+    });
+    const siteId = crypto.randomUUID();
+    await createWorkspaceArtifact(client.db, {
+      ...scope,
+      artifactId: siteId,
+      slug: `site-${siteId}`,
+      title: `${name}_SITE`,
+      description: null,
+      visibility: isPrivate ? "user_private" : "workspace_shared",
+      ownerSubjectId: owner,
+      actorSubjectId: owner,
+      operationKey: crypto.randomUUID(),
+      contentKey: `sites/${siteId}`,
+      contentSha256: "1".repeat(64),
+      sizeBytes: 5,
+      sourceKey: null,
+      sourceSha256: null,
+      sourceSizeBytes: null,
+      sourceSessionId: null,
+      sourceTurnId: null,
+      sourceAttemptId: null,
+      sourceExecutionGeneration: null,
+      persistContent: async () => {},
+    } as never);
+    return { sourceId: source.id, agentId: agent.id, taskId: task.id, siteId };
+  };
+  const theirs = await make("PRIVATE", true);
+  const open = await make("SHARED", false);
+  /** Every read that names or opens one of them, and whether the agent got it. */
+  const read = async (agent: Agent) => {
+    const seen: Record<string, string> = {};
+    const note = (at: string, text: string) => {
+      seen[at] = ["PRIVATE", "SHARED"].filter((name) => text.includes(`${name}_`)).join("+");
+    };
+    for (const path of [
+      "/scheduled-tasks",
+      "/agents",
+      "/bot-templates",
+      "/event-sources",
+      "/published-artifacts",
+      "/artifact-catalog?kind=site",
+      `/sessions/${f.sessionId}`,
+    ]) {
+      const { status, text } = await agent.request(path);
+      expect([path, status, status === 200 ? "" : text]).toEqual([path, 200, ""]);
+      note(path, text);
+    }
+    for (const things of [theirs, open]) {
+      const whose = things === theirs ? "private" : "shared";
+      for (const [what, path] of [
+        ["schedule", `/scheduled-tasks/${things.taskId}`],
+        ["schedule runs", `/scheduled-tasks/${things.taskId}/runs`],
+        ["agent", `/agents/${things.agentId}`],
+        ["agent revisions", `/agents/${things.agentId}/revisions`],
+        ["event source", `/event-sources/${things.sourceId}`],
+        ["Site", `/published-artifacts/${things.siteId}`],
+      ] as const) {
+        seen[`${whose} ${what}`] = String((await agent.request(path)).status);
+      }
+      const task = await agent.tool("scheduled_tasks_get", { id: things.taskId, promptOffset: 0 });
+      seen[`${whose} prompt`] = String(task.text.includes("_PROMPT"));
+      const source = await agent.tool("event_sources_list", { sourceId: things.sourceId });
+      seen[`${whose} event types`] = String(!source.isError);
+    }
+    note("scheduled_tasks_list", (await agent.tool("scheduled_tasks_list", {})).text);
+    const sources = JSON.parse((await agent.tool("event_sources_list", {})).text);
+    note("event_sources_list", JSON.stringify(sources));
+    // Sources of their own that need no setup, such as This workspace.
+    seen["private sources to add"] = String(sources.readyToAdd.length > 0);
+    return seen;
+  };
+  return { theirs, open, read };
+}
+
+test.each(["suspend", "offboard"] as const)(
+  "after %s, their Only me schedules, agents, event sources and Sites are closed, the shared ones not",
+  async (kind) => {
+    const f = await fixture("the workspace");
+    const things = await withAudiences(f);
+    const before = await things.read(f.agent);
+    expect(new Set(Object.values(before))).toEqual(new Set(["PRIVATE+SHARED", "200", "true"]));
+
+    const agent = await f.leave(kind);
+    const after = await things.read(agent);
+    const expected = Object.fromEntries(
+      Object.entries(before).map(([at, value]) => [
+        at,
+        value === "PRIVATE+SHARED"
+          ? "SHARED"
+          : at.startsWith("private")
+            ? value === "true"
+              ? "false"
+              : "404"
+            : value,
+      ]),
+    );
+    expect(after).toEqual(expected);
+    if (kind === "suspend") {
+      await f.comeBack();
+      // Their own schedules were paused when they left, so the chat waits for none of them.
+      expect(await things.read(agent)).toEqual({
+        ...before,
+        [`/sessions/${f.sessionId}`]: "SHARED",
+      });
+    }
+  },
+);
+
+/** The chat becomes the person's own Only me chat. */
+const makeOnlyMe = async (f: Fixture) =>
+  await insertAlone(
+    (tx) => tx`update sessions set visibility = 'user_private',
+        owner_subject_id = ${f.person.subjectId}, owner_organization_membership_id = ${f.person.membershipId}
+      where id = ${f.sessionId}`,
+  );
+
+test("their own chat goes on without their Only me agents, and with the shared ones", async () => {
+  const f = await fixture("the person");
+  const { theirs, open } = await withAudiences(f);
+  const delegate = async (agent: Agent, name: string) =>
+    await agent.within(async () => {
+      const state = await getSessionAgentMemoryState(client.db, {
+        workspaceId: f.workspaceId,
+        sessionId: f.sessionId,
+      });
+      const found = await resolveDelegationAgent(
+        { db: client.db },
+        {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          subjectId: "worker:first-party-mcp",
+          permissions: PERMISSIONS,
+        },
+        f.workspaceId,
+        name,
+        state?.chat ?? null,
+      );
+      return found.ok ? found.agent.id : found.code;
+    });
+  await makeOnlyMe(f);
+  expect(await delegate(f.agent, "PRIVATE_AGENT")).toBe(theirs.agentId);
+  // Removed from this workspace only: the organization still lets the chat run.
+  await shared.admin`delete from workspace_memberships
+    where workspace_id = ${f.workspaceId} and subject_id = ${f.person.subjectId}`;
+  expect(await delegate(f.agent, "PRIVATE_AGENT")).toBe("agent_not_found");
+  expect(await delegate(f.agent, "SHARED_AGENT")).toBe(open.agentId);
+});
+
+test("what work that goes on makes from an Only me file of theirs stays theirs and Only me", async () => {
+  const f = await fixture("the workspace");
+  const agent = await f.leave("suspend");
+  // Made in a shared chat from an Only me file of theirs.
+  const audience = await agent.within(
+    async () =>
+      await resolveNewArtifactAudience({
+        db: client.db,
+        settings,
+        grant: agent.grant,
+        viewer: await siteViewerForGrant(client.db, agent.grant),
+        requested: undefined,
+        sourceSessionId: f.sessionId,
+        sourcePrivate: true,
+        noun: "document",
+      }),
+  );
+  expect(audience).toEqual({ visibility: "user_private", ownerSubjectId: f.person.subjectId });
 });

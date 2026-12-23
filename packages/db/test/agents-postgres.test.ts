@@ -18,6 +18,7 @@ import {
   createSession,
   deleteAgent,
   deleteAgentSlackInstall,
+  ownPrivateSubject,
   deleteSlackAgent,
   getAgent,
   getSessionAgent,
@@ -534,7 +535,7 @@ describe("agents data layer (restricted runtime role)", () => {
       (
         await listAgentChats(app.db, org.homeScope, {
           agentId: agent.id,
-          viewerSubjectId: org.owner,
+          viewerSubjectId: ownPrivateSubject(org.owner),
           filter: "everyone",
           direct,
           limit: 10,
