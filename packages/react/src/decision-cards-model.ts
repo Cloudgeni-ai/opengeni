@@ -736,6 +736,8 @@ const FLICK_SPEED = 0.55;
 
 /** Whether letting go here answers the card, and which way. */
 export function decisionCardSwipeAnswer(dx: number, speed: number): "right" | "left" | null {
+  // The phone asks on its UI thread.
+  "worklet";
   const far = Math.abs(dx) >= DECISION_CARD_SWIPE_ANSWERS;
   const flicked =
     Math.abs(dx) > FLICK_DISTANCE && Math.abs(speed) > FLICK_SPEED && speed > 0 === dx > 0;

@@ -1,6 +1,7 @@
 // One card of the deck: on top, waiting underneath, or on its way out. It
 // follows the finger sideways, says what letting go will do, and leaves the
-// way it was answered. Everything it moves is a transform on the UI thread.
+// way it was answered. The drag and all that moves with it run on the UI
+// thread, so a card never trails the finger while the app is busy.
 import {
   DECISION_CARD_SWIPE_ANSWER_SHOWN,
   DECISION_CARD_SWIPE_ANSWERS,
@@ -10,6 +11,7 @@ import {
 } from "@opengeni/react/decision-cards-model";
 import type { DecisionCard } from "@opengeni/sdk";
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -20,16 +22,17 @@ import {
 } from "react";
 import {
   AccessibilityInfo,
-  PanResponder,
   ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
   View,
 } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   Easing,
   ReduceMotion,
+  runOnJS,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
@@ -40,10 +43,15 @@ import { DecisionCardBody, DecisionCardWho, type OpenDecisionCardPicture } from 
 
 export type CardMode = "current" | "behind" | "leaving";
 
-/** Drags from the screen's edge belong to the app's own menu. */
-const SCREEN_EDGE = 24;
+/**
+ * Drags from the screen's edge belong to the app's own menu. The cards sit 12
+ * from the edge, so this much of the card's side doesn't start a swipe.
+ */
+const EDGE_ON_CARD = 12;
 /** How far a finger moves before it counts as a swipe rather than a press. */
 const SWIPE_SLOP = 10;
+/** How far it may go up or down before that; then it scrolls. */
+const SCROLL_SLOP = 12;
 /** How far a card gives when there is nothing to answer that way. */
 const RESISTANCE = 0.18;
 
@@ -61,24 +69,14 @@ function flagShown(towards: number): number {
 export const leaveDuration = (way: DecisionCardWay, calm: boolean): number =>
   calm ? 120 : way === "left" || way === "right" ? 260 : 300;
 
-/**
- * Whether a moving finger starts to swipe the card: sideways rather than
- * scrolling, and not from the screen's edge. React Native fills in `x0` only
- * once the gesture is claimed, so where it began is counted back from `moveX`.
- */
-export function startsSwipe(gesture: {
-  dx: number;
-  dy: number;
-  moveX: number;
-  numberActiveTouches: number;
-}): boolean {
-  const { dx, dy, moveX, numberActiveTouches } = gesture;
-  return (
-    numberActiveTouches === 1 &&
-    moveX - dx >= SCREEN_EDGE &&
-    Math.abs(dx) > SWIPE_SLOP &&
-    Math.abs(dx) > Math.abs(dy) * 1.2
-  );
+/** The card leaves at the speed it was let go with, in points per ms. */
+function flight(distance: number, speed: number) {
+  "worklet";
+  // A slow hand sets it in motion; a flick is already moving.
+  if (Math.abs(speed) < 0.4) return { duration: 260, easing: LEAVE };
+  // What slows down evenly covers its way at half the speed it starts with.
+  const duration = Math.min(260, Math.max(140, (2 * Math.abs(distance)) / Math.abs(speed)));
+  return { duration, easing: Easing.out(Easing.quad) };
 }
 
 /** What a swipe that way does; null when it does nothing. */
@@ -161,6 +159,12 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const shown = useSharedValue(calm && enter && mode === "current" ? 0 : 1);
   /** What it says is dimmed while it waits underneath. */
   const lit = useSharedValue(mode === "behind" ? 0.4 : 1);
+  /** 1 while it is held or leaving: it casts a shadow then. */
+  const lift = useSharedValue(0);
+  /** How far sideways a card goes to be gone. */
+  const gone = useSharedValue(away("right").x);
+  /** The finger already sent it on its way. */
+  const swiped = useRef(false);
 
   useEffect(() => {
     // The fade that replaces movement has to run with reduced motion on.
@@ -170,6 +174,11 @@ export function DecisionCardView(props: DecisionCardViewProps) {
         shown.value = withTiming(0, fade);
         return;
       }
+      if (swiped.current) {
+        swiped.current = false;
+        return;
+      }
+      lift.value = 1;
       const to = away(way);
       const timing = { duration: leaveDuration(way, false), easing: LEAVE };
       x.value = withTiming(to.x, timing);
@@ -178,8 +187,10 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       return;
     }
     const settle = { duration: 280, easing: SETTLE };
+    swiped.current = false;
     x.value = withTiming(0, settle);
     y.value = withTiming(0, settle);
+    lift.value = withTiming(0, settle);
     shown.value = withTiming(1, fade);
     scale.value = withTiming(mode === "behind" ? 0.965 : 1, { duration: 240, easing: SETTLE });
     lit.value = withTiming(mode === "behind" ? 0.4 : 1, { ...fade, duration: calm ? 120 : 200 });
@@ -187,15 +198,20 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, way]);
 
-  const moved = useAnimatedStyle(() => ({
-    opacity: shown.value,
-    transform: [
-      { translateX: x.value },
-      { translateY: y.value },
-      { rotate: `${x.value * 0.018}deg` },
-      { scale: scale.value },
-    ],
-  }));
+  const shadow = theme.scheme === "dark" ? 0.5 : 0.14;
+  const moved = useAnimatedStyle(
+    () => ({
+      opacity: shown.value,
+      shadowOpacity: lift.value * shadow,
+      transform: [
+        { translateX: x.value },
+        { translateY: y.value },
+        { rotate: `${x.value * 0.018}deg` },
+        { scale: scale.value },
+      ],
+    }),
+    [shadow],
+  );
   const dimmed = useAnimatedStyle(() => ({ opacity: lit.value }));
   const yesFlag = useAnimatedStyle(() => ({ opacity: flagShown(x.value) }));
   const noFlag = useAnimatedStyle(() => ({ opacity: flagShown(-x.value) }));
@@ -207,58 +223,95 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     };
   }, [yes === null, no === null]);
 
-  const [dragging, setDragging] = useState(false);
   const [ready, setReady] = useState(false);
   const latest = useRef(props);
   latest.current = props;
-  const responder = useMemo(() => {
-    let isReady = false;
-    /**
-     * How far the finger had gone past the slop when the swipe was claimed.
-     * React Native counts from there, and a quick finger is well on its way by
-     * then: without it the card trails behind the finger.
-     */
-    let ahead = 0;
-    const follow = (dx: number) => {
-      const side = dx > 0 ? latest.current.yes : latest.current.no;
-      x.value = side ? dx : dx * RESISTANCE;
-      const now = side !== null && Math.abs(dx) >= DECISION_CARD_SWIPE_ANSWERS;
-      if (now === isReady) return;
-      isReady = now;
-      setReady(now);
-      if (now) latest.current.onReady();
-    };
-    const back = () => {
-      isReady = false;
-      setReady(false);
-      setDragging(false);
+  const setAnswers = useCallback((now: boolean) => {
+    setReady(now);
+    if (now) latest.current.onReady();
+  }, []);
+  const answer = useCallback((to: "right" | "left", inFlight: boolean) => {
+    const side = to === "right" ? latest.current.yes : latest.current.no;
+    // Answered in the meantime, or the other way: the card takes its place again.
+    if (!side || latest.current.mode !== "current") {
       x.value = withTiming(0, { duration: 280, easing: SETTLE });
-    };
-    return PanResponder.create({
-      onMoveShouldSetPanResponderCapture: (_event, gesture) => {
-        ahead = gesture.dx - Math.sign(gesture.dx) * SWIPE_SLOP;
-        return latest.current.mode === "current" && latest.current.swipes && startsSwipe(gesture);
-      },
-      onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: () => {
-        setDragging(true);
-        follow(ahead);
-      },
-      onPanResponderMove: (_event, gesture) => follow(gesture.dx + ahead),
-      onPanResponderRelease: (_event, gesture) => {
-        const to = decisionCardSwipeAnswer(gesture.dx + ahead, gesture.vx);
-        const side = to === "right" ? latest.current.yes : to === "left" ? latest.current.no : null;
-        if (!side) return back();
-        isReady = false;
-        setDragging(false);
-        side.onAnswer();
-      },
-      onPanResponderTerminate: back,
-    });
-  }, [x]);
+      return;
+    }
+    swiped.current = inFlight;
+    side.onAnswer();
+    // The shared values never change.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     if (mode === "current") setReady(false);
   }, [mode]);
+
+  /** Where the finger came down, which way it went, and where the card was. */
+  const from = useSharedValue(0);
+  const side = useSharedValue(0);
+  const held = useSharedValue(0);
+  const answers = useSharedValue(false);
+  const live = mode === "current" && props.swipes;
+  const right = yes !== null;
+  const left = no !== null;
+  const pan = useMemo(() => {
+    const settle = () => {
+      "worklet";
+      x.value = withTiming(0, { duration: 280, easing: SETTLE });
+      lift.value = withTiming(0, { duration: 280, easing: SETTLE });
+    };
+    const offset = (absoluteX: number) => {
+      "worklet";
+      return held.value + absoluteX - from.value - side.value * SWIPE_SLOP;
+    };
+    return Gesture.Pan()
+      .enabled(live)
+      .maxPointers(1)
+      .hitSlop({ left: -EDGE_ON_CARD })
+      .activeOffsetX([-SWIPE_SLOP, SWIPE_SLOP])
+      .failOffsetY([-SCROLL_SLOP, SCROLL_SLOP])
+      .onBegin((event) => {
+        "worklet";
+        from.value = event.absoluteX;
+      })
+      .onStart((event) => {
+        "worklet";
+        // Counted from where the finger came down: a quick one is well on its
+        // way before this is a swipe, and the card would trail behind it.
+        side.value = event.absoluteX < from.value ? -1 : 1;
+        held.value = x.value;
+        lift.value = withTiming(1, { duration: 120 });
+      })
+      .onUpdate((event) => {
+        "worklet";
+        const dx = offset(event.absoluteX);
+        const leads = dx > 0 ? right : left;
+        x.value = leads ? dx : dx * RESISTANCE;
+        const now = leads && Math.abs(dx) >= DECISION_CARD_SWIPE_ANSWERS;
+        if (now === answers.value) return;
+        answers.value = now;
+        runOnJS(setAnswers)(now);
+      })
+      .onEnd((event, finished) => {
+        "worklet";
+        const speed = event.velocityX / 1000;
+        const dx = offset(event.absoluteX);
+        const to = finished ? decisionCardSwipeAnswer(dx, speed) : null;
+        const leads = to === "right" ? right : left;
+        if (answers.value) {
+          answers.value = false;
+          if (!to || !leads) runOnJS(setAnswers)(false);
+        }
+        if (!to || !leads) return settle();
+        if (!calm) {
+          const end = to === "right" ? gone.value : -gone.value;
+          x.value = withTiming(end, flight(end - x.value, speed));
+        }
+        runOnJS(answer)(to, !calm);
+      });
+    // The shared values never change.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [answer, calm, left, live, right, setAnswers]);
 
   // More text below the fold draws a line above the buttons.
   const [more, setMore] = useState(false);
@@ -269,99 +322,99 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   };
 
   const hidden = mode !== "current";
-  const lifted = dragging || mode === "leaving";
   return (
-    <Animated.View
-      {...responder.panHandlers}
-      pointerEvents={hidden ? "none" : "auto"}
-      accessibilityElementsHidden={hidden}
-      importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
-      onLayout={({ nativeEvent: { layout } }) => {
-        size.current = { width: layout.width, height: layout.height };
-      }}
-      style={[
-        StyleSheet.absoluteFill,
-        {
-          zIndex: mode === "leaving" ? 3 : mode === "current" ? 2 : 1,
-          borderRadius: 20,
-          backgroundColor: c["surface-1"],
-          shadowColor: "#000",
-          shadowOpacity: lifted ? (theme.scheme === "dark" ? 0.5 : 0.14) : 0,
-          shadowRadius: 24,
-          shadowOffset: { width: 0, height: 10 },
-        },
-        moved,
-      ]}
-    >
-      <View
-        style={{
-          flex: 1,
-          overflow: "hidden",
-          borderRadius: 20,
-          borderWidth: 1,
-          borderColor: c.border,
-          backgroundColor: c["surface-1"],
+    <GestureDetector gesture={pan}>
+      <Animated.View
+        pointerEvents={hidden ? "none" : "auto"}
+        accessibilityElementsHidden={hidden}
+        importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
+        onLayout={({ nativeEvent: { layout } }) => {
+          size.current = { width: layout.width, height: layout.height };
+          gone.value = away("right").x;
         }}
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            zIndex: mode === "leaving" ? 3 : mode === "current" ? 2 : 1,
+            borderRadius: 20,
+            backgroundColor: c["surface-1"],
+            shadowColor: "#000",
+            shadowRadius: 24,
+            shadowOffset: { width: 0, height: 10 },
+          },
+          moved,
+        ]}
       >
-        <Animated.View style={[{ flex: 1 }, dimmed]}>
-          <ScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={{
-              paddingHorizontal: 20,
-              paddingTop: 18,
-              paddingBottom: 20,
-              gap: 14,
-            }}
-            keyboardShouldPersistTaps="handled"
-            directionalLockEnabled
-            alwaysBounceVertical={false}
-            scrollEventThrottle={32}
-            onLayout={(event) => measure({ view: event.nativeEvent.layout.height })}
-            onContentSizeChange={(_width, content) => measure({ content })}
-            onScroll={(event) => measure({ offset: event.nativeEvent.contentOffset.y })}
-          >
-            <DecisionCardBody
-              card={card}
-              who={
-                <Animated.View style={who}>
-                  <DecisionCardWho card={card} />
-                </Animated.View>
-              }
-              choiceId={props.choiceId}
-              onPick={props.onPick}
-              onOpenPicture={props.onOpenPicture}
-              onPictureUrl={props.onPictureUrl}
-              titleRef={props.titleRef}
-            />
-          </ScrollView>
-          <View
-            style={{
-              paddingTop: 12,
-              paddingHorizontal: 16,
-              paddingBottom: 16,
-              borderTopWidth: 1,
-              borderTopColor: more ? c.border : "transparent",
-            }}
-          >
-            {props.footer}
-          </View>
-        </Animated.View>
-        {(["right", "left"] as const).map((side) => (
-          <Animated.View
-            key={side}
-            pointerEvents="none"
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-            style={[
-              { position: "absolute", top: 12, left: 14, right: 14 },
-              side === "right" ? yesFlag : noFlag,
-            ]}
-          >
-            <Flag side={side} swipe={side === "right" ? yes : no} ready={ready} />
+        <View
+          style={{
+            flex: 1,
+            overflow: "hidden",
+            borderRadius: 20,
+            borderWidth: 1,
+            borderColor: c.border,
+            backgroundColor: c["surface-1"],
+          }}
+        >
+          <Animated.View style={[{ flex: 1 }, dimmed]}>
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{
+                paddingHorizontal: 20,
+                paddingTop: 18,
+                paddingBottom: 20,
+                gap: 14,
+              }}
+              keyboardShouldPersistTaps="handled"
+              directionalLockEnabled
+              alwaysBounceVertical={false}
+              scrollEventThrottle={32}
+              onLayout={(event) => measure({ view: event.nativeEvent.layout.height })}
+              onContentSizeChange={(_width, content) => measure({ content })}
+              onScroll={(event) => measure({ offset: event.nativeEvent.contentOffset.y })}
+            >
+              <DecisionCardBody
+                card={card}
+                who={
+                  <Animated.View style={who}>
+                    <DecisionCardWho card={card} />
+                  </Animated.View>
+                }
+                choiceId={props.choiceId}
+                onPick={props.onPick}
+                onOpenPicture={props.onOpenPicture}
+                onPictureUrl={props.onPictureUrl}
+                titleRef={props.titleRef}
+              />
+            </ScrollView>
+            <View
+              style={{
+                paddingTop: 12,
+                paddingHorizontal: 16,
+                paddingBottom: 16,
+                borderTopWidth: 1,
+                borderTopColor: more ? c.border : "transparent",
+              }}
+            >
+              {props.footer}
+            </View>
           </Animated.View>
-        ))}
-      </View>
-    </Animated.View>
+          {(["right", "left"] as const).map((side) => (
+            <Animated.View
+              key={side}
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              style={[
+                { position: "absolute", top: 12, left: 14, right: 14 },
+                side === "right" ? yesFlag : noFlag,
+              ]}
+            >
+              <Flag side={side} swipe={side === "right" ? yes : no} ready={ready} />
+            </Animated.View>
+          ))}
+        </View>
+      </Animated.View>
+    </GestureDetector>
   );
 }
 
