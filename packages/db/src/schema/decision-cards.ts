@@ -28,10 +28,7 @@ export const decisionCards = pgTable(
     sessionId: uuid("session_id").notNull(),
     cardKey: text("card_key").notNull(),
     kind: text("kind").$type<DecisionCardKind>().notNull(),
-    state: text("state")
-      .$type<"waiting" | "answered" | "withdrawn">()
-      .notNull()
-      .default("waiting"),
+    state: text("state").$type<"waiting" | "answered" | "withdrawn">().notNull().default("waiting"),
     revision: integer("revision").notNull().default(1),
     title: text("title").notNull(),
     content: jsonb("content").$type<Record<string, unknown>>().notNull(),
