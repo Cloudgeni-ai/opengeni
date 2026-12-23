@@ -34,13 +34,6 @@ export const ADDITIONAL_ORGANIZATION_POLICY_VERSION = "additional-organization-v
  * pointing at another organization's workspace).
  */
 export const FARM_SIGNALS_POLICY_VERSION = "farm-signals-v1";
-export const FARM_SIGNAL_KINDS = [
-  "frequent_schedule",
-  "tunnel_endpoint",
-  "pool_proxy_bridge_name",
-  "foreign_opengeni_workspace",
-] as const;
-export type FarmSignalKind = (typeof FARM_SIGNAL_KINDS)[number];
 /** Detector holds listed by the network review and released by its rollback. */
 export const SIGNUP_NETWORK_HOLD_POLICY_VERSIONS = [
   SIGNUP_NETWORK_POLICY_VERSION,

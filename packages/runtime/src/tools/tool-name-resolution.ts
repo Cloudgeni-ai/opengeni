@@ -7,11 +7,8 @@ import {
   tool as agentTool,
 } from "@openai/agents";
 import { agentToolViewResolver } from "../agent-tool-view";
-import {
-  createResolveMissingFunctionTool,
-  lazyToolRuntimeForAgent,
-  restoreDirectDeferredCallArgumentTypes,
-} from "../lazy-tool-transport";
+import { createResolveMissingFunctionTool, lazyToolRuntimeForAgent } from "../lazy-tool-transport";
+import { restoreDirectDeferredCallArgumentTypes } from "../lazy-tool-transport/dispatch-history";
 import { firstPartyAliasModelToolName, isFormerMcpToolName } from "../mcp-model-tool-name";
 import { AttemptDefinitionMcpServer } from "../mcp/attempt-definition-server";
 import { PrefixedMcpServer } from "../mcp/prefixed-mcp-server";

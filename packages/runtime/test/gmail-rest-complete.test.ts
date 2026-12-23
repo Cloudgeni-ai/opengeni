@@ -1,16 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import PostalMime from "postal-mime";
-import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session";
+import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session/errors";
 import { PrefixedMcpServer, runRecoverableMcpOperation, prepareAgentTools } from "../src/index";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  GmailRestMcpServer,
-  GMAIL_REST_MCP_TOOLS,
-  gmailRestToolIsMutation,
-  type GmailRestMcpServerOptions,
-  gmailRestResultOutcome,
-} from "../src/gmail-rest-mcp";
+import { GmailRestMcpServer } from "../src/gmail-rest-mcp";
+import { GMAIL_REST_MCP_TOOLS, gmailRestToolIsMutation } from "../src/gmail-rest-mcp/tools";
+import { type GmailRestMcpServerOptions } from "../src/gmail-rest-mcp/types";
+import { gmailRestResultOutcome } from "../src/gmail-rest-mcp/errors";
 import { gmailToolRequiredScope } from "../src/gmail-rest-tools";
 
 const operationId = "12345678-1234-4123-8123-123456789abc";

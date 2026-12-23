@@ -110,7 +110,6 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/machines/personal-machine-access.ts",
   "packages/db/src/machines/sandbox-agent-links.ts",
   "packages/db/src/machines/sandboxes.ts",
-  "packages/db/src/memory/knowledge-memories.ts",
   "packages/db/src/memory/rows.ts",
   "packages/db/src/memory/workspace-memories.ts",
   "packages/db/src/organization-agents/definitions.ts",

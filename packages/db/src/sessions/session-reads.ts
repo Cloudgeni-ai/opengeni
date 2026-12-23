@@ -1,7 +1,7 @@
 import type { Session, SessionToolPolicy, ToolRef } from "@opengeni/contracts";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withWorkspaceRls, withWorkspaceSessionActivityRls } from "../database";
+import { type Database, withWorkspaceRls } from "../database";
 import { sessionMcpServerMetadataForSessions } from "./mcp-servers";
 import {
   canonicalSessionRowsFromEventCursors,
@@ -165,33 +165,6 @@ async function readSession(
   });
 }
 
-/**
- * Count sessions still attached to a live Temporal workflow: queued, running,
- * or awaiting an approval (requires_action). idle has no running execution and
- * failed/cancelled are terminal, so neither blocks a workspace delete. The
- * delete path uses this to refuse (409) while a session could still be running
- * in Temporal, since there is no clean session-terminate to call first.
- */
-export async function countActiveSessionsForWorkspace(
-  db: Database,
-  workspaceId: string,
-): Promise<number> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [{ count } = { count: 0 }] = await scopedDb
-      .select({
-        count: sql<number>`count(*)::int`,
-      })
-      .from(schema.sessions)
-      .where(
-        and(
-          eq(schema.sessions.workspaceId, workspaceId),
-          inArray(schema.sessions.status, ["queued", "running", "requires_action"]),
-        ),
-      );
-    return Number(count);
-  });
-}
-
 /** Immutable creation evidence for scheduled-session binding checks, never continuation defaults. */
 export async function getSessionCreationExecutionPolicy(
   db: Database,
@@ -222,21 +195,4 @@ export async function requireSession(
     throw new Error(`Session not found: ${sessionId}`);
   }
   return session;
-}
-
-export async function setTemporalWorkflowId(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  workflowId: string,
-): Promise<void> {
-  await withWorkspaceSessionActivityRls(db, workspaceId, async (scopedDb) => {
-    await scopedDb
-      .update(schema.sessions)
-      .set({
-        temporalWorkflowId: workflowId,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)));
-  });
 }

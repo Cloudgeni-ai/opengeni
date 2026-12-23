@@ -58,15 +58,6 @@ export function mergeToolRefEager(
   return names.length > 0 ? [...new Set(names)] : undefined;
 }
 
-/**
- * The exact tools a ref puts on the first model request: every tool (`true`),
- * the named tools (a list), or none (absent/false).
- */
-export function toolRefEagerToolNames(eager: ToolRef["eager"]): true | readonly string[] {
-  if (eager === true) return true;
-  return Array.isArray(eager) ? eager : [];
-}
-
 export function mergeResourceRefs(
   existing: ResourceRef[],
   additions: ResourceRef[],

@@ -1,5 +1,4 @@
 import {
-  MCP_OAUTH_SCOPE,
   McpAutoConnectRefusalReason,
   OrganizationAccessPolicy,
   type McpTrustedIssuerProvider,
@@ -1033,6 +1032,3 @@ function bounded(value: string | null, max: number): string | null {
 function jsonOrNull(value: unknown): string | null {
   return value === null || value === undefined ? null : JSON.stringify(value);
 }
-
-/** The scope every auto-connected token carries. */
-export const MCP_AUTO_CONNECT_SCOPE = MCP_OAUTH_SCOPE;

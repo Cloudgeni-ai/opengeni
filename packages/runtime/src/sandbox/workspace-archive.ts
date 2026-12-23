@@ -23,11 +23,9 @@ import {
   workspaceTopLevelExcludeGlobs,
 } from "./workspace-tar-excludes";
 import type { StoredWorkspaceArchive, VerifiedHostWorkspaceArchive } from "./archive-spool";
-import type { ChannelASession } from "./channel-a";
-import {
-  executeSynchronousCommand,
-  SynchronousCommandOutcomeUnknownError,
-} from "./synchronous-command";
+import type { ChannelASession } from "./channel-a/types";
+import { executeSynchronousCommand } from "./synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "./errors";
 import {
   captureHostWorkspaceArchive,
   fingerprintHostWorkspace,
@@ -38,6 +36,8 @@ import {
   workspaceTarStreamSession,
   type WorkspaceTarStreamSession,
 } from "./workspace-tar-stream";
+import { WorkspaceArchiveIntegrityError } from "./workspace-archive-integrity";
+import type { WorkspaceContentManifest } from "./workspace-content-manifest";
 
 export {
   WORKSPACE_ARCHIVE_DESCRIPTOR_VERSION,
@@ -141,39 +141,6 @@ export async function disposeWorkspaceArchive(
   archive: VerifiedWorkspaceArchivePayload | undefined,
 ): Promise<void> {
   if (archive?.kind === "host_spool") await archive.spool.dispose();
-}
-
-export type WorkspaceArchiveIntegrityCode =
-  | "archive_metadata_missing"
-  | "archive_metadata_invalid"
-  | "archive_base64_invalid"
-  | "archive_hash_mismatch"
-  | "archive_hydration_failed"
-  /** The referenced archive object does not exist (deleted, wrong bucket or
-   * account). Never proof that the checkpoint content is corrupt. */
-  | "archive_object_missing"
-  /** This process has no archive object storage configured. */
-  | "archive_storage_unavailable"
-  | "workspace_fingerprint_unavailable"
-  | "workspace_changed_during_capture"
-  | "workspace_fingerprint_mismatch"
-  | "native_snapshot_reference_invalid"
-  | "native_snapshot_fallback_unverified"
-  /** A reduced save (paths left out) did not finish within its hard bound. */
-  | "workspace_capture_timeout";
-
-export class WorkspaceArchiveIntegrityError extends Error {
-  readonly name = "WorkspaceArchiveIntegrityError";
-  readonly retryable: boolean;
-
-  constructor(
-    public readonly code: WorkspaceArchiveIntegrityCode,
-    message: string,
-    options: { retryable?: boolean; cause?: unknown } = {},
-  ) {
-    super(message, options.cause === undefined ? undefined : { cause: options.cause });
-    this.retryable = options.retryable ?? false;
-  }
 }
 
 /**
@@ -1254,49 +1221,6 @@ async function fingerprintRemoteWorkspace(
     fileCount,
     totalFileBytes,
   };
-}
-
-/**
- * A projection-independent description of a workspace tree: every directory by
- * path and every regular file by path and content SHA-256. It verifies an
- * archive restored by a provider whose native fingerprint is not the archive's
- * own (for example a host-backed archive hydrated into a remote sandbox).
- */
-export type WorkspaceContentManifest = {
-  sha256: string;
-  directoryCount: number;
-  fileCount: number;
-  totalFileBytes: number;
-};
-
-export type WorkspaceContentEntry =
-  | { kind: "directory"; path: string }
-  | { kind: "file"; path: string; sha256: string; byteSize: number };
-
-/** Records are `d  <path>` or `<sha256>  <path>` (the `sha256sum` line shape),
- * NUL-terminated and ordered by their bytes, so a remote shell computes the
- * identical digest with find, sha256sum -z and `LC_ALL=C sort -z`. */
-export function workspaceContentManifest(
-  entries: Iterable<WorkspaceContentEntry>,
-): WorkspaceContentManifest {
-  const records: Buffer[] = [];
-  let directoryCount = 0;
-  let fileCount = 0;
-  let totalFileBytes = 0;
-  for (const entry of entries) {
-    if (entry.kind === "directory") {
-      directoryCount += 1;
-      records.push(Buffer.from(`d  ${entry.path}`));
-    } else {
-      fileCount += 1;
-      totalFileBytes += entry.byteSize;
-      records.push(Buffer.from(`${entry.sha256}  ${entry.path}`));
-    }
-  }
-  records.sort(Buffer.compare);
-  const hash = createHash("sha256");
-  for (const record of records) hash.update(record).update("\0");
-  return { sha256: hash.digest("hex"), directoryCount, fileCount, totalFileBytes };
 }
 
 function workspaceRoot(target: WorkspaceSession): string {

@@ -99,7 +99,11 @@ async function fileText(
 }
 
 describe("1Password adapter", () => {
-  test("two fields whose names differ only in a control character get different names", async () => {
+  test("field names stay what earlier versions listed, so saved references keep their field", async () => {
+    // The mirror binds each listed name to the field listed under it on every
+    // sync, and turns U+0080-U+009F into "-" itself. Renumbering these fields
+    // here would point `Door/- (3)` at another field after a sync, a deploy
+    // or a rollback between versions.
     const fake = createFakeOnePasswordSdk({
       vaults: [
         {
@@ -111,10 +115,27 @@ describe("1Password adapter", () => {
               title: "Door",
               category: "Login",
               fields: [
-                { id: "first", title: "pin\u0085", fieldType: "Concealed", value: "1" },
-                { id: "second", title: "pin-", fieldType: "Concealed", value: "2" },
+                { id: "fa", title: "\u009f", fieldType: "Concealed", value: "a" },
+                { id: "fb", title: "\u0085", fieldType: "Concealed", value: "b" },
+                { id: "fc", title: "\u009f", fieldType: "Concealed", value: "c" },
+                { id: "fd", title: "-", fieldType: "Concealed", value: "d" },
+                { id: "fe", title: "pin\u0085", fieldType: "Concealed", value: "e" },
+                { id: "ff", title: "pin-", fieldType: "Concealed", value: "f" },
+                { id: "fg", title: "", fieldType: "Concealed", value: "g" },
+                { id: "fh", title: "OTP", fieldType: "Totp", value: "" },
+                { id: "fi", title: "a/b", fieldType: "Text", value: "i" },
+                { id: "fj", title: "a-b", fieldType: "Text", value: "j" },
               ],
+              files: [
+                {
+                  attributes: { id: "file1", name: "\u009f", size: 1 },
+                  fieldId: "file1",
+                  sectionId: "files",
+                },
+              ] as never,
             },
+            { id: "item1", title: " \u0080b/c ", category: "Login", fields: [] },
+            { id: "item2", title: "", category: "Login", fields: [] },
           ],
         },
       ],
@@ -125,11 +146,28 @@ describe("1Password adapter", () => {
       sdk: fake.sdk,
       clientCache: new OnePasswordClientCache(),
     });
-    const [item] = await provider.listItems(
+    const items = await provider.listItems(
       { connectionId: crypto.randomUUID(), budget: createAttemptProviderBudget() },
       RW,
     );
-    expect(item?.fields.map(({ name }) => name)).toEqual(["pin-", "pin- (2)"]);
+    const item = items.find((candidate) => candidate.name === "Door");
+    expect(items.map(({ externalItemId, name }) => [externalItemId, name]).slice(1)).toEqual([
+      ["item1", "\u0080b-c"],
+      ["item2", "item2"],
+    ]);
+    expect(item?.fields.map(({ externalFieldId, name }) => [externalFieldId, name])).toEqual([
+      ["fa", "\u009f"],
+      ["fb", "\u0085"],
+      ["fc", "\u009f (2)"],
+      ["fd", "-"],
+      ["fe", "pin\u0085"],
+      ["ff", "pin-"],
+      ["fg", "fg"],
+      ["fh", "otp-code"],
+      ["fi", "a-b"],
+      ["fj", "a-b (2)"],
+      ["@file:file1", "\u009f (3)"],
+    ]);
   });
 
   test("mirrors metadata: categories, safe names, notes/document fields, no values, passkeys skipped", async () => {

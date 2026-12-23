@@ -40,7 +40,6 @@ export {
   deliverSubscriptionCoreProviderWakes,
 } from "./capacity-wakes";
 export {
-  CodexSubscriptionSourceChangeBlockedError,
   fetchOrganizationCodexUsageForAccount,
   findOrganizationCodexConnectionForAdministrator,
   buildOrganizationCodexAdministratorTokenResolver,
@@ -49,11 +48,9 @@ export {
 } from "./codex-administration";
 export {
   type CodexAppsSettings,
-  CodexAppsAuthorizationRevokedError,
   workspaceCodexSubscriptionActive,
   isCodexBilledTurn,
   CodexCredentialLeaseAttemptFencedError,
-  CodexCredentialFailoverExhaustedError,
   CODEX_CREDENTIAL_LEASE_TTL_MS,
 } from "./codex-credentials";
 export {

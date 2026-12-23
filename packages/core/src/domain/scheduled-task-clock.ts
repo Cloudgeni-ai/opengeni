@@ -31,7 +31,6 @@ const MONTHS = [
   "DECEMBER",
 ] as const;
 
-export type ScheduledTaskWeekday = (typeof WEEKDAYS)[number];
 export type ScheduledTaskMonth = (typeof MONTHS)[number];
 
 const formats = new Map<string, Intl.DateTimeFormat>();

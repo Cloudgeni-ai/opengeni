@@ -32,7 +32,7 @@ import type { SandboxFileDownload } from "../sandbox-setup/file-downloads";
 import type { RigSetupDescriptor } from "../sandbox-setup/lifecycle-hooks";
 import type { ManagedCodemodeClientDownload } from "../sandbox/codemode-client";
 import type { CredentialEnvironment } from "../sandbox/credential-profile-delivery";
-import type { TurnToolCancellationFence } from "../sandbox/turn-tool-cancellation";
+import type { TurnToolCancellationFence } from "../sandbox/turn-tool-cancellation/types";
 import type { SkillCatalogDescriptor } from "../skill-catalog";
 import type { ToolOutputSecretRedaction } from "../tool-output-secret-redaction";
 import type { ToolResultFollowUp } from "../tool-result-follow-up";

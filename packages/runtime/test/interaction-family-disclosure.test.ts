@@ -14,16 +14,18 @@ import {
 import type { ResolvedModelProvider } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import { z } from "zod";
+import { LazyToolModelProvider } from "../src/lazy-tool-transport/model";
 import {
-  LazyToolModelProvider,
   LazyToolRuntime,
   createResolveMissingFunctionTool,
-  expandInteractionFamilyDisclosures,
   installLazyToolRuntime,
+} from "../src/lazy-tool-transport";
+import { expandInteractionFamilyDisclosures } from "../src/lazy-tool-transport/family-disclosures";
+import {
   restoreGenericDispatchHistoryItems,
   transformGenericDispatchResponse,
-} from "../src/lazy-tool-transport";
-import { anthropicMessages } from "../src/anthropic-messages";
+} from "../src/lazy-tool-transport/dispatch-history";
+import { anthropicMessages } from "../src/anthropic-messages/messages";
 import { baseModelInputFilterForSettings } from "../src/model-input";
 import { modelRequestPolicyForProvider } from "../src/model-provider-request-policy";
 import {

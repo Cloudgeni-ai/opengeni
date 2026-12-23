@@ -591,11 +591,6 @@ export const WEBHOOK_FORMAT_PRESET_NAMES = Object.keys(
   WEBHOOK_FORMAT_PRESETS,
 ) as WebhookFormatPreset[];
 
-/** Whether `name` is a preset this version knows. */
-export function isWebhookFormatPreset(name: unknown): name is WebhookFormatPreset {
-  return typeof name === "string" && Object.hasOwn(WEBHOOK_FORMAT_PRESETS, name);
-}
-
 /** A preset's format, parsed with its defaults. */
 export function webhookFormatOfPreset(preset: WebhookFormatPreset): WebhookFormat {
   return WebhookFormat.parse(WEBHOOK_FORMAT_PRESETS[preset]);

@@ -137,7 +137,7 @@ hunk was accounted for below against that current-main base:
 | `packages/db/src/index.ts` | 6 | Exports the governance API and makes visible-text uniqueness detection accept both the legacy and typed-scope index names, including PostgreSQL cause metadata. |
 | `packages/db/src/memory-domain.ts` | 2 | Adds typed scopes, namespaces, labels, relationship canonicalization, deterministic apply/revert plans, and stable plan hashes; the import hunk switches to the hash-capable crypto import. |
 | `packages/db/src/memory-governance-schema.ts` | 1 | Adds the relationship and immutable lifecycle-event Drizzle schema with the reconciled migration comment. |
-| `packages/db/src/memory-governance.ts` | 1 | Adds exact direct/attempt authority resolution plus apply/revert function adapters. |
+| `packages/db/src/memory-governance.ts` | 1 | Adds exact direct/attempt authority resolution plus apply/revert function adapters. Since removed: nothing called them. |
 | `packages/db/src/provision-roles.ts` | 1 | Grants only SELECT on governance ledgers and EXECUTE on the target-schema-local apply/revert functions. |
 | `packages/db/src/runtime-posture.ts` | 2 | Adds relationship/event tables to FORCE-RLS and read-only privilege classes while retaining current-main Slack/artifact classifications. |
 | `packages/db/src/schema.ts` | 4 | Adds typed selector, namespace, label, creator, and scoped-dedup columns/indexes to `knowledge_memories`; re-exports the governance schema under the reconciled `0151` comments. |
