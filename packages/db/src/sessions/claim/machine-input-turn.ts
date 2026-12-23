@@ -45,6 +45,7 @@ import { withEffectiveSessionPolicy } from "../../session-execution-policy";
 import { sessionInputHoldTx } from "../../session-input-hold";
 import { insertSessionTurn } from "../../session-turn-creation";
 import { parsedPersonalConnectionDelegations } from "../../session-turn-mapping";
+import { namedSubjectLeftWorkspace } from "../../workspaces/authority";
 import { subscriptionAuthorityV2OrEmpty } from "../../subscription-core-acceptance-authority";
 import {
   type FrozenTurnInitiator,
@@ -72,6 +73,7 @@ import {
   type QueuedSessionClaim,
 } from "../system-update-batches";
 import { mapSessionSystemUpdate } from "../system-updates";
+import { namingRefusedUpdate, whileAdmitting } from "../update-refusal";
 import { metadataWithTurnDispatchAttempt } from "../turn-metadata";
 import { latestStartedSessionTurnRow, mapSessionTurnForExecution } from "../turns";
 import { pendingSystemUpdateWakeClassesTx } from "../work-peek";
@@ -161,7 +163,7 @@ async function initiatorOfDeliveredInput({
             `${agentCommandUpdate.kind === "agent_message" ? "agent_message" : "agent_steer"}_source_turn_missing`,
           );
         } else {
-          throw error;
+          throw namingRefusedUpdate(agentCommandUpdate, error);
         }
       }
     }
@@ -227,7 +229,9 @@ async function resolveTurnPolicy({
       ? (routingGoalUpdate.payload.policy as Record<string, unknown>)
       : null;
   let frozenTurnExecutionPolicy = goalPolicy?.turnExecutionPolicy
-    ? TurnExecutionPolicyV1.parse(goalPolicy.turnExecutionPolicy)
+    ? whileAdmitting(routingGoalUpdate, () =>
+        TurnExecutionPolicyV1.parse(goalPolicy.turnExecutionPolicy),
+      )
     : null;
   const latestStarted = await latestStartedSessionTurnRow(tx, workspaceId, sessionId);
   const [effectivePolicy] = await withEffectiveSessionPolicy(tx, workspaceId, [session]);
@@ -251,7 +255,8 @@ async function resolveTurnPolicy({
     typeof goalPolicy?.sandboxBackend === "string"
       ? goalPolicy.sandboxBackend
       : (latestStarted?.sandboxBackend ?? session.sandboxBackend);
-  const scheduledTaskRunId = delivered.updates[0]?.scheduledTaskRunId ?? null;
+  const authorityUpdate = delivered.updates[0];
+  const scheduledTaskRunId = authorityUpdate?.scheduledTaskRunId ?? null;
   // A scheduled occurrence or another agent's message is a new request;
   // any other machine input continues the session's latest surface.
   const internalSurface: SessionTurnSurface | null = scheduledTaskRunId
@@ -282,10 +287,13 @@ async function resolveTurnPolicy({
       )
       .limit(1);
     if (!scheduledRun?.acceptedExecutionSnapshot) {
-      throw new Error("scheduled turn is missing accepted execution truth");
+      throw namingRefusedUpdate(
+        authorityUpdate,
+        new Error("scheduled turn is missing accepted execution truth"),
+      );
     }
-    const accepted = ScheduledTaskRunAcceptedExecution.parse(
-      scheduledRun.acceptedExecutionSnapshot,
+    const accepted = whileAdmitting(authorityUpdate, () =>
+      ScheduledTaskRunAcceptedExecution.parse(scheduledRun.acceptedExecutionSnapshot),
     );
     scheduledConnectionAccountIntent = accepted.connectionAccountIntent ?? null;
     // A task's accepted service provenance is immutable, just like
@@ -301,7 +309,9 @@ async function resolveTurnPolicy({
       }
     }
     frozenTurnExecutionPolicy = accepted.turnExecutionPolicy
-      ? TurnExecutionPolicyV1.parse(accepted.turnExecutionPolicy)
+      ? whileAdmitting(authorityUpdate, () =>
+          TurnExecutionPolicyV1.parse(accepted.turnExecutionPolicy),
+        )
       : null;
     const targetPolicy = accepted.targetSessionExecution;
     if (targetPolicy) {
@@ -339,7 +349,10 @@ async function resolveTurnPolicy({
           (session.maxNestedAgentDepthOverride ?? null) ||
         targetPolicy.effectiveMaxNestedAgentDepth !== session.effectiveMaxNestedAgentDepth
       ) {
-        throw new Error("scheduled target execution session authority changed");
+        throw namingRefusedUpdate(
+          authorityUpdate,
+          new Error("scheduled target execution session authority changed"),
+        );
       }
       // The turn runs on the chat's model settings as they are when
       // it is created, like every other turn in this chat. The
@@ -427,15 +440,31 @@ async function resolveCausalHuman({
   scheduledTaskRunId: string | null;
 }) {
   const scheduledTaskCausalHuman = scheduledTaskRunId
-    ? await scheduledTaskRunCausalHumanInTransaction(tx, {
-        accountId: session.accountId,
-        workspaceId,
-        runId: scheduledTaskRunId,
-      })
+    ? await whileAdmitting(authorityUpdate, () =>
+        scheduledTaskRunCausalHumanInTransaction(tx, {
+          accountId: session.accountId,
+          workspaceId,
+          runId: scheduledTaskRunId,
+        }),
+      )
     : null;
   let initiatingHumanSubjectId =
     internalInitiator.initiatingHumanSubjectId ??
     (internalInitiator.initiator.kind === "subject" ? internalInitiator.initiator.subjectId : null);
+  const causalHumanTurnId =
+    receiverContext?.id ??
+    delivered.updates
+      .map((update) => systemUpdateCausalHumanTurnId(update))
+      .find((causalTurnId): causalTurnId is string => causalTurnId !== null);
+  // Provenance that contradicts itself is the lead update's own fault only
+  // when every part of it came from that update; a batch member's causal
+  // turn or caller leaves the failure unnamed.
+  const provenanceSource =
+    !receiverContext &&
+    (!agentCommandUpdate || agentCommandUpdate === authorityUpdate) &&
+    (!causalHumanTurnId || systemUpdateCausalHumanTurnId(authorityUpdate) === causalHumanTurnId)
+      ? authorityUpdate
+      : null;
   const connectionAuthoritySubjectValue =
     !receiverContext &&
     authorityUpdate.lineage &&
@@ -450,15 +479,13 @@ async function resolveCausalHuman({
       : null;
   if (connectionAuthoritySubjectId) {
     if (initiatingHumanSubjectId && initiatingHumanSubjectId !== connectionAuthoritySubjectId) {
-      throw new Error("system-update connection authority subject does not match turn provenance");
+      throw namingRefusedUpdate(
+        provenanceSource,
+        new Error("system-update connection authority subject does not match turn provenance"),
+      );
     }
     initiatingHumanSubjectId = connectionAuthoritySubjectId;
   }
-  const causalHumanTurnId =
-    receiverContext?.id ??
-    delivered.updates
-      .map((update) => systemUpdateCausalHumanTurnId(update))
-      .find((causalTurnId): causalTurnId is string => causalTurnId !== null);
   // The account intent this inference continues: the receiving
   // context's, or the causal turn's in this session. A scheduled
   // occurrence was resolved at its own admission. Another agent's
@@ -496,8 +523,8 @@ async function resolveCausalHuman({
       )
       .limit(1);
     if (causalTurn && !receiverContext && !scheduledTaskRunId && !agentCommandUpdate) {
-      continuedConnectionAccountIntent = parseConnectionAccountIntent(
-        causalTurn.connectionAccountIntent,
+      continuedConnectionAccountIntent = whileAdmitting(provenanceSource, () =>
+        parseConnectionAccountIntent(causalTurn.connectionAccountIntent),
       );
     }
     if (causalTurn) {
@@ -519,14 +546,20 @@ async function resolveCausalHuman({
       (causalTurn?.initiatorKind === "subject" ? causalTurn.initiatorSubjectId : null);
     if (causalHumanSubjectId) {
       if (initiatingHumanSubjectId && initiatingHumanSubjectId !== causalHumanSubjectId) {
-        throw new Error("system-update causal human does not match turn provenance");
+        throw namingRefusedUpdate(
+          provenanceSource,
+          new Error("system-update causal human does not match turn provenance"),
+        );
       }
       initiatingHumanSubjectId = causalHumanSubjectId;
     }
   }
   if (internalXaiAuthority.subjectId) {
     if (initiatingHumanSubjectId && initiatingHumanSubjectId !== internalXaiAuthority.subjectId) {
-      throw new Error("xAI system-update subject does not match turn provenance");
+      throw namingRefusedUpdate(
+        provenanceSource,
+        new Error("xAI system-update subject does not match turn provenance"),
+      );
     }
     initiatingHumanSubjectId = internalXaiAuthority.subjectId;
   }
@@ -535,13 +568,19 @@ async function resolveCausalHuman({
       initiatingHumanSubjectId &&
       initiatingHumanSubjectId !== internalClaudeAuthority.subjectId
     ) {
-      throw new Error("xAI system-update subject does not match turn provenance");
+      throw namingRefusedUpdate(
+        provenanceSource,
+        new Error("xAI system-update subject does not match turn provenance"),
+      );
     }
     initiatingHumanSubjectId = internalClaudeAuthority.subjectId;
   }
   if (scheduledTaskCausalHuman) {
     if (initiatingHumanSubjectId && initiatingHumanSubjectId !== scheduledTaskCausalHuman) {
-      throw new Error("scheduled personal-resource subject does not match turn provenance");
+      throw namingRefusedUpdate(
+        provenanceSource,
+        new Error("scheduled personal-resource subject does not match turn provenance"),
+      );
     }
     initiatingHumanSubjectId = scheduledTaskCausalHuman;
   }
@@ -551,14 +590,22 @@ async function resolveCausalHuman({
       throw new Error("Private internal update has incomplete session owner authority");
     }
     if (initiatingHumanSubjectId && initiatingHumanSubjectId !== privateOwnerSubjectId) {
-      throw new Error("Private internal update subject does not match the session owner");
+      throw namingRefusedUpdate(
+        provenanceSource,
+        new Error("Private internal update subject does not match the session owner"),
+      );
     }
     // This is the immutable owner frozen on the locked target session,
     // not an ambient request subject. The attempt snapshot below also
     // freezes the same visibility/owner-membership authority tuple.
     initiatingHumanSubjectId = privateOwnerSubjectId;
   }
-  return { initiatingHumanSubjectId, causalHumanTurnId, continuedConnectionAccountIntent };
+  return {
+    initiatingHumanSubjectId,
+    causalHumanTurnId,
+    continuedConnectionAccountIntent,
+    provenanceSource,
+  };
 }
 
 /** Keeps the access to this chat's repositories that the same person gave in their latest message. */
@@ -646,8 +693,10 @@ async function acceptConnectionAccounts({
   receiverContext,
   authorityUpdate,
   internalPersonalConnectionDelegations,
+  scheduledTaskRunId,
   initiatingHumanSubjectId,
   continuedConnectionAccountIntent,
+  provenanceSource,
 }: {
   tx: ClaimScope["tx"];
   workspaceId: string;
@@ -659,12 +708,16 @@ async function acceptConnectionAccounts({
   receiverContext: DeliveredInput["receiverContext"];
   authorityUpdate: DeliveredUpdate;
   internalPersonalConnectionDelegations: McpPersonalConnectionDelegation[];
+  scheduledTaskRunId: string | null;
   initiatingHumanSubjectId: string | null;
   continuedConnectionAccountIntent: ConnectionAccountIntent | null;
+  provenanceSource: DeliveredUpdate | null;
 }) {
   let acceptedPersonalConnectionDelegations = internalPersonalConnectionDelegations;
-  let acceptedMcpAccountBindings = parseAcceptedMcpAccountBindings(
-    receiverContext ? receiverContext.mcpAccountBindings : authorityUpdate.mcpAccountBindings,
+  let acceptedMcpAccountBindings = whileAdmitting(receiverContext ? null : authorityUpdate, () =>
+    parseAcceptedMcpAccountBindings(
+      receiverContext ? receiverContext.mcpAccountBindings : authorityUpdate.mcpAccountBindings,
+    ),
   );
   let connectionAccountGaps: ConnectionAccountGap[] = [];
   if (continuedConnectionAccountIntent && input.resolveContinuedConnectionAccounts) {
@@ -696,16 +749,47 @@ async function acceptConnectionAccounts({
     acceptedMcpAccountBindings = parseAcceptedMcpAccountBindings(resolved.mcpAccountBindings);
     connectionAccountGaps = (resolved.gaps ?? []).slice(0, 32);
   }
+  // Work already accepted for a person who has left since (suspended,
+  // offboarded or removed) still starts, without their own connections.
+  // The database refuses to accept those for them, which would hold up
+  // the whole chat. A receiving context and a scheduled run copy
+  // connections that were accepted before.
+  if (
+    !receiverContext &&
+    !scheduledTaskRunId &&
+    initiatingHumanSubjectId &&
+    acceptedPersonalConnectionDelegations.length > 0 &&
+    (await namedSubjectLeftWorkspace(tx, {
+      accountId: session.accountId,
+      workspaceId,
+      subjectId: initiatingHumanSubjectId,
+    }))
+  ) {
+    acceptedPersonalConnectionDelegations = [];
+    acceptedMcpAccountBindings =
+      acceptedMcpAccountBindings?.filter((binding) => binding.subjectScope !== "subject") ?? null;
+  }
   if (acceptedPersonalConnectionDelegations.length > 0) {
+    // Accounts resolved again for this turn are not the update's data.
+    const delegationSource =
+      acceptedPersonalConnectionDelegations === internalPersonalConnectionDelegations
+        ? provenanceSource
+        : null;
     if (!initiatingHumanSubjectId) {
-      throw new Error("Personal connection acceptance requires an initiating human");
+      throw namingRefusedUpdate(
+        delegationSource,
+        new Error("Personal connection acceptance requires an initiating human"),
+      );
     }
     if (
       acceptedPersonalConnectionDelegations.some(
         (delegation) => delegation.ownerSubjectId !== initiatingHumanSubjectId,
       )
     ) {
-      throw new Error("Personal connection owner does not match the causal initiating human");
+      throw namingRefusedUpdate(
+        delegationSource,
+        new Error("Personal connection owner does not match the causal initiating human"),
+      );
     }
   }
   return {
@@ -935,20 +1019,20 @@ async function copyExternalLinkAuthority({
 export async function claimMachineInputTurn(
   scope: ClaimScope,
   claimed: {
-    pendingAgentSteer: { id: string } | undefined;
     earlierMessages: QueuedSessionClaim["before"];
     withdrawnMessages: QueuedSessionClaim["withdrawn"];
   },
 ): Promise<ClaimSessionWorkForAttemptResult> {
   const { tx, workspaceId, input, session, effectiveControl } = scope;
   const { sessionId, workflowId } = input;
-  const { pendingAgentSteer, earlierMessages, withdrawnMessages } = claimed;
+  const { earlierMessages, withdrawnMessages } = claimed;
   // Machine updates that were already pending at a terminal compaction
   // failure must not turn it into an autonomous retry loop: they stay
   // held and attach to the next human/API, Steer, explicitly requested
   // Compact, or newer machine input. Input committed after the failure
   // is new truth; it makes one attempt and the held backlog rides along.
-  const inputHold = pendingAgentSteer ? null : await sessionInputHoldTx(tx, workspaceId, sessionId);
+  // A Stop and a claim refused for good hold input the same way.
+  const inputHold = await sessionInputHoldTx(tx, workspaceId, sessionId);
   const commandWait = await sessionInputWaitStateTx(tx, workspaceId, sessionId, session);
   const wakeClasses = await pendingSystemUpdateWakeClassesTx(tx, workspaceId, sessionId, {
     hold: inputHold,
@@ -1040,9 +1124,16 @@ export async function claimMachineInputTurn(
   const receiverContext = delivered.receiverContext;
   const authorityUpdate = delivered.updates[0];
   if (!authorityUpdate) throw new Error("Delivered update batch has no authority source");
-  const frozenPersonalConnectionDelegations = parsedPersonalConnectionDelegations(
-    receiverContext?.personalConnectionDelegations ?? authorityUpdate.personalConnectionDelegations,
-    `session_system_updates:${workspaceId}:${sessionId}:${authorityUpdate.id}`,
+  // Whose data a refusal below blames. Without a receiving context the
+  // batch runs on its lead update's own authority; with one the data
+  // is the session's, so a failure names no update.
+  const authoritySource = receiverContext ? null : authorityUpdate;
+  const frozenPersonalConnectionDelegations = whileAdmitting(authoritySource, () =>
+    parsedPersonalConnectionDelegations(
+      receiverContext?.personalConnectionDelegations ??
+        authorityUpdate.personalConnectionDelegations,
+      `session_system_updates:${workspaceId}:${sessionId}:${authorityUpdate.id}`,
+    ),
   );
   // The receiving context's own authority already fits this session;
   // a sender's (an agent message or steer) is fitted to its repositories.
@@ -1060,10 +1151,10 @@ export async function claimMachineInputTurn(
       );
   const internalXaiAuthority = receiverContext
     ? subscriptionExecutionAuthorityFromTurn(receiverContext, "xai")
-    : frozenXaiExecutionAuthority(authorityUpdate);
+    : whileAdmitting(authorityUpdate, () => frozenXaiExecutionAuthority(authorityUpdate));
   const internalClaudeAuthority = receiverContext
     ? subscriptionExecutionAuthorityFromTurn(receiverContext, "claude")
-    : frozenClaudeExecutionAuthority(authorityUpdate);
+    : whileAdmitting(authorityUpdate, () => frozenClaudeExecutionAuthority(authorityUpdate));
   let { internalInitiator } = await initiatorOfDeliveredInput({
     tx,
     workspaceId,
@@ -1112,21 +1203,25 @@ export async function claimMachineInputTurn(
   } = turnPolicy;
   let { frozenTurnExecutionPolicy } = turnPolicy;
   internalInitiator = turnPolicy.internalInitiator;
-  const { initiatingHumanSubjectId, causalHumanTurnId, continuedConnectionAccountIntent } =
-    await resolveCausalHuman({
-      tx,
-      workspaceId,
-      session,
-      sessionId,
-      delivered,
-      agentCommandUpdate,
-      receiverContext,
-      authorityUpdate,
-      internalXaiAuthority,
-      internalClaudeAuthority,
-      internalInitiator,
-      scheduledTaskRunId,
-    });
+  const {
+    initiatingHumanSubjectId,
+    causalHumanTurnId,
+    continuedConnectionAccountIntent,
+    provenanceSource,
+  } = await resolveCausalHuman({
+    tx,
+    workspaceId,
+    session,
+    sessionId,
+    delivered,
+    agentCommandUpdate,
+    receiverContext,
+    authorityUpdate,
+    internalXaiAuthority,
+    internalClaudeAuthority,
+    internalInitiator,
+    scheduledTaskRunId,
+  });
   const ownGitHubDelegation = await loadOwnGitHubDelegation({
     tx,
     workspaceId,
@@ -1154,8 +1249,10 @@ export async function claimMachineInputTurn(
     receiverContext,
     authorityUpdate,
     internalPersonalConnectionDelegations,
+    scheduledTaskRunId,
     initiatingHumanSubjectId,
     continuedConnectionAccountIntent,
+    provenanceSource,
   });
   // Private producer lineage survives source-turn cleanup and every
   // coalesced message, including a later restricted sender. A frozen

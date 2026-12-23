@@ -240,7 +240,13 @@ export function createSessionStateActivities(
         return { action: "terminal" };
       throw error;
     }
-    if (session.status === "failed" || session.status === "cancelled") {
+    // A refused update can also wake a chat that had already failed: only that
+    // update is settled then (`failSessionWorkBeforeAttemptClaim`).
+    const refusedUpdate =
+      input.preClaimFailure?.disposition === "permanent" && input.trigger
+        ? input.preClaimFailure.refusedUpdate
+        : undefined;
+    if ((session.status === "failed" && !refusedUpdate) || session.status === "cancelled") {
       // The activity may be retried after failure settlement committed but its
       // response or event fanout was lost. Preserve terminal session truth so
       // the workflow cannot interpret an idle peek as permission to synthesize
@@ -311,10 +317,29 @@ export function createSessionStateActivities(
                 },
               }
             : {}),
+          ...(refusedUpdate ? { refusedUpdate } : {}),
         });
         if (failed.action === "terminal") return { action: "terminal" };
         if (failed.action === "stale") return { action: "stale" };
         await publishDurableSessionEventsFn(bus, input.workspaceId, input.sessionId, failed.events);
+        const dropped = failed.events.find((event) => event.type === "system.update.cancelled");
+        if (refusedUpdate && dropped) {
+          const errorClass = input.preClaimFailure?.errorClass ?? "unknown";
+          observability.warn("Dropped a pending update that could not be admitted", {
+            sessionId: input.sessionId,
+            workspaceId: input.workspaceId,
+            updateId: refusedUpdate.id,
+            updateKind: refusedUpdate.kind,
+            errorClass,
+          });
+          observability.incrementCounter({
+            name: "opengeni_worker_refused_system_updates_total",
+            help: "Pending updates dropped because their claim was refused for good.",
+            labels: { kind: refusedUpdate.kind, error_class: errorClass },
+          });
+        }
+        // The chat goes on with its remaining work.
+        if (failed.action === "refused") return { action: "stale" };
         if (failed.turnId) {
           await deliverFailedChildTurnToParentFn(
             { db, bus, settings, observability, wakeSessionWorkflow },

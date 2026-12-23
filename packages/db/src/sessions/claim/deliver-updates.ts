@@ -24,6 +24,7 @@ import {
   systemUpdatesInModelOrder,
 } from "../system-update-batches";
 import { mapSessionSystemUpdate } from "../system-updates";
+import { namingRefusedUpdate, whileAdmitting } from "../update-refusal";
 import { isPassiveCommandNotice, passiveCommandNoticeSql } from "../work-peek";
 import type { ClaimScope } from "./scope";
 
@@ -212,12 +213,14 @@ export async function deliverPendingUpdates(
       continue;
     }
     const scheduledAuthorityDenial = update.scheduledTaskRunId
-      ? await validateScheduledTargetExecutionAtClaim(tx, {
-          accountId,
-          workspaceId,
-          session: session!,
-          runId: update.scheduledTaskRunId,
-        })
+      ? await whileAdmitting(update, () =>
+          validateScheduledTargetExecutionAtClaim(tx, {
+            accountId,
+            workspaceId,
+            session: session!,
+            runId: update.scheduledTaskRunId!,
+          }),
+        )
       : null;
     if (update.scheduledTaskRunId && scheduledAuthorityDenial) {
       const scheduledTaskInactive =
@@ -242,9 +245,8 @@ export async function deliverPendingUpdates(
       continue;
     }
     if (input.validatePendingSystemUpdateAuthority) {
-      const validation = await input.validatePendingSystemUpdateAuthority(
-        tx,
-        mapSessionSystemUpdate(update),
+      const validation = await whileAdmitting(update, () =>
+        input.validatePendingSystemUpdateAuthority!(tx, mapSessionSystemUpdate(update)),
       );
       if (validation.action === "reject") {
         await tx
@@ -425,7 +427,7 @@ export async function deliverPendingUpdates(
   );
   const historyItemId = crypto.randomUUID();
   const historyItem = sessionSystemUpdateBatchHistoryItem(
-    modelOrdered.map((update) => mapSessionSystemUpdate(update)),
+    modelOrdered.map((update) => whileAdmitting(update, () => mapSessionSystemUpdate(update))),
     undefined,
     { deliveredAt: occurredAt, selectionNotes: planned.selectionNotes },
   ) as Record<string, unknown>;
@@ -457,7 +459,10 @@ export async function deliverPendingUpdates(
       updateId: update.id,
     });
     if (!marked) {
-      throw new Error("Video generation terminal update lost its delivery lease");
+      throw namingRefusedUpdate(
+        update,
+        new Error("Video generation terminal update lost its delivery lease"),
+      );
     }
   }
   const eventId = triggerEventId ?? crypto.randomUUID();

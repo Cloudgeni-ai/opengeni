@@ -6842,8 +6842,7 @@ adoption writers remain compatible. New writers stamp the existing accepted
 attempt; terminal commands use that receipt without creating a personal grant.
 Historical managed rows may derive it from their exact retained process, while
 unattributed Connected Machine rows remain service-owned. Deploy the new API and
-worker together to enable command and wait-timeout causal admission; this source
-change does not itself deploy or authorize pre-claim recovery.
+worker together to enable command and wait-timeout causal admission.
 
 ### Connection access policies (migration 0424)
 

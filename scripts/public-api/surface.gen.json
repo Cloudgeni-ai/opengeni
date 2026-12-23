@@ -48696,6 +48696,7 @@
       "recordedWaitSummaryText": "value",
       "redactPayload": "value",
       "redactSignedUrls": "value",
+      "refusedUpdateText": "value",
       "resolveSecretSaveTo": "value",
       "resolveTurnSummaryFacets": "value",
       "rollingActivityItem": "value",

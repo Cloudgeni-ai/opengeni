@@ -35,6 +35,7 @@ import { subscriptionAuthorityCompatForCarriersInTransaction } from "../subscrip
 import { namedSubjectLeftWorkspace } from "../workspaces/authority";
 import { agentSteerGivenAfter } from "./pending-steer";
 import { readTurnDispatchMetadata } from "./turn-metadata";
+import { whileAdmitting } from "./update-refusal";
 
 export type SessionWorkTrigger = { kind: "next" } | { kind: "approval"; triggerEventId: string };
 
@@ -235,8 +236,12 @@ function systemUpdatesCanCoalesceForExecution<T extends BoundedSystemUpdate>(
   const first = selected[0];
   if (
     !first ||
-    systemUpdateExecutionAuthorityKey(first, compatAuthority(first)) !==
-      systemUpdateExecutionAuthorityKey(candidate, compatAuthority(candidate))
+    whileAdmitting(first, () =>
+      systemUpdateExecutionAuthorityKey(first, compatAuthority(first)),
+    ) !==
+      whileAdmitting(candidate, () =>
+        systemUpdateExecutionAuthorityKey(candidate, compatAuthority(candidate)),
+      )
   ) {
     return false;
   }
@@ -531,7 +536,8 @@ export async function planInboxBatch(
     const causalKey = systemUpdateCausalExecutionKey(update, loaded.causalKeys, session.id);
     const ownKey = loaded.causalKeys.get(`${session.id}:${context.id}`);
     return (
-      systemUpdateExecutionAuthorityKey(update, ownCompat) ===
+      whileAdmitting(update, () => systemUpdateExecutionAuthorityKey(update, ownCompat)) ===
+        // The receiving context's data, not this update's.
         systemUpdateExecutionAuthorityKey(contextReceipt, receiptCompat) &&
       (causalKey === null || (ownKey !== null && causalKey === `target-human:${ownKey}`))
     );

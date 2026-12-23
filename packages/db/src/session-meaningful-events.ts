@@ -1,9 +1,15 @@
 import { Column, getTableName, is, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { SessionEventType } from "@opengeni/contracts";
 
+/** Why a `system.update.cancelled` event dropped its one update: its claim
+ * could never succeed (`failSessionWorkBeforeAttemptClaim`). */
+export const UPDATE_ADMISSION_REFUSED_REASON = "admission_refused";
+
 /** Probe by type, not by walking every background output chunk since completion.
  * A notice only belongs to this episode if its numeric key reaches the latest
- * work boundary. A timestamp alone cannot establish that. */
+ * work boundary. A timestamp alone cannot establish that. A refused update is
+ * such a boundary too: work the child was given and could not take on. Only
+ * cancellations after the notice are read for it. */
 export function reportedChildIdleEpisodeSql(
   workspace: SQL,
   child: SQL,
@@ -51,7 +57,33 @@ export function reportedChildIdleEpisodeSql(
     select candidate.*, boundary.first,
       (select sequence from session_events where workspace_id = ${workspace} and session_id = ${child}
         and type <> 'session.status.changed' order by sequence desc limit 1) as latest
-    from candidate cross join boundary where candidate.sequence >= boundary.first`;
+    from candidate cross join boundary where candidate.sequence >= boundary.first
+      and not exists (select 1 from session_events refused
+        where refused.workspace_id = ${workspace} and refused.session_id = ${child}
+          and refused.type = 'system.update.cancelled' and refused.sequence > candidate.sequence
+          and refused.payload->>'reason' = ${sql.raw(`'${UPDATE_ADMISSION_REFUSED_REASON}'`)})`;
+}
+
+/** Whether the session's newest work is an update that was refused before its
+ * claim: nothing has started or ended since. Both probes are bounded by the
+ * newest start, like `stopHoldSequenceTx`. */
+export function endedOnRefusedUpdateSql(workspace: SQL, session: SQL): SQL {
+  return sql`
+    select exists (
+      select 1 from session_events refused
+      where refused.workspace_id = ${workspace} and refused.session_id = ${session}
+        and refused.type = 'system.update.cancelled'
+        and refused.sequence > (
+          select coalesce(max(started.sequence), 0) from session_events started
+          where started.workspace_id = ${workspace} and started.session_id = ${session}
+            and started.type = 'turn.started')
+        and refused.payload->>'reason' = ${sql.raw(`'${UPDATE_ADMISSION_REFUSED_REASON}'`)}
+        and not exists (
+          select 1 from session_events ended
+          where ended.workspace_id = ${workspace} and ended.session_id = ${session}
+            and ended.type in ('turn.completed', 'turn.failed', 'turn.cancelled', 'turn.superseded')
+            and ended.sequence > refused.sequence)
+    ) as refused`;
 }
 
 function correlatedReference(reference: SQLWrapper): SQLWrapper {

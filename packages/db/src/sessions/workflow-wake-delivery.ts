@@ -114,7 +114,17 @@ export async function markSessionWorkflowWakeDelivered(
               ),
             )
             .limit(1);
-          if (pendingAgentSteer) {
+          // An Agent Steer lifts every hold except the one it was already
+          // pending under when admission failed. A Steer that hold covers
+          // starts nothing, so it must not keep the wake pending.
+          if (
+            pendingAgentSteer &&
+            (await sessionInputHoldTx(
+              tx as unknown as Database,
+              input.workspaceId,
+              input.sessionId,
+            )) === null
+          ) {
             return {
               action: "pending_admission",
               blocker: "pending_agent_steer",
@@ -201,8 +211,7 @@ export async function markSessionWorkflowWakeDelivered(
                 input.sessionId,
                 session,
               );
-              // Input held by a terminal compaction failure is not admissible
-              // until newer truth arrives (see `peekSessionWork`); keeping the
+              // Held input is not admissible until newer truth arrives (see `peekSessionWork`); keeping the
               // wake open for it would only re-signal a workflow that has
               // nothing to claim, forever.
               const inputHold = await sessionInputHoldTx(

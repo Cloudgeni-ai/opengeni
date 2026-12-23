@@ -18,8 +18,12 @@ import {
   createScheduledTask,
   createScheduledTaskRun,
   createSession,
+  failSessionWorkBeforeAttemptClaim,
   getNestedAgentDepthDeploymentPolicy,
   initializeSessionStartAtomically,
+  listSessionEvents,
+  peekSessionWork,
+  refusedSystemUpdate,
   reviewScheduledTaskBlockers,
   settleScheduledTaskRunInTransaction,
   type DbClient,
@@ -45,8 +49,8 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 
-/** A schedule's dispatched run whose new chat's first turn is running. */
-async function runningScheduledTurn() {
+/** A schedule's dispatched run, waiting in its new chat. */
+async function dispatchedScheduledRun() {
   const suffix = crypto.randomUUID();
   const access = await bootstrapWorkspace(client.db, {
     accountExternalSource: "scheduled-run-turn-failure-test",
@@ -200,6 +204,12 @@ async function runningScheduledTurn() {
     },
   );
   if (!delivered.added) throw new Error("scheduled occurrence was not delivered");
+  return { task, run, session, updateId: delivered.update.id };
+}
+
+/** Such a run whose chat's first turn is running. */
+async function runningScheduledTurn() {
+  const { task, run, session } = await dispatchedScheduledRun();
   const attemptId = crypto.randomUUID();
   const claimed = await claimSessionWorkForAttempt(client.db, task.workspaceId, {
     sessionId: session.id,
@@ -357,3 +367,41 @@ describe("a scheduled run settled by its turn", () => {
     expect(done.runs[0]?.turnFailure).toBeNull();
   }, 120_000);
 });
+
+test("a scheduled run whose input can never be admitted fails, and its chat rests", async () => {
+  const { task, run, session, updateId } = await dispatchedScheduledRun();
+  const refusal: unknown = await claimSessionWorkForAttempt(client.db, task.workspaceId, {
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    dispatchId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+    validatePendingSystemUpdateAuthority: async () => {
+      throw new Error("never admissible");
+    },
+  }).catch((error: unknown) => error);
+  const refusedUpdate = refusedSystemUpdate(refusal);
+  expect(refusedUpdate).toEqual({ id: updateId, kind: "scheduled_occurrence" });
+  expect(
+    await failSessionWorkBeforeAttemptClaim(client.db, task.workspaceId, {
+      accountId: task.accountId,
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      trigger: { kind: "next" },
+      error: "Agent turn admission failed before attempt claim.",
+      admissionFailure: { disposition: "permanent", code: "claim_invariant", errorClass: "Error" },
+      refusedUpdate: refusedUpdate!,
+    }),
+  ).toMatchObject({ action: "refused" });
+  const [row] = await shared.admin`select status from scheduled_task_runs where id = ${run.id}`;
+  expect(row).toEqual({ status: "failed" });
+  expect(await peekSessionWork(client.db, task.workspaceId, session.id)).toEqual({ kind: "idle" });
+  const refused = (await listSessionEvents(client.db, task.workspaceId, session.id)).find(
+    (event) => event.type === "system.update.cancelled",
+  );
+  expect(refused?.payload).toMatchObject({
+    reason: "admission_refused",
+    members: [{ id: updateId, kind: "scheduled_occurrence" }],
+  });
+}, 120_000);

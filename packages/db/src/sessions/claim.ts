@@ -273,7 +273,6 @@ export async function claimSessionWorkForAttempt(
           // fake conversation message, tools, or sandbox work.
           if (session.compactRequested) return await claimCompactionTurn(scope);
           return await claimMachineInputTurn(scope, {
-            pendingAgentSteer,
             earlierMessages,
             withdrawnMessages,
           });
