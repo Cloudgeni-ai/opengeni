@@ -730,6 +730,7 @@ describe("idle-session archive worker", () => {
           expect(
             await beginSessionArchive(client.db, scope, {
               idleSeconds: 60,
+              maxIdleSeconds: 60,
               objectKeys: replacement,
             }),
           ).toBe(true);

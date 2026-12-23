@@ -594,7 +594,7 @@ describe("idle-session archive lifecycle", () => {
     ];
     const begin = async (attempt: string) =>
       await beginSessionArchive(client.db, scope, {
-        idleSeconds: IDLE_SECONDS,
+        ...IDLE,
         objectKeys: keys(attempt),
       });
     expect(await begin("stalled")).toBe(true);
@@ -620,9 +620,7 @@ describe("idle-session archive lifecycle", () => {
   test("an archive attempt abandons its own unfinished work", async () => {
     const { scope } = await idleSession();
     const keys = [`archive/${scope.sessionId}/own`];
-    expect(
-      await beginSessionArchive(client.db, scope, { idleSeconds: IDLE_SECONDS, objectKeys: keys }),
-    ).toBe(true);
+    expect(await beginSessionArchive(client.db, scope, { ...IDLE, objectKeys: keys })).toBe(true);
     expect(await abandonSessionArchiveAttempt(client.db, scope, keys)).toBe(true);
     const session = await getSession(client.db, scope.workspaceId, scope.sessionId);
     expect(session?.retention?.archive).toBeNull();
