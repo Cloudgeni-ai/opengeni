@@ -469,7 +469,8 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             );
           })}
         </View>
-        <View style={{ height: hint ? 40 : 18, justifyContent: "flex-end" }}>
+        {/* Always as high, so the buttons never move under a finger. */}
+        <View style={{ height: 40, justifyContent: "flex-end" }}>
           {/* A card doesn't swipe while you write, speak or pick a date. */}
           {hint && panel === "none" ? (
             <Text
