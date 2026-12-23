@@ -238,6 +238,7 @@ export async function checkForbiddenProviderImports(
         "apps/api/src/billing-auto-top-up.ts",
         "apps/api/src/billing-receipts.ts",
         "apps/api/src/routes/billing-auto-top-up.ts",
+        "apps/api/src/routes/billing-card-attempts.ts",
         "apps/api/src/routes/billing-card-verification.ts",
         "apps/api/test/billing-auto-top-up.test.ts",
         "apps/api/test/billing-card-verification.test.ts",

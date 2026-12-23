@@ -5144,6 +5144,7 @@ checkout.session.expired
 payment_intent.succeeded
 payment_intent.payment_failed
 payment_intent.canceled
+setup_intent.setup_failed
 charge.refunded
 refund.created
 refund.updated
