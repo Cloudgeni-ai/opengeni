@@ -325,6 +325,63 @@ describe("bounded PPTX import and regeneration", () => {
     );
   });
 
+  test("opens decks with the thumbnail and extra parts PowerPoint saves", async () => {
+    const thumbnail = '<Default Extension="jpeg" ContentType="image/jpeg"/>';
+    const addRelationship = (type: string, target: string) => (bytes: Uint8Array) =>
+      new TextEncoder().encode(
+        new TextDecoder()
+          .decode(bytes)
+          .replace(
+            "</Relationships>",
+            `<Relationship Id="rIdExtra" Type="${type}" Target="${target}"/></Relationships>`,
+          ),
+      );
+    const source = await rewriteFixtureZip(
+      await bytesOf(mixedPresentation()),
+      new Map([
+        [
+          "[Content_Types].xml",
+          (bytes: Uint8Array) => {
+            const xml = new TextDecoder().decode(bytes);
+            return new TextEncoder().encode(
+              xml.includes('Extension="jpeg"')
+                ? xml
+                : xml.replace("<Default ", `${thumbnail}<Default `),
+            );
+          },
+        ],
+        [
+          "_rels/.rels",
+          addRelationship(
+            "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail",
+            "docProps/thumbnail.jpeg",
+          ),
+        ],
+        [
+          "ppt/_rels/presentation.xml.rels",
+          addRelationship(
+            "http://schemas.microsoft.com/office/2015/10/relationships/revisionInfo",
+            "revisionInfo.xml",
+          ),
+        ],
+      ]),
+      new Map([
+        ["docProps/thumbnail.jpeg", new Uint8Array([0xff, 0xd8, 0xff, 0xd9])],
+        [
+          "ppt/revisionInfo.xml",
+          new TextEncoder().encode(
+            '<p1510:revInfo xmlns:p1510="http://schemas.microsoft.com/office/powerpoint/2015/10/main"/>',
+          ),
+        ],
+      ]),
+    );
+    const imported = await PresentationFile.importPptx(source);
+    expect(imported.slides.items.length).toBeGreaterThan(0);
+    const unsupported = PresentationFile.lossPreservationEnvelope(imported)?.unsupportedParts;
+    expect(unsupported).toContain("ppt/revisionInfo.xml");
+    expect(unsupported).not.toContain("docProps/thumbnail.jpeg");
+  });
+
   test("keeps source-preservation state internal and immutable to callers", async () => {
     const imported = await PresentationFile.importPptx(await bytesOf(mixedPresentation()));
     const envelope = PresentationFile.lossPreservationEnvelope(imported)!;
