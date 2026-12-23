@@ -19,6 +19,7 @@ import {
   withSessionRlsActorContext,
   type Database,
 } from "./database";
+import type { RlsTransactionConfig } from "./plan-affinity";
 import {
   resolvePolicyPredecessors,
   workspaceModelAllowlists,
@@ -389,6 +390,7 @@ export async function withSubscriptionCoreAcceptedTurn<T>(
   db: Database,
   request: SubscriptionCoreAcceptedTurnIdentity,
   operation: (tx: Database) => Promise<T>,
+  transactionConfig?: RlsTransactionConfig,
 ): Promise<SubscriptionCoreAcceptedTurnAccessResult<T>> {
   const actorInitiatingHuman = request.sessionOwnerSubjectId
     ? (request.initiatingHumanSubjectId ?? request.sessionOwnerSubjectId)
@@ -408,6 +410,7 @@ export async function withSubscriptionCoreAcceptedTurn<T>(
           }
           return { status: "completed", value: await operation(tx) } as const;
         },
+        transactionConfig,
       ),
   );
 }

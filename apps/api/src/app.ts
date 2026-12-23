@@ -99,12 +99,8 @@ import { registerSlackInteractionRoutes } from "./integrations/slack-interaction
 import { registerTeamsBotRoutes } from "./integrations/teams-bot/routes";
 import { createVaultInteractionSecretsPort } from "./interaction-secrets-vault";
 import { registerManagedAuthHandler } from "./managed-auth-handler";
-import {
-  isMcpOAuthProtocolPostRequest,
-  isMcpOAuthResourcePath,
-  mcpOAuthBearerToken,
-  registerMcpOAuthRoutes,
-} from "./mcp-oauth";
+import { isMcpOAuthProtocolPostRequest, registerMcpOAuthRoutes } from "./mcp-oauth";
+import { isMcpOAuthResourcePath, mcpOAuthBearerToken } from "./http/oauth-paths";
 import { callingWorkspaceContentFlowGuard } from "./mcp/workspace-content-flow";
 import { createMessageNamedRepositoryResolver } from "./message-named-repositories";
 import { createDecisionCallService } from "./model-calls/decisions";

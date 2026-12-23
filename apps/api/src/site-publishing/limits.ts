@@ -108,10 +108,10 @@ const braked = (value: number | null, brake: number) =>
   value === null ? brake : Math.min(value, brake);
 
 /**
- * The previous release's free defaults. Its custom form always saved the six
- * LEGACY_CUSTOM_FORM_FIELDS, prefilled with these, so in a profile of that
- * shape a field with exactly this value means "the default" and takes the
- * new standard value instead. Migration 0791 deliberately leaves stored rows
+ * The previous release's free defaults. Its custom form always saved the same
+ * six fields, prefilled with these, so in a profile of that shape a field with
+ * exactly this value means "the default" and takes the new standard value
+ * instead. Migration 0791 deliberately leaves stored rows
  * intact for old readers. New writes mark explicit overrides with version 2;
  * unmarked old-pod writes keep normalizing throughout the rolling deploy.
  */
@@ -128,16 +128,6 @@ export const LEGACY_FREE_SITE_LIMIT_DEFAULTS: Readonly<Record<string, unknown>> 
   agentMicrosPerSitePerMonth: 2_000_000,
   agentModels: null,
 });
-
-/** The fields the previous release's custom form always saved. */
-export const LEGACY_CUSTOM_FORM_FIELDS = Object.freeze([
-  "conversationsPerVisitorPerDay",
-  "conversationsPerSitePerDay",
-  "turnsPerConversation",
-  "agentMicrosPerConversation",
-  "agentMicrosPerVisitorPerDay",
-  "agentMicrosPerSitePerMonth",
-] as const);
 
 /** Parse stored overrides leniently: unknown or invalid fields are ignored. */
 export function siteLimitOverrides(

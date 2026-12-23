@@ -1,0 +1,174 @@
+import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
+import { connectorAttachmentFileName } from "../connector-attachments";
+import { optionalEmailArray, optionalString, requiredString } from "./arguments";
+import { MAX_ATTACHMENT_BYTES } from "./constants";
+import { GmailRestInputError } from "./errors";
+import { encodeHeader, escapeQuoted, headerMap, safeHeaderValue } from "./headers";
+import { formatMailbox } from "./mailboxes";
+import type { GmailMessage } from "./types";
+
+export function buildDraftMime(args: Record<string, unknown>, reply: GmailMessage | null): string {
+  const to = optionalEmailArray(args.to, "to");
+  const cc = optionalEmailArray(args.cc, "cc");
+  const bcc = optionalEmailArray(args.bcc, "bcc");
+  const replyHeaders = headerMap(reply?.payload?.headers);
+  const subject =
+    optionalString(args.subject, "subject", 998) ?? replySubject(replyHeaders.subject);
+  const body = optionalString(args.body, "body", 2 * 1024 * 1024) ?? "";
+  const htmlBody = optionalString(args.htmlBody, "htmlBody", 2 * 1024 * 1024);
+  const attachments = parseAttachments(args.attachments);
+  const headers = [
+    ...(args.from ? [`From: ${formatMailbox(requiredString(args.from, "from", 998))}`] : []),
+    ...(args.replyTo
+      ? [`Reply-To: ${formatMailbox(requiredString(args.replyTo, "replyTo", 998))}`]
+      : []),
+    ...(to.length ? [`To: ${to.join(", ")}`] : []),
+    ...(cc.length ? [`Cc: ${cc.join(", ")}`] : []),
+    ...(bcc.length ? [`Bcc: ${bcc.join(", ")}`] : []),
+    `Subject: ${encodeHeader(subject)}`,
+    "MIME-Version: 1.0",
+    `Message-ID: <${crypto.randomUUID()}@opengeni.invalid>`,
+    `Date: ${new Date().toUTCString()}`,
+  ];
+  const replyMessageId = replyHeaders["message-id"];
+  if (replyMessageId) {
+    headers.push(`In-Reply-To: ${safeHeaderValue(replyMessageId)}`);
+    headers.push(
+      `References: ${safeHeaderValue(
+        [replyHeaders.references, replyMessageId].filter(Boolean).join(" "),
+      )}`,
+    );
+  }
+  const bodyEntity = mimeBody(body, htmlBody);
+  if (attachments.length === 0) return `${headers.join("\r\n")}\r\n${bodyEntity}`;
+  const boundary = `opengeni-mixed-${crypto.randomUUID()}`;
+  headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
+  const parts = [`--${boundary}\r\n${bodyEntity}`];
+  for (const attachment of attachments) {
+    const disposition = attachment.inline ? "inline" : "attachment";
+    const filename = attachment.filename
+      ? `; filename="${escapeQuoted(attachment.filename.replace(/[^\x20-\x7e]/gu, "_"))}"; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`
+      : "";
+    parts.push(
+      `--${boundary}\r\nContent-Type: ${attachment.mimeType}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: ${disposition}${filename}\r\n${attachment.contentId ? `Content-ID: <${attachment.contentId}>\r\n` : ""}\r\n${wrapBase64(attachment.content.toString("base64"))}`,
+    );
+  }
+  parts.push(`--${boundary}--`);
+  return `${headers.join("\r\n")}\r\n\r\n${parts.join("\r\n")}`;
+}
+
+function mimeBody(plain: string, html: string | undefined): string {
+  if (!html) {
+    return `Content-Type: text/plain; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(Buffer.from(plain).toString("base64"))}`;
+  }
+  const boundary = `opengeni-alt-${crypto.randomUUID()}`;
+  return [
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    "",
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    wrapBase64(Buffer.from(plain).toString("base64")),
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    wrapBase64(Buffer.from(html).toString("base64")),
+    `--${boundary}--`,
+  ].join("\r\n");
+}
+
+function parseAttachments(value: unknown): Array<{
+  content: Buffer;
+  filename: string;
+  mimeType: string;
+  inline: boolean;
+  contentId: string | undefined;
+}> {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 100) {
+    throw new GmailRestInputError("attachments must be an array with at most 100 items");
+  }
+  let total = 0;
+  return value.map((entry, index) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new GmailRestInputError(`attachments[${index}] must be an object`);
+    }
+    const record = entry as Record<string, unknown>;
+    const encoded =
+      record.content === ""
+        ? ""
+        : requiredString(record.content, `attachments[${index}].content`, 40_000_000);
+    const content = decodeAttachmentContent(encoded, index);
+    total += content.byteLength;
+    if (total > MAX_ATTACHMENT_BYTES) {
+      throw new GmailRestInputError("combined attachment bytes exceed 25MB");
+    }
+    return {
+      content,
+      ...attachmentMetadata(record, index),
+    };
+  });
+}
+
+/** Metadata validation must not decode inline payloads during file preflight.
+ * Their bytes are decoded once, under the aggregate limit in parseAttachments. */
+export function attachmentMetadata(record: Record<string, unknown>, index: number) {
+  return {
+    filename: optionalString(record.filename, `attachments[${index}].filename`, 255) ?? "",
+    mimeType: attachmentMimeType(record.mimeType, index),
+    inline: record.inline === true,
+    contentId: optionalContentId(record.contentId),
+  };
+}
+
+function decodeAttachmentContent(value: string, index: number): Buffer {
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value)) {
+    throw new GmailRestInputError(`attachments[${index}].content must be valid base64`);
+  }
+  return Buffer.from(value, "base64");
+}
+
+function replySubject(value: string | undefined): string {
+  if (!value) return "";
+  return /^re:/iu.test(value) ? value : `Re: ${value}`;
+}
+
+function attachmentMimeType(value: unknown, index: number): string {
+  const mimeType =
+    optionalString(value, `attachments[${index}].mimeType`, 255) ?? "application/octet-stream";
+  if (!/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/u.test(mimeType)) {
+    throw new GmailRestInputError(`attachments[${index}].mimeType is invalid`);
+  }
+  return mimeType;
+}
+
+function wrapBase64(value: string): string {
+  return value.match(/.{1,76}/gu)?.join("\r\n") ?? "";
+}
+
+export function sha256(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+export function assertContentHash(bytes: Uint8Array, value: unknown): void {
+  if (
+    typeof value !== "string" ||
+    !/^[a-f0-9]{64}$/iu.test(value) ||
+    sha256(bytes) !== value.toLowerCase()
+  )
+    throw new GmailRestInputError(
+      "Draft content changed or no exact reviewed contentSha256 was supplied; read the draft again before sending",
+    );
+}
+
+export const safeFileName = (value: string): string => connectorAttachmentFileName(value);
+
+function optionalContentId(value: unknown): string | undefined {
+  const id = optionalString(value, "contentId", 255);
+  if (id && !/^[^<>\s\u0000-\u001f\u007f]+$/u.test(id))
+    throw new GmailRestInputError("contentId is invalid");
+  return id;
+}

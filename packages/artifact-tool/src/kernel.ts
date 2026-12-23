@@ -3,8 +3,6 @@ import { FileBlob } from "./file-blob";
 
 export type ArtifactModality = "spreadsheet" | "presentation" | "document";
 export type ArtifactKernelKind = "native" | "wasm" | "reference";
-export type ArtifactObjectId = string & { readonly __artifactObjectId: unique symbol };
-
 export type ArtifactKernelCapabilities = {
   modality: ArtifactModality;
   modelSchemaVersion: number;

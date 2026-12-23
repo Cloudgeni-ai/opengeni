@@ -12,13 +12,15 @@ import type { ControlRpc } from "../src/sandbox/selfhosted/control-rpc";
 import type { SelfhostedOpObservation } from "../src/sandbox/selfhosted/op-observer";
 import { FakeOpRunner, InMemoryOpStreamTransport } from "../src/sandbox/selfhosted/op-testing";
 import { SelfhostedSession } from "../src/sandbox/selfhosted/session";
+import { OpStreamExecClient } from "../src/sandbox/selfhosted/op-stream";
 import {
-  OpStreamExecClient,
   OP_START_RESEND_HORIZON_MS,
   OP_STREAM_DEFAULT_WINDOW_BYTES,
+} from "../src/sandbox/selfhosted/op-stream/constants";
+import {
   type OpStreamJournal,
   type OpStreamOutputFrame,
-} from "../src/sandbox/selfhosted/op-stream";
+} from "../src/sandbox/selfhosted/op-stream/types";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 import { executeCommandReadWithRefresh } from "../src/command-read-refresh";
 

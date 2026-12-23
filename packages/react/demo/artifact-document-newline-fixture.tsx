@@ -51,9 +51,3 @@ export function remountDocumentNewlineEditor(): void {
   );
   host.root = root;
 }
-
-export function readDocumentNewlineText(): string {
-  const host = (globalThis as Host).__ogDocumentNewline;
-  const paragraph = host?.document.resolve(host.paragraphId) as { text?: string } | undefined;
-  return paragraph?.text ?? "";
-}

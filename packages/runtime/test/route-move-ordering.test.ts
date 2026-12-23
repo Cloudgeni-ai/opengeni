@@ -19,8 +19,8 @@ import {
 import {
   createResolveMissingFunctionTool,
   installLazyToolRuntime,
-  LazyToolModelProvider,
 } from "../src/lazy-tool-transport";
+import { LazyToolModelProvider } from "../src/lazy-tool-transport/model";
 
 class ScriptedModel implements Model {
   calls = 0;

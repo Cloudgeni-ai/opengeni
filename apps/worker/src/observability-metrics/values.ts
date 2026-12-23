@@ -1,6 +1,5 @@
 import { SandboxBackend } from "@opengeni/contracts";
 import type { Observability } from "@opengeni/observability";
-import { createHash } from "node:crypto";
 
 export function safeSandboxBackend(backend: string): string {
   return SandboxBackend.safeParse(backend).success ? backend : "unknown";
@@ -86,19 +85,4 @@ export function optionalTemporalNumber(
   options: { integer?: boolean } = {},
 ): number {
   return value === null || value === undefined ? 0 : requiredTemporalNumber(value, field, options);
-}
-
-/**
- * An opaque, stable, non-reversible tag for a codex credential (account) — the
- * per-call log dimension the account-switch hypothesis correlates against. It is
- * a hash of the NON-SECRET credential ROW id (never a token/bearer), truncated so
- * it is short in logs while still distinguishing a handful of accounts without
- * collision. A null/absent credential (non-codex turn, no active account) tags as
- * "none" so the field is always present and never leaks an id verbatim.
- */
-export function stableAccountHash(credentialId: string | null | undefined): string {
-  if (!credentialId) {
-    return "none";
-  }
-  return createHash("sha256").update(credentialId).digest("hex").slice(0, 12);
 }

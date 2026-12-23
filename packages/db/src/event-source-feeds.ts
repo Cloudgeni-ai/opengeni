@@ -325,22 +325,6 @@ export async function recordEventSourceFeedDelivery(
   );
 }
 
-/** A source's feed, for its owner's view of how reading it goes. */
-export async function getEventSourceFeed(
-  db: Database,
-  workspaceId: string,
-  sourceId: string,
-): Promise<EventSourceFeedRecord | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scoped) => {
-    const [row] = await scoped
-      .select()
-      .from(schema.eventSourceFeeds)
-      .where(feedIs(workspaceId, sourceId))
-      .limit(1);
-    return row ? mapFeed(row) : null;
-  });
-}
-
 /**
  * Where a "This workspace" read starts. Facts are stamped when they are
  * written, not when they commit, so a timestamp can't say what a reader has

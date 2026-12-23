@@ -2529,10 +2529,11 @@ administration, connections and catalog are plain functions taking the
 binding.
 
 Adapter interface (`packages/subscriptions/src/adapter.ts`, pure types).
-`SubscriptionCoreAdapter` is what the shared runtime reads, next to the
-existing `ModelConnectionAdapter`/`SubscriptionProviderAdapter` (sign-in,
-transport, entitled models, error classification, cache facts, history
-compatibility, refresh and quota decoding, §2.1):
+`SubscriptionCoreAdapter` is what the shared runtime reads. The wider
+`ModelConnectionAdapter`/`SubscriptionProviderAdapter` types from §2.1
+(sign-in, transport, entitled models, error classification, cache facts,
+history compatibility, refresh and quota decoding) were never implemented and
+are removed:
 
 - `provider`, `displayName` (error texts only, never routing),
   `modelPolicyProviderId`;
@@ -4668,12 +4669,12 @@ SuperGrok on the core:
   feature limit), so only those end a refusal's stored quota deadline. Its
   binding's `refreshBeforeReconcile` re-reads usage through the same core
   probe as the usage refresh route, for connections whose stored reading is
-  at least 30 minutes old (`CODEX_CORE_USAGE_RECHECK_MIN_INTERVAL_MS`), so
+  at least 30 minutes old (`CORE_USAGE_RECHECK_MIN_INTERVAL_MS`), so
   an early reset resumes a parked turn within about 50 minutes. A probe
   that stores nothing (an endpoint error, or no windows) leaves that age
   unchanged, so each worker also attempts one probe scope (a workspace's
   shared pool, or one owner's personal connections) at most every 5
-  minutes (`CODEX_CORE_USAGE_PROBE_ATTEMPT_INTERVAL_MS`). The waiter
+  minutes (`CORE_USAGE_PROBE_ATTEMPT_INTERVAL_MS`). The waiter
   vocabulary's `recheckBeforeReset` mirrors the adapter flag, and the
   conformance suite checks that the two agree.
 - Compaction: X1b adds no compaction change. A compaction turn whose
@@ -7406,9 +7407,9 @@ the M4 owners agreed to, so no adapter needs an edit:
   directories, adds its declarations after that provider's M4 stack merges
   (§5.7.9).
 
-No history capability is added. The `historyCompatibility()` member in
-`adapter.ts` belongs to `ModelConnectionAdapter` (§2.1), which no core
-adapter implements, and `SubscriptionCoreAdapter` has none. The request copy
+No history capability is added. `historyCompatibility()` was planned for
+`ModelConnectionAdapter` (§2.1), which no core adapter implemented and which
+is removed, and `SubscriptionCoreAdapter` has none. The request copy
 decides instead from where each history row came from, with the runtime's
 provider-neutral test for opaque artifacts (§5.7.4). This refines the
 request-copy note in §4.

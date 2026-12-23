@@ -129,9 +129,6 @@ export const SessionDescription = /* @__PURE__ */ defineSchema(() =>
 
 export const BOT_TEMPLATE_NAME_MAX_LENGTH = 120;
 export const BOT_TEMPLATE_SETUP_INSTRUCTIONS_MAX_LENGTH = 20_000;
-/** Saved templates a workspace keeps; saving another past this is refused. */
-export const BOT_TEMPLATES_PER_WORKSPACE_MAX = 200;
-
 const Uuid = /* @__PURE__ */ defineSchema(() => z.string().uuid());
 const BotTemplateName = /* @__PURE__ */ defineSchema(() =>
   z.string().trim().min(1).max(BOT_TEMPLATE_NAME_MAX_LENGTH),
@@ -239,17 +236,3 @@ export const BotTemplateFile = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type BotTemplateFile = z.input<typeof BotTemplateFile>;
-
-/** The file for a template; an image avatar is dropped (see {@link BotTemplateFile}). */
-export function botTemplateFile(
-  template: Pick<WorkspaceBotTemplate, "name" | "description" | "avatar" | "setupInstructions">,
-): z.output<typeof BotTemplateFile> {
-  return {
-    format: BOT_TEMPLATE_FILE_FORMAT,
-    version: 1,
-    name: template.name,
-    description: template.description,
-    avatar: template.avatar && template.avatar.kind !== "image" ? template.avatar : null,
-    setupInstructions: template.setupInstructions,
-  };
-}

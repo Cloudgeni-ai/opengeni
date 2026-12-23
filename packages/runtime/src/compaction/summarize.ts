@@ -16,13 +16,10 @@ import {
 import { anthropicCompactionRequest } from "../anthropic-compaction";
 import { AnthropicMessagesModel } from "../anthropic-messages";
 import { chatCompactionRequest } from "../chat-compaction";
-import {
-  CompactionProviderResponseError,
-  EmptyCompactionSummaryError,
-  compactionSummaryOutputTokens,
-  renderCompactionPromptInputForChat,
-  truncateCompactionSummary,
-} from "../context-compaction";
+import { CompactionProviderResponseError, EmptyCompactionSummaryError } from "./errors";
+import { compactionSummaryOutputTokens } from "./constants";
+import { renderCompactionPromptInputForChat } from "./prompt-input";
+import { truncateCompactionSummary } from "./summary";
 import { inferenceResidencyRequirement } from "../inference-residency";
 import { IncompleteChatCompletionError, buildOpenAIClientFromSettings } from "../model-provider";
 import { anthropicMessagesFetch, instrumentedModelFetch } from "../model-provider-client";

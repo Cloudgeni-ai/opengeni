@@ -132,8 +132,6 @@ function callInput(observability: unknown, publish: unknown) {
     provider: PROVIDER,
     providerApi: "anthropic-messages" as const,
     externallyBilled: true,
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     renewLease: async () => undefined,
     leaseLost: () => false,
     leaseLostMessage: "lease lost",

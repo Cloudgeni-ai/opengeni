@@ -61,7 +61,6 @@ import {
   requireAccessGrantAuthorization,
   grantHasAgentAttemptAuthority,
   requireAccessGrant,
-  requireLiveAgentAttemptAuthorization,
   requireSessionAuthorization,
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
@@ -93,6 +92,7 @@ import { buildWorkspaceToolGatewayMcpServer } from "../workspace-tool-gateway/ca
 import { prepareMcpOAuthWorkspaceToolGateway } from "../workspace-tool-gateway/prepare";
 import { parseRequestJson, parseRequestQuery } from "../http/request-body";
 import { errorMessage } from "@opengeni/contracts/values";
+import { fileAuthoritySubjectIdForGrant } from "../file-authority";
 
 export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, objectStorage } = deps;
@@ -1047,29 +1047,6 @@ async function getWorkspaceArtifact(
     file: authorizedFile,
     metadata: retainedArtifactMetadata(authorizedArtifact),
   };
-}
-
-/** Human and stable service grants already carry their immutable subject.
- * Agent tokens carry only a technical worker subject, so resolve the exact
- * live attempt and use the initiating human frozen on its durable turn. */
-export async function fileAuthoritySubjectIdForGrant(
-  deps: Pick<ApiRouteDeps, "db">,
-  grant: import("@opengeni/contracts").AccessGrant,
-): Promise<string | null> {
-  if (grant.principalKind !== "agent_attempt") return grant.subjectId;
-  const sessionId = grant.metadata?.["sessionId"];
-  if (typeof sessionId !== "string") {
-    throw new HTTPException(404, { message: "file not found" });
-  }
-  try {
-    const actor = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
-    return actor.initiatingHumanSubjectId;
-  } catch (error) {
-    if (error instanceof SessionAuthorizationDeniedError) {
-      throw new HTTPException(404, { message: "file not found", cause: error });
-    }
-    throw error;
-  }
 }
 
 function generatedVideoFileAsset(

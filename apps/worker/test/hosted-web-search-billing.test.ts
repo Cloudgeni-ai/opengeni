@@ -113,8 +113,6 @@ async function settleResponse(
     externallyBilled,
     chargesOpenGeniCredits: !externallyBilled,
     countsTowardTokenCap: !externallyBilled,
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     emittedSourceKeys: new Set(),
     renewLease: async () => undefined,
     leaseLost: () => false,

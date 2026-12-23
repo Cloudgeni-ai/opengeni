@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { AppearanceProvider } from "@opengeni/react/app/lib/appearance";
-import { AppearanceMenu } from "../src/components/appearance-menu";
+import { AppearanceSubmenu } from "../src/components/appearance-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,7 +32,7 @@ createRoot(document.getElementById("root")!).render(
                 <span className="block text-xs font-normal text-fg-subtle">user@example.test</span>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <AppearanceMenu />
+              <AppearanceSubmenu />
             </DropdownMenuContent>
           </DropdownMenu>
         </div>

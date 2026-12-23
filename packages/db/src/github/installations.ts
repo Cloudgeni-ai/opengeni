@@ -100,61 +100,6 @@ export function hasGitHubInstallationOwnerAuthority(installation: GitHubInstalla
         installation.accountType === "Organization";
 }
 
-export async function upsertGitHubInstallation(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    installationId: number;
-    accountLogin?: string | null;
-    accountType?: string | null;
-    linkedBySubjectId?: string | null;
-    /** The deployment's event route secret: GitHub event routes are recomputed with it. */
-    eventRouteSecret: Uint8Array | null;
-  },
-): Promise<GitHubInstallation> {
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) => {
-      const [row] = await scopedDb
-        .insert(schema.githubInstallations)
-        .values({
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          installationId: input.installationId,
-          accountLogin: input.accountLogin ?? null,
-          accountType: input.accountType ?? null,
-          linkedBySubjectId: input.linkedBySubjectId ?? null,
-        })
-        .onConflictDoUpdate({
-          target: [
-            schema.githubInstallations.workspaceId,
-            schema.githubInstallations.installationId,
-          ],
-          set: {
-            accountId: input.accountId,
-            accountLogin: input.accountLogin ?? null,
-            accountType: input.accountType ?? null,
-            ...(input.linkedBySubjectId !== undefined
-              ? { linkedBySubjectId: input.linkedBySubjectId }
-              : {}),
-            updatedAt: new Date(),
-          },
-          // This legacy metadata helper cannot mutate an owner-authorized row.
-          // New bindings use bindAuthorizedGitHubInstallationRepositories.
-          setWhere: isNull(schema.githubInstallations.authorityNonce),
-        })
-        .returning();
-      if (!row) {
-        throw new Error("Failed to upsert GitHub installation");
-      }
-      await syncGitHubEventRoutes(scopedDb, input.workspaceId, input.eventRouteSecret);
-      return mapGitHubInstallation(row);
-    },
-  );
-}
-
 export async function bindGitHubInstallationRepositories(
   db: Database,
   input: {

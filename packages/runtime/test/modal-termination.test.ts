@@ -1,11 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { ModalSandboxSession } from "@openai/agents-extensions/sandbox/modal";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  installOpenGeniModalSnapshotPolicy,
-  terminateModalSandboxById,
-  sweepModalOrphanSandboxes,
-} from "../src/sandbox/providers/modal";
+import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal/session-policy";
+import { terminateModalSandboxById } from "../src/sandbox/providers/modal/lifecycle";
+import { sweepModalOrphanSandboxes } from "../src/sandbox/providers/modal/orphan-sweep";
 
 const settings = testSettings({ sandboxBackend: "modal", modalAppName: "termination-test" });
 

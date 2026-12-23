@@ -61,6 +61,9 @@ afterAll(async () => {
   await shared?.release();
 }, 60_000);
 
+/** Chats a workspace gets from the ordinary insert; larger ones copy these. */
+const ordinaryChats = 10;
+
 async function seedWorkspace(ordinal: number, count: number) {
   const access = await bootstrapWorkspace(client.db, {
     accountExternalSource: "test",
@@ -75,7 +78,7 @@ async function seedWorkspace(ordinal: number, count: number) {
   await withWorkspaceSessionActivityRls(client.db, workspaceId, (tx) =>
     tx.execute(sql`
       with generated as materialized (
-        select i, gen_random_uuid() id from generate_series(1, ${count}) i
+        select i, gen_random_uuid() id from generate_series(1, ${Math.min(count, ordinaryChats)}) i
       )
       insert into sessions (
         id, account_id, workspace_id, status, title, initial_message, model,
@@ -89,6 +92,7 @@ async function seedWorkspace(ordinal: number, count: number) {
       from generated
     `),
   );
+  if (count > ordinaryChats) await copyChats(workspaceId, count);
   const token = await signDelegatedAccessToken(delegationSecret, {
     accountId,
     workspaceId,
@@ -98,6 +102,36 @@ async function seedWorkspace(ordinal: number, count: number) {
     exp: Math.floor(Date.now() / 1000) + 3600,
   });
   return { workspaceId, token };
+}
+
+/**
+ * Fill a workspace up to `count` chats with copies of its first one: the rows
+ * its triggers produced, with their own ids and times. Running those triggers
+ * for each of 10,000 chats took a minute or two, nearly all of this test.
+ */
+async function copyChats(workspaceId: string, count: number) {
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`
+      with first_chat as (
+        select s as chat, c as cursor
+        from sessions s join session_event_cursors c on c.session_id = s.id
+        where s.workspace_id = ${workspaceId}
+        order by s.created_at desc limit 1
+      ), copies as materialized (
+        select gen_random_uuid() id, 'Chat ' || i title, now() - i * interval '1 minute' as active_at
+        from generate_series(${ordinaryChats + 1}::int, ${count}::int) i
+      ), chats as (
+        insert into sessions
+        select chat.* from first_chat, copies, jsonb_populate_record(first_chat.chat,
+          jsonb_build_object('id', id, 'root_session_id', id, 'sandbox_group_id', id,
+            'title', title, 'created_at', active_at, 'updated_at', active_at)) chat
+      )
+      insert into session_event_cursors
+      select cursor.* from first_chat, copies, jsonb_populate_record(first_chat.cursor,
+        jsonb_build_object('session_id', id, 'activity_at', active_at)) cursor
+    `;
+  });
 }
 
 type PlanNode = {

@@ -93,8 +93,6 @@ export const DISPLAY_ACTIVE_SCHEDULES: Record<string, string[]> = {
 };
 
 const SCHEDULER = { kind: "service", label: "Opengeni scheduler", subjectId: "scheduler" } as const;
-export const SCHEDULER_INITIATOR = SCHEDULER;
-
 const awsRun = (anomaly: string | null) => (b: ConversationBuilder) => {
   b.user("Compare yesterday's AWS spend with the 14-day average and flag services above 20%.")
     .tool({

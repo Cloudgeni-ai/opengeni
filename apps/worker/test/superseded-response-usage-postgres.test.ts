@@ -151,8 +151,6 @@ function terminalInput(
     providerApi: "responses" as const,
     metricProvider: "openai",
     externallyBilled: true,
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     renewLease: async () => {},
     leaseLost: () => false,
     leaseLostMessage: "fixture lease lost",

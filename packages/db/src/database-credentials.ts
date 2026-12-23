@@ -462,13 +462,6 @@ export function isDatabaseAuthenticationFailure(error: unknown): boolean {
 export const DATABASE_AUTHENTICATION_MAX_ATTEMPTS = 5;
 
 /**
- * @deprecated There is no time-based grace any more: a refusal is attributed
- * to the password its own login used, so stale refusals never move a pool.
- * Kept, at 0, for compatibility; nothing reads it.
- */
-export const DATABASE_CREDENTIAL_STALE_FAILURE_GRACE_MS = 0;
-
-/**
  * Which candidate a login used. `generation` counts changes of the files'
  * contents (the candidate list); `selection` counts every change of the
  * selected candidate (a reload that changed the list, or a switch), so a

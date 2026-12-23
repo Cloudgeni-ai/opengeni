@@ -15,7 +15,7 @@ import {
   LOSSLESS_CONTENT_CODEC_VERSION,
   toPostgresLosslessJson,
 } from "../../../packages/db/src/lossless-json";
-import { anthropicMessages } from "../../../packages/runtime/src/anthropic-messages";
+import { anthropicMessages } from "../../../packages/runtime/src/anthropic-messages/messages";
 import { historyRowsToAppend } from "../src/activities/agent-turn/history";
 import { HistoryPrefixGuard } from "../src/activities/agent-turn/history-prefix";
 import { projectTurnHistoryForProvider } from "../src/activities/search-record-form";

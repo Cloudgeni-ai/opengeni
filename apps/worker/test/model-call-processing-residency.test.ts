@@ -115,8 +115,6 @@ function callInput(publish: unknown) {
     providerApi: "responses" as const,
     model: "azure-eu/gpt-eu",
     externallyBilled: true,
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     renewLease: async () => undefined,
     leaseLost: () => false,
     leaseLostMessage: "lease lost",

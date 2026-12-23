@@ -179,12 +179,6 @@ function projectSessionUsageLimitWindow(raw: unknown): Pick<SessionUsageLimit, "
   };
 }
 
-/** Diagnostic-only count of rejected conflicting receipts (never in the public projection). */
-export function sessionUsageLimitConflictCount(raw: unknown): number {
-  const value = (raw as RawState | null)?.conflicts;
-  return typeof value === "number" && Number.isSafeInteger(value) ? value : 0;
-}
-
 async function runCommand(
   db: Database,
   input: Scope & Record<string, unknown>,

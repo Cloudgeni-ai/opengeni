@@ -53,7 +53,11 @@ export const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   "cachedTokens",
   "cacheWriteTokens",
   "reasoningTokens",
-  "accountChangedFromPrevCall",
+  // A chat's subscription account changed between two model calls (worker
+  // "subscription account changed since previous model call"): whether the
+  // previous call's prompt cache was still warm, and milliseconds since it.
+  "promptCacheWarm",
+  "msSincePreviousCall",
   "rejectedFields",
   "dependency",
   "activity",

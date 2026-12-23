@@ -341,8 +341,6 @@ test("scoped checkout through first use, policy changes and paid top-ups stays c
       dispatchId: "review-dispatch",
       provider: "openai",
       providerApi: "responses",
-      servingCredentialId: null,
-      priorSessionCredentialId: null,
       emittedSourceKeys: new Set<string>(),
       renewLease: async () => undefined,
       leaseLost: () => false,

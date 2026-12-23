@@ -395,25 +395,3 @@ export async function setSessionGoalStatusWithEvent(
     }),
   );
 }
-
-export async function setSessionGoalLastContinuationTurn(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  turnId: string,
-): Promise<void> {
-  await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    await scopedDb
-      .update(schema.sessionGoals)
-      .set({
-        lastContinuationTurnId: turnId,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(schema.sessionGoals.workspaceId, workspaceId),
-          eq(schema.sessionGoals.sessionId, sessionId),
-        ),
-      );
-  });
-}

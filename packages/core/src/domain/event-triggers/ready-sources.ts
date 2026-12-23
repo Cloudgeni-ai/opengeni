@@ -46,12 +46,6 @@ type Probe = { offers: boolean; expiresAt: number };
 const probes = new Map<string, Probe>();
 const probing = new Map<string, Promise<boolean>>();
 
-/** Forget what servers were found to offer, for tests. */
-export function forgetReadyEventSourceProbes(): void {
-  probes.clear();
-  probing.clear();
-}
-
 function remember(key: string, probe: Probe): void {
   probes.delete(key);
   probes.set(key, probe);

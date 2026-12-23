@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Model, ModelRequest, ModelResponse } from "@openai/agents";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import type OpenAI from "openai";
-import { buildAnthropicRequest } from "../src/anthropic-messages";
+import { buildAnthropicRequest } from "../src/anthropic-messages/request";
 import {
   runSingleModelCall,
   SingleModelCallProviderError,

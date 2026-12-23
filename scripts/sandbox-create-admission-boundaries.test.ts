@@ -31,7 +31,7 @@ const ADMISSION_ISSUERS = new Set([
 
 // The one generic create of a provider box: establishSandboxSessionFromEnvelope.
 // Provider implementations create inside their own client.
-const CREATE_CALLERS = new Set(["packages/runtime/src/sandbox/index.ts"]);
+const CREATE_CALLERS = new Set(["packages/runtime/src/sandbox/session-establishment.ts"]);
 const PROVIDER_IMPLEMENTATIONS =
   /^packages\/runtime\/src\/sandbox\/(providers|compute|selfhosted)\//;
 
@@ -91,7 +91,9 @@ const files = sourceFiles().map((file) => ({
 
 describe("sandbox create admission boundaries", () => {
   test("scans the product source", () => {
-    expect(files.some(({ file }) => file === "packages/runtime/src/sandbox/index.ts")).toBe(true);
+    expect(
+      files.some(({ file }) => file === "packages/runtime/src/sandbox/session-establishment.ts"),
+    ).toBe(true);
     expect(files.some(({ file }) => file === "packages/db/src/sandbox/lease-acquisition.ts")).toBe(
       true,
     );

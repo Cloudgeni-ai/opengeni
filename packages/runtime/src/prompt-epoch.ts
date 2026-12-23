@@ -93,20 +93,6 @@ function canonicalJson(value: unknown): unknown {
 }
 
 /**
- * Two parameter schemas have the same shape when they are equal without
- * their annotations (descriptions, titles, examples and comments, removed
- * only where a schema sits, never inside literal values such as `const`,
- * `enum` or `default`). Annotations are guidance; everything else decides
- * what a call may contain.
- */
-export function samePromptEpochSchemaShape(left: unknown, right: unknown): boolean {
-  return (
-    JSON.stringify(canonicalJson(executableToolSchema(left))) ===
-    JSON.stringify(canonicalJson(executableToolSchema(right)))
-  );
-}
-
-/**
  * The keywords whose subschemas may widen: positions where a subschema that
  * accepts more makes the whole schema accept more (or the same), never less.
  * Each maps names to schemas, lists schemas, or holds one schema. Every other
@@ -133,6 +119,31 @@ const LOWER_BOUND_KEYWORDS = new Set(["minItems", "minLength", "minProperties", 
 
 function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(canonicalJson(left)) === JSON.stringify(canonicalJson(right));
+}
+
+/** Equal JSON data, whatever the key order. False for anything but plain JSON. */
+function equalPlainJson(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let at = 0; at < left.length; at += 1) {
+      if (!equalPlainJson(left[at], right[at])) return false;
+    }
+    return true;
+  }
+  if (!isPlainRecord(left) || !isPlainRecord(right)) return false;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (const key of keys) {
+    if (!Object.hasOwn(right, key) || !equalPlainJson(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 /** `widens` on two lists of schemas, position by position. */
@@ -215,6 +226,9 @@ function widens(current: unknown, earlier: unknown): boolean {
  * `oneOf`, `if`, `contains` or `$defs`, is a changed shape.
  */
 export function widenedPromptEpochSchema(current: unknown, earlier: unknown): boolean {
+  // Almost every request sends the schemas its epoch froze, so equality is
+  // answered before either schema is rebuilt without its annotations.
+  if (equalPlainJson(current, earlier)) return true;
   return widens(executableToolSchema(current), executableToolSchema(earlier));
 }
 
