@@ -18,12 +18,14 @@ import {
   createOrganizationServiceAccount,
   createPersonalApiKey,
   exchangeMcpOAuthAuthorizationCode,
+  findActiveMcpTrustedIssuers,
   findActiveApiKeyByHash,
   getMcpOAuthAuthorizationRequest,
   listMcpTrustedIssuers,
   listOrganizationApiKeys,
   listOrganizationMcpConnections,
   listPersonalApiKeys,
+  redeemMcpAssertion,
   registerMcpOAuthClient,
   resolveLiveMcpOAuthGrant,
   resolveMcpOAuthAccessToken,
@@ -66,8 +68,10 @@ const policyOf = (
   permissions: Permission[],
 ): OrganizationAccessPolicy => ({ preset, permissions, workspaceScope: { kind: "all" } });
 const FULL = policyOf("full", organizationAccessPresetPermissions("full"));
-const BROAD = policyOf("custom", ["workspace:read", "connections:write", "secrets:write"]);
+const HELD: Permission[] = ["workspace:read", "connections:write", "secrets:write"];
 const BROAD_READ: Permission[] = ["connections:personal", "secrets:personal"];
+/** What a caller passes: its broad names together with the narrow ones they include. */
+const BROAD = policyOf("custom", [...HELD, ...BROAD_READ]);
 
 const hash = () => createHash("sha256").update(crypto.randomUUID()).digest("hex");
 
@@ -91,7 +95,7 @@ describe.skipIf(!available)("what an older release finds stored", () => {
       accountName: "Stored permissions",
       workspaceName: "Stored permissions",
       subjectId,
-      workspacePermissions: BROAD.permissions,
+      workspacePermissions: HELD,
     });
     accountId = access.workspaceGrants[0]!.accountId;
     workspaceId = access.workspaceGrants[0]!.workspaceId!;
@@ -201,13 +205,25 @@ describe.skipIf(!available)("what an older release finds stored", () => {
     budget,
   );
 
+  const redirectUri = "https://client.example.test/callback";
+  async function registerClient() {
+    const clientId = `ogmcp_client_${crypto.randomUUID()}`;
+    await registerMcpOAuthClient(client.db, {
+      clientId,
+      redirectUris: [redirectUri],
+      clientName: "Stored permissions",
+      grantTypes: ["authorization_code", "refresh_token"],
+      responseTypes: ["code"],
+      registrationScopeHash: hash(),
+    });
+    return clientId;
+  }
   async function signIn(input: {
     workspaceId: string | null;
     permissions: Permission[];
     organizationAccess: OrganizationAccessPolicy | null;
   }) {
-    const clientId = `ogmcp_client_${crypto.randomUUID()}`;
-    const redirectUri = "https://client.example.test/callback";
+    const clientId = await registerClient();
     const request = {
       ...input,
       accountId,
@@ -218,14 +234,6 @@ describe.skipIf(!available)("what an older release finds stored", () => {
       resource: `https://api.example.test/${input.workspaceId ?? "organization"}/mcp`,
       codeChallenge: "a".repeat(43),
     };
-    await registerMcpOAuthClient(client.db, {
-      clientId,
-      redirectUris: [redirectUri],
-      clientName: "Stored permissions",
-      grantTypes: ["authorization_code", "refresh_token"],
-      responseTypes: ["code"],
-      registrationScopeHash: hash(),
-    });
     await createMcpOAuthAuthorizationRequest(client.db, {
       ...request,
       toolIdentities: [],
@@ -311,7 +319,7 @@ describe.skipIf(!available)("what an older release finds stored", () => {
       const access = await finish(
         await signIn({
           workspaceId,
-          permissions: [...BROAD.permissions, ...BROAD_READ],
+          permissions: [...HELD, ...BROAD_READ],
           organizationAccess: null,
         }),
       );
@@ -324,7 +332,7 @@ describe.skipIf(!available)("what an older release finds stored", () => {
           where workspace_id = ${workspaceId} and subject_id = ${subjectId}`;
         return (await resolveLiveMcpOAuthGrant(client.db, access))?.permissions.sort();
       };
-      expect(await live(BROAD.permissions)).toEqual([...BROAD.permissions, ...BROAD_READ].sort());
+      expect(await live(HELD)).toEqual([...HELD, ...BROAD_READ].sort());
       expect(await live(["workspace:read", "secrets:personal"])).toEqual([
         "secrets:personal",
         "workspace:read",
@@ -366,6 +374,46 @@ describe.skipIf(!available)("what an older release finds stored", () => {
         const [listed] = await listMcpTrustedIssuers(client.db, { accountId }, authorize);
         expect(listed?.organizationAccess.permissions).toEqual(expect.arrayContaining(BROAD_READ));
       }
+
+      // The connections it makes: a new one, a renewed one, and after a change.
+      const clientId = await registerClient();
+      const redeem = async () => {
+        const [trust] = await findActiveMcpTrustedIssuers(client.db, made.issuer);
+        const redeemed = await redeemMcpAssertion(client.db, {
+          trust: trust!,
+          subjectId,
+          assertionSubject: "person-1",
+          email: null,
+          jti: crypto.randomUUID(),
+          assertionExpiresAt: new Date(Date.now() + 300_000),
+          clientId,
+          clientName: null,
+          resource: "https://api.example.test/organization/mcp",
+          accessTokenHash: hash(),
+          accessExpiresAt: new Date(Date.now() + 900_000),
+          connectionExpiresAt: new Date(Date.now() + 86_400_000),
+        });
+        if (redeemed.status !== "connected") throw new Error(redeemed.reason);
+        expect(redeemed.organizationAccess.permissions).toEqual(expect.arrayContaining(BROAD_READ));
+        return redeemed.connectionId;
+      };
+      const connectionId = await redeem();
+      const expectReadable = async (tokens: number) => {
+        const rows = await storedTokens(connectionId);
+        expect(rows).toHaveLength(tokens);
+        for (const row of rows)
+          expect(olderPolicy.safeParse(row.organization_access).success).toBe(true);
+      };
+      await expectReadable(2);
+      expect(await redeem()).toBe(connectionId);
+      await expectReadable(3);
+      await updateMcpTrustedIssuer(
+        client.db,
+        { accountId, trustedIssuerId: made.id },
+        { organizationAccess: FULL },
+        authorize,
+      );
+      await expectReadable(3);
     },
     budget,
   );
