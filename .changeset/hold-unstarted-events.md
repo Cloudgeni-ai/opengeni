@@ -3,6 +3,7 @@
 "@opengeni/contracts": patch
 "@opengeni/core": patch
 "@opengeni/db": patch
+"@opengeni/observability": patch
 "@opengeni/sdk": minor
 "@opengeni/worker-bundle": patch
 ---
