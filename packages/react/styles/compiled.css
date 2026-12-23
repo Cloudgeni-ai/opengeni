@@ -3051,8 +3051,8 @@
 :where(.og-root).grid-cols-\[82px_minmax\(0\,1fr\)\],:where(.og-root) .grid-cols-\[82px_minmax\(0\,1fr\)\] {
     grid-template-columns: 82px minmax(0,1fr);
   }
-:where(.og-root).grid-cols-\[336px_minmax\(0\,1fr\)\],:where(.og-root) .grid-cols-\[336px_minmax\(0\,1fr\)\] {
-    grid-template-columns: 336px minmax(0,1fr);
+:where(.og-root).grid-cols-\[312px_minmax\(0\,1fr\)\],:where(.og-root) .grid-cols-\[312px_minmax\(0\,1fr\)\] {
+    grid-template-columns: 312px minmax(0,1fr);
   }
 :where(.og-root).grid-cols-\[auto_auto_auto_auto\],:where(.og-root) .grid-cols-\[auto_auto_auto_auto\] {
     grid-template-columns: auto auto auto auto;
