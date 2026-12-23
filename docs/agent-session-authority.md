@@ -232,6 +232,8 @@ subscriptions, but it reads none of their private things:
 - A host or [credential provider](workspace-integrations.md) that gives the turn
   credentials isn't told who they were, so it can't give their own. Workspace
   credentials still work.
+- MCP servers aren't told who they were either (`_meta.opengeni`), from the next
+  turn on.
 
 What the workspace shares stays available, nothing already sent to the model
 changes, nothing is deleted, and everything applies again once the person is

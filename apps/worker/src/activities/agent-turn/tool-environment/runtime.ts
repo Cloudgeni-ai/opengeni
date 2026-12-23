@@ -1477,13 +1477,12 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         }),
     };
   };
-  const initiatingHuman = await waitForTurnOperation(
-    resolveInitiatingHuman(
-      db,
-      deps.connectionScope,
-      turn.initiatingHumanSubjectId ?? null,
-      turn.id,
-    ),
+  // Who MCP servers are told a call is for: nobody once the person has left. A
+  // server can answer with that person's own data from their id alone.
+  const namedHumanSubjectId =
+    deps.privateSubject === null ? null : (turn.initiatingHumanSubjectId ?? null);
+  const namedHuman = await waitForTurnOperation(
+    resolveInitiatingHuman(db, deps.connectionScope, namedHumanSubjectId, turn.id),
     cancellationSignal,
     undefined,
   );
@@ -1542,8 +1541,8 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         toolOutputSecretRedaction: secretOutputRedaction,
         subjectLabel: "Opengeni worker",
         ...(credentialSubjectId ? { credentialSubjectId } : {}),
-        initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
-        initiatingHumanExternalIdentity: initiatingHuman?.externalIdentity ?? null,
+        initiatingHumanSubjectId: namedHumanSubjectId,
+        initiatingHumanExternalIdentity: namedHuman?.externalIdentity ?? null,
         sessionAttachedRemoteMcpTargets: selectedSessionRemoteMcpTargets(
           githubRestMcp.settings,
           session.mcpServers ?? [],
