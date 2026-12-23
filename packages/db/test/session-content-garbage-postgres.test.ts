@@ -1328,11 +1328,12 @@ describe("session content garbage since an earlier pass", () => {
         await writer.begin(async (tx) => {
           await tx`select pg_current_xact_id()`;
           await shared!.admin`select pg_current_xact_id()`;
-          [found] = (await shared!.admin<{ candidates: string[]; chosen_xmin: string }[]>`
+          const rows = await shared!.admin<{ candidates: string[]; chosen_xmin: string }[]>`
             select candidates, chosen_xmin::text
             from opengeni_private.session_content_garbage_since_v1(
               ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid,
-              now() - interval '10 minutes', 10000, null, null, null)`) as [typeof found];
+              now() - interval '10 minutes', 10000, null, null, null)`;
+          found = rows[0]!;
           if (kind === "snapshot") {
             await nameBlob(tx, scope, second, digest, 0);
             return;

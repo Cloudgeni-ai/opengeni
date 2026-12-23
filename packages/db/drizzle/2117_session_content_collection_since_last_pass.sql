@@ -25,8 +25,8 @@
 -- naming a blob, and almost always one written during its attempt: what it
 -- named from before, an earlier attempt's row still names. Without a recorded
 -- horizon that old, a pass judges everything as before. It also does once a
--- week, for the few blobs this rule or a wrong clock left behind; discovery
--- lists a quiet session for that once more.
+-- week, for the few blobs this rule or a wrong clock left behind (2119 lists a
+-- quiet session for that once more).
 --
 -- Transaction ids mean nothing in another database cluster. The record names
 -- the transaction that wrote it, so a dumped and restored record doesn't match
@@ -58,9 +58,6 @@ ALTER TABLE opengeni_private.session_content_collections
 DO $session_content_collection_since_last_pass$
 DECLARE
   data_schema text := current_schema();
-  definition text;
-  condition constant text := $condition$
-          AND collection.collected_before < pg_catalog.now() - interval '20 minutes')$condition$;
 BEGIN
   -- The unreferenced blobs a pass may delete, and the horizon it chose them
   -- at. NULL p_since, p_rows_from and p_blobs_from judge everything.
@@ -348,18 +345,6 @@ BEGIN
     END
     $body$
   $definition$, data_schema);
-
-  -- Discovery also lists a session whose last complete pass is a week old and
-  -- from before its last capture. That pass leaves nothing behind, so a
-  -- session that stays quiet is not listed again.
-  definition := pg_catalog.pg_get_functiondef(
-    'opengeni_private.session_content_garbage_candidates_v1(integer)'::regprocedure);
-  IF (length(definition) - length(replace(definition, condition, ''))) <> length(condition) THEN
-    RAISE EXCEPTION 'session_content_garbage_candidates_v1 is not the expected definition';
-  END IF;
-  EXECUTE replace(definition, condition, condition || $condition$
-        OR (changed.last_capture > collection.complete_at
-          AND collection.complete_at < pg_catalog.now() - interval '7 days')$condition$);
 END
 $session_content_collection_since_last_pass$;
 
