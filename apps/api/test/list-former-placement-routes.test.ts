@@ -5,9 +5,8 @@ import { join } from "node:path";
 const sourceUrl = new URL("../src/", import.meta.url);
 
 // A browser or Desktop on a Connected Machine its chat has moved away from
-// keeps running there with its profile, so the chat can move back and continue
-// in it. Reading a list must never retire it: the app polls these lists, so a
-// brief move would otherwise lose the browser and its sign-ins within seconds.
+// keeps running there with its profile, and the chat keeps using it. Reading a
+// list must never change it: the app polls these lists.
 describe("listing browsers and Desktops left on the task's former machine", () => {
   test("the listing changes nothing, whatever machine the chat is on now", async () => {
     const directory = await mkdtemp("/tmp/og-api-list-former-placement-");
@@ -32,7 +31,7 @@ describe("listing browsers and Desktops left on the task's former machine", () =
             resource,
             scenario: "active on former machine",
             status: 200,
-            // Still live: no move is recorded and nothing is retired.
+            // Still live: the move changes nothing.
             lifecycles: ["starting"],
             calls: ["list"],
           },
@@ -45,7 +44,7 @@ describe("listing browsers and Desktops left on the task's former machine", () =
           },
           {
             resource,
-            scenario: "already lost to the move",
+            scenario: "already lost to a move by an older server",
             status: 200,
             lifecycles: ["lost"],
             calls: ["list"],
@@ -164,22 +163,6 @@ async function listFormerPlacementFixture() {
       workspaceId,
       activeSandboxId: state.moved ? currentMachine : formerMachine,
     }),
-    terminalizeStaleConnectedInteractionPlacement: async () => {
-      state.calls.push("record move");
-      state.lifecycle = "lost";
-      state.failureCode = "source_placement_changed";
-      return {
-        sourcePlacementChanged: true,
-        changed: true,
-        browserSessionIds: state.resource === "browser" ? [resourceId] : [],
-        computerSessionIds: state.resource === "computer" ? [resourceId] : [],
-        revision: 2,
-      };
-    },
-    listSourceFormerPlacementResources: async () => {
-      state.calls.push("retire others");
-      return [];
-    },
   }));
   mock.module(resolveFromApi("@opengeni/core"), () => ({
     ...core,
@@ -216,10 +199,10 @@ async function listFormerPlacementFixture() {
       for (const scenario of [
         "active on former machine",
         "active on current machine",
-        "already lost to the move",
+        "already lost to a move by an older server",
         "managed placement",
       ]) {
-        const lost = scenario === "already lost to the move";
+        const lost = scenario === "already lost to a move by an older server";
         state = {
           resource,
           // Still starting: live, with no controller or Desktop bindings to fake.
@@ -233,8 +216,6 @@ async function listFormerPlacementFixture() {
           `https://api.example.test/v1/workspaces/${workspaceId}/${resource}-sessions?associatedSessionId=${sourceSessionId}&includeTerminal=false`,
         );
         const body = (await response.json()) as { sessions?: Array<{ lifecycle: string }> };
-        // Let the background retirement record itself.
-        await new Promise((resolve) => setTimeout(resolve, 20));
         results.push({
           resource,
           scenario,

@@ -71,7 +71,8 @@
 //! snapshot, so a clone's first notice is the first its memory knows of.
 //!
 //! The same port answers one more question, asked before a running sandbox
-//! sleeps only for being idle: the line `activity`,
+//! sleeps only for being idle, and of quiet ones ahead of memory pressure
+//! (see `agent::commands`): the line `activity`,
 //! answered `commands <n>`, the number of commands started through the
 //! guest's helper that are still running and keep the sandbox awake (a
 //! caller can start one that does not). A sandbox running such a command

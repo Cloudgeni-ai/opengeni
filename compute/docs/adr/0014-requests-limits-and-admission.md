@@ -382,7 +382,12 @@ pick a VM.
     disk already holds alone. Until a VM is first measured it books the
     whole bound. The agent measures every sample, after its free-space
     reading with the concurrent-write allowance from ADR 6, and a disk it
-    cannot read in time goes by its latest reading: on ext4 every
+    cannot read in time goes by its latest reading and what the disk gave
+    up since, which the drop in its allocated blocks shows. Blocks XFS
+    sets aside for copy-on-write (128 KiB for a write of 4 KiB) can hide
+    as much of what a guest trimmed meanwhile, but the same free-space
+    reading shows them taken, and once XFS gives them back they count as
+    given up, so no room is promised twice. On ext4 every
     allocated block counts; on XFS, where a disk
     copied from its template or the base image shares their blocks and a
     write to a shared block takes a new one, only blocks the disk holds

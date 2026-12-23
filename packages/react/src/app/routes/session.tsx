@@ -136,6 +136,25 @@ export function SessionRoute({
       replace: true,
     });
   }, [hasSearchOrigin, navigate, sessionId, workspaceId]);
+  // Every message's renderer holds these two, so they change only with the
+  // workspace; a new function would redraw the whole conversation.
+  const openLinkedSession = useCallback(
+    (nextSessionId: string) =>
+      void navigate({
+        to: "/workspaces/$workspaceId/sessions/$sessionId",
+        params: { workspaceId, sessionId: nextSessionId },
+      }),
+    [navigate, workspaceId],
+  );
+  const openMemory = useCallback(
+    (memoryId: string) =>
+      void navigate({
+        to: "/workspaces/$workspaceId/memory",
+        params: { workspaceId },
+        search: { memory: memoryId },
+      }),
+    [navigate, workspaceId],
+  );
   const openSession = useRouteSession({
     workspaceId,
     sessionId,
@@ -348,19 +367,8 @@ export function SessionRoute({
         onJumpToLatest={jumpToLatest}
         onClearView={clearView}
         resolveSessionTitle={resolveSessionTitle}
-        onOpenSession={(nextSessionId) =>
-          void navigate({
-            to: "/workspaces/$workspaceId/sessions/$sessionId",
-            params: { workspaceId, sessionId: nextSessionId },
-          })
-        }
-        onMemoryClick={(memoryId) =>
-          void navigate({
-            to: "/workspaces/$workspaceId/memory",
-            params: { workspaceId },
-            search: { memory: memoryId },
-          })
-        }
+        onOpenSession={openLinkedSession}
+        onMemoryClick={openMemory}
         onLearningRefusalOpen={(place) => {
           switch (place.kind) {
             case "skill":
