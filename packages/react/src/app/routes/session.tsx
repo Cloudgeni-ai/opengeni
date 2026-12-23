@@ -22,6 +22,7 @@ import { LoadingPanel, ProblemPanel } from "../components/common";
 import { useRail } from "../components/rail/rail-context";
 import { canArchiveChat } from "../lib/archive-session";
 import { type ComposerLaunchSearch, EMPTY_COMPOSER_LAUNCH } from "../lib/composer-launch";
+import { DecisionCardLinkProvider } from "../../timeline/decision-card-link";
 import { useDecisionCards, useReadSessionInbox } from "../lib/inbox";
 import { useNavigate, usePage } from "../lib/navigation";
 import { useShowPurchasePrompts } from "../lib/purchase-presentation";
@@ -109,7 +110,7 @@ export function SessionRoute({
   const routed = placement === "page";
   const rail = useRail();
   const navigate = useNavigate();
-  const waitingDecisionCards = useDecisionCards().stack?.waiting;
+  const waitingCards = useDecisionCards().stack?.waiting;
   const openDecisionCard = useCallback(
     (card: string) =>
       void navigate({
@@ -346,8 +347,6 @@ export function SessionRoute({
           search: { memory: memoryId },
         })
       }
-      waitingDecisionCards={waitingDecisionCards}
-      onDecisionCardOpen={openDecisionCard}
       onLearningRefusalOpen={(place) => {
         switch (place.kind) {
           case "skill":
@@ -473,7 +472,9 @@ export function SessionRoute({
               context.workspaces.find((candidate) => candidate.id === workspaceId)?.accountId
             }
           >
-            {chatPane}
+            <DecisionCardLinkProvider waiting={waitingCards} onOpen={openDecisionCard}>
+              {chatPane}
+            </DecisionCardLinkProvider>
           </ChatPaymentPages>
         }
         onReloadSession={refreshSession}

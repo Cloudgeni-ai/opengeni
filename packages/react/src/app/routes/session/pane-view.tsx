@@ -26,7 +26,6 @@ import {
 } from "../../../session-ui";
 import { LightboxProvider, timelineLivePause } from "../../../timeline";
 import { CardRequiredPresentationProvider } from "../../../timeline/card-required-row";
-import { DecisionCardLinkProvider } from "../../../timeline/decision-card-link";
 import type {
   RetainedArtifactLoader,
   RetainedScreenshotLoader,
@@ -348,256 +347,246 @@ export function SessionChatPaneView({
                 className="min-h-0 min-w-0 flex-1"
               >
                 <CardRequiredPresentationProvider render={renderCardRequired}>
-                  <DecisionCardLinkProvider
-                    waiting={props.waitingDecisionCards}
-                    onOpen={props.onDecisionCardOpen}
-                  >
-                    <LearningRefusalActionsProvider onOpen={props.onLearningRefusalOpen}>
-                      <KnowledgeActivityProvider
-                        onInspect={props.onMemoryClick}
-                        onRetryFile={(fileId) =>
-                          composer.send(
-                            `Retry searchable source preparation for attached file ${fileId}. Use knowledge_retain_file and report its result.`,
-                          )
-                        }
-                        retryDisabled={
-                          composer.hasDraftContent() ||
-                          composer.sending ||
-                          composer.draftLoading ||
-                          !hasComposerPolicy
-                        }
+                  <LearningRefusalActionsProvider onOpen={props.onLearningRefusalOpen}>
+                    <KnowledgeActivityProvider
+                      onInspect={props.onMemoryClick}
+                      onRetryFile={(fileId) =>
+                        composer.send(
+                          `Retry searchable source preparation for attached file ${fileId}. Use knowledge_retain_file and report its result.`,
+                        )
+                      }
+                      retryDisabled={
+                        composer.hasDraftContent() ||
+                        composer.sending ||
+                        composer.draftLoading ||
+                        !hasComposerPolicy
+                      }
+                    >
+                      <ToolReviewHistoryProvider
+                        events={props.events}
+                        load={loadRecordedToolReview}
+                        onViewDetails={viewToolReviewDetails}
                       >
-                        <ToolReviewHistoryProvider
-                          events={props.events}
-                          load={loadRecordedToolReview}
-                          onViewDetails={viewToolReviewDetails}
+                        <InteractiveAnswerProvider
+                          send={composer.send}
+                          scope={props.session.id}
+                          store={answerStore}
+                          readOnly={terminal}
                         >
-                          <InteractiveAnswerProvider
-                            send={composer.send}
-                            scope={props.session.id}
-                            store={answerStore}
-                            readOnly={terminal}
-                          >
-                            <TimelineStoppingProvider value={timelineStopping}>
-                              <MessageTimeline
-                                resolveLink={resolveLink}
-                                followOwnSend={props.followOwnSend}
-                                showMessageRepositories={showMessageRepositories}
-                                artifactScope={{
-                                  client: context.client,
-                                  workspaceId: props.session.workspaceId,
-                                  sessionId: props.session.id,
-                                }}
-                                renderMessageSender={renderMessageSender}
-                                allowanceExhaustedLabels={CONSOLE_TIMELINE_ALLOWANCE_LABELS}
-                                presentedFailureEventIds={
-                                  failureRecovery ? bannerFailureIds : undefined
-                                }
-                                trailingState={
-                                  <>
-                                    {/* Recovery follows the failed request, only in the latest history window.
+                          <TimelineStoppingProvider value={timelineStopping}>
+                            <MessageTimeline
+                              resolveLink={resolveLink}
+                              followOwnSend={props.followOwnSend}
+                              showMessageRepositories={showMessageRepositories}
+                              artifactScope={{
+                                client: context.client,
+                                workspaceId: props.session.workspaceId,
+                                sessionId: props.session.id,
+                              }}
+                              renderMessageSender={renderMessageSender}
+                              allowanceExhaustedLabels={CONSOLE_TIMELINE_ALLOWANCE_LABELS}
+                              presentedFailureEventIds={
+                                failureRecovery ? bannerFailureIds : undefined
+                              }
+                              trailingState={
+                                <>
+                                  {/* Recovery follows the failed request, only in the latest history window.
                         Credit exhaustion also surfaces on idle sessions. */}
-                                    {failureRecovery}
-                                    {/* The pause's other approvals stay up while a decision
+                                  {failureRecovery}
+                                  {/* The pause's other approvals stay up while a decision
                         resumes the turn: deciding them never waits for it. */}
-                                    {pinnedConnectionCard ? (
-                                      <div className="pb-1" data-pinned-connection-card="">
-                                        {renderAuthNeeded(pinnedConnectionCard) ?? (
-                                          <AuthNeededRow
-                                            item={pinnedConnectionCard}
-                                            onReconnect={props.onReconnect}
-                                            resolveProviderLogo={props.connectionLogos.forDomain}
-                                          />
-                                        )}
-                                      </div>
-                                    ) : null}
-                                    {props.approvals.length > 0 &&
-                                      approvalsDecidable(props.session.status) && (
-                                        <ApprovalSurface
-                                          approvals={props.approvals}
-                                          selectedApprovalId={selectedApprovalId}
-                                          onSelectedApprovalChange={setSelectedApprovalId}
-                                          loadReview={loadToolReview}
-                                          onViewDetails={viewToolReviewDetails}
-                                          onAllowAccess={props.onAllowAccess}
-                                          onApprove={(approval, answer) =>
-                                            decideApproval(approval.id, "approve", answer)
-                                          }
-                                          onReject={(approval) =>
-                                            decideApproval(approval.id, "reject")
-                                          }
+                                  {pinnedConnectionCard ? (
+                                    <div className="pb-1" data-pinned-connection-card="">
+                                      {renderAuthNeeded(pinnedConnectionCard) ?? (
+                                        <AuthNeededRow
+                                          item={pinnedConnectionCard}
+                                          onReconnect={props.onReconnect}
+                                          resolveProviderLogo={props.connectionLogos.forDomain}
                                         />
                                       )}
-                                    <LazyPart fallback={null}>
-                                      <SessionSkillReviews
-                                        key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}
-                                        context={context}
-                                        workspaceId={props.session.workspaceId}
-                                        sessionId={props.session.id}
-                                        events={props.events}
-                                      />
-                                    </LazyPart>
-                                    <LazyPart fallback={null}>
-                                      <SessionPersonalInstructions
-                                        key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}
-                                        context={context}
-                                        workspaceId={props.session.workspaceId}
-                                        events={props.events}
-                                        onOpenInstructions={() =>
-                                          void chatPaneNavigate({
-                                            to: "/workspaces/$workspaceId/state",
-                                            params: { workspaceId: props.session.workspaceId },
-                                            search: {
-                                              view: "instructions",
-                                              instructions: "personal",
-                                            },
-                                          })
+                                    </div>
+                                  ) : null}
+                                  {props.approvals.length > 0 &&
+                                    approvalsDecidable(props.session.status) && (
+                                      <ApprovalSurface
+                                        approvals={props.approvals}
+                                        selectedApprovalId={selectedApprovalId}
+                                        onSelectedApprovalChange={setSelectedApprovalId}
+                                        loadReview={loadToolReview}
+                                        onViewDetails={viewToolReviewDetails}
+                                        onAllowAccess={props.onAllowAccess}
+                                        onApprove={(approval, answer) =>
+                                          decideApproval(approval.id, "approve", answer)
+                                        }
+                                        onReject={(approval) =>
+                                          decideApproval(approval.id, "reject")
                                         }
                                       />
+                                    )}
+                                  <LazyPart fallback={null}>
+                                    <SessionSkillReviews
+                                      key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}
+                                      context={context}
+                                      workspaceId={props.session.workspaceId}
+                                      sessionId={props.session.id}
+                                      events={props.events}
+                                    />
+                                  </LazyPart>
+                                  <LazyPart fallback={null}>
+                                    <SessionPersonalInstructions
+                                      key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}
+                                      context={context}
+                                      workspaceId={props.session.workspaceId}
+                                      events={props.events}
+                                      onOpenInstructions={() =>
+                                        void chatPaneNavigate({
+                                          to: "/workspaces/$workspaceId/state",
+                                          params: { workspaceId: props.session.workspaceId },
+                                          search: {
+                                            view: "instructions",
+                                            instructions: "personal",
+                                          },
+                                        })
+                                      }
+                                    />
+                                  </LazyPart>
+                                  {props.session.metadata?.agentSetup && !readOnlyArchive ? (
+                                    <LazyPart fallback={null}>
+                                      <AgentSetupReview
+                                        key={`${context.accessContext?.subjectId ?? ""}:${props.session.id}`}
+                                        session={props.session}
+                                        events={props.events}
+                                        onSend={sendAgentSetupChange}
+                                      />
                                     </LazyPart>
-                                    {props.session.metadata?.agentSetup && !readOnlyArchive ? (
-                                      <LazyPart fallback={null}>
-                                        <AgentSetupReview
-                                          key={`${context.accessContext?.subjectId ?? ""}:${props.session.id}`}
-                                          session={props.session}
-                                          events={props.events}
-                                          onSend={sendAgentSetupChange}
+                                  ) : null}
+                                  {props.humanInput.requests.length > 0 &&
+                                  props.session.status === "requires_action" ? (
+                                    <div className="pb-1" data-human-input-timeline-surface="">
+                                      <LazyPart
+                                        fallback={<LoadingPanel label="Loading questions…" />}
+                                      >
+                                        <HumanInputSurface
+                                          loadSkillReview={loadSkillReview}
+                                          allowedSaveTo={secretSaveTargets(
+                                            context.accessContext,
+                                            props.session.workspaceId,
+                                          )}
+                                          requests={props.humanInput.requests}
+                                          respondingRequestId={props.humanInput.respondingRequestId}
+                                          error={props.humanInput.mutationError?.message}
+                                          onSubmit={async (requestId, response) => {
+                                            // A failed send resolves null. Reject so the card
+                                            // keeps what was typed (including a secret) to retry.
+                                            if (
+                                              !(await props.humanInput.respond(requestId, response))
+                                            ) {
+                                              throw new Error(
+                                                "Your answer wasn't sent. Try again.",
+                                              );
+                                            }
+                                          }}
                                         />
                                       </LazyPart>
-                                    ) : null}
-                                    {props.humanInput.requests.length > 0 &&
-                                    props.session.status === "requires_action" ? (
-                                      <div className="pb-1" data-human-input-timeline-surface="">
-                                        <LazyPart
-                                          fallback={<LoadingPanel label="Loading questions…" />}
-                                        >
-                                          <HumanInputSurface
-                                            loadSkillReview={loadSkillReview}
-                                            allowedSaveTo={secretSaveTargets(
-                                              context.accessContext,
-                                              props.session.workspaceId,
-                                            )}
-                                            requests={props.humanInput.requests}
-                                            respondingRequestId={
-                                              props.humanInput.respondingRequestId
-                                            }
-                                            error={props.humanInput.mutationError?.message}
-                                            onSubmit={async (requestId, response) => {
-                                              // A failed send resolves null. Reject so the card
-                                              // keeps what was typed (including a secret) to retry.
-                                              if (
-                                                !(await props.humanInput.respond(
-                                                  requestId,
-                                                  response,
-                                                ))
-                                              ) {
-                                                throw new Error(
-                                                  "Your answer wasn't sent. Try again.",
-                                                );
-                                              }
-                                            }}
-                                          />
-                                        </LazyPart>
-                                      </div>
-                                    ) : null}
-                                  </>
-                                }
-                                turnSummary={{ rolling: true }}
-                                key={props.session.id}
-                                className="h-full"
-                                floatingControls={phoneTouch}
-                                items={timelineItems}
-                                searchTarget={activeSearchTarget}
-                                focusSequence={momentSequence}
-                                events={props.events}
-                                status={props.session.status}
-                                pause={timelineLivePause(admissionControl)}
-                                computeLabel={computeLabel}
-                                renderMessageText={renderMessageText}
-                                renderMessageActions={renderMessageActions}
-                                onAnnotate={composer.addAnnotation}
-                                draftAnnotations={composer.annotations}
-                                onDraftAnnotationSelect={composer.requestAnnotationReview}
-                                onOpenSession={props.onOpenSession}
-                                resolveSessionTitle={props.resolveSessionTitle}
-                                onMemoryClick={props.onMemoryClick}
-                                onReconnect={props.onReconnect}
-                                renderAuthNeeded={renderAuthNeeded}
-                                resolveProviderLogo={props.connectionLogos.forDomain}
-                                loadRetainedScreenshot={loadRetainedScreenshot}
-                                loadRetainedArtifact={loadRetainedArtifact}
-                                loadVideoArtifactPlayback={loadVideoArtifactPlayback}
-                                hasOlder={props.hasOlder}
-                                loadingOlder={props.loadingOlder}
-                                onLoadOlder={props.onLoadOlder}
-                                hasNewer={props.hasNewer}
-                                loadingNewer={props.loadingNewer}
-                                onLoadNewer={props.onLoadNewer}
-                                loadingOldest={props.loadingOldest}
-                                onJumpToStart={async () => {
-                                  await props.onJumpToStart();
-                                }}
-                                onJumpToLatest={props.onJumpToLatest}
-                                emptyState={
-                                  // Clear view hides history, not the retained failure or retry operation.
-                                  failureRecovery ??
-                                  (props.queue.stoppingPreviousAttempt ? (
-                                    <EmptyState
-                                      className="min-h-[24rem]"
-                                      icon={
-                                        <Loader2Icon className="size-4 animate-og-tw-spin motion-reduce:animate-none" />
-                                      }
-                                      title={
-                                        props.queue.effectiveControl?.state === "paused"
-                                          ? "Stopping current work"
-                                          : "Stopping previous work"
-                                      }
-                                      description={
-                                        props.queue.effectiveControl?.state === "paused"
-                                          ? "Waiting for the current command to stop safely. Queued work stays saved."
-                                          : "Your direction is saved. It starts after the previous command stops safely."
-                                      }
-                                    />
-                                  ) : props.initialLoading ? (
-                                    <div className="flex min-h-[24rem]">
-                                      <LoadingPanel />
                                     </div>
-                                  ) : props.historyReloadFailed ? (
-                                    <ProblemPanel
-                                      title="Conversation couldn't be loaded"
-                                      description="Your saved messages are unchanged. Try loading them again."
-                                      action={
-                                        <Button
-                                          variant="outline"
-                                          onClick={() => void props.onJumpToLatest()}
-                                        >
-                                          Retry conversation
-                                        </Button>
-                                      }
-                                    />
-                                  ) : (
-                                    <EmptyState
-                                      className="min-h-[24rem]"
-                                      icon={
-                                        props.session.status === "running" ||
-                                        props.session.status === "recovering" ? (
-                                          <Loader2Icon className="size-4 animate-og-tw-spin motion-reduce:animate-none" />
-                                        ) : (
-                                          <MessagesSquareIcon className="size-4" />
-                                        )
-                                      }
-                                      title={timelineEmptyStateCopy.title}
-                                      description={timelineEmptyStateCopy.description}
-                                    />
-                                  ))
-                                }
-                              />
-                            </TimelineStoppingProvider>
-                          </InteractiveAnswerProvider>
-                        </ToolReviewHistoryProvider>
-                      </KnowledgeActivityProvider>
-                    </LearningRefusalActionsProvider>
-                  </DecisionCardLinkProvider>
+                                  ) : null}
+                                </>
+                              }
+                              turnSummary={{ rolling: true }}
+                              key={props.session.id}
+                              className="h-full"
+                              floatingControls={phoneTouch}
+                              items={timelineItems}
+                              searchTarget={activeSearchTarget}
+                              focusSequence={momentSequence}
+                              events={props.events}
+                              status={props.session.status}
+                              pause={timelineLivePause(admissionControl)}
+                              computeLabel={computeLabel}
+                              renderMessageText={renderMessageText}
+                              renderMessageActions={renderMessageActions}
+                              onAnnotate={composer.addAnnotation}
+                              draftAnnotations={composer.annotations}
+                              onDraftAnnotationSelect={composer.requestAnnotationReview}
+                              onOpenSession={props.onOpenSession}
+                              resolveSessionTitle={props.resolveSessionTitle}
+                              onMemoryClick={props.onMemoryClick}
+                              onReconnect={props.onReconnect}
+                              renderAuthNeeded={renderAuthNeeded}
+                              resolveProviderLogo={props.connectionLogos.forDomain}
+                              loadRetainedScreenshot={loadRetainedScreenshot}
+                              loadRetainedArtifact={loadRetainedArtifact}
+                              loadVideoArtifactPlayback={loadVideoArtifactPlayback}
+                              hasOlder={props.hasOlder}
+                              loadingOlder={props.loadingOlder}
+                              onLoadOlder={props.onLoadOlder}
+                              hasNewer={props.hasNewer}
+                              loadingNewer={props.loadingNewer}
+                              onLoadNewer={props.onLoadNewer}
+                              loadingOldest={props.loadingOldest}
+                              onJumpToStart={async () => {
+                                await props.onJumpToStart();
+                              }}
+                              onJumpToLatest={props.onJumpToLatest}
+                              emptyState={
+                                // Clear view hides history, not the retained failure or retry operation.
+                                failureRecovery ??
+                                (props.queue.stoppingPreviousAttempt ? (
+                                  <EmptyState
+                                    className="min-h-[24rem]"
+                                    icon={
+                                      <Loader2Icon className="size-4 animate-og-tw-spin motion-reduce:animate-none" />
+                                    }
+                                    title={
+                                      props.queue.effectiveControl?.state === "paused"
+                                        ? "Stopping current work"
+                                        : "Stopping previous work"
+                                    }
+                                    description={
+                                      props.queue.effectiveControl?.state === "paused"
+                                        ? "Waiting for the current command to stop safely. Queued work stays saved."
+                                        : "Your direction is saved. It starts after the previous command stops safely."
+                                    }
+                                  />
+                                ) : props.initialLoading ? (
+                                  <div className="flex min-h-[24rem]">
+                                    <LoadingPanel />
+                                  </div>
+                                ) : props.historyReloadFailed ? (
+                                  <ProblemPanel
+                                    title="Conversation couldn't be loaded"
+                                    description="Your saved messages are unchanged. Try loading them again."
+                                    action={
+                                      <Button
+                                        variant="outline"
+                                        onClick={() => void props.onJumpToLatest()}
+                                      >
+                                        Retry conversation
+                                      </Button>
+                                    }
+                                  />
+                                ) : (
+                                  <EmptyState
+                                    className="min-h-[24rem]"
+                                    icon={
+                                      props.session.status === "running" ||
+                                      props.session.status === "recovering" ? (
+                                        <Loader2Icon className="size-4 animate-og-tw-spin motion-reduce:animate-none" />
+                                      ) : (
+                                        <MessagesSquareIcon className="size-4" />
+                                      )
+                                    }
+                                    title={timelineEmptyStateCopy.title}
+                                    description={timelineEmptyStateCopy.description}
+                                  />
+                                ))
+                              }
+                            />
+                          </TimelineStoppingProvider>
+                        </InteractiveAnswerProvider>
+                      </ToolReviewHistoryProvider>
+                    </KnowledgeActivityProvider>
+                  </LearningRefusalActionsProvider>
                 </CardRequiredPresentationProvider>
               </div>
             </>

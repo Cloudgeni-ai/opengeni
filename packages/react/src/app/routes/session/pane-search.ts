@@ -98,9 +98,6 @@ export type SessionChatPaneProps = {
   onMemoryClick: (memoryId: string) => void;
   /** Opens where a person can make a refused Skill, instruction, or Knowledge change. */
   onLearningRefusalOpen: (place: LearningRefusalPlace) => void;
-  /** The decision cards waiting for the person, so a line about one opens it. */
-  waitingDecisionCards?: readonly { id: string }[] | undefined;
-  onDecisionCardOpen?: ((cardId: string) => void) | undefined;
   onNewSession: () => void;
   /** Starts a new chat that continues this archived chat's work. */
   onContinueInNewSession: () => void;

@@ -53,6 +53,7 @@ import { Alert, Linking, Platform, Pressable, Share, Text, View } from "react-na
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
 import { useAiConsentGatedSession } from "@/ai-consent";
+import { ChatDecisionCardLinks } from "@/chat-decision-cards";
 import { useChatSession } from "@/chat-session";
 import { BrandMark } from "@/brand-mark";
 import { useAgentCall } from "@/call";
@@ -66,7 +67,6 @@ import { copyText } from "@/clipboard";
 import { markSessionInboxRead, noteChatShown, useSessionRepliesMute } from "@/notifications";
 import { useChatShown } from "@/chat-shown";
 import { useSessionComputeLabel } from "@/compute-label";
-import { useAppDecisionCards } from "@/inbox-store";
 import { useWorkspaceModelCatalog } from "@/model-catalog";
 import { readPendingPrompt, forgetPendingPrompt } from "@/pending-prompt";
 import { ComposerPlusMenu } from "@/new-session-options";
@@ -81,10 +81,6 @@ import { viewerParamsForLink } from "@/artifacts";
 import { openChatLink } from "@/open-chat-link";
 import { voiceCommandForSession } from "@/voice-command-model";
 import { useVoiceCommands } from "@/voice-commands";
-
-/** The inbox with this card on screen. */
-const openDecisionCard = (cardId: string) =>
-  router.push(`/inbox?card=${encodeURIComponent(cardId)}`);
 
 /** The session menu item that sends outside calls (Siri, Phone, Shortcuts) to this session. */
 const CALL_PIN_ACTION = "opengeni.take-calls-here";
@@ -175,16 +171,18 @@ export default function SessionScreen() {
   }
   return (
     <AppThemeProvider>
-      <LiveSession
-        key={`${account?.id ?? "signed-out"}:${workspaceId}:${id}`}
-        client={client}
-        models={models}
-        baseUrl={account?.baseUrl ?? null}
-        sessionId={id}
-        subjectId={account?.subjectId ?? null}
-        workspaceId={workspaceId}
-        focusSequence={focusSequence}
-      />
+      <ChatDecisionCardLinks>
+        <LiveSession
+          key={`${account?.id ?? "signed-out"}:${workspaceId}:${id}`}
+          client={client}
+          models={models}
+          baseUrl={account?.baseUrl ?? null}
+          sessionId={id}
+          subjectId={account?.subjectId ?? null}
+          workspaceId={workspaceId}
+          focusSequence={focusSequence}
+        />
+      </ChatDecisionCardLinks>
     </AppThemeProvider>
   );
 }
@@ -381,7 +379,6 @@ function LiveSession(props: {
   }, [props.client, props.workspaceId, props.sessionId, t, appWorkspaceId, webBaseUrl]);
   const catalog = useWorkspaceModelCatalog(props.workspaceId);
   const computeLabel = useSessionComputeLabel(props.workspaceId, props.sessionId);
-  const decisionCards = useAppDecisionCards();
   const [pickerOpen, setPickerOpen] = useState(false);
   // The composer owns the next turn's policy, exactly as the web picker edits it.
   const composer = controller.composer;
@@ -743,8 +740,6 @@ function LiveSession(props: {
         answerStore={answerStore}
         onCopy={(text) => void copyText(text)}
         onOpenSession={(sessionId) => router.push(`/session/${sessionId}`)}
-        waitingDecisionCards={decisionCards.stack?.waiting}
-        onOpenDecisionCard={openDecisionCard}
         topBar={
           parent ? (
             <ParentChatLink

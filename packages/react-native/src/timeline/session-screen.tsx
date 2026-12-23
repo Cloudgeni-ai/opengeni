@@ -41,7 +41,7 @@ import {
   View,
   type TextInput,
 } from "react-native";
-import { annotationHasNote, DecisionCardLinkProvider } from "@opengeni/react/timeline-model";
+import { annotationHasNote } from "@opengeni/react/timeline-model";
 import {
   defaultChatComposerMessages,
   type ChatComposerMessages,
@@ -205,9 +205,6 @@ export interface NativeSessionScreenProps extends Omit<
    * remembered until the app closes.
    */
   answerStore?: InteractiveAnswerStore | undefined;
-  /** The decision cards waiting for the person, so a line about one opens it. */
-  waitingDecisionCards?: readonly { id: string }[] | undefined;
-  onOpenDecisionCard?: ((cardId: string) => void) | undefined;
 }
 
 export function NativeSessionScreen({
@@ -231,8 +228,6 @@ export function NativeSessionScreen({
   renderComposer,
   renderMessageActions: hostMessageActions,
   answerStore,
-  waitingDecisionCards,
-  onOpenDecisionCard,
   ...timelineProps
 }: NativeSessionScreenProps) {
   const status = controller.sessionStatus;
@@ -255,31 +250,29 @@ export function NativeSessionScreen({
           }
         >
           <NativeTimelineMessagesProvider messages={timelineMessages}>
-            <DecisionCardLinkProvider waiting={waitingDecisionCards} onOpen={onOpenDecisionCard}>
-              <SessionScreenBoundary sessionId={controller.sessionId}>
-                <SessionScreenBody
-                  controller={controller}
-                  composer={composerSlots}
-                  trailing={trailing}
-                  topBar={topBar}
-                  bottomInset={bottomInset}
-                  keyboardBottomOffset={keyboardBottomOffset}
-                  feedback={feedback}
-                  humanInputMessages={humanInputMessages}
-                  approvalMessages={approvalMessages}
-                  loadReview={loadReview}
-                  showArgumentsWhileLoading={showArgumentsWhileLoading}
-                  allowApproveAll={allowApproveAll}
-                  client={client}
-                  inChatConnect={inChatConnect}
-                  models={models}
-                  agentSignals={agentSignals}
-                  renderComposer={renderComposer}
-                  renderMessageActions={hostMessageActions}
-                  {...timelineProps}
-                />
-              </SessionScreenBoundary>
-            </DecisionCardLinkProvider>
+            <SessionScreenBoundary sessionId={controller.sessionId}>
+              <SessionScreenBody
+                controller={controller}
+                composer={composerSlots}
+                trailing={trailing}
+                topBar={topBar}
+                bottomInset={bottomInset}
+                keyboardBottomOffset={keyboardBottomOffset}
+                feedback={feedback}
+                humanInputMessages={humanInputMessages}
+                approvalMessages={approvalMessages}
+                loadReview={loadReview}
+                showArgumentsWhileLoading={showArgumentsWhileLoading}
+                allowApproveAll={allowApproveAll}
+                client={client}
+                inChatConnect={inChatConnect}
+                models={models}
+                agentSignals={agentSignals}
+                renderComposer={renderComposer}
+                renderMessageActions={hostMessageActions}
+                {...timelineProps}
+              />
+            </SessionScreenBoundary>
           </NativeTimelineMessagesProvider>
         </ConversationSendProvider>
       </InteractiveAnswerProvider>
