@@ -1,0 +1,99 @@
+import { describe, expect, test } from "bun:test";
+import { compileOpenApiRevision, directIntegrationTransport, invokeOpenApiOperation } from "../src";
+
+const revision = compileOpenApiRevision(
+  {
+    openapi: "3.0.3",
+    info: { title: "Orders", version: "1" },
+    servers: [{ url: "https://api.example.com/" }],
+    paths: {
+      "/orders": {
+        get: { operationId: "orders.list", responses: { "200": { description: "Orders" } } },
+        post: { operationId: "orders.create", responses: { "201": { description: "Created" } } },
+      },
+    },
+  },
+  { definitionId: "orders" },
+);
+
+function invoke(toolId: string, response: Response, signal?: AbortSignal) {
+  return invokeOpenApiOperation(
+    {
+      revision,
+      authority: { accountId: "account-1", workspaceId: "workspace-1" },
+      transport: directIntegrationTransport(async () => response),
+      timeoutMs: 100,
+    },
+    toolId,
+    {},
+    signal,
+  );
+}
+
+const JSON_TYPE = { "content-type": "application/json" };
+
+/** Sends `parts` with a pause before each, then ends, stalls or breaks. */
+function body(parts: string[], end: "close" | "stall" | "break", pauseMs = 0) {
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      for (const part of parts) {
+        await Bun.sleep(pauseMs);
+        controller.enqueue(new TextEncoder().encode(part));
+      }
+      if (end === "close") controller.close();
+      if (end === "break") controller.error(new TypeError("terminated"));
+    },
+  });
+}
+
+describe("an API integration's response body", () => {
+  test("that stalls times out", async () => {
+    const answer = () => new Response(body(['{"a":'], "stall"), { headers: JSON_TYPE });
+    await expect(invoke("orders_list", answer())).rejects.toMatchObject({
+      code: "request_timeout",
+      outcome: "failed",
+      retryable: true,
+    });
+    await expect(invoke("orders_create", answer())).rejects.toMatchObject({
+      code: "request_timeout",
+      outcome: "unknown",
+      retryable: false,
+    });
+  }, 2_000);
+
+  test("that keeps arriving is read past the timeout", async () => {
+    const parts = ["[1", ",2", ",3", ",4", ",5]"];
+    const result = await invoke(
+      "orders_list",
+      new Response(body(parts, "close", 40), { headers: JSON_TYPE }),
+    );
+    expect(result).toMatchObject({ ok: true, data: [1, 2, 3, 4, 5] });
+  });
+
+  test("is given up when the call is stopped", async () => {
+    const stop = new AbortController();
+    const invocation = invoke(
+      "orders_list",
+      new Response(body(["["], "stall"), { headers: JSON_TYPE }),
+      stop.signal,
+    );
+    setTimeout(() => stop.abort(), 10);
+    await expect(invocation).rejects.toMatchObject({ code: "request_failed" });
+  }, 2_000);
+
+  test("that can't be read leaves a change unconfirmed unless it was refused", async () => {
+    const outcome = (toolId: string, response: Response) =>
+      invoke(toolId, response).then(
+        () => "resolved",
+        (error) => error.outcome,
+      );
+    const html = (status: number) => new Response("<html>", { status, headers: JSON_TYPE });
+    expect(await outcome("orders_create", html(201))).toBe("unknown");
+    expect(await outcome("orders_create", html(502))).toBe("unknown");
+    expect(await outcome("orders_create", html(400))).toBe("failed");
+    expect(await outcome("orders_list", html(200))).toBe("failed");
+    const broken = () => new Response(body(["{"], "break"), { headers: JSON_TYPE });
+    expect(await outcome("orders_create", broken())).toBe("unknown");
+    expect(await outcome("orders_list", broken())).toBe("failed");
+  });
+});

@@ -593,6 +593,11 @@ async function sendReviewedOperation(
     payload = await readIntegrationResponse(
       response,
       options.maxResponseBytes ?? DEFAULT_INTEGRATION_RESPONSE_BYTES,
+      {
+        mutates: !isReplaySafeMethod(binding.method),
+        ...(options.timeoutMs !== undefined ? { idleTimeoutMs: options.timeoutMs } : {}),
+        signal,
+      },
     );
   } catch (error) {
     if (!(error instanceof ResponseBodyLimitError)) throw error;
