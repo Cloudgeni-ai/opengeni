@@ -269,9 +269,6 @@ export function realtimeVoiceOfferProblem(
   return null;
 }
 
-export const REALTIME_VOICE_INSUFFICIENT_CREDITS_MESSAGE =
-  "Live voice needs credits. Add credits to continue.";
-
 /**
  * Credits voice can spend (general and signup credits), only model-scoped
  * promotional credits, or neither.
@@ -673,5 +670,3 @@ export function createRealtimeVoiceBilling(deps: {
     },
   };
 }
-
-export type RealtimeVoiceBilling = ReturnType<typeof createRealtimeVoiceBilling>;

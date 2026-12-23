@@ -56,7 +56,8 @@ import {
   startManagedPasskeyRegistration,
   verifyManagedPasskeyRegistration,
 } from "../auth/managed-passkeys";
-import { admitManagedPasskeyAttempt, managedPasskeySignInOffered } from "./managed-passkeys";
+import { admitManagedPasskeyAttempt } from "./managed-passkeys";
+import { managedPasskeySignInOffered } from "../auth/managed-passkeys";
 import { scrubManagedAuthProviderResponse } from "./managed-auth-session-sets";
 import { parseRequestBody } from "../http/request-body";
 import { managedSocialClientId } from "../auth/apple-sign-in";

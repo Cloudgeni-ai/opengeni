@@ -255,7 +255,7 @@ export const SUBSCRIPTION_RENAMED_TRIGGERS: readonly { table: string; from: stri
 /**
  * Migration 0751: 0689's two owner-only auto-assignment policies (data
  * schema), which take provider-free names and read the provider-free
- * setting SUBSCRIPTION_AUTO_ASSIGN_SETTING.
+ * setting `opengeni.subscription_core_auto_assign`.
  */
 export const SUBSCRIPTION_RENAMED_POLICIES: readonly { table: string; from: string; to: string }[] =
   [
@@ -285,14 +285,6 @@ export const SUBSCRIPTION_RENAMED_RELATIONS: readonly {
 ];
 
 /**
- * The setting the auto-assignment trigger functions set to the organization
- * around each provider's apply, admitting their owner-only writes through the
- * renamed policies (0689's `opengeni.subscription_codex_auto_assign` before
- * migration 0751).
- */
-export const SUBSCRIPTION_AUTO_ASSIGN_SETTING = "opengeni.subscription_core_auto_assign";
-
-/**
  * Every retired routine: dropped by migration 0751, or renamed by it (the
  * Codex name is retired). What the runtime posture requires absent.
  */
@@ -320,16 +312,6 @@ export const RETIRED_PRIVATE_ROUTINES = new Set(
     ({ signature }) => signature,
   ),
 );
-
-/**
- * The bare names of every retired routine, dropped or renamed (the
- * no-legacy guard's identifiers).
- */
-export const SUBSCRIPTION_RETIRED_ROUTINE_NAMES: readonly string[] = [
-  ...new Set(
-    RETIRED_ROUTINE_ENTRIES.map(({ signature }) => signature.slice(0, signature.indexOf("("))),
-  ),
-];
 
 /**
  * Every retired subscription object as the posture inspection describes it

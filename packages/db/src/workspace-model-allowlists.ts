@@ -37,11 +37,6 @@ export function configurePolicyPredecessorResolver(
   configuredPredecessorResolver = resolver;
 }
 
-/** The resolver `configurePolicyPredecessorResolver` installed, if any. */
-export function policyPredecessorResolver(): PolicyPredecessorResolver | undefined {
-  return configuredPredecessorResolver;
-}
-
 /**
  * Each layer's model list with its own newer-version choice, when any layer
  * includes newer models. A newer model is checked against each list on its

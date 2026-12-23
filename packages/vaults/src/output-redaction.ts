@@ -376,16 +376,6 @@ function percentEncode(value: string): string | null {
   }
 }
 
-/**
- * The texts matched for one value: the value and its trimmed form, each long
- * line of a multi-line value, and the value JSON-escaped, percent-encoded
- * and base64-encoded (standard and URL alphabets, alone or inside longer
- * encoded data, and wrapped at 64 or 76 characters).
- */
-export function secretRedactionTexts(value: string): string[] {
-  return secretRedactionForms(value).map((form) => form.text);
-}
-
 type SecretRedactionForm = {
   text: string;
   base64: boolean;

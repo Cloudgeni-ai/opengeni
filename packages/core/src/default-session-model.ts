@@ -766,15 +766,6 @@ export function workspaceCatalogListsModel(
   return findSelection(selections, modelId) !== undefined;
 }
 
-/** Transient selectability for existing consumers; not fresh-create admission. */
-export function selectableWorkspaceModel(
-  selections: readonly WorkspaceModelSelection[],
-  modelId: string,
-): WorkspaceModelSelection | undefined {
-  const selection = findSelection(selections, modelId);
-  return selection?.availability.selectable ? selection : undefined;
-}
-
 /** Same stable decision used by client config and direct fresh session creation. */
 export function admissibleWorkspaceModel(
   selections: readonly WorkspaceModelSelection[],

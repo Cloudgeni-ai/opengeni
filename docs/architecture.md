@@ -1499,7 +1499,8 @@ Large or high-frequency bytes take separate paths:
 - realtime voice uses Codex or Azure Live WebRTC, or the AI Gateway WebSocket while durable
   ownership, ledger, delegation, context, and recovery remain in Opengeni;
   the voice lease freezes connector accounts at authenticated admission and
-  supplies that exact authority to delegations and transcript handoff;
+  supplies them to delegations and transcript handoff until its owner types a
+  message during the call, whose accounts then apply;
 - model token and tool events use the session event stream, not Temporal; and
 - editable artifacts use their typed artifact authority and kernels rather
   than treating Office files or rendered output as mutable truth.

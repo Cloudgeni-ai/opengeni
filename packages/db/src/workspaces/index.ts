@@ -21,6 +21,7 @@ export {
   turnCanChangeWorkspaceSettings,
   turnWorkspaceSettingsAccess,
   namedSubjectHasLiveWorkspaceAuthority,
+  namedSubjectLeftWorkspace,
   resolveSlackTargetAuthority,
 } from "./authority";
 export {
@@ -46,9 +47,7 @@ export {
   upsertWorkspaceMemberAsWorkspaceManager,
   assertWorkspaceMemberManagementCandidate,
   listWorkspaceMemberManagementCandidates,
-  updateOrganizationSharedWorkspace,
   updateOrganizationSharedWorkspaceSettings,
-  upsertOrganizationSharedWorkspaceMember,
 } from "./members";
 export {
   type WorkspaceModelPolicy,

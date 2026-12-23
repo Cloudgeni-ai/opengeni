@@ -21,7 +21,8 @@ import {
 } from "lucide-react";
 import { type ComponentType, Fragment, type ReactNode, useId, useState } from "react";
 import { cn } from "../../lib/cn";
-import { formatClockTime, formatRelativeTime, truncate } from "../../lib/format";
+import { formatClockTime } from "../../lib/clock-time";
+import { formatRelativeTime, truncate } from "../../lib/format";
 import { type OpenGeniText, useOpenGeniText } from "../../messages/runtime";
 import { sessionStatusItemDisplayStatus } from "../../session-status-model";
 import type {

@@ -9,12 +9,12 @@ import { fileOwnerContextForAgent, type ApiRouteDeps } from "@opengeni/core";
 import { requireFileForSubject, withSessionRlsActorContext } from "@opengeni/db";
 import * as z4 from "zod/v4";
 import {
-  AppPackageError,
   appInstallOperationKey,
   appPackageHttpError,
   exportAppPackage,
   installAppPackage,
 } from "../app-packages/service";
+import { AppPackageError } from "../app-packages/errors";
 import {
   appRestoreRequestKey,
   appUpgradeOperationKey,

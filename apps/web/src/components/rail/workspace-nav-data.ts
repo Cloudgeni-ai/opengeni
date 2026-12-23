@@ -315,18 +315,6 @@ export function groupedWorkspaceItems(simplified: boolean): {
     : null;
 }
 
-export function filterWorkspaceConfigGroups(
-  groups: WorkspaceConfigGroup[],
-  canReadInsights: boolean,
-): WorkspaceConfigGroup[] {
-  return groups
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => !item.requiresAdmin || canReadInsights),
-    }))
-    .filter((group) => group.items.length > 0);
-}
-
 function configPathSuffix(to: WorkspaceConfigTarget): string {
   const parts = to.split("/");
   return parts[parts.length - 1] ?? "";

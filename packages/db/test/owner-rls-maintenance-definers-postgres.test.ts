@@ -1500,7 +1500,9 @@ async function overheadsOf(list: Call[]): Promise<Record<string, number>> {
   const single = postgres(shared.adminUrl, {
     max: 1,
     onnotice: () => undefined,
-    connection: { search_path: SCHEMA },
+    // Compiling these large plans takes seconds per call, and the catalog that
+    // parallel tests make this backend read again meanwhile counts as buffers.
+    connection: { search_path: SCHEMA, jit: "off" },
   });
   const measure = async () => {
     const spent: Record<string, number> = {};

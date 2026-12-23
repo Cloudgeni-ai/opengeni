@@ -1,4 +1,4 @@
-import { CodexAppsCredentialUnavailable, isCodexBilledModel } from "@opengeni/codex";
+import { isCodexBilledModel } from "@opengeni/codex";
 import type { Settings } from "@opengeni/config";
 import { type Database, rlsContextForWorkspace } from "../database";
 import { listSubscriptionCoreCodexServingConnections } from "../subscription-core-codex-catalog";
@@ -8,14 +8,6 @@ export type CodexAppsSettings = {
   version: number;
   designatedAt: Date | null;
 };
-
-/** A specific designated-credential unavailability observed at request time. */
-export class CodexAppsAuthorizationRevokedError extends CodexAppsCredentialUnavailable {
-  constructor() {
-    super("Codex Apps authorization is no longer active");
-    this.name = "CodexAppsAuthorizationRevokedError";
-  }
-}
 
 /**
  * Single source of truth for "this workspace has an ACTIVE ChatGPT/Codex
@@ -162,18 +154,6 @@ export class CodexCredentialLeaseAttemptFencedError extends Error {
   constructor() {
     super("Codex credential lease acquisition lost exact attempt ownership");
     this.name = "CodexCredentialLeaseAttemptFencedError";
-  }
-}
-
-export class CodexCredentialFailoverExhaustedError extends Error {
-  readonly code = "codex_credential_failover_exhausted";
-
-  constructor(
-    readonly failoverCount: number,
-    readonly maxFailovers: number,
-  ) {
-    super("Codex credential failover budget was already exhausted");
-    this.name = "CodexCredentialFailoverExhaustedError";
   }
 }
 

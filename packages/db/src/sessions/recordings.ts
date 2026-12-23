@@ -1,11 +1,7 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext, withWorkspaceRls } from "../database";
-import {
-  LOSSLESS_CONTENT_CODEC_VERSION,
-  fromPostgresLosslessText,
-  withLosslessContentWriteVersion,
-} from "../lossless-json";
+import { fromPostgresLosslessText, withLosslessContentWriteVersion } from "../lossless-json";
 
 // ============================================================================
 // Session recordings — the durable index for the "agent films itself proving
@@ -104,52 +100,6 @@ export async function insertRecording(
         )
         .returning();
       return mapRecording(row!);
-    },
-  );
-}
-
-export async function updateSessionRecording(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    recordingId: string;
-    state: SessionRecordingState;
-    storageKey?: string | null;
-    sizeBytes?: number | null;
-    durationSeconds?: number | null;
-    reason?: string | null;
-    finalized?: boolean;
-  },
-): Promise<SessionRecordingRow | null> {
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) => {
-      const set: Partial<typeof schema.sessionRecordings.$inferInsert> = {
-        state: input.state,
-      };
-      if (input.storageKey !== undefined) set.storageKey = input.storageKey;
-      if (input.sizeBytes !== undefined) set.sizeBytes = input.sizeBytes;
-      if (input.durationSeconds !== undefined) set.durationSeconds = input.durationSeconds;
-      if (input.reason !== undefined) {
-        set.reason = input.reason;
-        set.reasonCodecVersion = LOSSLESS_CONTENT_CODEC_VERSION;
-      }
-      if (input.finalized || input.state === "available" || input.state === "failed") {
-        set.finalizedAt = new Date();
-      }
-      const [row] = await scopedDb
-        .update(schema.sessionRecordings)
-        .set(set)
-        .where(
-          and(
-            eq(schema.sessionRecordings.workspaceId, input.workspaceId),
-            eq(schema.sessionRecordings.id, input.recordingId),
-          ),
-        )
-        .returning();
-      return row ? mapRecording(row) : null;
     },
   );
 }
@@ -287,25 +237,5 @@ export async function getSessionRecording(
       )
       .limit(1);
     return row ? mapRecording(row) : null;
-  });
-}
-
-export async function listSessionRecordings(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-): Promise<SessionRecordingRow[]> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const rows = await scopedDb
-      .select()
-      .from(schema.sessionRecordings)
-      .where(
-        and(
-          eq(schema.sessionRecordings.workspaceId, workspaceId),
-          eq(schema.sessionRecordings.sessionId, sessionId),
-        ),
-      )
-      .orderBy(desc(schema.sessionRecordings.createdAt));
-    return rows.map(mapRecording);
   });
 }

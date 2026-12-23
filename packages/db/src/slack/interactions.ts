@@ -285,36 +285,6 @@ export async function getSlackInteractionByConnectionRoute(
   });
 }
 
-/**
- * Workspace-fenced route lookup.
- *
- * This is NOT the thread-continuation read: `slack_interactions_route_uq` is
- * `(connection_id, route_key)` and therefore connection-global, so a thread that
- * belongs to another workspace this installation can address is invisible here.
- * Use `getSlackInteractionByConnectionRoute` for continuation.
- */
-export async function getSlackInteractionByRoute(
-  db: Database,
-  workspaceId: string,
-  connectionId: string,
-  routeKey: string,
-): Promise<SlackInteraction | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(schema.slackInteractions)
-      .where(
-        and(
-          eq(schema.slackInteractions.workspaceId, workspaceId),
-          eq(schema.slackInteractions.connectionId, connectionId),
-          eq(schema.slackInteractions.routeKey, routeKey),
-        ),
-      )
-      .limit(1);
-    return row ? mapSlackInteraction(row) : null;
-  });
-}
-
 export async function getSlackInteractionById(
   db: Database,
   input: { accountId: string; workspaceId: string; interactionId: string },
@@ -418,29 +388,6 @@ export async function getSlackInteractionForSession(
       )
       .limit(1);
     return row ? mapSlackInteraction(row.interaction) : null;
-  });
-}
-
-export async function getSlackInteractionSessionAccess(
-  db: Database,
-  workspaceId: string,
-  rootSessionId: string,
-): Promise<Pick<SlackInteraction, "owningSubjectId" | "visibility"> | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        owningSubjectId: schema.slackInteractions.owningSubjectId,
-        visibility: schema.slackInteractions.visibility,
-      })
-      .from(schema.slackInteractions)
-      .where(
-        and(
-          eq(schema.slackInteractions.workspaceId, workspaceId),
-          eq(schema.slackInteractions.sessionReservationId, rootSessionId),
-        ),
-      )
-      .limit(1);
-    return row ?? null;
   });
 }
 

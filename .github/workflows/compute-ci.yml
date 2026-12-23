@@ -213,6 +213,8 @@ jobs:
         with:
           bun-version-file: .bun-version
       - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5
+        with:
+          version: v4.3.3
       - name: Helm chart (computeControl)
         run: bun test deploy/helm/opengeni/test/compute-control.test.ts
       # The all-GCP end-to-end environment's scripts and suite: they run only

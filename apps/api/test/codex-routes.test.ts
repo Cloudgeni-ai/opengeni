@@ -4,7 +4,7 @@ import { signDelegatedAccessToken, type Permission } from "@opengeni/contracts";
 import * as opengeniDb from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
-import { codexWorkerReadiness } from "../src/routes/codex";
+import { codexWorkerReadiness } from "../src/routes/codex/availability";
 
 const DELEGATION_SECRET = "codex-routes-delegation-secret";
 const STATE_SECRET = "codex-routes-state-secret";

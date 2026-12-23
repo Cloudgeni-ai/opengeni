@@ -67,17 +67,13 @@ export {
 } from "./enrollments";
 export {
   type MachineMetricsSample,
-  upsertMachineMetricsLatest,
-  insertMachineMetricsSeries,
   MACHINE_METRICS_SERIES_INTERVAL_MS,
   ingestMachineMetricsSample,
   type MachineMetricsRow,
-  readMachineMetricsLatest,
   readMachineMetricsLatestForWorkspace,
   readMachineMetricsSeries,
 } from "./metrics";
 export {
-  assertPersonalMachineForAttempt,
   resolvePersonalMachineConnectionForAttempt,
   resolvePersonalMachineRouteForAttempt,
   authorizePersonalMachineForAttempt,

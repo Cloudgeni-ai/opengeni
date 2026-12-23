@@ -84,6 +84,7 @@ import {
   authorizeOrganizationAdministrator,
   authorizeOrganizationIntegrationAdministration,
 } from "./routes/organization-integration-policy";
+import { ORGANIZATION_ID } from "./http/oauth-paths";
 
 /* ----------------------------------------------------------------------------
    MCP auto-connect (docs/mcp-surfaces.md, "Auto-connect").
@@ -658,20 +659,6 @@ export async function redeemIdJagGrant(
 }
 
 /* ------------------------- Outbound: Opengeni's issuer ------------------------- */
-
-const ORGANIZATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-
-/** The organization's issuer paths, all public: they describe a public key. */
-export function isOrganizationIdentityIssuerPublicPath(pathname: string): boolean {
-  const match =
-    pathname.match(
-      /^\/v1\/organizations\/([^/]+)\/identity\/(?:\.well-known\/(?:openid-configuration|oauth-authorization-server)|jwks\.json)$/u,
-    ) ??
-    pathname.match(
-      /^\/\.well-known\/oauth-authorization-server\/v1\/organizations\/([^/]+)\/identity$/u,
-    );
-  return !!match && ORGANIZATION_ID.test(match[1]!.toLowerCase());
-}
 
 function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
   const issuerKey = async (c: Context) => {

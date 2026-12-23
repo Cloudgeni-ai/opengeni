@@ -46,7 +46,6 @@ import {
   WorkspaceArtifactOperationError,
   WorkspaceArtifactOwnerRequiredError,
 } from "@opengeni/db";
-import { errorMessage } from "@opengeni/contracts/values";
 import { createHash } from "node:crypto";
 import { ApiHttpError } from "../http/api-error";
 import { siteDataHttpError } from "../routes/site-data";
@@ -91,6 +90,7 @@ import {
   parseAppPackageWithServer,
   storePackageServerCode,
 } from "./server";
+import { AppPackageError, reason } from "./errors";
 
 /**
  * App packages: export an app (a Site) with its definitions as one file, and
@@ -101,16 +101,6 @@ import {
  * can't be installed is reported and the rest still installs. See
  * docs/app-packages.md.
  */
-
-export class AppPackageError extends Error {
-  constructor(
-    readonly code: "validation" | "too_large" | "unavailable",
-    message: string,
-  ) {
-    super(message);
-    this.name = "AppPackageError";
-  }
-}
 
 /** Package, Site, Site Data and Site SQL failures in the public error envelope; null for others. */
 export function appPackageHttpError(error: unknown): ApiHttpError | null {
@@ -144,18 +134,6 @@ export function appPackageHttpError(error: unknown): ApiHttpError | null {
   if (error instanceof WorkspaceArtifactOperationError)
     return new ApiHttpError(422, { code: "validation_failed", message: error.message });
   return null;
-}
-
-export function reason(error: unknown, context: string): string {
-  if (
-    error instanceof SiteDataError ||
-    error instanceof SiteSqlError ||
-    error instanceof AppPackageError ||
-    error instanceof WorkspaceArtifactOperationError
-  )
-    return error.message;
-  console.warn(`[app-packages] ${context} failed`, { error: errorMessage(error) });
-  return "Something went wrong on our side";
 }
 
 export function jsonBytes(value: unknown): number {

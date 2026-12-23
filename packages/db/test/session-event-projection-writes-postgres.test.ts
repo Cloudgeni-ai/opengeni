@@ -2,10 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   appendSessionEvents,
+  appendSessionEventsForTurnAttempt,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  setSessionLastInputTokensInTransaction,
   updateSessionTitleWithEvent,
 } from "../src/index";
 import { submitTestHumanPrompt } from "../../../test/integration/helpers/session-control";
@@ -265,5 +267,91 @@ describe("session event appends and the sessions row", () => {
     const after = await sequences(created.id);
     expect(after.cursor).toBe(before.max + 1);
     expect(after.max).toBe(before.max + 1);
+  }, 120_000);
+
+  test("a response's token count changes only its own column", async () => {
+    const scope = await fixture();
+    const created = await createSession(client.db, {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      initialMessage: "Token count",
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    await submitTestHumanPrompt(client.db, {
+      ...scope,
+      sessionId: created.id,
+      text: "count",
+      resources: [],
+      tools: [],
+      reasoningEffortFallback: "medium",
+    });
+    const attemptId = crypto.randomUUID();
+    const claim = await claimSessionWorkForAttempt(client.db, scope.workspaceId, {
+      sessionId: created.id,
+      attemptId,
+      dispatchId: crypto.randomUUID(),
+      workflowId: `session-${created.id}`,
+      workflowRunId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+    if (claim.action !== "claimed") throw new Error("the turn was not claimed");
+    await shared.admin.unsafe(`
+      create table test_session_write_log (session_id uuid not null, columns text[] not null);
+      create function test_log_session_write() returns trigger
+        language plpgsql security definer set search_path = public as $$
+      begin
+        insert into test_session_write_log
+        select new.id, array(
+          select n.key from jsonb_each(to_jsonb(new)) n join jsonb_each(to_jsonb(old)) o using (key)
+          where n.value is distinct from o.value order by n.key);
+        return null;
+      end
+      $$;
+      create trigger zz_test_log_session_write after update on sessions for each row
+        when (pg_trigger_depth() = 0) execute function test_log_session_write();
+    `);
+    const activity = async () => {
+      const [row] = await shared.admin<Array<{ at: string; tokens: number | null }>>`
+        select c.activity_at::text as at, s.last_input_tokens as tokens
+        from sessions s join session_event_cursors c on c.session_id = s.id
+        where s.id = ${created.id}`;
+      return row!;
+    };
+    const before = await activity();
+    try {
+      await appendSessionEventsForTurnAttempt(
+        client.db,
+        scope.workspaceId,
+        created.id,
+        claim.turn.id,
+        claim.turn.executionGeneration,
+        attemptId,
+        [{ type: "agent.model.usage", payload: { sourceKey: "response-1", inputTokens: 42 } }],
+        undefined,
+        {
+          rowProjection: "event",
+          mutate: async () => true,
+          project: async (tx, fence) => {
+            if (!fence.allowed) throw new Error("the attempt lost its turn");
+            await setSessionLastInputTokensInTransaction(tx, fence, 42);
+          },
+        },
+      );
+    } finally {
+      await shared.admin.unsafe("drop trigger zz_test_log_session_write on sessions");
+    }
+    const after = await activity();
+    // The usage event stamps the activity. A second stamp from the count would
+    // rewrite the wide row and every index on it once more per response.
+    expect(after.tokens).toBe(42);
+    expect(after.at > before.at).toBe(true);
+    const writes = await shared.admin<Array<{ columns: string[] }>>`
+      select columns from test_session_write_log where session_id = ${created.id}`;
+    expect(writes.map((row) => row.columns)).toEqual([["last_input_tokens"]]);
   }, 120_000);
 });

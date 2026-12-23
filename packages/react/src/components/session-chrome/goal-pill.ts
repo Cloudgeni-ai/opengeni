@@ -1,5 +1,5 @@
 import type { SessionGoal, SessionStatus } from "@opengeni/sdk";
-import { formatClockTime } from "../../lib/format";
+import { formatClockTime } from "../../lib/clock-time";
 import type { OpenGeniText } from "../../messages/runtime";
 import type { SessionChromeSignalId } from "./types";
 

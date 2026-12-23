@@ -4,7 +4,6 @@ import {
   resolveFirstPartyMcpToolPolicy,
 } from "@opengeni/config";
 import {
-  DEFAULT_FIRST_PARTY_MCP_TOOLS,
   type FirstPartyMcpToolName,
   NO_REPLY_SENTINEL,
   isNoReplyText,
@@ -126,11 +125,6 @@ const SLACK_TASK_READ_FIRST_PARTY_MCP_TOOLS = [
   "slack_bot_file_info",
   "slack_bot_file_content",
   "slack_bot_upload_file",
-] satisfies readonly FirstPartyMcpToolName[];
-
-export const SLACK_TASK_FIRST_PARTY_MCP_TOOLS = [
-  ...DEFAULT_FIRST_PARTY_MCP_TOOLS,
-  ...SLACK_TASK_READ_FIRST_PARTY_MCP_TOOLS,
 ] satisfies readonly FirstPartyMcpToolName[];
 
 /**

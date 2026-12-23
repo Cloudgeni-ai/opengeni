@@ -220,11 +220,6 @@ export function parsePromptCacheObservation(value: unknown): PromptCacheObservat
   };
 }
 
-/** Total signed thinking blocks the provider dropped for this call. */
-export function promptCacheThinkingBlocksDropped(observation: PromptCacheObservation | null) {
-  return Object.values(observation?.thinkingBlocksDropped ?? {}).reduce((a, b) => a + b, 0);
-}
-
 /**
  * Signed thinking blocks the provider dropped for the current call beyond what
  * it dropped for the previous one, summed over reasons. A long conversation can

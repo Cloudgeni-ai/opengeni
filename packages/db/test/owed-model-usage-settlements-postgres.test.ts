@@ -6,7 +6,9 @@ import {
   bootstrapWorkspace,
   createDb,
   createSession,
+  listModelUsageOwedSinceSettled,
   listOwedModelUsageSettlements,
+  markModelUsageSettled,
 } from "../src/index";
 
 setDefaultTimeout(180_000);
@@ -217,12 +219,15 @@ async function expectOwed(db: ReturnType<typeof createDb>, seeded: Seeded) {
   expect(all[2]!.payload).toEqual(
     usagePayload("rejected", `${base.sessionId}:rejected`) as unknown as (typeof all)[2]["payload"],
   );
-  const recent = await listOwedModelUsageSettlements(db.db, base.workspaceId, {
+  const recent = await sweep(db, base);
+  expect(recent.owed.map((row) => row.id)).toEqual([ids.owed, ids.rejected]);
+}
+
+const sweep = (db: ReturnType<typeof createDb>, base: Scope) =>
+  listModelUsageOwedSinceSettled(db.db, base.workspaceId, {
     sessionId: base.sessionId,
     since: new Date(Date.now() - 24 * 60 * 60 * 1000),
   });
-  expect(recent.map((row) => row.id)).toEqual([ids.owed, ids.rejected]);
-}
 
 test("owed settlements probe the ledger by key under runtime RLS instead of scanning it", async () => {
   if (!shared) return;
@@ -255,5 +260,103 @@ test("owed settlements stay key probes when the connection always uses generic p
     await shared.admin.unsafe(
       `alter database "${database.replaceAll('"', '""')}" reset plan_cache_mode`,
     );
+  }
+});
+
+test("a sweep after a settled one reads only what the session recorded since", async () => {
+  if (!shared) return;
+  const base = await scope();
+  const seed = postgres(shared.adminUrl, { max: 1 });
+  const usage = (name: string) =>
+    insertEvent(seed, base, {
+      turnId: crypto.randomUUID(),
+      type: "agent.model.usage",
+      association: "current",
+      payload: usagePayload(name, `${base.sessionId}:${name}`),
+    });
+  const mark = (through: number) =>
+    markModelUsageSettled(client.db, base.workspaceId, { sessionId: base.sessionId, through });
+  try {
+    const first = await usage("first");
+    const second = await usage("second");
+    const swept = await sweep(client, base);
+    expect(swept.owed.map((row) => row.id)).toEqual([first, second]);
+    // Nothing is taken as settled until the caller says so.
+    expect(await sweep(client, base)).toEqual(swept);
+
+    // Recorded after the list was read, so not covered by the mark.
+    const third = await usage("third");
+    await mark(swept.through);
+    const next = await sweep(client, base);
+    expect(next.owed.map((row) => row.id)).toEqual([third]);
+    await mark(next.through);
+    expect((await sweep(client, base)).owed).toEqual([]);
+
+    // A slower sweep that read less never takes the mark back.
+    await mark(swept.through);
+    expect((await sweep(client, base)).owed).toEqual([]);
+
+    // Attempt, turn and whole-session reads don't use the mark.
+    const all = await listOwedModelUsageSettlements(client.db, base.workspaceId, {
+      sessionId: base.sessionId,
+    });
+    expect(all.map((row) => row.id)).toEqual([first, second, third]);
+  } finally {
+    await seed.end();
+  }
+});
+
+test("an event committed while a sweep reads its list stays for the next one", async () => {
+  if (!shared) return;
+  const base = await scope();
+  const seed = postgres(shared.adminUrl, { max: 1 });
+  const usage = (name: string) =>
+    insertEvent(seed, base, {
+      turnId: crypto.randomUUID(),
+      type: "agent.model.usage",
+      association: "current",
+      payload: usagePayload(name, `${base.sessionId}:${name}`),
+    });
+  // The list, with its snapshot taken, waits at the first ledger row it finds.
+  const gate = 7_140_114;
+  try {
+    await usage("settled");
+    await seed`
+      insert into usage_events (
+        account_id, workspace_id, session_id, event_type, quantity, unit,
+        idempotency_key, occurred_at, recorded_at
+      ) values (
+        ${base.accountId}, ${base.workspaceId}, ${base.sessionId}, 'model.tokens', 1, 'count',
+        ${`${base.sessionId}:settled`}, now(), now()
+      )`;
+    await seed.unsafe(`
+      create policy wait_at_gate on usage_events as restrictive for select
+        using (pg_advisory_xact_lock_shared(${gate})::text = '')`);
+    await seed`select pg_advisory_lock(${gate})`;
+    const reading = sweep(client, base);
+    let waiting = false;
+    for (let attempt = 0; attempt < 500 && !waiting; attempt++) {
+      await Bun.sleep(10);
+      const [row] = await seed<{ waiting: boolean }[]>`
+        select exists (
+          select 1 from pg_locks
+          where locktype = 'advisory' and objid = ${gate} and not granted
+        ) as waiting`;
+      waiting = row!.waiting;
+    }
+    expect(waiting).toBe(true);
+    const late = await usage("late");
+    await seed`select pg_advisory_unlock(${gate})`;
+    const swept = await reading;
+    expect(swept.owed).toEqual([]);
+
+    await markModelUsageSettled(client.db, base.workspaceId, {
+      sessionId: base.sessionId,
+      through: swept.through,
+    });
+    expect((await sweep(client, base)).owed.map((row) => row.id)).toEqual([late]);
+  } finally {
+    await seed.unsafe("drop policy if exists wait_at_gate on usage_events");
+    await seed.end();
   }
 });

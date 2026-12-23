@@ -550,29 +550,6 @@ export async function advanceSubscriptionBindingCacheClock(
   return rows.length > 0;
 }
 
-export async function createSubscriptionConnection(
-  db: Database,
-  input: {
-    accountId: string;
-    provider: ProviderId;
-    kind: "subscription" | "api_key";
-    credentialEncrypted: string;
-    providerAccountId?: string | null;
-  },
-): Promise<string> {
-  const [row] = await rawRows<{ id: string }>(
-    db,
-    sql`insert into subscription_connections (
-      account_id, provider, kind, credential_encrypted, provider_account_id
-    ) values (
-      ${input.accountId}::uuid, ${input.provider}, ${input.kind},
-      ${input.credentialEncrypted}, ${input.providerAccountId ?? null}
-    ) returning id::text as id`,
-  );
-  if (!row) throw new Error("Subscription connection insert returned no row");
-  return row.id;
-}
-
 export type SubscriptionTurnLeaseIdentity = {
   accountId: string;
   workspaceId: string;

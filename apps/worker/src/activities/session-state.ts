@@ -550,7 +550,21 @@ export function createSessionStateActivities(
       input.attemptId,
     );
     if (applied.events.length > 0) {
-      await publishDurableSessionEventsFn(bus, input.workspaceId, input.sessionId, applied.events);
+      // The engine cancels the turn only once this activity returns, so it must
+      // not wait for a slow broker to confirm events that are already durable.
+      // The bus has them queued in order when the call returns.
+      void publishDurableSessionEventsFn(
+        bus,
+        input.workspaceId,
+        input.sessionId,
+        applied.events,
+      ).catch((error) => {
+        observability.warn("session interruption event fanout failed", {
+          "opengeni.session_id": input.sessionId,
+          "opengeni.attempt_id": input.attemptId,
+          error,
+        });
+      });
     }
     await refreshQueuedTurnsGauge(db, observability, countQueuedTurnsFn, recordTurnsQueuedGaugeFn);
     return { action: applied.action };

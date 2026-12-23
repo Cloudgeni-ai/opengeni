@@ -59,7 +59,7 @@ import {
   isInvisibleListCandidate,
   type EditableArtifactRouteDependencies,
 } from "./editable-artifacts";
-import { fileAuthoritySubjectIdForGrant } from "./files";
+import { fileAuthoritySubjectIdForGrant } from "../file-authority";
 import { parseRequestQuery, requestValidationError } from "../http/request-body";
 
 type Dependencies = ApiRouteDeps & EditableArtifactRouteDependencies;

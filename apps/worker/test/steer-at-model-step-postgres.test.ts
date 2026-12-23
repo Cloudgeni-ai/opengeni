@@ -36,7 +36,7 @@ import {
 import { recordModelTransportStarted } from "../../../packages/runtime/src/model-preparation-diagnostics";
 import { createActivityTestHarness } from "../src/activities";
 import { parkProviderCapacityTurn } from "../src/activities/agent-turn/subscription-core-capacity";
-import { CODEX_CORE_WAIT_BINDING } from "../src/activities/subscription-core-codex-waits";
+import { CODEX_CORE_WAIT_BINDING } from "../src/activities/subscription-core-codex-wait-binding";
 
 // A Steer to a busy chat is read at the running turn's next model-step
 // boundary: the current step's tool calls finish, nothing in flight is cut

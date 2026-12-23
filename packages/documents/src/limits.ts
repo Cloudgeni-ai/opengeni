@@ -18,10 +18,6 @@ export const DOCUMENT_AUTHORITY_SUBJECT_MAX_BYTES = 1024;
 
 export const DOCUMENT_INDEX_CHECKPOINT_MAX_CHARS = 1_024;
 
-// A base move is applied automatically only at or above this curator
-// confidence; below it the suggestion is surfaced for human review instead.
-export const DOCUMENT_CURATION_AUTO_FILE_CONFIDENCE = 0.75;
-
 // The per-workspace default base: where knowledge drops land (created on
 // first drop) and stay unless configured curation files them into a topical base.
 export const DEFAULT_BASE_NAME = "Default";

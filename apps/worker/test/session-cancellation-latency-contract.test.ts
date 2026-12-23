@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS } from "@opengeni/core";
-import type { Context } from "@temporalio/activity";
+import {
+  TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS,
+  TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS,
+} from "@opengeni/core";
 import { NUMERIC_PERFORMANCE_BUDGETS } from "../../../scripts/workbench-acceptance-contract";
-import { startActivityHeartbeat } from "../src/activities/streaming";
 import { turnCancellationHeartbeatThrottleOptions } from "../src";
 
 describe("session control cancellation latency contract", () => {
@@ -15,26 +16,17 @@ describe("session control cancellation latency contract", () => {
     });
     expect(TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS).toBe(500);
     expect(TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS * 8).toBeLessThanOrEqual(budget!.limit);
+    // A cancellation whose live announcement was lost waits for the next slow beat,
+    // whose answer the SDK may hold for one throttle interval.
+    expect(
+      TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS + TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS,
+    ).toBeLessThan(budget!.limit);
   });
 
-  test("uses the same bound for the SDK throttle and local activity heartbeat", () => {
+  test("the SDK throttle never holds back a fast beat", () => {
     expect(turnCancellationHeartbeatThrottleOptions()).toEqual({
       maxHeartbeatThrottleInterval: TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS,
       defaultHeartbeatThrottleInterval: TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS,
     });
-
-    const scheduled: number[] = [];
-    const timer = { unref: () => undefined } as unknown as ReturnType<typeof setInterval>;
-    const result = startActivityHeartbeat(
-      { heartbeat: () => undefined } as unknown as Context,
-      { phase: "running" },
-      ((_callback: TimerHandler, interval?: number) => {
-        scheduled.push(interval ?? 0);
-        return timer;
-      }) as typeof setInterval,
-    );
-
-    expect(result).toBe(timer);
-    expect(scheduled).toEqual([TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS]);
   });
 });

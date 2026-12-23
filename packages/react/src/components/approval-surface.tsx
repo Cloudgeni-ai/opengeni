@@ -36,6 +36,7 @@ import {
   type ToolReviewDetailsLoader,
 } from "./tool-action-review";
 import { DecisionActions } from "./decision-card";
+import { DecisionRequestProvider, useDecisionPress, useTrackPresses } from "./decision-press";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
 import { McpElicitationRequest } from "./mcp-elicitation-request";
@@ -195,6 +196,21 @@ type BulkFailure = { id: string; title: string; cause: unknown };
 const stackButton =
   "inline-flex min-h-8 items-center justify-center rounded-og-md text-og-xs font-medium text-og-fg-muted hover:bg-og-hover hover:text-og-fg disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent [@media(pointer:coarse)]:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40";
 
+/** A plain text button that decides something, such as "Approve all". */
+function DecideButton({
+  decides,
+  onDecide,
+  ...button
+}: {
+  decides: unknown;
+  onDecide: () => void;
+  disabled: boolean;
+  className: string;
+  children: ReactNode;
+}) {
+  return <button type="button" {...button} {...useDecisionPress(decides, onDecide)} />;
+}
+
 /** Hosts provide decisions; this surface never mutates the approved payload. */
 export function ApprovalSurface({
   approvals,
@@ -245,6 +261,7 @@ export function ApprovalSurface({
     onSelectedApprovalChange?.(id);
   };
   const surface = useRef<HTMLElement>(null);
+  useTrackPresses();
   // Every read of a waiting approval's review goes through one ledger, so the
   // card and the bulk buttons see the same facts and the card's first read is
   // never repeated. A card's later read (a retry) asks again.
@@ -676,14 +693,14 @@ export function ApprovalSurface({
   ) : showApproveAll || showDeclineAll ? (
     <div className="flex flex-wrap items-center justify-center gap-x-1" data-og-approval-bulk="">
       {showDeclineAll && (
-        <button
-          type="button"
+        <DecideButton
           disabled={bulkBusy}
-          onClick={() => void decideAll("reject")}
+          decides={["reject all", bulkEligible.reject]}
+          onDecide={() => void decideAll("reject")}
           className={cn(stackButton, "px-2.5")}
         >
           {t("approvalSurface.declineAll")}
-        </button>
+        </DecideButton>
       )}
       {showDeclineAll && showApproveAll ? (
         <span aria-hidden="true" className="text-og-xs text-og-fg-subtle">
@@ -691,14 +708,14 @@ export function ApprovalSurface({
         </span>
       ) : null}
       {showApproveAll && (
-        <button
-          type="button"
+        <DecideButton
           disabled={bulkBusy}
-          onClick={() => void decideAll("approve")}
+          decides={["approve all", bulkEligible.approve]}
+          onDecide={() => void decideAll("approve")}
           className={cn(stackButton, "px-2.5")}
         >
           {t("approvalSurface.approveAll", { length: bulkEligible.approve.length })}
-        </button>
+        </DecideButton>
       )}
     </div>
   ) : undefined;
@@ -714,14 +731,14 @@ export function ApprovalSurface({
           : "approvalSurface.couldntSendDecline",
         { error: formatError(failureInCard.cause) },
       )}{" "}
-      <button
-        type="button"
+      <DecideButton
         disabled={bulkBusy}
-        onClick={failureInCard.retry}
+        decides={["retry", failureInCard.decision, selected]}
+        onDecide={failureInCard.retry}
         className="min-h-8 font-medium text-og-fg underline underline-offset-4 disabled:opacity-55 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
       >
         {t("approvalSurface.tryAgain")}
-      </button>
+      </DecideButton>
     </p>
   ) : undefined;
   return (
@@ -768,44 +785,46 @@ export function ApprovalSurface({
           ) : null}
           <div className="relative flex min-h-0 flex-col">
             <ApprovalStackChromeProvider value={{ pager, failure: failureLine }}>
-              <FitReviewsToRoom>
-                {[selected].map((approval) => (
-                  <ApprovalRequest
-                    key={approval.id}
-                    approval={approval}
-                    loadReview={sharedLoadReview}
-                    showArgumentsWhileLoading={showArgumentsWhileLoading}
-                    hasHostFormatter={Boolean(overrides?.formatToolName)}
-                    loadDetails={loadDetails}
-                    messages={messages}
-                    statusLabel={statusLabel}
-                    custom={renderApproval?.(approval)}
-                    onViewDetails={onViewDetails}
-                    submitting={
-                      pending?.id === approval.id ? pending.decision : decidedBy(approval)
-                    }
-                    consentPending={pending?.id === approval.id ? pending.consent : undefined}
-                    allowsAccess={Boolean(onAllowAccess)}
-                    accessAllowed={accessAllowed}
-                    disabled={
-                      // Waiting on the provider's window leaves this card's own
-                      // buttons pressable, so the person can stop that wait.
-                      (bulkBusy && !(pending?.id === approval.id && pending.consent)) ||
-                      decidedBy(approval) !== null
-                    }
-                    onApprove={(access) => void decide(approval, "approve", undefined, access)}
-                    onAnswer={(content) =>
-                      approval.elicitation
-                        ? void decide(approval, "approve", {
-                            content,
-                            elicitationRound: approval.elicitation.round,
-                          })
-                        : undefined
-                    }
-                    onReject={() => void decide(approval, "reject")}
-                  />
-                ))}
-              </FitReviewsToRoom>
+              <DecisionRequestProvider value={selected}>
+                <FitReviewsToRoom>
+                  {[selected].map((approval) => (
+                    <ApprovalRequest
+                      key={approval.id}
+                      approval={approval}
+                      loadReview={sharedLoadReview}
+                      showArgumentsWhileLoading={showArgumentsWhileLoading}
+                      hasHostFormatter={Boolean(overrides?.formatToolName)}
+                      loadDetails={loadDetails}
+                      messages={messages}
+                      statusLabel={statusLabel}
+                      custom={renderApproval?.(approval)}
+                      onViewDetails={onViewDetails}
+                      submitting={
+                        pending?.id === approval.id ? pending.decision : decidedBy(approval)
+                      }
+                      consentPending={pending?.id === approval.id ? pending.consent : undefined}
+                      allowsAccess={Boolean(onAllowAccess)}
+                      accessAllowed={accessAllowed}
+                      disabled={
+                        // Waiting on the provider's window leaves this card's own
+                        // buttons pressable, so the person can stop that wait.
+                        (bulkBusy && !(pending?.id === approval.id && pending.consent)) ||
+                        decidedBy(approval) !== null
+                      }
+                      onApprove={(access) => void decide(approval, "approve", undefined, access)}
+                      onAnswer={(content) =>
+                        approval.elicitation
+                          ? void decide(approval, "approve", {
+                              content,
+                              elicitationRound: approval.elicitation.round,
+                            })
+                          : undefined
+                      }
+                      onReject={() => void decide(approval, "reject")}
+                    />
+                  ))}
+                </FitReviewsToRoom>
+              </DecisionRequestProvider>
             </ApprovalStackChromeProvider>
           </div>
         </div>
