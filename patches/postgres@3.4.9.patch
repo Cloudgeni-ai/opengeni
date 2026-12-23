@@ -1,5 +1,5 @@
 diff --git a/cjs/src/connection.js b/cjs/src/connection.js
-index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba63029451a 100644
+index 07f6716702ac888215c86ad6e0071aaf55ae519c..06ffcc11e4817e255dd18a90e666dd1a17cbfd93 100644
 --- a/cjs/src/connection.js
 +++ b/cjs/src/connection.js
 @@ -3,6 +3,7 @@ const tls = require('tls')
@@ -202,10 +202,30 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
      } catch (error) {
        sent.length === 0 && write(Sync)
        errored(error)
-@@ -240,6 +336,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
-       ? statements[q.signature]
-       : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
+@@ -225,11 +321,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     const parameters = []
+         , types = []
  
+-    const string = stringify(q, q.strings[0], q.args[0], parameters, types, options)
++    q.prepare = options.prepare && ('prepare' in q.options ? q.options.prepare : true)
++    // The pool's statement version (see retry) is part of a prepared text.
++    const version = options.shared.statementVersion
++        , string = stringify(q, q.strings[0], q.args[0], parameters, types, options)
++          + (version && q.prepare && !q.options.simple ? '\n/* statement version ' + version + ' */' : '')
+ 
+     !q.tagged && q.args.forEach(x => handleValue(x, parameters, types, options))
+ 
+-    q.prepare = options.prepare && ('prepare' in q.options ? q.options.prepare : true)
+     q.string = string
+     q.signature = q.prepare && types + string
+     q.onlyDescribe && (delete statements[q.signature])
+@@ -238,7 +337,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     q.describeFirst = q.onlyDescribe || (parameters.length && !q.prepared)
+     q.statement = q.prepared
+       ? statements[q.signature]
+-      : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
++      : { string, types, version, name: q.prepare ? statementId + statementCount++ : '' }
++
 +    // A retried statement (see retry) is parsed again under a new name. Its
 +    // parameter types are known from its first run, so send Parse, Describe,
 +    // Bind and Execute together instead of waiting for the parameter
@@ -216,11 +236,10 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
 +      q.statement.types = q.retryTypes.slice()
 +      q.describeFirst = false
 +    }
-+
+ 
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
- 
-@@ -252,10 +359,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -252,10 +362,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function nextWrite(fn) {
@@ -239,7 +258,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
    }
  
    function connectTimedOut() {
-@@ -287,6 +400,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -287,6 +403,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      socket.removeAllListeners()
      socket = tls.connect(options)
@@ -251,7 +270,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
      socket.on('secureConnect', connected)
      socket.on('error', error)
      socket.on('close', closed)
-@@ -335,12 +453,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -335,12 +456,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    async function connect() {
      terminated = false
      backendParameters = {}
@@ -269,7 +288,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
  
      if (options.socket)
        return ssl ? secure() : connected()
-@@ -355,17 +477,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -355,17 +480,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      socket.host = host[hostIndex]
      socket.port = port[hostIndex]
  
@@ -295,7 +314,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -373,18 +501,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -373,18 +504,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        keep_alive && socket.setKeepAlive && socket.setKeepAlive(true, 1000 * keep_alive)
        const s = StartupMessage()
        write(s)
@@ -324,7 +343,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
    }
  
    function errored(err) {
-@@ -438,19 +574,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -438,19 +577,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -365,7 +384,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -533,6 +687,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -533,13 +690,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function ReadyForQuery(x) {
@@ -378,8 +397,23 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
 +
      if (query) {
        if (errorResponse) {
-         query.retried
-@@ -548,10 +709,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+-        query.retried
+-          ? errored(query.retried)
+-          : query.prepared && retryRoutines.has(errorResponse.routine)
+-            ? retry(query, errorResponse)
+-            : errored(errorResponse)
++        // Behind a transaction pooler a statement this connection never ran can
++        // be stale too, and more than one version of it (see retry).
++        const stale = query.prepare && errorResponse.routine === 'RevalidateCachedQuery'
++        ;(query.retried
++          ? stale && query.staleRetries < 10
++          : stale || (query.prepared && retryRoutines.has(errorResponse.routine)))
++          ? retry(query, errorResponse)
++          : errored(query.retried || errorResponse)
+       } else {
+         query.resolve(results || result)
+       }
+@@ -548,10 +715,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      }
  
      query = results = errorResponse = null
@@ -403,7 +437,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
        if (target_session_attrs) {
          if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
            return fetchState()
-@@ -561,17 +735,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -561,17 +741,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
        if (needsTypes) {
          initial.reserve && (initial = null)
@@ -442,7 +476,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
  
      if (query)
        return // Consider opening if able and sent.length < 50
-@@ -748,7 +938,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -748,7 +944,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    function Pass() {
      return Promise.resolve(typeof options.pass === 'function'
@@ -451,7 +485,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
        : options.pass
      )
    }
-@@ -776,6 +966,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -776,6 +972,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        order by b.oid
      `], [], execute)
      types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
@@ -464,7 +498,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
    }
  
    function addArrayType(oid, typarray) {
-@@ -814,13 +1010,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -814,13 +1016,39 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        (query.cursorFn || query.describeFirst) && write(Sync)
        errorResponse = Errors.postgres(parseError(x))
      } else {
@@ -482,9 +516,22 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
 +    // only this one. Forget them all so each re-prepares on its next use
 +    // instead of failing once per statement; inside a transaction the retry
 +    // below cannot succeed, and the caller repeats the whole transaction.
-+    error.routine === 'RevalidateCachedQuery'
-+      ? statements = {}
-+      : delete statements[q.signature]
++    //
++    // Behind a transaction pooler that is not enough: the pooler keeps one
++    // prepared statement per text on each server connection and maps every
++    // client's name to it, so parsing the same text again only reaches the
++    // same stale statement. Give the whole pool's texts a new version instead,
++    // once per change, which the pooler has to prepare afresh. A server
++    // connection that outlived several changes can hold several stale versions
++    // of a text, so a statement may be repeated once for each.
++    if (error.routine === 'RevalidateCachedQuery') {
++      q.staleRetries = (q.staleRetries || 0) + 1
++      statements = {}
++      if (q.statement.version === options.shared.statementVersion)
++        options.shared.statementVersion++
++    } else {
++      delete statements[q.signature]
++    }
 +    if (q.cancelled)
 +      return queryError(q, Errors.generic('57014', 'canceling statement due to user request'))
 +
@@ -493,7 +540,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
      execute(q)
    }
  
-@@ -1051,7 +1260,8 @@ function timer(fn, seconds) {
+@@ -1051,7 +1279,8 @@ function timer(fn, seconds) {
      },
      start() {
        timer && clearTimeout(timer)
@@ -504,7 +551,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..5059a2a74cb90815823039af4bdb9ba6
    }
  
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c71ab9d1990f4add1a55343b6c15ee6be276c4a9 100644
+index f09c61c7e998f411560b95c9a8e1ed6a97972c11..d5f37b0dd3af122e6ae957bd9b84a09f4ad758a7 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -772,7 +819,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c71ab9d1990f4add1a55343b6c15ee6b
          : (
            queries.remove(query),
            query.cancelled = true,
-@@ -492,6 +594,7 @@ function parseOptions(a, b) {
+@@ -492,10 +594,11 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -780,6 +827,11 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c71ab9d1990f4add1a55343b6c15ee6b
      socket          : o.socket,
      transform       : parseTransform(o.transform || { undefined: undefined }),
      parameters      : {},
+-    shared          : { retries: 0, typeArrayMap: {} },
++    shared          : { retries: 0, typeArrayMap: {}, statementVersion: 0 },
+     ...mergeUserTypes(o.types)
+   }
+ }
 diff --git a/cjs/src/query.js b/cjs/src/query.js
 index 45327f2fabcdbf8f8ec5020675012c310c04fee6..e9d1ed5bb4eeae1b0696e4e53d6747977ef3a96f 100644
 --- a/cjs/src/query.js
@@ -847,7 +899,7 @@ index 8438f5da92cf7637d98a33491d75c75b1c817c25..a7718d1eb0c437adf140933186fbc254
        const out = xs[index++]
  
 diff --git a/src/connection.js b/src/connection.js
-index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d912e203d 100644
+index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..2446ab03e1d62b2ebf29c434499314f8d6b02bf4 100644
 --- a/src/connection.js
 +++ b/src/connection.js
 @@ -3,6 +3,7 @@ import tls from 'tls'
@@ -1050,10 +1102,30 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
      } catch (error) {
        sent.length === 0 && write(Sync)
        errored(error)
-@@ -240,6 +336,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
-       ? statements[q.signature]
-       : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
+@@ -225,11 +321,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     const parameters = []
+         , types = []
  
+-    const string = stringify(q, q.strings[0], q.args[0], parameters, types, options)
++    q.prepare = options.prepare && ('prepare' in q.options ? q.options.prepare : true)
++    // The pool's statement version (see retry) is part of a prepared text.
++    const version = options.shared.statementVersion
++        , string = stringify(q, q.strings[0], q.args[0], parameters, types, options)
++          + (version && q.prepare && !q.options.simple ? '\n/* statement version ' + version + ' */' : '')
+ 
+     !q.tagged && q.args.forEach(x => handleValue(x, parameters, types, options))
+ 
+-    q.prepare = options.prepare && ('prepare' in q.options ? q.options.prepare : true)
+     q.string = string
+     q.signature = q.prepare && types + string
+     q.onlyDescribe && (delete statements[q.signature])
+@@ -238,7 +337,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     q.describeFirst = q.onlyDescribe || (parameters.length && !q.prepared)
+     q.statement = q.prepared
+       ? statements[q.signature]
+-      : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
++      : { string, types, version, name: q.prepare ? statementId + statementCount++ : '' }
++
 +    // A retried statement (see retry) is parsed again under a new name. Its
 +    // parameter types are known from its first run, so send Parse, Describe,
 +    // Bind and Execute together instead of waiting for the parameter
@@ -1064,11 +1136,10 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
 +      q.statement.types = q.retryTypes.slice()
 +      q.describeFirst = false
 +    }
-+
+ 
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
- 
-@@ -252,10 +359,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -252,10 +362,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function nextWrite(fn) {
@@ -1087,7 +1158,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
    }
  
    function connectTimedOut() {
-@@ -287,6 +400,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -287,6 +403,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      socket.removeAllListeners()
      socket = tls.connect(options)
@@ -1099,7 +1170,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
      socket.on('secureConnect', connected)
      socket.on('error', error)
      socket.on('close', closed)
-@@ -335,12 +453,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -335,12 +456,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    async function connect() {
      terminated = false
      backendParameters = {}
@@ -1117,7 +1188,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
  
      if (options.socket)
        return ssl ? secure() : connected()
-@@ -355,17 +477,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -355,17 +480,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      socket.host = host[hostIndex]
      socket.port = port[hostIndex]
  
@@ -1143,7 +1214,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -373,18 +501,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -373,18 +504,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        keep_alive && socket.setKeepAlive && socket.setKeepAlive(true, 1000 * keep_alive)
        const s = StartupMessage()
        write(s)
@@ -1172,7 +1243,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
    }
  
    function errored(err) {
-@@ -438,19 +574,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -438,19 +577,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -1213,7 +1284,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -533,6 +687,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -533,13 +690,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function ReadyForQuery(x) {
@@ -1226,8 +1297,23 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
 +
      if (query) {
        if (errorResponse) {
-         query.retried
-@@ -548,10 +709,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+-        query.retried
+-          ? errored(query.retried)
+-          : query.prepared && retryRoutines.has(errorResponse.routine)
+-            ? retry(query, errorResponse)
+-            : errored(errorResponse)
++        // Behind a transaction pooler a statement this connection never ran can
++        // be stale too, and more than one version of it (see retry).
++        const stale = query.prepare && errorResponse.routine === 'RevalidateCachedQuery'
++        ;(query.retried
++          ? stale && query.staleRetries < 10
++          : stale || (query.prepared && retryRoutines.has(errorResponse.routine)))
++          ? retry(query, errorResponse)
++          : errored(query.retried || errorResponse)
+       } else {
+         query.resolve(results || result)
+       }
+@@ -548,10 +715,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      }
  
      query = results = errorResponse = null
@@ -1251,7 +1337,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
        if (target_session_attrs) {
          if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
            return fetchState()
-@@ -561,17 +735,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -561,17 +741,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
        if (needsTypes) {
          initial.reserve && (initial = null)
@@ -1290,7 +1376,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
  
      if (query)
        return // Consider opening if able and sent.length < 50
-@@ -748,7 +938,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -748,7 +944,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    function Pass() {
      return Promise.resolve(typeof options.pass === 'function'
@@ -1299,7 +1385,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
        : options.pass
      )
    }
-@@ -776,6 +966,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -776,6 +972,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        order by b.oid
      `], [], execute)
      types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
@@ -1312,7 +1398,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
    }
  
    function addArrayType(oid, typarray) {
-@@ -814,13 +1010,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -814,13 +1016,39 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        (query.cursorFn || query.describeFirst) && write(Sync)
        errorResponse = Errors.postgres(parseError(x))
      } else {
@@ -1330,9 +1416,22 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
 +    // only this one. Forget them all so each re-prepares on its next use
 +    // instead of failing once per statement; inside a transaction the retry
 +    // below cannot succeed, and the caller repeats the whole transaction.
-+    error.routine === 'RevalidateCachedQuery'
-+      ? statements = {}
-+      : delete statements[q.signature]
++    //
++    // Behind a transaction pooler that is not enough: the pooler keeps one
++    // prepared statement per text on each server connection and maps every
++    // client's name to it, so parsing the same text again only reaches the
++    // same stale statement. Give the whole pool's texts a new version instead,
++    // once per change, which the pooler has to prepare afresh. A server
++    // connection that outlived several changes can hold several stale versions
++    // of a text, so a statement may be repeated once for each.
++    if (error.routine === 'RevalidateCachedQuery') {
++      q.staleRetries = (q.staleRetries || 0) + 1
++      statements = {}
++      if (q.statement.version === options.shared.statementVersion)
++        options.shared.statementVersion++
++    } else {
++      delete statements[q.signature]
++    }
 +    if (q.cancelled)
 +      return queryError(q, Errors.generic('57014', 'canceling statement due to user request'))
 +
@@ -1341,7 +1440,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
      execute(q)
    }
  
-@@ -1051,7 +1260,8 @@ function timer(fn, seconds) {
+@@ -1051,7 +1279,8 @@ function timer(fn, seconds) {
      },
      start() {
        timer && clearTimeout(timer)
@@ -1352,7 +1451,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..4f8ad0b562ae28c3066ab69a7d60fd3d
    }
  
 diff --git a/src/index.js b/src/index.js
-index c7fba3dace20173f4cb13f3f138bb6d213b43683..cdf9927e8ad7133e637a2e8b584d1574200e8355 100644
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..ad667fbf0a8280e093a0cfddf31c3799257a0d5b 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -1620,7 +1719,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..cdf9927e8ad7133e637a2e8b584d1574
          : (
            queries.remove(query),
            query.cancelled = true,
-@@ -492,6 +594,7 @@ function parseOptions(a, b) {
+@@ -492,10 +594,11 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -1628,6 +1727,11 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..cdf9927e8ad7133e637a2e8b584d1574
      socket          : o.socket,
      transform       : parseTransform(o.transform || { undefined: undefined }),
      parameters      : {},
+-    shared          : { retries: 0, typeArrayMap: {} },
++    shared          : { retries: 0, typeArrayMap: {}, statementVersion: 0 },
+     ...mergeUserTypes(o.types)
+   }
+ }
 diff --git a/src/query.js b/src/query.js
 index 0d44a15cd9e42beaf11d4be6ccde60223e09508a..bf865b81a6867ba7d80d1753bb7e6fd470df5660 100644
 --- a/src/query.js

@@ -202,7 +202,15 @@ replacement turn pod before removing an old one, and renders
 `worker.terminationGracePeriodSeconds`, 120): 90 seconds of natural completion,
 then the recoverable `WORKER_SHUTDOWN` checkpoint and an SDK force stop at 105
 seconds, with process exit by 115. Rendering fails for explicit values that do
-not fit. See
+not fit.
+
+`maxSurge` does not count pods that are shutting down, so a fast-starting
+release can run every new turn pod next to every old one that still drains. Set
+`worker.turns.minReadySeconds` to at least the drain time (115 at the defaults)
+to replace turn pods at the pace the old ones exit, with at most two extra, or
+one with `maxSurge: 0` and `maxUnavailable: 1`, which leaves one pod fewer
+taking turns until each replacement is ready. A rollout or rollback then takes
+about `replicaCount` times that long, so raise Helm's `--timeout` too. See
 [`worker-autoscaling.md`](../../../docs/worker-autoscaling.md#deletion-and-shutdown-limitations).
 
 `worker.turns.autoscaling.queueDemand` is an explicit, default-off schema-v1

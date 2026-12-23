@@ -9,19 +9,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import type postgres from "postgres";
-import {
-  acceptOrganizationInvitation,
-  appendSessionEventsForTurnAttempt,
-  createDb,
-  createOrganizationInvitation,
-  createSession,
-  ensureManagedAccessForUser,
-  listSelfOrganizationMemberships,
-  removeWorkspaceMember,
-  updateOrganizationMember,
-  type DbClient,
-} from "../src";
+import { appendSessionEventsForTurnAttempt, createDb, createSession, type DbClient } from "../src";
 import { deadlockCount, raceBehindRowLock } from "./helpers/lock-race";
+import {
+  memberTeardowns,
+  provisionMemberOrganization,
+  type MemberOrganization,
+} from "./helpers/member-organization";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let shared: SharedTestDatabase | null = null;
@@ -43,62 +37,10 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 
-type Organization = Awaited<ReturnType<typeof provisionOrganization>>;
-
-async function provisionOrganization() {
-  const ownerId = `teardown-owner-${crypto.randomUUID()}`;
-  const targetId = `teardown-target-${crypto.randomUUID()}`;
-  const ownerSubject = `user:${ownerId}`;
-  const targetSubject = `user:${targetId}`;
-  await ensureManagedAccessForUser(client.db, {
-    userId: ownerId,
-    email: `${ownerId}@example.test`,
-    name: ownerId,
-  });
-  const [owner] = await listSelfOrganizationMemberships(client.db, ownerSubject);
-  const organizationId = owner!.organizationId;
-  await admin`
-    insert into session_tenancy_activations (
-      account_id, activation_version, inventory_digest, parity_digest, activated_by
-    ) values (${organizationId}, 1, ${"0".repeat(64)}, ${"1".repeat(64)}, 'database-test')
-    on conflict (account_id) do nothing`;
-  const invitation = await createOrganizationInvitation(client.db, {
-    organizationId,
-    actorSubjectId: ownerSubject,
-    operationId: crypto.randomUUID(),
-    targetSubjectId: targetSubject,
-    targetEmail: `${targetId}@example.test`,
-    role: "member",
-    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-  });
-  const member = (
-    await acceptOrganizationInvitation(client.db, {
-      organizationId,
-      actorSubjectId: targetSubject,
-      operationId: crypto.randomUUID(),
-      invitationId: invitation.id,
-      expectedRevision: invitation.revision,
-    })
-  ).membership;
-  const workspaceId = crypto.randomUUID();
-  await admin`
-    insert into workspaces (id, account_id, name, external_source, external_id)
-    values (${workspaceId}, ${organizationId}, 'Teardown shared', 'test', ${crypto.randomUUID()})`;
-  await admin`
-    insert into workspace_inference_controls (account_id, workspace_id)
-    values (${organizationId}, ${workspaceId})`;
-  await admin`
-    insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
-    values
-      (${organizationId}, ${workspaceId}, ${ownerSubject}, 'owner', '["workspace:admin"]'::jsonb),
-      (${organizationId}, ${workspaceId}, ${targetSubject}, 'member', '["sessions:read"]'::jsonb)`;
-  return { organizationId, ownerSubject, targetSubject, member, workspaceId };
-}
-
 type RunningChat = { sessionId: string; turnId: string; attemptId: string };
 
 /** One of the member's own chats, with a running turn and its live attempt. */
-async function seedRunningChat(org: Organization): Promise<RunningChat> {
+async function seedRunningChat(org: MemberOrganization): Promise<RunningChat> {
   const session = await createSession(client.db, {
     accountId: org.organizationId,
     workspaceId: org.workspaceId,
@@ -145,7 +87,7 @@ async function seedRunningChat(org: Organization): Promise<RunningChat> {
   return { sessionId: session.id, turnId, attemptId };
 }
 
-async function appendDelta(org: Organization, chat: RunningChat): Promise<unknown> {
+async function appendDelta(org: MemberOrganization, chat: RunningChat): Promise<unknown> {
   return await appendSessionEventsForTurnAttempt(
     client.db,
     org.workspaceId,
@@ -155,32 +97,6 @@ async function appendDelta(org: Organization, chat: RunningChat): Promise<unknow
     chat.attemptId,
     [{ type: "agent.message.delta", payload: { text: "streamed delta" } }],
   );
-}
-
-const teardowns = {
-  "workspace removal": async (org: Organization) =>
-    await removeWorkspaceMember(client.db, {
-      accountId: org.organizationId,
-      workspaceId: org.workspaceId,
-      actorSubjectId: org.ownerSubject,
-      targetSubjectId: org.targetSubject,
-    }),
-  suspension: async (org: Organization) => await transitionMember(org, "suspend"),
-  offboarding: async (org: Organization) => await transitionMember(org, "offboard"),
-} as const;
-
-async function transitionMember(org: Organization, kind: "suspend" | "offboard") {
-  return await updateOrganizationMember(client.db, {
-    organizationId: org.organizationId,
-    actorSubjectId: org.ownerSubject,
-    operationId: crypto.randomUUID(),
-    membershipId: org.member.id,
-    transition: {
-      kind,
-      expectedAuthorizationRevision: org.member.authorizationRevision,
-      operationId: crypto.randomUUID(),
-    },
-  });
 }
 
 /** Both sides wait for the chat's turn row, `first` ahead of `second`. */
@@ -205,15 +121,15 @@ async function eventTypes(chat: RunningChat): Promise<string[]> {
 }
 
 describe("membership teardown and stream-delta appends share one lock order", () => {
-  for (const [name, teardown] of Object.entries(teardowns)) {
+  for (const [name, teardown] of Object.entries(memberTeardowns)) {
     test(`${name} that reaches a running chat first does not deadlock its append`, async () => {
       if (!shared) return;
-      const org = await provisionOrganization();
+      const org = await provisionMemberOrganization(client, admin);
       const chat = await seedRunningChat(org);
       const before = await deadlockCount(admin);
       const [torn, appended] = await raceForTheTurn(
         chat,
-        async () => await teardown(org),
+        async () => await teardown(client, org),
         async () => await appendDelta(org, chat),
       );
       expect(await deadlockCount(admin)).toBe(before);
@@ -225,13 +141,13 @@ describe("membership teardown and stream-delta appends share one lock order", ()
 
     test(`an append that reaches the chat before ${name} commits first`, async () => {
       if (!shared) return;
-      const org = await provisionOrganization();
+      const org = await provisionMemberOrganization(client, admin);
       const chat = await seedRunningChat(org);
       const before = await deadlockCount(admin);
       const [appended, torn] = await raceForTheTurn(
         chat,
         async () => await appendDelta(org, chat),
-        async () => await teardown(org),
+        async () => await teardown(client, org),
       );
       expect(await deadlockCount(admin)).toBe(before);
       expect(torn).toMatchObject({ ok: true });

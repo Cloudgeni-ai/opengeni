@@ -127,6 +127,12 @@ const REALTIME_PROVIDER_VALUE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 export const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["mcpCallKey", /^mcp_[0-9a-f]{32}$/],
   ["sandboxLeaseKey", /^slk_[0-9a-f]{32}$/],
+  // One logical turn across its attempts (turnTelemetryKey), one MCP server
+  // route in one workspace (mcpServerTelemetryKey), and who runs that server.
+  // Log only: neither key is ever a metric label.
+  ["turnKey", /^ltk_[0-9a-f]{32}$/],
+  ["mcpServerKey", /^msk_[0-9a-f]{32}$/],
+  ["mcpServerOrigin", /^(?:platform|customer)$/],
   ["correlationId", /^[A-Za-z0-9._:-]{1,128}$/],
   // Managed account placement (apps/api/src/auth/signup-funnel-metrics.ts):
   // the new account's user id, the organization it landed in (or "none"), and
@@ -518,6 +524,7 @@ export const PUBLIC_TELEMETRY_ERROR_CODES = new Set([
   "mcp_close_failed",
   "mcp_connect_failed",
   "mcp_tool_call_failed",
+  "mcp_tool_name_overlap",
   "mcp_tools_list_failed",
   "mcp_transport_failed",
   "memory_edit_embedding_failed",

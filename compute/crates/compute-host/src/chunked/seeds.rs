@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 use super::hash_from_hex;
 use crate::image::{Hash, chunk_count, hash_chunks};
+use crate::store::NoSeed;
 
 /// What identifies one version of a local file: if any of it changes, the
 /// file's chunk hashes must be computed again.
@@ -86,12 +87,12 @@ type SeedSlot = Arc<Mutex<Option<Arc<Seed>>>>;
 
 impl Seeds {
     /// The hashes of `path` as it is now, from `compute` (which blocks) if
-    /// none were taken of this version of it. `None` if it cannot be read.
+    /// none were taken of this version of it, or why it cannot be used.
     pub(super) async fn get(
         &self,
         path: &Path,
         compute: impl FnOnce(&Path) -> io::Result<Seed> + Send + 'static,
-    ) -> Option<Arc<Seed>> {
+    ) -> Result<Arc<Seed>, NoSeed> {
         let slot = {
             let mut by_path = self.by_path.lock().unwrap_or_else(PoisonError::into_inner);
             // A slot no fetch holds, for a file that is gone, keeps nothing
@@ -108,14 +109,17 @@ impl Seeds {
                 // Gone (an image retired): nothing more to keep for it.
                 drop(cached);
                 self.forget(path, &slot);
-                tracing::debug!(path = %path.display(), %error, "no seed to fetch over");
-                return None;
+                if error.kind() == io::ErrorKind::NotFound {
+                    return Err(NoSeed::Missing);
+                }
+                tracing::warn!(path = %path.display(), %error, "base image unreadable; downloading whole disks");
+                return Err(NoSeed::Unreadable);
             }
         };
         if let Some(seed) = cached.as_ref()
             && seed.identity == current
         {
-            return Some(Arc::clone(seed));
+            return Ok(Arc::clone(seed));
         }
         *cached = None;
         let owned = path.to_owned();
@@ -123,15 +127,15 @@ impl Seeds {
             Ok(Ok(seed)) => {
                 let seed = Arc::new(seed);
                 *cached = Some(Arc::clone(&seed));
-                Some(seed)
+                Ok(seed)
             }
             Ok(Err(error)) => {
                 tracing::warn!(path = %path.display(), %error, "base image unreadable; downloading whole disks");
-                None
+                Err(NoSeed::Unreadable)
             }
             Err(error) => {
                 tracing::warn!(%error, "hashing the base image failed");
-                None
+                Err(NoSeed::Unreadable)
             }
         }
     }

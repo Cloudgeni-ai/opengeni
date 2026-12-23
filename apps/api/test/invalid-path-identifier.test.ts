@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createDb, createWorkspace, getScheduledTask, type DbClient } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { invalidPathIdentifierHttpError } from "../src/http/path-identifier";
+import {
+  invalidPathIdentifierHttpError,
+  invalidQueryIdentifierHttpError,
+} from "../src/http/path-identifier";
 
 /**
  * A client built against a newer API (for example the SDK's
@@ -82,5 +85,28 @@ describe("a non-UUID resource id in the path", () => {
     });
     expect(invalidPathIdentifierHttpError(other, "/v1/workspaces/x")).toBeNull();
     expect(invalidPathIdentifierHttpError(new Error("boom"), "/v1/x")).toBeNull();
+  });
+
+  test("the same cast failure for a query value is a 400 that names the parameter", async () => {
+    if (!client) return;
+    const { error } = (await realUuidCastFailure("not-an-id")) as { error: unknown };
+    const mapped = invalidQueryIdentifierHttpError(
+      error,
+      new URLSearchParams({ limit: "5", connectionId: "not-an-id" }),
+    );
+    expect(mapped).toMatchObject({
+      status: 400,
+      code: "validation_failed",
+      retryable: false,
+      details: { code: "invalid_query_identifier" },
+    });
+    expect(mapped?.message).toContain("connectionId");
+    expect(invalidQueryIdentifierHttpError(error, new URLSearchParams({ q: "other" }))).toBeNull();
+  }, 60_000);
+
+  test("a path with malformed percent-encoding is a 404, a server's own URIError is not", () => {
+    const error = new URIError("URI error");
+    expect(invalidPathIdentifierHttpError(error, "/v1/x/%E0%A4%A")?.status).toBe(404);
+    expect(invalidPathIdentifierHttpError(error, "/v1/x/%E2%82%AC")).toBeNull();
   });
 });

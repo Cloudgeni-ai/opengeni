@@ -205,6 +205,16 @@ export async function beginSessionArchive(
   );
 }
 
+/** The row still belongs to the archive attempt that planned these objects. */
+function plannedByThisAttempt(objectKeys: string[]) {
+  return sql`${schema.sessions.contentArchive}->'objectKeys' = ${JSON.stringify(objectKeys)}::text::jsonb`;
+}
+
+/**
+ * Record a finished archive. False when this attempt no longer owns the
+ * session, for example because it stalled, was abandoned and a newer attempt
+ * is writing its own objects.
+ */
 export async function completeSessionArchive(
   db: Database,
   scope: SessionArchiveScope,
@@ -228,12 +238,22 @@ export async function completeSessionArchive(
             eq(schema.sessions.workspaceId, scope.workspaceId),
             eq(schema.sessions.id, scope.sessionId),
             eq(schema.sessions.contentArchiveState, "archiving"),
+            plannedByThisAttempt(manifest.objectKeys),
           ),
         )
         .returning({ id: schema.sessions.id });
       return updated.length === 1;
     },
   );
+}
+
+async function abandonContentArchive(db: Database, scope: SessionArchiveScope): Promise<boolean> {
+  const [row] = await rawRows<{ abandoned: boolean }>(
+    db,
+    sql`select opengeni_private.abandon_session_content_archive(
+      ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid) as abandoned`,
+  );
+  return row?.abandoned === true;
 }
 
 /** Abandon an unfinished archive; its planned objects are queued for deletion. */
@@ -244,14 +264,44 @@ export async function abandonSessionArchive(
   return await withRlsContext(
     db,
     { accountId: scope.accountId, workspaceId: scope.workspaceId },
-    async (scoped) => {
-      const [row] = await rawRows<{ abandoned: boolean }>(
-        scoped,
-        sql`select opengeni_private.abandon_session_content_archive(
-          ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid) as abandoned`,
-      );
-      return row?.abandoned === true;
-    },
+    async (scoped) => await abandonContentArchive(scoped, scope),
+  );
+}
+
+/**
+ * Abandon the archive attempt that planned `objectKeys`. Changes nothing when
+ * the session has moved on to another attempt, which stays valid.
+ */
+export async function abandonSessionArchiveAttempt(
+  db: Database,
+  scope: SessionArchiveScope,
+  objectKeys: string[],
+): Promise<boolean> {
+  return await withSessionActivityRlsContext(
+    db,
+    { accountId: scope.accountId, workspaceId: scope.workspaceId },
+    async (scoped) =>
+      await scoped.transaction(async (txRaw) => {
+        const tx = txRaw as unknown as Database;
+        await lockSessionEventWriteRows(tx, {
+          rowProjection: "event",
+          workspaceId: scope.workspaceId,
+          controlLock: "share",
+          sessionIds: [scope.sessionId],
+        });
+        const own = await tx
+          .select({ id: schema.sessions.id })
+          .from(schema.sessions)
+          .where(
+            and(
+              eq(schema.sessions.workspaceId, scope.workspaceId),
+              eq(schema.sessions.id, scope.sessionId),
+              eq(schema.sessions.contentArchiveState, "archiving"),
+              plannedByThisAttempt(objectKeys),
+            ),
+          );
+        return own.length === 1 && (await abandonContentArchive(tx, scope));
+      }),
   );
 }
 
