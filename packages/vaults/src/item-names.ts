@@ -1,4 +1,4 @@
-import { type TotpParams, VAULT_LIMITS } from "./contract";
+import { type TotpParams, VAULT_LIMITS } from "@opengeni/contracts";
 
 // Mirrors contracts isValidSecretName (Q-10): no / { } # \ or control chars,
 // trimmed, 1..120 chars, not "id:…"; field names additionally may not be "otp".
