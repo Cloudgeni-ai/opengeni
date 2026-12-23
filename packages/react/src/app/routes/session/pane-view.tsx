@@ -229,6 +229,7 @@ export function SessionChatPaneView({
   const {
     loadSkillReview,
     personalAttachment,
+    composerLocked,
     showPurchasePrompts,
     canBuyCredits,
     composer,
@@ -800,7 +801,7 @@ export function SessionChatPaneView({
             <div className="mx-auto w-full max-w-3xl">
               <PersonalResourceAttachmentSurface
                 controller={personalAttachment}
-                disabled={terminal || composer.sending}
+                disabled={composerLocked || composer.sending}
                 compact
               />
               <ConsoleComposer
@@ -823,7 +824,7 @@ export function SessionChatPaneView({
                   sessionHref: (sessionId) =>
                     `/workspaces/${props.session.workspaceId}/sessions/${sessionId}`,
                 }}
-                disabled={terminal}
+                disabled={composerLocked}
                 header={
                   ownLoginsHeadsUp ||
                   unavailableModelNotice ||
@@ -893,7 +894,7 @@ export function SessionChatPaneView({
                           accessDenied: connectionAccounts.accessDenied,
                           onRefresh: () => void connectionAccounts.refresh(),
                           disabled:
-                            terminal ||
+                            composerLocked ||
                             composer.sending ||
                             durableToolsSaving ||
                             !durableToolsHydrated,
@@ -911,14 +912,17 @@ export function SessionChatPaneView({
                           : undefined
                       }
                       workspaceId={props.session.workspaceId}
-                      disabled={terminal || composer.sending}
+                      disabled={composerLocked || composer.sending}
                       fileUploadsEnabled={context.clientConfig.fileUploads.enabled === true}
                       servers={selectableSessionMcpServers}
                       firstPartyTools={firstPartyToolOptions}
                       selection={durableToolSelection}
                       toolsSaving={durableToolsSaving}
                       toolsDisabled={
-                        composer.sending || terminal || durableToolsSaving || !durableToolsHydrated
+                        composer.sending ||
+                        composerLocked ||
+                        durableToolsSaving ||
+                        !durableToolsHydrated
                       }
                       connectorCustomizing={connectorCustomizing}
                       onConnectorCustomizingChange={(next) => {
@@ -975,7 +979,7 @@ export function SessionChatPaneView({
                         : {})}
                       repositories={{
                         selectedCount: repositories.selectionCount,
-                        disabled: terminal || composer.sending,
+                        disabled: composerLocked || composer.sending,
                         panel: <FollowUpRepositoryMenuBody {...repositoryPickerProps} />,
                       }}
                       {...(runsOn.hasChoices ||
@@ -999,7 +1003,7 @@ export function SessionChatPaneView({
                   </>
                 }
                 actionsEnd={
-                  !terminal ? (
+                  !composerLocked ? (
                     <LazyPart onLoadFailure="hide" fallback={null}>
                       <LazyCodexRealtimeControl
                         client={realtimeClient}
@@ -1027,7 +1031,7 @@ export function SessionChatPaneView({
                 // Voice sits beside Send (so a live voice session keeps its
                 // control); with nothing to send, Send hides and voice is the
                 // one filled button, as on Home.
-                idleAction={terminal ? undefined : null}
+                idleAction={composerLocked ? undefined : null}
                 placeholder={chatComposerPlaceholder({
                   archived: readOnlyArchive !== null,
                   cancelled,

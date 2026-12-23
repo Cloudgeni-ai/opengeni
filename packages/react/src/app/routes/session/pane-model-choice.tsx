@@ -106,7 +106,11 @@ export function usePaneModelChoice({
   const setComposerLatencyMode = composer.setLatencyMode;
   const hasComposerPolicy = composerPolicy !== null;
   const modelPickerDisabled =
-    composer.sending || composer.draftLoading || !hasComposerPolicy || Boolean(pendingRetryInput);
+    composer.sending ||
+    composer.draftLoading ||
+    !hasComposerPolicy ||
+    Boolean(pendingRetryInput) ||
+    sendState.noPermission === true;
   const canChooseRecoveryModel = !modelPickerDisabled;
   // An own-key or API stop names its one fix; no model choice or free credit fixes it.
   const stopRefusal = props.creditExhausted ? props.creditRefusal : null;
@@ -343,7 +347,7 @@ export function usePaneModelChoice({
   // preparing or the unavailable-model notice or picker already explains it.
   const sendBlocker = composerSendBlocker();
   const visibleSendBlocker =
-    terminal || composerDelivery.preparing
+    terminal || (composerDelivery.preparing && sendBlocker !== "no_permission")
       ? null
       : sendBlocker === "policy" && (unavailableModelNotice || noRunnableModel || !composerPolicy)
         ? null

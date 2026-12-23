@@ -618,6 +618,7 @@
     --leading-relaxed: 1.625;
     --ease-out: cubic-bezier(0, 0, 0.2, 1);
     --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+    --animate-spin: spin 1s linear infinite;
     --blur-sm: 8px;
     --blur-md: 12px;
     --aspect-video: 16 / 9;
@@ -9841,6 +9842,11 @@
 :where(.og-root).motion-safe\:animate-og-tw-spin,:where(.og-root) .motion-safe\:animate-og-tw-spin {
     @media (prefers-reduced-motion: no-preference) {
       animation: og-spin 1s linear infinite;
+    }
+  }
+:where(.og-root).motion-safe\:animate-spin,:where(.og-root) .motion-safe\:animate-spin {
+    @media (prefers-reduced-motion: no-preference) {
+      animation: var(--animate-spin);
     }
   }
 :where(.og-root).motion-safe\:transition-\[left\,top\,width\,height\],:where(.og-root) .motion-safe\:transition-\[left\,top\,width\,height\] {

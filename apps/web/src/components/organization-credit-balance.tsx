@@ -34,6 +34,7 @@ export function OrganizationCreditBalance({
   canReadBilling: boolean;
   hasAccount: boolean;
   loading: boolean;
+  /** The caller shows the failed read; without a balance this shows nothing. */
   hasError: boolean;
   /** Only true after the enabled subscription catalog has been read. */
   showPlanCredit?: boolean;
@@ -60,19 +61,17 @@ export function OrganizationCreditBalance({
       </div>
     ) : null;
   const isNegative = balance !== undefined && balance.balanceMicros < 0;
+  const denied = !canReadBilling || !hasAccount;
+  // The failed read is explained, with Try again, by the error beside this.
+  if (!balance && hasError && !denied) return null;
   if (!balance) {
     return (
-      <p
-        role={loading && !hasError ? "status" : undefined}
-        className="py-4 text-sm leading-5 text-fg-muted"
-      >
-        {!canReadBilling || !hasAccount
+      <p role={loading ? "status" : undefined} className="py-4 text-sm leading-5 text-fg-muted">
+        {denied
           ? "You don't have permission to view billing."
-          : hasError
-            ? "Couldn't load your balance."
-            : loading
-              ? "Loading balance…"
-              : "The balance isn't available on this deployment."}
+          : loading
+            ? "Loading balance…"
+            : "The balance isn't available on this deployment."}
       </p>
     );
   }

@@ -24,7 +24,7 @@ import {
   SettingsIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@opengeni/react/ui/button";
@@ -46,8 +46,9 @@ import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { Toolbar } from "@opengeni/react/ui/toolbar";
-import { useAppContext } from "@opengeni/react/app/app-context";
+import { useAppContext, type AppContextValue } from "@opengeni/react/app/app-context";
 import { apiErrorFacts, userErrorText, userFacingError } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { secretSaveTargets } from "@opengeni/react/app/lib/secrets-ui";
 import {
   hasInbox,
@@ -66,6 +67,9 @@ import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-present
 import { BillingInboxRow, BillingInboxSection } from "../components/billing-inbox";
 import { InboxList, InboxRow, KindIcon } from "../components/inbox-row";
 import { INBOX_SETTINGS_ANCHOR } from "../components/settings/inbox-settings-sections";
+
+/** How a question ended when the answer just sent came too late. */
+type SettledQuestion = "answered" | "closed";
 
 const KIND_WORD: Record<InboxEntry["kind"], string> = {
   question: "Question",
@@ -488,13 +492,22 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         });
         return;
       }
-      await context.client.submitHumanInputResponse(
-        item.workspaceId,
-        inboxItemSessionId(item),
-        item.sourceKey,
+      const result = await sendAnswer(
+        context.client,
+        item,
         { outcome: "answered", answers: [{ questionId: question.id, values: [choice.id] }] },
+        globalThis.crypto.randomUUID(),
       );
       leave(item);
+      if (result !== "sent") {
+        toast(
+          result === "answered"
+            ? "That question was already answered"
+            : "That question is no longer open",
+          { description: item.sessionTitle ?? undefined },
+        );
+        return;
+      }
       toast.success(`Answered: ${choice.label}`, { description: item.sessionTitle ?? undefined });
     });
 
@@ -727,11 +740,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       <Notice
         tone="failed"
         title="Couldn't load your inbox"
-        action={
-          <Button type="button" size="sm" variant="outline" onClick={() => void inbox.refresh()}>
-            Try again
-          </Button>
-        }
+        action={<RetryButton onRetry={() => inbox.refresh()} />}
       >
         {apiErrorFacts(inbox.error).serverMessage ?? "Something went wrong."}
       </Notice>
@@ -858,6 +867,87 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   );
 }
 
+/**
+ * Sends an answer and says whether it is the one that counted. The server also
+ * accepts an answer to a question someone else settled first, and returns that
+ * earlier event: only our own `clientEventId` on it means ours was taken.
+ */
+async function sendAnswer(
+  client: AppContextValue["client"],
+  item: InboxEntry,
+  response: SubmitHumanInputResponseRequest,
+  clientEventId: string,
+): Promise<"sent" | SettledQuestion> {
+  const settled = async (): Promise<SettledQuestion | null> => {
+    const request = await client.getHumanInputRequest(
+      item.workspaceId,
+      inboxItemSessionId(item),
+      item.sourceKey,
+    );
+    if (request.status === "pending") return null;
+    return request.status === "answered" || request.status === "skipped" ? "answered" : "closed";
+  };
+  try {
+    const event = await client.submitHumanInputResponse(
+      item.workspaceId,
+      inboxItemSessionId(item),
+      item.sourceKey,
+      response,
+      { clientEventId },
+    );
+    if (event.clientEventId === clientEventId) return "sent";
+  } catch (error) {
+    if (apiErrorFacts(error).status !== 409) throw error;
+    const how = await settled().catch(() => null);
+    if (!how) throw error;
+    return how;
+  }
+  // Ours wasn't taken, whether or not this read says how the question ended.
+  return (await settled().catch(() => null)) ?? "closed";
+}
+
+/** What the person typed, for an answer that wasn't sent. Never secret values. */
+function typedAnswers(
+  request: SessionHumanInputRequest,
+  response: SubmitHumanInputResponseRequest,
+): { id: string; prompt: string; text: string }[] {
+  if (response.outcome !== "answered") return [];
+  return request.questions.flatMap((question) => {
+    const answer = response.answers.find((each) => each.questionId === question.id);
+    const text = (question.kind === "text" ? answer?.values.join("\n") : answer?.other)?.trim();
+    return text && question.kind !== "secret"
+      ? [{ id: question.id, prompt: question.prompt, text }]
+      : [];
+  });
+}
+
+/** An answer that came too late: why it wasn't sent, and the typed text to keep. */
+function UnsentAnswer({
+  how,
+  typed,
+}: {
+  how: SettledQuestion;
+  typed: ReturnType<typeof typedAnswers>;
+}) {
+  return (
+    <div className="grid gap-4">
+      <Notice tone="waiting" live="assertive">
+        {how === "answered"
+          ? "This question was already answered. Your answer wasn't sent."
+          : "This question is no longer open. Your answer wasn't sent."}
+      </Notice>
+      {typed.map((answer) => (
+        <div key={answer.id} className="grid min-w-0 gap-1">
+          <p className="text-xs text-fg-muted">{typed.length > 1 ? answer.prompt : "You wrote"}</p>
+          <p className="max-h-60 overflow-y-auto text-sm whitespace-pre-wrap wrap-anywhere text-fg select-text">
+            {answer.text}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Answer a question without leaving the inbox: the same form as in the session. */
 function AnswerDialog({
   item,
@@ -873,6 +963,10 @@ function AnswerDialog({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [unsent, setUnsent] = useState<ComponentProps<typeof UnsentAnswer> | null>(null);
+  // One id per opened question, so sending again after a lost reply is
+  // recognized as this person's own answer.
+  const clientEventId = useRef("");
   // The inbox behind the dialog refreshes while someone answers, with a new
   // callback each time. That must not load the question again: it would take
   // the form away mid-answer and start over at the first question.
@@ -885,6 +979,8 @@ function AnswerDialog({
     setRequest(null);
     setLoadError(null);
     setSubmitError(null);
+    setUnsent(null);
+    clientEventId.current = globalThis.crypto.randomUUID();
     if (!item) return;
     let current = true;
     void context.client
@@ -907,17 +1003,16 @@ function AnswerDialog({
   }, [item, context.client]);
 
   const submit = async (response: SubmitHumanInputResponseRequest) => {
-    if (!item) return;
+    if (!item || !request) return;
     setSubmitting(true);
     setSubmitError(null);
     try {
-      await context.client.submitHumanInputResponse(
-        item.workspaceId,
-        inboxItemSessionId(item),
-        item.sourceKey,
-        response,
-      );
+      const result = await sendAnswer(context.client, item, response, clientEventId.current);
       onAnswered(item);
+      if (result !== "sent") {
+        setUnsent({ how: result, typed: typedAnswers(request, response) });
+        return;
+      }
       onClose();
       toast.success(response.outcome === "skipped" ? "Skipped" : "Answer sent", {
         description: item.sessionTitle ?? undefined,
@@ -940,6 +1035,8 @@ function AnswerDialog({
         </DialogHeader>
         {loadError ? (
           <Notice tone="failed">{loadError}</Notice>
+        ) : unsent ? (
+          <UnsentAnswer {...unsent} />
         ) : request ? (
           // Artifact links in the question open the workspace's pages, as in the session.
           <OpenGeniLinkProvider

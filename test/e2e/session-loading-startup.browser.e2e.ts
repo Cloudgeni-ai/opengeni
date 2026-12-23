@@ -270,6 +270,16 @@ function fixtures() {
     events,
     turns: [] as Record<string, unknown>[],
     denyAccess: false,
+    accountPermissions: ["account:admin", "workspace:admin"],
+    workspacePermissions: [
+      "workspace:admin",
+      "sessions:read",
+      "sessions:write",
+      "sessions:control",
+      "files:read",
+      "capabilities:read",
+      "connections:read",
+    ],
     failHistory: false,
     emptyHistory: false,
     paginatedHistory: false,
@@ -376,7 +386,7 @@ async function installApi(page: Page, state: ReturnType<typeof fixtures>) {
             accountId,
             subjectId: "fixture",
             role: "owner",
-            permissions: ["account:admin", "workspace:admin"],
+            permissions: state.accountPermissions,
           },
         ],
         workspaceGrants: [
@@ -384,15 +394,7 @@ async function installApi(page: Page, state: ReturnType<typeof fixtures>) {
             workspaceId,
             accountId,
             subjectId: "fixture",
-            permissions: [
-              "workspace:admin",
-              "sessions:read",
-              "sessions:write",
-              "sessions:control",
-              "files:read",
-              "capabilities:read",
-              "connections:read",
-            ],
+            permissions: state.workspacePermissions,
           },
         ],
         defaultAccountId: accountId,
@@ -2580,3 +2582,84 @@ for (const theme of ["light", "dark"] as const) {
     }, 120_000);
   }
 }
+
+for (const surface of ["new chat", "existing chat"] as const) {
+  test(`someone who may only read sees up front that they can't send: ${surface}`, async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1024, height: 800 },
+      serviceWorkers: "block",
+    });
+    try {
+      const page = await context.newPage();
+      const state = fixtures();
+      state.accountPermissions = [];
+      state.workspacePermissions = ["sessions:read"];
+      state.enableCreate = true;
+      state.created = surface === "existing chat";
+      for (const pending of Object.values(state.gates)) pending.release();
+      await installApi(page, state);
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (/draft|\/sessions$/.test(request.url()) && request.method() !== "GET")
+          writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+      });
+      await page.goto(
+        `${base}/workspaces/${workspaceId}/sessions${surface === "existing chat" ? `/${sessionId}` : ""}`,
+      );
+      const line = page.getByText("You can't send messages here. Ask a workspace admin.");
+      await line.waitFor();
+      const box = page.locator("textarea:not([aria-hidden])");
+      assert.equal(await box.isDisabled(), true);
+      assert.equal(await line.count(), 1);
+      assert.deepEqual(writes, []);
+
+      // An admin lets them in: coming back to the page is enough.
+      state.workspacePermissions = ["sessions:read", "sessions:create", "sessions:control"];
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await line.waitFor({ state: "detached" });
+      await page.locator("textarea:not([aria-hidden]):enabled").waitFor();
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+}
+
+test("a new chat the server refuses explains why once", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1024, height: 800 },
+    serviceWorkers: "block",
+  });
+  try {
+    const page = await context.newPage();
+    const state = fixtures();
+    state.enableCreate = true;
+    for (const pending of Object.values(state.gates)) pending.release();
+    await installApi(page, state);
+    // Access was taken away after the page read it.
+    let refused = 0;
+    await page.route(/\/(new-session-draft|sessions)(\?|$)/, async (route) => {
+      if (route.request().method() === "GET") return await route.fallback();
+      if (/\/sessions$/.test(new URL(route.request().url()).pathname)) refused += 1;
+      const message = "Missing permission: sessions:create";
+      await route.fulfill({
+        status: 403,
+        contentType: "application/json",
+        headers: { "x-opengeni-api-contract": OPENGENI_API_CONTRACT_REVISION },
+        body: JSON.stringify({ message, error: message }),
+      });
+    });
+    await page.goto(`${base}/workspaces/${workspaceId}/sessions`);
+    const box = page.locator("textarea:not([aria-hidden]):enabled");
+    await box.fill("Draft the plan");
+    const line = page.getByText(/don.t have permission|can.t send messages here/i);
+    await line.first().waitFor();
+    // Let the refused draft save settle, then send.
+    await page.waitForTimeout(1_000);
+    await box.press("Enter");
+    await page.waitForTimeout(1_500);
+    assert.ok(refused <= 1);
+    assert.equal(await line.count(), 1);
+  } finally {
+    await context.close();
+  }
+}, 60_000);
