@@ -156,10 +156,8 @@ above).
    (3 minutes, `MERGE_BATCHER_WINDOW_SECONDS`), the batcher takes up to 12 ready
    PRs (`MERGE_BATCHER_MAX_BATCH`) in queue order. PRs that change `.github/`,
    `scripts/ci/` or `scripts/batcher/`, and Version PRs, are batched alone
-   (a Version PR first; see above). A batch never takes a PR from behind a
-   waiting one that runs alone, so that one gets its turn in queue order however
-   many others are queued, and those before and after it get theirs. While a
-   failed batch is being split and no priority PR is waiting, the oldest of those CI and batcher changes outside
+   (a Version PR first; see above). While a failed batch is being split and no
+   priority PR is waiting, the oldest of those CI and batcher changes outside
    its halves takes turns with them, as a priority batch does, so it is not
    held back until the whole bisection ends. It carries what the bisection
    blamed, and what it fails in is not added to that.

@@ -394,12 +394,11 @@ export function readyAt(pull: QueuedPull): number {
  * Version PR went ahead of a half, that half goes next, and the halves run
  * oldest first, so neither a steady stream of priority PRs nor PRs queued
  * later can hold a bisection back. Then ready PRs in queue order.
- * CI and batcher changes run alone, in that same order: a batch never takes a
- * PR from behind a waiting one that runs alone. While a failed batch is being
- * split, the oldest one outside its halves takes turns with them when no
- * priority PR waits. A priority PR already in a failed batch's halves keeps
- * its place there: building every priority PR again would retest the batch that
- * just failed, unsplit, on every pass.
+ * CI and batcher changes run alone; while a failed batch is being split, the
+ * oldest one outside its halves takes turns with them when no priority PR
+ * waits. A priority PR already in a failed batch's
+ * halves keeps its place there: building every priority PR again would retest
+ * the batch that just failed, unsplit, on every pass.
  */
 export function nextBatch(
   pulls: QueuedPull[],
@@ -449,13 +448,18 @@ export function nextBatch(
   const urgent = ready.filter((p) => p.priority && !bisecting.has(p.number));
   if (urgent.length && !(halvesFirst && pending.length)) {
     const ahead = pending.length ? { aheadOfBisection: true as const } : {};
+    const first = urgent[0]!;
+    if (alone(first)) return { kind: "build", members: [first], pending, ...ahead };
     // The oldest ready PRs fill the rest without waiting for the batching
     // window, after the priority PRs. While a failed batch is being split
     // there is no fill: PRs queued after its halves would otherwise go ahead
     // of them, and a larger batch ahead of a bisection is likelier to fail
     // and add halves of its own.
     const fill = pending.length ? [] : ready.filter((p) => !p.priority);
-    const members = compatible(inTurn([...urgent, ...fill]), settings);
+    const members = compatible(
+      [...urgent, ...fill].filter((p) => !alone(p)),
+      settings,
+    );
     return { kind: "build", members, pending, ...ahead };
   }
 
@@ -514,19 +518,17 @@ export function nextBatch(
     };
   }
 
-  const members = compatible(inTurn(ready), settings);
-  if (!alone(members[0]!) && members.length < settings.maxBatch) {
+  if (alone(ready[0]!)) return { kind: "build", members: [ready[0]!], pending: [] };
+  const members = compatible(
+    ready.filter((p) => !p.controlPlane),
+    settings,
+  );
+  if (members.length < settings.maxBatch) {
     const oldest = Math.min(...members.map(readyAt));
     if (now - oldest < settings.windowMs)
       return { kind: "wait", until: oldest + settings.windowMs };
   }
   return { kind: "build", members, pending: [] };
-}
-
-/** What may go together next: the first PR if it runs alone, else those before the first that does. */
-function inTurn(ordered: QueuedPull[]): QueuedPull[] {
-  const at = ordered.findIndex((p) => p.controlPlane);
-  return at < 0 ? ordered : ordered.slice(0, Math.max(at, 1));
 }
 
 /** Up to maxBatch PRs in order, skipping any that adds a number an earlier one adds. */
