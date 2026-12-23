@@ -103,7 +103,7 @@ export default function ShortcutSheet(props: {
           >
             {menuChord ? (
               <>
-                Press <Keycaps chord={menuChord} platform={platform} className="align-[-4px]" />{" "}
+                Press <Keycaps chord={menuChord} platform={platform} className="align-baseline" />{" "}
                 anywhere to find a chat or run any action.
               </>
             ) : (
@@ -111,12 +111,12 @@ export default function ShortcutSheet(props: {
             )}
           </DialogDescription>
         </div>
-        <div className="grid gap-x-10 px-6 pb-6 max-sm:px-5 sm:grid-cols-2">
+        <div className="gap-x-10 px-6 pb-6 max-sm:px-5 sm:columns-2">
           {GROUPS.map(({ group, label }) => {
             const groupRows = rows.filter((row) => row.action.group === group);
             if (groupRows.length === 0) return null;
             return (
-              <section key={group} aria-label={label} className="min-w-0 pt-4">
+              <section key={group} aria-label={label} className="min-w-0 break-inside-avoid pt-4">
                 <h3 className="pb-1 text-xs leading-4.5 font-medium text-og-fg-muted">{label}</h3>
                 <dl>
                   {groupRows.map((row) => (

@@ -25,6 +25,7 @@ registerDom();
 
 const { SessionConversation, useHumanInputRequests } = await import("../src");
 const { AnswerNotUsedError } = await import("../src/answer-not-used");
+const { retainSharedQueries } = await import("../src/hooks/shared-query");
 const { useAnswerNotUsedNotice } =
   await import("../src/app/components/session/answer-not-used-notice");
 
@@ -252,6 +253,45 @@ describe("useHumanInputRequests", () => {
 });
 
 describe("where the person sees it", () => {
+  test("a question kept from the last visit still says what they typed", async () => {
+    let release = () => {};
+    let gate: Promise<void> | null = null;
+    const client = fakeClient({
+      listHumanInputRequests: async () => {
+        await gate;
+        return [pending()];
+      },
+      submitHumanInputResponse: async () => kept("ann", answer("red")),
+    } as never);
+    const stopRetaining = retainSharedQueries(client);
+    const mount = () =>
+      renderHook(
+        () => useHumanInputRequests(SESSION_ID, { client, workspaceId: WORKSPACE_ID, events: [] }),
+        undefined,
+      );
+    const first = await mount();
+    await flush(0);
+    await first.unmount();
+
+    // Back in the chat: the card draws from the kept list, before any read lands.
+    gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const hook = await mount();
+    expect(hook.result.current.requests).toHaveLength(1);
+    await actRun(async () => {
+      const sent = hook.result.current.respond("request-1", answer("blue"));
+      await Promise.resolve();
+      release();
+      await sent;
+    });
+    const error = hook.result.current.mutationError;
+    expect(error).toBeInstanceOf(AnswerNotUsedError);
+    expect((error as InstanceType<typeof AnswerNotUsedError>).typed).toEqual(["blue"]);
+    await hook.unmount();
+    stopRetaining();
+  });
+
   let view: RenderedComponent | null = null;
   afterEach(async () => {
     await view?.unmount();

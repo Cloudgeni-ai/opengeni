@@ -190,7 +190,9 @@ export function useHumanInputRequests(
           if (unconfirmedRef.current === attempt) unconfirmedRef.current = null;
           const reason = answerNotUsedReason(accepted, response, attempt.id);
           if (reason) {
-            const request = loadedRequests?.find((each) => each.id === requestId);
+            const request = (loadedRequests ?? retainedRequests)?.find(
+              (each) => each.id === requestId,
+            );
             throw new AnswerNotUsedError(reason, typedAnswerText(request, response));
           }
           return accepted;
@@ -204,7 +206,7 @@ export function useHumanInputRequests(
         }
       }
     },
-    [client, loadedRequests, mutation, sessionId, state, workspaceId],
+    [client, loadedRequests, mutation, retainedRequests, sessionId, state, workspaceId],
   );
 
   const now = Date.now();

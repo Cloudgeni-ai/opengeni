@@ -42,6 +42,7 @@ export async function hasPendingSteerForTurn(
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) =>
       await pendingSteerExists(scopedDb, input.workspaceId, input.sessionId, input.turnId),
+    { sharedRead: true },
   );
 }
 
@@ -60,6 +61,7 @@ export async function hasPendingTurnAdditionForTurn(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => (await pendingTurnAdditions(scopedDb, input)).length > 0,
+    { sharedRead: true },
   );
 }
 
