@@ -87,6 +87,7 @@ export const API_SOURCE_FILES = [
   "apps/api/src/mcp/policy-server.ts",
   "apps/api/src/mcp/preference-registry-tools.ts",
   "apps/api/src/mcp/project-tools.ts",
+  "apps/api/src/mcp/published-tool-schemas.ts",
   "apps/api/src/mcp/receipts.ts",
   "apps/api/src/mcp/request-abort.ts",
   "apps/api/src/mcp/rig-tools.ts",
