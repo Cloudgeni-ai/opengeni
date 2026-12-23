@@ -114,7 +114,9 @@ export async function prepareRunInput(
         "On later turns it is historical context, not current availability or authorization. " +
         "Use the latest operational status and tool results; this notice grants no permissions.\n\n" +
         internalContext;
-      if (content !== input.lastOperationalNotice) {
+      // A title request stands even when the notice repeats: the last turn may
+      // have held only a greeting and set none.
+      if (titleRequested || content !== input.lastOperationalNotice) {
         trailingMessages.push({ type: "message", role: "system", content } as AgentInputItem);
       }
     }

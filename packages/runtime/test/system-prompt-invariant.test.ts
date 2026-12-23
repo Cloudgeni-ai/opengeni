@@ -182,3 +182,21 @@ test("a missing title is requested once per agent, in the turn notice", async ()
   expect(JSON.stringify(again.input)).not.toContain("still needs a semantic display title");
   expect(JSON.stringify(agent.instructions)).not.toContain("still needs a semantic display title");
 });
+
+test("a chat still untitled after its last notice is asked for a title again", async () => {
+  const prepare = async (lastOperationalNotice?: string) => {
+    const agent = buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), [], {
+      missingSessionTitleHint: true,
+    });
+    const { input } = await prepareRunInput(agent, {
+      kind: "message",
+      historyItems: [{ type: "message", role: "user", content: "Hello" }],
+      ...(lastOperationalNotice ? { lastOperationalNotice } : {}),
+    } as never);
+    return (input as Array<{ role?: string; content?: unknown }>)
+      .filter((item) => item.role === "system")
+      .map((item) => item.content as string);
+  };
+  const [notice] = await prepare();
+  expect(await prepare(notice)).toEqual([notice!]);
+});
