@@ -507,6 +507,6 @@
       "semantic:PATCH /v1/workspaces/{workspaceId}/connections/{connectionId}:moving-token-endpoint-needs-new-credential"
     ],
     "securityException": true,
-    "reason": "Authorization fix (PRPR_NUMBER): a credential limited to selected workspaces (an organization key, a personal key or a connected agent) is now limited to them on organization routes too, and answers 403 beyond them. Changing where a shared connection sends its stored credential needs a new credential. Credentials for every workspace, signed-in people and what a person confirms in their own chat are unchanged. Recorded in docs/design/api-compatibility-policy.md."
+    "reason": "Authorization fix (PR9396): a credential limited to selected workspaces (an organization key, a personal key or a connected agent) is now limited to them on organization routes too, and answers 403 beyond them. Changing where a shared connection sends its stored credential needs a new credential. Credentials for every workspace, signed-in people and what a person confirms in their own chat are unchanged. Recorded in docs/design/api-compatibility-policy.md."
   }
 ]
