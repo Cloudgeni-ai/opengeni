@@ -106,7 +106,10 @@ import {
 } from "../src/integrations/slack-interactions/session-policy";
 import { SLACK_AGENT_SUGGESTION_ASK_ACTION_ID } from "../src/integrations/slack-agents";
 import { proposeSlackAgentFromChat } from "../src/integrations/slack-agent-proposals";
-import { assertSlackTaskUploadTarget } from "../src/integrations/slack-task-file-upload";
+import {
+  assertSlackTaskUploadTarget,
+  uploadSlackTaskFile,
+} from "../src/integrations/slack-task-file-upload";
 import { createApp } from "../src/app";
 import {
   slackMrkdwnFromMarkdown,
@@ -5978,6 +5981,56 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     expect(chat.value.slack.posts).toHaveLength(posts);
     expect(await chat.delivery()).toBe("completed");
   }, 60_000);
+
+  test("the agent of a channel chat made Only me uploads no file to the channel", async () => {
+    if (!available) return;
+    const refusal = async (onlyMe: boolean) => {
+      const chat = await channelChat();
+      const { owner, ownerSlackUserId, deps } = chat.value;
+      await shared!.admin`
+        update workspace_memberships set permissions = permissions || '["files:read"]'::jsonb
+        where workspace_id = ${owner.workspaceId} and subject_id = ${owner.subjectId}`;
+      if (onlyMe) {
+        await chat.share("user_private");
+        await chat.mention(ownerSlackUserId, "Upload the report");
+      }
+      const attemptId = crypto.randomUUID();
+      const claimed = await claimSessionWorkForAttempt(client.db, owner.workspaceId, {
+        sessionId: chat.sessionId,
+        workflowId: `session-${chat.sessionId}`,
+        workflowRunId: crypto.randomUUID(),
+        dispatchId: crypto.randomUUID(),
+        attemptId,
+        trigger: { kind: "next" },
+      });
+      if (claimed.action !== "claimed") throw new Error(`not claimable: ${claimed.reason}`);
+      return await uploadSlackTaskFile(deps, {
+        grant: {
+          accountId: owner.accountId,
+          workspaceId: owner.workspaceId,
+          subjectId: "worker:first-party-mcp",
+          principalKind: "agent_attempt",
+          permissions: ["connections:read", "files:read", "sessions:read"],
+          metadata: {
+            sessionId: chat.sessionId,
+            turnId: claimed.turn.id,
+            attemptId,
+            executionGeneration: claimed.turn.executionGeneration,
+          },
+        } as AccessGrant,
+        sessionId: chat.sessionId,
+        fileId: crypto.randomUUID(),
+        operationId: crypto.randomUUID(),
+        authorize: async () => undefined,
+      }).then(
+        () => "uploaded",
+        (error: Error) => error.message,
+      );
+    };
+    // A shared chat gets as far as looking for the file, which isn't there.
+    expect(await refusal(false)).toContain("not found");
+    expect(await refusal(true)).toBe("This chat is Only me, so its files stay in Opengeni");
+  }, 90_000);
 
   test("a refused Only me notice does not fail what the owner sent", async () => {
     if (!available) return;
