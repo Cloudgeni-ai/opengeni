@@ -101,7 +101,7 @@ export function IncomingPanel({
           ) : (
             <li
               key={input.id}
-              className="group flex items-start gap-1.5 rounded-og-sm px-1.5 py-1 transition-colors hover:bg-[var(--_og-session-chrome-row-hover)]"
+              className="group flex items-start gap-1.5 rounded-og-sm px-1.5 py-1 transition-colors hover:bg-[var(--_og-session-chrome-row-hover)] hover:og-raised"
             >
               <span
                 className={cn(
