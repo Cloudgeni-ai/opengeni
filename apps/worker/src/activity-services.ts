@@ -16,7 +16,7 @@ import {
   databasePoolOptions,
   observeDatabaseCredentialEvents,
 } from "@opengeni/db";
-import { createNatsEventBus } from "@opengeni/events";
+import { createNatsEventBus, type EventBus } from "@opengeni/events";
 import { configureSecretRedactionKey, secretRedactionKeyConfigured } from "@opengeni/vaults";
 import { createObservability } from "@opengeni/observability";
 import {
@@ -29,6 +29,7 @@ import {
 import { createObjectStorage } from "@opengeni/storage";
 import type { ActivityDependencies, SharedActivityServices } from "./activities/types";
 import { observabilityEventBusOptions } from "./observability-metrics/runtime-hooks";
+import { startOnce } from "./start-once";
 import { controlSignedEventBusOptions } from "./control-signing";
 import { buildPersonalGitHubGitCredentials } from "./personal-github-git-credentials";
 import { createStandaloneConnectionCredentialsPort } from "./standalone-git-credentials";
@@ -46,27 +47,26 @@ import { createNativeExternalVaultFactories } from "./external-vault-providers";
 export function createSharedActivityServices(
   dependencies: ActivityDependencies,
 ): () => Promise<SharedActivityServices> {
-  let servicesPromise: Promise<SharedActivityServices> | null = null;
-
-  return async function services(): Promise<SharedActivityServices> {
-    servicesPromise ??= (async () => {
-      const settings = dependencies.settings ?? getSettings();
-      const observability =
-        dependencies.observability ?? createObservability(settings, { component: "worker" });
-      const searchPath = dbSearchPath(settings);
-      const dbClient = dependencies.db
-        ? null
-        : createDb(settings.databaseUrl, {
-            serviceName: "worker",
-            ...(searchPath ? { searchPath } : {}),
-            rlsStrategy: settings.rlsStrategy,
-            ...databasePoolOptions(settings),
-            // Runtime login only: the files rotate this URL's password in place.
-            ...databasePasswordFileOptions(settings),
-            onCredentialEvent: observeDatabaseCredentialEvents("worker-activities", observability),
-          });
-      const controlPlaneAuth = resolveNatsComponentAuth(settings, "worker");
-      const db = dependencies.db ?? dbClient!.db;
+  return startOnce(async (): Promise<SharedActivityServices> => {
+    const settings = dependencies.settings ?? getSettings();
+    const observability =
+      dependencies.observability ?? createObservability(settings, { component: "worker" });
+    const searchPath = dbSearchPath(settings);
+    const dbClient = dependencies.db
+      ? null
+      : createDb(settings.databaseUrl, {
+          serviceName: "worker",
+          ...(searchPath ? { searchPath } : {}),
+          rlsStrategy: settings.rlsStrategy,
+          ...databasePoolOptions(settings),
+          // Runtime login only: the files rotate this URL's password in place.
+          ...databasePasswordFileOptions(settings),
+          onCredentialEvent: observeDatabaseCredentialEvents("worker-activities", observability),
+        });
+    const controlPlaneAuth = resolveNatsComponentAuth(settings, "worker");
+    const db = dependencies.db ?? dbClient!.db;
+    let ownBus: EventBus | null = null;
+    try {
       const resolvedSettings = (await resolveCatalogSettings(db, settings)).settings;
       // Model policies that include newer models read catalog predecessors in
       // subscription placement and funding too.
@@ -99,7 +99,7 @@ export function createSharedActivityServices(
       }
       const bus =
         dependencies.bus ??
-        (await createNatsEventBus(
+        (ownBus = await createNatsEventBus(
           settings.natsUrl,
           controlPlaneAuth
             ? { user: controlPlaneAuth.user, pass: controlPlaneAuth.password }
@@ -149,7 +149,10 @@ export function createSharedActivityServices(
               }
             : dependencies.externalVaultProviders,
       };
-    })();
-    return await servicesPromise;
-  };
+    } catch (error) {
+      // The next call starts again, so this start keeps no connections.
+      await Promise.allSettled([ownBus?.close(), dbClient?.close()]);
+      throw error;
+    }
+  });
 }

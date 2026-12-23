@@ -1,4 +1,4 @@
-import { proxyActivities, sleep } from "@temporalio/workflow";
+import { isCancellation, proxyActivities, sleep } from "@temporalio/workflow";
 import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 import type {
@@ -22,9 +22,25 @@ const moveActivity = proxyActivities<
  * A publish that moves running chats (started by the API with the publish
  * operation's id): moves every chat of the agent to the published version in
  * batches. Chats busy with a turn or waiting on a person are moved on later
- * scans; the operation records the moved and failed counts.
+ * scans; the operation records the moved and failed counts. A move that fails
+ * for good ends its operation as failed: nothing starts it again, so it would
+ * otherwise read as running for ever.
  */
 export async function orgAgentPublishMoveWorkflow(input: OrgAgentPublishMoveInput): Promise<void> {
+  try {
+    await moveChats(input);
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    await moveActivity.finishOrgAgentPublishMove({
+      ...input,
+      status: "failed",
+      remainingDeferred: 0,
+    });
+    throw error;
+  }
+}
+
+async function moveChats(input: OrgAgentPublishMoveInput): Promise<void> {
   const start = await moveActivity.beginOrgAgentPublishMove(input);
   if (!start.proceed) return;
   if (!start.moveRunningChats) {
