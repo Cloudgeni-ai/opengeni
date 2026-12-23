@@ -17,24 +17,27 @@ let data: Data | null = null;
 let status = "ready";
 const synced: Array<Data> = [];
 const subjects: Array<string | null> = [];
-let onRead: (() => void) | undefined;
+let onRead: ((hinted: boolean) => void) | undefined;
 mock.module("@opengeni/react-native/timeline", () => ({
   nativeInboxAttentionCount: (inbox: Data | null) => inbox?.items.length ?? 0,
-  useNativeInbox: (_client: unknown, options: { onRead?: () => void }) => {
+  useNativeInbox: (_client: unknown, options: { onRead?: (hinted: boolean) => void }) => {
     onRead = options.onRead;
     return { data, error: null, loading: false, refresh: async () => {} };
   },
 }));
 type Stack = { loaded: boolean; waiting: Array<{ id: string; kind: "decision" | "fyi" }> };
 let stack: Stack | null = null;
-let cardReads = 0;
+const cardReads: string[] = [];
 mock.module("@opengeni/react-native/decision-cards", () => ({
   decisionCardsNeedingYou: (read: Stack | null) =>
     read?.waiting.filter((card) => card.kind === "decision").length ?? 0,
   useDecisionStack: () => stack,
   useNativeDecisionStackStore: () => cardStore,
 }));
-const cardStore = { refresh: async () => void cardReads++ };
+const cardStore = {
+  poll: async () => void cardReads.push("poll"),
+  refresh: async () => void cardReads.push("refresh"),
+};
 mock.module("@/account", () => ({
   useAccount: () => ({
     account: { subjectId: "user:active" },
@@ -101,8 +104,10 @@ test("the stack of cards is read with the inbox and counts in both badges", asyn
     expect(noted.at(-1)).toBeNull();
     expect(shown).toBe(1);
 
-    onRead?.();
-    expect(cardReads).toBe(1);
+    // A timer leaves it to the stack whether to ask; a hint always asks.
+    onRead?.(false);
+    onRead?.(true);
+    expect(cardReads).toEqual(["poll", "refresh"]);
     stack = {
       loaded: true,
       waiting: [

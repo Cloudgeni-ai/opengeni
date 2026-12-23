@@ -20,8 +20,13 @@ const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
 
 /** Where an app keeps answers that have not reached the server, one entry per person. */
 export const DECISION_CARDS_UNSENT_PREFIX = "opengeni:decision-cards:unsent:";
+/** Where an app keeps what the person wrote on cards and has not sent, one entry per person. */
+export const DECISION_CARDS_DRAFTS_PREFIX = "opengeni:decision-cards:drafts:";
 /** Whether the person had decision cards last time, so an app opens on the right screen. */
 const ENABLED_PREFIX = "opengeni:decision-cards:enabled:";
+
+/** How often someone without decision cards is asked about again when nothing hints at a change. */
+const CARDS_OFF_RECHECK_MS = 5 * 60_000;
 
 export type DecisionCardsClient = Pick<
   OpenGeniClient,
@@ -101,8 +106,13 @@ export type DecisionStackSnapshot = {
   /** The move that can still be undone. */
   undoable: UnsentDecisionCardMove | null;
   unsent: ReadonlyMap<string, UnsentDecisionCardMove>;
+  /** What the person picked, by card; it counts on that version of the card only. */
+  picks: ReadonlyMap<string, DecisionCardPick>;
   notice: DecisionCardNotice | null;
 };
+
+/** A choice the person picked, and the version of the card they picked it on. */
+export type DecisionCardPick = { revision: number; choiceId: string };
 
 /** The server's list, before what happened on this device. */
 type Loaded = { enabled: boolean; cards: readonly DecisionCard[] };
@@ -129,6 +139,15 @@ export function decisionCardsNeedingYou(
   stack: Pick<DecisionStackSnapshot, "enabled" | "waiting"> | null,
 ): number {
   return stack?.enabled ? stack.waiting.filter((card) => card.kind === "decision").length : 0;
+}
+
+/** What is selected on a card: the person's pick on this version of it, else what the agent suggests. */
+export function decisionCardChoice(
+  card: DecisionCard,
+  stack: Pick<DecisionStackSnapshot, "picks">,
+): string | null {
+  const pick = stack.picks.get(card.id);
+  return pick?.revision === card.revision ? pick.choiceId : card.suggestedChoiceId;
 }
 
 /** The answer the person gave last, when the agent has come back with the card since. */
@@ -237,12 +256,20 @@ export class DecisionStackStore {
   private sending = new Map<string, Promise<void>>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private tries = new Map<string, number>();
+  private picks: ReadonlyMap<string, DecisionCardPick> = new Map();
+  /** The card the person is speaking on, as it was when they began. */
+  private speech: { card: DecisionCard; send: boolean } | null = null;
   /** What the person wrote on a card and has not sent. */
-  private drafts = new Map<string, string>();
+  private drafts: Map<string, string>;
+  /** A card an address or a notification named, and the last read that may not have it yet. */
+  private asked: { id: string; after: number } | null = null;
+  /** When the last read began (epoch ms). */
+  private readAt: number | null = null;
   private stopped = false;
   /** Whether the last write to storage worked, so it can be believed. */
   private storing: boolean;
   private readonly storageKey: string;
+  private readonly draftsKey: string;
   private readonly enabledKey: string;
   private remembered: boolean | null;
 
@@ -250,6 +277,8 @@ export class DecisionStackStore {
     this.storageKey = `${DECISION_CARDS_UNSENT_PREFIX}${options.subjectId}`;
     this.storing = Boolean(options.storage);
     this.moves = this.readStored();
+    this.draftsKey = `${DECISION_CARDS_DRAFTS_PREFIX}${options.subjectId}`;
+    this.drafts = new Map(Object.entries(this.readDrafts()));
     this.enabledKey = `${ENABLED_PREFIX}${options.subjectId}`;
     this.remembered = this.recall();
   }
@@ -322,6 +351,7 @@ export class DecisionStackStore {
       settled,
       undoable: this.undoable(),
       unsent,
+      picks: this.picks,
       notice: this.notice,
     };
   }
@@ -366,14 +396,42 @@ export class DecisionStackStore {
     }
   }
 
+  private readDrafts(): Record<string, string> {
+    try {
+      const raw = this.options.storage?.getItem(this.draftsKey);
+      const stored: unknown = raw ? JSON.parse(raw) : null;
+      if (typeof stored !== "object" || stored === null) return {};
+      return Object.fromEntries(
+        Object.entries(stored).filter((each): each is [string, string] => {
+          return typeof each[1] === "string";
+        }),
+      );
+    } catch {
+      return {};
+    }
+  }
+
   /** Whether another window of the app has sent this move, or taken it back. */
   private goneElsewhere(id: string): boolean {
     return this.storing && !this.readStored().some((move) => move.id === id);
   }
 
+  /**
+   * Read the stack at a routine moment, such as a timer. Where nobody has
+   * decision cards that asks only now and then; a hint that something
+   * changed calls {@link refresh}.
+   */
+  poll = async (): Promise<void> => {
+    const { enabled } = this.getSnapshot();
+    const age = this.readAt === null ? Number.POSITIVE_INFINITY : Date.now() - this.readAt;
+    if (enabled === false && age < CARDS_OFF_RECHECK_MS) return;
+    return await this.refresh();
+  };
+
   /** Read the stack again. A read already on its way is followed by another. */
   refresh = async (): Promise<void> => {
     if (this.stopped) return;
+    this.readAt = Date.now();
     if (this.reading) {
       this.readAgain = true;
       return await this.reading;
@@ -384,15 +442,16 @@ export class DecisionStackStore {
         const read = ++this.reads;
         try {
           const { enabled, cards } = await this.options.client.listDecisionCards();
-          // An answer that arrived while this read was on its way is newer.
-          if (read !== this.reads || this.stopped) continue;
+          if (this.outdated(read)) continue;
           const shown = this.getSnapshot().current;
           this.loaded = { enabled: enabled === true, cards: Array.isArray(cards) ? cards : [] };
           this.remember(this.loaded.enabled);
           this.error = null;
+          this.forgetOldDrafts();
           if (shown) this.tellWhatBecameOf(shown);
+          this.showAsked(read);
         } catch (error) {
-          if (read !== this.reads || this.stopped) continue;
+          if (this.outdated(read)) continue;
           // A server from before decision cards has none.
           if (error instanceof OpenGeniApiError && error.status === 404) {
             this.loaded = { enabled: false, cards: [] };
@@ -408,6 +467,34 @@ export class DecisionStackStore {
     });
     return await this.reading;
   };
+
+  /** An answer that landed while a read was on its way is newer than it: read again. */
+  private outdated(read: number): boolean {
+    if (read === this.reads && !this.stopped) return false;
+    this.readAgain = !this.stopped;
+    return true;
+  }
+
+  /**
+   * Bring the card an address or a notification named on screen. One that
+   * isn't here yet is looked for once: if it comes to wait later, it takes
+   * its place like any other card instead of replacing the one being read.
+   */
+  open = (cardId: string): void => {
+    this.asked = null;
+    if (this.getSnapshot().waiting.some((card) => card.id === cardId)) return this.show(cardId);
+    this.asked = { id: cardId, after: this.reads };
+    void this.refresh();
+  };
+
+  private showAsked(read: number): void {
+    const { asked } = this;
+    if (!asked) return;
+    this.cached = null;
+    const here = this.getSnapshot().waiting.some((card) => card.id === asked.id);
+    if (here || read > asked.after) this.asked = null;
+    if (here) this.show(asked.id);
+  }
 
   /** Look at another waiting card. Those above it count as looked past. */
   show = (cardId: string): void => {
@@ -426,11 +513,54 @@ export class DecisionStackStore {
     if (current && target) this.show(target.id);
   };
 
+  /** Pick one of a card's choices. */
+  pick = (card: DecisionCard, choiceId: string): void => {
+    this.picks = new Map(this.picks).set(card.id, { revision: card.revision, choiceId });
+    this.changed();
+  };
+
+  /** The person starts speaking an answer to this card. */
+  speak = (card: DecisionCard): void => {
+    this.speech = { card, send: false };
+  };
+
+  /** What they are saying goes out once it is written down. */
+  sendSpeech = (): void => {
+    if (this.speech) this.speech.send = true;
+  };
+
+  /** They left it, or threw it away: what is still written down stays on the card. */
+  endSpeech = (): void => {
+    this.speech = null;
+  };
+
+  /**
+   * What they said is written down on this card. When it is to be sent, this
+   * is the card it answers, as it was when they began to speak; else null.
+   */
+  spokenTo = (cardId: string): DecisionCard | null => {
+    const { speech } = this;
+    if (!speech?.send || speech.card.id !== cardId) return null;
+    this.speech = null;
+    return speech.card;
+  };
+
   /**
    * Answer a card or put it away. It leaves the stack at once and is sent when
    * the time to undo it has passed; the one before it is sent now.
+   *
+   * `card` is the version the person had in front of them. When the agent has
+   * changed it since, nothing is sent: what they wrote stays on the card, they
+   * are told, and this returns false.
    */
-  move = (card: DecisionCard, move: DecisionCardMove): void => {
+  move = (card: DecisionCard, move: DecisionCardMove): boolean => {
+    const known = this.loaded?.cards.find((each) => each.id === card.id);
+    if (known && known.revision !== card.revision) {
+      if (move.kind === "answer" && move.text) this.setDraft(card.id, move.text);
+      this.notice = { key: ++this.noticeKey, card: known, kind: "changed" };
+      this.changed();
+      return false;
+    }
     this.flush();
     const next = nextDecisionCard(this.getSnapshot().waiting, card.id, this.passed);
     const unsent: UnsentDecisionCardMove = {
@@ -444,11 +574,12 @@ export class DecisionStackStore {
     };
     this.keep((moves) => [...moves.filter((each) => each.cardId !== card.id), unsent]);
     this.latestId = unsent.id;
-    this.drafts.delete(card.id);
+    this.setDraft(card.id, "");
     if (this.currentId === card.id) this.currentId = next?.id ?? null;
     this.notice = null;
     this.schedule(unsent);
     this.changed();
+    return true;
   };
 
   /** Take the last move back; its card is on screen again. */
@@ -457,9 +588,13 @@ export class DecisionStackStore {
     if (!undoable) return null;
     this.forget(undoable);
     if (undoable.move.kind === "answer" && undoable.move.text) {
-      this.drafts.set(undoable.cardId, undoable.move.text);
+      this.setDraft(undoable.cardId, undoable.move.text);
     }
     this.currentId = undoable.cardId;
+    const card = this.loaded?.cards.find((each) => each.id === undoable.cardId);
+    if (card && card.revision !== undoable.revision) {
+      this.notice = { key: ++this.noticeKey, card, kind: "changed" };
+    }
     this.changed();
     return this.getSnapshot().current;
   };
@@ -492,10 +627,46 @@ export class DecisionStackStore {
   /** What the person wrote on this card before and has not sent. */
   draft = (cardId: string): string => this.drafts.get(cardId) ?? "";
 
+  /** On how many cards the person has answered or written something that hasn't been sent. */
+  unsentCount = (): number => {
+    const delayed = this.moves.filter((move) => move.delayed).map((move) => move.cardId);
+    return new Set([...delayed, ...this.drafts.keys()]).size;
+  };
+
   setDraft = (cardId: string, text: string): void => {
+    if ((this.drafts.get(cardId) ?? "") === text) return;
     if (text) this.drafts.set(cardId, text);
     else this.drafts.delete(cardId);
+    this.keepDrafts((stored) => {
+      if (text) stored[cardId] = text;
+      else delete stored[cardId];
+    });
   };
+
+  /** Change the stored drafts; another window of the app may have some too. */
+  private keepDrafts(change: (stored: Record<string, string>) => void): void {
+    const { storage } = this.options;
+    if (!storage) return;
+    try {
+      const stored = this.readDrafts();
+      change(stored);
+      if (Object.keys(stored).length === 0) storage.removeItem(this.draftsKey);
+      else storage.setItem(this.draftsKey, JSON.stringify(stored));
+    } catch {
+      // Full or closed storage: they are still here while the app is open.
+    }
+  }
+
+  /** Words on a card that no longer waits for an answer have nowhere to go. */
+  private forgetOldDrafts(): void {
+    if (!this.loaded?.enabled) return;
+    const open = new Set(
+      this.loaded.cards.flatMap((card) =>
+        card.state === "done" || card.state === "withdrawn" ? [] : [card.id],
+      ),
+    );
+    for (const cardId of this.drafts.keys()) if (!open.has(cardId)) this.setDraft(cardId, "");
+  }
 
   dismissNotice = (): void => {
     if (!this.notice) return;
@@ -527,9 +698,11 @@ export class DecisionStackStore {
   private replace(card: DecisionCard): void {
     // A read that started before this may not have it yet.
     this.reads += 1;
-    const cards = this.loaded?.cards ?? [];
+    // Before the first read there is no stack to put it in; that read brings it.
+    if (!this.loaded) return;
+    const { enabled, cards } = this.loaded;
     this.loaded = {
-      enabled: this.loaded?.enabled ?? true,
+      enabled,
       cards: cards.some((each) => each.id === card.id)
         ? cards.map((each) => (each.id === card.id ? card : each))
         : [...cards, card],
@@ -585,7 +758,7 @@ export class DecisionStackStore {
       const known = this.loaded?.cards.find((card) => card.id === unsent.cardId);
       if (entry) this.forget(entry);
       // What they wrote is still there when they look at the card again.
-      if (move.kind === "answer" && move.text) this.drafts.set(unsent.cardId, move.text);
+      if (move.kind === "answer" && move.text) this.setDraft(unsent.cardId, move.text);
       const conflict = conflictOf(refused);
       const card = conflict?.card ?? known;
       if (conflict) this.replace(conflict.card);

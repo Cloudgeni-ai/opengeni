@@ -80,7 +80,12 @@ function flight(distance: number, speed: number) {
 }
 
 /** What a swipe that way does; null when it does nothing. */
-export type SwipeSide = { label: string; icon: NativeIconName; onAnswer: () => void } | null;
+export type SwipeSide = {
+  label: string;
+  icon: NativeIconName;
+  /** `card` as it was when the finger took hold of it; false when it answers nothing. */
+  onAnswer: (card: DecisionCard) => boolean;
+} | null;
 
 function Flag(props: { side: "right" | "left"; swipe: SwipeSide; ready: boolean }) {
   const theme = useNativeTimelineTheme();
@@ -230,15 +235,20 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     setReady(now);
     if (now) latest.current.onReady();
   }, []);
+  /** The version the finger took hold of; the agent may change the card under it. */
+  const dragged = useRef(props.card);
+  const hold = useCallback(() => {
+    dragged.current = latest.current.card;
+  }, []);
   const answer = useCallback((to: "right" | "left", inFlight: boolean) => {
     const side = to === "right" ? latest.current.yes : latest.current.no;
-    // Answered in the meantime, or the other way: the card takes its place again.
-    if (!side || latest.current.mode !== "current") {
-      x.value = withTiming(0, { duration: 280, easing: SETTLE });
-      return;
-    }
     swiped.current = inFlight;
-    side.onAnswer();
+    if (side && latest.current.mode === "current" && side.onAnswer(dragged.current)) return;
+    // Answered or changed in the meantime: the card takes its place again.
+    swiped.current = false;
+    setReady(false);
+    x.value = withTiming(0, { duration: 280, easing: SETTLE });
+    lift.value = withTiming(0, { duration: 280, easing: SETTLE });
     // The shared values never change.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -281,6 +291,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
         heading.value = event.absoluteX < from.value ? -1 : 1;
         held.value = x.value;
         lift.value = withTiming(1, { duration: 120 });
+        runOnJS(hold)();
       })
       .onUpdate((event) => {
         "worklet";
@@ -311,7 +322,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       });
     // The shared values never change.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [answer, calm, left, live, right, setAnswers]);
+  }, [answer, calm, hold, left, live, right, setAnswers]);
 
   // More text below the fold draws a line above the buttons.
   const [more, setMore] = useState(false);

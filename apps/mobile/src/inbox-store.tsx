@@ -36,7 +36,7 @@ export function AppInboxProvider({ children }: { children: ReactNode }) {
   const inbox = useNativeInbox(client, {
     enabled: status === "ready",
     liveWorkspaceId: workspaceId,
-    onRead: cards ? () => void cards.refresh() : undefined,
+    onRead: cards ? (hinted) => void (hinted ? cards.refresh() : cards.poll()) : undefined,
   });
   // Every read moves the app-icon badge and clears this account's delivered
   // notifications that are no longer open: on mount, coming to the

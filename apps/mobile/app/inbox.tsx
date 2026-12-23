@@ -39,7 +39,7 @@ function Inbox() {
           ...tabHeaderOptions(themed),
         }}
       />
-      {cards ? <InboxCards store={store} stack={stack} /> : <InboxList />}
+      {cards ? <InboxCards store={store} /> : <InboxList />}
     </>
   );
 }

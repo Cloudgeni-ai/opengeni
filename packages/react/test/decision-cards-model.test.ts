@@ -7,11 +7,13 @@ import {
 } from "@opengeni/sdk";
 import {
   DECISION_CARD_UNDO_MS,
+  DECISION_CARDS_DRAFTS_PREFIX,
   DECISION_CARDS_UNSENT_PREFIX,
   DecisionStackStore,
   type DecisionCardStorage,
   decisionCardAdvice,
   decisionCardAwayOptions,
+  decisionCardChoice,
   decisionCardEarlierWords,
   decisionCardLastWords,
   decisionCardMonth,
@@ -70,13 +72,23 @@ function server(cards: DecisionCard[]) {
     failures: [] as unknown[],
     answers: [] as AnswerDecisionCardRequest[],
     updates: [] as UpdateDecisionCardRequest[],
+    enabled: true,
+    /** How often the stack was asked for. */
+    reads: 0,
+    /** The next reads wait for these, one each, and bring what was there when they began. */
+    slow: [] as Promise<void>[],
   };
   const set = (id: string, over: Partial<DecisionCard>) => {
     state.cards = state.cards.map((each) => (each.id === id ? { ...each, ...over } : each));
     return state.cards.find((each) => each.id === id)!;
   };
   const client = {
-    listDecisionCards: async () => ({ enabled: true, cards: state.cards }),
+    listDecisionCards: async () => {
+      state.reads += 1;
+      const { enabled, cards: now } = state;
+      await state.slow.shift();
+      return { enabled, cards: now };
+    },
     answerDecisionCard: async (target: { id: string }, request: AnswerDecisionCardRequest) => {
       state.answers.push(request);
       if (state.failures.length > 0) throw state.failures.shift();
@@ -270,6 +282,298 @@ describe("answering", () => {
     expect(api.cards.map((each) => each.state)).toEqual(["waiting", "with_agent"]);
     expect(unsentIn(storage)).toBeNull();
   });
+});
+
+describe("a card the agent changed while the person was at it", () => {
+  const choices = [
+    { id: "one", label: "Server 1" },
+    { id: "two", label: "Server 2" },
+  ];
+
+  test("nothing meant for the old version is sent, and what was written stays", async () => {
+    const api = server([card("a"), card("b")]);
+    const store = await open(api);
+    const seen = store.getSnapshot().current!;
+    api.set("a", { revision: 2, title: "Delete it instead?" });
+    await store.refresh();
+    store.dismissNotice();
+    for (const move of [
+      yes,
+      { kind: "away", until: "2026-01-06T07:00:00.000Z" },
+      { kind: "answer", answer: "words", text: "Yes, go ahead" },
+    ] as const) {
+      expect(store.move(seen, move)).toBe(false);
+      expect(store.getSnapshot().notice?.kind).toBe("changed");
+      expect(store.getSnapshot().current).toMatchObject({ id: "a", revision: 2 });
+    }
+    expect(store.draft("a")).toBe("Yes, go ahead");
+    await pass(60_000);
+    expect(api.answers).toEqual([]);
+    expect(api.updates).toEqual([]);
+    // Answered as it is now, it goes out for that version.
+    expect(store.move(store.getSnapshot().current!, yes)).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toMatchObject([{ revision: 2, answer: "yes" }]);
+  });
+
+  test("spoken words answer the card they were begun on, and only when sent", async () => {
+    const api = server([card("a"), card("b")]);
+    const store = await open(api);
+    const begun = store.getSnapshot().current!;
+    store.speak(begun);
+    // Written down without being sent: it stays on the card.
+    expect(store.spokenTo("a")).toBeNull();
+    store.sendSpeech();
+    expect(store.spokenTo("b")).toBeNull();
+    api.set("a", { revision: 2 });
+    await store.refresh();
+    const answers = store.spokenTo("a")!;
+    expect(answers.revision).toBe(1);
+    expect(store.move(answers, { kind: "answer", answer: "words", text: "Yes" })).toBe(false);
+    // One recording is one answer.
+    expect(store.spokenTo("a")).toBeNull();
+    store.speak(begun);
+    store.sendSpeech();
+    store.endSpeech();
+    expect(store.spokenTo("a")).toBeNull();
+  });
+
+  test("a pick counts on the version it was made on", async () => {
+    const api = server([card("a", { choices })]);
+    const store = await open(api);
+    const picked = () => decisionCardChoice(store.getSnapshot().current!, store.getSnapshot());
+    expect(picked()).toBeNull();
+    store.pick(store.getSnapshot().current!, "one");
+    expect(picked()).toBe("one");
+    api.set("a", { revision: 2 });
+    await store.refresh();
+    expect(picked()).toBeNull();
+    // Nor does it hide what the agent suggests now.
+    api.set("a", { revision: 3, suggestedChoiceId: "two" });
+    await store.refresh();
+    expect(picked()).toBe("two");
+  });
+
+  test("a pick is still there after undo", async () => {
+    const store = await open(server([card("a", { choices })]));
+    const shown = store.getSnapshot().current!;
+    store.pick(shown, "one");
+    store.move(shown, { kind: "answer", answer: "choice", choiceId: "one" });
+    store.undo();
+    expect(decisionCardChoice(store.getSnapshot().current!, store.getSnapshot())).toBe("one");
+  });
+
+  test("undoing an answer to a card that has changed says so", async () => {
+    const api = server([card("a"), card("b")]);
+    const store = await open(api);
+    store.move(store.getSnapshot().current!, yes);
+    api.set("a", { revision: 2 });
+    await store.refresh();
+    expect(store.getSnapshot().notice).toBeNull();
+    expect(store.undo()).toMatchObject({ id: "a", revision: 2 });
+    expect(store.getSnapshot().notice?.kind).toBe("changed");
+  });
+});
+
+describe("a read and an answer at the same time", () => {
+  const held = () => {
+    let release = () => {};
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { wait, release };
+  };
+
+  test("an older read doesn't bring an answered card back, and a new card isn't lost", async () => {
+    const api = server([card("a"), card("b")]);
+    const store = await open(api);
+    const { wait, release } = held();
+    store.move(store.getSnapshot().current!, yes);
+    api.slow = [wait];
+    api.cards = [...api.cards, card("new")];
+    const read = store.refresh();
+    await settle();
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toHaveLength(1);
+    release();
+    await read;
+    expect(ids(store.getSnapshot().waiting)).toEqual(["b", "new"]);
+    expect(ids(store.getSnapshot().withAgents)).toEqual(["a"]);
+    expect(api.reads).toBe(3);
+  });
+
+  test("an answer confirmed before the first read never looks like an empty stack", async () => {
+    const storage = memory();
+    const api = server([card("a"), card("b"), card("c")]);
+    const first = await open(api, storage);
+    first.move(first.getSnapshot().current!, yes);
+    first.stop();
+    const { wait, release } = held();
+    api.slow = [wait];
+    const next = new DecisionStackStore({ client: api.client, subjectId: "me", storage });
+    stores.push(next);
+    const started = next.start();
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toHaveLength(1);
+    expect(next.getSnapshot()).toMatchObject({ loaded: false, loading: true });
+    release();
+    await started;
+    expect(ids(next.getSnapshot().waiting)).toEqual(["b", "c"]);
+  });
+
+  test("the person's own answer isn't told as news", async () => {
+    const api = server([card("a")]);
+    const store = await open(api);
+    const at = "2026-01-05T09:00:00.000Z";
+    const said = { id: "x", revision: 1, agentSessionId: null, choiceId: null, createdAt: at };
+    api.set("a", {
+      state: "with_agent",
+      answers: [{ ...said, by: { subjectId: "me", label: "Me" }, answer: "yes", said: "Yes" }],
+    });
+    await store.refresh();
+    expect(store.getSnapshot().current).toBeNull();
+    expect(store.getSnapshot().notice).toBeNull();
+  });
+});
+
+describe("sending again", () => {
+  test("a sign-in that ran out keeps the answer until it is back", async () => {
+    const api = server([card("a")]);
+    const store = await open(api);
+    api.failures = [new OpenGeniApiError(401, "")];
+    store.move(store.getSnapshot().current!, yes);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(store.getSnapshot().unsent.get("a")?.delayed).toBe(true);
+    await pass(2_000);
+    expect(api.answers).toHaveLength(2);
+    expect(store.getSnapshot().unsent.size).toBe(0);
+  });
+
+  test("being back online doesn't cut the time to undo short", async () => {
+    const api = server([card("a")]);
+    const store = await open(api);
+    store.move(store.getSnapshot().current!, yes);
+    store.retry();
+    await settle();
+    expect(api.answers).toEqual([]);
+    expect(store.getSnapshot().undoable?.cardId).toBe("a");
+  });
+
+  test("an answer here leaves the ones another window stored", async () => {
+    const storage = memory();
+    const api = server([card("a"), card("b")]);
+    const left = await open(api, storage);
+    const right = await open(api, storage);
+    left.move(card("a"), yes);
+    right.move(card("b"), yes);
+    expect(unsentIn(storage)).toContain('"cardId":"a"');
+    expect(unsentIn(storage)).toContain('"cardId":"b"');
+  });
+});
+
+describe("words that haven't been sent", () => {
+  const draftsIn = (storage: DecisionCardStorage) =>
+    JSON.parse(storage.getItem(`${DECISION_CARDS_DRAFTS_PREFIX}me`) ?? "{}");
+
+  test("they are there when the app opens again, until they are sent or erased", async () => {
+    const storage = memory();
+    const api = server([card("a"), card("b")]);
+    const first = await open(api, storage);
+    first.setDraft("a", "Not before Monday");
+    first.setDraft("b", "Ask Kari");
+    expect(first.unsentCount()).toBe(2);
+    first.stop();
+    const next = await open(api, storage);
+    expect(next.draft("a")).toBe("Not before Monday");
+    next.setDraft("b", "");
+    expect(draftsIn(storage)).toEqual({ a: "Not before Monday" });
+    next.move(next.getSnapshot().current!, {
+      kind: "answer",
+      answer: "words",
+      text: "Not before Monday",
+    });
+    expect(draftsIn(storage)).toEqual({});
+    expect(next.unsentCount()).toBe(0);
+    // Someone else on the same device never sees them.
+    const other = new DecisionStackStore({ client: api.client, subjectId: "you", storage });
+    expect(other.draft("a")).toBe("");
+  });
+
+  test("a card that is finished takes its words along; turning cards off doesn't", async () => {
+    const storage = memory();
+    const api = server([card("a"), card("b")]);
+    const store = await open(api, storage);
+    store.setDraft("a", "Later");
+    api.enabled = false;
+    const { cards } = api;
+    api.cards = [];
+    await store.refresh();
+    expect(store.draft("a")).toBe("Later");
+    api.enabled = true;
+    api.cards = cards;
+    api.set("a", { state: "withdrawn" });
+    await store.refresh();
+    expect(draftsIn(storage)).toEqual({});
+  });
+
+  test("broken storage is no reason to fail", async () => {
+    const storage = memory();
+    storage.setItem(`${DECISION_CARDS_DRAFTS_PREFIX}me`, "{");
+    const store = await open(server([card("a")]), storage);
+    expect(store.draft("a")).toBe("");
+  });
+});
+
+describe("a card an address names", () => {
+  test("it comes on screen, and again each time it is asked for", async () => {
+    const store = await open(server([card("a"), card("b"), card("c")]));
+    store.open("c");
+    expect(store.getSnapshot().current?.id).toBe("c");
+    store.show("a");
+    store.open("c");
+    expect(store.getSnapshot().current?.id).toBe("c");
+  });
+
+  test("one that just landed is fetched first", async () => {
+    const api = server([card("a")]);
+    const store = await open(api);
+    api.cards = [card("a"), card("new")];
+    store.open("new");
+    expect(store.getSnapshot().current?.id).toBe("a");
+    await settle();
+    expect(store.getSnapshot().current?.id).toBe("new");
+  });
+
+  test("one that isn't waiting never jumps on screen later", async () => {
+    const api = server([card("a"), card("b", { state: "with_agent" })]);
+    const store = await open(api);
+    store.open("b");
+    await settle();
+    api.set("b", { state: "waiting", revision: 2 });
+    await store.refresh();
+    expect(ids(store.getSnapshot().waiting)).toEqual(["a", "b"]);
+    expect(store.getSnapshot().current?.id).toBe("a");
+  });
+});
+
+test("where nobody has cards on, a timer asks every five minutes and a hint at once", async () => {
+  const api = server([card("a")]);
+  api.enabled = false;
+  const store = await open(api);
+  expect(api.reads).toBe(1);
+  await store.poll();
+  await pass(5 * 60_000 - 1);
+  await store.poll();
+  expect(api.reads).toBe(1);
+  await pass(1);
+  await store.poll();
+  expect(api.reads).toBe(2);
+  api.enabled = true;
+  await store.refresh();
+  expect(store.getSnapshot().current?.id).toBe("a");
+  // Where they are on, every timer reads.
+  await store.poll();
+  expect(api.reads).toBe(4);
 });
 
 describe("an answer that doesn't count", () => {

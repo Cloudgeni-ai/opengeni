@@ -121,8 +121,14 @@ dates. Screens only draw it.
   on the device until the server has it, so losing the connection or closing
   the app loses nothing; an id the device made keeps it from counting twice.
 - Someone else's answer, or a card the agent changed, replaces what was on
-  screen and says so. What the person was writing is never sent over it.
-- Unsent words belong to a card and stay on the device. Signing out asks first.
+  screen and says so. The store binds an answer, a pick and spoken words to the
+  version of the card the person had in front of them, and sends none of them
+  for another; what they wrote or said stays on the card, unsent.
+- Unsent words belong to a card and stay on the device, also when the app is
+  closed, until they are sent or the card is finished. Signing out of the phone
+  app says how many cards have any, and deletes them.
+- The stack is read with the inbox. Where nobody has cards on, a timer asks only
+  every five minutes, and a hint that something changed asks at once.
 - What isn't a card yet (tool approvals, questions, notifications) stays one tap
   away and says so above the cards.
 

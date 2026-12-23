@@ -14,6 +14,7 @@ import {
   type RenderedComponent,
 } from "../../react/test/render-hook";
 import type { OpenGeniReactNativeAdapters } from "../src/adapters";
+import type { DecisionStackStore } from "../src/decision-cards/index";
 
 /*
  * The phone's stack of decision cards: what is on top, what each control
@@ -66,6 +67,14 @@ function host(tag: string) {
   };
 }
 const announced: string[] = [];
+/** Told when the app goes to the background or comes back. */
+const appStates = new Set<(state: string) => void>();
+const setApp = (state: string) =>
+  actRun(() => {
+    for (const each of appStates) each(state);
+  });
+/** Told when the phone's connection goes or comes back. */
+const connections = new Set<(online: boolean) => void>();
 /** The phone under the deck; every test starts on an iPhone with the keyboard down. */
 let platform: "ios" | "android" = "ios";
 const WINDOW = { width: 390, height: 844 };
@@ -137,7 +146,13 @@ mock.module("react-native", () => {
       Value: function AnimatedValue() {},
       timing: () => ({ start: () => {} }),
     },
-    AppState: { addEventListener: () => none, currentState: "active" },
+    AppState: {
+      addEventListener: (_name: string, listener: (state: string) => void) => {
+        appStates.add(listener);
+        return { remove: () => void appStates.delete(listener) };
+      },
+      currentState: "active",
+    },
     BackHandler: {
       addEventListener: (_name: string, onBack: () => boolean) => {
         backs.push(onBack);
@@ -266,6 +281,12 @@ const { NativeDecisionDeck, useNativeDecisionStackStore } =
 function adapters(storage: Map<string, string>): OpenGeniReactNativeAdapters {
   return {
     lifecycle: { currentState: () => "active", subscribe: () => () => undefined },
+    network: {
+      subscribe: (listener) => {
+        connections.add(listener);
+        return () => void connections.delete(listener);
+      },
+    },
     persistence: {
       hydrate: async () => undefined,
       getItem: (key) => storage.get(key) ?? null,
@@ -305,19 +326,26 @@ let mounted: RenderedComponent;
 let fixture: DecisionCardsFixture;
 let voice: Partial<Record<keyof typeof SILENT, unknown>>;
 let focused: boolean;
+let store: DecisionStackStore;
+/** What was said, written down on the card on screen. */
+let writtenDown: (text: string) => void;
 let storage: Map<string, string>;
 const opened: string[] = [];
 
 function Deck() {
-  const store = useNativeDecisionStackStore({ client: fixture.client, subjectId: "person" });
-  if (!store) return null;
+  const mine = useNativeDecisionStackStore({ client: fixture.client, subjectId: "person" });
+  if (!mine) return null;
+  store = mine;
   return createElement(NativeDecisionDeck, {
     store,
     client: fixture.client,
     subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
     markdownFor: () => (text: string) => text,
     onOpenChat: (card: { id: string }) => void opened.push(card.id),
-    useVoice: () => ({ ...SILENT, ...voice }),
+    useVoice: (input: { setValue: (text: string) => void }) => {
+      writtenDown = input.setValue;
+      return { ...SILENT, ...voice };
+    },
     focused,
   } as never);
 }
@@ -402,7 +430,126 @@ afterEach(async () => {
 const MERGE = "Merge the fix for messages that vanish when a phone loses signal?";
 const USAGE = "Which Usage page should the phone get?";
 
+/** The agent changes the card on screen, and the phone hears of it. */
+const change = async (id: string, over: Parameters<DecisionCardsFixture["change"]>[1]) => {
+  fixture.change(id, over);
+  await actRun(() => void store.refresh());
+  await flush(600);
+};
+const CHANGED = "This card changed. Take another look.";
+const DELETE = "Delete the message store instead?";
+
 describe("the stack of decision cards on a phone", () => {
+  test("spoken words stay on a card the agent changed while they were written down", async () => {
+    voice = { available: true, status: "recording" };
+    await open();
+    await tap("Speak your answer");
+    await tap("Send");
+    await change("merge", { title: DELETE });
+    await actRun(() => writtenDown("Yes, go ahead"));
+    expect(topCard().textContent).toContain(DELETE);
+    expect(text()).toContain(CHANGED);
+    await flush(20_000);
+    expect(fixture.answers).toEqual([]);
+    voice = { available: true, status: "idle" };
+    await tap("Cancel");
+    await tap("Say what you want");
+    expect(mounted.container.querySelector("textarea")!.value).toBe("Yes, go ahead");
+  });
+
+  test("spoken words go out once sent, and not when the panel was closed or never sent", async () => {
+    voice = { available: true, status: "recording" };
+    await open();
+    await tap("Speak your answer");
+    // The recording reached its end by itself.
+    await actRun(() => writtenDown("Half a sentence"));
+    expect(topCard().textContent).toContain(MERGE);
+    await tap("Send");
+    await tap("Cancel");
+    await actRun(() => writtenDown("Half a sentence more"));
+    expect(topCard().textContent).toContain(MERGE);
+    await tap("Speak your answer");
+    await tap("Send");
+    await actRun(() => writtenDown("Merge it tonight"));
+    expect(topCard().textContent).toContain(USAGE);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([
+      { answer: "words", text: "Merge it tonight", revision: 1 },
+    ]);
+  });
+
+  test("words said about one card never answer the next one", async () => {
+    voice = { available: true, status: "recording" };
+    await open();
+    await tap("Speak your answer");
+    await tap("Send");
+    await change("merge", { state: "withdrawn" });
+    expect(topCard().textContent).toContain(USAGE);
+    // The panel was the other card's.
+    expect(button("Pick What's left")).toBeDefined();
+    await actRun(() => writtenDown("Yes, go ahead"));
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+  });
+
+  test("an old pick isn't selected on a changed card", async () => {
+    await open("choose");
+    const night = "Tonight at 03:00";
+    await tap(`${night}, About 30 people online`);
+    expect(button(`Pick ${night}`)).toBeDefined();
+    await change("move", { title: "Which server should go first?" });
+    expect(button("Pick one first")!.disabled).toBe(true);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+  });
+
+  test("a swipe that began before the card changed answers nothing", async () => {
+    await open();
+    const pan = () => pans.get(topCard())!;
+    await act(async () => {
+      pan().onBegin({ absoluteX: 200, velocityX: 0 });
+      pan().onStart({ absoluteX: 230, velocityX: 0 });
+    });
+    await change("merge", { title: DELETE });
+    await act(async () => pan().onEnd({ absoluteX: 330, velocityX: 0 }, true));
+    expect(topCard().textContent).toContain(DELETE);
+    expect(text()).toContain(CHANGED);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    // Taken hold of as it is now, it answers.
+    expect(await drag(120)).toBe(true);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "yes", revision: 2 }]);
+  });
+
+  test("leaving the app sends at once, and what couldn't go out goes when it is back", async () => {
+    await open();
+    await tap("Merge");
+    await setApp("background");
+    await flush(500);
+    expect(fixture.answers).toHaveLength(1);
+    fixture.setOnline(false);
+    await tap("Pick What's left");
+    await setApp("background");
+    await flush(500);
+    expect(text()).toContain("not sent yet");
+    fixture.setOnline(true);
+    await actRun(() => {
+      for (const each of connections) each(true);
+    });
+    await flush(500);
+    expect(fixture.answers).toHaveLength(2);
+    fixture.setOnline(false);
+    await tap("Send it");
+    await setApp("background");
+    await flush(500);
+    fixture.setOnline(true);
+    await setApp("active");
+    await flush(500);
+    expect(fixture.answers).toHaveLength(3);
+  });
+
   test("shows one card with what waiting costs, and only that one is reachable", async () => {
     await open();
     expect(text()).toContain(MERGE);
