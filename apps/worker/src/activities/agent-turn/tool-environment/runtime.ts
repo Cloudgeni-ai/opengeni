@@ -1481,7 +1481,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   // server can answer with that person's own data from their id alone.
   const namedHumanSubjectId =
     deps.privateSubject === null ? null : (turn.initiatingHumanSubjectId ?? null);
-  const namedHuman = await waitForTurnOperation(
+  const initiatingHuman = await waitForTurnOperation(
     resolveInitiatingHuman(db, deps.connectionScope, namedHumanSubjectId, turn.id),
     cancellationSignal,
     undefined,
@@ -1542,7 +1542,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         subjectLabel: "Opengeni worker",
         ...(credentialSubjectId ? { credentialSubjectId } : {}),
         initiatingHumanSubjectId: namedHumanSubjectId,
-        initiatingHumanExternalIdentity: namedHuman?.externalIdentity ?? null,
+        initiatingHumanExternalIdentity: initiatingHuman?.externalIdentity ?? null,
         sessionAttachedRemoteMcpTargets: selectedSessionRemoteMcpTargets(
           githubRestMcp.settings,
           session.mcpServers ?? [],
