@@ -74,6 +74,7 @@ import {
 import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
 import { registerSiteDataTools } from "../../api/src/mcp/site-data-tools";
 import { registerSiteSqlTools } from "../../api/src/mcp/site-sql-tools";
+import { registerDecisionCardTool } from "../../api/src/mcp/decision-card-tool";
 import beforeAudiencesDefinitions from "./fixtures/app-data-tools-before-audiences.json";
 
 /**
@@ -161,7 +162,7 @@ function secretDeleteDefinition(): Promise<Record<string, unknown>> {
 }
 
 /**
- * The configs the API registers its Site Data and Site SQL tools with, read
+ * The configs the API registers its Site Data, Site SQL and decision card tools with, read
  * from its own registration functions (nothing is served or called).
  */
 function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]> {
@@ -177,6 +178,15 @@ function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]>
   const deps = { settings: testSettings() } as never;
   registerSiteDataTools(server, deps, grant, async () => {}, json);
   registerSiteSqlTools(server, deps, grant, async () => {}, json);
+  registerDecisionCardTool({
+    server,
+    deps,
+    grant,
+    sessionId: "",
+    authorize: async () => {},
+    attempt: () => ({}) as never,
+    json,
+  });
   return configs;
 }
 
@@ -1416,6 +1426,50 @@ for (const wire of WIRES) {
       const audienceLoad = added(loaded!, refused!);
       expect(audienceLoad).toContain("app_data_set_audience");
       expect(audienceLoad).toContain("widening to app only while the target is empty");
+    }, 60_000);
+    test("decision cards: a workspace that turns them on appends one tool, and without it nothing changes", async () => {
+      const without = DEFAULT_FIRST_PARTY_MCP_TOOLS.filter((name) => name !== "decision_card");
+      const [key, epoch] = await epochFor(wire, listedAppTools(without));
+      const start = { ...listedAppTools(without), epochs: new Map([[key, epoch]]) };
+      const off = prefixChat(wire, start);
+      await off.turn(INITIAL_STATE, MESSAGE);
+      const before = off.requests[0]!;
+      expect(before.prefix.tools.map(sentToolName).join(" ")).not.toContain("decision_card");
+      const chat = prefixChat(wire, {
+        ...listedAppTools("workspace_default"),
+        epochs: new Map([[key, epoch]]),
+      });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("card-1", "decision_card", '{"ok":true,"cardId":"c1","position":1}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests;
+      expect(prefixBreaks(before, first!)).toEqual([
+        `tools changed at position ${before.prefix.tools.length}; added opengeni__decision_card`,
+      ]);
+      expect(first!.prefix.tools.slice(0, -1)).toEqual(before.prefix.tools);
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+    }, 60_000);
+    test("decision cards: with tool search the tool reaches a chat only when loaded, after delivered items", async () => {
+      const chat = prefixChat(wire, {
+        firstPartyToolConfigs: apiToolConfigs(),
+        firstPartyMcpTools: "workspace_default",
+      });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(sentTool(chat.requests[0]!, "opengeni__decision_card")).toBeUndefined();
+      chat.addToolLoad("load-decision-card", [await apiToolDefinition("decision_card")]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("card-1", "decision_card", '{"ok":true,"cardId":"c1","position":1}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const requests = chat.requests;
+      for (let at = 1; at < requests.length; at++) {
+        expect(prefixBreaks(requests[at - 1]!, requests[at]!)).toEqual([]);
+        expect(requests[at]!.prefix.tools).toEqual(requests[0]!.prefix.tools);
+      }
+      expect(
+        requests[1]!.prefix.items.slice(requests[0]!.prefix.items.length).join("\n"),
+      ).toContain("decision_card");
     }, 60_000);
     test("file transfer progress and failure results append after delivered items", async () => {
       // Each result is built from the texts the tools really send.

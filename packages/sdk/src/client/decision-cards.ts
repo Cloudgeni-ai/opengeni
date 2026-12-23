@@ -7,9 +7,6 @@ import type {
 } from "../types";
 import { InboxApi } from "./inbox";
 
-const cardPath = (card: Pick<DecisionCard, "workspaceId" | "id">): string =>
-  `/v1/workspaces/${card.workspaceId}/decision-cards/${encodeURIComponent(card.id)}`;
-
 /** The person's decision cards. @internal */
 export class DecisionCardsApi extends InboxApi {
   /**
@@ -29,7 +26,11 @@ export class DecisionCardsApi extends InboxApi {
     card: Pick<DecisionCard, "workspaceId" | "id">,
     request: AnswerDecisionCardRequest,
   ): Promise<DecisionCard> {
-    return await this.requestJson<DecisionCard>("POST", `${cardPath(card)}/answers`, request);
+    return await this.requestJson<DecisionCard>(
+      "POST",
+      `/v1/workspaces/${card.workspaceId}/decision-cards/${card.id}/answers`,
+      request,
+    );
   }
 
   /** Put a waiting card away until a time, bring it back, or move it in the person's stack. */
@@ -37,7 +38,11 @@ export class DecisionCardsApi extends InboxApi {
     card: Pick<DecisionCard, "workspaceId" | "id">,
     request: UpdateDecisionCardRequest,
   ): Promise<DecisionCard> {
-    return await this.requestJson<DecisionCard>("PATCH", cardPath(card), request);
+    return await this.requestJson<DecisionCard>(
+      "PATCH",
+      `/v1/workspaces/${card.workspaceId}/decision-cards/${card.id}`,
+      request,
+    );
   }
 
   /** The person's own card settings in the workspace's organization. */

@@ -13,7 +13,7 @@
 --    push, due when the row says, and drops an unsent one with the row.
 -- 5. decision_card_settings: the agent a person lets keep their whole stack.
 --
--- Rolling: the previous release never reads or writes these tables.
+-- contract-step: the previous release is unaffected; every revoke below is on a table this file creates.
 
 CREATE TABLE decision_cards (
   id uuid PRIMARY KEY,
@@ -157,34 +157,42 @@ CREATE TABLE decision_card_settings (
 );
 COMMENT ON TABLE decision_card_settings IS 'A person''s own decision-card settings in one account.';
 
-DO $policies$
-DECLARE relation text;
-BEGIN
-  FOREACH relation IN ARRAY ARRAY[
-    'decision_cards', 'decision_card_answers', 'decision_card_alerts',
-    'decision_card_places', 'decision_card_settings'
-  ] LOOP
-    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', relation);
-    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', relation);
-  END LOOP;
-  FOREACH relation IN ARRAY ARRAY[
-    'decision_cards', 'decision_card_answers', 'decision_card_alerts'
-  ] LOOP
-    EXECUTE format('CREATE POLICY workspace_isolation ON %I
-      USING (opengeni_private.workspace_rls_visible(account_id, workspace_id))
-      WITH CHECK (opengeni_private.workspace_rls_visible(account_id, workspace_id))', relation);
-    -- A private chat's cards are seen only by those who can see the chat.
-    EXECUTE format('CREATE POLICY session_visibility_isolation ON %I AS RESTRICTIVE
-      USING (session_reference_visible(account_id, workspace_id, session_id))
-      WITH CHECK (session_reference_visible(account_id, workspace_id, session_id))', relation);
-  END LOOP;
-  FOREACH relation IN ARRAY ARRAY['decision_card_places', 'decision_card_settings'] LOOP
-    EXECUTE format('CREATE POLICY account_isolation ON %I
-      USING (account_id = opengeni_private.current_account_id())
-      WITH CHECK (account_id = opengeni_private.current_account_id())', relation);
-  END LOOP;
-END
-$policies$;
+ALTER TABLE decision_cards ENABLE ROW LEVEL SECURITY;
+ALTER TABLE decision_cards FORCE ROW LEVEL SECURITY;
+ALTER TABLE decision_card_answers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE decision_card_answers FORCE ROW LEVEL SECURITY;
+ALTER TABLE decision_card_alerts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE decision_card_alerts FORCE ROW LEVEL SECURITY;
+ALTER TABLE decision_card_places ENABLE ROW LEVEL SECURITY;
+ALTER TABLE decision_card_places FORCE ROW LEVEL SECURITY;
+ALTER TABLE decision_card_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE decision_card_settings FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY workspace_isolation ON decision_cards
+  USING (opengeni_private.workspace_rls_visible(account_id, workspace_id))
+  WITH CHECK (opengeni_private.workspace_rls_visible(account_id, workspace_id));
+CREATE POLICY workspace_isolation ON decision_card_answers
+  USING (opengeni_private.workspace_rls_visible(account_id, workspace_id))
+  WITH CHECK (opengeni_private.workspace_rls_visible(account_id, workspace_id));
+CREATE POLICY workspace_isolation ON decision_card_alerts
+  USING (opengeni_private.workspace_rls_visible(account_id, workspace_id))
+  WITH CHECK (opengeni_private.workspace_rls_visible(account_id, workspace_id));
+-- A private chat's cards are seen only by those who can see the chat.
+CREATE POLICY session_visibility_isolation ON decision_cards AS RESTRICTIVE
+  USING (session_reference_visible(account_id, workspace_id, session_id))
+  WITH CHECK (session_reference_visible(account_id, workspace_id, session_id));
+CREATE POLICY session_visibility_isolation ON decision_card_answers AS RESTRICTIVE
+  USING (session_reference_visible(account_id, workspace_id, session_id))
+  WITH CHECK (session_reference_visible(account_id, workspace_id, session_id));
+CREATE POLICY session_visibility_isolation ON decision_card_alerts AS RESTRICTIVE
+  USING (session_reference_visible(account_id, workspace_id, session_id))
+  WITH CHECK (session_reference_visible(account_id, workspace_id, session_id));
+CREATE POLICY account_isolation ON decision_card_places
+  USING (account_id = opengeni_private.current_account_id())
+  WITH CHECK (account_id = opengeni_private.current_account_id());
+CREATE POLICY account_isolation ON decision_card_settings
+  USING (account_id = opengeni_private.current_account_id())
+  WITH CHECK (account_id = opengeni_private.current_account_id());
 
 -- Queues an alert's push on the person's own phones, due when the alert is.
 CREATE FUNCTION opengeni_private.enqueue_decision_card_push_v1() RETURNS trigger
