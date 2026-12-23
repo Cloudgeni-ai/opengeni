@@ -4410,6 +4410,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
   });
   const deferredTables = [
     "scheduled_task_event_settings",
+    "scheduled_task_event_inbox",
     "event_deliveries",
     "inbound_events",
     "recording_transcript_versions",
@@ -4586,6 +4587,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     }
     expect(runtimePosture.RUNTIME_DEFINER_ROUTINES).toEqual([
       "list_due_event_trigger_tasks_v1(integer)",
+      "list_due_event_trigger_tasks_v2(integer)",
       "prune_event_intake_v1(integer, integer, integer)",
       "list_stalled_recording_work_v1(integer)",
       "list_due_mcp_event_subscriptions_v1(integer)",
@@ -4666,6 +4668,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "list_due_event_trigger_tasks_v2(integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
