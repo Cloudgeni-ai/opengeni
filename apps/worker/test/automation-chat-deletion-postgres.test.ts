@@ -5,10 +5,16 @@ import { createValidatedScheduledTask } from "@opengeni/core";
 import {
   bootstrapWorkspace,
   createDb,
+  createSession,
   createWorkspace,
   deleteSessionTreeIfQuiescent,
   deleteWorkspaceIfQuiescent,
+  getOrganizationPrivateSessionSettings,
   listScheduledTaskRuns,
+  transitionSessionVisibility,
+  updateOrganizationPrivateSessionSettings,
+  updateScheduledTask,
+  withSessionRlsActorContext,
 } from "@opengeni/db";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -69,8 +75,16 @@ async function fixture(
   const [personal] = await shared.admin<Array<{ id: string }>>`
     insert into workspaces (account_id, name) values (${grant.accountId}, 'Personal') returning id`;
   await shared.admin`insert into organization_memberships
-    (account_id, subject_id, status, personal_workspace_id)
-    values (${grant.accountId}, ${subjectId}, 'active', ${personal!.id})`;
+    (account_id, subject_id, status, personal_workspace_id, role)
+    values (${grant.accountId}, ${subjectId}, 'active', ${personal!.id}, 'owner')`;
+  return await automation(grant, runMode);
+}
+
+async function automation(
+  grant: AccessGrant,
+  runMode: "new_session_per_run" | "reusable_session" | "existing_session",
+  targetSessionId?: string,
+) {
   const task = await createValidatedScheduledTask({
     settings: settings(),
     db: app.db,
@@ -81,7 +95,8 @@ async function fixture(
       schedule: { type: "manual" },
       agentConfig: { prompt: "Check the deploys", resources: [], tools: [], metadata: {} },
       runMode,
-      overlapPolicy: runMode === "reusable_session" ? "buffer_one" : "allow_concurrent",
+      ...(targetSessionId ? { targetSessionId } : {}),
+      overlapPolicy: runMode === "new_session_per_run" ? "allow_concurrent" : "buffer_one",
     }),
   });
   return { grant, workspaceId: grant.workspaceId!, taskId: task.id };
@@ -138,15 +153,17 @@ function offlineRuntime(model: Model): OpenGeniRuntime {
   };
 }
 
-/** The worker takes the chat's next turn and answers. */
-async function work(ctx: Ctx, sessionId: string) {
+/** The worker takes the chat's next turn and answers, or the model fails for good. */
+async function work(ctx: Ctx, sessionId: string, failure?: Error) {
   return await createActivityTestHarness({
     settings: settings(),
     db: app.db,
     bus,
     runtime: offlineRuntime(
       new ScriptedModel([
-        { id: `answer-${crypto.randomUUID()}`, output: [assistantMessage("All good.")] },
+        failure
+          ? { error: failure }
+          : { id: `answer-${crypto.randomUUID()}`, output: [assistantMessage("All good.")] },
       ]),
     ),
   }).runAgentTurn({
@@ -200,7 +217,11 @@ test("a chat whose automation run has finished deletes, and the run stays as it 
   expect(await evidence(runId)).toEqual({ updates: 1, turns: 1 });
 
   expect(await remove(ctx, sessionId)).toEqual({ status: "deleted", deletedSessionCount: 1 });
-  expect(await runRow(runId)).toEqual({ ...before, session_id: null });
+  expect(await runRow(runId)).toEqual({
+    ...before,
+    session_id: null,
+    deleted_session_id: sessionId,
+  });
   expect(await evidence(runId)).toEqual({ updates: 0, turns: 0 });
   expect(await runs(ctx)).toMatchObject([
     { id: runId, status: "succeeded", sessionId: null, sessionDeleted: true },
@@ -310,4 +331,242 @@ test("a workspace with finished and open automation runs deletes as a whole", as
   ).toMatchObject({ status: "deleted" });
   expect(await runRow(finished.runId)).toBeUndefined();
   expect(await runRow(open.runId)).toBeUndefined();
+});
+
+test("a chat whose run failed or was skipped deletes too, and the run keeps why", async () => {
+  const ctx = await fixture();
+  const failed = await fire(ctx);
+  await work(ctx, failed.sessionId, Object.assign(new Error("Bad request"), { status: 400 }));
+  expect(await runRow(failed.runId)).toMatchObject({ status: "failed" });
+  // Paused before anything claimed the run: its update stays, and no turn exists.
+  const skipped = await fire(ctx);
+  await updateScheduledTask(app.db, ctx.workspaceId, ctx.taskId, { status: "paused" });
+  expect(await runRow(skipped.runId)).toMatchObject({
+    status: "skipped",
+    error: "scheduled_task_paused_before_claim",
+  });
+  for (const { runId, sessionId } of [failed, skipped]) {
+    expect((await evidence(runId)).updates).toBe(1);
+    const before = await runRow(runId);
+    await shared.admin`update sessions set status = 'idle' where id = ${sessionId}`;
+    expect((await remove(ctx, sessionId)).status).toBe("deleted");
+    expect(await runRow(runId)).toEqual({
+      ...before,
+      session_id: null,
+      deleted_session_id: sessionId,
+    });
+  }
+  // Each says its chat was deleted, whatever its status or error.
+  expect((await runs(ctx)).map((run) => run.sessionDeleted)).toEqual([true, true]);
+});
+
+test("a run that never had a chat doesn't say its chat was deleted", async () => {
+  const ctx = await fixture();
+  const { runId, sessionId } = await fire(ctx);
+  await work(ctx, sessionId);
+  const other = crypto.randomUUID();
+  await shared.admin.begin(async (sql) => {
+    await sql`set local session_replication_role = replica`;
+    await sql`insert into scheduled_task_runs
+        (id, account_id, workspace_id, task_id, status, trigger_type, action_kind)
+      select ${other}, account_id, workspace_id, task_id, 'succeeded', trigger_type, action_kind
+      from scheduled_task_runs where id = ${runId}`;
+  });
+  const run = (await runs(ctx)).find((candidate) => candidate.id === other);
+  expect(run).toMatchObject({ status: "succeeded", sessionId: null });
+  expect(run?.sessionDeleted).toBeUndefined();
+});
+
+test("deleting a chat takes only the receipt that bound runs to that chat", async () => {
+  const ctx = await fixture("reusable_session");
+  const first = await fire(ctx);
+  await work(ctx, first.sessionId);
+  // Another automation in the workspace, with a chat of its own.
+  const other = await automation(ctx.grant, "reusable_session");
+  const kept = await fire(other);
+  await work(other, kept.sessionId);
+  const receipts = async () =>
+    (
+      await shared.admin<Array<{ session_id: string }>>`
+        select session_id from scheduled_task_reusable_connection_materializations
+        where workspace_id = ${ctx.workspaceId}`
+    )
+      .map((row) => row.session_id)
+      .sort();
+  expect(await receipts()).toEqual([first.sessionId, kept.sessionId].sort());
+  expect((await remove(ctx, first.sessionId)).status).toBe("deleted");
+  expect(await receipts()).toEqual([kept.sessionId]);
+});
+
+test("another trigger can't delete a run's evidence as if its chat were deleted", async () => {
+  const ctx = await fixture();
+  const finished = await fire(ctx);
+  await work(ctx, finished.sessionId);
+  const open = await fire(ctx);
+  // As deep as a foreign key's delete, by an owner without row security.
+  const nested = async (run: { runId: string; sessionId: string }, chat: "kept" | "gone") =>
+    await refusal(
+      shared.admin.begin(async (sql) => {
+        await sql`select set_config('opengeni.session_variable_set_attachments_v1', '1', true)`;
+        await sql.unsafe("create temporary table nested_delete (run_id uuid) on commit drop");
+        await sql.unsafe(`create function pg_temp.nested_delete() returns trigger language plpgsql
+          as $$ begin
+            delete from session_system_updates where scheduled_task_run_id = new.run_id;
+            return null;
+          end $$`);
+        await sql.unsafe(`create trigger nested_delete after insert on nested_delete
+          for each row execute function pg_temp.nested_delete()`);
+        if (chat === "gone") {
+          await sql`set local session_replication_role = replica`;
+          await sql`delete from sessions where id = ${run.sessionId}`;
+          await sql`set local session_replication_role = origin`;
+        }
+        await sql`insert into nested_delete values (${run.runId})`;
+      }),
+    );
+  const refused = { code: "42501", message: "scheduled occurrence evidence cannot be deleted" };
+  expect(await nested(finished, "kept")).toMatchObject(refused);
+  expect(await nested(open, "gone")).toMatchObject(refused);
+  expect((await evidence(finished.runId)).updates).toBe(1);
+  expect((await evidence(open.runId)).updates).toBe(1);
+});
+
+test("an owner bound by row security can't hide the chat to delete a run's evidence", async () => {
+  const ctx = await fixture();
+  const open = await fire(ctx);
+  const attempt = shared.admin.begin(async (sql) => {
+    await sql`select 1 from workspace_inference_controls
+      where workspace_id = ${ctx.workspaceId} for update`;
+    await sql.unsafe(`set local role "${shared.ownerRole}"`);
+    await sql`select set_config('opengeni.session_variable_set_attachments_v1', '1', true),
+      set_config('opengeni.account_id', ${ctx.grant.accountId}, true),
+      set_config('opengeni.workspace_id', ${ctx.workspaceId}, true)`;
+    await sql.unsafe("create temporary table nested_delete (run_id uuid) on commit drop");
+    await sql.unsafe(`create function pg_temp.nested_delete() returns trigger language plpgsql
+      as $$ begin
+        delete from session_system_updates where scheduled_task_run_id = new.run_id;
+        if not found then raise exception 'the update was not found'; end if;
+        return null;
+      end $$`);
+    await sql.unsafe(`create trigger nested_delete after insert on nested_delete
+      for each row execute function pg_temp.nested_delete()`);
+    // Runs before the fence, and leaves it a scope where the chat can't be seen.
+    await sql.unsafe(`create function pg_temp.hide_chat() returns trigger language plpgsql
+      as $$ begin
+        perform set_config('opengeni.account_id', gen_random_uuid()::text, true);
+        return old;
+      end $$`);
+    await sql.unsafe(`create trigger a_hide_chat before delete on session_system_updates
+      for each row execute function pg_temp.hide_chat()`);
+    await sql`insert into nested_delete values (${open.runId})`;
+  });
+  expect(await refusal(attempt)).toMatchObject({
+    code: "42501",
+    message: "scheduled occurrence evidence cannot be deleted",
+  });
+  expect((await evidence(open.runId)).updates).toBe(1);
+});
+
+/** The automation's runs as one member of the workspace sees them. */
+async function runsAs(ctx: Ctx, subjectId: string) {
+  const seen = await withSessionRlsActorContext({ subjectId }, async () => await runs(ctx));
+  return seen.map((run) => run.id).sort();
+}
+
+/** Another member of the workspace and organization. */
+async function colleague(ctx: Ctx) {
+  const subjectId = `user:automation-chat-deletion:${crypto.randomUUID()}`;
+  const [personal] = await shared.admin<Array<{ id: string }>>`
+    insert into workspaces (account_id, name)
+    values (${ctx.grant.accountId}, 'Personal') returning id`;
+  await shared.admin`insert into organization_memberships
+    (account_id, subject_id, status, personal_workspace_id)
+    values (${ctx.grant.accountId}, ${subjectId}, 'active', ${personal!.id})`;
+  await shared.admin`insert into workspace_memberships
+    (account_id, workspace_id, subject_id, role)
+    values (${ctx.grant.accountId}, ${ctx.workspaceId}, ${subjectId}, 'member')`;
+  return subjectId;
+}
+
+async function makeOnlyMe(ctx: Ctx, sessionId: string) {
+  const actorSubjectId = ctx.grant.subjectId;
+  const setting = await getOrganizationPrivateSessionSettings(app.db, {
+    organizationId: ctx.grant.accountId,
+    actorSubjectId,
+  });
+  if (!setting.enabled)
+    await updateOrganizationPrivateSessionSettings(app.db, {
+      organizationId: ctx.grant.accountId,
+      actorSubjectId,
+      enabled: true,
+      expectedVersion: setting.version,
+      operationId: crypto.randomUUID(),
+    });
+  const [session] = await shared.admin<Array<{ authority_epoch: number }>>`
+    select authority_epoch from sessions where id = ${sessionId}`;
+  await transitionSessionVisibility(app.db, {
+    workspaceId: ctx.workspaceId,
+    sessionId,
+    actorSubjectId,
+    targetVisibility: "user_private",
+    expectedAuthorityEpoch: session!.authority_epoch,
+    operationKey: crypto.randomUUID(),
+  });
+}
+
+test("a run of a chat made Only me stays hidden from others when the chat is deleted", async () => {
+  const { grant } = await fixture();
+  // An automation that continues its owner's own chat, which was shared at first.
+  const chat = async () =>
+    await createSession(app.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId!,
+      visibility: "workspace_shared",
+      createdBy: { kind: "subject", subjectId: grant.subjectId },
+      subjectId: grant.subjectId,
+      initialMessage: "",
+      resources: [],
+      tools: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+  const madePrivate = await automation(grant, "existing_session", (await chat()).id);
+  const stillShared = await automation(grant, "existing_session", (await chat()).id);
+  const other = await colleague(madePrivate);
+  const hidden = await fire(madePrivate);
+  await work(madePrivate, hidden.sessionId);
+  const open = await fire(stillShared);
+  await work(stillShared, open.sessionId);
+  expect(await runsAs(madePrivate, other)).toEqual([hidden.runId]);
+  expect(await runsAs(stillShared, other)).toEqual([open.runId]);
+
+  await makeOnlyMe(madePrivate, hidden.sessionId);
+  expect(await runsAs(madePrivate, other)).toEqual([]);
+  for (const { sessionId } of [hidden, open])
+    expect((await remove(madePrivate, sessionId)).status).toBe("deleted");
+  // The colleague sees what they saw before; the owner and the system see both.
+  expect(await runsAs(madePrivate, other)).toEqual([]);
+  expect(await runsAs(stillShared, other)).toEqual([open.runId]);
+  for (const ctx of [madePrivate, stillShared]) {
+    expect(await runsAs(ctx, grant.subjectId)).toHaveLength(1);
+    expect(await runs(ctx)).toHaveLength(1);
+  }
+});
+
+test("only the deletion of its chat sets which chat a run lost", async () => {
+  const ctx = await fixture();
+  const { runId, sessionId } = await fire(ctx);
+  await work(ctx, sessionId);
+  const set = (value: string | null) =>
+    refusal(
+      shared.admin`update scheduled_task_runs set deleted_session_id = ${value} where id = ${runId}`,
+    );
+  expect(await set(sessionId)).toMatchObject({ code: "42501" });
+  expect((await remove(ctx, sessionId)).status).toBe("deleted");
+  expect(await set(null)).toMatchObject({ code: "42501" });
+  expect(await set(crypto.randomUUID())).toMatchObject({ code: "42501" });
+  expect(await runRow(runId)).toMatchObject({ deleted_session_id: sessionId });
 });

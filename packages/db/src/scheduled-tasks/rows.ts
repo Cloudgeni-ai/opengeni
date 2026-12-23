@@ -69,25 +69,6 @@ function scheduledTaskRunDegradedAccounts(
   return parsed.success && parsed.data.length > 0 ? { degradedAccounts: parsed.data } : {};
 }
 
-/**
- * A run only its chat could settle no longer has one: the chat was deleted
- * (1994 clears `session_id`). A turn settles its run as `succeeded` or as
- * `scheduled_turn_*`, an update that never became a turn as
- * `scheduled_update_*`. Runs refused before they had a chat end otherwise.
- */
-function scheduledTaskRunSessionDeleted(
-  row: Pick<
-    typeof schema.scheduledTaskRuns.$inferSelect,
-    "actionKind" | "sessionId" | "status" | "error"
-  >,
-): boolean {
-  return (
-    row.actionKind === "agent_turn" &&
-    row.sessionId === null &&
-    (row.status === "succeeded" || /^scheduled_(?:turn|update)_/u.test(row.error ?? ""))
-  );
-}
-
 export function mapScheduledTaskRun(
   row: typeof schema.scheduledTaskRuns.$inferSelect,
 ): ScheduledTaskRun {
@@ -103,7 +84,7 @@ export function mapScheduledTaskRun(
     scheduledAt: row.scheduledAt ? row.scheduledAt.toISOString() : null,
     firedAt: row.firedAt.toISOString(),
     sessionId: row.sessionId,
-    ...(scheduledTaskRunSessionDeleted(row) ? { sessionDeleted: true as const } : {}),
+    ...(row.deletedSessionId !== null ? { sessionDeleted: true as const } : {}),
     triggerEventId: row.triggerEventId,
     actionKind: row.actionKind as ScheduledTaskActionKind,
     knowledgeSyncRunId: row.knowledgeSyncRunId,

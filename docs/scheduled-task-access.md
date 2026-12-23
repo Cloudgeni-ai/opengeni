@@ -784,6 +784,8 @@ A chat a run worked in can be deleted once every run in it has finished; its
 updates and turns go with it. The runs stay in the automation's history with
 their status, error and times. They come back with `sessionId: null` and
 `sessionDeleted: true`, which the run lists show as "Its chat was deleted".
+Whoever couldn't open the chat still doesn't see its runs: a run keeps the
+audience its chat had when it was deleted.
 While a run is still queued or dispatched, deleting its chat answers 409
 (`session_delete_unfinished_automation_run`). An update or a turn of a run is
 never deleted on its own.

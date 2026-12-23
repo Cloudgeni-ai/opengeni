@@ -9,13 +9,15 @@
 --    delete triggers, refused every delete of such a row while its workspace
 --    exists. Deleting the chat cascades to both, so it failed with 42501.
 --
---    It now lets a row go with its chat: the delete comes from a foreign key
---    (trigger depth 2 or more), the chat no longer exists, and the run has
---    finished (succeeded, failed or skipped, which are final). A direct delete
---    of an update or a turn enters at depth 1 and is refused as before. The
---    depth is tested, not only the missing chat, because an owner bound by row
---    security sees no chats outside a tenant's scope. A chat whose run is still
---    queued or dispatched is refused here and by the run fence (1994).
+--    It now lets a row go with its chat: the delete comes from a foreign key,
+--    the chat no longer exists, and the run has finished (succeeded, failed or
+--    skipped, which are final). A foreign key's delete enters at trigger depth
+--    2 or more, and PostgreSQL runs it without row security on the owner's own
+--    tables. Both are tested: a direct delete enters at depth 1, and one made
+--    by another trigger still has row security, under which an owner bound by
+--    it could miss a chat that exists. Both are refused as before. A chat
+--    whose run is still queued or dispatched is refused here and by the run
+--    fence (1994).
 --
 -- 2. The receipt of an automation that keeps using one chat
 --    (scheduled_task_reusable_connection_materializations). Its foreign key to
@@ -27,15 +29,36 @@
 --    at the same time. This takes no lock on sessions, which a second foreign
 --    key with ON DELETE CASCADE would.
 --
--- The run itself stays, with its status, error and times. Signatures, owners,
--- privileges, search_path, triggers and the owner check 1968 put first stay.
+-- The run itself stays, with its status, error and times. It must also stay
+-- hidden from whoever could not open the chat. session_visibility_isolation
+-- shows a run without a chat to the whole workspace, so deleting an Only me
+-- chat would have shown its runs to everyone:
 --
--- Rolling: the previous release deletes chats through the same statement and
--- gains the same behaviour. Rerunning changes nothing.
+-- 3. The run fence records which chat a run lost, in the new column
+--    scheduled_task_runs.deleted_session_id, and lets no other update change
+--    it. The policy shows such a run only to those who can see that
+--    chat's deletion record (deleted_sessions, 1871), which keeps the audience
+--    the chat had when it was deleted, whether it was private from the start
+--    or made private later. A run whose chat left no record is hidden. The
+--    system's own reads, which name no person, see these runs as before, so a
+--    one-time schedule still counts as used. A run that never had a chat is
+--    visible as before, and a run with a chat takes the same path as before.
 --
--- Rollback: a new migration that removes the two additions. Chats deleted in
+-- Signatures, owners, privileges, search_path, triggers and the owner check
+-- 1968 put first stay.
+--
+-- Locks: ACCESS EXCLUSIVE on scheduled_task_runs alone, for a nullable column
+-- without a default and a policy change; no row is read or written.
+--
+-- Rolling: the previous release deletes chats through the same statement,
+-- writes the same deletion record, and gains the same behaviour. Its queries
+-- name their columns. Rerunning changes nothing.
+--
+-- Rollback: a new migration that removes the additions. Chats deleted in
 -- between stay deleted.
-SET LOCAL lock_timeout = '5s';
+ALTER TABLE scheduled_task_runs ADD COLUMN IF NOT EXISTS deleted_session_id uuid;
+COMMENT ON COLUMN scheduled_task_runs.deleted_session_id IS
+  'The chat this run worked in, once that chat was deleted. Its deleted_sessions record decides who may see the run.';
 
 DO $migration$
 DECLARE
@@ -62,6 +85,7 @@ BEGIN
   IF OLD.scheduled_task_run_id IS NOT NULL
     AND (
       pg_catalog.pg_trigger_depth() < 2
+      OR pg_catalog.row_security_active('sessions'::regclass)
       OR EXISTS (
         SELECT 1 FROM sessions session_value WHERE session_value.id = OLD.session_id
       )
@@ -87,6 +111,8 @@ DECLARE
       THEN
         RETURN NEW;
 $old$;
+  identity_anchor constant text := $old$      IF NEW.id IS DISTINCT FROM OLD.id
+$old$;
 BEGIN
   definition := pg_catalog.pg_get_functiondef(pg_catalog.format(
     '%I.fence_scheduled_task_run_connection_session_identity()',
@@ -106,8 +132,65 @@ BEGIN
         -- 2173: a deleted chat takes the receipt that bound later runs to it.
         DELETE FROM scheduled_task_reusable_connection_materializations receipt
         WHERE receipt.run_id = OLD.id AND receipt.session_id = OLD.session_id;
+        NEW.deleted_session_id := OLD.session_id;
         RETURN NEW;
+$new$);
+  IF pg_catalog.array_length(pg_catalog.string_to_array(definition, identity_anchor), 1)
+    IS DISTINCT FROM 2
+  THEN
+    RAISE EXCEPTION 'deleted chat evidence migration: run fence definition drift'
+      USING ERRCODE = '55000';
+  END IF;
+  definition := pg_catalog.replace(definition, identity_anchor, $new$      IF NEW.id IS DISTINCT FROM OLD.id
+        OR NEW.deleted_session_id IS DISTINCT FROM OLD.deleted_session_id
 $new$);
   EXECUTE definition;
 END
 $migration$;
+
+DO $migration$
+DECLARE
+  anchor constant text := '(session_id IS NULL)';
+  clause constant text := '((session_id IS NULL) AND ((deleted_session_id IS NULL)'
+    || ' OR (NULLIF(current_setting(''opengeni.subject_id''::text, true), ''''::text) IS NULL)'
+    || ' OR (EXISTS ('
+    || ' SELECT 1 FROM deleted_sessions deleted_row'
+    || ' WHERE deleted_row.account_id = scheduled_task_runs.account_id'
+    || ' AND deleted_row.workspace_id = scheduled_task_runs.workspace_id'
+    || ' AND deleted_row.session_id = scheduled_task_runs.deleted_session_id))))';
+  policy record;
+BEGIN
+  SELECT pg_catalog.pg_get_expr(pol.polqual, pol.polrelid) AS qual,
+    pg_catalog.pg_get_expr(pol.polwithcheck, pol.polrelid) AS with_check
+  INTO STRICT policy
+  FROM pg_catalog.pg_policy pol
+  WHERE pol.polrelid = 'scheduled_task_runs'::regclass
+    AND pol.polname = 'session_visibility_isolation';
+  IF pg_catalog.strpos(policy.qual || policy.with_check, 'deleted_session_id') > 0 THEN
+    RETURN;
+  END IF;
+  EXECUTE pg_catalog.format(
+    'ALTER POLICY session_visibility_isolation ON scheduled_task_runs USING (%s) WITH CHECK (%s)',
+    pg_catalog.replace(policy.qual, anchor, clause),
+    pg_catalog.replace(policy.with_check, anchor, clause));
+END
+$migration$;
+
+-- A policy this did not reach, because it reads differently on this install,
+-- would show the runs of deleted Only me chats without anyone noticing.
+DO $verify$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_policy pol
+    WHERE pol.polrelid = 'scheduled_task_runs'::regclass
+      AND pol.polname = 'session_visibility_isolation'
+      AND pg_catalog.strpos(
+        pg_catalog.pg_get_expr(pol.polqual, pol.polrelid), 'deleted_session_id') > 0
+      AND pg_catalog.strpos(
+        pg_catalog.pg_get_expr(pol.polwithcheck, pol.polrelid), 'deleted_session_id') > 0
+  ) THEN
+    RAISE EXCEPTION 'deleted chat evidence migration: run visibility policy drift'
+      USING ERRCODE = '55000';
+  END IF;
+END
+$verify$;
