@@ -3213,8 +3213,11 @@ describe("a box restarted because its agent stopped answering", () => {
         try {
           await machine.restartMachine();
           return "restarted";
-        } catch {
-          return "restart_failed";
+        } catch (refused) {
+          // What the worker reports as a move: `409 busy`, whatever its words.
+          expect(refused).toBeInstanceOf(ComputeControlError);
+          expect((refused as ComputeControlError).kind).toBe("busy");
+          return "being_moved";
         }
       },
       { failRestarts: "busy" },
@@ -3222,7 +3225,7 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(control.restarts).toBe(1);
     expect(plane.released).toEqual([]);
     expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
-      "restart_failed",
+      "being_moved",
     );
     // Its agent answers again on the same connection.
     plane.heldInstances.clear();

@@ -738,10 +738,10 @@ export async function recoverUnresponsiveComputeAgent(
   try {
     await machine.restartMachine();
   } catch (restartError) {
-    // Refused as busy (`409 busy`): the box is being moved or saved, for up
-    // to ten minutes when its host is emptied, or waits between hosts. It is
-    // not broken and nothing was restarted, so the turn keeps its restart.
-    const hostBusy = isComputeHostBusy(restartError);
+    // Refused as busy (`409 busy`): the box is being moved, for up to ten
+    // minutes when its host is emptied, or waits between hosts. It is not
+    // broken and nothing was restarted, so the turn keeps its restart.
+    const beingMoved = isRestartRefusedAsBusy(restartError);
     await recovery
       .publish([
         {
@@ -749,12 +749,12 @@ export async function recoverUnresponsiveComputeAgent(
           payload: {
             name,
             error: errorText(restartError),
-            ...(hostBusy ? { refused: true } : {}),
+            ...(beingMoved ? { refused: true } : {}),
           },
         },
       ])
       .catch(() => undefined);
-    if (hostBusy) return "host_busy";
+    if (beingMoved) return "being_moved";
     // The control service could not carry it out for now (`503 unavailable`):
     // most often the box's host is restarting its own agent while the box
     // runs on. A 503 does not prove nothing was restarted, so the words say
@@ -773,9 +773,9 @@ function isComputeHostUnavailable(error: unknown): boolean {
   return error instanceof ComputeControlError && error.kind === "unavailable";
 }
 
-/** A compute control refusal of `409 busy`: the box's host is busy moving or
- * saving it, or it is between hosts, so nothing was done. */
-function isComputeHostBusy(error: unknown): boolean {
+/** A compute control refusal of a restart as `409 busy`: the box's host is
+ * handing it off, or it is between hosts, so nothing was restarted. */
+function isRestartRefusedAsBusy(error: unknown): boolean {
   return error instanceof ComputeControlError && error.kind === "busy";
 }
 

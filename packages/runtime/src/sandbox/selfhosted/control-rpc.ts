@@ -520,6 +520,9 @@ export const AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY = "_agent_unresponsive_recov
  *  - `answering`: its agent answered again before a restart, so none was made;
  *  - `host_busy`: its host is busy with it, as handing it off to another host,
  *    and refuses to wake it for a short while, so no restart was made;
+ *  - `being_moved`: a restart was asked for and refused as busy (`409 busy`):
+ *    the machine is being handed off to another host, or is stored between
+ *    hosts, so nothing was restarted and its next wake brings it back;
  *  - `host_unavailable`: a restart was asked for, but the control service
  *    answered that it cannot carry it out now (`503 unavailable`: the box's
  *    host restarting its own agent, unreachable, or not answering once asked),
@@ -532,6 +535,7 @@ export type UnresponsiveAgentRecovery =
   | "restart_unavailable"
   | "answering"
   | "host_busy"
+  | "being_moved"
   | "host_unavailable";
 
 /** The reserved `detail` key the transport sets to "1" when a no-responder fault

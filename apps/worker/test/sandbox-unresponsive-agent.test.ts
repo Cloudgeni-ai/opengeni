@@ -181,25 +181,38 @@ describe("a compute box whose agent stopped answering a command", () => {
     );
   });
 
-  test("a restart refused as busy is reported as a move, and leaves the turn its restart", async () => {
-    const refused = new ComputeControlError({
-      kind: "busy",
-      status: 409,
-      message: "busy: this sandbox is being handed off to another host; try again soon",
+  // The compute service refuses a restart the same way while the box's host
+  // hands it off and once it is stored between hosts, where a restart would
+  // end the programs its next wake brings back.
+  for (const [when, why] of [
+    ["is handed off", "this sandbox is being handed off to another host; try again soon"],
+    [
+      "waits between hosts",
+      "it is between hosts, stored with its running programs, which a restart would end; wake it instead",
+    ],
+  ] as const) {
+    test(`a restart refused while the box ${when} is reported as a move, and leaves the turn its restart`, async () => {
+      const refused = new ComputeControlError({
+        kind: "busy",
+        status: 409,
+        message: `busy: ${why}`,
+      });
+      const { machine, recovery, events, restarts } = turn({ restartFails: refused });
+      expect(await recoverUnresponsiveComputeAgent(machine, recovery)).toBe("being_moved");
+      expect(events.at(-1)).toEqual({
+        type: "sandbox.operation.failed",
+        payload: {
+          name: "sandbox.process_start_restart",
+          error: refused.message,
+          refused: true,
+        },
+      });
+      expect(events.some((event) => event.type === "sandbox.operation.completed")).toBe(false);
+      // The next command is not told that the box was already restarted.
+      expect(await recoverUnresponsiveComputeAgent(machine, recovery)).toBe("being_moved");
+      expect(restarts()).toBe(2);
     });
-    const { machine, recovery, events, restarts } = turn({ restartFails: refused });
-    expect(await recoverUnresponsiveComputeAgent(machine, recovery)).toBe("host_busy");
-    expect(events.at(-1)).toEqual({
-      type: "sandbox.operation.failed",
-      payload: {
-        name: "sandbox.process_start_restart",
-        error: refused.message,
-        refused: true,
-      },
-    });
-    expect(await recoverUnresponsiveComputeAgent(machine, recovery)).toBe("host_busy");
-    expect(restarts()).toBe(2);
-  });
+  }
 
   test("a restart that cannot be recorded is not made, and says so", async () => {
     const { machine, recovery, restarts } = turn({ publishFails: true });

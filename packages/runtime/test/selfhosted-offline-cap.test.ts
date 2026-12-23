@@ -262,6 +262,19 @@ describe("the words a command whose workspace machine stopped answering gets", (
     expect(text).toContain("wait a couple of minutes, then re-run the command");
   });
 
+  test("being moved to another host", () => {
+    for (const neverSent of [true, false]) {
+      const text = renderSelfhostedFault(unresponsive("being_moved", neverSent));
+      expect(text).toContain("is being moved to another host and comes back by itself");
+      expect(text).toContain("It is not broken, and it was not restarted.");
+      expect(text).toContain("wait a few minutes, then re-run the command");
+      // It is the same machine after the move: nothing to give up on.
+      expect(text).not.toContain("new chat");
+      expect(text).not.toContain("tell the person");
+      expect(text).not.toContain("fail");
+    }
+  });
+
   test("restart failed", () => {
     expect(renderSelfhostedFault(unresponsive("restart_failed", true))).toContain(
       "restarting it failed",

@@ -78,10 +78,10 @@ export const SANDBOX_PROCESS_START_RESTART_OPERATION = "sandbox.process_start_re
  * How many times this turn already restarted its sandbox because it could not
  * start programs, since the person last asked to retry it: restarts begun
  * (recorded before the restart call, so a crash still counts) and restarts
- * that completed. One its host refused as busy (`refused` on its failure)
- * restarted nothing and does not count. The worker begins at most one per turn, so a box that stays
- * broken fails the turn instead of restarting in a loop; a human Retry is a
- * new request and may restart again.
+ * that completed. One refused because the sandbox is being moved (`refused`
+ * on its failure) restarted nothing and does not count. The worker begins at
+ * most one per turn, so a box that stays broken fails the turn instead of
+ * restarting in a loop; a human Retry is a new request and may restart again.
  */
 export async function countSessionTurnSandboxProcessStartRestarts(
   db: Database,
