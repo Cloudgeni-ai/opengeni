@@ -490,15 +490,7 @@ const KNOWN_BREAKS: Readonly<Record<string, string>> = {};
  * They are not open bugs. An entry here is a design decision: add one only
  * with that decision recorded, and remove it when the design changes.
  */
-const ACCEPTED_CHANGES: Readonly<Record<string, string>> = {
-  // Background-command tools and their sentence follow whether this turn has
-  // compute (#3516), so attaching or detaching a machine changes both.
-  "a Connected Machine is attached": "background-command tools follow compute",
-  "the Connected Machine is detached": "background-command tools follow compute",
-  // request_human_input follows the workspace setting at each turn. Its
-  // system-prompt clause stays as the epoch sent it; the tool itself does not.
-  "the workspace turns off agent questions": "request_human_input follows the setting",
-};
+const ACCEPTED_CHANGES: Readonly<Record<string, string>> = {};
 
 /** How a case is expected to end: passing, a known break or an accepted change. */
 function expectedBreak(...names: string[]): string | undefined {
@@ -689,6 +681,50 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("a tool that goes and comes back, also reworded, never changes the tool list before the next epoch", async () => {
+      const QUESTION_TOOL = "request_human_input";
+      const EARLIER = "Ask the person. (an earlier release's text)";
+      const epochs = new Map<string, SessionPromptEpoch>();
+      const chat = prefixChat(wire, { epochs });
+      const off = { ...INITIAL_STATE, humanInputEnabled: false };
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const rendered = sentTool(chat.requests.at(-1)!, QUESTION_TOOL)!;
+      expect(rendered).toBeDefined();
+      // The chat's epoch was stored by a release that worded the tool otherwise,
+      // so this release's text for it is changed text.
+      for (const [key, epoch] of epochs) {
+        const tools = (JSON.parse(epoch.tools) as PromptEpochTool[]).map((tool) =>
+          tool.name === QUESTION_TOOL ? { ...tool, description: EARLIER } : tool,
+        );
+        epochs.set(key, { ...epoch, tools: JSON.stringify(tools) });
+      }
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const first = chat.requests.length - 1;
+      expect(sentTool(chat.requests[first]!, QUESTION_TOOL)).toContain(EARLIER);
+      await chat.turn(off, MESSAGE); // gone
+      await chat.turn(off, MESSAGE); // still gone
+      await chat.turn(INITIAL_STATE, MESSAGE); // back, with this release's text
+      await chat.turn(off, MESSAGE); // gone again
+      for (let index = first + 1; index < chat.requests.length; index++) {
+        expect(prefixBreaks(chat.requests[index - 1]!, chat.requests[index]!)).toEqual([]);
+      }
+      const kept = chat.requests.at(-1)!.prefix.tools;
+
+      // Another model starts its own epoch, which never held the tool; the
+      // first model's epoch still does when the chat switches back.
+      await chat.turn({ ...off, model: 1 }, MESSAGE);
+      expect(sentTool(chat.requests.at(-1)!, QUESTION_TOOL)).toBeUndefined();
+      await chat.turn(off, MESSAGE);
+      expect(chat.requests.at(-1)!.prefix.tools).toEqual(kept);
+
+      // Compaction starts the next epoch: the tool leaves the list, and comes
+      // back with this release's text.
+      chat.compact();
+      await chat.turn(off, MESSAGE);
+      expect(sentTool(chat.requests.at(-1)!, QUESTION_TOOL)).toBeUndefined();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(sentTool(chat.requests.at(-1)!, QUESTION_TOOL)).toBe(rendered);
+    }, 60_000);
     test("recorded calls: the notice is one new item once per chat, and the recording tools are never listed", async () => {
       const chat = prefixChat(wire);
       const noticeMarker = "[Opengeni recordings]";

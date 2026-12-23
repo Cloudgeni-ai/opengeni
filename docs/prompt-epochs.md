@@ -34,7 +34,7 @@ history generation and model:
 | `model_key` | `promptEpochModelKey`: provider, upstream model and wire API. |
 | `instructions` | The exact system instructions the epoch sends (null: none). |
 | `anthropic_system_split` | Claude Messages only: where the first instruction block ends, in UTF-16 code units of `instructions` (including any SDK preamble). Zero fixes one block. Null means the epoch predates this field or uses another wire. |
-| `tools` | JSON of the epoch's tools: type and name, and for function tools the description and parameters. It grows during the epoch: a request that sends a tool fresh (new since the epoch, or with parameters of a new shape) adds it (`extendSessionPromptEpochTools`), so later requests keep the bytes it sent. Text already in the list never changes otherwise. |
+| `tools` | JSON of the epoch's tools: type and name, and for function tools the description, the parameters and the other fields a provider request carries (`settings`, such as `strict`; absent on epochs stored before they were recorded, and filled in by the next request that has the tool). It grows during the epoch: a request that sends a tool fresh (new since the epoch, or with parameters of a new shape) adds it (`extendSessionPromptEpochTools`), so later requests keep the bytes it sent. Text already in the list never changes otherwise, and a tool never leaves it. |
 | `session_instructions` | The session's own instructions the epoch's system prompt carries. |
 | `history_projection_revision` | How the epoch projects stored history (see below). |
 | `skill_versions` | JSON of Skill id to the content version the live history last told the model about. The notices are history items every model of the live history reads, so all epochs of a generation hold the same versions, and a model switch's new epoch takes them over. The one column that advances during an epoch: bookkeeping, never prompt bytes. |
@@ -86,17 +86,43 @@ extends exactly what ordinary requests sent:
   session's tool list;
 - a tool whose parameters changed shape is sent as rendered, because its
   calls must match the tool that runs them. Tools new since the epoch follow
-  in rendered order, and tools that are gone are not sent.
+  in rendered order;
+- a function tool of the epoch that the request no longer has is still sent,
+  byte for byte and in its place (see below).
 
 A request that sends a tool fresh (new, or reshaped) then adds it to the
 stored epoch: a new tool after the epoch's tools in the order it was sent, a
 reshaped tool in place. The grown list sends that request exactly as before;
 it only keeps a later release from rewording, or a later addition from
-reordering, what that request sent. A tool that leaves and returns takes its
-old place.
+reordering, what that request sent.
+
+### Tools the chat no longer has
+
+A tool can leave in the middle of a chat: its server stops answering or no
+longer lists it, a connector is disconnected, a machine is detached, a setting
+is turned off. Taking it out of the request would rewrite the start of the
+prefix and send the whole conversation to the cache again, once when it leaves
+and once when it returns. The request therefore keeps sending it until the next
+epoch, and so do a retry, a restart and a switch back to the same model.
+
+A kept tool is text only. The run binds tools from the current turn's
+authorized catalog alone, so nothing stands behind the kept name: a call to it
+reaches no server and no earlier connection, also when access was removed, and
+returns "`<tool>` is not available in this chat right now, so nothing was run.
+Continue without it or use another tool." (`unavailableToolResult`). It counts
+as a failed call for the failure guard. When the tool returns, the same bytes
+simply have a tool behind them again. If it returns reworded, the epoch's text
+stays; only a tool that returns with parameters of another shape is sent as
+rendered, in its place, because its calls must match it.
+
+Not kept: hosted tools, which the provider itself would run; a tool whose name
+a current tool has; a tool of an epoch that never recorded its settings; and
+any of them when the request would pass 128 tools
+(`PROMPT_EPOCH_MAX_TOOLS_WITH_KEPT`), the most OpenAI accepts. Kept tools never
+add text the epoch has not sent before.
 
 Only text and order come from the epoch, and parameters the current ones
-only widen. Which tools exist and what they accept is always the current
+only widen. Which tools can run and what they accept is always the current
 turn's.
 
 ## Every input of the system prompt and tool list
@@ -113,7 +139,7 @@ turn's.
 | Repository Skill index, workspace governance (including learning settings), personal instructions, filesystem layout | Appended items, unchanged. |
 | Goals, time, attachments, turn notices | Turn input and update items, never in the system prompt. Unchanged. |
 | Tool descriptions and parameter annotations | Frozen in the epoch while the tool keeps its parameter shape or only widens it, including tools added during the epoch, from the first request that sent them. |
-| Tool set and parameter shapes | Sent as the turn has them: the one remaining change inside an epoch. Earlier tools keep their bytes and positions, new tools follow them in the order first sent, and a reshaped tool keeps its place with its new text frozen from then on. A tool whose parameters only widen (an added enum value, a looser bound) is not reshaped: it keeps the epoch's text and parameters until the next epoch. |
+| Tool set and parameter shapes | New tools and new shapes are sent as the turn has them: the one remaining change inside an epoch. A function tool the turn no longer has stays in the list and its calls are refused. Earlier tools keep their bytes and positions, new tools follow them in the order first sent, and a reshaped tool keeps its place with its new text frozen from then on. A tool whose parameters only widen (an added enum value, a looser bound) is not reshaped: it keeps the epoch's text and parameters until the next epoch. |
 | History projection | The epoch records its revision; see below. |
 
 When a chat's first repository arrives mid-chat, `repository_skill_read` is
