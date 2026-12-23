@@ -15,10 +15,10 @@ import { upsertProviderVaultItems } from "./helpers/workspace-rows";
 // Migration 2133: a connected vault's fields keep their names per provider
 // field id, so a saved reference never moves to another field of the item.
 // The first sync after the migration keeps every name the previous routine
-// stored. 2163 has the current routine, so it is applied along with 2133.
+// stored. 2181 has the current routine, so it is applied along with 2133.
 
 const MIGRATION = "2133_provider_vault_field_names_follow_fields.sql";
-const CURRENT = "2163_provider_vault_titles_own_number.sql";
+const CURRENT = "2181_provider_vault_titles_own_number.sql";
 
 setDefaultTimeout(180_000);
 

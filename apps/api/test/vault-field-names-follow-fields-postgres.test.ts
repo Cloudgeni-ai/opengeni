@@ -243,7 +243,7 @@ test("a saved field reference keeps its field when same-named fields are reorder
   expect(await read("Door/password")).toBe("value-of-v");
 
   // A title's own number is part of it: a reference written from the title
-  // shown in the provider reads the field that has it (migration 2163).
+  // shown in the provider reads the field that has it (migration 2181).
   await fieldsAre([named("t", "Tax (2022)")]);
   await fieldsAre([named("u", "Tax (2022)"), named("t", "Tax (2023)")]);
   expect(await read("Door/Tax (2022)")).toBe("value-of-u");

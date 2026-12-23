@@ -18,10 +18,10 @@ import { provisionRoles } from "../src/provision-roles";
 import type { VaultDbContext } from "../src/vaults";
 import { upsertProviderVaultItems } from "./helpers/workspace-rows";
 
-// Migration 2163 corrects names that 2133 kept although a title's own number
+// Migration 2181 corrects names that 2133 kept although a title's own number
 // had changed. The routine's rules are tested in the 2133 file.
 
-const MIGRATION = "2163_provider_vault_titles_own_number.sql";
+const MIGRATION = "2181_provider_vault_titles_own_number.sql";
 const shipped = new URL("../drizzle/", import.meta.url).pathname;
 
 setDefaultTimeout(180_000);
