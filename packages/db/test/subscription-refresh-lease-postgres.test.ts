@@ -111,7 +111,7 @@ function heldRefresh(client: DbClient, state: Fixture, name: string) {
         await answer.promise;
         return name;
       },
-      record: (settle, stored) => settle.persist(rotated(stored)),
+      record: (settle, answered) => settle.persist(rotated(answered)),
     },
   );
   void result.catch(claimed.reject);

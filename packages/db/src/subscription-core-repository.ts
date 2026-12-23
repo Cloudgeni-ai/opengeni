@@ -17,7 +17,6 @@ import {
   subscriptionCoreProvider,
   subscriptionCoreProviderIds,
 } from "./subscription-core-providers";
-import { subscriptionCoreConnectionKind } from "./subscription-core/provider";
 import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
 
 /**
