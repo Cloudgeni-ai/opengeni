@@ -53,6 +53,7 @@ import {
   releaseClaimedConnectedCommandOutput,
 } from "../src/activities/sandbox-lease/connected-outputs";
 import {
+  CONNECTED_COMMAND_LOSS_REASONS,
   CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS,
   reconcileConnectedMachineBackgroundCommands as reconcile,
 } from "../src/activities/sandbox-lease/connected-commands";
@@ -1108,6 +1109,73 @@ test("a command abandoned when its compute sandbox's VM restarted settles throug
   // Nothing was sent: no message woke the sandbox for it.
   expect(rpc.requests()).toBe(0);
   await parkSession(fixture.session.id);
+});
+
+test("commands lost to a replaced, stopped or revoked connection are counted under that reason", async () => {
+  const cases = [
+    ["op_connection_replaced", { connection_instance_id: "fresh" }],
+    [
+      "op_connection_stopped",
+      {
+        connection_instance_id: null,
+        connection_lease_expires_at: null,
+        went_offline_reason: "GOING_OFFLINE_REASON_USER_STOP",
+      },
+    ],
+    ["op_enrollment_revoked", { status: "revoked" }],
+  ] as const;
+  for (const [reason, change] of cases) {
+    const sessionId = await seed(1);
+    await shared.admin`update enrollments set ${shared.admin(change)}
+      where id=(select enrollment_id from session_background_commands where session_id=${sessionId})`;
+    const lost: unknown[] = [];
+    const counting = {
+      ...observability,
+      incrementCounter: (counter: { name: string; labels: unknown }) => {
+        if (counter.name === "opengeni_connected_background_command_lost_total") {
+          lost.push(counter.labels);
+        }
+      },
+    } as unknown as typeof observability;
+    await reconcile(client.db, settings, counting, bus, noRunnerRpc());
+    const [row] =
+      await shared.admin`select state,settlement_reason from session_background_commands where session_id=${sessionId}`;
+    expect(row).toEqual({ state: "lost", settlement_reason: reason });
+    expect(lost).toEqual([{ reason }]);
+  }
+});
+
+test("a loss reason the counter does not know is counted as other", async () => {
+  const sessionId = await seed(1);
+  await shared.admin`update session_background_commands set reconcile_proof_outcome='lost',
+    reconcile_proof_reason='op_future_reason',reconcile_proof_observed_at=now() where session_id=${sessionId}`;
+  const lost: unknown[] = [];
+  const counting = {
+    ...observability,
+    incrementCounter: (counter: { name: string; labels: unknown }) => {
+      if (counter.name === "opengeni_connected_background_command_lost_total") {
+        lost.push(counter.labels);
+      }
+    },
+  } as unknown as typeof observability;
+  await reconcile(client.db, settings, counting, bus, noRunnerRpc());
+  expect(lost).toEqual([{ reason: "other" }]);
+});
+
+test("every loss reason the database records when it claims commands is counted by name", async () => {
+  // The migrated function, so a later migration that adds a reason fails here
+  // until the reason is added to CONNECTED_COMMAND_LOSS_REASONS. Every `op_`
+  // literal is read, wherever the function sets it.
+  const overloads = await shared.admin<
+    { definition: string }[]
+  >`select pg_get_functiondef(p.oid) as definition
+    from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+    where n.nspname='opengeni_private' and p.proname='claim_connected_machine_background_commands'`;
+  const reasons = overloads.flatMap(({ definition }) =>
+    [...definition.matchAll(/'(op_[a-z0-9_]+)'/g)].map((literal) => literal[1]!),
+  );
+  expect(reasons.length).toBeGreaterThan(0);
+  for (const reason of reasons) expect(CONNECTED_COMMAND_LOSS_REASONS).toContain(reason);
 });
 
 test("a command abandoned while its runner was unreachable is stopped when that exact runner answers again", async () => {

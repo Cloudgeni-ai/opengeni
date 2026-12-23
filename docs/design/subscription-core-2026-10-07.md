@@ -4465,7 +4465,7 @@ code):
 | `CodexTurnLease` renewal, dispatch fence and release | `CoreSubscriptionTurnLease` (provider id, display name, TTL, optional legacy heartbeat); `CodexTurnLease` and `XaiTurnLease` extend it |
 | `selectCoreCodexTurnCapacity` placement, adoption and compaction defer | `selectCoreSubscriptionTurnCapacity` with a `CoreTurnPlacementProvider` (`subscription-core-capacity.ts`); Codex keeps its entitlement refresh, selection receipt and park as hooks |
 | the source and lease guard of `buildCoreCodexRequestTokenResolver` | `guardCoreTokenResolver`, `coreLeaseRef`, `assertCoreSourceConnected` |
-| between-call revalidation in `stream-attempt.ts` | `revalidatePlacedSubscriptionCore` (`subscription-core-placed.ts`) |
+| between-call settlement in `call-admission.ts` | `settleAnsweredWithNextSubscriptionRequest` (`subscription-core-placed.ts`) |
 | `CodexSubscriptionCoreTurn` | `SubscriptionCoreTurn` (alias kept); `subscriptionCoreTurnOf(providerTurn)` for checkpoints and `model_call_facts.connection_id` attribution |
 | `codexCredentialLeaseHolderId` | `subscriptionTurnLeaseHolderId(provider, displayName, input, turnId)` |
 | failure copy builders in `codex-core-errors.ts` | the same builders with an optional display name (default `Codex`, so texts are unchanged) |
@@ -7514,9 +7514,11 @@ checkpoints the request ledger (`core.requests.checkpoint()`), gives up when
 a request outcome is unresolved (`canRecover()`), counts refusals, releases
 the lease and requests recovery. Cross-provider failover reuses that
 boundary, so a switch happens between model calls, never inside one. (Between
-calls the placed core is already revalidated: `revalidatePlacedSubscriptionCore`
-in `subscription-core-placed.ts` checkpoints the request ledger and re-checks
-the source connection.) Before
+calls the placed core is already revalidated: once the previous response's
+history is durable, the next request's reservation settles it as
+`response_received` and checks the source connection, in one transaction. A
+refused reservation settles nothing, and a path that sends no further request
+settles with `core.requests.checkpoint()`.) Before
 requesting recovery, the settlement asks the step's evaluation where the
 turn would run and, when that differs from this generation's serving
 provider or model, stages the pending target with the recovery request,

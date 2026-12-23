@@ -3,12 +3,8 @@
  * one provider places a turn). Provider-neutral callers (checkpoints, the
  * between-calls revalidation) use this instead of a provider's field.
  */
-import type { Database } from "@opengeni/db";
 import { CODEX_CORE_TURN_PROVIDER } from "./codex-core-capacity";
-import {
-  assertCoreSourceConnected,
-  type CoreTurnPlacementProvider,
-} from "./subscription-core-capacity";
+import type { CoreTurnPlacementProvider } from "./subscription-core-capacity";
 import type { SubscriptionCorePlacedFields, SubscriptionCoreTurn } from "./turn-context";
 import { XAI_CORE_TURN_PROVIDER } from "./xai-core";
 import { CLAUDE_CORE_TURN_PROVIDER } from "./claude-core";
@@ -31,13 +27,40 @@ export function placedSubscriptionCore(
   return null;
 }
 
-/** Between model calls: settle committed responses, then recheck the source. */
-export async function revalidatePlacedSubscriptionCore(
-  db: Database,
+/**
+ * Between model calls, once the previous response's history is durable: the
+ * next request's reservation settles that response. The same reservation is
+ * the check that the source is still connected (`admitCoreRequest`), so
+ * nothing is read or written here.
+ */
+export function settleAnsweredWithNextSubscriptionRequest(
+  providerTurn: SubscriptionCorePlacedFields,
+): void {
+  placedSubscriptionCore(providerTurn)?.core.requests?.settleAnsweredWithNextRequest();
+}
+
+/** That next request was stopped before its reservation: settle the response now. */
+export async function settleAnsweredSubscriptionRequests(
   providerTurn: SubscriptionCorePlacedFields,
 ): Promise<void> {
-  const placed = placedSubscriptionCore(providerTurn);
-  if (!placed) return;
-  await placed.core.requests?.checkpoint();
-  await assertCoreSourceConnected(db, placed.provider, placed.core);
+  await placedSubscriptionCore(providerTurn)?.core.requests?.settleAnswered();
+}
+
+/**
+ * Admit a model request and load its credential beside the admission instead
+ * of after it. The request's reservation, its last step before the wire,
+ * still decides whether the source and the lease hold. A refused request
+ * waits for the load to end, so that none outlives the turn's lease.
+ */
+export async function admitWithSubscriptionCredential(
+  providerTurn: SubscriptionCorePlacedFields,
+  admit: () => Promise<void>,
+): Promise<void> {
+  const loaded = placedSubscriptionCore(providerTurn)?.core.loadNextCredential?.();
+  try {
+    await admit();
+  } catch (error) {
+    await loaded;
+    throw error;
+  }
 }

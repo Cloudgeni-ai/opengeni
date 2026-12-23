@@ -46,6 +46,7 @@ export async function hasPendingSteerForTurn(
     scope,
     async (scopedDb) =>
       await waitingSteer(scopedDb, input.workspaceId, input.sessionId, input.turnId),
+    { sharedRead: true },
   );
   if (waiting !== "interrupting_run") return waiting !== null;
   return await withSessionActivityRlsContext(
@@ -76,6 +77,7 @@ export async function hasPendingTurnAdditionForTurn(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => (await pendingTurnAdditions(scopedDb, input)).length > 0,
+    { sharedRead: true },
   );
 }
 

@@ -24,6 +24,14 @@ Supply fixture settings through the service environment, or use an explicit
 
 End-to-end agent runs require the full stack plus valid model and sandbox credentials.
 
+## Changes to the agent loop
+
+A change to the agent loop that must not change behaviour is checked with
+`bun scripts/verify-turn-transcripts.ts <baseline checkout>`. It plays the same
+scripted chats through both source trees and compares every model request, turn
+outcome, event and stored row. Add a scenario in
+`scripts/turn-transcripts/scenarios.ts` when a behaviour you touch has none.
+
 ## PostgreSQL tests
 
 PostgreSQL tests using `acquireSharedTestDatabase` can use a prestarted disposable
