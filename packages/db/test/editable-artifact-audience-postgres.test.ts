@@ -323,6 +323,49 @@ test("an agent opens an Only me artifact only for its owner's turn or in the own
   expect(await allowed(ws, id, inColleaguesChat)).toBe(false);
 }, 120_000);
 
+test("an agent no longer opens the Only me artifacts of a person who left", async () => {
+  const ways = {
+    suspended: async (ws: Workspace) => {
+      await shared.admin`update organization_memberships set status = 'suspended'
+        where account_id = ${ws.accountId} and subject_id = ${ws.owner}`;
+      await shared.admin`delete from workspace_memberships
+        where workspace_id = ${ws.workspaceId} and subject_id = ${ws.owner}`;
+    },
+    "removed from the workspace": async (ws: Workspace) => {
+      await shared.admin`delete from workspace_memberships
+        where workspace_id = ${ws.workspaceId} and subject_id = ${ws.owner}`;
+    },
+  };
+  for (const [way, leave] of Object.entries(ways)) {
+    const ws = await workspace();
+    const theirs = await artifact(ws, { visibility: "user_private", owner: ws.owner });
+    const sharedByThem = await artifact(ws, { visibility: "workspace_shared", owner: ws.owner });
+    const colleagues = await artifact(ws, { visibility: "user_private", owner: ws.colleague });
+    const turns = [
+      await agentTurn(ws, { initiator: { kind: "subject", subjectId: ws.owner } }),
+      await agentTurn(ws, { initiator: { kind: "service" }, onlyMeChatOf: ws.owner }),
+    ];
+    const colleagueTurn = await agentTurn(ws, {
+      initiator: { kind: "subject", subjectId: ws.colleague },
+    });
+    const opens = async () => ({
+      theirs: await Promise.all(
+        turns.flatMap((turn) =>
+          (["read", "edit", "export"] as const).map((permission) =>
+            allowed(ws, theirs, turn, permission),
+          ),
+        ),
+      ),
+      shared: await Promise.all(turns.map((turn) => allowed(ws, sharedByThem, turn))),
+      colleagues: await allowed(ws, colleagues, colleagueTurn),
+    });
+    const before = { theirs: Array(6).fill(true), shared: [true, true], colleagues: true };
+    expect([way, await opens()]).toEqual([way, before]);
+    await leave(ws);
+    expect([way, await opens()]).toEqual([way, { ...before, theirs: Array(6).fill(false) }]);
+  }
+}, 120_000);
+
 test("only the owner changes who can open it, and the change re-decides open sessions", async () => {
   const ws = await workspace();
   const scope = { accountId: ws.accountId, workspaceId: ws.workspaceId };
