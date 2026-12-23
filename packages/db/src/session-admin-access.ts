@@ -541,6 +541,7 @@ export async function sessionToolFacts(
   startedByPerson: boolean;
   /** The chat whose agent started it; null for a top-level chat. */
   parentSessionId: string | null;
+  createdBy: { kind: string; subjectId: string };
   workspaceSettings: unknown;
   agentSetup: { agentSetup: unknown } | null;
 }> {
@@ -551,6 +552,7 @@ export async function sessionToolFacts(
       const [session] = await scopedDb
         .select({
           createdByKind: schema.sessions.createdByKind,
+          createdBySubjectId: schema.sessions.createdBySubjectId,
           parentSessionId: schema.sessions.parentSessionId,
           workspaceSettings: schema.workspaces.settings,
           agentSetup: sql<unknown>`${schema.sessions.metadata} -> 'agentSetup'`,
@@ -567,6 +569,10 @@ export async function sessionToolFacts(
       return {
         startedByPerson: session?.createdByKind === "subject" && session.parentSessionId === null,
         parentSessionId: session?.parentSessionId ?? null,
+        createdBy: {
+          kind: session?.createdByKind ?? "service",
+          subjectId: session?.createdBySubjectId ?? "",
+        },
         workspaceSettings: session?.workspaceSettings ?? null,
         agentSetup:
           session?.agentSetup !== null && session?.agentSetup !== undefined

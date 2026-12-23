@@ -1,4 +1,4 @@
-import { TURN_OPERATIONAL_NOTICE_PREFIX } from "@opengeni/runtime";
+import { lastStandingLine, sendStandingLine, type HistoryRow } from "./standing-line";
 
 /**
  * How changes made with app actions run in a chat: at once (`full_access`),
@@ -21,32 +21,6 @@ const LINES: ReadonlySet<string> = new Set([
   FULL_ACCESS_OFF_LINE,
 ]);
 
-type HistoryRow = {
-  turnId: string | null;
-  item: { type?: unknown; role?: unknown; content?: unknown };
-};
-
-/** The newest permission line of the live history, and whether this turn sent it. */
-export function lastPermissionLine(
-  rows: readonly HistoryRow[],
-  turnId: string | undefined,
-): { line: string; ownTurn: boolean } | undefined {
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const { turnId: owner, item } = rows[index]!;
-    if (
-      item.type !== "message" ||
-      item.role !== "system" ||
-      typeof item.content !== "string" ||
-      !item.content.startsWith(TURN_OPERATIONAL_NOTICE_PREFIX)
-    ) {
-      continue;
-    }
-    const line = item.content.split("\n").find((text) => LINES.has(text));
-    if (line) return { line, ownTurn: turnId !== undefined && owner === turnId };
-  }
-  return undefined;
-}
-
 /**
  * The permission line this turn's operational notice adds, or undefined. It is
  * decided from the live history alone: sent when the history has none (a new
@@ -65,7 +39,7 @@ export async function permissionModeLine(input: {
   /** Whether this turn's notice says anything else. */
   besideOtherNotes: boolean;
 }): Promise<string | undefined> {
-  const last = lastPermissionLine(input.rows, input.turnId);
+  const last = lastStandingLine(input.rows, input.turnId, LINES);
   const mode = await input.mode();
   if (mode === undefined) return undefined;
   const line =
@@ -76,9 +50,5 @@ export async function permissionModeLine(input: {
         : last?.line === FULL_ACCESS_ON_LINE || last?.line === FULL_ACCESS_OFF_LINE
           ? FULL_ACCESS_OFF_LINE
           : undefined;
-  if (line === undefined) return undefined;
-  if (last?.line !== line) return line;
-  // A retry of the turn that sent it repeats its other notes with the same
-  // line, so the notice is the one already in history and is not added again.
-  return last.ownTurn && input.besideOtherNotes ? line : undefined;
+  return sendStandingLine(last, line, input.besideOtherNotes);
 }

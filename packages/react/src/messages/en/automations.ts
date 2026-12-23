@@ -368,7 +368,7 @@ export const automationsMessages = {
   "automations.template.automationFailed.description":
     "What went wrong when one of your automations' chats fails, sent to you.",
   "automations.template.automationFailed.instructions":
-    "A chat one of my automations ran failed; the event's data.sessionId names it and data.error says how. Read the end of that chat with session_events and work out what went wrong. Then notify me with notify_user: say in two plain sentences what failed and what would fix it. Don't retry the work yourself.",
+    "A chat one of my automations ran failed; the event's data.sessionId names it and data.error says how. Read the end of that chat with session_events and work out what went wrong. Then tell me with an fyi decision_card, or with notify_user where you have no cards: say in two plain sentences what failed and what would fix it. Don't retry the work yourself.",
   "automations.template.automationFailed.name": "When an automation fails",
   "automations.template.automationFailed.when": "When a chat one of your automations ran fails",
   "automations.template.costCheck.description": "Flag unusual cloud spend from the last day.",

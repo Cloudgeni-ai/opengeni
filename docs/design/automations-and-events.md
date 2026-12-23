@@ -1050,7 +1050,7 @@ workspace" for `turn.failed` with Opengeni's own events included, where
 `data.automationRunId` exists (a chat an automation ran) and
 `data.startedByYou` is true (the person's own automations). It asks the agent
 to read the end of the failed chat with `session_events`, then tell the
-owner with `notify_user`, in two plain sentences, what failed and what would
+owner with `notify_user` (or an FYI [decision card](../decision-cards.md)), in two plain sentences, what failed and what would
 fix it, without retrying the work. Its own failures are bounded by the chain
 limit.
 

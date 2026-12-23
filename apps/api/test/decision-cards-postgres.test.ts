@@ -936,6 +936,15 @@ describe("which chats have the tool", () => {
       );
     expect(await has(lead.session.id)).toBe(true);
     expect(await has(worker.id)).toBe(false);
+    expect(
+      (
+        await sessionToolFacts(client.db, {
+          accountId,
+          workspaceId: main,
+          sessionId: lead.session.id,
+        })
+      ).createdBy,
+    ).toEqual({ kind: "subject", subjectId: ada });
     // It stays that way: which chat started a chat never changes.
     await expect(
       shared!.admin`update sessions set parent_session_id = null where id = ${worker.id}`.execute(),

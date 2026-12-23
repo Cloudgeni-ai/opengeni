@@ -62,6 +62,8 @@ function session(capabilities: AgentCapabilities = "all", overrides: Partial<Ses
     bundledSkillIds: [],
     resources: [],
     mcpServers: [],
+    parentSessionId: null,
+    createdBy: { kind: "subject", subjectId: "user:ada" },
     ...overrides,
   } as Session & { agent: NonNullable<Session["agent"]> };
 }
@@ -327,6 +329,28 @@ describe("server effectiveTools environment projection", () => {
         expect(has).toBe(parentSessionId === null && "decisionCardsEnabled" in workspaceSettings);
       }
     }
+  });
+
+  test("cards take the place of the notification tools exactly where the API lists them so", () => {
+    const names = (row: Parameters<typeof session>[1], workspaceSettings: object) => {
+      const { tools } = projected(
+        session("all", row),
+        context({ workspaceSettings }),
+      ).effectiveTools!;
+      return ["decision_card", "notify_user", "notification_withdraw"].filter((name) =>
+        tools.some((tool) => tool.name === `opengeni__${name}`),
+      );
+    };
+    const on = { decisionCardsEnabled: true };
+    const person = { createdBy: { kind: "subject", subjectId: "user:ada" } } as const;
+    const service = { createdBy: { kind: "service", subjectId: "crm" } } as const;
+    const notices = ["notify_user", "notification_withdraw"];
+    expect(names(person, on)).toEqual(["decision_card"]);
+    expect(names(person, {})).toEqual(notices);
+    expect(names(service, on)).toEqual(["decision_card", ...notices]);
+    expect(
+      names({ ...person, parentSessionId: "44444444-4444-4444-8444-444444444444" }, on),
+    ).toEqual(notices);
   });
 
   test.each([true, false])("interaction entries stay upfront with lazy=%s", (lazy) => {

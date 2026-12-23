@@ -15,6 +15,7 @@
  * so these cases hold only for what the request appends or adds.
  */
 import { describe, expect, test } from "bun:test";
+import { TOOLS_DECISION_CARDS_REPLACE } from "@opengeni/core";
 import {
   capacityWaitParentExplanation,
   childWaitingCapacitySummary,
@@ -787,6 +788,56 @@ for (const wire of WIRES) {
       chat.compact();
       await chat.turn(INITIAL_STATE, MESSAGE);
       expect(lines()).toEqual(["[Opengeni permissions] Approvals are on"]);
+    }, 60_000);
+    test("decision cards in place of notifications: one appended line when that starts, ends and after a compaction", async () => {
+      const options = {
+        firstPartyToolConfigs: apiToolConfigs(),
+        firstPartyMcpTools: "workspace_default",
+      } as const;
+      const chat = prefixChat(wire, options);
+      for (const decisionCards of [false, true, true, false, false, true]) {
+        await chat.turn({ ...INITIAL_STATE, decisionCards }, MESSAGE);
+      }
+      for (let index = 1; index < chat.requests.length; index++) {
+        expect(prefixBreaks(chat.requests[index - 1]!, chat.requests[index]!)).toEqual([]);
+      }
+      const lines = () =>
+        chat.requests
+          .at(-1)!
+          .prefix.items.join("\n")
+          .match(/\[Opengeni cards\] Decision cards are (?:on|off)/g) ?? [];
+      expect(lines()).toEqual([
+        "[Opengeni cards] Decision cards are on",
+        "[Opengeni cards] Decision cards are off",
+        "[Opengeni cards] Decision cards are on",
+      ]);
+      chat.compact();
+      await chat.turn({ ...INITIAL_STATE, decisionCards: true }, MESSAGE);
+      expect(lines()).toEqual(["[Opengeni cards] Decision cards are on"]);
+      // Without cards a chat's requests say nothing about them.
+      const off = prefixChat(wire, options);
+      await off.turn(INITIAL_STATE, MESSAGE);
+      expect(off.requests[0]!.prefix.items.join("\n")).not.toContain("[Opengeni cards]");
+    }, 60_000);
+    test("decision cards replace a listed notify_user: the request only grows by the line", async () => {
+      const listed = [
+        "set_waiting_on",
+        "notify_user",
+        "notification_withdraw",
+        "decision_card",
+      ] as const satisfies readonly (typeof FIRST_PARTY_MCP_TOOL_NAMES)[number][];
+      const [key, epoch] = await epochFor(wire, listedAppTools([...listed]));
+      const start = { epochs: new Map([[key, epoch]]) };
+      const notices = prefixChat(wire, { ...listedAppTools([...listed]), ...start });
+      await notices.turn(INITIAL_STATE, MESSAGE);
+      const before = notices.requests[0]!;
+      expect(sentTool(before, "opengeni__notify_user")).toBeDefined();
+      // The two tools left the chat; their text stays until the next epoch.
+      const left = listed.filter((name) => !TOOLS_DECISION_CARDS_REPLACE.has(name));
+      const cards = prefixChat(wire, { ...listedAppTools(left), ...start });
+      await cards.turn({ ...INITIAL_STATE, decisionCards: true }, MESSAGE);
+      expect(cards.requests[0]!.prefix.tools).toEqual(before.prefix.tools);
+      expect(cards.requests[0]!.prefix.items.join("\n")).toContain("use a card, kind fyi for news");
     }, 60_000);
     test("recorded calls: the notice is one new item once per chat, and the recording tools are never listed", async () => {
       const chat = prefixChat(wire);

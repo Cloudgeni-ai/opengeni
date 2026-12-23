@@ -19,6 +19,7 @@ import {
   toolResultReaderInEveryRequest,
 } from "@opengeni/contracts";
 import {
+  decisionCardsReplaceNotices,
   addSessionLink,
   agentSetupCanUseRuleSets,
   agentToolPermissionSetsForEnforcement,
@@ -1739,6 +1740,10 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     mcpServers: runSettings.mcpServers,
     mcpAvailabilityNote,
     selectsAppActions: selectedFirstPartyMcpTools.includes("admin_action_call"),
+    cardsReplaceNotices: decisionCardsReplaceNotices(
+      { ...session, workspaceSettings },
+      new Set(selectedFirstPartyMcpTools),
+    ),
     generateSessionTitleInParallel: titleToolPlan.generateTitleInParallel,
     postToolPreparationStartedAt,
     // Set when buildTurnAgent reports the "tools" step at the eager list join.

@@ -44,6 +44,8 @@ export type RegisterAgentCallToolsInput = {
   authorize: () => Promise<void>;
   attempt: () => AttemptClaims;
   json: JsonResult;
+  /** This chat posts decision cards and has no `notify_user`. */
+  cardsReplaceNotices?: boolean;
   /** Test seam: how long to wait between looks at a ringing call. */
   pollMs?: number;
   /** Test seam: how long a call rings. */
@@ -54,14 +56,14 @@ const POLL_MS = 1_000;
 /** Settling a rung-out call waits a moment for an answer already on its way. */
 const LATE_ANSWER_MS = AGENT_CALL_ANSWER_GRACE_SECONDS * 1000;
 
-const REFUSALS: Record<AgentCallRefusal, (who: string) => string> = {
-  no_phone: (who) =>
-    `${who} has no phone that takes calls from agents (they turn it on in their phone app's settings). notify_user still reaches them.`,
+const REFUSALS: Record<AgentCallRefusal, (who: string, quiet: string) => string> = {
+  no_phone: (who, quiet) =>
+    `${who} has no phone that takes calls from agents (they turn it on in their phone app's settings). ${quiet} still reaches them.`,
   busy: (who) => `Another call is ringing ${who} right now; it ends within a minute.`,
-  rate_limited: (who) =>
-    `This chat already called ${who} ${AGENT_CALL_HOURLY_LIMIT} times in the last hour, the limit, so it can't call them again yet. notify_user still reaches them.`,
-  declined_recently: (who) =>
-    `${who} declined a call from this chat in the last ${AGENT_CALL_DECLINE_COOLDOWN_MINUTES} minutes; it can call them again once ${AGENT_CALL_DECLINE_COOLDOWN_MINUTES} minutes have passed since that decline. notify_user still reaches them.`,
+  rate_limited: (who, quiet) =>
+    `This chat already called ${who} ${AGENT_CALL_HOURLY_LIMIT} times in the last hour, the limit, so it can't call them again yet. ${quiet} still reaches them.`,
+  declined_recently: (who, quiet) =>
+    `${who} declined a call from this chat in the last ${AGENT_CALL_DECLINE_COOLDOWN_MINUTES} minutes; it can call them again once ${AGENT_CALL_DECLINE_COOLDOWN_MINUTES} minutes have passed since that decline. ${quiet} still reaches them.`,
 };
 
 function outcomeMessage(call: AgentCallRow, who: string): string {
@@ -110,13 +112,15 @@ const callUserInput = {
 export function registerAgentCallTools(input: RegisterAgentCallToolsInput): void {
   const { server, deps, grant, sessionId, authorize, attempt, json } = input;
   const pollMs = input.pollMs ?? POLL_MS;
+  // What reaches the person without ringing: the tool this chat has for it.
+  const quiet = input.cardsReplaceNotices ? "decision_card" : "notify_user";
 
   server.registerTool(
     "call_user",
     {
       description: [
         "Phone the person who owns this session: their phone rings with the system's incoming-call screen, and if they answer you talk by voice in this chat.",
-        "Only for something that cannot wait and needs them live: an outage or emergency, a decision blocking urgent work, or when they asked you to call. Everything else goes through notify_user.",
+        `Only for something that cannot wait and needs them live: an outage or emergency, a decision blocking urgent work, or when they asked you to call. Everything else goes through ${quiet}.`,
         "reason: briefly say what you need and what it is for, without assuming they can see the chat ('Sign in to check the renewal date'). It can appear on the lock screen, is shown in the chat and guides the spoken opening.",
         "It rings for up to 40 seconds and returns answered, declined or missed. Answered means they are on the line: end your turn, and the call carries on in this chat. A missed call leaves them a missed-call notice with your reason. Every call interrupts them, so before calling again weigh how urgent it is and whether they asked you to call.",
         "It only rings phones where the person turned agent calls on; otherwise you get placed: false with why. recipient (optional): call another member of this workspace instead, by person id, email or name, which works only if they let teammates' agents call them.",
@@ -168,7 +172,7 @@ export function registerAgentCallTools(input: RegisterAgentCallToolsInput): void
         return json({
           placed: false,
           refusal: placed.refusal,
-          message: REFUSALS[placed.refusal](member ? who : "The person"),
+          message: REFUSALS[placed.refusal](member ? who : "The person", quiet),
         });
       }
       const scope = {

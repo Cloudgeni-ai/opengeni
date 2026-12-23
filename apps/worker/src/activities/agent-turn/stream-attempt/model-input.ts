@@ -132,6 +132,7 @@ export async function prepareRunAttemptInput(run: TurnStream) {
     mcpAvailabilityNote,
     attendanceNote,
     offersAppActions,
+    cardsReplaceNotices,
     unattended,
     knowledgeSourcePreparationNote,
     fileAuthoritySubjectId,
@@ -256,6 +257,7 @@ export async function prepareRunAttemptInput(run: TurnStream) {
       // Not for compaction maintenance, whose summary no turn note may join.
       ...(turn.source !== "compaction"
         ? {
+            decisionCards: { replaceNotices: cardsReplaceNotices },
             permissionMode: {
               offersAppActions,
               mode: async () => {

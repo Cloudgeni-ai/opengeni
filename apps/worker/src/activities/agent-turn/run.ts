@@ -1766,6 +1766,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                 toolRuntime.selectsAppActions &&
                 session.createdBy.kind === "subject" &&
                 session.parentSessionId === null,
+              cardsReplaceNotices: toolRuntime.cardsReplaceNotices,
               unattended: sessionUnattendedNow(session),
               knowledgeSourcePreparationNote,
               fileAuthoritySubjectId,

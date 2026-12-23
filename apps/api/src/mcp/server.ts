@@ -12,9 +12,12 @@ import {
 } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
+  decisionCardsReplaceNotices,
   hasPermission,
   scheduledTaskViewerForGrant,
+  sessionListsDecisionCards,
   siteViewerForGrant,
+  TOOLS_DECISION_CARDS_REPLACE,
 } from "@opengeni/core";
 import { listWorkspaceArtifacts } from "@opengeni/db";
 import { sessionLinkGitHubWakeTarget } from "../integrations/session-link-status";
@@ -182,6 +185,13 @@ export function buildOpenGeniMcpServer(
 
   const appActions = attemptClaims !== null ? (options.appActions ?? null) : null;
 
+  // A chat whose cards stand in for its notifications has only the cards.
+  const cards = attemptClaims !== null ? (options.decisionCards ?? null) : null;
+  const cardsReplaceNotices =
+    cards !== null && selectedTools !== null && decisionCardsReplaceNotices(cards, selectedTools);
+  if (cardsReplaceNotices)
+    for (const tool of TOOLS_DECISION_CARDS_REPLACE) selectedTools.delete(tool);
+
   const server = new PolicyMcpServer(
     grant,
     sessionId,
@@ -317,6 +327,7 @@ export function buildOpenGeniMcpServer(
     });
     // Calling the person: their phones ring (see agent-call-tools.ts).
     registerAgentCallTools({
+      cardsReplaceNotices,
       server,
       deps,
       grant,
@@ -331,7 +342,7 @@ export function buildOpenGeniMcpServer(
 
   // What the agent needs its person for, in their decision stack
   // (decision-card-tool.ts); only where the workspace has it on.
-  if (sessionId !== null && attemptClaims !== null && options.decisionCards === true) {
+  if (sessionId !== null && cards !== null && sessionListsDecisionCards(cards)) {
     registerDecisionCardTool({
       server,
       deps,
