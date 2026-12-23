@@ -1,4 +1,3 @@
-import { dequal } from "dequal";
 import { MessageSquareTextIcon } from "lucide-react";
 import {
   type CSSProperties,
@@ -72,7 +71,7 @@ export function DocumentBlockView({
 }) {
   const t = useOpenGeniText();
   if (isDocumentTable(block)) {
-    return <DocumentTableView table={block} viewBlockId={viewBlockId} />;
+    return <DocumentTableView rows={block.rows} style={block.style} viewBlockId={viewBlockId} />;
   }
 
   const unresolved = comments.filter((thread) => !thread.resolved);
@@ -340,18 +339,22 @@ const ParagraphLeaf = memo(
   },
 );
 
-/** Every saved edit projects the whole document again; an unchanged table keeps its layout. */
+/**
+ * Every saved edit projects the whole document again; an unchanged table keeps its layout.
+ * Takes the table's immutable parts: a live document's table changes in place.
+ */
 const DocumentTableView = memo(function DocumentTableView({
-  table,
+  rows,
+  style,
   viewBlockId,
-}: {
-  table: DocumentViewTable;
-  viewBlockId: string;
-}) {
+}: DocumentTableViewProps) {
   const tableRef = useRef<HTMLTableElement>(null);
-  const contentWidthsPt = useColumnContentWidths(tableRef, table);
-  const layout = useMemo(() => fittedTableLayout(table, contentWidthsPt), [table, contentWidthsPt]);
-  const headerColor = tableHeaderTextColor(table.style.headerFill);
+  const contentWidthsPt = useColumnContentWidths(tableRef, rows, style);
+  const layout = useMemo(
+    () => fittedTableLayout({ rows, style }, contentWidthsPt),
+    [rows, style, contentWidthsPt],
+  );
+  const headerColor = tableHeaderTextColor(style.headerFill);
   return (
     <div
       data-og-document-block={viewBlockId}
@@ -377,12 +380,12 @@ const DocumentTableView = memo(function DocumentTableView({
           </colgroup>
         ) : null}
         <tbody>
-          {table.rows.map((row, rowIndex) => (
+          {rows.map((row, rowIndex) => (
             // Row position is its identity in the document table model.
             // oxlint-disable-next-line react/no-array-index-key
             <tr key={rowIndex}>
               {row.map((cell, columnIndex) => {
-                const header = rowIndex < (table.style.headerRows ?? 0);
+                const header = rowIndex < (style.headerRows ?? 0);
                 const Cell = header ? "th" : "td";
                 const pieces = breakableCellRuns(cell.map((run) => run.text));
                 return (
@@ -393,11 +396,11 @@ const DocumentTableView = memo(function DocumentTableView({
                     scope={header ? "col" : undefined}
                     className={cn("border align-middle", header && "font-semibold")}
                     style={{
-                      borderColor: table.style.borderColor ?? "#d1d5db",
-                      background: header ? (table.style.headerFill ?? "#f3f4f6") : undefined,
+                      borderColor: style.borderColor ?? "#d1d5db",
+                      background: header ? (style.headerFill ?? "#f3f4f6") : undefined,
                       // An explicitly colored run still owns its authored text style.
                       color: header ? headerColor : undefined,
-                      padding: `${table.style.cellPaddingPt ?? 6}pt`,
+                      padding: `${style.cellPaddingPt ?? 6}pt`,
                     }}
                   >
                     {cell.map((run, index) => (
@@ -423,12 +426,25 @@ const DocumentTableView = memo(function DocumentTableView({
       </table>
     </div>
   );
-}, dequal);
+}, sameTable);
+
+type DocumentTableViewProps = Pick<DocumentViewTable, "rows" | "style"> & { viewBlockId: string };
+
+/** Both parts are plain data, so text compares them without another shared file in the chat's load. */
+function sameTable(previous: DocumentTableViewProps, next: DocumentTableViewProps): boolean {
+  return (
+    previous.viewBlockId === next.viewBlockId &&
+    (previous.style === next.style ||
+      JSON.stringify(previous.style) === JSON.stringify(next.style)) &&
+    (previous.rows === next.rows || JSON.stringify(previous.rows) === JSON.stringify(next.rows))
+  );
+}
 
 /** Measured before paint, and again once hidden text is shown or its fonts have loaded. */
 function useColumnContentWidths(
   tableRef: RefObject<HTMLTableElement | null>,
-  table: DocumentViewTable,
+  rows: DocumentViewTable["rows"],
+  style: DocumentViewTable["style"],
 ): number[] | undefined {
   const [widths, setWidths] = useState<number[]>();
   useLayoutEffect(() => {
@@ -458,7 +474,7 @@ function useColumnContentWidths(
       fonts?.removeEventListener?.("loadingdone", measure);
       observer?.disconnect();
     };
-  }, [table, tableRef]);
+  }, [rows, style, tableRef]);
   return widths;
 }
 

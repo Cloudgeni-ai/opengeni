@@ -342,6 +342,25 @@ describe("artifact document surface", () => {
     }
   });
 
+  test("shows a table's changes when a host rerenders a live or reloaded document", async () => {
+    const document = Document.create();
+    const table = document.blocks.addTable([["Name", "Value"]], { widthPt: 300 });
+    const rendered = await renderComponent(<DocumentEditor document={document} />);
+    await flush();
+    expect(rendered.container.querySelector("th")).toBeNull();
+    // A live table changes in place, so the host passes the same object again.
+    table.setStyle({ widthPt: 300, headerRows: 1 });
+    await rendered.rerender(<DocumentEditor document={document} />);
+    await flush();
+    expect(rendered.container.querySelectorAll("th").length).toBe(2);
+    // A live table also refers back to its document, which must not be walked.
+    const reloaded = Document.fromJSON(document.toJSON());
+    await rendered.rerender(<DocumentEditor document={reloaded} />);
+    await flush();
+    expect(rendered.container.querySelectorAll("th").length).toBe(2);
+    await rendered.unmount();
+  });
+
   test("shows a font the device lacks in a generic of its own kind", async () => {
     const families: Array<[string, string]> = [
       ["Aptos", '"Aptos", sans-serif'],
