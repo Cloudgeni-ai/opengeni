@@ -1,5 +1,9 @@
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
-import { organizationAccessPresetPermissions, type Permission } from "@opengeni/contracts";
+import {
+  organizationAccessPresetPermissions,
+  type OrganizationWorkspaceScope,
+  type Permission,
+} from "@opengeni/contracts";
 import {
   delegatedHumanWorkspaceLimit,
   MissingPermissionRefusal,
@@ -69,25 +73,23 @@ export function agentActingAsPersonBeforeGrantCheck(c: Context): ActingPerson | 
   return proof ? { subjectId: proof.subjectId } : null;
 }
 
+/** The workspaces an agent or personal key acting as a person is limited to; `all` for anyone else. */
+export function agentWorkspaceLimit(c: Context): OrganizationWorkspaceScope {
+  return delegatedHumanWorkspaceLimit(verifiedDelegatedHumanAuthorizationForRequest(c.req.raw));
+}
+
 /**
  * Refuse an agent or personal key limited to selected workspaces on a
  * workspace outside them, for an organization route that acts on one
  * workspace without needing its workspace grant.
  */
 export function requireAgentWorkspace(c: Context, workspaceId: string): void {
-  requireWorkspaceWithinLimit(
-    delegatedHumanWorkspaceLimit(verifiedDelegatedHumanAuthorizationForRequest(c.req.raw)),
-    workspaceId,
-  );
+  requireWorkspaceWithinLimit(agentWorkspaceLimit(c), workspaceId);
 }
 
 /** Refuse the same agent or key on something that reaches the whole organization. */
 export function requireAgentEveryWorkspace(c: Context, what: string): void {
-  requireReachWithinLimit(
-    delegatedHumanWorkspaceLimit(verifiedDelegatedHumanAuthorizationForRequest(c.req.raw)),
-    null,
-    what,
-  );
+  requireReachWithinLimit(agentWorkspaceLimit(c), null, what);
 }
 
 const FULL_ACCESS = organizationAccessPresetPermissions("full");

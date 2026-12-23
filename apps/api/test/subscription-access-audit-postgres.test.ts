@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { AccessGrant } from "@opengeni/contracts";
+import { organizationAccessPresetPermissions, type AccessGrant } from "@opengeni/contracts";
 import {
   claimSessionWorkForAttempt,
   connectSubscriptionCoreClaudeConnection,
@@ -457,6 +457,69 @@ describe("changes to who may use a subscription account are audited", () => {
       accessVersion: 3,
     });
     expect(rows[1]!.metadata).not.toHaveProperty("beforePeople");
+  });
+
+  test("a key limited to one workspace only changes access that stays in it", async () => {
+    const person = await signedInPerson();
+    const inside = await sharedWorkspace(person);
+    const outside = await sharedWorkspace(person);
+    const organization = { organizationId: person.organizationId };
+    const permissions = organizationAccessPresetPermissions("full");
+    const workspaceScope = { kind: "selected", workspaceIds: [inside] };
+    const setting = { preset: "custom", permissions, workspaceScope };
+    const makeKey = async (path: string, body: Record<string, unknown>) => {
+      const made = await app.request(`/v1/organizations/${person.organizationId}/${path}`, {
+        method: "POST",
+        headers: browser(person.cookie),
+        body: JSON.stringify({ name: "Limited", ...body }),
+      });
+      expect(made.status, await made.clone().text()).toBe(201);
+      return ((await made.json()) as { token: string }).token;
+    };
+    const save = async (token: string, path: string, policy: Policy) => {
+      const response = await app.request(path, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(policy),
+      });
+      return { status: response.status, body: await response.text() };
+    };
+    const refused = {
+      status: 403,
+      body: expect.stringContaining("outside the ones this access is limited to"),
+    };
+    const none = { ...everyone, allowPersonalWorkspaces: false };
+    const insideOnly = { ...none, allowedWorkspaces: [inside] };
+    const both = { ...none, allowedWorkspaces: [inside, outside] };
+
+    const personal = await makeKey("personal-api-keys", { access: setting });
+    const id = await connectCodex(person, { accountId: person.organizationId, workspaceId: null });
+    const path = accessPath(organization, id);
+    // It serves every workspace now, so narrowing it reaches outside too.
+    expect(await save(personal, path, { ...insideOnly, version: 1 })).toEqual(refused);
+    expect(await auditRows(id)).toEqual([]);
+    // The signed-in owner is not limited.
+    expect(await saveAccess(person, organization, id, { ...insideOnly, version: 1 })).toBe(200);
+    for (const wider of [none, both, { ...insideOnly, allowPersonalWorkspaces: true }])
+      expect(await save(personal, path, { ...wider, version: 2 })).toEqual(refused);
+    expect(await auditRows(id)).toHaveLength(1);
+    const narrower = { ...insideOnly, allowedModels: [MODEL], version: 2 };
+    expect(await save(personal, path, narrower)).toMatchObject({ status: 200 });
+    expect(await auditRows(id)).toHaveLength(2);
+
+    // The workspace route refuses the same, for either kind of key.
+    const automation = await makeKey("api-keys", { policy: setting });
+    const local = await connectCodex(person, {
+      accountId: person.organizationId,
+      workspaceId: inside,
+    });
+    const localPath = accessPath({ workspaceId: inside }, local);
+    for (const token of [personal, automation])
+      expect(await save(token, localPath, { ...both, version: 1 })).toEqual(refused);
+    expect(await auditRows(local)).toEqual([]);
+    expect(await save(personal, localPath, { ...narrower, version: 1 })).toMatchObject({
+      status: 200,
+    });
   });
 
   test("a person sharing their own account, and the organization taking over a workspace's", async () => {

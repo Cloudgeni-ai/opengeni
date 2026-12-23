@@ -58,6 +58,7 @@ import {
   requireOrganizationSubscriptionAdministrator,
   requireOrganizationSubscriptionMutationOrigin,
 } from "./codex/authority";
+import { agentWorkspaceLimit } from "../http/acting-person";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parsePathParam } from "../http/path-identifier";
@@ -362,7 +363,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
     });
     app.put(path, async (c) => {
       // Access of a provider on the shared core lives there; the frozen legacy row is never written.
-      const { connection, core, grant } = await target(c, true);
+      const { connection, core, person, grant } = await target(c, true);
       const parsed = parseRequestBody(
         ModelConnectionAccessPolicy,
         await c.req.json().catch(() => null),
@@ -396,7 +397,12 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
         throw new HTTPException(422, { message: "This account cannot be limited to people" });
       // A key or agent limited to selected workspaces only changes access that
       // stays in them, before and after. People are the whole organization's.
-      const limit = credentialWorkspaceLimit(await requireAccessContext(c, deps));
+      // The organization route already found its person, or an agent acting as
+      // one, so only another caller's limit is read from its access context.
+      const limit =
+        person && grant === null
+          ? agentWorkspaceLimit(c)
+          : credentialWorkspaceLimit(await requireAccessContext(c, deps));
       if (limit.kind !== "all") {
         const stored = core
           ? (await readSubscriptionCoreProviderModelConnectionAccess(deps.db, connection))?.policy
