@@ -28,8 +28,9 @@
 -- writes no row of the session, so it adds nothing. Then the remaining
 -- candidates are deleted by their stored rows, in one statement, checking
 -- workspace, session, age and that the row still holds the digest chosen
--- there. It reads the candidates' rows, or at worst the session's blobs once,
--- never once per candidate.
+-- there. It reads the candidates' rows, or at worst the session's blobs once
+-- (or the table, where that is estimated to cost less), never once per
+-- candidate.
 --
 -- What is deleted does not change: the candidates are the same, a candidate is
 -- deleted only when its row still has the digest, session, workspace and age

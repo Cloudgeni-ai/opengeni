@@ -249,11 +249,12 @@ was chosen from and only while that row still holds it. Under the lock the pass
 checks the place and transaction of the session's snapshot and catalog rows,
 reads what the ones written since the choice name, and then finds the
 candidates' blobs by place or key. If the statistics show the session with next
-to no blobs it can read all the session's blobs instead, once, never once per
-candidate. How long another transaction has been open doesn't matter. A session
-with nothing to collect never takes the lock. A reader never sees a snapshot
-whose blobs were deleted between two statements. Archived and archiving
-sessions are skipped; their blobs leave with the archive purge.
+to no blobs, or are missing, it can read all the session's blobs (or a table
+small enough for that to look cheaper) instead, once, never once per candidate.
+How long another transaction has been open doesn't matter. A session with
+nothing to collect never takes the lock. A reader never sees a snapshot whose
+blobs were deleted between two statements. Archived and archiving sessions are
+skipped; their blobs leave with the archive purge.
 
 A pass reads what was written since an earlier one, not the whole session
 (migration 2117). Each recorded pass keeps the transaction horizon it ran at
