@@ -373,6 +373,7 @@ impl<P: Platform + 'static> Supervisor<P> {
         // can never head-of-line-block control liveness (invariant #4). Its
         // loss is a generation loss (conservative: detach + reconnect).
         let bulk = self.dial_bulk(link, &control.client, reconnect).await?;
+        link.renew_rpc_queue();
         let subscriptions = Self::subscribe_generation(link, &control.client)
             .await
             .map_err(ConnectionOutcome::Disconnected)?;
@@ -395,7 +396,7 @@ impl<P: Platform + 'static> Supervisor<P> {
         } else {
             // The replacement can register interest before the incumbent
             // closes without delivering a legacy mutation to both sockets.
-            let queue = link.connection_instance_id.clone();
+            let queue = link.rpc_queue.lock().expect("rpc queue lock").clone();
             tokio::try_join!(
                 client.queue_subscribe(rpc, queue.clone()),
                 client.queue_subscribe(replay, queue)

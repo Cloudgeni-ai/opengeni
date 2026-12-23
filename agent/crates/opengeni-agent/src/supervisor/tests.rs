@@ -3282,6 +3282,33 @@ async fn a_machine_redials_when_its_server_stops_answering() {
     );
     let _ = it::next_hello(&mut hellos).await;
 
+    // The server still holds the dead connection's subscriptions, and must not
+    // give it any of the machine's requests.
+    let mut pings = JoinSet::new();
+    for nonce in 0..60_u64 {
+        let host = host.clone();
+        let subject = link.rpc_subject();
+        let ping = ControlRequest {
+            request_id: format!("after-redial-{nonce}"),
+            epoch: 0,
+            resource_policy: None,
+            op: Some(v1::control_request::Op::Ping(v1::PingRequest {
+                nonce,
+                ..Default::default()
+            })),
+        };
+        pings.spawn(async move {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                host.request(subject, ping.encode_to_vec().into()),
+            )
+            .await
+            .is_ok_and(|reply| reply.is_ok())
+        });
+    }
+    let answered = pings.join_all().await.into_iter().filter(|ok| *ok).count();
+    assert_eq!(answered, 60, "requests after the redial went unanswered");
+
     shutdown.request();
     tokio::time::timeout(Duration::from_secs(5), run)
         .await
@@ -3391,7 +3418,10 @@ async fn a_link_still_sending_a_large_reply_is_not_silent() {
         }
         std::future::pending::<()>().await;
     });
-    let client = async_nats::connect(format!("nats://{addr}"))
+    // A short queue, so the sender waits for the link instead of piling up.
+    let client = async_nats::ConnectOptions::new()
+        .client_capacity(2)
+        .connect(format!("nats://{addr}"))
         .await
         .expect("connect to the slow server");
     let sender = client.clone();
@@ -3404,10 +3434,10 @@ async fn a_link_still_sending_a_large_reply_is_not_silent() {
         {}
     });
 
-    let step = Duration::from_millis(100);
+    let step = Duration::from_millis(250);
     let mut silent = std::pin::pin!(server_silent_by(&client, step, std::time::SystemTime::now));
     assert!(
-        tokio::time::timeout(step * 40, &mut silent).await.is_err(),
+        tokio::time::timeout(step * 20, &mut silent).await.is_err(),
         "a link still sending was taken for a dead one"
     );
     stall.send(true).expect("slow server running");

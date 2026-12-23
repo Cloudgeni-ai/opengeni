@@ -30,9 +30,11 @@ const SILENT_STEPS_AFTER_SLEEP: u32 = 3;
 /// A clock set forward looks the same and only asks the question early.
 const SLEPT: Duration = Duration::from_secs(20);
 
-/// More bytes than heartbeats alone send in one step. Writing this much shows a
-/// slow connection still draining a large reply, with the answer queued behind it.
-const DRAINING_BYTES: u64 = 64 * 1024;
+/// More bytes than heartbeats normally send in one step. Writing this much shows
+/// a slow connection still draining a large reply, with the answer queued behind
+/// it. The websocket transport writes in pieces of this size, so one piece leaving
+/// counts.
+const DRAINING_BYTES: u64 = 16 * 1024;
 
 /// Resolves once the server behind `client` has stopped answering. Any byte it
 /// sends counts as an answer.
