@@ -6,7 +6,7 @@ import { eventOccurrenceIdFromProducerKey } from "./occurrences";
 /**
  * Before an event run is refused: when the automation's run history already
  * shows this cause, and since then nothing has started, nobody edited the
- * automation and nobody asked to run the event, give the attempt's events
+ * automation, asked to run the event or dismissed one, give the attempt's events
  * back (migration 2131) without another run, and return true. So a cause that
  * lasts a day is one run, however often its events are tried. False: record
  * the refusal as usual, which gives them back as well. The task lock orders
@@ -32,7 +32,8 @@ export async function holdEventForListedCause(
             where task.workspace_id = listed.workspace_id and task.id = listed.task_id)
           and not exists (select 1 from scheduled_task_event_inbox asked
             where asked.workspace_id = listed.workspace_id and asked.task_id = listed.task_id
-              and asked.occurrence_id = ${occurrenceId} and asked.requested_at > listed.created_at)
+              and asked.attempts > 0 and asked.requested_at > listed.created_at
+              and (asked.occurrence_id = ${occurrenceId} or asked.status = 'skipped'))
           and not exists (select 1 from scheduled_task_runs later
             where later.workspace_id = listed.workspace_id and later.task_id = listed.task_id
               and later.created_at > listed.created_at and later.session_id is not null
@@ -120,37 +121,59 @@ export async function retryHeldEvents(
 /**
  * Start an automation's held events, as a person asks: all of them, whatever
  * their age. Null, and nothing starts, while the automation isn't active: it
- * would drop events that are to be tried.
+ * would drop events that are to be tried. Call it, like
+ * {@link dismissHeldEvents}, in a transaction that holds no other lock: it
+ * takes the settings row first, as the dispatcher does, and a dispatcher that
+ * holds it may need the automation's row.
  */
 export async function runHeldEvents(
   db: Database,
   input: { workspaceId: string; taskId: string },
 ): Promise<number | null> {
   return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
-    // A share lock: the dispatcher may write a run of this automation while it
-    // holds the events this waits for.
+    await lockEventSettings(scoped, input);
     const active = await rawRows(
       scoped,
       sql`select 1 from scheduled_tasks where workspace_id = ${input.workspaceId}
-        and id = ${input.taskId} and status = 'active' and deleted_at is null for share`,
+        and id = ${input.taskId} and status = 'active' and deleted_at is null`,
     );
-    return active.length === 0
-      ? null
-      : await retryHeldEvents(scoped, { ...input, requested: true });
+    if (active.length === 0) return null;
+    const retried = await retryHeldEvents(scoped, { ...input, requested: true });
+    // Also when a run-once automation has run since: this is one more, asked for.
+    if (retried > 0) {
+      await scoped.execute(sql`update scheduled_task_event_settings set armed_at = now()
+        where workspace_id = ${input.workspaceId} and task_id = ${input.taskId} and once`);
+    }
+    return retried;
   });
 }
 
-/** Leave an automation's held events out for good, and return how many. */
+async function lockEventSettings(
+  scoped: Database,
+  input: { workspaceId: string; taskId: string },
+): Promise<void> {
+  await scoped.execute(sql`select 1 from scheduled_task_event_settings
+    where workspace_id = ${input.workspaceId} and task_id = ${input.taskId} for update`);
+}
+
+/**
+ * Leave an automation's held events out for good, and return how many. A cause
+ * that still stops the next event is then listed, and told, again.
+ */
 export async function dismissHeldEvents(
   db: Database,
   input: { workspaceId: string; taskId: string },
 ): Promise<number> {
   return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
+    await lockEventSettings(scoped, input);
     const rows = await rawRows(
       scoped,
-      sql`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
-        where workspace_id = ${input.workspaceId} and task_id = ${input.taskId}
-          and attempts > 0 and status = 'held'
+      sql`update scheduled_task_event_inbox
+        set status = 'skipped', retry_at = null, requested_at = now()
+        where id in (select id from scheduled_task_event_inbox
+          where workspace_id = ${input.workspaceId} and task_id = ${input.taskId}
+            and attempts > 0 and status = 'held'
+          order by id for update)
         returning id`,
     );
     return rows.length;

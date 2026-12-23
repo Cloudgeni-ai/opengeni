@@ -16,7 +16,9 @@ export const SCHEDULED_TASK_PAUSED_HELD_EVENTS_MESSAGE =
 /**
  * Run the events that came back to an automation, as its owner asks. The
  * dispatcher starts them within the automation's limits, and only those no
- * earlier attempt worked on. Returns how many it will look at.
+ * earlier attempt worked on. Returns how many it will look at. The check that
+ * this person may (which locks the automation) commits before the events are
+ * locked, in the dispatcher's order.
  */
 export async function runHeldScheduledTaskEvents(
   db: Database,
@@ -26,7 +28,7 @@ export async function runHeldScheduledTaskEvents(
   if (task.ownerSubjectId === null && task.action.kind === "agent_turn")
     await assertOwnerlessRunsWithinMemberAllowance(db, grant, "run");
   const apiBilled = (await resolveTurnBillingOrigin(db, { grant })) === "api";
-  return await db.transaction(async (tx) => {
+  await db.transaction(async (tx) => {
     await assertScheduledTaskMutationOwner(tx, grant, task.id);
     if (apiBilled)
       await markScheduledTaskApiBilled(tx, {
@@ -34,11 +36,13 @@ export async function runHeldScheduledTaskEvents(
         workspaceId: grant.workspaceId,
         taskId: task.id,
       });
-    const count = await runHeldEvents(tx, { workspaceId: grant.workspaceId, taskId: task.id });
-    if (count === null)
-      throw new HTTPException(409, { message: SCHEDULED_TASK_PAUSED_HELD_EVENTS_MESSAGE });
-    return count;
   });
+  const count = await db.transaction((tx) =>
+    runHeldEvents(tx, { workspaceId: grant.workspaceId, taskId: task.id }),
+  );
+  if (count === null)
+    throw new HTTPException(409, { message: SCHEDULED_TASK_PAUSED_HELD_EVENTS_MESSAGE });
+  return count;
 }
 
 /** Leave the events that came back to an automation out for good, as its owner asks. */
@@ -47,8 +51,8 @@ export async function dismissHeldScheduledTaskEvents(
   grant: AccessGrant,
   task: ScheduledTask,
 ): Promise<number> {
-  return await db.transaction(async (tx) => {
-    await assertScheduledTaskMutationOwner(tx, grant, task.id);
-    return await dismissHeldEvents(tx, { workspaceId: grant.workspaceId, taskId: task.id });
-  });
+  await db.transaction((tx) => assertScheduledTaskMutationOwner(tx, grant, task.id));
+  return await db.transaction((tx) =>
+    dismissHeldEvents(tx, { workspaceId: grant.workspaceId, taskId: task.id }),
+  );
 }

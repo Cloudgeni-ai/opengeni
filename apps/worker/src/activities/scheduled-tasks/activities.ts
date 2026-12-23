@@ -66,6 +66,7 @@ import {
   holdEventForListedCause,
   initializeSessionStartAtomically,
   isWorkspaceAgentActivityPaused,
+  keptChatBlockedReason,
   markScheduledTaskRunFailedIfQueued,
   markScheduledTaskRunSkippedIfQueued,
   materializeScheduledTaskReusableSessionFromRun,
@@ -1703,12 +1704,21 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         return { kind: "complete" as const, result, run };
       };
 
-      if (
-        input.triggerType === "event" &&
-        (await isWorkspaceAgentActivityPaused(db, task.workspaceId)) &&
-        (await heldForListedCause("scheduled_workspace_paused"))
-      ) {
-        return { action: "blocked", reason: "scheduled_run_terminal" };
+      if (input.triggerType === "event") {
+        const keptChatId =
+          task.runMode === "existing_session"
+            ? task.targetSessionId
+            : task.runMode === "reusable_session"
+              ? task.reusableSessionId
+              : null;
+        const cause = (await isWorkspaceAgentActivityPaused(db, task.workspaceId))
+          ? "scheduled_workspace_paused"
+          : keptChatId
+            ? await keptChatBlockedReason(db, task.workspaceId, keptChatId)
+            : null;
+        if (cause && (await heldForListedCause(cause))) {
+          return { action: "blocked", reason: "scheduled_run_terminal" };
+        }
       }
       let dispatchOutcome: Awaited<ReturnType<typeof executeDispatch>>;
       try {

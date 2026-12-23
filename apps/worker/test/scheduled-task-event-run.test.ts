@@ -9,16 +9,20 @@ import {
   createDb,
   createEventSource,
   createScheduledTask,
+  createSession,
   eventOccurrenceProducerKey,
   getScheduledTask,
   getScheduledTaskBlockers,
   listScheduledTaskRuns,
   listSessionEvents,
   markEventOccurrenceStarted,
+  mutateSessionControlInTransaction,
   mutateWorkspaceControlInTransaction,
   recordEventDelivery,
   setScheduledTaskEvents,
+  updateScheduledTask,
   withWorkspaceSessionActivityRls,
+  withWorkspaceSubjectSessionActivityRls,
   type DbClient,
   type StoredEventInput,
 } from "@opengeni/db";
@@ -86,7 +90,7 @@ async function workspace() {
 
 type Grant = Awaited<ReturnType<typeof workspace>>;
 
-async function deployWatcher(grant: Grant) {
+async function deployWatcher(grant: Grant, targetSessionId?: string) {
   const { source } = await createEventSource(client.db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
@@ -106,7 +110,9 @@ async function deployWatcher(grant: Grant) {
     status: "active",
     schedule: { type: "manual" },
     temporalScheduleId: `event-run-${crypto.randomUUID()}`,
-    runMode: "new_session_per_run",
+    ...(targetSessionId
+      ? { runMode: "existing_session" as const, targetSessionId }
+      : { runMode: "new_session_per_run" as const }),
     overlapPolicy: "buffer_one",
     agentConfig: {
       prompt: "Check the deploy",
@@ -292,6 +298,39 @@ async function controlWorkspace(
   );
 }
 
+/** A chat for an automation to keep, and its person's Pause or Resume of it. */
+async function keptChat(grant: Grant) {
+  const session = await createSession(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId!,
+    initialMessage: "Watch the deploys",
+    resources: [],
+    metadata: {},
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+    createdBy: { kind: "subject", subjectId: grant.subjectId },
+  });
+  const control = (action: "pause" | "resume") =>
+    withWorkspaceSubjectSessionActivityRls(
+      client.db,
+      grant.workspaceId!,
+      grant.subjectId,
+      async (db) => {
+        await mutateSessionControlInTransaction(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId!,
+          sessionId: session.id,
+          action,
+          actor: { type: "human", subjectId: grant.subjectId },
+          operationKey: crypto.randomUUID(),
+        });
+      },
+    );
+  return { id: session.id, control };
+}
+
 async function setModel(taskId: string, model: string | null) {
   await shared!.admin`update scheduled_tasks set agent_config = ${
     model === null
@@ -346,12 +385,21 @@ const inbox = (taskId: string) =>
   shared!.admin`select status, retry_at from scheduled_task_event_inbox where task_id = ${taskId}`;
 
 describe("events of an automation that can't start", () => {
-  test.each(["scheduled_workspace_paused", "scheduled_model_unavailable"])(
+  test.each([
+    "scheduled_workspace_paused",
+    "scheduled_model_unavailable",
+    "scheduled_session_paused",
+    "session_cancelled",
+  ])(
     "%s for a day is one run, however often its events are tried",
     async (cause) => {
       const grant = await workspace();
-      const { source, task } = await deployWatcher(grant);
+      const chat = cause.includes("session") ? await keptChat(grant) : null;
+      const { source, task } = await deployWatcher(grant, chat?.id);
       if (cause === "scheduled_workspace_paused") await controlWorkspace(grant, "pause", 0);
+      else if (cause === "scheduled_session_paused") await chat!.control("pause");
+      else if (cause === "session_cancelled")
+        await shared!.admin`update sessions set status = 'cancelled' where id = ${chat!.id}`;
       else await setModel(task.id, "openai/retired-scheduled-model");
       await deliver(grant, source.id, [deployEvent("d-1", 1)]);
       let attempts = 0;
@@ -375,7 +423,7 @@ describe("events of an automation that can't start", () => {
         `${cause}: ${attempts} attempts in ${(elapsed / 3_600).toFixed(1)} h, ${runs.length} runs`,
       );
       expect(runs.length).toBe(Math.ceil(elapsed / 86_400));
-      for (const run of runs) expect(run).toMatchObject({ error: cause, sessionId: null });
+      for (const run of runs) expect(run.error).toBe(cause);
       // Nothing starts by itself any more; the events wait for a person.
       expect(await inbox(task.id)).toEqual(
         Array.from({ length: 3 }, () => ({ status: "held", retry_at: null })),
@@ -441,4 +489,42 @@ describe("events of an automation that can't start", () => {
     expect(await reviewed(grant, task.id)).toEqual(over);
     expect(await inbox(task.id)).toEqual([{ status: "held", retry_at: null }]);
   }, 300_000);
+
+  test("a newer event is still there when the older one makes the automation pause itself", async () => {
+    const grant = await workspace();
+    const { source, task } = await deployWatcher(grant);
+    await setModel(task.id, "openai/retired-scheduled-model");
+    await deliver(grant, source.id, [deployEvent("d-1", 1)]);
+    do await dispatchDue(grant, task.id);
+    while ((await passUntilRetry(task.id)) !== null);
+    // It arrives just before the review, which can't have seen a run for it.
+    await deliver(grant, source.id, [deployEvent("d-2", 0)]);
+    expect(await reviewed(grant, task.id)).toMatchObject({ status: "paused", state: "paused" });
+    expect(await dispatchDue(grant, task.id)).toBe(0);
+    expect(await inbox(task.id)).toEqual(
+      Array.from({ length: 2 }, () => ({ status: "held", retry_at: null })),
+    );
+    await setModel(task.id, null);
+    await updateScheduledTask(client.db, grant.workspaceId!, task.id, { status: "active" });
+    expect(await dispatchDue(grant, task.id)).toBe(1);
+    // The older one is still just within its 24 hours, so turning it on runs both.
+    expect((await inbox(task.id)).map((row) => row.status)).toEqual(["batched", "batched"]);
+  }, 300_000);
+
+  test("once its chat is resumed, a waiting event runs there", async () => {
+    const grant = await workspace();
+    const chat = await keptChat(grant);
+    const { source, task } = await deployWatcher(grant, chat.id);
+    await chat.control("pause");
+    await deliver(grant, source.id, [deployEvent("d-1", 1)]);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect(await dispatchDue(grant, task.id)).toBe(1);
+      await passUntilRetry(task.id);
+    }
+    await chat.control("resume");
+    expect(await dispatchDue(grant, task.id)).toBe(1);
+    const runs = await listScheduledTaskRuns(client.db, grant.workspaceId!, task.id, 10);
+    expect(runs.map((run) => run.status)).toEqual(["dispatched", "skipped"]);
+    expect(await inbox(task.id)).toEqual([{ status: "batched", retry_at: null }]);
+  }, 120_000);
 });

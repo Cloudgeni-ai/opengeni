@@ -10,7 +10,7 @@
 -- Two more columns say what its people know and asked for:
 --   told_at       the owner was told that only a person can start the event
 --                 now, or that nobody can tell whether it was handled.
---   requested_at  a person last asked to run it.
+--   requested_at  a person last answered for it: Run, or Dismiss.
 --
 -- Work has begun once the chat has agent output (text, reasoning) or a tool
 -- call after the events reached it. That is decided when the run ends, in the
@@ -25,8 +25,11 @@
 --   before another attempt, take_held_events locks every chat an earlier
 --   attempt left the event in and checks that nobody worked there since.
 --
--- Lock order: chat, run, occurrence, inbox for an ending run. The dispatcher
--- holds the inbox rows when it reaches the chats, so it skips a locked chat.
+-- Lock order: chat, run, occurrence, inbox for an ending run; settings, inbox
+-- (by id), occurrence for the dispatcher, Run and Dismiss. An edit or a review
+-- holds the automation's row, which a dispatcher may need, so those two skip
+-- inbox rows somebody holds. The dispatcher skips both a held inbox row and a
+-- locked chat: they stay due.
 --
 -- Rolling and rollback: the earlier release claims only 'pending' inbox rows,
 -- so a held event waits for a dispatcher of this release. A run any release
@@ -69,8 +72,11 @@ $$;
 -- The latter means the automation itself can't start now, so all its events
 -- that would be tried sooner wait for the same next time: however many wait,
 -- one attempt finds out. Rows the dispatcher holds are left to it.
+-- p_unreached: the run ended before its events reached its chat, so there is
+-- nothing to look for in it.
 CREATE OR REPLACE FUNCTION return_unstarted_event_occurrence(
-  p_workspace_id uuid, p_occurrence_id uuid, p_reason text, p_run_id uuid DEFAULT NULL
+  p_workspace_id uuid, p_occurrence_id uuid, p_reason text, p_run_id uuid DEFAULT NULL,
+  p_unreached boolean DEFAULT false
 ) RETURNS integer
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
@@ -95,7 +101,7 @@ BEGIN
       WHERE run.workspace_id = p_workspace_id
         AND run.producer_key = 'scheduled-task-event:' || p_occurrence_id::text)
     THEN RETURN 0; END IF;
-  ELSE
+  ELSIF NOT p_unreached THEN
     SELECT run.session_id INTO chat FROM scheduled_task_runs run
       WHERE run.workspace_id = p_workspace_id AND run.id = p_run_id;
   END IF;
@@ -173,15 +179,19 @@ $$;
 
 -- Every way an event run ends goes through its row, so this is the one place
 -- that decides. A run that failed gives its events back, and so does one
--- refused before it started for a cause that isn't a rule of the automation.
--- A run a person stopped, an overlap 'skip' and the rules that leave events
--- out (chain limit, one run per agent, owner-only) keep theirs. A run can't
--- be recorded for an attempt that already gave its events back.
+-- refused before it started for a cause that isn't a rule of the automation,
+-- one whose automation paused itself first, and one the system cancelled
+-- because access to its chat changed. The chat an automation keeps being
+-- paused or ended is such a cause; stopping the new chat of one run is a
+-- person's Stop. A run a person stopped, an overlap 'skip' and the rules that
+-- leave events out (chain limit, one run per agent, owner-only) keep theirs.
+-- A run can't be recorded for an attempt that already gave its events back.
 CREATE OR REPLACE FUNCTION hold_unstarted_event_run() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
     AS $$
 DECLARE occurrence uuid;
+  gives_back boolean;
 BEGIN
   occurrence := pg_catalog.substring(NEW.producer_key, '^scheduled-task-event:([0-9a-f-]{36})$')::uuid;
   IF occurrence IS NULL THEN RETURN NULL; END IF;
@@ -196,26 +206,48 @@ BEGIN
       RAISE EXCEPTION 'this attempt already gave its events back' USING ERRCODE = '55000';
     END IF;
   END IF;
-  IF NEW.status = 'failed' OR (NEW.status = 'skipped' AND (
-    NEW.error IS NOT DISTINCT FROM 'scheduled_workspace_paused'
-    OR (NEW.admission_refusal IS NOT NULL AND coalesce(NEW.error, '')
-      NOT IN ('chain_limit', 'duplicate_agent_run', 'owner_only_event'))))
+  IF NEW.status = 'failed' THEN
+    gives_back := true;
+  ELSIF NEW.status <> 'skipped' OR coalesce(NEW.error, '')
+    IN ('chain_limit', 'duplicate_agent_run', 'owner_only_event')
   THEN
-    PERFORM return_unstarted_event_occurrence(NEW.workspace_id, occurrence, NEW.error, NEW.id);
+    gives_back := false;
+  ELSIF NEW.admission_refusal IS NOT NULL
+    OR NEW.error IS NOT DISTINCT FROM 'scheduled_workspace_paused'
+  THEN
+    gives_back := true;
+  ELSIF NEW.error IN ('scheduled_session_paused', 'session_cancelled') THEN
+    gives_back := EXISTS (SELECT 1 FROM scheduled_tasks task
+      WHERE task.workspace_id = NEW.workspace_id AND task.id = NEW.task_id
+        AND task.run_mode <> 'new_session_per_run');
+  ELSIF NEW.error = 'scheduled_task_paused_before_claim' THEN
+    gives_back := EXISTS (SELECT 1 FROM scheduled_task_blocker_reviews review
+      WHERE review.workspace_id = NEW.workspace_id AND review.task_id = NEW.task_id
+        AND review.state = 'paused');
+  ELSIF NEW.error = 'scheduled_turn_cancelled' THEN
+    gives_back := EXISTS (SELECT 1 FROM session_turns turn
+      WHERE turn.workspace_id = NEW.workspace_id AND turn.scheduled_task_run_id = NEW.id
+        AND turn.cancel_reason = 'authority_changed');
+  END IF;
+  IF gives_back THEN
+    PERFORM return_unstarted_event_occurrence(NEW.workspace_id, occurrence, NEW.error, NEW.id,
+      NEW.status = 'skipped' AND NEW.error IS DISTINCT FROM 'scheduled_turn_cancelled');
   END IF;
   RETURN NULL;
 END
 $$;
 
 -- The held events another attempt may take now, locked. The caller holds the
--- automation's settings row and reads as the automation's owner. Each chat an
--- earlier attempt left the event in is
--- locked against new work until the caller commits, so one call takes at most
--- 100 events; the rest stay due. An event somebody worked on there since is
--- used up; one whose chat works right now waits; one whose chat can't be seen
--- is used up as undecided.
+-- automation's settings row and acts for no person, who might not see every
+-- chat. Each chat an earlier attempt left the event in is locked against new
+-- work until the caller commits, so one call takes at most 100 events; the
+-- rest stay due.
+-- p_all: every event that is still tried, also before its time, for an
+-- automation that runs once for all of them. An event somebody worked on there
+-- since is used up; one whose chat works right now waits; one whose chat can't
+-- be seen is used up as undecided.
 CREATE OR REPLACE FUNCTION take_held_events(
-  p_workspace_id uuid, p_task_id uuid
+  p_workspace_id uuid, p_task_id uuid, p_all boolean DEFAULT false
 ) RETURNS SETOF uuid
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
@@ -232,8 +264,9 @@ BEGIN
   FOR held IN
     SELECT inbox.* FROM scheduled_task_event_inbox inbox
     WHERE inbox.workspace_id = p_workspace_id AND inbox.task_id = p_task_id
-      AND inbox.attempts > 0 AND inbox.status = 'held' AND inbox.retry_at <= now()
-    ORDER BY inbox.id LIMIT 100 FOR UPDATE
+      AND inbox.attempts > 0 AND inbox.status = 'held'
+      AND inbox.retry_at <= CASE WHEN p_all THEN 'infinity'::timestamptz ELSE now() END
+    ORDER BY inbox.id LIMIT CASE WHEN p_all THEN NULL ELSE 100 END FOR UPDATE SKIP LOCKED
   LOOP
     IF coalesce(held.requested_at, held.created_at) + interval '24 hours' <= now() THEN
       UPDATE scheduled_task_event_inbox SET retry_at = NULL WHERE id = held.id;
@@ -285,8 +318,8 @@ END
 $$;
 
 -- Try an automation's held events now. p_requested: a person asked, for all
--- of them, also those whose 24 hours are over, and waits for a dispatcher that
--- holds them. Otherwise the automation was edited or turned on, which may have
+-- of them, also those whose 24 hours are over; the caller holds the settings
+-- row, as the dispatcher does. Otherwise the automation was edited or turned on, which may have
 -- fixed what stopped them: only those still within their 24 hours, leaving
 -- rows a dispatcher holds to it (the caller holds the automation's row, which
 -- the dispatcher may need). Returns how many.
@@ -301,8 +334,10 @@ BEGIN
   IF p_requested THEN
     UPDATE scheduled_task_event_inbox
       SET retry_at = now(), requested_at = now(), told_at = NULL, attempts = 1
-      WHERE workspace_id = p_workspace_id AND task_id = p_task_id
-        AND attempts > 0 AND status = 'held';
+      WHERE id IN (SELECT held.id FROM scheduled_task_event_inbox held
+        WHERE held.workspace_id = p_workspace_id AND held.task_id = p_task_id
+          AND held.attempts > 0 AND held.status = 'held'
+        ORDER BY held.id FOR UPDATE);
   ELSE
     UPDATE scheduled_task_event_inbox SET retry_at = now(), told_at = NULL, attempts = 1
       WHERE id IN (SELECT held.id FROM scheduled_task_event_inbox held

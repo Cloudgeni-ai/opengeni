@@ -122,14 +122,18 @@ MCP source the trigger also holds the subscription arguments the server's
      Dismiss on the automation's page, `events.held` in the API). The owner is
      told at the first refusal when the cause needs a person, and otherwise
      when the 24 hours are over; the automation pauses itself only when
-     nothing is tried again any more and the same cause is still there. A
-     person's own pause drops the events that were being tried. A run a person
+     nothing is tried again any more and the same cause is still there. It
+     then keeps every event nobody worked on, also ones no run has begun, and
+     turning it on tries those of the last 24 hours. A person's own pause
+     drops the events that were being tried. An automation that keeps a chat
+     waits the same way while that chat is paused or ended. A run a person
      stopped, an overlap `skip`, and the rules that leave events out (chain
      limit, one run per agent, owner-only) use events up. When nobody can tell
      whether an earlier chat worked on an event, it is used up and its owner
      is told that it may not have been handled.
    - *Once*: an automation can finish after its first run, whichever trigger
-     fires first. "Wake me when X, or at 17:00 anyway" is one once-automation
+     fires first. That run takes every waiting event, however many attempts
+     it needs to begin. "Wake me when X, or at 17:00 anyway" is one once-automation
      with an event trigger and a one-time (or manual) schedule. It is then
      exhausted like a spent one-time schedule and pauses itself. Repeating
      event triggers work the other way round: they keep an automation running

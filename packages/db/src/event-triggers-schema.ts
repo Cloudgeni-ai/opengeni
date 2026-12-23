@@ -309,7 +309,8 @@ export const scheduledTaskEventInbox = pgTable(
     heldReason: text("held_reason"),
     heldOccurrenceIds: uuid("held_occurrence_ids").array(),
     // Migration 2131: when the owner was told that only a person can start it
-    // (or that nobody can tell what became of it), and when one asked to.
+    // (or that nobody can tell what became of it), and when one last answered:
+    // Run, or Dismiss.
     toldAt: timestamp("told_at", { withTimezone: true }),
     requestedAt: timestamp("requested_at", { withTimezone: true }),
   },

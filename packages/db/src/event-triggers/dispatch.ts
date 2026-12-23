@@ -1,7 +1,7 @@
 import { EVENT_QUIET_MAX_WAIT_FACTOR, InboundEventSummary } from "@opengeni/contracts";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withWorkspaceRls, withWorkspaceSubjectRls } from "../database";
+import { type Database, rawRows, withWorkspaceRls } from "../database";
 import { EVENT_DISPATCH_VISIBILITY_MS } from "./deliveries";
 import {
   EVENT_DUPLICATE_AGENT_RUN_REASON,
@@ -100,7 +100,10 @@ type DispatchFacts = {
   armed_at: Date | string;
   throttled_since: Date | string | null;
   throttle_notified: boolean;
+  /** Something ran since `once` was armed, attempts that gave their events back aside. */
   consumed_since_armed: boolean;
+  /** An event attempt since then has not ended yet, so it may still give its events back. */
+  attempt_open: boolean;
   recent_occurrences: number;
   oldest_recent_occurrence_at: Date | string | null;
   task_owner: string | null;
@@ -403,6 +406,20 @@ function noEventTriggerDispatch(): EventTriggerDispatch {
   return { start: [], throttleNotice: null, chainLimitNotice: null, ownerOnlyNotice: null };
 }
 
+/** Why an automation paused itself, or null when a person paused it. */
+async function selfPauseReason(
+  tx: Database,
+  workspaceId: string,
+  taskId: string,
+): Promise<string | null> {
+  const [review] = await rawRows<{ reason: string | null }>(
+    tx,
+    sql`select left(reason, 128) as reason from scheduled_task_blocker_reviews
+      where workspace_id = ${workspaceId} and task_id = ${taskId} and state = 'paused'`,
+  );
+  return review ? (review.reason ?? "scheduled_task_paused_before_claim") : null;
+}
+
 /** Null when the automation is not due or another dispatcher holds it. */
 async function claimLockedEventTriggerDispatch(
   tx: Database,
@@ -458,6 +475,13 @@ async function claimLockedEventTriggerDispatch(
                 where occurrence.workspace_id = task.workspace_id and occurrence.task_id = task.id
                   and occurrence.returned_at is null
                   and occurrence.created_at >= settings.armed_at)) as consumed_since_armed,
+            exists (select 1 from scheduled_task_event_occurrences attempt
+              left join scheduled_task_runs run on run.workspace_id = attempt.workspace_id
+                and run.producer_key = 'scheduled-task-event:' || attempt.id::text
+              where attempt.workspace_id = task.workspace_id and attempt.task_id = task.id
+                and attempt.returned_at is null and attempt.created_at >= settings.armed_at
+                and (run.id is null or run.status not in ('succeeded', 'failed', 'skipped'))
+              ) as attempt_open,
             (select count(*)::int from scheduled_task_event_occurrences occurrence
               where occurrence.workspace_id = task.workspace_id and occurrence.task_id = task.id
                 and (occurrence.returned_at is null or occurrence.session_id is not null)
@@ -500,20 +524,43 @@ async function claimLockedEventTriggerDispatch(
       .where(inArray(schema.scheduledTaskEventInbox.id, held));
   };
   if (!facts || facts.task_deleted || facts.task_status !== "active") {
-    // Events never wait for a paused or deleted automation, and an
+    // Events never wait for an automation a person paused or deleted, and an
     // unstarted run of one is dropped with them. A held event that only a
     // person can start any more stays for them, and one that paused itself
     // keeps them all: nobody chose to drop those.
-    await skipPending();
+    const pausedItself =
+      facts && !facts.task_deleted ? await selfPauseReason(tx, workspaceId, taskId) : null;
+    const ran =
+      facts && (facts.completed_at !== null || (facts.once && facts.consumed_since_armed));
+    if (pausedItself === null || ran) {
+      await skipPending();
+    } else {
+      await tx.execute(
+        sql`update scheduled_task_event_inbox
+              set status = 'held', attempts = 1, held_reason = ${pausedItself}, retry_at = null
+              where workspace_id = ${workspaceId} and task_id = ${taskId} and status = 'pending'`,
+      );
+    }
+    if (pausedItself !== null) {
+      for (const row of failedStarts) {
+        await tx.execute(
+          sql`select return_unstarted_event_occurrence(${workspaceId}, ${row.id}, ${pausedItself})`,
+        );
+      }
+      // One whose run was recorded after all: that run decides.
+      await tx.execute(
+        sql`update scheduled_task_event_occurrences set status = 'started',
+              started_at = coalesce(started_at, now())
+              where workspace_id = ${workspaceId} and task_id = ${taskId} and status = 'pending'`,
+      );
+    }
     await tx.execute(
-      sql`update scheduled_task_event_inbox set retry_at = null, status = case
-              when exists (select 1 from scheduled_task_blocker_reviews review
-                where review.workspace_id = ${workspaceId} and review.task_id = ${taskId}
-                  and review.state = 'paused') then 'held' else 'skipped' end
+      sql`update scheduled_task_event_inbox
+            set retry_at = null, status = ${pausedItself === null ? "skipped" : "held"}
             where workspace_id = ${workspaceId} and task_id = ${taskId}
               and attempts > 0 and status = 'held' and retry_at is not null`,
     );
-    if (failedStarts.length > 0) {
+    if (pausedItself === null && failedStarts.length > 0) {
       await tx.delete(schema.scheduledTaskEventOccurrences).where(
         inArray(
           schema.scheduledTaskEventOccurrences.id,
@@ -531,24 +578,31 @@ async function claimLockedEventTriggerDispatch(
     taskId: row.taskId,
     startAttempts: row.startAttempts,
   }));
-  const takeHeld = (scoped: Database) =>
-    rawRows<{ id: string }>(
-      scoped,
-      sql`select id from take_held_events(${workspaceId}, ${taskId}) as id`,
+  const ranOnce = facts.once && facts.consumed_since_armed;
+  if (ranOnce) {
+    // Its one run has the others' place. Until that run ends it may still give
+    // its events back, and then they all go into the next attempt.
+    await tx.execute(
+      facts.attempt_open
+        ? sql`update scheduled_task_event_inbox set retry_at = now() + interval '10 minutes'
+              where workspace_id = ${workspaceId} and task_id = ${taskId}
+                and attempts > 0 and status = 'held' and retry_at <= now()`
+        : sql`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
+              where workspace_id = ${workspaceId} and task_id = ${taskId}
+                and attempts > 0 and status = 'held' and retry_at is not null`,
     );
-  // As the owner, who sees the chats earlier attempts left the events in.
-  const heldIds = (
-    facts.task_owner === null
-      ? await takeHeld(tx)
-      : await withWorkspaceSubjectRls(
+  }
+  // The dispatcher acts for no person, so it sees every chat of the workspace,
+  // also an Only me one an earlier attempt left the events in. A
+  // once-automation takes every event into its one run.
+  const heldIds = ranOnce
+    ? []
+    : (
+        await rawRows<{ id: string }>(
           tx,
-          workspaceId,
-          facts.task_owner,
-          takeHeld,
-          undefined,
-          "none",
+          sql`select id from take_held_events(${workspaceId}, ${taskId}, ${facts.once}) as id`,
         )
-  ).map((row) => row.id);
+      ).map((row) => row.id);
   const finished = facts.completed_at !== null || (facts.once && facts.consumed_since_armed);
   if (finished) {
     await skipPending();

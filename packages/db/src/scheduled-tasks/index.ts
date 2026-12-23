@@ -30,6 +30,7 @@ export {
   failScheduledGeneratedSessionRoute,
   markScheduledTaskRunSkippedIfQueued,
   isWorkspaceAgentActivityPaused,
+  keptChatBlockedReason,
   scheduledTaskPreviousRunOverlap,
   markScheduledTaskRunAuthorityRejectedInTransaction,
   settleScheduledTaskRunInTransaction,
