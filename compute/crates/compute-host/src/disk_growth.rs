@@ -213,12 +213,15 @@ fn held_alone(extents: impl Iterator<Item = (u64, u64, u32)>, unit: u64) -> u64 
 /// the filesystem already set space aside for them.
 #[cfg(target_os = "linux")]
 fn unshared_bytes(file: &std::fs::File, unit: u64) -> io::Result<u64> {
+    use std::ops::ControlFlow;
+
     let mut held = 0_u64;
     crate::extent_map::walk(file, crate::extent_map::Cached::AsIs, |extents| {
         let extents = extents
             .iter()
             .map(|extent| (extent.logical, extent.length, extent.flags));
         held = held.saturating_add(held_alone(extents, unit));
+        ControlFlow::Continue(())
     })?;
     Ok(held)
 }

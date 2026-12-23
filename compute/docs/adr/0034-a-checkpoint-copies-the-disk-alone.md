@@ -52,6 +52,10 @@ gigabytes the guest no longer needed.
   (not one unplaced, unwritten or encoded). The image is held only until
   its hashes are taken, once per version of its file; one removed or
   replaced meanwhile lends none, and the disk is read as before.
+  Writing out what a stopped guest left in memory may take seconds, so it
+  goes in pieces of 8 MiB, without the file's lock, and a wake that cancels
+  the step waits for none of it. A checkpoint's clone has nothing left to
+  write out: `FICLONE` does that to the disk first, under its locks.
 - **It never pauses the VM**, nor waits for a lazily woken VM's memory to
   arrive. The guest runs and works throughout; `compute.paused_us` is gone.
 - **A lost host's sandbox boots from that disk**, as it already did, and

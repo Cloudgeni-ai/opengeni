@@ -15,6 +15,8 @@
 //!   until then a map may show the shared block that a write is about to
 //!   replace. An extent counts only if the kernel calls it shared and says
 //!   nothing else of it (see [`Extent::shared_as_is`]).
+//!   Gigabytes may be, so it is written out in pieces, and a cancelled step
+//!   waits for none of it: a wake would wait with it.
 //! - **The image's hashes** were taken by reading the file that is mapped:
 //!   the same inode, length and modified time, before and after. An image
 //!   replaced, rebuilt or removed meanwhile has no such hashes, and the
@@ -22,7 +24,7 @@
 
 use std::fs::File;
 use std::io;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -30,9 +32,12 @@ use compute_engine::CancellationToken;
 
 use super::Chunked;
 use super::seeds::Identity;
-use crate::extent_map::{Cached, Extent, walk};
+use crate::extent_map::{Cached, Extent, walk, write_out};
 use crate::image::{chunk_count, chunk_range};
 use crate::store::{DiskChunks, JailedFile};
+
+/// How much is written out before looking again whether to go on.
+const PIECE: u64 = 8 << 20;
 
 /// What comparing a disk with its image found.
 #[derive(Debug)]
@@ -54,16 +59,20 @@ impl Chunked {
         hold: impl Send + 'static,
         cancel: &CancellationToken,
     ) -> Option<DiskChunks> {
-        let (disk, path) = (disk.clone(), image.to_owned());
-        // To its end even once cancelled, so the disk is not read after.
-        let compared = tokio::task::spawn_blocking(move || compare(&disk, &path)).await;
-        let Compared {
-            image: mapped,
-            chunks,
-            same,
-        } = match compared {
-            Ok(Ok(compared)) => compared?,
-            Ok(Err(error)) => {
+        // Once cancelled nobody waits for this: it ends by itself, within
+        // one piece or one reading of a map, and what it found is dropped.
+        let comparing = tokio::task::spawn_blocking({
+            let (disk, path, stop) = (disk.clone(), image.to_owned(), cancel.clone());
+            move || (compare(&disk, &path, &stop), hold)
+        });
+        let compared = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return None,
+            compared = comparing => compared,
+        };
+        let (compared, hold) = match compared {
+            Ok((Ok(compared), hold)) => (compared?, hold),
+            Ok((Err(error), _)) => {
                 tracing::debug!(%error, "a disk's blocks could not be compared with its image's");
                 return None;
             }
@@ -72,6 +81,11 @@ impl Chunked {
                 return None;
             }
         };
+        let Compared {
+            image: mapped,
+            chunks,
+            same,
+        } = compared;
         // Reading a whole image takes a while, once per version of it: it
         // goes on for the next archive if this one is cancelled.
         let (this, path) = (self.clone(), image.to_owned());
@@ -96,20 +110,31 @@ impl Chunked {
 }
 
 /// Compares where the chunks of `disk` lie with where those of `image` do;
-/// `None` if they have none in common. Blocks.
-fn compare(disk: &JailedFile, image: &Path) -> io::Result<Option<Compared>> {
+/// `None` if they have none in common, or once `stop` fires. Blocks.
+fn compare(
+    disk: &JailedFile,
+    image: &Path,
+    stop: &CancellationToken,
+) -> io::Result<Option<Compared>> {
+    if stop.is_cancelled() {
+        return Ok(None);
+    }
     let disk = disk.open()?;
-    let (disk_extents, shared) = extents(&disk)?;
-    if !shared {
+    let disk_identity = Identity::of_open(&disk)?;
+    let Some(disk_extents) = extents(&disk, disk_identity.len(), stop)? else {
+        return Ok(None);
+    };
+    if !disk_extents.iter().any(Extent::shared_as_is) {
         return Ok(None);
     }
     let image = File::open(image)?;
     let identity = Identity::of_open(&image)?;
-    let disk_identity = Identity::of_open(&disk)?;
     if !identity.beside(&disk_identity) {
         return Ok(None);
     }
-    let (image_extents, _) = extents(&image)?;
+    let Some(image_extents) = extents(&image, identity.len(), stop)? else {
+        return Ok(None);
+    };
     if Identity::of_open(&image)? != identity {
         return Ok(None);
     }
@@ -124,15 +149,42 @@ fn compare(disk: &JailedFile, image: &Path) -> io::Result<Option<Compared>> {
     }))
 }
 
-/// The extents of `file`, all of it written out, and whether it shares any.
-fn extents(file: &File) -> io::Result<(Vec<Extent>, bool)> {
+/// The extents of `file`, `length` bytes long, with all of it written out;
+/// `None` once `stop` fires.
+fn extents(file: &File, length: u64, stop: &CancellationToken) -> io::Result<Option<Vec<Extent>>> {
+    // Mapping it writes it out too, but whole, and with the file locked.
+    if !in_pieces(length, stop, |piece| write_out(file, piece))? {
+        return Ok(None);
+    }
     let mut all = Vec::new();
-    let mut shared = false;
     walk(file, Cached::WrittenOut, |some| {
-        shared |= some.iter().any(Extent::shared_as_is);
         all.extend_from_slice(some);
+        if stop.is_cancelled() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
     })?;
-    Ok((all, shared))
+    Ok((!stop.is_cancelled()).then_some(all))
+}
+
+/// Calls `write` with one [`PIECE`] of a file of `length` bytes after the
+/// other. False if `stop` fired before the last.
+fn in_pieces(
+    length: u64,
+    stop: &CancellationToken,
+    mut write: impl FnMut(&Range<u64>) -> io::Result<()>,
+) -> io::Result<bool> {
+    let mut at = 0;
+    while at < length {
+        if stop.is_cancelled() {
+            return Ok(false);
+        }
+        let end = at.saturating_add(PIECE).min(length);
+        write(&(at..end))?;
+        at = end;
+    }
+    Ok(!stop.is_cancelled())
 }
 
 /// The chunks that two files, each given as its extents in order and its
@@ -284,6 +336,33 @@ mod tests {
         assert_eq!(same(0), 0);
         for flag in [UNKNOWN, DELALLOC, ENCODED, INLINE, UNWRITTEN] {
             assert_eq!(same(SHARED | flag), 0, "{flag:#x}");
+        }
+    }
+
+    /// Writing out stops at the piece it is cancelled in, and otherwise
+    /// covers the file once.
+    #[test]
+    fn writing_out_stops_at_the_next_piece() {
+        let length = 5 * PIECE + 1;
+        for cancelled_in in [Some(2), None] {
+            let stop = CancellationToken::new();
+            let mut written = Vec::new();
+            let whole = in_pieces(length, &stop, |piece| {
+                written.push(piece.clone());
+                if Some(written.len()) == cancelled_in {
+                    stop.cancel();
+                }
+                Ok(())
+            });
+            assert_eq!(whole.unwrap(), cancelled_in.is_none());
+            assert_eq!(written.len(), cancelled_in.unwrap_or(6));
+            let mut end = 0;
+            for piece in &written {
+                assert_eq!(piece.start, end);
+                assert!(piece.end - piece.start <= PIECE);
+                end = piece.end;
+            }
+            assert!(cancelled_in.is_some() || end == length);
         }
     }
 

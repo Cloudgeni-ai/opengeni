@@ -2,11 +2,13 @@
 //! what is read, and that the copy is right whatever became of either file.
 //! Without a place whose files share extents, only that nothing is assumed.
 
+use std::ops::ControlFlow;
 use std::os::unix::fs::FileExt;
 
 use super::over_image::{BLOCK, disks, moved};
 use super::packs::noise;
 use super::*;
+use crate::extent_map::{Cached, Extent, walk};
 use crate::image::punch_hole;
 use crate::observe::notes::{self, Notes};
 use crate::store::JailedFile;
@@ -230,8 +232,91 @@ async fn a_disk_longer_than_its_image_goes_by_it_too() {
     );
 }
 
-/// A cancelled comparison returns with the disk closed, and the image is
-/// let go once its hashes are taken; they then serve the next archive.
+/// A checkpoint maps a clone of a disk its guest may have just written:
+/// cloning puts all of that on the disk first, so nothing of the clone is
+/// left in memory for the map to miss, or to wait for.
+#[test]
+fn a_clone_has_nothing_left_to_write_out() {
+    let (dir, shares) = disks();
+    if !shares {
+        return;
+    }
+    let (disk, clone) = (dir.path().join("disk"), dir.path().join("clone"));
+    fs::write(&disk, noise(8, 64 * CHUNK_BYTES)).unwrap();
+    let map = |path: &Path, cached| {
+        let mut all = Vec::new();
+        walk(&File::open(path).unwrap(), cached, |some| {
+            all.extend_from_slice(some);
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        all
+    };
+    let places = |extents: &[Extent]| -> Vec<_> {
+        let place = |extent: &Extent| (extent.logical, extent.physical, extent.length);
+        extents.iter().map(place).collect()
+    };
+    let before = map(&disk, Cached::AsIs);
+    crate::layout::clone_jailed(&disk, &clone).unwrap();
+    let after = map(&clone, Cached::AsIs);
+    assert!(after.iter().all(Extent::shared_as_is));
+    assert_eq!(places(&after), places(&map(&clone, Cached::WrittenOut)));
+    assert_ne!(places(&before), places(&after), "it was written out before");
+}
+
+/// A wake waits for the step it cancels, and what a guest left unwritten
+/// may take seconds to write out: a cancelled comparison returns at once,
+/// though the thread that does it is still at work, and the image is held
+/// until that ends.
+#[test]
+fn a_cancelled_comparison_is_not_waited_for() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Chunked::new(ChunkStore::new(
+        Arc::new(InMemory::new()),
+        ObjectPath::from("t"),
+    ));
+    let disk = dir.path().join("disk");
+    fs::write(&disk, noise(1, CHUNK_BYTES)).unwrap();
+    // Has the only thread for as long as the drive would take.
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let busy = runtime.spawn_blocking(move || wait.recv());
+    let (hold, mut let_go) = tokio::sync::oneshot::channel::<()>();
+    runtime.block_on(async {
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let disk = JailedFile::new(&disk);
+        let image = dir.path().join("image");
+        let compared = async {
+            tokio::join!(
+                store.unchanged_chunks(&disk, &image, hold, &cancel),
+                async move { stop.cancel() }
+            )
+        };
+        let (found, ()) = tokio::time::timeout(std::time::Duration::from_secs(20), compared)
+            .await
+            .expect("it waits for the drive");
+        assert!(found.is_none());
+        assert!(
+            matches!(
+                let_go.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ),
+            "the image is held while it may be read"
+        );
+        drop(done);
+        busy.await.unwrap().unwrap_err();
+        let_go.await.unwrap_err();
+    });
+}
+
+/// A comparison cancelled while its image is hashed returns, and the image
+/// is let go once its hashes are taken; they then serve the next archive.
 #[tokio::test]
 async fn a_cancelled_comparison_leaves_its_hashes_for_the_next() {
     let (dir, shares) = disks();

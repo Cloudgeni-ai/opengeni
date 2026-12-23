@@ -7,6 +7,7 @@
 
 use std::fs::File;
 use std::io;
+use std::ops::{ControlFlow, Range};
 
 /// Its blocks hold it encoded, as compressed ones do.
 pub(crate) const ENCODED: u32 = 0x8;
@@ -70,13 +71,14 @@ pub(crate) enum Cached {
     WrittenOut,
 }
 
-/// Calls `visit` with the extents of `file` in order, some at a time.
-/// Blocks.
+/// Calls `visit` with the extents of `file` in order, some at a time, until
+/// it breaks. Blocks, and holds back writes to the file while the kernel
+/// maps those it visits next.
 #[cfg(target_os = "linux")]
 pub(crate) fn walk(
     file: &File,
     cached: Cached,
-    mut visit: impl FnMut(&[Extent]),
+    mut visit: impl FnMut(&[Extent]) -> ControlFlow<()>,
 ) -> io::Result<()> {
     use rustix::ioctl::{Updater, ioctl, opcode};
 
@@ -127,10 +129,44 @@ pub(crate) fn walk(
         let Some(last) = extents.last() else {
             return Ok(());
         };
-        visit(extents);
-        if last.flags & LAST != 0 {
+        if visit(extents).is_break() || last.flags & LAST != 0 {
             return Ok(());
         }
         start = last.end();
     }
+}
+
+/// Files cannot be mapped here.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn walk(
+    _: &File,
+    _: Cached,
+    _: impl FnMut(&[Extent]) -> ControlFlow<()>,
+) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Writes out what of `file`'s bytes in `range` is only in memory, and
+/// waits until it is on the disk. Nothing else that reads or writes the
+/// file waits for it. Blocks.
+#[cfg(target_os = "linux")]
+pub(crate) fn write_out(file: &File, range: &Range<u64>) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let at = |byte| i64::try_from(byte).map_err(io::Error::other);
+    let (from, length) = (at(range.start)?, at(range.end - range.start)?);
+    let all_of_it = libc::SYNC_FILE_RANGE_WAIT_BEFORE
+        | libc::SYNC_FILE_RANGE_WRITE
+        | libc::SYNC_FILE_RANGE_WAIT_AFTER;
+    // SAFETY: takes an open descriptor and numbers, and no memory of ours.
+    match unsafe { libc::sync_file_range(file.as_raw_fd(), from, length, all_of_it) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// [`write_out`] where a file can only be written out whole.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn write_out(file: &File, _: &Range<u64>) -> io::Result<()> {
+    file.sync_data()
 }
