@@ -12,7 +12,7 @@ import {
   CompanyBrainLearningStepFailure,
 } from "./company-brain-governed-writes";
 import { GovernedLearningActivationDestination } from "./governed-learning-activation";
-import { HumanInputQuestion } from "./index";
+import { HumanInputQuestion } from "./sessions/human-input";
 import {
   PREFERENCE_REGISTRY_DESCRIPTOR_DESCRIPTION_MAX_CHARS,
   PREFERENCE_REGISTRY_TITLE_MAX_CHARS,

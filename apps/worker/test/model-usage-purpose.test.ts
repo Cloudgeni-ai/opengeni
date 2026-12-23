@@ -7,14 +7,16 @@ import { testSettings } from "@opengeni/testing/settings";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 import {
   createCompactionModelUsageEventState,
-  createModelResponseEventState,
   createSessionTitleModelUsageEventState,
-  emitModelCallUsage,
-  logIncompleteModelRequest,
   processCompactionModelUsageEvent,
-  processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/auxiliary-calls";
+import {
+  createModelResponseEventState,
+  processModelResponseTerminalEvent,
+} from "../src/activities/agent-turn/model-usage/response-terminal";
+import { emitModelCallUsage } from "../src/activities/agent-turn/model-usage/settlement";
+import { logIncompleteModelRequest } from "../src/activities/agent-turn/model-usage/events";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();
 

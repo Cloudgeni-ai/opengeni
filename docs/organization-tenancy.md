@@ -664,7 +664,7 @@ else, so each is a broken feature, not an authority hole:
 - `withCodexAppsRequestAuthorization`, `designateCodexAppsCredential`,
   `clearCodexAppsCredential` and
   `resolveCodexAppsCredentialIdForRun`
-  (`packages/core/src/domain/capabilities.ts`) - Codex Apps designation and
+  (`packages/core/src/domain/capabilities/`) - Codex Apps designation and
   execution.
 - SQL seams without the personal-workspace disjunct: the xAI subscription
   authority views/functions in 0234. Migration 0303 repairs
@@ -3155,7 +3155,7 @@ The workspace-writer lane is scoped to the API-direct surface on purpose: that
 is where the fence is a deliberate, observable refusal of a caller's request.
 The worker's turn-admission lane does not raise it at all (it accepts a
 recorded-but-legacy initiator by design), and the retained-process promotion
-path in `apps/worker/src/sandbox-routing.ts` collapses every promotion fence
+path in `apps/worker/src/sandbox-routing/` collapses every promotion fence
 into one durable-output rejection without discriminating the code, so counting
 there would need a separate change to that fence's contract.
 

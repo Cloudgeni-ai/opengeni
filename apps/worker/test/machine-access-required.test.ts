@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { machineAccessNeededMessage } from "@opengeni/contracts/machine-access";
 import * as db from "@opengeni/db";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import {
   isPersonalMachineAccessRefusal,
   MACHINE_ACCESS_REQUIRED_CODE,

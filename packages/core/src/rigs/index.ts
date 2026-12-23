@@ -35,7 +35,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { assertOrganizationNotSuspended } from "../access";
+import { assertOrganizationNotSuspended } from "../access/index";
 import { rigProviderImagesFromVerification } from "./provider-images";
 
 export * from "./provider-images";

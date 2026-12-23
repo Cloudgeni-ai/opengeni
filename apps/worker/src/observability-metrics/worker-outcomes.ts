@@ -1,0 +1,136 @@
+import { type Observability, failureOrigin } from "@opengeni/observability";
+import {
+  MCP_LIFECYCLE_OUTCOMES,
+  MCP_LIFECYCLE_POLICIES,
+  MCP_SERVER_ORIGINS,
+  MCP_TOOL_METRIC_EXTERNAL_LABEL,
+} from "@opengeni/runtime";
+import { UNPAID_SANDBOX_FLEET_CHECKS_METRIC, UNPAID_SANDBOX_FLEET_STATES } from "./sandbox-fleet";
+import {
+  TURN_OUTCOMES,
+  TURN_RECOVERIES_METRIC,
+  TURN_RECOVERY_CAUSES,
+  type TurnOutcome,
+  WORKER_DEATH_RECOVERY_OUTCOMES,
+  WORKER_DEATH_TIMEOUT_TYPES,
+  type WorkerDeathRecoveryOutcome,
+} from "./turn-lifecycle";
+
+export const MCP_LIFECYCLE_OPERATIONS_METRIC = {
+  name: "opengeni_mcp_lifecycle_operations_total",
+  help: "Total physical MCP lifecycle operations by bounded phase, policy, outcome, and server origin (platform or customer).",
+} as const;
+
+export const MCP_TOOL_CALLS_METRIC = {
+  name: "opengeni_mcp_tool_calls_total",
+  help: "Total physical MCP tool calls by bounded structural outcome, first-party tool (other tools are 'external') and server origin (platform or customer).",
+} as const;
+
+export function initializeWorkerOutcomeMetrics(observability: Observability): void {
+  // Every connect/close series alerts read exists from start, per origin, so
+  // the first failure on a fresh worker is an increase, not a new series.
+  for (const origin of MCP_SERVER_ORIGINS) {
+    // The uncertain-call alerts fire on any increase, split by origin.
+    observability.incrementCounter({
+      ...MCP_TOOL_CALLS_METRIC,
+      labels: { outcome: "outcome_uncertain", tool: MCP_TOOL_METRIC_EXTERNAL_LABEL, origin },
+      amount: 0,
+    });
+    for (const policy of MCP_LIFECYCLE_POLICIES) {
+      for (const outcome of MCP_LIFECYCLE_OUTCOMES) {
+        observability.incrementCounter({
+          ...MCP_LIFECYCLE_OPERATIONS_METRIC,
+          labels: { phase: "connect", policy, outcome, origin },
+          amount: 0,
+        });
+      }
+      for (const outcome of ["completed", "failed"] as const) {
+        observability.incrementCounter({
+          ...MCP_LIFECYCLE_OPERATIONS_METRIC,
+          labels: { phase: "close", policy, outcome, origin },
+          amount: 0,
+        });
+      }
+    }
+  }
+  for (const outcome of TURN_OUTCOMES) {
+    observability.incrementCounter({
+      name: "opengeni_turns_total",
+      help: "Total agent turns by terminal outcome.",
+      labels: { outcome, failure_origin: failureOrigin({ customerManaged: false, outcome }) },
+      amount: 0,
+    });
+  }
+  for (const cause of TURN_RECOVERY_CAUSES) {
+    observability.incrementCounter({ ...TURN_RECOVERIES_METRIC, labels: { cause }, amount: 0 });
+  }
+  // Every unpaid fleet state exists from start, so an alert on its increase
+  // fires on the first pass in that state.
+  for (const state of UNPAID_SANDBOX_FLEET_STATES) {
+    observability.incrementCounter({
+      ...UNPAID_SANDBOX_FLEET_CHECKS_METRIC,
+      labels: { state },
+      amount: 0,
+    });
+  }
+  observability.incrementCounter({
+    name: "opengeni_turns_total",
+    help: "Total agent turns by terminal outcome.",
+    labels: { outcome: "failed", failure_origin: "customer_provider" },
+    amount: 0,
+  });
+  observability.incrementCounter({
+    name: "opengeni_turns_total",
+    help: "Total agent turns by terminal outcome.",
+    labels: { outcome: "failed", failure_origin: "customer_plan" },
+    amount: 0,
+  });
+  observability.incrementCounter({
+    name: "opengeni_turns_total",
+    help: "Total agent turns by terminal outcome.",
+    labels: { outcome: "failed", failure_origin: "customer_tool_server" },
+    amount: 0,
+  });
+  for (const outcome of WORKER_DEATH_RECOVERY_OUTCOMES) {
+    for (const timeoutType of WORKER_DEATH_TIMEOUT_TYPES) {
+      observability.incrementCounter({
+        name: "opengeni_turn_worker_death_recoveries_total",
+        help: "Total durable same-turn worker-death recovery outcomes.",
+        labels: { outcome, timeout_type: timeoutType },
+        amount: 0,
+      });
+    }
+  }
+}
+
+export function recordWorkerDeathRecoveryMetrics(
+  observability: Observability,
+  input: {
+    outcome: WorkerDeathRecoveryOutcome;
+    timeoutType: "HEARTBEAT" | "SCHEDULE_TO_START";
+  },
+): void {
+  const turnOutcome: TurnOutcome = input.outcome === "exhausted" ? "failed" : "recovering";
+  observability.incrementCounter({
+    name: "opengeni_turn_worker_death_recoveries_total",
+    help: "Total durable same-turn worker-death recovery outcomes.",
+    labels: {
+      outcome: input.outcome,
+      timeout_type: input.timeoutType.toLowerCase(),
+    },
+  });
+  // The turn process that owned this attempt is gone, so its process-local
+  // lifecycle tracker cannot publish the outcome. Record it from the fenced
+  // control activity only after the durable recovery transaction wins.
+  observability.incrementCounter({
+    name: "opengeni_turns_total",
+    help: "Total agent turns by terminal outcome.",
+    labels: {
+      outcome: turnOutcome,
+      failure_origin: failureOrigin({ customerManaged: false, outcome: turnOutcome }),
+    },
+  });
+  if (turnOutcome === "recovering") {
+    observability.incrementCounter({ ...TURN_RECOVERIES_METRIC, labels: { cause: "worker" } });
+  }
+}

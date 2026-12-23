@@ -6,7 +6,7 @@ import type {
 } from "@opengeni/contracts";
 import type { ApiIntegrationRuntime } from "@opengeni/db";
 import { integrationDefinitionById } from "@opengeni/capabilities";
-import { integrationDefinitionCategory } from "./capabilities";
+import { integrationDefinitionCategory } from "./capabilities/recommendations";
 
 // Accepted turns keep the labels they were admitted with, including the older words.
 const ACCOUNT_SCOPE_SUFFIX = / · (?:Yours|Shared|Only me|This workspace)$/u;

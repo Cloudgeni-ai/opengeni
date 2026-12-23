@@ -664,7 +664,7 @@ replacement key is saved, and again when a request is built):
 Reasoning levels are not read from a model listing for Vertex AI (and the key
 is never sent to one). A Gemini model starts with `low`, `medium` and `high`,
 with `medium` as its default (`vertexAiGeminiReasoning` in
-`packages/config/src/index.ts`): every Gemini model takes those three as
+`packages/config/src/models/model-capabilities.ts`): every Gemini model takes those three as
 `reasoning_effort`, while `minimal` and `xhigh` are refused by some, so add
 those only for a model known to take them. An administrator can change the
 levels on the endpoint's page, or remove them so that no reasoning parameter
@@ -1113,14 +1113,14 @@ Canonical: `packages/contracts/src/direct-model-provider.ts`,
 `packages/core/src/domain/direct-model-provider.ts` for the setup check,
 `apps/web/src/components/models/vertex-ai-connect.tsx` for the
 [Google Vertex AI](#google-vertex-ai) step,
-`withDirectModelProviders` in `packages/config/src/index.ts`,
+`withDirectModelProviders` in `packages/config/src/models/direct-providers.ts`,
 `loadDirectModelProviderConnection` in `packages/db/src/connections/credentials.ts`, and the direct
 provider form in `apps/web/src/components/direct-model-provider-connection.tsx`
 (onboarding); on the Models page, `ConnectPickerPage` in
 `apps/web/src/components/models/workspace-models-page.tsx` and a workspace's
 own keys in `apps/web/src/components/models/workspace-model-keys.tsx`.
 Organization OpenAI and Azure: `withOrganizationDirectCatalogProvider` /
-`withOrganizationDirectCredential` in `packages/config/src/index.ts`,
+`withOrganizationDirectCredential` in `packages/config/src/models/organization-providers.ts`,
 `packages/db/src/organization-model-providers.ts` (endpoint, digest binding,
 `loadOrganizationModelProviderCredential`),
 `settingsWithOrganizationProviderCredentials` in
@@ -1128,7 +1128,7 @@ Organization OpenAI and Azure: `withOrganizationDirectCatalogProvider` /
 `apps/api/src/routes/organization-model-providers.ts`, and the organization
 provider hook `apps/web/src/components/organization-model-provider-connection.tsx`.
 Organization OpenAI-compatible endpoints: `withOrganizationCompatibleProviders`
-in `packages/config/src/index.ts`,
+in `packages/config/src/models/organization-providers.ts`,
 `packages/db/src/organization-compatible-model-endpoints.ts`,
 `apps/api/src/routes/organization-compatible-model-endpoints.ts`, and
 `apps/web/src/components/models/organization-compatible-endpoints.tsx`.
@@ -1171,7 +1171,7 @@ A configured model has four distinct identities:
 4. **Upstream model ID** — exact deployment slug sent to the provider, for
    example `grok-4.5`.
 
-`packages/config/src/index.ts` normalizes every built-in and registry entry into
+`packages/config/src/models/configured-model.ts` normalizes every built-in and registry entry into
 `ConfiguredModel`:
 
 ```ts
@@ -3453,7 +3453,7 @@ usage facts.
 ### Price audit (llm-prices canary)
 
 Opengeni debit authority is the unchanged hand-maintained `defaultModelPricing`
-map in `packages/config/src/index.ts` (plus registry /
+map in `packages/config/src/billing/reviewed-pricing.ts` (plus registry /
 `OPENGENI_MODEL_PRICING_JSON` overrides). New comparison-only rates live in
 `reviewedModelListPricing` and reach callers only through provider-gated list
 resolution. The canary inspects both tables without promoting comparison rates
@@ -3805,7 +3805,7 @@ cache-write rate, which must match its configured TTL (do not use a 5-minute wri
 price with `cacheTtl: "1h"`). Managed connections use 5-minute caching and external
 billing; Opengeni does not debit these tokens as credits.
 Managed Claude connections use per-model native profiles from
-`claudeNativeModelProfile` in `packages/config/src/index.ts`. Opus, Sonnet and Haiku 5.5
+`claudeNativeModelProfile` in `packages/config/src/models/claude-models.ts`. Opus, Sonnet and Haiku 5.5
 expose low, medium, high, xhigh and max, with medium as the new-selection default.
 Supported adaptive models use a 1M context window, 872k safe input, 800k compaction
 threshold and up to 128k output; the native request includes the 1M-context beta.

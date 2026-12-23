@@ -10,8 +10,8 @@ import {
 import { testSettings } from "@opengeni/testing/settings";
 import { TurnHistorySink } from "../src/activities/agent-turn/history-sink";
 import { ScriptedModel, assistantMessage, functionCall } from "@opengeni/testing/scripted-model";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
-import { sandboxRouteTransitionCode } from "../src/activities/agent-turn/errors";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
+import { sandboxRouteTransitionCode } from "../src/activities/agent-turn/errors/sandbox-failures";
 
 describe("home resolver recovery through real SDK function tools", () => {
   test.each(["pending", "superseded"] as const)(

@@ -25,7 +25,7 @@ export async function artifactKernelSourceIdentity(repositoryRoot: string): Prom
   await collect("src");
   await collect("bindings/protocol/src");
   const hash = blake3.create({});
-  for (const path of files.sort()) {
+  for (const path of files.sort(comparePathComponents)) {
     if (!(await lstat(join(root, path))).isFile()) throw new Error("Invalid kernel source file");
     hash.update(new TextEncoder().encode(path));
     hash.update(new Uint8Array([0]));
@@ -33,6 +33,17 @@ export async function artifactKernelSourceIdentity(repositoryRoot: string): Prom
     hash.update(new Uint8Array([255]));
   }
   return Buffer.from(hash.digest()).toString("hex");
+}
+
+/** Rust orders paths by component, so `x/a.rs` comes before `x.rs`; plain string order is the reverse. */
+export function comparePathComponents(left: string, right: string): number {
+  const a = left.split("/");
+  const b = right.split("/");
+  for (let index = 0; index < Math.min(a.length, b.length); index += 1) {
+    const order = Buffer.compare(Buffer.from(a[index]!), Buffer.from(b[index]!));
+    if (order !== 0) return order;
+  }
+  return a.length - b.length;
 }
 
 export function assertKernelSourceIdentity(buildIdentity: string, expectedSource: string): void {

@@ -1,7 +1,8 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
-import { ConnectionKind, SessionTenancyVisibility } from "./index";
+import { ConnectionKind } from "./connections/connections";
+import { SessionTenancyVisibility } from "./access/user-resources";
 
 export const ConnectionAuthoritySelectionSource = /* @__PURE__ */ defineSchema(() =>
   z.enum(["explicit_workspace", "sender"]),

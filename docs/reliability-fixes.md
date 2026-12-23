@@ -19,7 +19,7 @@ over this summary. Canonical sources:
   conversation-truth reconcile, `historyRowsToAppend`, `modelUsageSourceKey`.
 - `packages/db/src/sessions/` — `orphanedResultRowIndicesForRepair`,
   `claimNextSessionExecution`, the reusable-session locked update.
-- `packages/core/src/domain/scheduled-tasks.ts` — the manual-trigger idempotency
+- `packages/core/src/domain/scheduled-tasks/` — the manual-trigger idempotency
   helpers and `assertReusableSessionRevivable`.
 
 ## The original five fixes
@@ -208,9 +208,9 @@ next scheduled fire — the opposite of what cancelling a session should mean.
 
 **The fix.** A shared
 `assertReusableSessionRevivable(status)` (mirrors the core session guard in
-`packages/core/src/domain/sessions.ts`) refuses **only** `cancelled` (failed / idle
+`packages/core/src/domain/sessions/`) refuses **only** `cancelled` (failed / idle
 stay revivable, matching the revivable-failed-sessions contract). It is called
-**twice** in `apps/worker/src/activities/scheduled-tasks.ts`: once on the early
+**twice** in `apps/worker/src/activities/scheduled-tasks/`: once on the early
 read after `requireSession`, and again **inside the row lock** on the freshly
 locked status — closing the TOCTOU where a cancel lands between the early read
 and the lock. Throwing aborts the dispatch rather than resurrecting the session.
@@ -234,7 +234,7 @@ and the lock. Throwing aborts the dispatch rather than resurrecting the session.
 trigger (network blip, lambda re-invocation) never collided — it recorded usage
 **twice** and started **two** workflow runs (double-charge + double-spawn).
 
-**The fix** (`packages/core/src/domain/scheduled-tasks.ts`). Derive everything from a
+**The fix** (`packages/core/src/domain/scheduled-tasks/trigger.ts`). Derive everything from a
 **stable trigger token**:
 
 - `scheduledTaskTriggerToken(clientTriggerId)` — uses a client-supplied id when
@@ -275,7 +275,7 @@ retry), dispatch B's first call reused dispatch A's `"response-1"` key — and i
 charge was **silently deduped away** (undercharge).
 
 **The fix** (`modelUsageSourceKey` in
-`apps/worker/src/activities/agent-turn/model-usage.ts`). A provider `responseId` is globally
+`apps/worker/src/activities/agent-turn/model-usage/`). A provider `responseId` is globally
 stable + unique, so reuse it verbatim — a true activity retry that re-emits the
 same `responseId` correctly **dedupes** (one charge) while two distinct calls get
 distinct ids. When there is **no** `responseId`, qualify the positional fallback

@@ -1,30 +1,97 @@
+import { COMMITTED_TRANSACTION_PROTOCOL_VERSION } from "@opengeni/contracts/editable-artifact-committed-transaction";
+import { EDITABLE_ARTIFACT_LIVE_WIRE_VERSION } from "@opengeni/contracts/editable-artifact-live";
+import { SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION } from "@opengeni/contracts/editable-artifact-versions";
 import {
-  decodeEditableArtifactMutationIntent,
   EDITABLE_ARTIFACT_COMMAND_MAX_BYTES,
-  EDITABLE_ARTIFACT_INTENT_MAX_BYTES,
   EDITABLE_ARTIFACT_INTENT_PROTOCOL_VERSION,
-  EDITABLE_ARTIFACT_PRODUCT_MAX_SNAPSHOT_BYTES,
-  hashEditableArtifactMutationIntentBytes,
 } from "@opengeni/contracts/editable-artifacts";
 import {
-  COMMITTED_TRANSACTION_PROTOCOL_VERSION,
-  decodeCommittedTransactionSummary,
-  MAX_COMMITTED_TRANSACTION_BYTES,
-} from "@opengeni/contracts/editable-artifact-committed-transaction";
-import { editableArtifactCodecFor } from "@opengeni/contracts/editable-artifact-codec-registry";
-import { EDITABLE_ARTIFACT_LIVE_WIRE_VERSION } from "@opengeni/contracts/editable-artifact-live";
-import { decodeEditableArtifactSerializedCommit } from "@opengeni/contracts/editable-artifact-serialized-commit";
-import { SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION } from "@opengeni/contracts/editable-artifact-versions";
+  cloneCommitted,
+  cloneFrontier,
+  clonePending,
+  cloneSnapshot,
+  identifiersEqual,
+  normalizeIdentifiers,
+} from "./controller/cloning";
+import { defaultScheduler, waitForConnectionClose } from "./controller/connection";
+import {
+  asError,
+  errorCode,
+  invalidBootstrap,
+  invalidSequence,
+  isRetryableFailure,
+  isTerminal,
+  storageError,
+  transientError,
+} from "./controller/errors";
+import {
+  DEFAULT_MAX_COMMAND_BYTES,
+  DEFAULT_MAX_OPERATION_BYTES,
+  DEFAULT_MAX_PENDING_BYTES,
+  DEFAULT_MAX_PENDING_TRANSACTIONS,
+  DEFAULT_MAX_QUEUE_BYTES,
+  DEFAULT_MAX_QUEUE_MESSAGES,
+  DEFAULT_MAX_REPLAY_PAGE_BYTES,
+  DEFAULT_MAX_SNAPSHOT_BYTES,
+  DEFAULT_MAX_STORED_TAIL,
+  DEFAULT_MIN_TICKET_TTL_MS,
+  DEFAULT_REPLAY_PAGE_SIZE,
+  MAX_IDENTIFIER_BYTES,
+  MAX_KERNEL_VERSION_BYTES,
+  MAX_TICKET_BYTES,
+} from "./controller/limits";
+import { compareCodeUnits, orderPendingTransactions } from "./controller/ordering";
+import type {
+  ControllerReplica,
+  CreateEditableArtifactSyncControllerOptions,
+  EditableArtifactQueueCommandsInput,
+  EditableArtifactSyncController,
+  LiveWaiter,
+  QueuedLiveMessage,
+} from "./controller/types";
+import {
+  bytesEqual,
+  estimateCommittedTransactionBytes,
+  estimateLiveMessageBytes,
+  requireDigest,
+  requireFrontier,
+  requireStateHash,
+  validateCommittedTransaction,
+  validateFrontier,
+  validateLiveLimits,
+  validateLiveMessage,
+  validatePendingTransaction,
+  validateSnapshot,
+  verifyAuthoredPending,
+} from "./controller/validation";
+import {
+  boundedNonEmpty,
+  defaultWriterReplicaId,
+  editableArtifactCacheNamespace,
+  nonNegativeSafeInteger,
+  positiveSafeInteger,
+  requireClientTransactionId,
+  requireModality,
+  requireNativeRevision,
+  requireNativeRevisionEqual,
+  requireReplicaId,
+  requireSha256,
+  requireStableId,
+  safeSequence,
+} from "./controller/values";
 import { EDITABLE_ARTIFACT_COMMAND_REJECTED, EditableArtifactSyncError } from "./errors";
 import {
-  classifyEditableArtifactOpenFailure,
   type EditableArtifactOpenFailureReporter,
+  classifyEditableArtifactOpenFailure,
 } from "./open-failure";
-import { EditableArtifactStorageConflictError } from "./storage";
-import type { EditableArtifactStoragePort, EditableArtifactStorageScope } from "./storage";
+import {
+  EditableArtifactStorageConflictError,
+  type EditableArtifactStoragePort,
+  type EditableArtifactStorageScope,
+} from "./storage";
 import type {
-  EditableArtifactBootstrap,
   EditableArtifactBlockedPending,
+  EditableArtifactBootstrap,
   EditableArtifactCausalFrontier,
   EditableArtifactCommittedTransaction,
   EditableArtifactId,
@@ -33,12 +100,6 @@ import type {
   EditableArtifactLiveMessage,
   EditableArtifactModality,
   EditableArtifactPendingTransaction,
-  EditableArtifactSerializedCommittedTransaction,
-  EditableArtifactSerializedModality,
-  EditableArtifactSerializedSnapshot,
-  EditableArtifactSpreadsheetCommittedTransaction,
-  EditableArtifactSpreadsheetPendingTransaction,
-  EditableArtifactSpreadsheetSnapshot,
   EditableArtifactStoredReplica,
   EditableArtifactSubmitReceipt,
   EditableArtifactSyncListener,
@@ -50,115 +111,13 @@ import type {
   EditableArtifactWorkerKernel,
 } from "./types";
 
-const DEFAULT_REPLAY_PAGE_SIZE = 256;
-const DEFAULT_MAX_QUEUE_MESSAGES = 512;
-const DEFAULT_MAX_QUEUE_BYTES = 8 * 1024 * 1024;
-const DEFAULT_MAX_STORED_TAIL = 8_192;
-const DEFAULT_MAX_SNAPSHOT_BYTES = EDITABLE_ARTIFACT_PRODUCT_MAX_SNAPSHOT_BYTES;
-const DEFAULT_MAX_COMMAND_BYTES = EDITABLE_ARTIFACT_COMMAND_MAX_BYTES;
-const DEFAULT_MAX_OPERATION_BYTES = 8 * 1024 * 1024;
-const DEFAULT_MAX_REPLAY_PAGE_BYTES = 32 * 1024 * 1024;
-const DEFAULT_MAX_PENDING_TRANSACTIONS = 256;
-const DEFAULT_MAX_PENDING_BYTES = 32 * 1024 * 1024;
-const DEFAULT_MIN_TICKET_TTL_MS = 5_000;
-const MAX_IDENTIFIER_BYTES = 256;
-const MAX_KERNEL_VERSION_BYTES = 512;
-const MAX_TICKET_BYTES = 4_096;
-const MAX_FRONTIER_ACTORS = 1_024;
-
-export type CreateEditableArtifactSyncControllerOptions = {
-  artifactId: EditableArtifactId;
-  modality: EditableArtifactModality;
-  /** Authenticated cache authority; every field participates in IndexedDB partitioning. */
-  storageAuthority: EditableArtifactCacheAuthority;
-  transport: EditableArtifactSyncTransport;
-  storage: EditableArtifactStoragePort;
-  kernel: EditableArtifactWorkerKernel;
-  kernelVersion: string;
-  modelSchemaVersion: number;
-  commandVersion: number;
-  protocolVersion: number;
-  replayPageSize?: number;
-  maxQueuedMessages?: number;
-  maxQueuedBytes?: number;
-  maxStoredTailTransactions?: number;
-  maxSnapshotBytes?: number;
-  maxCommandBytes?: number;
-  maxCommittedTransactionBytes?: number;
-  maxReplayPageBytes?: number;
-  maxPendingTransactions?: number;
-  maxPendingBytes?: number;
-  minTicketTtlMs?: number;
-  reconnectDelayMs?: number;
-  maxReconnectDelayMs?: number;
-  maxReconnectAttempts?: number;
-  scheduler?: EditableArtifactSyncScheduler;
-  clientTransactionIdFactory?: () => string;
-  /** Receives bounded categories/codes only; never workbook or formula content. */
-  onOpenFailure?: EditableArtifactOpenFailureReporter;
-  /** Tests/embedded runtimes may inject; defaults to a fresh per-controller UUID. */
-  writerReplicaIdFactory?: () => string;
-};
-
-export type EditableArtifactCacheAuthority = {
-  deploymentOrigin: string;
-  accountId: string;
-  workspaceId: string;
-  principalId: string;
-  /** Host-auth revision/session epoch; rotate on logout, grant change, or account switch. */
-  authorizationEpoch: string;
-};
-
-export type EditableArtifactQueueCommandsInput = {
-  commandBytes: Uint8Array;
-  selectiveUndoTargets?: readonly string[];
-  /** Optional deterministic ID for host-driven retries before WAL persistence. */
-  clientTransactionId?: string;
-};
-
-export type EditableArtifactSyncController = {
-  readonly artifactId: EditableArtifactId;
-  readonly modality: EditableArtifactModality;
-  start: () => void;
-  whenLive: () => Promise<void>;
-  close: () => Promise<void>;
-  getView: () => EditableArtifactSyncView;
-  subscribe: (listener: EditableArtifactSyncListener) => () => void;
-  /** Kernel authors/hashes the immutable envelope; SDK WAL persists before delivery. */
-  queueCommands: (
-    input: EditableArtifactQueueCommandsInput,
-  ) => Promise<EditableArtifactPendingTransaction>;
-};
-
-type QueuedLiveMessage = {
-  message: EditableArtifactLiveMessage;
-  bytes: number;
-};
-
-type LiveWaiter = {
-  resolve: () => void;
-  reject: (error: Error) => void;
-};
-
-type ControllerReplicaCommon = {
-  cursor: number;
-  stateHash: string;
-  updatedAt: number;
-};
-
-type ControllerReplica = ControllerReplicaCommon &
-  (
-    | {
-        modality: "spreadsheet";
-        snapshot: EditableArtifactSpreadsheetSnapshot;
-        causalFrontier: EditableArtifactCausalFrontier;
-      }
-    | {
-        modality: EditableArtifactSerializedModality;
-        snapshot: EditableArtifactSerializedSnapshot;
-        nativeRevision: number;
-      }
-  );
+export type {
+  CreateEditableArtifactSyncControllerOptions,
+  EditableArtifactCacheAuthority,
+  EditableArtifactQueueCommandsInput,
+  EditableArtifactSyncController,
+} from "./controller/types";
+export { editableArtifactCacheNamespace } from "./controller/values";
 
 export function createEditableArtifactSyncController(
   options: CreateEditableArtifactSyncControllerOptions,
@@ -1924,832 +1883,3 @@ class EditableArtifactSyncControllerImpl implements EditableArtifactSyncControll
     this.activeConnection?.close("client_failed");
   }
 }
-
-function validatePendingTransaction(
-  transaction: EditableArtifactPendingTransaction,
-  artifactId: EditableArtifactId,
-  modality: EditableArtifactModality,
-  maxCommandBytes: number,
-): void {
-  if (transaction.artifactId !== artifactId || transaction.modality !== modality) {
-    throw new TypeError("pending artifact authority mismatch");
-  }
-  requireClientTransactionId(transaction.clientTransactionId, "clientTransactionId");
-  requireSha256(transaction.requestHash, "requestHash");
-  requireReplicaId(transaction.replicaId, "replicaId");
-  positiveU16(transaction.protocolVersion, "protocolVersion");
-  positiveU16(transaction.modelSchemaVersion, "modelSchemaVersion");
-  positiveU16(transaction.commandVersion, "commandVersion");
-  positiveSafeInteger(transaction.replicaCounter, "replicaCounter");
-  if (transaction.previousLocalTransactionId !== null) {
-    requireClientTransactionId(
-      transaction.previousLocalTransactionId,
-      "previousLocalTransactionId",
-    );
-    if (transaction.previousLocalTransactionId === transaction.clientTransactionId) {
-      throw new TypeError("a pending transaction cannot depend on itself");
-    }
-  }
-  if (!(transaction.commandBytes instanceof Uint8Array)) {
-    throw new TypeError("commandBytes must be a Uint8Array");
-  }
-  if (
-    !(transaction.intentBytes instanceof Uint8Array) ||
-    transaction.intentBytes.byteLength === 0
-  ) {
-    throw new TypeError("intentBytes must be a non-empty Uint8Array");
-  }
-  if (transaction.intentBytes.byteLength > EDITABLE_ARTIFACT_INTENT_MAX_BYTES) {
-    throw new RangeError("intentBytes exceeds the configured bound");
-  }
-  safeSequence(transaction.observedHeadSequence, "observedHeadSequence");
-  if (transaction.commandBytes.byteLength === 0) throw new TypeError("commandBytes is empty");
-  if (transaction.commandBytes.byteLength > maxCommandBytes) {
-    throw new RangeError("commandBytes exceeds the configured bound");
-  }
-  nonNegativeSafeInteger(transaction.createdAt, "createdAt");
-  const intent = decodeEditableArtifactMutationIntent(transaction.intentBytes);
-  if (
-    intent.artifactId !== transaction.artifactId ||
-    intent.clientTransactionId !== transaction.clientTransactionId ||
-    intent.replicaId !== transaction.replicaId ||
-    intent.replicaCounter !== transaction.replicaCounter ||
-    intent.previousLocalTransactionId !== transaction.previousLocalTransactionId ||
-    intent.protocolVersion !== transaction.protocolVersion ||
-    intent.modelSchemaVersion !== transaction.modelSchemaVersion ||
-    intent.commandProtocolVersion !== transaction.commandVersion ||
-    intent.observedHeadSequence !== transaction.observedHeadSequence ||
-    !bytesEqual(intent.commandBytes, transaction.commandBytes)
-  ) {
-    throw new TypeError("pending fields do not exactly match their canonical OGATX envelope");
-  }
-  editableArtifactCodecFor({
-    durableModality: transaction.modality,
-    modelSchemaVersion: transaction.modelSchemaVersion,
-    commandProtocolVersion: transaction.commandVersion,
-  }).command.assertCanonical(transaction.commandBytes);
-  if (transaction.modality === "spreadsheet") {
-    validateFrontier(transaction.causalBase, "causalBase");
-    normalizeIdentifiers(transaction.selectiveUndoTargets, "selectiveUndoTargets");
-    if (
-      !identifiersEqual(intent.selectiveUndoOperationIds, transaction.selectiveUndoTargets) ||
-      !frontiersEqual(intent.causalBase, transaction.causalBase)
-    ) {
-      throw new TypeError("spreadsheet pending causality does not match its OGATX envelope");
-    }
-  } else {
-    requireNativeRevision(transaction.observedNativeRevision, "observedNativeRevision");
-    if (intent.causalBase.length !== 0 || intent.selectiveUndoOperationIds.length !== 0) {
-      throw new TypeError("serialized pending transactions cannot carry CRDT causality");
-    }
-  }
-  if (
-    hashEditableArtifactMutationIntentBytes(transaction.intentBytes) !== transaction.requestHash
-  ) {
-    throw new TypeError("pending requestHash does not match its canonical OGATX envelope");
-  }
-}
-
-function validateLiveLimits(limits: EditableArtifactLiveLimits): void {
-  if (!limits || typeof limits !== "object" || Array.isArray(limits)) {
-    throw new TypeError("live connection limits must be an object");
-  }
-  positiveSafeInteger(limits.maxClientFrameBytes, "limits.maxClientFrameBytes");
-  nonNegativeSafeInteger(limits.maxCommandBytes, "limits.maxCommandBytes");
-  nonNegativeSafeInteger(limits.maxIntentBytes, "limits.maxIntentBytes");
-  nonNegativeSafeInteger(
-    limits.maxCommittedTransactionBytes,
-    "limits.maxCommittedTransactionBytes",
-  );
-  positiveSafeInteger(limits.maxSnapshotBytes, "limits.maxSnapshotBytes");
-  positiveSafeInteger(limits.maxInFlightTransactions, "limits.maxInFlightTransactions");
-  positiveSafeInteger(limits.maxInFlightBytes, "limits.maxInFlightBytes");
-  if (
-    limits.maxCommandBytes > EDITABLE_ARTIFACT_COMMAND_MAX_BYTES ||
-    limits.maxIntentBytes > EDITABLE_ARTIFACT_INTENT_MAX_BYTES ||
-    limits.maxCommittedTransactionBytes > MAX_COMMITTED_TRANSACTION_BYTES
-  ) {
-    throw new TypeError("live connection advertised incompatible protocol limits");
-  }
-}
-
-type ExpectedAuthoredPending = Readonly<{
-  modality: EditableArtifactModality;
-  clientTransactionId: string;
-  protocolVersion: number;
-  modelSchemaVersion: number;
-  commandVersion: number;
-  replicaId: string;
-  replicaCounter: number;
-  previousLocalTransactionId: string | null;
-  observedHeadSequence: number;
-  commandBytes: Uint8Array;
-  createdAt: number;
-  causalBase?: EditableArtifactCausalFrontier;
-  selectiveUndoTargets?: readonly string[];
-}>;
-
-function verifyAuthoredPending(
-  actual: EditableArtifactPendingTransaction,
-  expected: ExpectedAuthoredPending,
-): void {
-  if (
-    actual.modality !== expected.modality ||
-    actual.clientTransactionId !== expected.clientTransactionId ||
-    actual.protocolVersion !== expected.protocolVersion ||
-    actual.modelSchemaVersion !== expected.modelSchemaVersion ||
-    actual.commandVersion !== expected.commandVersion ||
-    actual.replicaId !== expected.replicaId ||
-    actual.replicaCounter !== expected.replicaCounter ||
-    actual.previousLocalTransactionId !== expected.previousLocalTransactionId ||
-    actual.observedHeadSequence !== expected.observedHeadSequence ||
-    actual.createdAt !== expected.createdAt ||
-    !bytesEqual(actual.commandBytes, expected.commandBytes)
-  ) {
-    throw new TypeError("worker authored a pending envelope that differs from its immutable input");
-  }
-  if (actual.modality === "spreadsheet") {
-    if (
-      expected.causalBase === undefined ||
-      expected.selectiveUndoTargets === undefined ||
-      !identifiersEqual(actual.selectiveUndoTargets, expected.selectiveUndoTargets)
-    ) {
-      throw new TypeError("worker authored invalid spreadsheet pending metadata");
-    }
-    requireFrontier(actual.causalBase, expected.causalBase, "authored pending");
-  } else if (expected.causalBase !== undefined || expected.selectiveUndoTargets !== undefined) {
-    throw new TypeError("worker authored serialized pending with spreadsheet metadata");
-  }
-}
-
-function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.byteLength !== right.byteLength) return false;
-  for (let index = 0; index < left.byteLength; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
-}
-
-function validateCommittedTransaction(
-  transaction: EditableArtifactCommittedTransaction,
-  artifactId: EditableArtifactId,
-  modality: EditableArtifactModality,
-  operationProtocolVersion: number,
-  maxCommittedTransactionBytes: number,
-): Readonly<{
-  clientTransactionId: string;
-  requestHash: string;
-  intentBytes: Uint8Array;
-}> | null {
-  if (transaction.artifactId !== artifactId || transaction.modality !== modality) {
-    throw invalidSequence("transaction artifact authority mismatch");
-  }
-  requireStableId(transaction.transactionId, "transactionId");
-  requireSha256(transaction.requestHash, "requestHash");
-  requireSha256(transaction.priorStateHash, "priorStateHash");
-  requireSha256(transaction.stateHash, "stateHash");
-  safeSequence(transaction.startSequence, "transaction startSequence");
-  safeSequence(transaction.endSequence, "transaction endSequence");
-  if (transaction.startSequence < 1 || transaction.endSequence < transaction.startSequence) {
-    throw invalidSequence("transaction sequence interval is invalid");
-  }
-  if (!(transaction.committedTransactionBytes instanceof Uint8Array)) {
-    throw invalidSequence("transaction committedTransactionBytes must be a Uint8Array");
-  }
-  if (transaction.committedTransactionBytes.byteLength === 0) {
-    throw invalidSequence("transaction committedTransactionBytes is empty");
-  }
-  if (transaction.committedTransactionBytes.byteLength > maxCommittedTransactionBytes) {
-    throw invalidSequence("transaction committedTransactionBytes exceeds the configured bound");
-  }
-  if (transaction.modality === "spreadsheet") {
-    if (transaction.operationProtocolVersion !== operationProtocolVersion) {
-      throw new EditableArtifactSyncError(
-        "unsupported_protocol",
-        `transaction operation protocol ${transaction.operationProtocolVersion} is incompatible with ${operationProtocolVersion}`,
-      );
-    }
-    validateFrontier(transaction.causalFrontier, "causalFrontier");
-    let summary: ReturnType<typeof decodeCommittedTransactionSummary>;
-    try {
-      summary = decodeCommittedTransactionSummary(transaction.committedTransactionBytes);
-    } catch (error) {
-      throw invalidSequence(`invalid OGACO envelope: ${asError(error).message}`);
-    }
-    if (
-      summary.transactionId !== transaction.transactionId ||
-      summary.operationProtocolVersion !== transaction.operationProtocolVersion ||
-      summary.priorStateHash !== transaction.priorStateHash ||
-      summary.stateHash !== transaction.stateHash ||
-      !frontiersEqual(summary.resultingCausalFrontier, transaction.causalFrontier)
-    ) {
-      throw invalidSequence("committed routing fields do not exactly match the OGACO envelope");
-    }
-    return null;
-  }
-  requireNativeRevision(transaction.priorNativeRevision, "transaction.priorNativeRevision");
-  requireNativeRevision(transaction.nativeRevision, "transaction.nativeRevision");
-  let summary: ReturnType<typeof decodeEditableArtifactSerializedCommit>;
-  try {
-    summary = decodeEditableArtifactSerializedCommit(
-      transaction.committedTransactionBytes,
-      transaction.modality,
-    );
-  } catch (error) {
-    throw invalidSequence(`invalid OGAST envelope: ${asError(error).message}`);
-  }
-  if (
-    summary.modality !== transaction.modality ||
-    summary.transactionId !== transaction.transactionId ||
-    summary.parentHeadSequence !== transaction.startSequence - 1 ||
-    summary.resultHeadSequence !== transaction.endSequence ||
-    summary.priorNativeRevision !== transaction.priorNativeRevision ||
-    summary.nativeReceipt.revision !== transaction.nativeRevision ||
-    summary.commitProtocolVersion !== transaction.commitProtocolVersion ||
-    summary.priorStateHash !== transaction.priorStateHash ||
-    summary.stateHash !== transaction.stateHash ||
-    summary.requestHash !== transaction.requestHash ||
-    summary.intent.artifactId !== transaction.artifactId
-  ) {
-    throw invalidSequence("committed routing fields do not exactly match the OGAST envelope");
-  }
-  return Object.freeze({
-    clientTransactionId: summary.intent.clientTransactionId,
-    requestHash: summary.requestHash,
-    intentBytes: summary.intentBytes,
-  });
-}
-
-function validateSnapshot(
-  snapshot: EditableArtifactStoredReplica["snapshot"],
-  artifactId: EditableArtifactId,
-  modality: EditableArtifactModality,
-  operationProtocolVersion: number,
-  snapshotVersion: number,
-  modelSchemaVersion: number,
-  maxSnapshotBytes: number,
-): void {
-  if (snapshot.artifactId !== artifactId || snapshot.modality !== modality) {
-    throw invalidBootstrap("snapshot artifact authority mismatch");
-  }
-  safeSequence(snapshot.sequence, "snapshot sequence");
-  requireSha256(snapshot.stateHash, "snapshot.stateHash");
-  requireSha256(snapshot.digest, "snapshot.digest");
-  boundedNonEmpty(snapshot.kernelVersion, "snapshot.kernelVersion", MAX_KERNEL_VERSION_BYTES);
-  positiveSafeInteger(snapshot.modelSchemaVersion, "snapshot.modelSchemaVersion");
-  if (snapshot.modality === "spreadsheet") {
-    validateFrontier(snapshot.causalFrontier, "snapshot.causalFrontier");
-    if (
-      snapshot.operationProtocolVersion !== operationProtocolVersion ||
-      snapshot.snapshotVersion !== snapshotVersion
-    ) {
-      throw new EditableArtifactSyncError(
-        "unsupported_protocol",
-        `snapshot operation/state versions ${snapshot.operationProtocolVersion}/${snapshot.snapshotVersion} are incompatible with ${operationProtocolVersion}/${snapshotVersion}`,
-      );
-    }
-  } else {
-    requireNativeRevision(snapshot.nativeRevision, "snapshot.nativeRevision");
-  }
-  if (snapshot.modelSchemaVersion !== modelSchemaVersion) {
-    throw new EditableArtifactSyncError(
-      "unsupported_protocol",
-      `snapshot schema ${snapshot.modelSchemaVersion} is incompatible with ${modelSchemaVersion}`,
-    );
-  }
-  if (!(snapshot.bytes instanceof Uint8Array)) {
-    throw invalidBootstrap("snapshot bytes must be a Uint8Array");
-  }
-  if (snapshot.bytes.byteLength === 0) throw invalidBootstrap("snapshot bytes is empty");
-  if (snapshot.bytes.byteLength > maxSnapshotBytes) {
-    throw invalidBootstrap("snapshot bytes exceeds the configured bound");
-  }
-}
-
-function validateFrontier(frontier: EditableArtifactCausalFrontier, label: string): void {
-  if (!Array.isArray(frontier)) throw new TypeError(`${label} must be an array`);
-  if (frontier.length > MAX_FRONTIER_ACTORS) {
-    throw new RangeError(`${label} exceeds ${MAX_FRONTIER_ACTORS} actors`);
-  }
-  let previous: string | null = null;
-  for (const [index, entry] of frontier.entries()) {
-    if (
-      !entry ||
-      typeof entry !== "object" ||
-      Array.isArray(entry) ||
-      Object.getPrototypeOf(entry) !== Object.prototype
-    ) {
-      throw new TypeError(`${label}[${index}] must be a plain object`);
-    }
-    requireReplicaId(entry.replicaId, `${label}[${index}].replicaId`);
-    positiveSafeInteger(entry.counter, `${label}[${index}].counter`);
-    if (previous !== null && compareCodeUnits(previous, entry.replicaId) >= 0) {
-      throw new TypeError(`${label} must be strictly sorted and duplicate-free`);
-    }
-    previous = entry.replicaId;
-  }
-}
-
-function validateLiveMessage(
-  message: EditableArtifactLiveMessage,
-  artifactId: EditableArtifactId,
-  modality: EditableArtifactModality,
-  operationProtocolVersion: number,
-  maxCommittedTransactionBytes: number,
-): void {
-  if (!message || typeof message !== "object") {
-    throw invalidSequence("live message must be an object");
-  }
-  if (message.type === "transaction.committed") {
-    validateCommittedTransaction(
-      message.transaction,
-      artifactId,
-      modality,
-      operationProtocolVersion,
-      maxCommittedTransactionBytes,
-    );
-    return;
-  }
-  if (message.type === "head") {
-    if (message.artifactId !== artifactId) {
-      throw invalidSequence("live head belongs to another artifact");
-    }
-    safeSequence(message.headSequence, "live headSequence");
-    return;
-  }
-  if (message.type === "authorization") {
-    if (message.artifactId !== artifactId) {
-      throw invalidSequence("live authorization belongs to another artifact");
-    }
-    if (typeof message.writable !== "boolean") {
-      throw invalidSequence("live authorization writable must be boolean");
-    }
-    return;
-  }
-  if (message.type === "resync_required") {
-    if (message.artifactId !== artifactId) {
-      throw invalidSequence("live resync belongs to another artifact");
-    }
-    boundedNonEmpty(message.reason, "live resync reason", 8 * 1024);
-    return;
-  }
-  throw invalidSequence("live message type is unsupported");
-}
-
-function estimateLiveMessageBytes(message: EditableArtifactLiveMessage): number {
-  if (message.type === "transaction.committed") {
-    return estimateCommittedTransactionBytes(message.transaction);
-  }
-  if (message.type === "resync_required") {
-    return new TextEncoder().encode(message.reason).byteLength + 128;
-  }
-  return 96;
-}
-
-function estimateCommittedTransactionBytes(
-  transaction: EditableArtifactCommittedTransaction,
-): number {
-  return (
-    transaction.committedTransactionBytes.byteLength +
-    512 +
-    (transaction.modality === "spreadsheet"
-      ? transaction.causalFrontier.length * (MAX_IDENTIFIER_BYTES + 16)
-      : 32)
-  );
-}
-
-function requireStateHash(actual: string, expected: string, source: string): void {
-  if (actual !== expected) {
-    throw new EditableArtifactSyncError(
-      "authored_causal_mismatch",
-      `${source} produced state hash ${actual}; expected ${expected}`,
-      { retryable: true, requiresSnapshot: true },
-    );
-  }
-}
-
-function requireDigest(actual: string, expected: string, source: string): void {
-  requireSha256(actual, `${source} computed digest`);
-  if (actual !== expected) {
-    throw new EditableArtifactSyncError(
-      "byte_corruption",
-      `${source} bytes produced digest ${actual}; expected ${expected}`,
-      { retryable: true, requiresSnapshot: true },
-    );
-  }
-}
-
-function requireFrontier(
-  actual: EditableArtifactCausalFrontier,
-  expected: EditableArtifactCausalFrontier,
-  source: string,
-): void {
-  if (
-    actual.length !== expected.length ||
-    actual.some(
-      (entry, index) =>
-        entry.replicaId !== expected[index]?.replicaId ||
-        entry.counter !== expected[index]?.counter,
-    )
-  ) {
-    throw new EditableArtifactSyncError(
-      "authored_causal_mismatch",
-      `${source} causal frontier does not match the authoritative barrier`,
-      { retryable: true, requiresSnapshot: true },
-    );
-  }
-}
-
-function orderPendingTransactions(
-  transactions: EditableArtifactPendingTransaction[],
-): EditableArtifactPendingTransaction[] {
-  const byId = new Map<string, EditableArtifactPendingTransaction>();
-  const replicaCounters = new Set<string>();
-  for (const transaction of transactions) {
-    if (byId.has(transaction.clientTransactionId)) {
-      throw new TypeError(`duplicate pending transaction ${transaction.clientTransactionId}`);
-    }
-    const counterKey = `${transaction.replicaId}\0${transaction.replicaCounter}`;
-    if (replicaCounters.has(counterKey)) {
-      throw new TypeError(
-        `replica ${transaction.replicaId} reused counter ${transaction.replicaCounter}`,
-      );
-    }
-    replicaCounters.add(counterKey);
-    byId.set(transaction.clientTransactionId, transaction);
-  }
-
-  const children = new Map<string, string[]>();
-  const indegree = new Map<string, number>();
-  for (const transaction of transactions) {
-    let count = 0;
-    const dependency = transaction.previousLocalTransactionId;
-    if (dependency && byId.has(dependency)) {
-      const list = children.get(dependency) ?? [];
-      list.push(transaction.clientTransactionId);
-      children.set(dependency, list);
-      count += 1;
-    }
-    indegree.set(transaction.clientTransactionId, count);
-  }
-
-  const ready = transactions
-    .filter((transaction) => indegree.get(transaction.clientTransactionId) === 0)
-    .sort(comparePendingStable);
-  const ordered: EditableArtifactPendingTransaction[] = [];
-  while (ready.length > 0) {
-    const transaction = ready.shift();
-    if (!transaction) break;
-    ordered.push(transaction);
-    for (const childId of children.get(transaction.clientTransactionId) ?? []) {
-      const next = (indegree.get(childId) ?? 0) - 1;
-      indegree.set(childId, next);
-      if (next === 0) {
-        const child = byId.get(childId);
-        if (child) insertSorted(ready, child, comparePendingStable);
-      }
-    }
-  }
-  if (ordered.length !== transactions.length) {
-    throw new TypeError("pending transaction dependencies contain a cycle");
-  }
-  return ordered;
-}
-
-function comparePendingStable(
-  left: EditableArtifactPendingTransaction,
-  right: EditableArtifactPendingTransaction,
-): number {
-  const replica = compareCodeUnits(left.replicaId, right.replicaId);
-  if (replica !== 0) return replica;
-  if (left.replicaCounter !== right.replicaCounter) {
-    return left.replicaCounter < right.replicaCounter ? -1 : 1;
-  }
-  if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1;
-  return compareCodeUnits(left.clientTransactionId, right.clientTransactionId);
-}
-
-function compareCodeUnits(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function insertSorted<T>(values: T[], value: T, compare: (left: T, right: T) => number): void {
-  let low = 0;
-  let high = values.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (compare(values[middle] as T, value) <= 0) low = middle + 1;
-    else high = middle;
-  }
-  values.splice(low, 0, value);
-}
-
-function cloneSnapshot(
-  snapshot: EditableArtifactSpreadsheetSnapshot,
-): EditableArtifactSpreadsheetSnapshot;
-function cloneSnapshot(
-  snapshot: EditableArtifactSerializedSnapshot,
-): EditableArtifactSerializedSnapshot;
-function cloneSnapshot(
-  snapshot: EditableArtifactStoredReplica["snapshot"],
-): EditableArtifactStoredReplica["snapshot"];
-function cloneSnapshot(
-  snapshot: EditableArtifactStoredReplica["snapshot"],
-): EditableArtifactStoredReplica["snapshot"] {
-  return snapshot.modality === "spreadsheet"
-    ? {
-        ...snapshot,
-        causalFrontier: cloneFrontier(snapshot.causalFrontier),
-        bytes: snapshot.bytes.slice(),
-      }
-    : { ...snapshot, bytes: snapshot.bytes.slice() };
-}
-
-function cloneCommitted(
-  transaction: EditableArtifactSpreadsheetCommittedTransaction,
-): EditableArtifactSpreadsheetCommittedTransaction;
-function cloneCommitted(
-  transaction: EditableArtifactSerializedCommittedTransaction,
-): EditableArtifactSerializedCommittedTransaction;
-function cloneCommitted(
-  transaction: EditableArtifactCommittedTransaction,
-): EditableArtifactCommittedTransaction;
-function cloneCommitted(
-  transaction: EditableArtifactCommittedTransaction,
-): EditableArtifactCommittedTransaction {
-  return transaction.modality === "spreadsheet"
-    ? {
-        ...transaction,
-        causalFrontier: cloneFrontier(transaction.causalFrontier),
-        committedTransactionBytes: transaction.committedTransactionBytes.slice(),
-      }
-    : {
-        ...transaction,
-        committedTransactionBytes: transaction.committedTransactionBytes.slice(),
-      };
-}
-
-function clonePending(
-  transaction: EditableArtifactSpreadsheetPendingTransaction,
-): EditableArtifactSpreadsheetPendingTransaction;
-function clonePending(
-  transaction: Exclude<EditableArtifactPendingTransaction, { modality: "spreadsheet" }>,
-): Exclude<EditableArtifactPendingTransaction, { modality: "spreadsheet" }>;
-function clonePending(
-  transaction: EditableArtifactPendingTransaction,
-): EditableArtifactPendingTransaction;
-function clonePending(
-  transaction: EditableArtifactPendingTransaction,
-): EditableArtifactPendingTransaction {
-  return transaction.modality === "spreadsheet"
-    ? {
-        ...transaction,
-        causalBase: cloneFrontier(transaction.causalBase),
-        selectiveUndoTargets: [...transaction.selectiveUndoTargets],
-        commandBytes: transaction.commandBytes.slice(),
-        intentBytes: transaction.intentBytes.slice(),
-      }
-    : {
-        ...transaction,
-        commandBytes: transaction.commandBytes.slice(),
-        intentBytes: transaction.intentBytes.slice(),
-      };
-}
-
-function safeSequence(value: number, label: string): number {
-  return nonNegativeSafeInteger(value, label);
-}
-
-function requireModality(value: unknown): EditableArtifactModality {
-  if (value !== "document" && value !== "spreadsheet" && value !== "presentation") {
-    throw new TypeError("artifact modality is invalid");
-  }
-  return value;
-}
-
-function requireNativeRevision(value: number | null, label: string): number {
-  if (value === null || !Number.isSafeInteger(value) || value < 0) {
-    throw new TypeError(`${label} must be a non-negative safe integer`);
-  }
-  return value;
-}
-
-function requireNativeRevisionEqual(actual: number, expected: number, source: string): void {
-  requireNativeRevision(actual, `${source} actual native revision`);
-  requireNativeRevision(expected, `${source} expected native revision`);
-  if (actual !== expected) {
-    throw new EditableArtifactSyncError(
-      "authored_causal_mismatch",
-      `${source} native revision ${actual} does not match ${expected}`,
-      { retryable: true, requiresSnapshot: true },
-    );
-  }
-}
-
-function positiveSafeInteger(value: number, label: string): number {
-  if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`${label} must be positive`);
-  return value;
-}
-
-function positiveU16(value: number, label: string): number {
-  const validated = positiveSafeInteger(value, label);
-  if (validated > 0xffff) throw new RangeError(`${label} must fit an unsigned 16-bit integer`);
-  return validated;
-}
-
-function nonNegativeSafeInteger(value: number, label: string): number {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`${label} must be a non-negative safe integer`);
-  }
-  return value;
-}
-
-function requireNonEmpty(value: string, label: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new TypeError(`${label} must be a non-empty string`);
-  }
-  return value;
-}
-
-function boundedNonEmpty(value: string, label: string, maxBytes: number): string {
-  requireNonEmpty(value, label);
-  if (new TextEncoder().encode(value).byteLength > maxBytes) {
-    throw new RangeError(`${label} exceeds ${maxBytes} UTF-8 bytes`);
-  }
-  return value;
-}
-
-function requireSha256(value: string, label: string): string {
-  if (!/^sha256:[a-f0-9]{64}$/.test(value)) {
-    throw new TypeError(`${label} must be a canonical sha256: digest`);
-  }
-  return value;
-}
-
-function requireStableId(value: string, label: string): string {
-  if (!/^(?!0{32}$)[a-f0-9]{32}$/u.test(value)) {
-    throw new TypeError(`${label} must be 32 lowercase nonzero hex characters`);
-  }
-  return value;
-}
-
-function requireClientTransactionId(value: string, label: string): string {
-  if (!/^[A-Za-z0-9._:-]{1,200}$/u.test(value)) {
-    throw new TypeError(`${label} must be a canonical portable transaction id`);
-  }
-  return value;
-}
-
-function requireReplicaId(value: string, label: string): string {
-  if (!/^(?!0{16}$)[a-f0-9]{16}$/.test(value)) {
-    throw new TypeError(`${label} must be 16 lowercase nonzero hex characters`);
-  }
-  return value;
-}
-
-function defaultWriterReplicaId(): string {
-  for (;;) {
-    const bytes = crypto.getRandomValues(new Uint8Array(8));
-    const value = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-    if (value !== "0000000000000000") return value;
-  }
-}
-
-export function editableArtifactCacheNamespace(authority: EditableArtifactCacheAuthority): string {
-  const origin = new URL(authority.deploymentOrigin).origin;
-  if (!origin.startsWith("https://") && !origin.startsWith("http://")) {
-    throw new TypeError("storageAuthority.deploymentOrigin must be HTTP(S)");
-  }
-  return JSON.stringify([
-    origin,
-    boundedNonEmpty(authority.accountId, "storageAuthority.accountId", MAX_IDENTIFIER_BYTES),
-    boundedNonEmpty(authority.workspaceId, "storageAuthority.workspaceId", MAX_IDENTIFIER_BYTES),
-    boundedNonEmpty(authority.principalId, "storageAuthority.principalId", MAX_IDENTIFIER_BYTES),
-    boundedNonEmpty(
-      authority.authorizationEpoch,
-      "storageAuthority.authorizationEpoch",
-      MAX_IDENTIFIER_BYTES,
-    ),
-  ]);
-}
-
-function cloneFrontier(frontier: EditableArtifactCausalFrontier): EditableArtifactCausalFrontier {
-  return frontier.map((entry) => ({ ...entry }));
-}
-
-function frontiersEqual(
-  left: readonly Readonly<{ replicaId: string; counter: number }>[],
-  right: readonly Readonly<{ replicaId: string; counter: number }>[],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every(
-      (entry, index) =>
-        entry.replicaId === right[index]?.replicaId && entry.counter === right[index]?.counter,
-    )
-  );
-}
-
-function normalizeIdentifiers(values: readonly string[], label: string): readonly string[] {
-  if (!Array.isArray(values)) throw new TypeError(`${label} must be an array`);
-  if (values.length > 1_024) throw new RangeError(`${label} exceeds 1024 entries`);
-  const normalized = values.map((value, index) =>
-    boundedNonEmpty(value, `${label}[${index}]`, MAX_IDENTIFIER_BYTES),
-  );
-  normalized.sort(compareCodeUnits);
-  for (let index = 1; index < normalized.length; index += 1) {
-    if (normalized[index - 1] === normalized[index]) {
-      throw new TypeError(`${label} contains a duplicate identifier`);
-    }
-  }
-  return normalized;
-}
-
-function identifiersEqual(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
-}
-
-function invalidBootstrap(message: string, retryable = false): EditableArtifactSyncError {
-  return new EditableArtifactSyncError("invalid_bootstrap", message, {
-    retryable,
-    requiresSnapshot: retryable,
-  });
-}
-
-function invalidSequence(message: string): EditableArtifactSyncError {
-  return new EditableArtifactSyncError("invalid_sequence", message, {
-    retryable: true,
-    requiresSnapshot: true,
-  });
-}
-
-function transientError(cause: unknown): EditableArtifactSyncError {
-  return new EditableArtifactSyncError("invalid_bootstrap", "artifact transport interrupted", {
-    retryable: true,
-    cause,
-  });
-}
-
-function storageError(message: string, cause?: unknown): EditableArtifactSyncError {
-  return new EditableArtifactSyncError("storage_failed", message, { cause });
-}
-
-function asError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
-}
-
-function errorCode(error: Error): string | null {
-  const code = (error as Error & { code?: unknown }).code;
-  return typeof code === "string" && code.length > 0 ? code : null;
-}
-
-function isRetryableFailure(error: Error): boolean {
-  if (error instanceof EditableArtifactSyncError) return error.retryable;
-  return (error as Error & { retryable?: unknown }).retryable === true;
-}
-
-function isTerminal(state: EditableArtifactSyncState): boolean {
-  return state === "unsupported" || state === "failed" || state === "closed";
-}
-
-function waitForConnectionClose(
-  connection: EditableArtifactLiveConnection,
-  signal: AbortSignal,
-): Promise<Awaited<EditableArtifactLiveConnection["closed"]>> {
-  if (signal.aborted) return Promise.resolve({ reason: "closed" });
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (value: Awaited<EditableArtifactLiveConnection["closed"]>): void => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener("abort", onAbort);
-      resolve(value);
-    };
-    const fail = (error: unknown): void => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener("abort", onAbort);
-      reject(error);
-    };
-    const onAbort = (): void => finish({ reason: "closed" });
-    signal.addEventListener("abort", onAbort, { once: true });
-    void connection.closed.then(finish, fail);
-  });
-}
-
-const defaultScheduler: EditableArtifactSyncScheduler = {
-  now: () => Date.now(),
-  sleep: async (delayMs, signal) => {
-    if (signal.aborted || delayMs <= 0) return;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(done, delayMs);
-      const onAbort = () => done();
-      function done() {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
-        resolve();
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-  },
-};

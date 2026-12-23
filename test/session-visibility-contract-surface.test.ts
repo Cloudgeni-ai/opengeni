@@ -119,7 +119,10 @@ describe("session visibility and fork product activation stays on its exact publ
   });
 
   test("the two authorization operations are enforced only by core and the HTTP classifier", async () => {
-    const contracts = await readFile(join(repo, "packages/contracts/src/index.ts"), "utf8");
+    const contracts = await readFile(
+      join(repo, "packages/contracts/src/sessions/authorization.ts"),
+      "utf8",
+    );
     for (const operation of AUTHORIZATION_OPERATIONS) {
       expect(contracts).toContain(operation);
     }
@@ -162,14 +165,16 @@ test("Teams message admission and private creation have exactly one trusted prod
       new Set([
         "apps/api/src/integrations/teams-bot/activity.ts",
         "apps/api/src/integrations/teams-bot/pump.ts",
-        "packages/core/src/domain/sessions.ts",
+        "packages/core/src/domain/sessions/accept-message.ts",
+        "packages/core/src/domain/sessions/create.ts",
       ]),
     ],
     [
       "authorizeTeamsConversationAdmission",
       new Set([
         "packages/core/src/application/teams-private-session.ts",
-        "packages/core/src/domain/sessions.ts",
+        "packages/core/src/domain/sessions/accept-message.ts",
+        "packages/core/src/domain/sessions/create.ts",
       ]),
     ],
     [

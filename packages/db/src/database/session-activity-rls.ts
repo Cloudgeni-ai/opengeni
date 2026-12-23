@@ -1,8 +1,8 @@
-import type { PgTransactionConfig } from "drizzle-orm/pg-core";
 import {
   type IdempotentPersistenceTransactionOptions,
   runIdempotentPersistenceTransaction,
 } from "../persistence-errors";
+import type { RlsTransactionConfig } from "../plan-affinity";
 import type { Database, SessionActivityDatabase } from "./client";
 import {
   type OrganizationMembershipFence,
@@ -21,7 +21,7 @@ export async function withSessionActivityRlsContext<T>(
   db: Database,
   context: RlsContext & { workspaceId: string },
   fn: (db: SessionActivityDatabase) => Promise<T>,
-  transactionConfig?: PgTransactionConfig,
+  transactionConfig?: RlsTransactionConfig,
   fenceMode: "shared" | "none" = "shared",
   organizationMembershipFence: OrganizationMembershipFence = false,
 ): Promise<T> {
@@ -42,7 +42,7 @@ async function withSessionActivityRlsScope<T>(
   db: Database,
   scope: { accountId: string | null; workspaceId: string; subjectId?: string },
   fn: (db: SessionActivityDatabase) => Promise<T>,
-  transactionConfig: PgTransactionConfig | undefined,
+  transactionConfig: RlsTransactionConfig | undefined,
   fenceMode: "shared" | "none",
   organizationMembershipFence: OrganizationMembershipFence,
 ): Promise<T> {
@@ -95,7 +95,7 @@ export async function withWorkspaceSessionActivityRls<T>(
   db: Database,
   workspaceId: string,
   fn: (db: SessionActivityDatabase) => Promise<T>,
-  transactionConfig?: PgTransactionConfig,
+  transactionConfig?: RlsTransactionConfig,
   organizationMembershipFence: OrganizationMembershipFence = false,
 ): Promise<T> {
   // The tenant account is resolved inside the scope's setup statement.
@@ -176,7 +176,7 @@ export async function withWorkspaceSubjectSessionActivityRls<T>(
   workspaceId: string,
   subjectId: string,
   fn: (db: SessionActivityDatabase) => Promise<T>,
-  transactionConfig?: PgTransactionConfig,
+  transactionConfig?: RlsTransactionConfig,
   fenceMode: "shared" | "none" = "shared",
   organizationMembershipFence: OrganizationMembershipFence = false,
 ): Promise<T> {

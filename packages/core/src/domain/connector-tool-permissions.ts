@@ -63,11 +63,9 @@ import {
   personalConnectionDelegationSourceForGrant,
   visibleMcpAccountConnections,
 } from "./personal-connection-delegations";
-import {
-  buildCapabilityCatalog,
-  settingsWithEnabledCapabilityMcpServers,
-  settingsWithApiIntegrationServers,
-} from "./capabilities";
+import { buildCapabilityCatalog } from "./capabilities/catalog";
+import { settingsWithEnabledCapabilityMcpServers } from "./capabilities/runtime-servers";
+import { settingsWithApiIntegrationServers } from "./capabilities/api-integration-servers";
 import {
   carryConnectorToolChoices,
   mirrorConnectorToolChoices,

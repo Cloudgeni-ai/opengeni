@@ -75,6 +75,26 @@ annotation. The plan records them as
 `prSharedUnitTests`, `prSharedMatrix` and `prSharedUnits`, and each shard runs
 its part through `run-unit-shard.ts`, as Batch's unit shards do.
 
+# Path rules after a split
+
+A CI rule that names one source file stops matching when that file is split
+into a folder of the same name, and nothing fails: the tests it selected just
+don't run. Two things prevent that.
+
+- `bun run check:path-rules` (`scripts/check-path-rules.ts`) reads the
+  workflow filters, impact rules, inventory pins and the other files that
+  select by path. It fails when a rule names a workspace source path that no
+  longer exists, or an entry file beside a folder of the same name that no
+  rule in that file names. Name the folder too, or add the entry to
+  `ENTRY_ONLY` with a reason.
+- A test that reads a module's source through `@opengeni/testing/module-source`
+  depends on every file in that module's folder (`moduleParts` in
+  `test-dependency-graph.ts`), so a change to any part selects it.
+
+Tests that read the source tree itself (a folder's file list, a digest of a
+file, a pattern no file may contain) have no import the graph can follow.
+List a new one in `PR_SOURCE_TREE_TESTS` with the paths it reads.
+
 # Test shard timing profiles
 
 `run-test-shard.ts` uses deterministic longest-first placement, then runs each
@@ -134,4 +154,5 @@ the toolchain fence. A file's weight is its own process time from bun's `Ran`
 line in Batch CI unit shard logs, lower median across the listed runs; a killed
 file has no `Ran` line and is never counted. Each shard log prints
 `[unit-shard] planning:` with the mode in use. Refresh it from recent Batch CI
-runs with `bun scripts/ci/unit-shard-profile.ts <runId>[:<attempt>] ...`.
+runs with `bun scripts/ci/unit-shard-profile.ts <runId>[:<attempt>] ...`. A
+shard starts its parallel files longest first, and the packing counts on it.

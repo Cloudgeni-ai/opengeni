@@ -15,9 +15,15 @@ import {
 import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { registerSessionWorkflowWakeInTransaction } from "../session-control/wakes";
+import { CLAIM_REFUSAL_METADATA_KEY } from "../steer-order";
 import { mapEvent } from "./event-rows";
+import { markSteersRefused, selectQueuedSessionClaimBatch } from "./system-update-batches";
+import { pendingAgentSteerUpdateId } from "./pending-steer";
 
-/** Park only the exact pre-dispatch snapshot; late failures cannot block new work. */
+/**
+ * Park only the exact pre-dispatch snapshot; late failures cannot block new work.
+ * `stale` tells the workflow to read the queue again and claim what is next.
+ */
 export async function blockSessionWorkBeforeAttemptClaim(
   db: Database,
   workspaceId: string,
@@ -33,6 +39,9 @@ export async function blockSessionWorkBeforeAttemptClaim(
     wakeRevision?: number;
     reason: StoredSessionAdmissionBlock["reason"];
     sqlState: string | null;
+    /** The queued turns whose claim failed. Omitted by a worker of an earlier
+     * release: then no Steer is marked refused and the chat is parked. */
+    turnIds?: readonly string[];
   },
 ): Promise<{ action: "blocked" | "stale" | "terminal"; events: SessionEvent[] }> {
   return retrySessionActivityRls(
@@ -100,6 +109,24 @@ export async function blockSessionWorkBeforeAttemptClaim(
             .limit(1);
           if ((wake ? Number(wake.wakeRevision) : 0) !== input.wakeRevision)
             return { action: "stale", events: [] };
+        }
+        // Only the turns whose claim failed are refused. This call may repeat, or
+        // follow another claimer's, so what is next now may never have been
+        // tried: then nothing is parked and the workflow claims it.
+        const failed = new Set(input.turnIds);
+        if (failed.size > 0) {
+          const txDb = tx as unknown as Database;
+          await markSteersRefused(txDb, workspaceId, [...failed]);
+          const agentSteerId = await pendingAgentSteerUpdateId(txDb, workspaceId, input.sessionId);
+          const { batch } = await selectQueuedSessionClaimBatch(txDb, session, agentSteerId);
+          const untried =
+            batch.length > 0
+              ? batch.some(
+                  (turn) => !failed.has(turn.id) && !(CLAIM_REFUSAL_METADATA_KEY in turn.metadata),
+                )
+              : // The Agent Steer that the refused Steers yielded to is next.
+                agentSteerId !== null;
+          if (untried) return { action: "stale", events: [] };
         }
         const now = new Date();
         const block = StoredSessionAdmissionBlock.parse({

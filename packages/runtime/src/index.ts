@@ -547,11 +547,13 @@ export {
   assertOpenSuffixResumable,
   extractOpenSuffixFromRunState,
   extractOpenSuffixFromSerializedRunState,
+  failedToolCallEventOutput,
   functionCallResultItem,
   interruptionKindForCallItem,
   invokePreparedAgentTool,
   protocolItemsFromGeneratedItems,
   type OpenSuffixInterruptionKind,
+  type PreparedAgentToolResult,
 } from "./open-suffix";
 export {
   normalizeProtocolJsonValue,

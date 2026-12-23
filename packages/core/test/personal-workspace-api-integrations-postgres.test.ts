@@ -11,7 +11,7 @@ import {
 import {
   settingsWithEnabledCapabilityMcpServers,
   settingsWithEnabledCapabilityMcpServersForTargets,
-} from "../src/domain/capabilities";
+} from "../src/domain/capabilities/runtime-servers";
 import { freezeConnectionAccounts } from "../src/domain/personal-connection-delegations";
 import { getConnectorToolPermissions } from "../src/domain/connector-tool-permissions";
 import {

@@ -48,14 +48,13 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { sql } from "drizzle-orm";
 import { pcmWavLayout } from "../src/activities/dictation-pieces";
+import { createRecordingActivities } from "../src/activities/recordings/activities";
 import {
-  createRecordingActivities,
   recordingPieceRequestKey,
   recordingTranscriptBudgetMilliseconds,
-  speakerScanDue,
-  speakerScanMilliseconds,
-  type RecordingActivityOptions,
-} from "../src/activities/recordings";
+} from "../src/activities/recordings/piece-transcription";
+import { speakerScanDue, speakerScanMilliseconds } from "../src/activities/recordings/speaker-scan";
+import { type RecordingActivityOptions } from "../src/activities/recordings";
 import { RecordingSpeakersError } from "../src/activities/recording-speakers";
 import type { ControlActivityServices } from "../src/activities/types";
 import { ffmpegPath, gatedOpusWebm, hasFfmpeg, opusWebm } from "./recording-audio-fixtures";

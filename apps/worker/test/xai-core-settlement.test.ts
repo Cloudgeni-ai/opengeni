@@ -16,11 +16,9 @@ import {
   type TurnFinalizationDeps,
 } from "../src/activities/agent-turn/finalization";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
-import {
-  agentRunFailurePayload,
-  classifyXaiProviderError,
-} from "../src/activities/agent-turn/errors";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { classifyXaiProviderError } from "../src/activities/agent-turn/errors/provider-errors";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import { SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT } from "../src/activities/agent-turn/subscription-core-failover";
 import type { SubscriptionCoreTurn } from "../src/activities/agent-turn/turn-context";
 import {

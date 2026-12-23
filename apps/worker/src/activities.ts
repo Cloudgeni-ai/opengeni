@@ -12,7 +12,7 @@ import { createControlActivities, createControlActivitiesFromServices } from "./
 import { createTurnActivities, createTurnActivitiesFromServices } from "./activities-turn";
 import { createSharedActivityServices } from "./activity-services";
 import type { ActivityDependencies, ActivityServices } from "./activities/types";
-import { runtimeMetricsHooksForObservability } from "./observability-metrics";
+import { runtimeMetricsHooksForObservability } from "./observability-metrics/runtime-hooks";
 
 export type {
   ActivityDependencies,

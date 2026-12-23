@@ -19,7 +19,7 @@ import {
   renderRealtimeHumanInputResponseContext,
 } from "../session-realtime-mirror";
 import { closePendingSessionToolCallsInTransaction } from "../session-tool-call-settlement";
-import { pendingSteerPromptId } from "../sessions/pending-steer";
+import { pendingAgentSteerId, pendingSteerPromptId } from "../sessions/pending-steer";
 import { deleteSubscriptionCoreWaitersForTurns } from "../subscription-core/waiters";
 import { loadQueuedTurns } from "./queue-order";
 import type { QueuedTurnRow, SessionEventInsertWithPayload } from "./types";
@@ -455,21 +455,10 @@ export async function resolveWaitingSteerInTransaction(
     input.turnId,
   );
   const waiting = rows.find((row) => row.id === waitingId);
-  const [agentSteer] = waiting
-    ? []
-    : await db
-        .select({ id: schema.sessionSystemUpdates.id })
-        .from(schema.sessionSystemUpdates)
-        .where(
-          and(
-            eq(schema.sessionSystemUpdates.workspaceId, input.workspaceId),
-            eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
-            eq(schema.sessionSystemUpdates.kind, "agent_steer_instruction"),
-            eq(schema.sessionSystemUpdates.state, "pending"),
-          ),
-        )
-        .limit(1);
-  if (!waiting && !agentSteer) return null;
+  const agentSteerId = waiting
+    ? null
+    : await pendingAgentSteerId(db, input.workspaceId, input.sessionId, input.turnId);
+  if (!waiting && agentSteerId === null) return null;
   const steeredBy = waiting
     ? (waiting.initiatingHumanSubjectId ?? waiting.initiatorSubjectId ?? "steer")
     : "agent_steer";
@@ -502,7 +491,7 @@ export async function resolveWaitingSteerInTransaction(
       turnId: input.turnId,
       payload: waiting
         ? { reason: "steer", targetTurnId: waiting.id }
-        : { reason: "agent_steer", targetUpdateId: agentSteer!.id },
+        : { reason: "agent_steer", targetUpdateId: agentSteerId },
       occurredAt: now,
     },
     {

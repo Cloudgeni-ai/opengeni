@@ -14,8 +14,8 @@ import type { ControlRpc } from "@opengeni/runtime/sandbox";
 import {
   connectedCommandProofFromStatus,
   probeConnectedMachineBackgroundCommand,
-  replayConnectedCommandOutput,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/connected-commands";
+import { replayConnectedCommandOutput } from "../src/activities/sandbox-lease";
 
 function claim(state: "running" | "stopping"): ConnectedMachineBackgroundCommandClaim {
   return {

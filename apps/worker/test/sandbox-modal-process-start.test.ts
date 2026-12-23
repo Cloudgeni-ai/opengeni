@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ToolCallError } from "@openai/agents";
-import {
-  agentRunFailurePayload,
-  sandboxLifecycleTransitionDiagnostic,
-} from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { sandboxLifecycleTransitionDiagnostic } from "../src/activities/agent-turn/errors/sandbox-failures";
 import * as setupFailure from "../src/activities/agent-turn/sandbox-setup-agent-failure";
 import * as settlement from "../src/activities/agent-turn/failure-settlement";
 import { SandboxLeaseTransitionError } from "@opengeni/db";

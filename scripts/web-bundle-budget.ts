@@ -139,6 +139,9 @@ export type PageGraph = Readonly<{
  * 17.5 KB raw (4.6 KB gzip) to the chat page and 3.9 KB raw (0.9 KB gzip) to
  * those Console pages, with no new files; the other pages except members and
  * usage stay inside their headroom.
+ * All Console pages were measured again on 22 Dec 2026, when they stopped
+ * loading the chat's model policy, rail context and machine hooks for the icons
+ * beside them: 57 KB raw (17 KB gzip) and five files less on each.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_399_335, gzip: 637_345, files: 54 } },
@@ -176,19 +179,19 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 14 Dec 2026: the shared session view's guided setup card, its job sources
     // and cloud rows, and the agent setup contract and SDK calls it uses (#8916).
     // 19 Dec 2026: fits main 78fa43e6's measurement.
-    measured: { raw: 2_826_759, gzip: 781_943, files: 85 },
+    measured: { raw: 2_662_729, gzip: 722_192, files: 78 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
     // 14 Dec 2026: as Console opened directly (#8916).
-    measured: { raw: 2_826_335, gzip: 781_818, files: 84 },
+    measured: { raw: 2_662_297, gzip: 722_080, files: 77 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
     // 14 Dec 2026: as Console opened directly (#8916).
-    measured: { raw: 2_847_469, gzip: 789_076, files: 86 },
+    measured: { raw: 2_681_932, gzip: 729_015, files: 79 },
   },
   {
     name: "Console agent opened directly",
@@ -196,7 +199,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 14 Dec 2026: the agent page's guided setup (setup review, trigger summary,
     // tool picker and connect cards) and the featured ready-made agents (#8916).
     // 19 Dec 2026: fits main 78fa43e6's measurement.
-    measured: { raw: 2_863_593, gzip: 796_089, files: 89 },
+    measured: { raw: 2_705_497, gzip: 737_635, files: 82 },
   },
   {
     name: "Console members or usage opened directly",
@@ -212,7 +215,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 19 Dec 2026: the clearer run controls; against main's 2.98 MB raw
     // (838.9 KB gzip, 107 files) then it adds about 19 KB raw (7.1 KB gzip)
     // and two files, which left its gzip headroom.
-    measured: { raw: 3_003_107, gzip: 845_962, files: 109 },
+    measured: { raw: 2_829_863, gzip: 782_009, files: 100 },
   },
 ];
 

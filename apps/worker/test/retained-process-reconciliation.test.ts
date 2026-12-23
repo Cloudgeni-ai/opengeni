@@ -93,26 +93,32 @@ import { createObservability, type Observability } from "@opengeni/observability
 import {
   classifyRetainedProcessPollResult,
   captureRetainedProbeOutput,
-  createSandboxLeaseActivities,
   probeRetainedProcessAtProvider,
   stopRetainedProcessGroup,
   stopRetainedProcessBeforeRead,
+} from "../src/activities/sandbox-lease/retained-process-probe";
+import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import {
   settleConnectedWorkspaceTransfer,
   sweepWorkspaceTransferJobs,
+} from "../src/activities/sandbox-lease/workspace-transfers";
+import {
   RETAINED_PROCESS_GROUP_TERM_GRACE_MS,
   RETAINED_PROCESS_BINDING_QUARANTINE_AFTER_ATTEMPTS,
   RETAINED_PROCESS_BINDING_QUARANTINE_RETRY_MS,
   RETAINED_PROCESS_STOP_SETTLE_WAIT_MS,
+} from "../src/activities/sandbox-lease/limits";
+import {
   type HistoricalModalSandboxLifecycleProbeFn,
   type RetainedProcessProbeFn,
   type WorkspaceTransferSettler,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/types";
+import { recordExpiredDrainingSandboxLeaseGauges } from "../src/observability-metrics/sandbox-drains";
 import {
-  recordExpiredDrainingSandboxLeaseGauges,
   recordRetainedProcessInventoryGauges,
   recordRetainedProcessReconciliation,
-} from "../src/observability-metrics";
-import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
+} from "../src/observability-metrics/retained-processes";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import type { ActivityServices } from "../src/activities/types";
 
 const retainWorkspaceProviderCommand = createProviderCommandRetainer(

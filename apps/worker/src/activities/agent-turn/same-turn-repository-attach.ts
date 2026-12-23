@@ -11,7 +11,7 @@ import {
 } from "@opengeni/runtime";
 import type { Agent } from "@openai/agents";
 import type { MintedRunGitCredentials } from "../environment";
-import type { ResumedTurnSandbox } from "../../sandbox-resume";
+import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
 import type { WorkspaceMutationOptions } from "./sandbox-runtime";
 import { REPOSITORY_ATTACH_TOOL_NAME } from "./repository-attach-approval";
 

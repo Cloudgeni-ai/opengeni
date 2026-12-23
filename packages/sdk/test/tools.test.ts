@@ -6,7 +6,7 @@ class OpenGeniClient extends CurrentOpenGeniClient {
     super({ toolGatewayMode: "catalog", ...options });
   }
 }
-import { OpenGeniToolCallError, OpenGeniToolReapprovalRequiredError } from "../src/tools";
+import { OpenGeniToolCallError, OpenGeniToolReapprovalRequiredError } from "../src/tool-readiness";
 import { OPENGENI_API_CONTRACT_HEADER, OPENGENI_API_CONTRACT_REVISION } from "../src/types";
 
 const workspaceId = "11111111-1111-4111-8111-111111111111";

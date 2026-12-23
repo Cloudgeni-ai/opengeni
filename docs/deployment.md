@@ -2665,7 +2665,7 @@ Agent configuration (`sessions.agent_config`, migration
 workspace `settings.sessionAgentDefaults`, and a top-level session that omits
 `agent` resolves to the workspace default or `{ capabilities: "all" }`. Sessions
 created before 0559 keep their NULL configuration and legacy behavior. See
-`packages/contracts/src/agent-config.ts`.
+`packages/contracts/src/agent-config/`.
 
 For Azure managed Blob storage, the artifact generator can consume the
 sensitive Terraform output `object_storage_azure_connection_string` into the

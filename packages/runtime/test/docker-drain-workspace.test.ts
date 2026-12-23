@@ -66,7 +66,7 @@ const { captureWorkspaceArchiveForStorage, disposeWorkspaceArchive } =
   await import("../src/sandbox/workspace-archive");
 const { testSettings } = await import("@opengeni/testing/settings");
 const { terminateProviderBox, verifyDockerDrainCaptureFence } =
-  await import("../../../apps/worker/src/activities/sandbox-lease");
+  await import("../../../apps/worker/src/activities/sandbox-lease/provider-stop");
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "opengeni-docker-drain-owned-"));
