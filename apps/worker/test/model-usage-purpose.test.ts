@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { moduleSource } from "@opengeni/testing/module-source";
 import { readFileSync } from "node:fs";
 import { RunRawModelStreamEvent } from "@openai/agents-core";
 import * as opengeniDb from "@opengeni/db";
@@ -425,12 +426,15 @@ test("the aggregate fallback and the summarizer call sites keep their purpose", 
   // Whitespace-normalized, so the formatter's line wrapping does not matter.
   const source = (path: string) =>
     readFileSync(new URL(path, import.meta.url), "utf8").replace(/\s+/g, " ");
-  const stream = source("../src/activities/agent-turn/stream-attempt.ts");
+  const stream = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt").replace(
+    /\s+/g,
+    " ",
+  );
   const compaction = source("../src/activities/agent-turn/compaction-prep.ts");
   // The aggregate fallback is emitted inline and bills the model of the route
   // that served the turn (the turn's own model unless a route fallback served
   // it) as a main call.
-  expect(stream).toContain("const aggregateModel = servingProductModelId();");
+  expect(stream).toContain("const aggregateModel = servingProductModelId(modelStream.run);");
   expect(stream).toContain(
     'model: aggregateModel, purpose: "main", sourceKey: aggregateSourceKey,',
   );

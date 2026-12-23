@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { moduleSource } from "@opengeni/testing/module-source";
 import { randomUUID } from "node:crypto";
 import type { InteractionRequestTargetReader } from "@opengeni/runtime";
 import {
@@ -116,9 +117,7 @@ describe("interaction requests a pause records", () => {
   });
 
   test("the first pause and every re-freeze read targets with the attempt's reader", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt");
     const readerUses = source.match(/readTarget: eventing\.interactionRequestTargetReader/g) ?? [];
     // One at the first pause, one in the re-freeze passed to the open-suffix resume.
     expect(readerUses).toHaveLength(2);
@@ -129,10 +128,10 @@ describe("interaction requests a pause records", () => {
     expect(
       source.indexOf("readTarget: eventing.interactionRequestTargetReader", resumeAt),
     ).toBeGreaterThan(resumeAt);
-    expect(source).toContain("recorded: observeOpenedInteractionRequests");
+    expect(source).toContain("recorded: (calls) => observeOpenedInteractionRequests(run, calls)");
     // Refused requests opened nothing: the metric counts recorded calls only.
     expect(source).toContain(
-      "await observeOpenedInteractionRequests(interactionInterventionInterruptions)",
+      "await observeOpenedInteractionRequests(modelStream.run, interactionInterventionInterruptions)",
     );
     expect(source).not.toMatch(
       /for \(const interruption of interactionInterventionInterruptions\)[\s\S]{0,200}outcome: "opened"/,

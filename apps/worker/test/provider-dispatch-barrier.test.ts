@@ -270,12 +270,12 @@ describe("provider dispatch history barrier", () => {
 
   test("wires the barrier before generic and native provider started audits", async () => {
     const requestSource = moduleSource("apps/worker/src/activities/agent-turn/provider-requests");
-    const streamSource = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const streamSource = moduleSource(
+      "apps/worker/src/activities/agent-turn/stream-attempt/fallback-provider",
+    );
 
     const genericCallback = streamSource.indexOf(
-      "const recordFallbackProviderDispatchAtWire = async",
+      "export async function recordFallbackProviderDispatchAtWire(",
     );
     const genericBarrier = streamSource.indexOf(
       "await checkpointBeforeProviderDispatch();",
