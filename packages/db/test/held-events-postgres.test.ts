@@ -21,6 +21,7 @@ import {
   createScheduledTaskRun,
   createSession,
   deleteSessionTreeIfQuiescent,
+  dismissHeldEvents,
   ensureManagedAccessForUser,
   eventOccurrenceProducerKey,
   getEventOccurrenceForRun,
@@ -29,16 +30,21 @@ import {
   getScheduledTaskPersonalResourceAuthoritySubject,
   getScheduledTaskRevisionAuthority,
   getScheduledTaskRunAcceptedExecution,
+  holdEventForListedCause,
   initializeSessionStartAtomically,
   listDueEventTriggerTasks,
+  listScheduledTaskBlockerReviews,
   markEventOccurrenceStarted,
   queueEarliestDueInMs,
   recordEventDelivery,
   recordEventOccurrenceStartFailure,
   recordScheduledTaskAdmissionRefusal,
+  retryHeldEvents,
+  reviewScheduledTaskBlockers,
   setScheduledTaskEvents,
   settleScheduledTaskRunInTransaction,
   updateOrganizationPrivateSessionSettings,
+  updateScheduledTask,
   withWorkspaceRls,
   withWorkspaceSubjectRls,
   type Database,
@@ -462,12 +468,19 @@ async function output(
   );
 }
 
-/** The held events a new attempt may take, as the dispatcher asks: as the automation's owner. */
+/**
+ * The held events a new attempt may take, as the dispatcher asks: as the
+ * automation's owner, once they are due (which it makes them unless `dueOnly`).
+ */
 function take(grant: Grant, taskId: string, dueOnly = false, db: Database = client.db) {
   return withWorkspaceSubjectRls(db, grant.workspaceId, grant.subjectId, async (scoped) => {
+    if (!dueOnly) {
+      await scoped.execute(sql`update scheduled_task_event_inbox set retry_at = now()
+        where task_id = ${taskId} and status = 'held'`);
+    }
     const rows = await rawRows<{ id: string }>(
       scoped,
-      sql`select id from take_held_events(${grant.workspaceId}, ${taskId}, ${dueOnly}) as id`,
+      sql`select id from take_held_events(${grant.workspaceId}, ${taskId}) as id`,
     );
     return rows.length;
   });
@@ -589,9 +602,7 @@ test("a new attempt may take the event once, and only when it is due", async () 
   const started = await startRun();
   await settle(started, "failed");
   expect(await take(started.grant, started.task.id, true)).toBe(0);
-  expect(await take(started.grant, started.task.id)).toBe(1);
-  await shared.admin`update scheduled_task_event_inbox set retry_at = now()
-    where task_id = ${started.task.id}`;
+  await retryNow(started.task.id);
   expect(await take(started.grant, started.task.id, true)).toBe(1);
 });
 
@@ -939,6 +950,156 @@ test("a person's pause drops what would retry and keeps what only a person start
   const rows = await shared.admin`select status from scheduled_task_event_inbox
     where task_id = ${task.id} order by status`;
   expect(rows.map((row) => row.status)).toEqual(["held", "skipped"]);
+});
+
+/** The events' 24 hours are over: only a person starts them now. */
+const dayOver = (taskId: string) => shared.admin`update scheduled_task_event_inbox
+  set retry_at = null, created_at = now() - interval '25 hours'
+  where task_id = ${taskId} and status = 'held'`;
+
+const retryHeld = (grant: Grant, taskId: string, requested: boolean) =>
+  withWorkspaceRls(client.db, grant.workspaceId, (scoped) =>
+    retryHeldEvents(scoped, { workspaceId: grant.workspaceId, taskId, requested }),
+  );
+
+test("a person's Run starts an event once, and it is tried for another day", async () => {
+  const started = await startRun();
+  await settle(started, "failed");
+  await dayOver(started.task.id);
+  expect((await claimDue(started.grant, started.task.id)).start).toEqual([]);
+  expect(await retryHeld(started.grant, started.task.id, false)).toBe(0);
+  expect(await retryHeld(started.grant, started.task.id, true)).toBe(1);
+  const claims = await Promise.all(
+    Array.from({ length: 4 }, () => claimDue(started.grant, started.task.id)),
+  );
+  const attempts = new Set(claims.flatMap((claimed) => claimed.start.map((entry) => entry.id)));
+  expect(attempts.size).toBe(1);
+  // Pressing Run again while that attempt is under way finds nothing to start.
+  expect(await retryHeld(started.grant, started.task.id, true)).toBe(0);
+  await withWorkspaceRls(client.db, started.grant.workspaceId, (scoped) =>
+    scoped.execute(sql`select return_unstarted_event_occurrence(
+      ${started.grant.workspaceId}, ${[...attempts][0]!}, 'insufficient_credits')`),
+  );
+  const again = await facts(started.grant, started.task.id);
+  expect(again).toMatchObject({ status: "held", held_reason: "insufficient_credits" });
+  expect(again.retry_in).toBeGreaterThan(0);
+});
+
+test("an event worked on in its old chat is used up, also when a person presses Run", async () => {
+  const started = await startRun();
+  await settle(started, "failed");
+  const next = await nextTurn(started);
+  await output(next, "agent.message.completed");
+  await settle(next, "completed");
+  await dayOver(started.task.id);
+  await retryHeld(started.grant, started.task.id, true);
+  expect((await claimDue(started.grant, started.task.id)).start).toEqual([]);
+  expect((await facts(started.grant, started.task.id)).status).toBe("batched");
+});
+
+test("dismissed events never start", async () => {
+  const started = await startRun();
+  await settle(started, "failed");
+  const { grant, task } = started;
+  const dismissed = await withWorkspaceRls(client.db, grant.workspaceId, (scoped) =>
+    dismissHeldEvents(scoped, { workspaceId: grant.workspaceId, taskId: task.id }),
+  );
+  expect(dismissed).toBe(1);
+  expect(await retryHeld(grant, task.id, true)).toBe(0);
+  expect((await claimDue(grant, task.id)).start).toEqual([]);
+  expect((await facts(grant, task.id)).status).toBe("skipped");
+});
+
+test("an automation that paused itself keeps its events, and turning it on tries them", async () => {
+  const { grant, task } = await refused("insufficient_credits", true);
+  await retryNow(task.id);
+  await shared.admin`insert into scheduled_task_blocker_reviews
+      (task_id, account_id, workspace_id, state, reason, message)
+    values (${task.id}, ${grant.accountId}, ${grant.workspaceId}, 'paused', 'x', 'x')`;
+  await shared.admin`update scheduled_tasks set status = 'paused' where id = ${task.id}`;
+  expect((await claimDue(grant, task.id)).start).toEqual([]);
+  expect(await facts(grant, task.id)).toMatchObject({ status: "held", retry_in: null });
+  await updateScheduledTask(client.db, grant.workspaceId, task.id, { status: "active" });
+  expect((await claimDue(grant, task.id)).start).toHaveLength(1);
+});
+
+test("a listed cause is listed again once somebody edited the automation or asked", async () => {
+  const { grant, task } = await refused("insufficient_credits", true);
+  const attemptAgain = async () => {
+    await retryNow(task.id);
+    const { start } = await claimDue(grant, task.id);
+    expect(start).toHaveLength(1);
+    await markEventOccurrenceStarted(client.db, grant.workspaceId, start[0]!.id);
+    return {
+      id: start[0]!.id,
+      silent: await holdEventForListedCause(client.db, {
+        workspaceId: grant.workspaceId,
+        taskId: task.id,
+        producerKey: eventOccurrenceProducerKey(start[0]!.id),
+        reason: "insufficient_credits",
+      }),
+    };
+  };
+  const giveBack = (id: string) =>
+    withWorkspaceRls(client.db, grant.workspaceId, (scoped) =>
+      scoped.execute(sql`select return_unstarted_event_occurrence(
+        ${grant.workspaceId}, ${id}, 'insufficient_credits')`),
+    );
+  expect((await attemptAgain()).silent).toBe(true);
+  await retryHeld(grant, task.id, true);
+  const asked = await attemptAgain();
+  expect(asked.silent).toBe(false);
+  await giveBack(asked.id);
+  await shared.admin`update scheduled_task_event_inbox set requested_at = null
+    where task_id = ${task.id}`;
+  expect((await attemptAgain()).silent).toBe(true);
+  await shared.admin`update scheduled_tasks set updated_at = now() where id = ${task.id}`;
+  expect((await attemptAgain()).silent).toBe(false);
+});
+
+test("a review sees what the owner must be told, and is due until it is told", async () => {
+  const { grant, task } = await refused("insufficient_credits", true);
+  await moreHeld(task.id, 2);
+  await dayOver(task.id);
+  const due = async () =>
+    (await listScheduledTaskBlockerReviews(client.db, 100)).some((row) => row.id === task.id);
+  const seen: unknown[] = [];
+  const review = (told: boolean) =>
+    reviewScheduledTaskBlockers(client.db, grant.workspaceId, task.id, (known) => {
+      seen.push([known.held, known.runs[0]?.gaveBack]);
+      return {
+        kind: "none",
+        reviewedRunId: known.runs[0]!.id,
+        ...(told ? { eventsTold: true as const } : {}),
+      };
+    });
+  await review(false);
+  expect(await due()).toBe(true);
+  await review(true);
+  expect(await due()).toBe(false);
+  await review(false);
+  const held = { retrying: 0, waiting: 3, undecided: 0 };
+  expect(seen).toEqual([
+    [{ ...held, untold: 3, reason: "insufficient_credits" }, true],
+    [{ ...held, untold: 3, reason: "insufficient_credits" }, true],
+    [{ ...held, untold: 0, reason: null }, true],
+  ]);
+});
+
+test("an event nobody can tell the fate of is told once", async () => {
+  const started = await startRun({ onlyMe: true });
+  await settle(started, "failed");
+  const { grant, task } = started;
+  await take({ ...grant, subjectId: `user:stranger-${crypto.randomUUID()}` }, task.id);
+  const undecided: Array<number | undefined> = [];
+  const review = () =>
+    reviewScheduledTaskBlockers(client.db, grant.workspaceId, task.id, (known) => {
+      undecided.push(known.held?.undecided);
+      return { kind: "none", reviewedRunId: null, eventsTold: true };
+    });
+  await review();
+  await review();
+  expect(undecided).toEqual([1, 0]);
 });
 
 test("a run-once automation that ran out of luck still runs once for its event", async () => {

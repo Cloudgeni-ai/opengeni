@@ -800,6 +800,36 @@ export async function deliverScheduledTaskBlockerNotice(
   }
 }
 
+/**
+ * The owner ran or dismissed the events that waited for them, so the notice
+ * about them goes at once. If the cause is still there, the next attempt says
+ * so again.
+ */
+export async function withdrawAnsweredHeldEventsNotice(
+  deps: Dependencies,
+  workspaceId: string,
+  taskId: string,
+): Promise<void> {
+  try {
+    const { noticePending } = await reviewScheduledTaskBlockers(
+      deps.db,
+      workspaceId,
+      taskId,
+      ({ review, runs }) =>
+        review?.state === "notified"
+          ? { kind: "clear", reviewedRunId: runs[0]?.id ?? null }
+          : { kind: "none", reviewedRunId: null },
+    );
+    if (noticePending) await deliverScheduledTaskBlockerNotice(deps, workspaceId, taskId);
+  } catch (error) {
+    // The events are answered either way; a later review clears the notice.
+    deps.observability?.error("Held events notice could not be withdrawn", {
+      taskId,
+      error: errorMessage(error),
+    });
+  }
+}
+
 /** One bounded pass over schedules with a run to review or a notice to deliver. */
 /** True when some review failed or the page was full: more may be due now. */
 export async function reviewScheduledTaskBlockerInventory(deps: Dependencies): Promise<boolean> {
