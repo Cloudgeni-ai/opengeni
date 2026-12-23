@@ -10,6 +10,8 @@ import {
   createEventSource,
   createScheduledTask,
   eventOccurrenceProducerKey,
+  getScheduledTask,
+  getScheduledTaskBlockers,
   listScheduledTaskRuns,
   listSessionEvents,
   markEventOccurrenceStarted,
@@ -25,6 +27,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
+import { reviewScheduledTaskBlockerInventory } from "../../api/src/scheduled-task-blockers";
 
 let available = true;
 let shared: SharedTestDatabase | null = null;
@@ -333,6 +336,8 @@ async function passUntilRetry(taskId: string): Promise<number | null> {
       where task_id = ${taskId}`;
     await tx`update scheduled_task_runs set created_at = created_at - ${by}::interval
       where task_id = ${taskId}`;
+    await tx`update scheduled_tasks set updated_at = updated_at - ${by}::interval
+      where id = ${taskId}`;
   });
   return seconds;
 }
@@ -396,4 +401,44 @@ describe("events of an automation that can't start", () => {
     expect(runs.map((run) => run.status)).toEqual(["dispatched", "failed"]);
     expect(await inbox(task.id)).toEqual([{ status: "batched", retry_at: null }]);
   }, 120_000);
+
+  /** What the automation says about itself and what its owner's inbox shows, after an API pass. */
+  async function reviewed(grant: Grant, taskId: string) {
+    await reviewScheduledTaskBlockerInventory({ db: client.db, bus: new MemoryEventBus() });
+    const blockers = await getScheduledTaskBlockers(client.db, grant.workspaceId!, [taskId]);
+    const inboxNotices = await shared!.admin<{ body: string; status: string }[]>`
+      select body, status from opengeni_private.inbox_items
+      where account_id = ${grant.accountId} and kind = 'notification'`;
+    return {
+      status: (await getScheduledTask(client.db, grant.workspaceId!, taskId))!.status,
+      state: blockers.get(taskId)?.state ?? null,
+      notices: inboxNotices.filter((row) => row.status === "open").map((row) => row.body),
+    };
+  }
+
+  test("a refused model tells the owner once at the first refusal, and pauses after a day", async () => {
+    const grant = await workspace();
+    const { source, task } = await deployWatcher(grant);
+    await setModel(task.id, "openai/retired-scheduled-model");
+    await deliver(grant, source.id, [deployEvent("d-1", 1)]);
+    await dispatchDue(grant, task.id);
+    const first = await reviewed(grant, task.id);
+    expect(first).toMatchObject({ status: "active", state: "notified" });
+    expect(first.notices).toHaveLength(1);
+    expect(first.notices[0]).toContain("tried again for up to 24 hours");
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await passUntilRetry(task.id);
+      expect(await dispatchDue(grant, task.id)).toBe(1);
+      expect(await reviewed(grant, task.id)).toEqual(first);
+    }
+    while ((await passUntilRetry(task.id)) !== null) await dispatchDue(grant, task.id);
+
+    const over = await reviewed(grant, task.id);
+    expect(over).toMatchObject({ status: "paused", state: "paused" });
+    expect(over.notices).toHaveLength(1);
+    expect(over.notices[0]).toContain("1 event wasn't handled within 24 hours");
+    expect(await reviewed(grant, task.id)).toEqual(over);
+    expect(await inbox(task.id)).toEqual([{ status: "held", retry_at: null }]);
+  }, 300_000);
 });

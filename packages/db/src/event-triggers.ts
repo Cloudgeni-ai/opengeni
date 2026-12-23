@@ -21,6 +21,7 @@ export {
   eventOccurrenceGaveBack,
   holdEventForListedCause,
   retryHeldEvents,
+  runHeldEvents,
 } from "./event-triggers/held-events";
 export * from "./event-triggers/inbound-events";
 export {

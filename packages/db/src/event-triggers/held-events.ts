@@ -117,19 +117,44 @@ export async function retryHeldEvents(
   return row?.retried ?? 0;
 }
 
+/**
+ * Start an automation's held events, as a person asks: all of them, whatever
+ * their age. Null, and nothing starts, while the automation isn't active: it
+ * would drop events that are to be tried.
+ */
+export async function runHeldEvents(
+  db: Database,
+  input: { workspaceId: string; taskId: string },
+): Promise<number | null> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
+    // A share lock: the dispatcher may write a run of this automation while it
+    // holds the events this waits for.
+    const active = await rawRows(
+      scoped,
+      sql`select 1 from scheduled_tasks where workspace_id = ${input.workspaceId}
+        and id = ${input.taskId} and status = 'active' and deleted_at is null for share`,
+    );
+    return active.length === 0
+      ? null
+      : await retryHeldEvents(scoped, { ...input, requested: true });
+  });
+}
+
 /** Leave an automation's held events out for good, and return how many. */
 export async function dismissHeldEvents(
-  scoped: Database,
+  db: Database,
   input: { workspaceId: string; taskId: string },
 ): Promise<number> {
-  const rows = await rawRows(
-    scoped,
-    sql`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
-      where workspace_id = ${input.workspaceId} and task_id = ${input.taskId}
-        and attempts > 0 and status = 'held'
-      returning id`,
-  );
-  return rows.length;
+  return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
+    const rows = await rawRows(
+      scoped,
+      sql`update scheduled_task_event_inbox set status = 'skipped', retry_at = null
+        where workspace_id = ${input.workspaceId} and task_id = ${input.taskId}
+          and attempts > 0 and status = 'held'
+        returning id`,
+    );
+    return rows.length;
+  });
 }
 
 async function gaveBack(

@@ -1,10 +1,9 @@
 import type { AccessGrant, ScheduledTask } from "@opengeni/contracts";
 import {
   type Database,
-  dbSql,
   dismissHeldEvents,
   markScheduledTaskApiBilled,
-  retryHeldEvents,
+  runHeldEvents,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { resolveTurnBillingOrigin } from "../../billing-origin";
@@ -35,19 +34,10 @@ export async function runHeldScheduledTaskEvents(
         workspaceId: grant.workspaceId,
         taskId: task.id,
       });
-    // Paused meanwhile, it would drop events that are to be tried. A share
-    // lock: the dispatcher may write a run of this automation while it holds
-    // the events this waits for.
-    const active = await tx.execute(dbSql`select 1 from scheduled_tasks
-      where workspace_id = ${grant.workspaceId} and id = ${task.id} and status = 'active'
-        and deleted_at is null for share`);
-    if (active.length === 0)
+    const count = await runHeldEvents(tx, { workspaceId: grant.workspaceId, taskId: task.id });
+    if (count === null)
       throw new HTTPException(409, { message: SCHEDULED_TASK_PAUSED_HELD_EVENTS_MESSAGE });
-    return await retryHeldEvents(tx, {
-      workspaceId: grant.workspaceId,
-      taskId: task.id,
-      requested: true,
-    });
+    return count;
   });
 }
 
