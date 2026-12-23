@@ -769,6 +769,32 @@ async fn replay_keeps_the_newest_frames_within_the_byte_bound() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rate_limit_sheds_oversized_pictures_and_is_observable() {
+async fn a_producer_registers_only_with_a_token_signed_as_a_producer_token() {
+    let (base, _shutdown, _m) = start_relay(|_| {}).await;
+    let register = |token: String| {
+        let mut config = producer_config(&base, PTY_PORT);
+        config.credential = opengeni_agent_stream::RelayCredential::fixed(base.clone(), token);
+        RelayChannel::register(config)
+    };
+    let claims = format!(r#""workspaceId":"{WORKSPACE}","agentId":"{AGENT}","exp":4102444800"#);
+    register(mint(
+        "ogr_",
+        &format!(r#"{{{claims},"kind":"relay-producer"}}"#),
+    ))
+    .await
+    .expect("a labelled producer token");
+    register(agent_token())
+        .await
+        .expect("a producer token signed before kinds were added");
+    let viewer = viewer_token(0, PTY_PORT);
+    let error = register(viewer.replacen("ogs_", "ogr_", 1))
+        .await
+        .expect_err("a viewer token does not register a producer");
+    assert!(error.to_string().contains("another kind"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rate_limit_sheds_oversized_traffic_and_is_observable() {
     // A tiny per-token byte budget so a couple of frames exhaust it.
     let (base, _shutdown, metrics) = start_relay(|c| {
         c.rate_burst_bytes = 8; // 8 bytes burst
