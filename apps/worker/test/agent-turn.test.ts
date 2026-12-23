@@ -36,6 +36,7 @@ import {
   XAI_SUBSCRIPTION_TRANSPORT_ERROR_HEADER,
   XaiSubscriptionHostedToolContinuationError,
   XaiSubscriptionStreamIdleTimeoutError,
+  XaiSubscriptionStreamInterruptedError,
   XaiSubscriptionStreamingTerminalError,
   type XaiSubscriptionRequestContext,
 } from "@opengeni/xai-subscription";
@@ -7415,6 +7416,19 @@ describe("transient provider error classifier", () => {
       code: "xai_hosted_tool_continuation_stalled",
       retryable: false,
     });
+  });
+
+  test("classifies a SuperGrok stream that ends without a terminal event", () => {
+    const interrupted = new XaiSubscriptionStreamInterruptedError("request-id");
+    for (const error of [
+      interrupted,
+      Object.assign(new Error("Connection error."), { cause: interrupted }),
+    ])
+      expect(agentRunFailurePayload(error)).toEqual({
+        error: "The SuperGrok response stream ended without a terminal response",
+        code: "xai_stream_interrupted",
+        retryable: false,
+      });
   });
 
   test("persists the exact SuperGrok SSE terminal diagnostic on turn.failed", () => {

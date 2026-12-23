@@ -101,13 +101,17 @@ async function* usageObservedStream(
   stream: AsyncIterable<OpenAI.Responses.ResponseStreamEvent>,
   usage: ReturnType<typeof responsesStreamUsageObserver>,
 ): AsyncIterable<OpenAI.Responses.ResponseStreamEvent> {
+  let failure: unknown;
   try {
     for await (const event of stream) {
       await usage.observe(event);
       yield event;
     }
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    await usage.end();
+    await usage.end(failure);
   }
 }
 

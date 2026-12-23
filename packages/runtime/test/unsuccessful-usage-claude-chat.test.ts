@@ -190,16 +190,19 @@ describe("usage of unsuccessful Claude responses", () => {
       stream([started(), ...text("Hello", false)], "open"),
       { stopOnText: true },
     ],
-  ])("%s reports the input Claude counted and the streamed output", async (_name, fetch, options) => {
-    const { reports } = await run(claude(fetch), options);
-    expect(reports).toHaveLength(1);
-    expect(reports[0]).toMatchObject({
-      status: "interrupted",
-      responseId: "msg_1",
-      streamedText: "Hello",
-    });
-    expect(usageOf(reports[0])).toEqual({ id: "msg_1", input: 5_100, output: 1 });
-  });
+  ])(
+    "%s reports the input Claude counted and the streamed output",
+    async (_name, fetch, options) => {
+      const { reports } = await run(claude(fetch), options);
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toMatchObject({
+        status: "interrupted",
+        responseId: "msg_1",
+        streamedText: "Hello",
+      });
+      expect(usageOf(reports[0])).toEqual({ id: "msg_1", input: 5_100, output: 1 });
+    },
+  );
 
   test("a failed continuation of a paused turn counts every request once", async () => {
     const responses = [
@@ -247,7 +250,9 @@ describe("usage of unsuccessful Claude responses", () => {
   });
 
   test("a finished, a preempted and a never started response report nothing", async () => {
-    const finished = await run(claude(stream([started(), ...text("Hello"), ended("end_turn"), stop])));
+    const finished = await run(
+      claude(stream([started(), ...text("Hello"), ended("end_turn"), stop])),
+    );
     expect(finished.error).toBeUndefined();
     expect(finished.reports).toEqual([]);
     const preempted = await run(claude(stream([started(), ...text("Hello")], "open")), {
@@ -352,9 +357,7 @@ describe("usage of unsuccessful Chat responses", () => {
     );
     expect(finished.error).toBeUndefined();
     expect(finished.reports).toEqual([]);
-    const anonymous = await run(
-      chat(stream([{ ...chunk({ content: "Hello" }), id: "" }], "fail")),
-    );
+    const anonymous = await run(chat(stream([{ ...chunk({ content: "Hello" }), id: "" }], "fail")));
     expect(anonymous.reports).toEqual([]);
   });
 });

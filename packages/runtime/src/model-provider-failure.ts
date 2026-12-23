@@ -105,6 +105,9 @@ const CONTEXT_OVERFLOW_WORDING = [
   /maximum\s+context\s+length/i,
   /context\s+window[^.]*exceed/i,
   /\bprompt is too long\b/i,
+  /^input_too_large$/i,
+  /\bmaximum prompt length is \d/i,
+  /\binput token count\b.{0,40}\bexceeds the maximum number of tokens\b/i,
 ];
 
 function messageOf(error: unknown): string {

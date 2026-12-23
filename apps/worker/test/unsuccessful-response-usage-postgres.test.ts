@@ -258,9 +258,9 @@ test("an interrupted response keeps the input the provider reported and adds its
     calibration: { lastInputTokens: 9_999, partsScale: 3 },
     contextParts: [9_999],
   };
-  expect(
-    await record(scope, turn, { ...base, streamedText: "", response }, calibration),
-  ).toBe(true);
+  expect(await record(scope, turn, { ...base, streamedText: "", response }, calibration)).toBe(
+    true,
+  );
   expect(
     await record(
       scope,

@@ -7,6 +7,20 @@ export type CodexUsageLimitInfo = {
 };
 
 /**
+ * Seconds until the cap resets. The backend reports them, the reset time as
+ * epoch seconds, or both.
+ */
+export function codexUsageLimitResetSeconds(
+  error: Record<string, unknown> | undefined,
+): number | undefined {
+  const seconds = error?.resets_in_seconds;
+  if (typeof seconds === "number" && Number.isFinite(seconds)) return seconds;
+  const at = error?.resets_at;
+  if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) return undefined;
+  return Math.max(0, Math.ceil(at - Date.now() / 1000));
+}
+
+/**
  * Classify a thrown error as a ChatGPT/Codex usage-cap (429 usage_limit_reached)
  * and extract the reset window. The SDK surfaces the codex backend's 429 as an
  * OpenAI APIError whose `.type` (and `.error.type`) is `usage_limit_reached` and
@@ -31,10 +45,7 @@ export function classifyCodexUsageLimitError(error: unknown): CodexUsageLimitInf
       message.includes(CODEX_USAGE_LIMIT_ERROR_TYPE) ||
       (status === 429 && /usage limit/i.test(message))
     ) {
-      const resets =
-        (typeof body?.resets_in_seconds === "number" ? body.resets_in_seconds : undefined) ??
-        (typeof e.resets_in_seconds === "number" ? (e.resets_in_seconds as number) : undefined) ??
-        null;
+      const resets = codexUsageLimitResetSeconds(body) ?? codexUsageLimitResetSeconds(e) ?? null;
       return { resetsInSeconds: resets };
     }
     cur = e.cause;

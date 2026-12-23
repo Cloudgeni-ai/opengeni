@@ -27,6 +27,18 @@ export class AnthropicSchemaEnforcementError extends AnthropicProtocolError {
   }
 }
 
+/**
+ * Claude stopped with `model_context_window_exceeded`: the input fit, but the
+ * answer reached the end of the context window. It is cut short like any
+ * unfinished response; a smaller context lets it finish.
+ */
+export class AnthropicContextWindowError extends AnthropicProtocolError {
+  override readonly code = "context_length_exceeded";
+  constructor(diagnostic: { detail?: string; requestId?: string } = {}) {
+    super("Claude reached the end of its context window before finishing", diagnostic);
+  }
+}
+
 /** A completed response's shape for a failure detail: its stop reason and block types. */
 export function anthropicResponseShape(message: Json): string {
   const blocks = Array.isArray(message.content)

@@ -55,11 +55,13 @@ import {
 } from "@opengeni/runtime/mcp-network";
 import { isSandboxProviderError } from "@opengeni/runtime/sandbox";
 import {
+  XAI_STREAM_INTERRUPTED_CODE,
   XAI_SUBSCRIPTION_CLIENT_OUTDATED_CODE,
   classifyXaiSubscriptionClientOutdatedError,
   classifyXaiSubscriptionStreamIdleTimeoutError,
   classifyXaiSubscriptionStreamingTerminalError,
   isXaiSubscriptionHostedToolContinuationError,
+  isXaiSubscriptionStreamInterruptedError,
 } from "@opengeni/xai-subscription";
 import {
   RetainedAttachmentTransportLimitError,
@@ -719,6 +721,15 @@ export function baseAgentRunFailurePayload(
       silenceDurationMs: xaiStreamTimeout.silenceDurationMs,
       ...(xaiStreamTimeout.requestId ? { requestId: xaiStreamTimeout.requestId } : {}),
       ...(xaiStreamTimeout.lastEventType ? { lastEventType: xaiStreamTimeout.lastEventType } : {}),
+    };
+  }
+  if (isXaiSubscriptionStreamInterruptedError(error)) {
+    // Upstream work may already have happened, as for the other streams that
+    // end without a terminal event.
+    return {
+      error: "The SuperGrok response stream ended without a terminal response",
+      code: XAI_STREAM_INTERRUPTED_CODE,
+      retryable: false,
     };
   }
   if (isSessionEventPersistenceError(error)) {

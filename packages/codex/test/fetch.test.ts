@@ -1880,6 +1880,43 @@ describe("codexSubscriptionFetch", () => {
     });
   });
 
+  test("a usage limit reported in the stream keeps its reset time", async () => {
+    const limited = (stream: boolean) =>
+      codexRequestStorage.run(ctx(), () =>
+        codexSubscriptionFetch(
+          async () =>
+            new Response(
+              `data: ${JSON.stringify({
+                type: "response.failed",
+                response: {
+                  id: "resp_limited",
+                  status: "failed",
+                  error: {
+                    type: "usage_limit_reached",
+                    message: "The usage limit has been reached",
+                    resets_in_seconds: 1800,
+                    resets_at: 1782700000,
+                  },
+                },
+              })}\n\n`,
+              { status: 200, headers: { "content-type": "text/event-stream" } },
+            ),
+        )("https://chatgpt.com/backend-api/responses", {
+          method: "POST",
+          body: JSON.stringify({ model: "gpt-5.6-sol", stream, input: [] }),
+        }),
+      );
+    const { error: limit } = (await (await limited(false)).json()) as {
+      error: Record<string, unknown>;
+    };
+    expect(limit).toMatchObject({ type: "usage_limit_reached", resets_in_seconds: 1800 });
+    expect(limit).not.toHaveProperty("diagnostic_truncated");
+    const thrown = await limited(true)
+      .then((response) => response.text())
+      .catch((error: unknown) => error);
+    expect(classifyCodexUsageLimitError(thrown)).toEqual({ resetsInSeconds: 1800 });
+  });
+
   test("non-streaming caller: terminal diagnostics are projected and explicitly bounded", async () => {
     const oversized = "x".repeat(100_000);
     const response = await codexRequestStorage.run(ctx(), () =>
@@ -2570,6 +2607,19 @@ describe("classifyCodexUsageLimitError", () => {
     expect(classifyCodexUsageLimitError(err)).toEqual({
       resetsInSeconds: 1800,
     });
+  });
+
+  test("reads the reset time when the backend sends no countdown", () => {
+    const inTenMinutes = Object.assign(new Error("429 limit"), {
+      status: 429,
+      error: {
+        type: "usage_limit_reached",
+        resets_at: Math.floor(Date.now() / 1000) + 600,
+      },
+    });
+    const { resetsInSeconds } = classifyCodexUsageLimitError(inTenMinutes)!;
+    expect(resetsInSeconds).toBeGreaterThan(590);
+    expect(resetsInSeconds).toBeLessThanOrEqual(600);
   });
 
   test("detects via the error body type when the top-level type is absent", () => {
