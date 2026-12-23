@@ -16,8 +16,8 @@ import { RowButton } from "./page-actions";
 const MIN_BUSY_MS = 400;
 
 type Retry = {
-  /** Reads again. Return the read's promise, or the button can't tell when it ends. */
-  onRetry: () => Promise<unknown>;
+  /** Reads again. Return the read's promise; without one the busy state is only brief. */
+  onRetry: () => void | Promise<unknown>;
 };
 
 /** One retry at a time: busy until the read settles, then "failed" while it is still on screen. */
@@ -77,7 +77,11 @@ export function RetryButton({
         aria-disabled={busy || undefined}
         onClick={() => void retry()}
       >
-        {busy ? <Loader2Icon aria-hidden="true" className="motion-safe:animate-og-tw-spin" /> : icon}
+        {busy ? (
+          <Loader2Icon aria-hidden="true" className="motion-safe:animate-og-tw-spin" />
+        ) : (
+          icon
+        )}
         <span>{busy ? t("retryButton.tryingAgain") : t("retryButton.tryAgain")}</span>
       </Shape>
       <RetryResult failed={failed} />

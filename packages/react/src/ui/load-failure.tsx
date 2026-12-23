@@ -11,7 +11,7 @@ export function LoadFailure({
 }: {
   title: string;
   error: unknown;
-  onRetry: () => Promise<unknown>;
+  onRetry: () => void | Promise<unknown>;
 }) {
   const { status, reference, serverMessage } = apiErrorFacts(error);
   let message = serverMessage ?? "";

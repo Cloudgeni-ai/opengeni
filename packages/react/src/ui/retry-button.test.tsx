@@ -2,6 +2,7 @@ import { expect, jest, test } from "bun:test";
 import { useState } from "react";
 
 import { actRun, registerDom, renderComponent } from "../../test/render-hook";
+import type { LoadFailure } from "./load-failure";
 import { RetryButton, RetryLink } from "./retry-button";
 
 registerDom({ clock: "virtual" });
@@ -81,4 +82,13 @@ test("a retry link with its own label shows the same busy state", async () => {
   await advance(500);
   expect(link.textContent).toBe("Retry");
   await view.unmount();
+});
+
+test("a host's retry that returns nothing still fits LoadFailure", () => {
+  const props: Parameters<typeof LoadFailure>[0] = {
+    title: "Couldn't load",
+    error: null,
+    onRetry: (): void => {},
+  };
+  expect(props.onRetry()).toBeUndefined();
 });

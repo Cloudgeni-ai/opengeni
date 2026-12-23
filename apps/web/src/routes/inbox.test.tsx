@@ -597,21 +597,22 @@ async function answering(
   };
   const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
   await press(view.container, /^Answer$/);
-  const field = dialog()!.querySelector("textarea")!;
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
-    field,
-    "The disk was full",
-  );
-  const key = Object.keys(field).find((name) => name.startsWith("__reactProps$"))!;
-  await actRun(() =>
-    (field as unknown as Record<string, { onChange: (event: unknown) => void }>)[key]!.onChange({
-      target: field,
-      currentTarget: field,
-    }),
-  );
+  const type = async (text: string) => {
+    const field = dialog()!.querySelector("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
+    const key = Object.keys(field).find((name) => name.startsWith("__reactProps$"))!;
+    await actRun(() =>
+      (field as unknown as Record<string, { onChange: (event: unknown) => void }>)[key]!.onChange({
+        target: field,
+        currentTarget: field,
+      }),
+    );
+  };
+  await type("The disk was full");
   return {
     view,
     dialog,
+    type,
     send: () => press(dialog()!, /^(Send|Submit)/),
     toasts: () => {
       for (const each of toast.getHistory()) {
@@ -675,6 +676,81 @@ test("sending again after a lost reply counts as sent: it is the same answer", a
     expect(ids[1]).toBe(ids[0]);
     expect(dialog()).toBeNull();
     expect(toasts()).toContain("Answer sent");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("an answer edited after a lost reply never passes for the one the server kept", async () => {
+  let kept: string | undefined;
+  const { view, dialog, type, send, toasts } = await answering(async (clientEventId) => {
+    if (kept) return { clientEventId: kept };
+    kept = clientEventId;
+    throw new Error("network");
+  });
+  try {
+    await send();
+    await type("The network was down");
+    await send();
+    expect(dialog()!.textContent).toContain(
+      "This question was already answered. Your answer wasn't sent.",
+    );
+    expect(dialog()!.textContent).toContain("The network was down");
+    expect(toasts()).not.toContain("Answer sent");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the same one-tap answer after a lost reply counts as sent", async () => {
+  const question = item(1, {
+    kind: "question",
+    sourceKey: "30000000-0000-4000-8000-000000000002",
+    choices: [{ id: "north", label: "North" }],
+  });
+  const { context, drop } = fixture([question]);
+  let kept: string | undefined;
+  Object.assign(context.client, {
+    getHumanInputRequest: async () => ({
+      status: kept ? "answered" : "pending",
+      questions: [{ id: "region" }],
+    }),
+    submitHumanInputResponse: async (
+      _workspaceId: string,
+      _sessionId: string,
+      _requestId: string,
+      _response: unknown,
+      options?: { clientEventId?: string },
+    ) => {
+      if (kept) {
+        drop(question.id);
+        return { clientEventId: kept };
+      }
+      kept = options?.clientEventId;
+      throw new Error("network");
+    },
+  });
+  const { toast } = await import("sonner");
+  const seen = new Set(toast.getHistory().map((each) => each.id));
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  const tap = async () => {
+    await actRun(() =>
+      [...view.container.querySelectorAll("button")]
+        .find((button) => button.textContent?.trim() === "North")!
+        .click(),
+    );
+    await settle();
+  };
+  try {
+    await settle();
+    await tap();
+    await tap();
+    const titles = toast
+      .getHistory()
+      .filter((each) => !seen.has(each.id))
+      .map((each) => ("title" in each ? each.title : null));
+    expect(titles).toContain("Answered: North");
+    expect(titles).not.toContain("That question was already answered");
   } finally {
     await view.unmount();
   }

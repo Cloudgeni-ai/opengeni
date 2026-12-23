@@ -236,6 +236,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   const [answering, setAnswering] = useState<InboxEntry | null>(null);
   // Unread items keep their dot for this visit; the server learns they were seen.
   const unreadThisVisit = useRef(new Set<string>());
+  const tapIds = useRef(new Map<string, string>());
   const now = Date.now();
 
   const listed = inbox.data?.items;
@@ -485,7 +486,12 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         item.sourceKey,
       );
       const question = request.questions[0];
-      if (request.status !== "pending" || !question) {
+      const response: SubmitHumanInputResponseRequest | null = question
+        ? { outcome: "answered", answers: [{ questionId: question.id, values: [choice.id] }] }
+        : null;
+      // Tapped before and the reply was lost: that tap may be what settled it.
+      const tapped = response && tapIds.current.has(answerKey(item, response));
+      if (!response || (request.status !== "pending" && !tapped)) {
         leave(item);
         toast("That question was already answered", {
           description: item.sessionTitle ?? undefined,
@@ -495,8 +501,8 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       const result = await sendAnswer(
         context.client,
         item,
-        { outcome: "answered", answers: [{ questionId: question.id, values: [choice.id] }] },
-        globalThis.crypto.randomUUID(),
+        response,
+        answerId(tapIds.current, item, response),
       );
       leave(item);
       if (result !== "sent") {
@@ -867,6 +873,25 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   );
 }
 
+const answerKey = (item: InboxEntry, response: SubmitHumanInputResponseRequest) =>
+  JSON.stringify([item.id, response]);
+
+/**
+ * The event id for one answer: the same answer sent again after a lost reply
+ * keeps its id, so it is recognized as this person's own. A changed answer gets
+ * a new one, or the server's copy of the first would pass for it.
+ */
+function answerId(
+  ids: Map<string, string>,
+  item: InboxEntry,
+  response: SubmitHumanInputResponseRequest,
+): string {
+  const key = answerKey(item, response);
+  const id = ids.get(key) ?? globalThis.crypto.randomUUID();
+  ids.set(key, id);
+  return id;
+}
+
 /**
  * Sends an answer and says whether it is the one that counted. The server also
  * accepts an answer to a question someone else settled first, and returns that
@@ -964,9 +989,7 @@ function AnswerDialog({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [unsent, setUnsent] = useState<ComponentProps<typeof UnsentAnswer> | null>(null);
-  // One id per opened question, so sending again after a lost reply is
-  // recognized as this person's own answer.
-  const clientEventId = useRef("");
+  const sentIds = useRef(new Map<string, string>());
   // The inbox behind the dialog refreshes while someone answers, with a new
   // callback each time. That must not load the question again: it would take
   // the form away mid-answer and start over at the first question.
@@ -980,7 +1003,7 @@ function AnswerDialog({
     setLoadError(null);
     setSubmitError(null);
     setUnsent(null);
-    clientEventId.current = globalThis.crypto.randomUUID();
+    sentIds.current.clear();
     if (!item) return;
     let current = true;
     void context.client
@@ -1007,7 +1030,12 @@ function AnswerDialog({
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const result = await sendAnswer(context.client, item, response, clientEventId.current);
+      const result = await sendAnswer(
+        context.client,
+        item,
+        response,
+        answerId(sentIds.current, item, response),
+      );
       onAnswered(item);
       if (result !== "sent") {
         setUnsent({ how: result, typed: typedAnswers(request, response) });
