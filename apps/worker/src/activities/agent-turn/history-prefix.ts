@@ -1,4 +1,5 @@
-import { normalizeProtocolJsonValue, sanitizeHistoryItemsForModel } from "@opengeni/runtime";
+import { boundModelToolOutputItem } from "@opengeni/codex";
+import { normalizeProtocolJsonValue, repairHistoryProtocolItems } from "@opengeni/runtime";
 
 /**
  * An item's durable identity: its canonical JSON tree (protocol-normalized,
@@ -13,22 +14,38 @@ import { normalizeProtocolJsonValue, sanitizeHistoryItemsForModel } from "@openg
  * strings, so they cost roughly the history's structure, not its text (about
  * 24 KB for a 466 KB history, against 14 KB for per-item SHA-256 digests).
  * Strings the identity rewrites (a truncated tool output, a converted value)
- * are its own copies. Hashing instead would cost several times more CPU on
- * every call, because every item must still be keyed on every call.
+ * are its own copies.
  */
 export type HistoryPrefixKey = unknown;
+
+/** The identity built for one item object, and what must still hold to reuse it. */
+type BuiltIdentity = {
+  readonly identity: HistoryPrefixKey;
+  /** Canonical tree of the item before its tool output was bounded. */
+  readonly source: unknown;
+  readonly truncationTokens: number | undefined;
+};
 
 /**
  * A position is an append cursor only while the items before it stay identical.
  *
- * Each `verify` sanitizes and canonicalizes the whole current history (as the
- * stored rows would be written) and compares every item of the durable prefix
- * structurally with the identity retained at the last `seed`/`acknowledge`.
- * The identities it returns become the retained ones on `acknowledge`, so they
- * keep referencing the live history's strings.
+ * Each `verify` takes the identity of every item of the current history (as
+ * its stored row would be written) and compares the durable prefix structurally
+ * with the identities retained at the last `seed`/`acknowledge`.
+ *
+ * A long turn verifies its history several times per model call, and the SDK
+ * returns the same item objects each time. An identity is therefore built once
+ * per item object and reused while the object still matches it in place, a
+ * comparison that builds nothing. An object that changed in any way, or a new
+ * object, gets its identity built again, so the decision is always the one a
+ * full rebuild gives.
+ *
+ * The identities `verify` returns become the retained ones on `acknowledge`,
+ * so they keep referencing the live history's strings.
  */
 export class HistoryPrefixGuard {
   private persisted: HistoryPrefixKey[] = [];
+  private readonly built = new WeakMap<Record<string, unknown>, BuiltIdentity>();
 
   seed(items: Array<Record<string, unknown>>, count: number, truncationTokens?: number) {
     const keys = this.keys(items, truncationTokens);
@@ -58,10 +75,69 @@ export class HistoryPrefixGuard {
     items: Array<Record<string, unknown>>,
     truncationTokens?: number,
   ): HistoryPrefixKey[] {
-    return sanitizeHistoryItemsForModel(items, truncationTokens).map((item) =>
-      sorted(normalizeProtocolJsonValue(item, "$", REQUEST_MARKS_OMITTED)),
-    );
+    return repairHistoryProtocolItems(items).map((item) => this.identity(item, truncationTokens));
   }
+
+  private identity(
+    item: Record<string, unknown>,
+    truncationTokens: number | undefined,
+  ): HistoryPrefixKey {
+    const built = this.built.get(item);
+    if (built && built.truncationTokens === truncationTokens && isUnchangedItem(item, built.source))
+      return built.identity;
+    const bounded = boundModelToolOutputItem(item, truncationTokens);
+    const identity = canonical(bounded);
+    this.built.set(item, {
+      identity,
+      source: bounded === item ? identity : canonical(item),
+      truncationTokens,
+    });
+    return identity;
+  }
+}
+
+function canonical(item: Record<string, unknown>): unknown {
+  return sorted(normalizeProtocolJsonValue(item, "$", REQUEST_MARKS_OMITTED));
+}
+
+/**
+ * True only when `item` is plain JSON data whose canonical tree is `source`.
+ * False means "not certain": the caller then builds the identity and compares.
+ * Values are what counts, so a property that became an accessor returning the
+ * same value, or keys that changed order in place, leave an item unchanged.
+ */
+function isUnchangedItem(item: Record<string, unknown>, source: unknown): boolean {
+  try {
+    return isUnchanged(item, source);
+  } catch {
+    // A hook threw while the item was read; normalization knows what to do.
+    return false;
+  }
+}
+
+function isUnchanged(live: unknown, kept: unknown): boolean {
+  if (live === kept) return true;
+  if (typeof live !== "object" || live === null || typeof kept !== "object" || kept === null)
+    return false;
+  if (Array.isArray(kept)) {
+    if (!Array.isArray(live) || live.length !== kept.length) return false;
+    for (let i = 0; i < kept.length; i++) if (!isUnchanged(live[i], kept[i])) return false;
+    return true;
+  }
+  const prototype = Object.getPrototypeOf(live);
+  // Arrays, class instances and objects with their own JSON form are converted.
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  if (Object.hasOwn(live, "toJSON")) return false;
+  let fields = 0;
+  for (const key of Object.keys(live)) {
+    const value = (live as Record<string, unknown>)[key];
+    // Absent from JSON, like the symbol keys Object.keys leaves out.
+    if (value === undefined) continue;
+    if (!Object.hasOwn(kept, key)) return false;
+    if (!isUnchanged(value, (kept as Record<string, unknown>)[key])) return false;
+    fields += 1;
+  }
+  return fields === Object.keys(kept).length;
 }
 
 /**

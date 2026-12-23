@@ -2,10 +2,10 @@ import { isCuaDesktopModelTool } from "@opengeni/contracts";
 import {
   normalizeProtocolJsonValue,
   TURN_OPERATIONAL_NOTICE_PREFIX,
-  sanitizeHistoryItemsForModel,
+  repairHistoryProtocolItems,
   toolCallIdFromSdkItem,
 } from "@opengeni/runtime";
-import { opaqueProviderArtifactFingerprint } from "@opengeni/codex";
+import { boundModelToolOutputItems, opaqueProviderArtifactFingerprint } from "@opengeni/codex";
 
 export function historyRowsToAppend(
   rawHistory: Array<Record<string, unknown>>,
@@ -27,8 +27,11 @@ export function historyRowsToAppend(
   nextWatermark: number;
   nextPosition: number;
 } {
-  const modelReady = sanitizeHistoryItemsForModel(rawHistory, toolOutputTruncationTokens);
-  if (modelReady.length <= persistedHistoryCount) {
+  // sanitizeHistoryItemsForModel in its two steps: pairing needs the whole
+  // history, while each tool output is bounded on its own, so only the items
+  // still to be stored are.
+  const repaired = repairHistoryProtocolItems(rawHistory);
+  if (repaired.length <= persistedHistoryCount) {
     return { rows: [], nextWatermark: persistedHistoryCount, nextPosition };
   }
   // Canonical model-facing inputs (including machine-input batches) are
@@ -38,7 +41,11 @@ export function historyRowsToAppend(
   // on the next turn and during compaction. Unscoped synthetic system messages
   // still cannot silently become permanent conversation instructions.
   const rows: Array<{ position: number; item: Record<string, unknown> }> = [];
-  for (const [offset, item] of modelReady.slice(persistedHistoryCount).entries()) {
+  const unsaved = boundModelToolOutputItems(
+    repaired.slice(persistedHistoryCount),
+    toolOutputTruncationTokens,
+  );
+  for (const [offset, item] of unsaved.entries()) {
     if (item.type === "message" && item.role === "system") {
       const content =
         typeof item.content === "string"
@@ -58,7 +65,7 @@ export function historyRowsToAppend(
   }
   return {
     rows,
-    nextWatermark: modelReady.length,
+    nextWatermark: repaired.length,
     nextPosition: nextPosition + rows.length,
   };
 }
