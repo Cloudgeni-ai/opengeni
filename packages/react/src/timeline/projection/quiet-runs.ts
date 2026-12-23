@@ -86,9 +86,13 @@ function automationRunTurnIds(items: readonly TimelineItem[]): Set<string> {
  * plus anything that waits on them (a question, an approval, a connect
  * card). Steps, narration, working rows and plain failures stay out; the
  * line appears only once there is something under it, so a run that is
- * still working or ends with nothing for the person never shows.
+ * still working or ends with nothing for the person never shows, and neither
+ * does a run that couldn't start.
  */
-export function automationRunOutcomesOnly(items: TimelineItem[]): TimelineItem[] {
+export function automationRunOutcomesOnly(allItems: TimelineItem[]): TimelineItem[] {
+  const refusedRun = (item: TimelineItem) =>
+    item.kind === "notice" && item.refusedUpdate?.kind === "scheduled_occurrence";
+  const items = allItems.some(refusedRun) ? allItems.filter((item) => !refusedRun(item)) : allItems;
   const runs = automationRunTurnIds(items);
   if (runs.size === 0) return items;
   const runOf = (item: TimelineItem): string | null => {

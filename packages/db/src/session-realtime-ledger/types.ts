@@ -202,24 +202,6 @@ export type SyncSessionRealtimeLedgerHooks = {
     | undefined;
 };
 
-export type AppendSessionRealtimeOutboundInput = {
-  workspaceId: string;
-  sessionId: string;
-  realtimeId: string;
-  operationId: string;
-  connectionEpoch: number;
-  kind: Extract<SessionRealtimeLedgerKind, "delegation_result" | "error">;
-  delegationItemId?: string | null;
-  text?: string | null;
-  payload?: Record<string, unknown>;
-  now?: Date;
-};
-
-export type AppendSessionRealtimeOutboundResult = {
-  entry: SessionRealtimeLedgerEntry;
-  replay: boolean;
-};
-
 export type ProjectSessionRealtimeDelegationProgressInput = {
   accountId: string;
   workspaceId: string;

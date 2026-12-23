@@ -23,6 +23,7 @@ import {
   machineInputBatchLabel,
   machineInputSummaryIsUseful,
   readableMachineInputSource,
+  refusedUpdateText,
   workerCompletionPresentation,
   workerCompletionSections,
   type AgentTitleParts,
@@ -789,6 +790,22 @@ export function NativeLearningRefusalRow({ refusal }: { refusal: LearningRefusal
       icon="brain-circuit"
       title={learningRefusalTitle(t, refusal)}
       body={learningRefusalBody(t, refusal)}
+    />
+  );
+}
+
+/** Something this chat could not take in: which kind it was, and the way to the
+ * agent's chat it came from. */
+export function NativeRefusedUpdateRow({ update }: { update: MachineInputMember }) {
+  const t = useOpenGeniText();
+  return (
+    <NativeAgentRow
+      icon="triangle-alert"
+      title={{ before: "", name: null, after: "", text: refusedUpdateText(t, update) }}
+      preview={null}
+      sessionId={agentMemberSessionId(update)}
+      failed={false}
+      sections={[]}
     />
   );
 }

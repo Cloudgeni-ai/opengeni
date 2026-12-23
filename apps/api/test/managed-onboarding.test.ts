@@ -3,7 +3,6 @@ import {
   createDb,
   createOrganizationInvitation,
   ensureManagedAccessForUserWithOrganizationMemberships,
-  ensureOrganizationUserSetupIntent,
   listSelfOrganizationMemberships,
   type DbClient,
 } from "@opengeni/db";
@@ -23,6 +22,7 @@ import {
   registerManagedOnboardingRoutes,
 } from "../src/routes/managed-onboarding";
 import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
+import { ensureOrganizationUserSetupIntent } from "../../../packages/db/test/helpers/workspace-rows";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;

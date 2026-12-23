@@ -12,7 +12,7 @@ const migrationBaseline = readdirSync(resolve(repoRoot, "packages/db/drizzle"))
   .filter((name) => name.startsWith("0977_baseline_"))
   .map((name) => source(`packages/db/drizzle/${name}`))
   .join("\n");
-const agents = source("AGENTS.md");
+const rules = source("docs/rules/run-lifecycle.md");
 const lifecycle = source("docs/run-lifecycle.md");
 const architecture = source("docs/architecture.md");
 
@@ -50,7 +50,7 @@ describe("workspace artifact causal-human authority contract", () => {
     expect(authorizationContracts).toContain("Durable causal-human selector");
     expect(authorizationContracts).toContain("authorizes by itself and is null");
 
-    for (const document of [agents, lifecycle, architecture]) {
+    for (const document of [rules, lifecycle, architecture]) {
       expect(document).toContain("initiating_human_subject_id");
       expect(document).toContain("artifacts:publish");
       // Prose wrapping is formatting, not a change to the authority contract.
@@ -58,6 +58,6 @@ describe("workspace artifact causal-human authority contract", () => {
       expect(document.toLowerCase()).toContain("archive");
       expect(document.toLowerCase()).toContain("restore");
     }
-    expect(`${agents}\n${lifecycle}`).not.toContain("solely for personal");
+    expect(`${rules}\n${lifecycle}`).not.toContain("solely for personal");
   });
 });

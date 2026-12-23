@@ -87,7 +87,7 @@ export function TimelineRow({
         />
       );
     case "notice":
-      return <NoticeRow item={item} />;
+      return <NoticeRow item={item} onOpenSession={onOpenSession} />;
     case "context-compaction":
       return <CompactionRow item={item} />;
     case "turn-steps":
