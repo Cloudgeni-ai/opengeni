@@ -18,7 +18,6 @@ import {
 setDefaultTimeout(180_000);
 let shared: SharedTestDatabase;
 let app: ReturnType<typeof createDb>;
-const CHECK = "opengeni_private.check_usage_allowance_balances_v1(integer,integer)";
 
 beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("usage-allowance-balance-check");
@@ -130,13 +129,7 @@ async function age(scope: Scope, hours: number) {
 }
 
 describe("allowance balances checked against the ledger", () => {
-  test("the runtime role gets the check only with a later grant", async () => {
-    const [before] =
-      await shared.admin`select has_function_privilege('opengeni_app',${CHECK},'EXECUTE') as ok`;
-    if (!before!.ok) {
-      expect(await usageAllowanceBalanceCheckAvailable(app.db)).toBe(false);
-      await shared.admin.unsafe(`grant execute on function ${CHECK} to opengeni_app`);
-    }
+  test("the runtime role may run the check, but not read its table", async () => {
     expect(await usageAllowanceBalanceCheckAvailable(app.db)).toBe(true);
     await expect(
       app.db.execute(`select * from opengeni_private.usage_allowance_balance_checks`),

@@ -326,6 +326,7 @@ export const RUNTIME_EXECUTABLE_OWNER_DEFINERS: readonly string[] = [
   "opengeni_private.browser_deadline_checkpoint(jsonb,boolean,boolean)",
   "opengeni_private.browser_deadline_checkpoint_due_v1()",
   "opengeni_private.check_organization_tenancy_parity_pre_0340(uuid,integer,integer)",
+  "opengeni_private.check_usage_allowance_balances_v1(integer,integer)",
   "opengeni_private.claim_automatic_session_title_fanout_v1(integer)",
   "opengeni_private.claim_browser_state_artifact_cleanup(bigint,integer)",
   "opengeni_private.claim_browser_state_upload_cleanup(bigint,integer)",

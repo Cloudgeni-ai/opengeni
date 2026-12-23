@@ -581,10 +581,8 @@ The control workers export:
 | `opengeni_usage_allowance_fold_duration_seconds` | Duration of one fold pass (histogram) |
 
 The first four are the same on every control worker, so aggregate them with
-`max`. They appear once a release grants the check to the runtime role: the
-release that adds it withholds the grant, because the release before it would
-refuse to start with a routine it does not know. Until then only the fold
-duration is exported.
+`max`. Migration 2158 grants the check to the runtime role; workers start
+checking within minutes of it.
 
 A round counts as done only when it checked every organization. One that
 cannot be checked, now or ever, therefore makes the round age grow until
