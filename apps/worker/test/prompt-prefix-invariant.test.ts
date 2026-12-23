@@ -501,7 +501,11 @@ const KNOWN_BREAKS: Readonly<Record<string, string>> = {};
  * They are not open bugs. An entry here is a design decision: add one only
  * with that decision recorded, and remove it when the design changes.
  */
-const ACCEPTED_CHANGES: Readonly<Record<string, string>> = {};
+const ACCEPTED_CHANGES: Readonly<Record<string, string>> = {
+  // Background-command tools follow whether this turn has compute (#3516), so
+  // attaching a machine adds them. Detaching it keeps them listed.
+  "a Connected Machine is attached": "background-command tools follow compute",
+};
 
 /** How a case is expected to end: passing, a known break or an accepted change. */
 function expectedBreak(...names: string[]): string | undefined {
