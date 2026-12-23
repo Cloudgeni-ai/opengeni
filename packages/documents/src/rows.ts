@@ -6,7 +6,6 @@ import type {
   DocumentCuration,
   DocumentCurationStatus,
   DocumentVisibility,
-  IndexedDocumentSummary,
   KnowledgeSourceKind,
 } from "@opengeni/contracts";
 import { cleanStringArray } from "./values";
@@ -73,43 +72,6 @@ export function mapDocument(row: typeof schema.documents.$inferSelect): Document
     curation: (row.curation as DocumentCuration | null) ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-export function mapIndexedDocumentSummary(
-  row: typeof schema.documents.$inferSelect,
-): IndexedDocumentSummary {
-  if (row.indexSequence === null || row.indexedAt === null) {
-    throw new Error(`Ready document is missing index completion metadata: ${row.id}`);
-  }
-  return {
-    id: row.id,
-    title: row.title,
-    parser: row.parser,
-    chunkCount: row.chunkCount,
-    indexedAt: row.indexedAt.toISOString(),
-    summary: row.summary,
-    topics: cleanStringArray(row.topics),
-    source: {
-      kind: normalizeKnowledgeSourceKind(row.sourceKind),
-      uri: row.sourceUri,
-      externalId: row.sourceExternalId,
-      title: row.sourceTitle,
-      author: row.sourceAuthor,
-      createdAt: row.sourceCreatedAt?.toISOString() ?? null,
-      updatedAt: row.sourceUpdatedAt?.toISOString() ?? null,
-      version: row.sourceVersion,
-    },
-    provenance: {
-      ingestionWorkspaceId: row.workspaceId,
-      baseId: row.baseId,
-      fileId: row.fileId,
-      authorityKind: normalizeDocumentAuthorityKind(row.authorityKind),
-      authorityWorkspaceId: row.authorityWorkspaceId,
-      authoritySubjectId: row.authoritySubjectId,
-      createdBy: row.createdBy,
-      createdAt: row.createdAt.toISOString(),
-    },
   };
 }
 

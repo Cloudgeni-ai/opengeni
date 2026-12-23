@@ -8,7 +8,7 @@ import {
   type AccessGrantAuthorization,
   type SessionWorkflowClient,
 } from "@opengeni/core";
-import { parseDocumentBytes, type DocumentServices } from "@opengeni/documents";
+import { LiteParseDocumentParser, type DocumentServices } from "@opengeni/documents";
 import type { ObjectStorage } from "@opengeni/storage";
 import { knowledgeContractPdf } from "./fixtures/knowledge-pdf";
 import { afterAll, beforeAll, describe, expect, test as bunTest } from "bun:test";
@@ -2576,7 +2576,12 @@ describe("unified Knowledge storage", () => {
         },
       } as ObjectStorage,
       getDocumentServices: () =>
-        ({ parser: { name: "real-pdf-parser", parse: parseDocumentBytes } }) as DocumentServices,
+        ({
+          parser: {
+            name: "real-pdf-parser",
+            parse: (content, file) => new LiteParseDocumentParser().parse(content, file),
+          },
+        }) as DocumentServices,
     };
     const prepared = await prepareKnowledgeFile(deps, agent, fileId);
     if (prepared.status !== "retained") throw new Error("Expected a retained source");

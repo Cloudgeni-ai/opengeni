@@ -10,25 +10,8 @@ import {
 } from "@opengeni/db";
 import { type SQL, and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { DOCUMENT_AUTHORITY_SUBJECT_MAX_BYTES } from "./limits";
-import type {
-  AgentDocumentAuthorityContext,
-  DocumentAccessFilter,
-  DocumentAuthority,
-} from "./types";
+import type { DocumentAccessFilter, DocumentAuthority } from "./types";
 import { cleanString } from "./values";
-
-export function canonicalEffectiveDocumentSubject(value: string): string {
-  const subjectId = cleanString(value);
-  if (!subjectId || subjectId !== value) {
-    throw new Error("effective document retrieval requires an initiating subject");
-  }
-  if (new TextEncoder().encode(subjectId).byteLength > DOCUMENT_AUTHORITY_SUBJECT_MAX_BYTES) {
-    throw new Error(
-      `effective document initiating subject exceeds ${DOCUMENT_AUTHORITY_SUBJECT_MAX_BYTES} UTF-8 bytes`,
-    );
-  }
-  return subjectId;
-}
 
 export function resolveDocumentAuthority(input: {
   kind?: DocumentAuthorityKind | undefined;
@@ -98,33 +81,6 @@ export async function assertDocumentAccountWorkspace(
     throw new Error("document account/workspace authority mismatch");
   }
   return context;
-}
-
-export async function resolveEffectiveDocumentAccess(
-  _db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    initiatingSubjectId: string;
-    surface: "human" | "agent";
-    agentAuthority?: AgentDocumentAuthorityContext | undefined;
-  },
-): Promise<DocumentAccessFilter> {
-  if (input.surface === "human") {
-    return { viewerSubjectId: input.initiatingSubjectId };
-  }
-  return {
-    agentOnly: true,
-    viewerSubjectId: input.initiatingSubjectId,
-    authorizedPersonalAttempt: input.agentAuthority
-      ? {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.agentAuthority.sessionId,
-          attemptId: input.agentAuthority.attemptId,
-        }
-      : undefined,
-  };
 }
 
 /**

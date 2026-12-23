@@ -1,7 +1,6 @@
 import type {
   DocumentAuthorityKind,
   DocumentSearchMode,
-  DocumentStatus,
   KnowledgeSourceKind,
   ReclassifyDocumentAuthorityRequest,
   RunDocumentDefaultCollectionBackfillRequest,
@@ -153,48 +152,6 @@ export type DocumentMigrationAuditInput = {
   cursor?: string | undefined;
 };
 
-export type AgentDocumentAuthorityContext = {
-  sessionId: string;
-  attemptId: string;
-};
-
-export type DocumentInventoryStatusCounts = Record<DocumentStatus, number>;
-
-export type DocumentInventorySourceKindCounts = Record<KnowledgeSourceKind, number>;
-
-export type DocumentInventoryAuthorityKindCounts = Record<DocumentAuthorityKind, number>;
-
-export type DocumentInventory = {
-  baseCount: number;
-  bases: Array<{
-    id: string;
-    name: string;
-    visibleDocumentCount: number;
-    statusCounts: DocumentInventoryStatusCounts;
-    latestUpdatedAt: string | null;
-  }>;
-  visibleDocumentCount: number;
-  statusCounts: DocumentInventoryStatusCounts;
-  sourceKindCounts: DocumentInventorySourceKindCounts;
-  authorityKindCounts: DocumentInventoryAuthorityKindCounts;
-  latestUpdatedAt: string | null;
-  topics: Array<{ name: string; documentCount: number }>;
-  topicsTruncated: boolean;
-};
-
-export type DocumentInventoryInput = {
-  baseLimit: number;
-  topicLimit: number;
-  topicMaxChars: number;
-  access?: DocumentAccessFilter | undefined;
-};
-
-export const DOCUMENT_INVENTORY_MAX_BASE_LIMIT = 100;
-
-export const DOCUMENT_INVENTORY_MAX_TOPIC_LIMIT = 100;
-
-export const DOCUMENT_INVENTORY_MAX_TOPIC_CHARS = 256;
-
 export type DocumentSearchInput = {
   accountId: string;
   workspaceId: string;
@@ -206,38 +163,4 @@ export type DocumentSearchInput = {
   authorityKinds?: DocumentAuthorityKind[] | undefined;
   aclTags?: string[] | undefined;
   access?: DocumentAccessFilter | undefined;
-};
-
-export type EffectiveDocumentSearchInput = Omit<DocumentSearchInput, "access"> & {
-  /** Immutable human subject accepted for the logical request/turn. */
-  initiatingSubjectId: string;
-  /** Agent retrieval additionally enforces documents.agent_access. */
-  surface: "human" | "agent";
-  agentAuthority?: AgentDocumentAuthorityContext | undefined;
-};
-
-export type ListEffectiveIndexedDocumentsInput = {
-  accountId: string;
-  workspaceId: string;
-  /** Immutable human subject accepted for the logical request/turn. */
-  initiatingSubjectId: string;
-  checkpoint?: string | undefined;
-  limit?: number | undefined;
-  agentAuthority?: AgentDocumentAuthorityContext | undefined;
-};
-
-export type EffectiveKnowledgeBrowseInput = {
-  accountId: string;
-  workspaceId: string;
-  /** Immutable human subject accepted for the logical request/turn. */
-  initiatingSubjectId: string;
-  /** Human inspection bypasses agent_access but still uses exact subject/RLS authority. */
-  surface?: "human" | "agent" | undefined;
-  /** Omit to browse top-level documents; pass a document record id for chunks. */
-  parentId?: string | undefined;
-  topic?: string | undefined;
-  sourceKinds?: KnowledgeSourceKind[] | undefined;
-  cursor?: string | undefined;
-  limit?: number | undefined;
-  agentAuthority?: AgentDocumentAuthorityContext | undefined;
 };
