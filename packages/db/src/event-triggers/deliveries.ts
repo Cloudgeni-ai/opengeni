@@ -370,10 +370,11 @@ export async function recordEventDeliveryInTransaction(
  * delivery from another source may mark that automation as API use while it
  * holds settings rows this one needs.
  *
- * An automation another transaction holds is skipped, not waited for, so this
- * can't deadlock, also not with an earlier release's delivery, which records
- * its refusals first. The holder is usually a delivery recording the same
- * streak; otherwise a later delivery in the streak records it, if there is one.
+ * An automation another transaction holds is skipped, not waited for, so with
+ * migration 2187 this can't deadlock, also not with an earlier release's
+ * delivery, which records its refusals first. The holder is usually a delivery
+ * recording the same streak; otherwise a later delivery in the streak records
+ * it, if there is one.
  */
 async function recordRefusedRuns(
   tx: Database,
