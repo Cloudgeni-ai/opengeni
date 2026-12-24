@@ -1462,7 +1462,7 @@ test("demo data carries shared files and SQL blob values", async () => {
     (
       await f.call(f.author, "POST", `${base}/sql/migrations`, {
         name: "create_blobs",
-        sql: "CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB);",
+        sql: "CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB, size INTEGER AS (length(data)) STORED);",
       })
     ).status,
   ).toBe(201);
@@ -1478,6 +1478,7 @@ test("demo data carries shared files and SQL blob values", async () => {
       base64: Buffer.from("hello").toString("base64"),
     }),
   ]);
+  // The computed `size` column stays out: the installed app computes it again.
   expect(pkg.demoData?.sqlRows.blobs).toEqual([
     { id: 1, data: { $base64: "AP8Q" } },
     { id: 2, data: null },
@@ -1506,11 +1507,11 @@ test("demo data carries shared files and SQL blob values", async () => {
   });
   expect(JSON.stringify(doc.json)).toContain(newId);
   const blobs = await f.call(f.installer, "POST", `${target}/sql/execute`, {
-    sql: "SELECT id, hex(data) AS hex FROM blobs ORDER BY id",
+    sql: "SELECT id, hex(data) AS hex, size FROM blobs ORDER BY id",
   });
   expect(blobs.json.rows).toEqual([
-    { id: 1, hex: "00FF10" },
-    { id: 2, hex: "" },
+    { id: 1, hex: "00FF10", size: 3 },
+    { id: 2, hex: "", size: null },
   ]);
 }, 120_000);
 

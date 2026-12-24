@@ -10,6 +10,7 @@ import {
   type SlackInteraction,
   type SlackInteractionActionKind,
   childRequiresActionResolutionExists,
+  isChildAdmissionBlockedNotice,
   getSessionHumanInputRequest,
   getSessionSystemUpdateById,
   getSlackSharedTaskOrigin,
@@ -27,12 +28,12 @@ import {
 } from "../slack-tool-review";
 import { slackSessionUrl } from "./links";
 import { controlActionBlocks, slackPostSeed } from "./start-message";
+import { deterministicUuid } from "../../deterministic-uuid";
 import {
   SLACK_ACTION_ID_BY_KIND,
   SLACK_ACTION_TTL_MS,
   boundedOutput,
   boundedString,
-  deterministicUuid,
   hasSecretQuestion,
   record,
   safePayloadText,
@@ -597,7 +598,8 @@ export async function slackHumanInputCard(
  * blocked" fact. But a notice the parent's turn has claimed is `delivered` and
  * keeps that state forever, so state alone is not enough - the resolution row
  * for that exact (child, turn, generation) boundary is checked as well, on the
- * parent's own rows. A re-freeze is a new generation and a new notice.
+ * parent's own rows. A re-freeze is a new generation and a new notice. A child
+ * that can't start has nothing an answer could resolve, so its notice stands.
  *
  * Every read is wrapped: a malformed or unreadable durable row is not a
  * delivery failure. Throwing would burn a delivery attempt and, after
@@ -610,7 +612,7 @@ async function resolveSlackBlockedChildNotice(
   interaction: SlackInteraction,
   sessionId: string,
   updateId: string,
-): Promise<ChildRequiresActionPayload | null> {
+): Promise<{ payload: ChildRequiresActionPayload; summary: string } | null> {
   try {
     const update = await getSessionSystemUpdateById(
       deps.db,
@@ -620,6 +622,8 @@ async function resolveSlackBlockedChildNotice(
     );
     if (!update || update.payload.type !== "child_requires_action") return null;
     if (update.state === "superseded" || update.state === "cancelled") return null;
+    const notice = { payload: update.payload, summary: update.summary };
+    if (isChildAdmissionBlockedNotice(update.payload)) return notice;
     const resolved = await childRequiresActionResolutionExists(
       deps.db,
       interaction.workspaceId,
@@ -630,7 +634,7 @@ async function resolveSlackBlockedChildNotice(
         childTurnGeneration: update.payload.childTurnGeneration,
       },
     );
-    return resolved ? null : update.payload;
+    return resolved ? null : notice;
   } catch {
     return null;
   }
@@ -651,8 +655,23 @@ export async function slackChildRequiresActionCard(
   // The bounded event preview is lossy by construction. Resolve the exact
   // durable notice under the ordinary workspace scope; the child session is
   // never read, only linked.
-  const notice = await resolveSlackBlockedChildNotice(deps, interaction, sessionId, updateId);
-  if (!notice) return null;
+  const update = await resolveSlackBlockedChildNotice(deps, interaction, sessionId, updateId);
+  if (!update) return null;
+  const { payload: notice, summary } = update;
+  const link = slackSessionUrl(deps, interaction.workspaceId, notice.childSessionId);
+  const open = link ? [`<${link}|Open in Opengeni>`] : [];
+  if (isChildAdmissionBlockedNotice(notice)) {
+    const why = summary.split("\n")[0]!.replace(/^Worker \S+ can't start:\s*/, "");
+    return {
+      text: boundedOutput(
+        [
+          `${mention}A worker you started can't start.`,
+          `> ${boundedSlackChildDetail(why.charAt(0).toUpperCase() + why.slice(1))}`,
+          ...open,
+        ].join("\n"),
+      ),
+    };
+  }
   const questions = notice.requests.filter((request) => request.kind === "human_input");
   const approvals = notice.requests.filter((request) => request.kind === "approval");
   const first = questions[0];
@@ -663,11 +682,9 @@ export async function slackChildRequiresActionCard(
     : approvals.length > 0
       ? `${approvals.length} tool approval${approvals.length > 1 ? "s are" : " is"} waiting for a human.`
       : "";
-  const link = slackSessionUrl(deps, interaction.workspaceId, notice.childSessionId);
   const lines = [`${mention}A worker you started needs input.`];
   if (detail) lines.push(`> ${detail}`);
-  if (link) lines.push(`<${link}|Open in Opengeni>`);
-  return { text: boundedOutput(lines.join("\n")) };
+  return { text: boundedOutput([...lines, ...open].join("\n")) };
 }
 
 /** Opengeni's own approval card for a blocked secret use. */

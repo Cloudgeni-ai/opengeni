@@ -18,8 +18,6 @@ export const CapabilityTile = memo(function CapabilityTile({
   logoSrc: string | null;
   health?: ConnectionHealth | undefined;
   onOpen: () => void;
-  /** @deprecated Kept for callers during migration; the entire row now opens setup. */
-  onQuickConnect?: (() => void) | undefined;
 }) {
   const chip = capabilityStateChip(item, health);
   const origin = personalExtensionOrigin(item);

@@ -14,11 +14,43 @@ import {
 } from "@opengeni/contracts";
 import {
   SESSION_LIST_MAX_SESSION_IDS,
+  SESSION_PROJECT_PREVIEW_MAX_CHATS,
+  SESSION_PROJECT_PREVIEW_MAX_PROJECTS,
   type SessionDiscoveryCursor,
   decodeSessionListCursor,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+
+/** The parameters of `view=project_chats`: which projects, and how many chats of each. */
+export function sessionProjectChatsQuery(query: Record<string, string>): {
+  channelIds: string[];
+  limit: number;
+} {
+  const ids = (query.channelIds ?? "").split(",");
+  if (
+    ids.length > SESSION_PROJECT_PREVIEW_MAX_PROJECTS ||
+    ids.some((id) => !z.string().uuid().safeParse(id).success)
+  )
+    throw new HTTPException(400, {
+      message: `channelIds must be 1 to ${SESSION_PROJECT_PREVIEW_MAX_PROJECTS} comma-separated project ids`,
+    });
+  const limit = z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(SESSION_PROJECT_PREVIEW_MAX_CHATS)
+    .default(SESSION_PROJECT_PREVIEW_MAX_CHATS)
+    .safeParse(query.limit);
+  if (!limit.success)
+    throw new HTTPException(400, {
+      message: `limit must be 1 to ${SESSION_PROJECT_PREVIEW_MAX_CHATS} chats per project`,
+    });
+  return {
+    channelIds: [...new Set(ids.map((id) => id.toLowerCase()))],
+    limit: limit.data,
+  };
+}
 
 export function sessionListQuery(
   query: Record<string, string>,

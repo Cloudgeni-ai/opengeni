@@ -7,6 +7,7 @@ import {
 } from "@opengeni/contracts";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 import { PERSONAL_SYNC_SUBSCRIBER_SOURCE_KINDS } from "./event-trigger-listening";
+import { storedText } from "./stored-text";
 
 /**
  * App data sync persistence (docs/app-sync.md). A sync is an ordinary
@@ -308,7 +309,7 @@ export async function finishAppSyncRun(
     const updated = await rawRows<{ id: string }>(
       tx,
       sql`update scheduled_task_runs
-          set status = ${input.status}, error = ${input.error?.slice(0, 2000) ?? null},
+          set status = ${input.status}, error = ${input.error === null ? null : storedText(input.error, 2000)},
               sync_summary = ${input.summary ? JSON.stringify(input.summary) : null}::jsonb,
               completed_at = now(), updated_at = now()
           where workspace_id = ${input.workspaceId}::uuid and id = ${input.runId}::uuid
@@ -511,7 +512,7 @@ export async function recordAppSyncSubscriptionRun(
   await withWorkspaceRls(db, input.workspaceId, async (tx) => {
     await tx.execute(sql`update app_sync_subscriptions
       set last_run_at = now(), last_status = ${input.status},
-          last_error = ${input.error?.slice(0, 2000) ?? null},
+          last_error = ${input.error === null ? null : storedText(input.error, 2000)},
           last_summary = ${input.summary ? JSON.stringify(input.summary) : null}::jsonb
       where workspace_id = ${input.workspaceId}::uuid and task_id = ${input.taskId}::uuid
         and subject_id = ${input.subjectId}`);

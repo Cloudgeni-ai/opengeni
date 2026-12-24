@@ -455,7 +455,12 @@ describe("failSessionAttempt child-terminal identity", () => {
   });
 
   test("parks exact rejected admission without retry wakes or terminal input settlement", async () => {
-    const block = mock(async () => ({ action: "blocked" as const, events: [] }));
+    const block = mock(async () => ({
+      action: "blocked" as const,
+      events: [],
+      parentNoticeKey: "notice",
+    }));
+    const deliver = mock(async () => undefined);
     const wake = mock(async () => undefined);
     const terminal = mock(async () => ({ action: "failed" as const, events: [], turnId: null }));
     const activities = createSessionStateActivities(
@@ -465,6 +470,7 @@ describe("failSessionAttempt child-terminal identity", () => {
         getSessionTurnForAttempt: mock(async () => null),
         getSessionAttemptActivityRef: mock(async () => null),
         blockSessionWorkBeforeAttemptClaim: block,
+        deliverChildLifecycleOutboxToParent: deliver,
         enqueueSessionWorkflowWake: wake as any,
         failSessionWorkBeforeAttemptClaim: terminal,
         publishDurableSessionEvents: mock(async () => undefined),
@@ -494,6 +500,9 @@ describe("failSessionAttempt child-terminal identity", () => {
       sqlState: "42501",
       turnIds: ["turn-refused"],
     });
+    // The chat that started this one hears it at once.
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(deliver.mock.calls[0]?.slice(1)).toEqual(["w", "s", "notice"]);
     expect(wake).not.toHaveBeenCalled();
     expect(terminal).not.toHaveBeenCalled();
   });

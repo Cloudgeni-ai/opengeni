@@ -4,6 +4,7 @@ import { act, useMemo, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { FailedSessionActions } from "./failed-session-actions";
 import { FailureRecoveryBoundary } from "./failure-recovery-boundary";
+import { machineTurnedOffMessage } from "@opengeni/contracts/machine-access";
 import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import {
   createFailedSessionRetry,
@@ -1267,6 +1268,21 @@ test("a chat its owner's machine isn't allowed for offers Allow in place of Retr
     "This chat has ended. Start a new chat to use a repository.",
   );
   expect(buttons()[0]!.textContent).toBe("Allow for this chat");
+  await act(async () => root?.unmount());
+  document.body.replaceChildren();
+
+  // Turned off in this workspace: it says so, and Allow is still there.
+  const turnedOff = await render(
+    <FailedSessionBanner
+      failure={{ ...machineFailure, reason: machineTurnedOffMessage("studio-mac") }}
+      actions={actions}
+      allowMachine={{ machineName: "Studio Mac", onAllow }}
+    />,
+  );
+  expect(turnedOff.querySelector('[data-testid="failed-session-banner"] span')!.textContent).toBe(
+    "“Studio Mac” is turned off in this workspace, so this chat can’t use it.",
+  );
+  expect(turnedOff.querySelector("button")!.textContent).toBe("Allow for this chat");
 });
 
 const cardVerificationStatus = { canVerify: true, verified: false };

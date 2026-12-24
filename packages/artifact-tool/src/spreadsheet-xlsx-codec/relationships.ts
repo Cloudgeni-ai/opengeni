@@ -50,7 +50,7 @@ const RELATIONSHIP_POLICIES: readonly RelationshipPolicy[] = [
   {
     source: /^xl\/worksheets\/[^/]+\.xml$/i,
     kind: "comments",
-    target: /^xl\/comments[^/]*\.xml$/i,
+    target: /^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i,
     opaque: true,
   },
   {
@@ -210,7 +210,7 @@ function resolveRelationshipTarget(source: string, target: string, entryName: st
     target.includes("%") ||
     target.includes("?") ||
     target.includes("#") ||
-    target.startsWith("/") ||
+    target.startsWith("//") ||
     /^[A-Za-z][A-Za-z0-9+.-]*:/.test(target) ||
     /[\u0000-\u001f\u007f]/.test(target)
   ) {
@@ -220,7 +220,9 @@ function resolveRelationshipTarget(source: string, target: string, entryName: st
       entryName,
     );
   }
-  const segments = source.includes("/") ? source.split("/").slice(0, -1) : [];
+  // A leading slash starts at the package root, as openpyxl writes every target.
+  const segments =
+    source.includes("/") && !target.startsWith("/") ? source.split("/").slice(0, -1) : [];
   for (const segment of target.split("/")) {
     if (segment === "" || segment === ".") continue;
     if (segment === "..") {

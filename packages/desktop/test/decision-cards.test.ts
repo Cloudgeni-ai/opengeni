@@ -123,9 +123,10 @@ afterEach(() => {
 });
 
 function desktop(answer: () => ListDecisionCardsResponse | Promise<ListDecisionCardsResponse>) {
-  const seen = { badge: -1, reads: 0, opened: [] as string[] };
+  const seen = { badge: -1, reads: 0, opened: [] as string[], signedIn: true };
   const notifier = new InboxNotifier({
-    accounts: () => [{ id: "a", label: null }],
+    accounts: () => (seen.signedIn ? [{ id: "a", label: null }] : []),
+    readTimeoutMs: 20,
     client: async () =>
       ({
         listInbox: async () => EMPTY_INBOX,
@@ -180,6 +181,30 @@ test("a failed read keeps what was known; a server without cards has none", asyn
   expect(seen.badge).toBe(1);
   fails = Object.assign(new Error("not found"), { status: 404 });
   await notifier.poll();
+  expect(seen.badge).toBe(0);
+});
+
+test("a read of the cards that never answers is given up, and the next one counts", async () => {
+  let reads = 0;
+  const { seen, notifier } = desktop(() => {
+    reads += 1;
+    return reads === 1 ? new Promise(() => undefined) : stack(card("a"));
+  });
+  await notifier.poll();
+  expect(seen.badge).toBe(0);
+  await notifier.poll();
+  expect(seen.badge).toBe(1);
+}, 2_000);
+
+test("cards of an account signed out during the read don't come back", async () => {
+  const held = Promise.withResolvers<ListDecisionCardsResponse>();
+  const { seen, notifier } = desktop(() => held.promise);
+  const polling = notifier.poll();
+  await Bun.sleep(0);
+  seen.signedIn = false;
+  notifier.forget("a");
+  held.resolve(stack(card("a")));
+  await polling;
   expect(seen.badge).toBe(0);
 });
 

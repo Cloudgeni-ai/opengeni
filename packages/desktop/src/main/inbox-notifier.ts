@@ -10,8 +10,11 @@ import { inboxBadgeCount, inboxResponseAttention } from "@opengeni/sdk/inbox-att
 import { cardBanner, cardsBadgeCount, diffCards, type CardsSeen } from "./card-model";
 import { actOnInboxItem } from "./inbox-actions";
 import { bannerText, diffInbox, notificationPlan, type InboxAction } from "./inbox-model";
+import { within } from "./within";
 
 const POLL_MS = 30_000;
+/** A read that takes longer is given up, so the next poll reads again. */
+const READ_TIMEOUT_MS = 30_000;
 /** Where nobody has decision cards on, how often the timer asks again. */
 const CARDS_OFF_RECHECK_MS = 5 * 60_000;
 
@@ -27,6 +30,7 @@ export interface InboxNotifierDeps {
   unauthorized(accountId: string): void;
   /** What waits on the person across accounts. */
   setBadge(count: number): void;
+  readTimeoutMs?: number;
 }
 
 interface AccountInbox {
@@ -138,27 +142,39 @@ export class InboxNotifier {
     account: { id: string; label: string | null },
     cardsChanged: boolean,
   ): Promise<void> {
-    const client = await this.deps.client(account.id);
-    if (!client) return;
-    const state = this.inboxes.get(account.id) ?? emptyInbox();
-    const [inbox, cards] = await Promise.allSettled([
-      client.listInbox(),
-      this.listCards(client, state, cardsChanged),
-    ]);
-    if (inbox.status === "rejected") {
-      if ((inbox.reason as { status?: number }).status === 401) this.deps.unauthorized(account.id);
+    const timeoutMs = this.deps.readTimeoutMs ?? READ_TIMEOUT_MS;
+    let client: OpenGeniClient | null = null;
+    let inbox: Awaited<ReturnType<OpenGeniClient["listInbox"]>>;
+    let stack: ListDecisionCardsResponse | null;
+    try {
+      client = await this.deps.client(account.id);
+      if (!client) return;
+      const recheckAt = this.inboxes.get(account.id)?.cards.recheckAt ?? 0;
+      [inbox, stack] = await Promise.all([
+        within(timeoutMs, client.listInbox()),
+        // A failed read of the cards keeps what was known.
+        cardsChanged || Date.now() >= recheckAt
+          ? within(timeoutMs, this.listCards(client)).catch(() => null)
+          : null,
+      ]);
+    } catch (caught) {
+      if ((caught as { status?: number }).status !== 401) return;
+      // Signed out, or signed in again, while the read was under way: not this credential.
+      const current = await this.deps.client(account.id).catch(() => null);
+      if (current && current === client) this.deps.unauthorized(account.id);
       return;
     }
+    // Signed out while the read was under way: nothing of it comes back.
+    if (!this.deps.accounts().some((each) => each.id === account.id)) return;
+    const state = this.inboxes.get(account.id) ?? emptyInbox();
     this.inboxes.set(account.id, state);
     const now = Date.now();
-    const diff = diffInbox(state.seen, inbox.value, now);
+    const diff = diffInbox(state.seen, inbox, now);
     state.seen = diff.seen;
     // What needs the person, counted with the shared rule (connection cards
     // included); unread updates never add to the Dock's number.
-    state.badge = inboxBadgeCount(inboxResponseAttention(inbox.value));
+    state.badge = inboxBadgeCount(inboxResponseAttention(inbox));
     for (const id of diff.retract) closeBanner(state, id);
-    // A failed read of the cards keeps what was known.
-    const stack = cards.status === "fulfilled" ? cards.value : null;
     const cardsDiff = stack ? diffCards(state.cards.seen, stack, now) : null;
     if (stack && cardsDiff) {
       state.cards = {
@@ -173,13 +189,7 @@ export class InboxNotifier {
     for (const card of cardsDiff?.announce ?? []) this.announceCard(account, card, state);
   }
 
-  /** The person's cards; null when there is no need to ask yet. */
-  private async listCards(
-    client: OpenGeniClient,
-    state: AccountInbox,
-    changed: boolean,
-  ): Promise<ListDecisionCardsResponse | null> {
-    if (!changed && Date.now() < state.cards.recheckAt) return null;
+  private async listCards(client: OpenGeniClient): Promise<ListDecisionCardsResponse> {
     try {
       return await client.listDecisionCards();
     } catch (caught) {
@@ -234,9 +244,9 @@ export class InboxNotifier {
   }
 
   private async act(accountId: string, item: InboxEntry, action: InboxAction): Promise<void> {
-    const client = await this.deps.client(accountId);
     let handled = false;
     try {
+      const client = await this.deps.client(accountId);
       handled = client ? await actOnInboxItem(client, item, action) : false;
     } catch {
       handled = false;

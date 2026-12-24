@@ -1166,6 +1166,29 @@ describe("SessionChrome", () => {
     expect(dismissed).toEqual(["33333333-3333-4333-8333-333333333333"]);
   });
 
+  test("a worker that can't start is not labelled as one with a question", async () => {
+    const asks = { ...pendingInput(), kind: "child_requires_action" as const };
+    mounted = await renderComponent(
+      <SessionChrome
+        queue={queue({
+          queue: [],
+          pendingInputs: [
+            { ...asks, id: "asks", summary: "Worker w is blocked and needs input." },
+            { ...asks, id: "blocked", summary: "Worker w can't start: it needs approval." },
+          ],
+        })}
+      />,
+    );
+    await act(async () => {
+      mounted!.container
+        .querySelector<HTMLButtonElement>('[aria-label="Session activity"]')
+        ?.click();
+    });
+    const rows = [...mounted.container.querySelectorAll("li")].map((row) => row.textContent);
+    expect(rows[0]).toStartWith("Child needs input");
+    expect(rows[1]).toStartWith("Child can't start");
+  });
+
   test("segment switches keep the panel shell and drop native title tooltips", async () => {
     mounted = await renderComponent(
       <SessionChrome
