@@ -1,6 +1,7 @@
 import type { McpElicitationAnswer } from "@opengeni/contracts/mcp-elicitation-model";
 import { formatApprovalToolName } from "@opengeni/react/approval-review-model";
 import { type OpenGeniText, createOpenGeniText } from "@opengeni/react/messages";
+import type { ApprovalAccessNeeded } from "@opengeni/react/approval-review-model";
 import type { PendingApproval } from "@opengeni/react/session";
 import {
   type HumanInputFormMessages,
@@ -114,6 +115,21 @@ export interface ApprovalStripProps {
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
   ) => void | Promise<void>;
+  /**
+   * Approving an action whose account lacks access (`review.accessNeeded`)
+   * asks its provider for it first, as on the web. Resolve `true` once the
+   * account has it: the approval then goes through. Resolve `false`, or
+   * reject with a line the person can read, to leave the action waiting.
+   * `signal` ends when the person declines instead or the action goes.
+   * Without it the card says the access is missing.
+   */
+  onAllowAccess?:
+    | ((
+        access: ApprovalAccessNeeded,
+        approval: PendingApproval,
+        signal: AbortSignal,
+      ) => Promise<boolean>)
+    | undefined;
   messages?: Partial<ApprovalStripMessages> | undefined;
   /**
    * The review each card shows, as the web `ApprovalSurface`'s `loadReview`
