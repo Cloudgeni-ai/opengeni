@@ -35,6 +35,9 @@ const paths: Record<string, Record<string, unknown>> = {
   },
   "/me/events/{event-id}/accept": { post: operation("event.accept", true) },
   "/me/events/{event-id}/cancel": { post: operation("event.cancel", true) },
+  "/me/events/{event-id}/permanentDelete": { post: operation("event.permanentDelete") },
+  "/me/calendar/permanentDelete": { post: operation("calendar.default.permanentDelete") },
+  "/me/calendars/{calendar-id}/permanentDelete": { post: operation("calendar.permanentDelete") },
   "/me/calendars/{calendar-id}": { delete: operation("calendar.delete") },
   "/chats/{chat-id}/messages": { post: operation("chat.send", true) },
   "/teams/{team-id}/channels/{channel-id}/messages": { post: operation("channel.send", true) },
@@ -174,6 +177,49 @@ describe("Outlook mail", () => {
     expect(await confirm()).toBe("unread");
   });
 
+  test("a draft Graph returns in another order or letter case is still the approved one", async () => {
+    const two = [person("kari@example.com", "Kari"), person("ann@example.com")];
+    const sent = { ...draft, toRecipients: two };
+    const both = { value: [...files.value, { ...files.value[0], id: "f2", name: "b.pdf" }] };
+    const { server, review, answers } = graph(mail, {
+      "/me/messages/m1": sent,
+      "/me/messages/m1/attachments": both,
+      "/me": me,
+    });
+    const reordered = {
+      ...sent,
+      from: person("ME@example.com", "Ola"),
+      toRecipients: [person("Ann@example.com"), person("KARI@example.com", "Kari")],
+    };
+    for (const tool of ["mail_send", "mail_replyall"]) {
+      answers["/me/messages/m1"] = sent;
+      answers["/me/messages/m1/attachments"] = both;
+      const reviewed = { kind: "generic" as const, ...(await review(tool, args)) };
+      answers["/me/messages/m1"] = reordered;
+      answers["/me/messages/m1/attachments"] = { value: both.value.toReversed() };
+      expect(await server.confirmReviewed(tool, args, reviewed)).toBe("unchanged");
+      // Moving someone from Cc to To is a change.
+      answers["/me/messages/m1"] = {
+        ...reordered,
+        toRecipients: [...two, ...draft.ccRecipients],
+        ccRecipients: [],
+      };
+      expect(await server.confirmReviewed(tool, args, reviewed)).toBe("changed");
+    }
+  });
+
+  test("a very long attachment type or subject still fits the saved review", async () => {
+    const { review } = graph(mail, {
+      "/me/messages/m1": { ...draft, subject: "😀".repeat(3_000) },
+      "/me/messages/m1/attachments": {
+        value: [{ ...files.value[0], contentType: "😀".repeat(300) }],
+      },
+    });
+    const { email } = await review("mail_send", args);
+    expect(email!.attachments[0]!.mediaType.length).toBeLessThanOrEqual(256);
+    expect(email!.attachments[0]!.mediaType).toMatch(/^(😀)+…$/u);
+  });
+
   const original = {
     from: person("sender@example.com", "Sender"),
     toRecipients: [person("ME@example.com"), person("ann@example.com")],
@@ -222,7 +268,7 @@ describe("Outlook mail", () => {
       ),
     ).toEqual({
       from: "Me@example.com",
-      to: "list@example.com, ann@example.com, new@example.com",
+      to: "new@example.com, list@example.com, ann@example.com",
       cc: "cc@example.com",
       bcc: "quiet@example.com",
     });
@@ -254,7 +300,12 @@ describe("Outlook mail", () => {
 
   test("a reply whose own recipients can't be read says so", async () => {
     const { review, requests } = graph(mail, { "/me/messages/m1": original, "/me": me });
-    for (const body of ["TUlNRQ==", { message: { toRecipients: [{ address: "x@example.com" }] } }])
+    for (const body of [
+      "TUlNRQ==",
+      { message: { toRecipients: [{ address: "x@example.com" }] } },
+      { message: { from: { emailAddress: { name: "Someone else" } } } },
+      { message: { subject: ["New plan"] } },
+    ])
       expect(await review("mail_reply", { ...args, body })).toEqual({
         affected: { facts: [], unread: ["Recipients"] },
       });
@@ -405,10 +456,25 @@ describe("Outlook calendar", () => {
       { subject: "Layoffs" },
       { attendees: [...event.attendees, person("ceo@example.com")] },
       { start: { dateTime: "2026-03-18T13:00:00.0000000", timeZone: "UTC" } },
+      { type: "seriesMaster" },
+      { isAllDay: true },
     ]) {
       answers["/me/events/e1"] = { ...event, ...change };
       expect(await confirm()).toBe("changed");
     }
+  });
+
+  test("deleting for good shows the same as deleting", async () => {
+    const { review } = graph(calendar, {
+      "/me/events/e1": event,
+      "/me/calendar": { name: "Calendar" },
+      "/me/calendars/c1": { name: "Team" },
+    });
+    const forGood = async (path: string) =>
+      await review("call_change_operation", { method: "POST", path: `${path}/permanentDelete` });
+    expect(await forGood("/me/events/e1")).toEqual(await review("event_delete", args));
+    expect((await forGood("/me/calendars/c1")).affected?.facts[0]?.value).toBe("Team");
+    expect((await forGood("/me/calendar")).affected?.facts[0]?.value).toBe("Calendar");
   });
 
   test("deleting a calendar names it; a new event needs no read", async () => {

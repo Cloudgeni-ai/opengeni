@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { UNREAD_RECIPIENTS } from "@opengeni/capabilities";
 import {
   ToolGatewaySiteConsentReview,
   EDITABLE_ARTIFACT_MCP_CODEMODE_PATHS,
@@ -1191,6 +1192,14 @@ async function reviewSiteToolCall(
     options,
     "resolve",
     async (prepared, tool) => {
+      const unreadable = () =>
+        new ApiHttpError(422, {
+          code: "validation_failed",
+          message: "Opengeni couldn't read what this action would do, so it was not run.",
+          retryable: false,
+          outcomeUnknown: false,
+          details: { code: "site_tool_review_unavailable" },
+        });
       let context: Partial<ToolReviewContext>;
       try {
         context = prepared.review
@@ -1200,18 +1209,16 @@ async function reviewSiteToolCall(
         if (error instanceof ApiHttpError || error instanceof HTTPException) throw error;
         const typed = siteToolReviewRefusal(error);
         if (typed) throw typed;
-        throw new ApiHttpError(422, {
-          code: "validation_failed",
-          message: "Opengeni couldn't read what this action would do, so it was not run.",
-          retryable: false,
-          outcomeUnknown: false,
-          details: { code: "site_tool_review_unavailable" },
-        });
+        throw unreadable();
       }
       // Only an email review changes what the frame shows; other reviews
       // (labels, events) keep the action's own wording.
       const email = context.email;
-      if (!email) return null;
+      if (!email) {
+        // The frame can't say that an email's recipients are unknown.
+        if (context.affected?.unread?.includes(UNREAD_RECIPIENTS)) throw unreadable();
+        return null;
+      }
       return ToolGatewaySiteConsentReview.parse({
         // Gmail's own wording never names another provider's action; every
         // other reader says what the call reaches in `affected`.

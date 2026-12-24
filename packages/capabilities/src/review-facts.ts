@@ -7,6 +7,9 @@ import type { ToolReviewContext } from "@opengeni/contracts";
 export type ToolReviewAffected = NonNullable<ToolReviewContext["affected"]>;
 export type ToolReviewFact = ToolReviewAffected["facts"][number];
 
+/** What a card says couldn't be loaded when it's unknown whom an email reaches. */
+export const UNREAD_RECIPIENTS = "Recipients";
+
 /** A review waits this long for the provider, then says what it couldn't load. */
 export const REVIEW_READ_TIMEOUT_MS = 2_500;
 /** The check right before an approved call runs refuses the call when it fails. */
@@ -51,8 +54,9 @@ export function reviewLine(value: unknown, limit = 256): string {
     .replace(/[^\P{Cf}\u200C\u200D]/gu, "")
     .replace(/\s+/gu, " ")
     .trim();
-  const characters = [...line];
-  return characters.length > limit ? `${characters.slice(0, limit - 1).join("")}…` : line;
+  if (line.length <= limit) return line;
+  // Saved limits count UTF-16 units; a cut never leaves half a character.
+  return `${line.slice(0, limit - 1).replace(/\p{Surrogate}$/u, "")}…`;
 }
 
 /** `Name <address>`, or the address alone when the name adds nothing. */
@@ -118,20 +122,19 @@ export function reviewEventFacts(event: ReviewEvent, changes: boolean): ToolRevi
     const names = event.guests
       .map((guest) => reviewAddress(guest.name, guest.address))
       .filter(Boolean);
-    const count = event.guestsIncomplete
-      ? `At least ${reviewCount(names.length, "guest", "guests")}`
-      : names.length > 0
-        ? reviewCount(names.length, "guest", "guests")
-        : "No guests";
-    facts.push({
-      label,
-      value: event.guestsIncomplete
-        ? `${boundedReviewList(names, 900)} (the list is incomplete)`
-        : names.length > 0
-          ? boundedReviewList(names, 1000)
-          : "No guests",
-      shared: count,
-    });
+    const count = reviewCount(names.length, "guest", "guests");
+    if (names.length === 0) {
+      const none = event.guestsIncomplete ? "Guest list not available" : "No guests";
+      facts.push({ label, value: none, shared: none });
+    } else if (event.guestsIncomplete) {
+      facts.push({
+        label,
+        value: `${boundedReviewList(names, 900)} (the list is incomplete)`,
+        shared: `At least ${count}`,
+      });
+    } else {
+      facts.push({ label, value: boundedReviewList(names, 1000), shared: count });
+    }
   }
   return facts;
 }

@@ -763,9 +763,12 @@ describe("Google Calendar REST bridge", () => {
         ],
         ...extra,
       });
-    const facts = async (event: unknown, tool = "delete_event") => {
+    const facts = async (event: unknown, args: Record<string, unknown> = {}) => {
       const { instance } = server({ fetchImpl: () => Response.json(event) });
-      const { affected } = await instance.reviewContext(tool, { eventId: "evt_1" });
+      const { affected } = await instance.reviewContext("delete_event", {
+        eventId: "evt_1",
+        ...args,
+      });
       return affected!.facts;
     };
 
@@ -782,7 +785,26 @@ describe("Google Calendar REST bridge", () => {
       ]);
     });
 
+    test("on someone else's calendar, that person is a guest too", async () => {
+      // Google marks the calendar's owner as "self", not the account that asks.
+      const guests = (await facts(meeting(), { calendarId: "colleague@example.com" })).at(-1)!;
+      expect(guests.shared).toBe("3 guests");
+      expect(guests.value).toContain("me@example.com");
+      expect(
+        await facts(meeting({ organizer: { email: "colleague@example.com", self: true } }), {
+          calendarId: "colleague@example.com",
+        }),
+      ).toContainEqual({ label: "Organizer", value: "colleague@example.com" });
+    });
+
     test("a series, an own meeting and a cut guest list say so", async () => {
+      expect(
+        (await facts(meeting({ attendeesOmitted: true, attendees: [{ self: true }] }))).at(-1),
+      ).toEqual({
+        label: "Guests",
+        value: "Guest list not available",
+        shared: "Guest list not available",
+      });
       expect(
         await facts(
           meeting({
@@ -842,6 +864,7 @@ describe("Google Calendar REST bridge", () => {
         { summary: "Layoffs" },
         { attendees: [{ email: "ann@example.com" }, { email: "ceo@example.com" }] },
         { start: { dateTime: "2026-03-20T14:00:00+01:00" } },
+        { recurrence: ["RRULE:FREQ=WEEKLY"] },
       ]) {
         event = meeting(change);
         expect(await confirm()).toBe("changed");

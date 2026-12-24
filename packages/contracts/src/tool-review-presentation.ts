@@ -303,7 +303,16 @@ export function toolReviewFields(
   const entries = Object.entries(args);
   if (context?.email) {
     const email = toolReviewFields(context.email);
-    const original = toolReviewFields(args, { ...context, email: undefined });
+    // A call that names its request path carries the message as an object in
+    // `body`; its text and attachments show as rows of their own.
+    const { body, ...outsideBody } = args;
+    const parts = (
+      plainObject(body) && typeof args.path === "string" ? [{ body }, outsideBody] : [args]
+    ).map((part) => toolReviewFields(part, { ...context, email: undefined }));
+    const original = {
+      fields: parts.flatMap((part) => part.fields),
+      moreFields: parts.reduce((total, part) => total + part.moreFields, 0),
+    };
     const html = differingHtmlMessage(context.email);
     const fields = [
       ...email.fields
@@ -311,6 +320,7 @@ export function toolReviewFields(
           (field) =>
             field.path !== "/contentSha256" &&
             (field.path !== "/htmlBody" || html !== undefined) &&
+            (field.path !== "/attachments" || context.email!.attachments.length > 0) &&
             field.preview !== "",
         )
         .map((field) => ({
@@ -331,6 +341,8 @@ export function toolReviewFields(
         })),
       ...original.fields.filter(
         (field) =>
+          // A `body` that is an object also holds the call's own message.
+          (field.path === "/body" && plainObject(body)) ||
           ![
             "/raw",
             "/expectedContentSha256",

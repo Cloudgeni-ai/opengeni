@@ -477,7 +477,7 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
       ],
       // What an update changes, from the event just read: no second read.
       ...(toolName === "update_event" ? eventCurrentValues(event, zone, args) : {}),
-      affected: eventAffected(event, zone, toolName === "update_event"),
+      affected: eventAffected(event, zone, toolName, args),
     };
   }
 
@@ -488,7 +488,7 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
   ): Promise<"unchanged" | "changed" | "unread"> {
     try {
       const { event, zone } = await this.readForReview(toolName, args, REVIEW_CONFIRM_TIMEOUT_MS);
-      const now = eventAffected(event, zone, toolName === "update_event");
+      const now = eventAffected(event, zone, toolName, args);
       return now.sha256 === reviewed.affected?.sha256 ? "unchanged" : "changed";
     } catch {
       return "unread";
@@ -1560,9 +1560,17 @@ function projectEventDetail(event: CalendarEvent, zone: string) {
 }
 
 /** Whom a change to an event reaches, and a digest of what the person was shown. */
-function eventAffected(event: CalendarEvent, zone: string, changes: boolean): ToolReviewAffected {
-  const guests = (event.attendees ?? []).filter((guest) => guest.self !== true);
-  const organizer = event.organizer?.self === true ? undefined : event.organizer;
+function eventAffected(
+  event: CalendarEvent,
+  zone: string,
+  toolName: string,
+  args: Record<string, unknown>,
+): ToolReviewAffected {
+  // Google's "self" is whoever the calendar belongs to: on a shared calendar, someone else.
+  const own = calendarIdArg(args.calendarId) === "primary";
+  const guests = (event.attendees ?? []).filter((guest) => !own || guest.self !== true);
+  const organizer = own && event.organizer?.self === true ? undefined : event.organizer;
+  const recurring = (event.recurrence?.length ?? 0) > 0;
   // An instant, however Google writes its offset.
   const time = (value: EventTime | undefined) =>
     value?.date ?? (value?.dateTime ? Date.parse(value.dateTime) : null);
@@ -1571,14 +1579,14 @@ function eventAffected(event: CalendarEvent, zone: string, changes: boolean): To
       {
         title: event.summary,
         when: describeEventTime(event, zone),
-        recurring: (event.recurrence?.length ?? 0) > 0,
+        recurring,
         ...(organizer
           ? { organizer: { name: organizer.displayName, address: organizer.email } }
           : {}),
         guests: guests.map((guest) => ({ name: guest.displayName, address: guest.email })),
         guestsIncomplete: event.attendeesOmitted === true,
       },
-      changes,
+      toolName === "update_event",
     ),
     // Replies to the invitation don't change what was approved.
     sha256: sha256Hex(
@@ -1586,6 +1594,7 @@ function eventAffected(event: CalendarEvent, zone: string, changes: boolean): To
         title: reviewText(event.summary),
         start: time(event.start),
         end: time(event.end),
+        recurring,
         organizer: event.organizer?.email?.toLowerCase() ?? null,
         guests: guests
           .map((guest) => (guest.email ?? guest.displayName ?? "").toLowerCase())

@@ -51,3 +51,55 @@ test("many arguments never push out what a call reaches, and the rest is counted
   expect(shown.fields.length).toBeLessThanOrEqual(16);
   expect(shown.fields.length + shown.moreFields).toBe(plain.fields.length + plain.moreFields + 3);
 });
+
+test("a reply shows its recipients once, with its own message and attachments", () => {
+  const to = [{ emailAddress: { address: "new@example.com" } }];
+  const reply: ToolReviewContext = {
+    kind: "api",
+    email: {
+      from: "me@example.com",
+      to: "new@example.com, ann@example.com",
+      cc: "cc@example.com",
+      bcc: "",
+      replyTo: "answers@example.com",
+      subject: "New plan",
+      textBody: "",
+      htmlBody: "",
+      contentSha256: "a".repeat(64),
+      attachments: [],
+    },
+    affected: { facts: [], sha256: "a".repeat(64) },
+  };
+  const people = [
+    ["/$email/from", "From", "me@example.com"],
+    ["/$email/to", "To", "new@example.com, ann@example.com"],
+    ["/$email/cc", "Cc", "cc@example.com"],
+    ["/$email/replyTo", "Reply to", "answers@example.com"],
+    ["/$email/subject", "Subject", "New plan"],
+  ];
+  const message = { toRecipients: to, ccRecipients: to, replyTo: to, subject: "New plan" };
+  const comment = { comment: "See you there", message };
+  const text = ["/body/comment", "Message", "See you there"];
+  // The operation's own tool, then the one that takes a path.
+  const own = rows({ path: { "message-id": "m1" }, body: comment }, reply);
+  expect(own.slice(0, 5)).toEqual(people);
+  expect(own[5]).toEqual(text);
+  const path = "/me/messages/m1/reply";
+  expect(rows({ method: "POST", path, body: comment }, reply)).toEqual([
+    ...people,
+    text,
+    ["/method", "Method", "POST"],
+    ["/path", "Path", path],
+  ]);
+  // Without the API's own wording the message still has a row.
+  expect(rows({ body: comment }, { ...reply, kind: "generic" })).toEqual([
+    ...people,
+    ["/body", "Body", "2 fields"],
+  ]);
+  const attached = {
+    message: { ...message, body: { content: "Hello" }, attachments: [{ name: "contract.pdf" }] },
+  };
+  const labels = rows({ method: "POST", path, body: attached }, reply).map(([at]) => at);
+  expect(labels).toContain("/body/message/body");
+  expect(labels).toContain("/body/message/attachments");
+});

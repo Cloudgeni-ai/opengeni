@@ -125,8 +125,9 @@ and Slack get its `shared` text, such as "3 guests".
 
 The review also saves a digest of what was read. The approved call reads the
 target again before it runs, and does not run if the target changed or cannot be
-read. A review without a digest, because the read failed, a list may be cut or an
-older worker saved it, runs as approved.
+read. A review without a digest runs as approved: the read failed, an older worker
+saved it, the ID alone fixes the target (a channel or calendar), or Teams may have
+left chat members out.
 
 ## Diagnostics
 

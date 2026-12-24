@@ -19,7 +19,12 @@ import { mcpToolWireName } from "../src/mcp-model-tool-name";
 
 // A call that carries only an id, from the approval to the provider: the card
 // says whom it reaches, and an approved call runs only while that still holds.
-type Provider = { answers: Record<string, unknown>; sent: string[] };
+type Provider = {
+  answers: Record<string, unknown>;
+  sent: string[];
+  /** Set, every read reports here and is never answered. */
+  stall?: () => void;
+};
 
 function fetchFrom(provider: Provider) {
   return async (input: unknown, init?: RequestInit) => {
@@ -30,6 +35,10 @@ function fetchFrom(provider: Provider) {
       return new Response(null, { status: 204 });
     }
     const answer = provider.answers[path];
+    if (provider.stall) {
+      provider.stall();
+      return await new Promise<Response>(() => {});
+    }
     return answer === undefined
       ? Response.json({ error: { code: "NotFound" } }, { status: 404 })
       : Response.json(answer);
@@ -153,7 +162,10 @@ const cases = [
 describe.each(cases)("$name", (scenario) => {
   const serverId = "calls";
   /** Asks for the approval, then runs the approved call after `between`. */
-  async function approve(between: (provider: Provider, saved: ToolReviewContext) => unknown) {
+  async function approve(
+    between: (provider: Provider, saved: ToolReviewContext) => unknown,
+    signal?: AbortSignal,
+  ) {
     const provider: Provider = { answers: { ...scenario.answers }, sent: [] };
     const callId = "approved-call";
     let saved: ToolReviewContext | undefined;
@@ -222,6 +234,7 @@ describe.each(cases)("$name", (scenario) => {
       const result = await tool
         .invoke(new RunContext(), JSON.stringify(scenario.args), {
           toolCall: { callId },
+          signal,
         } as never)
         .then(
           (value) => JSON.stringify(value),
@@ -257,6 +270,21 @@ describe.each(cases)("$name", (scenario) => {
     expect(outcomes).toEqual(["not_executed"]);
     expect(result).toContain("could not be read again");
   });
+
+  test("stopping while it is read again ends the call at once, and nothing runs", async () => {
+    const stop = new AbortController();
+    let stoppedAt = 0;
+    const { sent, outcomes } = await approve((provider) => {
+      provider.stall = () => {
+        stoppedAt ||= Date.now();
+        stop.abort();
+      };
+    }, stop.signal);
+    expect(stoppedAt).toBeGreaterThan(0);
+    expect(Date.now() - stoppedAt).toBeLessThan(5_000);
+    expect(sent).toEqual([]);
+    expect(outcomes).toEqual(["not_executed"]);
+  }, 20_000);
 
   test("an approval saved without a digest runs as before", async () => {
     const { sent } = await approve(({ answers }, saved) => {

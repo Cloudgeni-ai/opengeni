@@ -3,6 +3,7 @@ import { isRecord } from "@opengeni/contracts/values";
 
 import {
   boundedReviewList,
+  UNREAD_RECIPIENTS,
   reviewAddress,
   reviewCount,
   reviewEventFacts,
@@ -48,8 +49,9 @@ const EXPANDED_MEMBERS_LIMIT = 25;
 const MAIL_ACTION =
   /^(\/me\/(?:.+\/)?messages\/[^/]+)\/(?:microsoft\.graph\.)?(send|reply|replyall)$/iu;
 const CALENDAR_EVENT =
-  /^(\/me\/(?:.+\/)?(?:events|instances|calendarview|exceptionoccurrences)\/[^/]+)(?:\/(?:microsoft\.graph\.)?(accept|tentativelyaccept|decline|cancel|forward))?$/iu;
-const CALENDAR = /^\/me\/(?:.+\/)?calendars\/[^/]+$/iu;
+  /^(\/me\/(?:.+\/)?(?:events|instances|calendarview|exceptionoccurrences)\/[^/]+)(?:\/(?:microsoft\.graph\.)?(accept|tentativelyaccept|decline|cancel|forward|permanentdelete))?$/iu;
+const CALENDAR =
+  /^(\/me\/(?:.+\/)?(?:calendars\/[^/]+|calendar))(?:\/(?:microsoft\.graph\.)?(permanentdelete))?$/iu;
 const CHANNEL_MESSAGE = /^(\/teams\/[^/]+)(\/channels\/[^/]+)\/messages(?:\/[^/]+\/replies)?$/iu;
 const CHAT_MESSAGE = /^(\/chats\/[^/]+)\/messages$/iu;
 
@@ -62,7 +64,7 @@ export function microsoftReviewReader(call: MicrosoftReviewCall): MicrosoftRevie
     const message = match[1]!;
     const action = match[2]!.toLowerCase();
     return {
-      unread: "Recipients",
+      unread: UNREAD_RECIPIENTS,
       read: async (get) =>
         action === "send"
           ? await readDraft(get, message)
@@ -70,8 +72,9 @@ export function microsoftReviewReader(call: MicrosoftReviewCall): MicrosoftRevie
     };
   }
   if (call.definitionId === "microsoft-outlook-calendar") {
-    if (method === "delete" && CALENDAR.test(call.path))
-      return { unread: "Calendar", read: async (get) => await readCalendar(get, call.path) };
+    const calendar = CALENDAR.exec(call.path);
+    if (calendar && method === (calendar[2] ? "post" : "delete"))
+      return { unread: "Calendar", read: async (get) => await readCalendar(get, calendar[1]!) };
     const match = CALENDAR_EVENT.exec(call.path);
     const action = match?.[2]?.toLowerCase();
     const reaches = action ? method === "post" : method === "patch" || method === "delete";
@@ -110,6 +113,8 @@ function graphAddresses(value: unknown): Address[] {
 }
 
 const addressKey = (entry: Address) => (entry.address || entry.name).toLowerCase();
+/** Who is addressed, whatever order and letter case Graph answers with. */
+const addressKeys = (entries: readonly Address[]) => entries.map(addressKey).sort();
 
 const shownAddresses = (entries: readonly Address[]) =>
   boundedReviewList(
@@ -140,20 +145,17 @@ async function readDraft(
     attachments.length > ATTACHMENTS_LIMIT || list["@odata.nextLink"] !== undefined;
   const sha256 = sha256Hex(
     canonicalJson({
-      from,
-      to,
-      cc,
-      bcc,
-      replyTo,
+      from: from && addressKey(from),
+      to: addressKeys(to),
+      cc: addressKeys(cc),
+      bcc: addressKeys(bcc),
+      replyTo: addressKeys(replyTo),
       subject: reviewText(message.subject),
       body: content,
       html,
-      attachments: attachments.map(({ id, name, contentType, size }) => ({
-        id,
-        name,
-        contentType,
-        size,
-      })),
+      attachments: attachments
+        .map(({ id, name, contentType, size }) => canonicalJson({ id, name, contentType, size }))
+        .sort(),
       moreAttachments,
     }),
   );
@@ -229,21 +231,22 @@ async function readReply(
       return seen.has(key) ? false : Boolean(seen.add(key));
     });
   const to = unique([
+    // Whom the agent added comes first, where a long list can't cut them off.
+    ...added.to,
     // Graph answers an original's reply-to addresses instead of its sender.
     ...(replyTo.length > 0 ? replyTo : from ? [from] : []),
     // A reply to one's own sent message goes to the people it was sent to.
     ...(all || fromSelf ? others(originalTo) : []),
-    ...added.to,
   ]);
-  const cc = unique([...(all ? others(originalCc) : []), ...added.cc]);
+  const cc = unique([...added.cc, ...(all ? others(originalCc) : [])]);
   const subject = reviewLine(message.subject, 2_000);
   const ownAddress = reviewLine(me?.mail, 320) || reviewLine(me?.userPrincipalName, 320);
   const sha256 = sha256Hex(
     canonicalJson({
-      from,
-      replyTo,
-      to: originalTo,
-      cc: originalCc,
+      from: from && addressKey(from),
+      replyTo: addressKeys(replyTo),
+      to: addressKeys(originalTo),
+      cc: addressKeys(originalCc),
       subject: reviewText(message.subject),
     }),
   );
@@ -276,7 +279,7 @@ type AddedRecipients = {
 
 /**
  * What the call itself adds to a reply. Graph reads property names without
- * regard to case, so every spelling counts. Null when an address can't be read.
+ * regard to case, so every spelling counts. Null when any of it can't be read.
  */
 function addedRecipients(body: unknown): AddedRecipients | null {
   const added: AddedRecipients = { to: [], cc: [], bcc: [], replyTo: [] };
@@ -309,11 +312,16 @@ function addedRecipients(body: unknown): AddedRecipients | null {
       }
     }
     for (const value of property(message, "from")) {
+      if (value === null) continue;
       const read = address(value);
-      if (read) added.from = read;
+      if (!read) return null;
+      added.from = read;
     }
-    for (const value of property(message, "subject"))
-      if (typeof value === "string") added.subject = reviewLine(value, 2_000);
+    for (const value of property(message, "subject")) {
+      if (value === null) continue;
+      if (typeof value !== "string") return null;
+      added.subject = reviewLine(value, 2_000);
+    }
   }
   return added;
 }
@@ -349,7 +357,8 @@ async function readEvent(
   });
   const organizer = graphAddress(event.organizer);
   // A response tells only the organizer; a forward names its people itself.
-  const reachesGuests = ["patch", "delete", "cancel"].includes(action);
+  const reachesGuests = ["patch", "delete", "permanentdelete", "cancel"].includes(action);
+  const recurring = event.type === "seriesMaster";
   const guests = graphAddresses(event.attendees).filter(
     (guest) => !organizer || addressKey(guest) !== addressKey(organizer),
   );
@@ -361,7 +370,7 @@ async function readEvent(
         {
           title: event.subject,
           when: eventWhen(event),
-          recurring: event.type === "seriesMaster",
+          recurring,
           ...(event.isOrganizer !== true && organizer ? { organizer } : {}),
           ...(reachesGuests ? { guests } : {}),
         },
@@ -372,8 +381,10 @@ async function readEvent(
           subject: reviewText(event.subject),
           start: time(event.start),
           end: time(event.end),
+          allDay: event.isAllDay === true,
+          recurring,
           organizer: organizer && addressKey(organizer),
-          ...(reachesGuests ? { guests: guests.map(addressKey).sort() } : {}),
+          ...(reachesGuests ? { guests: addressKeys(guests) } : {}),
         }),
       ),
     },
