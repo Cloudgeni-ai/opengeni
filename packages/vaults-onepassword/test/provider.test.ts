@@ -624,6 +624,27 @@ describe("1Password adapter", () => {
       );
       expect(full.stored().notes).toBe("changed");
     });
+
+    test("notes removed and added again in one write stay the item's notes", async () => {
+      for (const name of ["notes", "notes (2)"])
+        for (const kind of ["text", "concealed"] as const) {
+          // The number can come from the user's own field called "notes".
+          const { stored, write } = setup({
+            notes: "old",
+            fields:
+              name === "notes"
+                ? []
+                : [{ id: "fn", title: "notes", fieldType: "Concealed", value: "n" }],
+          });
+          const before = stored().fields.length;
+          await write([
+            { externalFieldId: "@notes", name, kind: "text", remove: true },
+            { name, kind, value: "new" },
+          ]);
+          expect(stored().notes).toBe("new");
+          expect(stored().fields).toHaveLength(before);
+        }
+    });
   });
 
   describe("an SSH key's public key and fingerprint", () => {

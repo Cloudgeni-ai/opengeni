@@ -696,17 +696,28 @@ export function applyWrite(item: SdkItem, write: ProviderWriteItem): SdkItem {
       .map((field) => [field, field.value] as const),
   );
   const derived: DerivedSshWrite[] = [];
+  // Notes this write removes, by the names given for them: a new field
+  // of that name goes back into the notes, whatever its kind.
+  const removedNotes = new Set(
+    write.fields
+      .filter((field) => field.externalFieldId === NOTES_FIELD_ID && field.remove)
+      .map((field) => nameKey(field.name)),
+  );
   for (const field of write.fields) {
+    const refillsNotes =
+      !field.externalFieldId && field.kind !== "file" && removedNotes.has(nameKey(field.name));
     const target = field.externalFieldId
       ? listed.find((candidate) => candidate.externalFieldId === field.externalFieldId)
-      : mapItemFields(next).find((candidate) => nameKey(candidate.name) === nameKey(field.name));
+      : refillsNotes
+        ? undefined
+        : mapItemFields(next).find((candidate) => nameKey(candidate.name) === nameKey(field.name));
     // `planFileChanges` refuses a file field that is gone. Notes always exist,
     // empty ones are only not listed.
     const notes = field.externalFieldId
       ? field.externalFieldId === NOTES_FIELD_ID
       : target
         ? target.source === "notes"
-        : isNotesField(next.category, field);
+        : refillsNotes || isNotesField(next.category, field);
     if (field.externalFieldId && !target && !notes && field.kind !== "file")
       throw fieldNotFound(field);
     // Both are skipped below; a new field of that name would be lost.

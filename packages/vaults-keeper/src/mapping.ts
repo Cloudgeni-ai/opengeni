@@ -853,8 +853,7 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
     const source = target.source;
     if (source.kind === "file") unavailable("Keeper files cannot be changed from here");
     // Removing a custom field takes its whole entry, so nothing can go in it.
-    const emptied =
-      changedById.get(target.externalFieldId) === true && !isWholeCustomEntry(source);
+    const emptied = changedById.get(target.externalFieldId) === true && !isWholeCustomEntry(source);
     if (
       !field.externalFieldId &&
       !emptied &&
