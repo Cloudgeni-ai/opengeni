@@ -13,6 +13,7 @@ import {
 } from "../../../packages/db/test/fixtures/decision-cards";
 import { questionPriority } from "../src/activities/agent-turn/stream-attempt/open-waits";
 import {
+  mayAnswerWaitingCard,
   readWaitingCards,
   waitingCardsLine,
 } from "../src/activities/agent-turn/waiting-cards-line";
@@ -134,6 +135,8 @@ test("a message a person wrote gets the line as a new item; nothing else does", 
     const answered = { clientEventId: `card-answer:${crypto.randomUUID()}` };
     expect(JSON.stringify(await inputOf(answered, [release]))).toBe(plain);
     expect(reads).toHaveLength(2);
+    // Nobody wrote anything: a goal the agent goes on with by itself.
+    expect(mayAnswerWaitingCard({ type: "goal.continuation" })).toBe(false);
   } finally {
     for (const spy of spies) spy.mockRestore();
   }
