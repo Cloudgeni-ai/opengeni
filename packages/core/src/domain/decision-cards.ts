@@ -28,6 +28,9 @@ import type { AccessGrantAuthorization } from "../access";
 import type { AcceptSessionUserMessageDependencies } from "../dependencies";
 import { acceptSessionUserMessage } from "./sessions/accept-message";
 
+/** Starts the client event id of the message that carries a card's answer. */
+export const DECISION_CARD_ANSWER_EVENT_PREFIX = "card-answer:";
+
 type Labels = ReadonlyMap<string, string>;
 
 /** The names of everyone who answered these cards, by subject. */
@@ -266,7 +269,7 @@ export async function answerDecisionCard(
     await acceptSessionUserMessage(deps, grant, workspaceId, card.sessionId, {
       text: said,
       modelContext: decisionCardAnswerContext(card, how),
-      clientEventId: `card-answer:${request.answerId}`,
+      clientEventId: `${DECISION_CARD_ANSWER_EVENT_PREFIX}${request.answerId}`,
       // A working agent reads it at its next step; an idle one wakes.
       delivery: "add_or_send",
       timeZone: request.timeZone ?? null,

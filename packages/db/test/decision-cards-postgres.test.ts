@@ -521,6 +521,8 @@ describe("who sees a card", () => {
           awayUntil: null,
           priority: 2,
           priorityByPerson: false,
+          decideBy: null,
+          createdAt: new Date().toISOString(),
         },
       ]),
     ).toEqual([]);

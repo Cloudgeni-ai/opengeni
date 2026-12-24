@@ -39,6 +39,7 @@ import {
   type PlacedDecisionCardRow,
   readDecisionStack,
   readPlacedDecisionCards,
+  requestsInStack,
   setDecisionCardKeeper,
   type StackRequestRow,
   updateDecisionCardPlace,
@@ -105,22 +106,16 @@ async function requireOpenCard(
   await requireOpenChat(deps, grant, found.sessionId, operation);
 }
 
-/**
- * Cards and requests in the one order of the stack. A paused goal says no more
- * than what the same chat already asks, so then it is left out.
- */
+/** Cards and requests in the one order of the stack. */
 function oneStack(
   cards: readonly DecisionCard[],
   requests: readonly StackRequestRow[],
   now: number,
 ): DecisionCard[] {
   const waits = ({ state }: DecisionCard) => state === "waiting" || state === "away";
-  const asking = new Set([
-    ...cards.flatMap((card) => (waits(card) && card.kind === "decision" ? [card.sessionId] : [])),
-    ...requests.flatMap((each) => (each.kind === "goal_paused" ? [] : [each.sessionId])),
-  ]);
-  const asked = requests.filter(
-    (each) => each.kind !== "goal_paused" || !asking.has(each.sessionId),
+  const asked = requestsInStack(
+    requests,
+    cards.flatMap((card) => (waits(card) && card.kind === "decision" ? [card.sessionId] : [])),
   );
   const waiting = [...cards.filter(waits), ...asked.map((each) => presentStackRequest(each, now))];
   return [

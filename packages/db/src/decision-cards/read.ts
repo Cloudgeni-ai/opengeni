@@ -357,6 +357,9 @@ export type DecisionCardPlaceRow = {
   priority: DecisionCardPriority;
   /** Whether `priority` is the person's own choice. */
   priorityByPerson: boolean;
+  /** The deadline, or when its agent goes on without them, whichever comes first. */
+  decideBy: string | null;
+  createdAt: string;
 };
 
 /** The person's places in stack order, then what was settled lately, newest first. */
@@ -389,6 +392,8 @@ export async function listDecisionCardPlaces(
       awayUntil: row.awayUntil?.toISOString() ?? null,
       priority: row.priority,
       priorityByPerson: row.priorityByPerson,
+      decideBy: row.decideBy?.toISOString() ?? null,
+      createdAt: row.createdAt.toISOString(),
     }));
   });
 }

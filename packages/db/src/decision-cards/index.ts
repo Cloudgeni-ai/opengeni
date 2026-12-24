@@ -31,11 +31,14 @@ export {
 } from "./assume";
 export { compareInStack } from "./order";
 export {
+  type StackItem,
   type StackRequestRef,
   type StackRequestRow,
   getStackRequest,
   listStackRequests,
+  readStackItems,
   requestAlertStands,
+  requestsInStack,
   setStackRequestPriorityInTransaction,
   updateStackRequest,
 } from "./requests";

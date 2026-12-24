@@ -320,7 +320,12 @@ async function team() {
       });
     /** The turn stops for the person: a question, approvals, or both at once. */
     const pause = async (
-      asks: { question?: string; expiresAt?: Date; approvals?: string[] } = {},
+      asks: {
+        question?: string;
+        expiresAt?: Date;
+        priority?: { level: 1 | 2 | 3 | 4 | 5; because: string };
+        approvals?: string[];
+      } = {},
     ) => {
       const questions = [
         {
@@ -354,7 +359,7 @@ async function team() {
         runState: {
           serializedRunState: JSON.stringify({ version: 1, interrupted: true }),
           pendingApprovals: approvals,
-          humanInputRequests: asks.question ? [request] : [],
+          humanInputRequests: asks.question ? [{ ...request, priority: asks.priority }] : [],
         },
         events: [
           ...(asks.question
@@ -1559,6 +1564,77 @@ describe("questions and approvals in the stack", () => {
       ["Which box?", asks.session.id],
       ["Ship it?", posts.session.id],
     ]);
+  });
+
+  test("an agent sees them, and may move one with a reason but never answer it", async () => {
+    const { ada, http, agent, wholeStack } = await team();
+    const [reads, asks, buys, secret] = [
+      await agent(),
+      await agent(),
+      await agent(),
+      await agent({ visibility: "user_private" }),
+    ];
+    const because = "The van leaves at three";
+    const questionId = await asks.pause({
+      question: "Which box?",
+      expiresAt: new Date(Date.now() + 3_600_000),
+      priority: { level: 4, because },
+    });
+    await buys.pause({ approvals: ["call-mail"] });
+    await secret.pause({ question: "Which surgeon?" });
+    await inboxItem(reads, ada, { kind: "goal_paused", sourceKey: "goal", title: "Paused" });
+    await reads.tool({ action: "post", key: "a", card: card("Ship it?"), priority: 2 });
+    // The question's own agent chose its priority, and says why.
+    expect((await wholeStack())[0]).toMatchObject({
+      title: "Which box?",
+      priority: 4,
+      priorityReason: { agentSessionId: asks.session.id, because },
+      request: { sourceKey: questionId },
+    });
+    const listed = await reads.tool({ action: "list" });
+    const [question, approval, own] = listed.stack;
+    expect(listed.stack).toHaveLength(3);
+    expect(question).toMatchObject({
+      kind: "question",
+      title: "Which box?",
+      priority: 4,
+      priorityBecause: because,
+      decideBy: expect.any(String),
+      chat: expect.anything(),
+    });
+    expect(approval).toMatchObject({ kind: "approval", priority: 3 });
+    expect(own).toMatchObject({ key: "a", kind: "decision", priority: 2 });
+    // What waits in a chat others here can't open is only counted.
+    expect(JSON.stringify(listed)).not.toContain("surgeon");
+    expect(listed.notShownHere).toBe(1);
+    expect((await secret.tool({ action: "list" })).stack).toHaveLength(4);
+
+    const moved = { action: "priority", cardId: approval.cardId, priority: 5 };
+    await expect(reads.tool(moved)).rejects.toThrow("needs because");
+    expect(await reads.tool({ ...moved, because: "Said so" })).toMatchObject({
+      cardId: approval.cardId,
+      priority: 5,
+      position: 1,
+      waiting: 4,
+    });
+    expect((await wholeStack())[0]).toMatchObject({
+      id: approval.cardId,
+      priorityReason: { agentSessionId: reads.session.id, because: "Said so" },
+    });
+    const answered = { action: "answer", cardId: question.cardId };
+    await expect(
+      reads.tool({ ...answered, answer: { answer: "words", theirWords: "The small one" } }),
+    ).rejects.toThrow("Only the person can answer");
+    expect((await wholeStack()).map((each) => each.title)).toContain("Which box?");
+
+    // Theirs stays, whatever an agent says.
+    const path = `/v1/workspaces/${buys.workspaceId}/decision-cards/${approval.cardId}`;
+    expect((await http(ada, "PATCH", path, { priority: 1 })).status).toBe(200);
+    expect(await reads.tool({ ...moved, because: "Again" })).toMatchObject({
+      priority: 1,
+      theySetPriority: true,
+      position: 4,
+    });
   });
 
   test("answered twice at the same moment, one answer counts and nothing is left", async () => {

@@ -1562,6 +1562,28 @@ for (const wire of WIRES) {
       expect(prefixBreaks(first!, second!)).toEqual([]);
       expect(prefixBreaks(second!, third!)).toEqual([]);
     }, 60_000);
+    test("decision cards: turning them on or off leaves the question tool a chat began with", async () => {
+      const on = { ...INITIAL_STATE, decisionCards: true };
+      const question = (request: CapturedRequest | undefined) =>
+        JSON.stringify(sentTool(request!, "request_human_input"));
+      const tools = {
+        firstPartyToolConfigs: apiToolConfigs(),
+        firstPartyMcpTools: "workspace_default" as const,
+      };
+      const chat = prefixChat(wire, tools);
+      const born = prefixChat(wire, tools);
+      await born.turn(on, MESSAGE);
+      await born.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(on, MESSAGE);
+      expect(question(chat.requests[0])).toContain("questions");
+      expect(question(chat.requests[0])).not.toContain("decision_card");
+      expect(question(chat.requests[1])).toBe(question(chat.requests[0]));
+      expect(prefixBreaks(chat.requests[0]!, chat.requests[1]!)).toEqual([]);
+      // A chat that starts with them on is told, and keeps that when they go off.
+      expect(question(born.requests[0])).toContain("decision_card");
+      expect(prefixBreaks(born.requests[0]!, born.requests[1]!)).toEqual([]);
+    }, 60_000);
     test("decision cards: with tool search the tool reaches a chat only when loaded, after delivered items", async () => {
       const chat = prefixChat(wire, {
         firstPartyToolConfigs: apiToolConfigs(),

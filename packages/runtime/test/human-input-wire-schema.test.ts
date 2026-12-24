@@ -13,6 +13,9 @@ import {
   HUMAN_INPUT_TOOL_NAME,
   serializeHumanInputRequests,
 } from "../src/index";
+import { HUMAN_INPUT_CARDS_DESCRIPTION } from "../src/agent/human-input-tool";
+import beforeCards from "./fixtures/human-input-before-cards.json";
+import { humanInputVariants } from "./fixtures/human-input-variants";
 
 type Node = {
   properties?: Record<string, Node>;
@@ -65,6 +68,39 @@ function without(full: Node, secrets: boolean, skillReview: boolean): Node {
 }
 
 describe("request_human_input as sent", () => {
+  // The fixture was written by the version before decision cards. A change of
+  // the question tool itself, for every chat, writes it anew from
+  // `humanInputVariants()`; decision cards never do.
+  test("without decision cards it is byte for byte what it was before them", async () => {
+    for (const extra of [{}, { decisionCards: false }]) {
+      const sent = await humanInputVariants(extra);
+      expect(Object.keys(sent)).toEqual(Object.keys(beforeCards));
+      for (const [name, before] of Object.entries(beforeCards)) {
+        expect({ name, sent: JSON.stringify(sent[name]) }).toEqual({
+          name,
+          sent: JSON.stringify(before),
+        });
+      }
+    }
+  });
+
+  test("beside decision cards it adds only which to use, and a priority", async () => {
+    for (const [name, tool] of Object.entries(await humanInputVariants({ decisionCards: true }))) {
+      const before = beforeCards[name as keyof typeof beforeCards];
+      expect(tool.description).toBe(`${before.description} ${HUMAN_INPUT_CARDS_DESCRIPTION}`);
+      const { properties, required, ...rest } = structuredClone(tool.parameters) as Node;
+      const { priority, ...others } = properties!;
+      expect(priority).toBeDefined();
+      expect({
+        ...rest,
+        properties: others,
+        required: required!.filter((field) => field !== "priority"),
+      }).toEqual(before.parameters as Node);
+      expect(required).toContain("priority");
+      expect(tool.strict).toBe(before.strict);
+    }
+  });
+
   // Asking questions is one of the essentials of "none"; humanInput: false
   // (or an unattended session) is how an embedder turns it off.
   test('"none" keeps the question tool and humanInput: false removes it', async () => {

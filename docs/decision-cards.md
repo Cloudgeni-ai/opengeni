@@ -183,9 +183,11 @@ person's own, and `list` gives the reason another agent changed it for. When a
 new or changed card is posted, `phoneAlerted` is true only if an alert is on its way to a phone of the
 person the agent works for.
 `list` returns the top of their cards from this workspace and the chat's own latest cards with their
-newest answers, long ones shortened, and counts what it leaves out. Every write
-is held to the turn that made the call, so an attempt that was replaced changes
-nothing.
+newest answers, long ones shortened, and counts what it leaves out. Questions,
+approvals, access and paused goals stand in the same list; `kind` tells them
+apart. `priority` moves one of them by its `cardId`, with a reason.
+`answer` refuses them: only the person answers those. Every write is held to the
+turn that made the call, so an attempt that was replaced changes nothing.
 
 `answer` records what the person told the agent in a message, for a card of its
 own chat or of another chat in the workspace. The answer is kept as the
@@ -196,8 +198,8 @@ agent can answer them. Reading and answering cards are no app actions either
 ## One stack for everything that needs the person
 
 Status: cards an agent can go on without (`assume`) are built, and so are the
-list of everything that waits, its order and its alerts (`packages/db/src/decision-cards/requests.ts`).
-What agents are told about it, edited approvals and the apps are designed only.
+list of everything that waits, its order and its alerts (`packages/db/src/decision-cards/requests.ts`)
+and what agents are told about it. Edited approvals and the apps are designed only.
 Everything here applies only where
 `decisionCardsEnabled` is on. Where it is off, the tools, instructions, model
 requests, events, API answers and packaged chat stay as they are. An embedding
@@ -254,7 +256,11 @@ The agent chooses, and both tools say when:
 
 - **It can go on:** a card with `assume` (see "Going on without an answer"). It
   shows "Otherwise: A, today at 15:00".
-- **It must wait:** `request_human_input`. The turn stands still, as today.
+- **It must wait:** `request_human_input`. The turn stands still, as today. Where
+  the chat's agent has `decision_card`, the question tool also says so and takes a
+  `priority` with a reason. A chat keeps the question tool its prompt epoch began
+  with (`question-tool-cards.ts` in the worker), so turning cards on or off never
+  costs a running chat its prompt cache.
 - **It no longer matters:** `withdraw` with `because`, one line the person can
   read under Earlier.
 
@@ -298,7 +304,10 @@ card shows it as a reference, never the value behind it.
 
 A person may just write their answer in the chat. When a message of theirs starts
 a turn in a chat with waiting cards, the agent is told which they are (key and
-title only, after everything already sent to the model). It records the answer with their own
+title only, at most five, after everything already sent to the model, and once for
+the same cards; `waiting-cards-line.ts` in the worker). A card's own answer doesn't
+count as such a message, and an FYI, another person's card and one posted after the
+message are not named. It records the answer with their own
 words (`answer`, `theirWords`), and the card shows "Answered for you" with the quote and Take back. Take back makes
 the card wait again and tells the agent. No model reads replies to find questions:
 the tool text says that a decision belongs on a card, with a short mention in

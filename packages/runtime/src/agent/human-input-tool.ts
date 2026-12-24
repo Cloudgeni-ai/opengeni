@@ -58,6 +58,10 @@ function humanInputWireParameters(features: HumanInputQuestionFeatures): unknown
     if (kind?.enum) kind.enum = kind.enum.filter((value) => value !== "secret");
   }
   if (!features.skillReview) drop("skillReview");
+  if (!features.decisionCards) {
+    delete schema.properties!.priority;
+    schema.required &&= schema.required.filter((name) => name !== "priority");
+  }
   return schema;
 }
 
@@ -150,6 +154,10 @@ export const HUMAN_INPUT_PARENT_DESCRIPTION =
  */
 export const HUMAN_INPUT_AGENT_DECIDES_NOTE =
   "The person let you decide. Make your own best choice for every question, continue, and say in one short sentence what you chose.";
+
+/** Rendered where the agent also has `decision_card`: which of the two to use. */
+export const HUMAN_INPUT_CARDS_DESCRIPTION =
+  "Use it only when this turn can't go on without the answer. It then waits in their stack of cards too, so post no card about the same thing. When you can carry on meanwhile, post a card with decision_card instead.";
 
 export const HUMAN_INPUT_SECRET_DESCRIPTION =
   'For a password, API key, token or one-time setup key, ask with a question of kind "secret" and a secret spec (item, field, saveTo); never use a text question or chat for secrets. The answer is saved to a vault and you receive a reference such as {{secret:GitHub/password}} plus the plain username, never the value; use the reference right away.';

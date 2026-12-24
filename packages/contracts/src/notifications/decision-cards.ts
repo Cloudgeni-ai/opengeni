@@ -24,9 +24,25 @@ export const DECISION_CARD_SETTLED_HOURS = 48;
 
 const line = (max: number) => z.string().trim().min(1).max(max);
 
+// Agents read these in the card tool's schema, where a pattern costs more than
+// the rest of the field together, so the check is ours and the schema names the format.
+const cardFileId = () =>
+  z
+    .string()
+    .refine((value) => primitives.uuid.safeParse(value).success, "Not a file id")
+    .meta({ format: "uuid" });
+const instant = () =>
+  z
+    .string()
+    .refine(
+      (value) => z.string().datetime({ offset: true }).safeParse(value).success,
+      "Give a date and time with its UTC offset, such as 2026-03-01T15:00:00+01:00",
+    )
+    .meta({ format: "date-time" });
+
 /** A picture on a card: a file of the workspace, and what it shows. */
 export const DecisionCardPicture = /* @__PURE__ */ defineSchema(() =>
-  z.object({ fileId: primitives.uuid, shows: line(200).describe("What to see in it.") }),
+  z.object({ fileId: cardFileId(), shows: line(200) }),
 );
 
 export type DecisionCardPicture = z.infer<typeof DecisionCardPicture>;
@@ -77,22 +93,19 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
       .trim()
       .max(DECISION_CARD_BODY_MAX_CHARS)
       .default("")
-      .describe("What they must know to decide, as short Markdown."),
+      .describe("Short Markdown."),
     ifYouWait: line(DECISION_CARD_IF_YOU_WAIT_MAX_CHARS)
       .nullable()
       .default(null)
-      .describe("What happens, and when, if nobody answers. A decision needs it, or assume."),
+      .describe("Required on a decision without assume."),
     assume: z
       .object({
         pick: line(DECISION_CARD_ASSUME_MAX_CHARS),
         choiceId: line(40).optional(),
-        at: z.string().datetime({ offset: true }).optional(),
+        at: instant().optional(),
       })
       .nullable()
-      .default(null)
-      .describe(
-        "What you go on with if nobody answers, and from when, with its UTC offset. Then the card closes with it.",
-      ),
+      .default(null),
     /** What the agent would pick, and what it costs. */
     suggestion: z
       .object({ pick: line(200), downside: line(300).optional() })
@@ -109,14 +122,10 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
         text: z.string().trim().min(1).max(8_000),
       })
       .nullable()
-      .default(null)
-      .describe("The exact text that goes out on a yes, such as an email."),
+      .default(null),
     pictures: z.array(DecisionCardPicture).max(DECISION_CARD_PICTURES_MAX).default([]),
     choices: z.array(DecisionCardChoice).max(DECISION_CARD_CHOICES_MAX).default([]),
-    suggestedChoiceId: line(40)
-      .nullable()
-      .default(null)
-      .describe("The choice you would pick; it starts selected."),
+    suggestedChoiceId: line(40).nullable().default(null).describe("Starts selected."),
     link: z
       .object({
         url: z
@@ -130,10 +139,7 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
       .default(null),
     yesLabel: line(DECISION_CARD_BUTTON_MAX_CHARS).default("Yes"),
     noLabel: line(DECISION_CARD_BUTTON_MAX_CHARS).nullable().default(null),
-    changed: line(400)
-      .nullable()
-      .default(null)
-      .describe("On a card that comes back: what is different since their last answer."),
+    changed: line(400).nullable().default(null),
   }),
 );
 
@@ -144,12 +150,7 @@ export const DecisionCardDraft = /* @__PURE__ */ defineSchema(() =>
   DecisionCardContent.extend({
     kind: DecisionCardKind.default("decision"),
     title: line(DECISION_CARD_TITLE_MAX_CHARS),
-    decideBy: z
-      .string()
-      .datetime({ offset: true })
-      .nullable()
-      .default(null)
-      .describe("When an answer comes too late, with its UTC offset."),
+    decideBy: instant().nullable().default(null).describe("When an answer comes too late."),
   }).superRefine((card, context) => {
     const problem = (path: string, message: string) =>
       context.addIssue({ code: "custom", path: [path], message });

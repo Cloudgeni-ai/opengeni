@@ -2,7 +2,9 @@ import {
   OPEN_SUFFIX_RUN_STATE_BLOB,
   approvalIdentifier,
   resolveWorkspaceAgentHumanInputEnabled,
+  resolveWorkspaceDecisionCardsEnabled,
   withPublicApprovalFields,
+  type RequestHumanInputToolInput,
 } from "@opengeni/contracts";
 import {
   approvalReviewTitles,
@@ -122,6 +124,19 @@ export function guardWaitReplies(modelStream: StreamAttempt): void {
   };
 }
 
+/**
+ * Where a question stands among the person's decision cards. Kept only while the
+ * workspace has cards on: a chat that began with them still offers the field.
+ */
+export function questionPriority(
+  asked: Pick<RequestHumanInputToolInput, "priority">,
+  settings: Record<string, unknown>,
+): { priority?: NonNullable<RequestHumanInputToolInput["priority"]> } {
+  return asked.priority && resolveWorkspaceDecisionCardsEnabled(settings)
+    ? { priority: asked.priority }
+    : {};
+}
+
 /** Ends the turn waiting for a person when tool calls need a decision or an answer. */
 export async function settlePendingApprovals(
   modelStream: StreamAttempt,
@@ -215,6 +230,7 @@ export async function settlePendingApprovals(
           questions: interruption.input.questions,
           allowSkip: interruption.input.allowSkip,
           expiresAt,
+          ...questionPriority(interruption.input, latestWorkspace.settings),
           isNew: existing === null,
         };
       }),

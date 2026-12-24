@@ -96,6 +96,7 @@ import type { BuildAgentOptions } from "./build-options";
 import { buildAgentCapabilitiesFromComposition } from "./capabilities";
 import {
   HUMAN_INPUT_AGENT_DECIDES_NOTE,
+  HUMAN_INPUT_CARDS_DESCRIPTION,
   HUMAN_INPUT_PARENT_DESCRIPTION,
   HUMAN_INPUT_SECRET_DESCRIPTION,
   HUMAN_INPUT_TOOL_DESCRIPTION,
@@ -290,6 +291,7 @@ export function buildOpenGeniAgent(
   const humanInputFeatures: HumanInputQuestionFeatures = {
     secrets: toolFamilies.secrets,
     skillReview: toolFamilies.skills === "manage",
+    decisionCards: options.decisionCards === true,
   };
   const humanInputTool = !toolFamilies.humanInput
     ? null
@@ -308,6 +310,7 @@ export function buildOpenGeniAgent(
               : options.subSession === undefined &&
                 `In a sub-session, y${HUMAN_INPUT_PARENT_DESCRIPTION.slice(1)}`,
             toolFamilies.secrets && HUMAN_INPUT_SECRET_DESCRIPTION,
+            options.decisionCards === true && HUMAN_INPUT_CARDS_DESCRIPTION,
           ]
             .filter((part): part is string => typeof part === "string")
             .join(" "),

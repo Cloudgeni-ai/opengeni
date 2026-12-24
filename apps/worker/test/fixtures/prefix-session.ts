@@ -536,6 +536,8 @@ export type SessionState = {
   titled: boolean;
   /** The workspace lets agents ask people questions. */
   humanInputEnabled: boolean;
+  /** The workspace has decision cards on. */
+  decisionCards: boolean;
   /** Knowledge learning mode; Off drops the save guidance from the prompt. */
   knowledgeLearning: "automatic" | "off";
   /** The session's own instructions (`sessions.instructions`); null when it has none. */
@@ -561,6 +563,7 @@ export const INITIAL_STATE: SessionState = {
   toolRouterInHistory: false,
   titled: true,
   humanInputEnabled: true,
+  decisionCards: false,
   knowledgeLearning: "automatic",
   sessionInstructions: "Track the database migration.",
 };
@@ -1533,7 +1536,7 @@ export function prefixChat(
         throwIfWorkerShuttingDown: () => {},
         throwIfTurnCancelled: () => {},
         turnStartReads,
-        workspaceSettings: {},
+        workspaceSettings: state.decisionCards ? { decisionCardsEnabled: true } : {},
       } as PrepareTurnToolRuntimeDeps);
       recordingTools = toolRuntime.recordingMediaToolNames;
       const built = await buildTurnAgent({

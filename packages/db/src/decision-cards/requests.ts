@@ -16,8 +16,8 @@ import {
 import { decisionRequestPriorities, sessionHumanInputRequests, sessions } from "../schema";
 import { anyOf } from "../sql-arrays";
 import { DecisionCardNotFoundError } from "./errors";
-import { decisionRequestAlerts, type StackScope } from "./order";
-import { cardsTurnedOn } from "./read";
+import { compareInStack, decisionRequestAlerts, type StackScope } from "./order";
+import { cardsTurnedOn, type DecisionStackEntry, readDecisionStack } from "./read";
 
 // Questions a turn waits on, tool approvals, access an agent waits for and
 // goals paused for the person stand in the same stack as decision cards
@@ -194,6 +194,52 @@ async function readRequests(
       },
     ];
   });
+}
+
+/**
+ * What a stack shows of these requests. A paused goal says no more than what
+ * its chat already asks, with a card (`cardChats`) or a request, so then it is
+ * left out.
+ */
+export function requestsInStack(
+  requests: readonly StackRequestRow[],
+  cardChats: readonly string[],
+): StackRequestRow[] {
+  const asking = new Set([
+    ...cardChats,
+    ...requests.flatMap((each) => (each.kind === "goal_paused" ? [] : [each.sessionId])),
+  ]);
+  return requests.filter((each) => each.kind !== "goal_paused" || !asking.has(each.sessionId));
+}
+
+/** Something that waits in a stack: a card, or a request. */
+export type StackItem = Pick<
+  StackRequestRow,
+  | "id"
+  | "sessionId"
+  | "sessionPrivate"
+  | "priority"
+  | "priorityByPerson"
+  | "decideBy"
+  | "awayUntil"
+  | "createdAt"
+> &
+  ({ card: DecisionStackEntry; request: null } | { card: null; request: StackRequestRow });
+
+/** Everything that waits for the person in one workspace, from the top. */
+export async function readStackItems(
+  db: Database,
+  scope: StackScope & { workspaceId: string },
+): Promise<StackItem[]> {
+  const [cards, requests] = await Promise.all([
+    readDecisionStack(db, scope),
+    listStackRequests(db, scope, new Set([scope.workspaceId])),
+  ]);
+  const cardChats = cards.flatMap((card) => (card.kind === "decision" ? [card.sessionId] : []));
+  return [
+    ...cards.map((card) => ({ ...card, id: card.cardId, card, request: null })),
+    ...requestsInStack(requests, cardChats).map((request) => ({ ...request, card: null, request })),
+  ].sort(compareInStack);
 }
 
 /** One open request of the person's by its inbox item; null when it is settled or not theirs. */
