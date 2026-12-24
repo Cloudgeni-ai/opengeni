@@ -583,7 +583,11 @@ async function executePrepared(
     if (typeof value === "boolean") return value ? "true" : "false";
     if (typeof value === "number" && Number.isFinite(value)) return String(value);
     if (typeof value === "string") return `'${value.replaceAll("'", "''")}'`;
-    if (Array.isArray(value)) return `array[${value.map(literal).join(", ")}]`;
+    // Quoted, it takes its parameter's type; `array[…]` would always be text[].
+    if (Array.isArray(value)) {
+      const items = value.map((item) => (item === null ? "NULL" : JSON.stringify(String(item))));
+      return literal(`{${items.join(",")}}`);
+    }
     throw new Error("Unsupported prepared fixture parameter");
   };
   const argumentsSql = sql.raw(
