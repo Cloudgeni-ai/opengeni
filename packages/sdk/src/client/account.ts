@@ -3,9 +3,11 @@ import type {
   AiProcessingConsentResponse,
   AppearanceResponse,
   GrantAiProcessingConsentRequest,
+  KeyboardShortcutsResponse,
   StartAccountDeletionRequest,
   StartAccountDeletionResponse,
   UpdateAppearanceRequest,
+  UpdateKeyboardShortcutsRequest,
 } from "@opengeni/contracts";
 import { OpenGeniApiContractMismatchError } from "../errors";
 import type { CreateFeedbackRequest, Feedback, FeedbackSubmissionResponse } from "../feedback";
@@ -18,7 +20,7 @@ import {
 import { AccessApi } from "./access";
 import type { OpenGeniRequestOptions } from "./options";
 
-/** The signed-in person's account: consent, appearance, feedback, deletion and client configuration. @internal */
+/** The signed-in person's account: consent, appearance, shortcuts, feedback, deletion and client configuration. @internal */
 export class AccountApi extends AccessApi {
   getAiProcessingConsent(): Promise<AiProcessingConsentResponse> {
     return this.requestJson("GET", "/v1/me/ai-processing-consent");
@@ -41,6 +43,18 @@ export class AccountApi extends AccessApi {
 
   updateAppearance(request: UpdateAppearanceRequest): Promise<AppearanceResponse> {
     return this.requestJson("PUT", "/v1/me/appearance", request);
+  }
+
+  /** The keyboard shortcuts the signed-in person changed, the same on every device. */
+  getKeyboardShortcuts(): Promise<KeyboardShortcutsResponse> {
+    return this.requestJson("GET", "/v1/me/keyboard-shortcuts");
+  }
+
+  /** Replaces the changes for one platform and leaves the other's as they are. */
+  updateKeyboardShortcuts(
+    request: UpdateKeyboardShortcutsRequest,
+  ): Promise<KeyboardShortcutsResponse> {
+    return this.requestJson("PUT", "/v1/me/keyboard-shortcuts", request);
   }
 
   /**

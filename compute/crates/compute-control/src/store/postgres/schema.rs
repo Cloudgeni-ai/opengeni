@@ -24,7 +24,14 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_13,
     MIGRATION_14,
     MIGRATION_15,
+    MIGRATION_16,
 ];
+
+/// Version 16: the places each host keeps for sandboxes leaving a draining
+/// host (`HostRow::arriving`). An older build neither reads nor changes it.
+const MIGRATION_16: &str = "
+alter table compute_hosts add column if not exists arriving jsonb not null default '[]';
+";
 
 // Old signals are memory-only and expire after 30 seconds. Old writers
 // can still insert without specifying these columns during a rollout.

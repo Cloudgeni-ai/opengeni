@@ -46,6 +46,7 @@ import {
   type Database,
   type SidebarAgentSummary,
   type SidebarAppSummary,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { hasPermission } from "../access";
@@ -93,7 +94,7 @@ function agentsReadable(grant: AccessGrant): boolean {
 async function readVisibleAgents(
   deps: SidebarDeps,
   grant: AccessGrant,
-  subjectId: string | null,
+  subjectId: PrivateSubjectId | null,
   ids: readonly string[],
 ): Promise<Map<string, SidebarAgentSummary>> {
   if (!ids.length || !agentsReadable(grant)) return new Map();
@@ -102,8 +103,9 @@ async function readVisibleAgents(
     { accountId: grant.accountId, workspaceId: grant.workspaceId },
     ids,
   );
-  const viewer = { subjectId, admin: false, contributor: false };
-  return new Map([...found].filter(([, agent]) => agentVisibleTo(viewer, agent)));
+  return new Map(
+    [...found].filter(([, agent]) => agentVisibleTo({ privateSubject: subjectId }, agent)),
+  );
 }
 
 function agentAvatar(agent: SidebarAgentSummary): SessionAvatar {
@@ -213,7 +215,7 @@ function resolveItem(
 async function readAppView(
   deps: SidebarDeps,
   grant: AccessGrant,
-  subjectId: string | null,
+  subjectId: PrivateSubjectId | null,
   item: readonly MergedSidebarItem[],
 ): Promise<AppView> {
   const agentIds = new Set<string>();
@@ -251,8 +253,16 @@ async function readAppView(
   };
 }
 
-async function personSubject(deps: SidebarDeps, grant: AccessGrant): Promise<string | null> {
-  return (await siteViewerForGrant(deps.db, grant)).subjectId;
+/**
+ * Whose own sidebar this is. It is private to them, like their Only me apps
+ * and agents, so an agent that goes on after they left has only the
+ * workspace's, and a change can't drop links they need when they are back.
+ */
+async function personSubject(
+  deps: SidebarDeps,
+  grant: AccessGrant,
+): Promise<PrivateSubjectId | null> {
+  return (await siteViewerForGrant(deps.db, grant)).privateSubject;
 }
 
 /** The sidebar as this caller sees it, with what they may change. */
@@ -272,7 +282,7 @@ export async function readSidebarLayoutForGrant(
 async function resolveSidebarLayout(
   deps: SidebarDeps,
   grant: AccessGrant,
-  subjectId: string | null,
+  subjectId: PrivateSubjectId | null,
   rows: Awaited<ReturnType<typeof readSidebarLayouts>>,
 ): Promise<SidebarLayoutResponse> {
   const workspace = readWorkspaceSidebarLayout(rows.workspace);
@@ -351,7 +361,7 @@ export async function updateSidebarLayoutForGrant(
     const found = await readSidebarApps(
       deps.db,
       { accountId: grant.accountId, workspaceId: grant.workspaceId },
-      { viewer: { subjectId }, appIds: newApps, pinnedLimit: 0, recentLimit: 0 },
+      { viewer: { privateSubject: subjectId }, appIds: newApps, pinnedLimit: 0, recentLimit: 0 },
     );
     const missing = newApps.find((id) => !found.apps.has(id));
     if (missing)
@@ -425,7 +435,7 @@ export async function updateSidebarLayoutForGrant(
           deps.db,
           scope,
           linked,
-          request.scope === "personal" ? { subjectId } : undefined,
+          request.scope === "personal" ? { privateSubject: subjectId } : undefined,
         )
       : null;
     const apply = (keep: ReadonlySet<string> | null) => {

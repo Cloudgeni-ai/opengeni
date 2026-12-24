@@ -98,7 +98,12 @@ const servers = {
   // The catalog server.
   policy: () => new PolicyMcpServer(grant, crypto.randomUUID(), null),
   // The base every first-party surface is built on (also files and docs).
-  base: () => new FirstPartyMcpServer({ name: "opengeni-files", version: "1" }, undefined),
+  base: () =>
+    new FirstPartyMcpServer(
+      { name: "opengeni-files", version: "1" },
+      undefined,
+      crypto.randomUUID(),
+    ),
 };
 
 describe("first-party tool refusals", () => {

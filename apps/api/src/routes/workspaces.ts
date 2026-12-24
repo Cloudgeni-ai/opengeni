@@ -647,7 +647,7 @@ function registerWorkspaceControlRoutes(app: Hono, deps: ApiRouteDeps): void {
       workspaceId,
       "workspace:read",
     );
-    const after = Math.max(0, Number.parseInt(c.req.query("after") ?? "0", 10) || 0);
+    const after = controlEventSequence(c.req.query("after"));
     const limit = boundedLimit(c.req.query("limit"));
     const fetched = await listWorkspaceControlEvents(deps.db, workspaceId, after, limit + 1);
     const countHasMore = fetched.length > limit;
@@ -678,7 +678,7 @@ function registerWorkspaceControlRoutes(app: Hono, deps: ApiRouteDeps): void {
       workspaceId,
       "workspace:read",
     );
-    const after = Math.max(0, Number.parseInt(c.req.query("after") ?? "0", 10) || 0);
+    const after = controlEventSequence(c.req.query("after"));
     return await sseWorkspaceControlStream(
       deps.db,
       deps.bus,
@@ -786,4 +786,10 @@ function requireAccountPermission(
   ) {
     throw organizationPermissionRefusal(context, permission);
   }
+}
+
+/** A cursor past the largest sequence reads an empty page. */
+function controlEventSequence(raw: string | undefined): number {
+  const sequence = Number.parseInt(raw ?? "0", 10) || 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, sequence));
 }

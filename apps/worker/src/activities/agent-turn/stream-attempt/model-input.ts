@@ -133,7 +133,6 @@ export async function prepareRunAttemptInput(run: TurnStream) {
     attendanceNote,
     offersAppActions,
     unattended,
-    knowledgeSourcePreparationNote,
     fileAuthoritySubjectId,
     activeSandboxBackend,
     groupBoxBackend,
@@ -277,7 +276,6 @@ export async function prepareRunAttemptInput(run: TurnStream) {
             },
           }
         : {}),
-      ...(knowledgeSourcePreparationNote ? { knowledgeSourcePreparationNote } : {}),
       mountedFileResources: turn.resources.filter((resource) => resource.kind === "file"),
       toolOutputTruncationTokens: await replayedToolOutputTruncationTokens(
         eventing.modelRunSettings.modelToolOutputTruncationTokens,

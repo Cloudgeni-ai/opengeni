@@ -94,7 +94,7 @@ while the mode is on, so switching back restores it. Write still needs push
 (or higher) permission on GitHub and a repository that is not archived; with
 **Read only**, every repository is read-only. Searching in the chooser and the
 session repository picker also asks GitHub (`GET
-/v1/workspaces/{id}/integrations/github/personal/repositories?query=`), so
+/v1/workspaces/{id}/connections/{connectionId}/github/repositories?query=`), so
 results are not limited to the first 100 repositories.
 
 `/workspaces/<workspaceId>/plugins?open=integration%3Agithub&github=personal`

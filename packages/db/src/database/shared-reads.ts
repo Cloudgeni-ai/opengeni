@@ -17,7 +17,8 @@ import type { Database } from "./client";
  * - READ COMMITTED takes a new snapshot for each statement, so a read sees
  *   everything committed before it was sent, as it did in its own transaction.
  * - Only reads with exactly the same scope share: account, workspace, subject,
- *   actor, site, locks and plan family.
+ *   actor, site and locks. A plan family does not keep reads apart; it applies
+ *   to a read that runs alone.
  * - The transaction is read only, so a read that turns out to write fails
  *   before it wrote anything.
  * - A database failure aborts the transaction for everyone in it, so each of its

@@ -17,7 +17,10 @@ import {
   type AccessGrant,
 } from "@opengeni/contracts";
 import {
+  credentialWorkspaceLimit,
+  requireAccessContext,
   requireAccessGrant,
+  requireReachWithinLimit,
   resolveWorkspaceCatalogSettings,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -55,6 +58,7 @@ import {
   requireOrganizationSubscriptionAdministrator,
   requireOrganizationSubscriptionMutationOrigin,
 } from "./codex/authority";
+import { agentWorkspaceLimit } from "../http/acting-person";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parsePathParam } from "../http/path-identifier";
@@ -359,7 +363,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
     });
     app.put(path, async (c) => {
       // Access of a provider on the shared core lives there; the frozen legacy row is never written.
-      const { connection, core, grant } = await target(c, true);
+      const { connection, core, person, grant } = await target(c, true);
       const parsed = parseRequestBody(
         ModelConnectionAccessPolicy,
         await c.req.json().catch(() => null),
@@ -391,6 +395,35 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
         });
       if (!core && policy.allowedPeople != null)
         throw new HTTPException(422, { message: "This account cannot be limited to people" });
+      // A key or agent limited to selected workspaces only changes access that
+      // stays in them, before and after. People are the whole organization's.
+      // The organization route already found its person, or an agent acting as
+      // one, so only another caller's limit is read from its access context.
+      const limit =
+        person && grant === null
+          ? agentWorkspaceLimit(c)
+          : credentialWorkspaceLimit(await requireAccessContext(c, deps));
+      if (limit.kind !== "all") {
+        const stored = core
+          ? (await readSubscriptionCoreProviderModelConnectionAccess(deps.db, connection))?.policy
+          : await getModelConnectionAccess(deps.db, connection);
+        for (const access of [stored, policy]) {
+          if (!access) continue;
+          // A workspace's own connection without a list serves only that workspace.
+          const ownOnly = connection.workspaceId !== null && access.allowedWorkspaces === null;
+          requireReachWithinLimit(
+            limit,
+            access.allowPersonalWorkspaces ||
+              access.allowedPeople != null ||
+              (access === policy && policy.sharePersonal)
+              ? null
+              : ownOnly
+                ? [connection.workspaceId!]
+                : access.allowedWorkspaces,
+            "This model connection",
+          );
+        }
+      }
       let updated;
       try {
         updated = core

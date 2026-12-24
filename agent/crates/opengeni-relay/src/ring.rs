@@ -2,8 +2,10 @@
 //!
 //! When a peer reconnects with `resume_from_seq`, the relay replays the frames it
 //! still holds from that seq so a relay-pod death (or a transient transport blip)
-//! is invisible. The buffer is BOUNDED: it keeps at most `capacity` of the most
-//! recent frames per channel direction; older frames are evicted. A
+//! is invisible. The buffer is BOUNDED twice: per channel direction it keeps the most
+//! recent frames up to `capacity` frames AND `max_bytes` of frame data; older frames
+//! are evicted. The newest frame is always kept, whatever its size: a viewer that
+//! attaches to a still screen needs that one frame. A
 //! `resume_from_seq` older than the oldest retained frame replays whatever is still
 //! held (best-effort — the viewer then sees a small gap, which for a pty is
 //! cosmetic and for a desktop self-heals on the next full frame).
@@ -19,26 +21,49 @@ use std::collections::VecDeque;
 pub struct ReplayRing {
     frames: VecDeque<StreamFrame>,
     capacity: usize,
+    max_bytes: usize,
+    /// The frame data currently held (the sum of the frames' `data` lengths).
+    bytes: usize,
+}
+
+/// What a ring holds after a push (for the high-water metrics).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RingDepth {
+    /// Buffered frames.
+    pub frames: usize,
+    /// Buffered frame data, in bytes.
+    pub bytes: usize,
 }
 
 impl ReplayRing {
-    /// A ring retaining at most `capacity` frames (evicting oldest-first).
+    /// A ring retaining at most `capacity` frames and `max_bytes` of frame data
+    /// (evicting oldest-first), and always the newest frame.
     #[must_use]
-    pub fn new(capacity: usize) -> Self {
+    pub fn new(capacity: usize, max_bytes: usize) -> Self {
         Self {
             frames: VecDeque::with_capacity(capacity.min(1024)),
             capacity: capacity.max(1),
+            max_bytes,
+            bytes: 0,
         }
     }
 
-    /// Record a forwarded frame, evicting the oldest if at capacity. Returns the
-    /// current depth (for the high-water metric).
-    pub fn push(&mut self, frame: StreamFrame) -> usize {
-        if self.frames.len() >= self.capacity {
-            self.frames.pop_front();
-        }
+    /// Record a forwarded frame, evicting the oldest ones until both bounds hold.
+    /// Returns what the ring now holds.
+    pub fn push(&mut self, frame: StreamFrame) -> RingDepth {
+        self.bytes += frame.data.len();
         self.frames.push_back(frame);
-        self.frames.len()
+        while self.frames.len() > 1
+            && (self.frames.len() > self.capacity || self.bytes > self.max_bytes)
+        {
+            if let Some(evicted) = self.frames.pop_front() {
+                self.bytes -= evicted.data.len();
+            }
+        }
+        RingDepth {
+            frames: self.frames.len(),
+            bytes: self.bytes,
+        }
     }
 
     /// The frames to replay for a reconnecting peer that last processed up to
@@ -82,7 +107,7 @@ mod tests {
 
     #[test]
     fn replays_from_a_seq() {
-        let mut ring = ReplayRing::new(10);
+        let mut ring = ReplayRing::new(10, usize::MAX);
         for s in 0..5 {
             ring.push(frame(s));
         }
@@ -95,7 +120,7 @@ mod tests {
 
     #[test]
     fn evicts_oldest_at_capacity() {
-        let mut ring = ReplayRing::new(3);
+        let mut ring = ReplayRing::new(3, usize::MAX);
         for s in 0..6 {
             ring.push(frame(s));
         }
@@ -112,9 +137,50 @@ mod tests {
 
     #[test]
     fn replay_past_the_tail_is_empty() {
-        let mut ring = ReplayRing::new(3);
+        let mut ring = ReplayRing::new(3, usize::MAX);
         ring.push(frame(0));
         ring.push(frame(1));
         assert_eq!(ring.replay_from(99), Vec::<StreamFrame>::new());
+    }
+
+    fn sized(seq: u64, bytes: usize) -> StreamFrame {
+        StreamFrame {
+            data: prost::bytes::Bytes::from(vec![0; bytes]),
+            ..frame(seq)
+        }
+    }
+
+    fn held(ring: &ReplayRing) -> Vec<u64> {
+        ring.replay_from(0).iter().map(|f| f.seq).collect()
+    }
+
+    #[test]
+    fn evicts_oldest_until_the_byte_bound_holds() {
+        let mut ring = ReplayRing::new(100, 1_000);
+        for s in 0..10 {
+            assert!(ring.push(sized(s, 300)).bytes <= 1_000);
+        }
+        assert_eq!(held(&ring), vec![7, 8, 9]);
+        // One larger frame makes room for itself by evicting several.
+        let depth = ring.push(sized(10, 800));
+        assert_eq!(held(&ring), vec![10]);
+        assert_eq!(
+            depth,
+            RingDepth {
+                frames: 1,
+                bytes: 800
+            }
+        );
+    }
+
+    #[test]
+    fn keeps_the_newest_frame_even_when_it_exceeds_the_byte_bound() {
+        let mut ring = ReplayRing::new(100, 1_000);
+        ring.push(sized(0, 400));
+        assert_eq!(ring.push(sized(1, 5_000)).frames, 1);
+        assert_eq!(held(&ring), vec![1]);
+        // It leaves as soon as the next frame arrives.
+        assert_eq!(ring.push(sized(2, 100)).bytes, 100);
+        assert_eq!(held(&ring), vec![2]);
     }
 }

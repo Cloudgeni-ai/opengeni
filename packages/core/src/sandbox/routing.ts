@@ -44,7 +44,11 @@ import {
   type SandboxRetainedProcess,
   type SandboxWorkspaceMutationAdmission,
 } from "@opengeni/db";
-import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
+import {
+  appendAndPublishEvents,
+  publishDurableEventsBySession,
+  type EventBus,
+} from "@opengeni/events";
 import {
   backgroundCommandWakeSender,
   directRequestInternalJobCustody,
@@ -235,19 +239,22 @@ export async function resolveChannelAMachineConnection(
         enrollmentId: input.enrollmentId,
         requireActiveSandbox: !authority.ownerCleanup && !authority.namedMachine,
       };
-      const admitted = await resolvePersonalMachineConnectionForAttempt(db, use);
-      if (admitted || !current || !authority.namedMachine || !authority.subjectId) return admitted;
-      // The attempt was not admitted to this machine when it started, because
-      // its chat works elsewhere. Its chat's own permission still admits it.
       try {
+        const admitted = await resolvePersonalMachineConnectionForAttempt(db, use);
+        if (admitted || !current || !authority.namedMachine || !authority.subjectId) {
+          return admitted;
+        }
+        // The attempt was not admitted to this machine when it started, because
+        // its chat works elsewhere. Its chat's own permission still admits it.
         await authorizePersonalMachineForAttempt(db, { ...use, subjectId: authority.subjectId });
+        return await resolvePersonalMachineConnectionForAttempt(db, use);
       } catch (error) {
-        // The admission check raises these for "this chat may not use it".
+        // The database raises these for "this chat may not use it", also when
+        // the owner turned the machine off after the attempt was admitted.
         const sqlState = nestedPostgresSqlState(error);
         if (sqlState === "42501" || sqlState === "P0002") return null;
         throw error;
       }
-      return await resolvePersonalMachineConnectionForAttempt(db, use);
     }
     if (!ownAccess) return current;
   }
@@ -922,6 +929,11 @@ export function wrapChannelABoxWithRouting(
               diagnostic: "provider_not_found_during_routed_operation",
             });
             if (marked.status === "marked" && bus) {
+              await publishDurableEventsBySession(
+                bus,
+                ids.workspaceId,
+                marked.backgroundCommandEvents,
+              );
               await appendAndPublishEvents(db, bus, ids.workspaceId, ids.sessionId, [
                 {
                   type: "sandbox.box.lost",

@@ -17,8 +17,11 @@ once, so web and desktop cannot drift apart.
 - Web and the desktop app behave the same, except where the browser reserves a
   key.
 
-Not in scope: single-letter or sequence shortcuts (G then I), user-customisable
-keys, a global quick-ask hotkey, and mobile.
+- Everyone can change a key they don't like, and someone who changes nothing
+  never notices that they could.
+
+Not in scope: single-letter or sequence shortcuts (G then I), a global
+quick-ask hotkey, and mobile.
 
 ## The action registry
 
@@ -59,6 +62,8 @@ chords the shell already owns, so nothing runs twice. Older desktop builds keep
 their static menu.
 
 ## The key set
+
+These are the standard keys; people can change them (see "Your own keys").
 
 Mac keys are written in Apple's order (⌃⌥⇧⌘). Punctuation keys also match the
 character typed, so ⌘/ works on layouts where "/" needs Shift.
@@ -145,6 +150,52 @@ their workspace's name, and opening one switches to that workspace. Chats in a
 workspace no longer open to the person are left out. The list is kept per
 person in local storage (`opengeni.recentChats.<subject>`); older per-workspace
 lists merge into it on first read.
+
+## Your own keys
+
+"Customize" in the shortcut overview lists every action, also those without a
+key. A person can give an action another key, remove its key, put one action
+back or put everything back. The new key replaces all of that action's keys,
+and it shows wherever the old one did, since every surface asks
+`resolveShortcuts` (`lib/actions/custom-shortcuts.ts`) and none reads the
+registry's keys itself: ⌘K, menus, tooltips, the overview, the desktop menu bar
+and the key listener.
+
+- **Only changes are stored**, by action id, so everyone else gets a better
+  standard key when a release brings one.
+- **Mac and Windows/Linux are kept apart** and saved one at a time. Their
+  modifiers differ, and so do the keys their systems and browsers use.
+- **It belongs to the person.** The account holds it
+  (`/v1/me/keyboard-shortcuts`), and each browser keeps a copy so keys work from
+  the first press. A change that can't be saved works at once, says that it
+  isn't saved yet and is tried again. Without accounts, or on an older server,
+  changes stay in that browser. An embedded app has no "Customize": the page
+  around it decides, and it always has the standard keys.
+- **A key belongs to one action.** Choosing one in use says by what, and moves
+  it only when asked. A standard key gives way and comes back when it is free;
+  someone who had chosen it for another action gets that action's standard key
+  back.
+- **Keys with another owner are refused, with the reason**
+  (`lib/actions/key-owners.ts`): typing and text editing, the browser, the
+  system, and the app's own fixed keys (Settings, zoom, back and forward,
+  accounts). A shortcut needs ⌘, ⌃ or Ctrl, or ⌥/Alt with a key that types
+  nothing. The browser's keys can be chosen in the desktop app; a browser then
+  goes on with the standard key. A test checks that nobody can choose a key the
+  desktop menu bar has, and that no standard key is refused.
+- **Recording** (`lib/actions/shortcut-recorder.ts`) stores the physical key,
+  as the registry does. Punctuation is stored by its character, so ⌘/ pressed as
+  ⇧7 on a Nordic keyboard is the same shortcut everywhere. A key whose letter
+  `code` doesn't say (Ø) keeps its own name. While recording, the page takes every
+  key first, so nothing else runs; Esc cancels, and Tab and Enter still reach the
+  panel's buttons.
+- **Fixed:** pinned chats 1 to 9 (a row of numbers) and the recent chat switcher
+  (it works by holding Control). "?" follows the overview's own key and goes when
+  that is removed.
+- **In the menu bar**, keys Electron has no name for in older apps (Ø, Page Up)
+  work on the page but aren't shown.
+
+Shortcuts that work in every app on the computer, such as dictation, are set
+under This computer in Settings; the overview links there in the desktop app.
 
 ## Workspaces
 
@@ -262,4 +313,6 @@ queries in a different order.
   sheet.
 - `packages/desktop/src/main/menu.ts`: builds the menu bar from the actions the
   page reports, with the current static items as the fallback.
-- `packages/db`: the word-based title search.
+- `apps/web/src/lib/keyboard-shortcuts-account.tsx`: keeps a person's own keys on
+  their account.
+- `packages/db`: the word-based title search and the person's own keys.

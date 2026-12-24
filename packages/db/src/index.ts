@@ -603,6 +603,7 @@ export { retryDatabaseConnectionLoss } from "./connection-loss-retry";
 export * from "./runtime-posture";
 export * from "./ai-processing-consent";
 export * from "./appearance-preferences";
+export * from "./keyboard-shortcuts";
 export * from "./model-picker-preferences";
 export * from "./entra-sso";
 export * from "./organization-auto-join";
