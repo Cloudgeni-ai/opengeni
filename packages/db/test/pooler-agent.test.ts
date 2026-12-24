@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { Glob } from "bun";
 import { resolve } from "node:path";
 import {
+  drainPooler,
   poolerServer,
   poolerSettingsFromEnvironment,
   renderPoolerConfig,
   renderPoolerMetrics,
   renderPoolerUsers,
+  waitForAnotherPooler,
 } from "../src/pooler-agent";
 
 const url = "postgres://app:s3cret@db.example:5433/opengeni";
@@ -80,6 +82,84 @@ describe("pooler configuration", () => {
       expect(message).not.toContain("s3cret");
     }
   });
+});
+
+test("a drain closes idle clients, then lets a waiting one go before the pooler stops", async () => {
+  const drain = async (leaveAfterRounds: number) => {
+    const commands: string[] = [];
+    let rounds = 0;
+    const console = {
+      run: async (command: string) => {
+        if (command === "SHOW CLIENTS") {
+          return rounds >= leaveAfterRounds ? [] : [{ database: "opengeni" }];
+        }
+        if (command.startsWith("SET client_idle_timeout = '")) rounds += 1;
+        commands.push(command);
+        return [];
+      },
+      close: async () => undefined,
+    };
+    const { remaining } = await drainPooler(console, { database: "opengeni", roundMs: 5 });
+    return { commands, remaining };
+  };
+  // PgBouncer keeps a client that waits for a connection for two minutes, longer
+  // than the pod may take, so that wait is cut short before the shutdown.
+  const stop = [
+    "SET client_idle_timeout = 0",
+    "SET query_wait_timeout = 1",
+    "SHUTDOWN WAIT_FOR_SERVERS",
+  ];
+  expect(await drain(2)).toEqual({
+    commands: ["SET client_idle_timeout = '1'", "SET client_idle_timeout = '0.5'", ...stop],
+    remaining: 0,
+  });
+  const busy = await drain(Number.POSITIVE_INFINITY);
+  expect(busy.remaining).toBe(1);
+  expect(busy.commands).toHaveLength(5 + stop.length);
+  expect(busy.commands.slice(-3)).toEqual(stop);
+});
+
+test("a stopping pooler looks again when a look fails, and stops waiting in time", async () => {
+  const wait = async (
+    looks: Array<"fails" | "clients" | "none">,
+    serves: () => Promise<boolean>,
+    waitMs = 5_000,
+  ) => {
+    let index = 0;
+    const console = {
+      run: async () => {
+        const look = looks[Math.min(index, looks.length - 1)]!;
+        index += 1;
+        if (look === "fails") throw new Error("the console did not answer");
+        return look === "none" ? [] : [{ database: "opengeni" }];
+      },
+      close: async () => undefined,
+    };
+    const giveUpAt = Date.now() + waitMs;
+    const next = await waitForAnotherPooler(console, {
+      database: "opengeni",
+      giveUpAt,
+      serves,
+      pauseMs: 1,
+    });
+    return { next, looks: index };
+  };
+  let asked = 0;
+  const thirdTime = async () => {
+    asked += 1;
+    if (asked === 1) throw new Error("nobody answers yet");
+    return asked === 3;
+  };
+  expect(await wait(["fails", "clients"], thirdTime)).toEqual({ next: true, looks: 4 });
+  expect(await wait(["fails", "none"], async () => true)).toEqual({ next: false, looks: 5 });
+  // A client between two connections is missing from a look, not gone.
+  const reconnecting = ["none", "none", "none", "clients", "none", "none", "none"] as const;
+  expect(await wait([...reconnecting, "clients"], async () => asked++ > 3)).toEqual({
+    next: true,
+    looks: 8,
+  });
+  expect((await wait(["fails"], async () => true, 50)).next).toBe(false);
+  expect((await wait(["clients"], async () => false, 50)).next).toBe(false);
 });
 
 test("the pooler's metrics add up its pools and leave its own console out", () => {

@@ -7,6 +7,7 @@ import {
   SpreadsheetSecurityError,
 } from "../src/spreadsheet-file";
 import { InvalidSpreadsheetImageError, Workbook } from "../src/spreadsheet";
+import { importWorkbook } from "../src/spreadsheet-xlsx-codec/workbook";
 
 describe("XLSX codec", () => {
   test("exports an empty workbook as one blank sheet, since XLSX requires a sheet", async () => {
@@ -1085,6 +1086,78 @@ describe("XLSX security preflight", () => {
     }
   });
 
+  test("refuses row and column numbers no worksheet can have", async () => {
+    for (const body of [
+      '<cols><col min="1" max="16385" width="9"/></cols><sheetData/>',
+      '<cols><col min="16385" max="16385" width="9"/></cols><sheetData/>',
+      '<sheetData><row r="1048577"><c r="A1048577"><v>1</v></c></row></sheetData>',
+    ]) {
+      await expect(SpreadsheetFile.importXlsx(await xlsxWithSheets([body]))).rejects.toMatchObject({
+        code: "limit-exceeded",
+        message: expect.stringMatching(/^Worksheet (row|column) number exceeds the maximum of/),
+      });
+    }
+  });
+
+  test("limits how many columns all sheets reach together", async () => {
+    const lastColumn = '<sheetData><row r="1"><c r="XFD1"><v>1</v></c></row></sheetData>';
+    const loosely = '<sheetData><row r="1"><c r="$XFD$1"><v>1</v></c></row></sheetData>';
+    const byColumn = '<cols><col min="16384" max="16384" width="9"/></cols><sheetData/>';
+    const byMerge = '<sheetData/><mergeCells count="1"><mergeCell ref="XFC1:XFD1"/></mergeCells>';
+    const sheets = (body: string, count: number) => Array.from({ length: count }, () => body);
+
+    for (const body of [lastColumn, loosely, byColumn, byMerge]) {
+      await expect(
+        SpreadsheetFile.importXlsx(await xlsxWithSheets(sheets(body, 129))),
+      ).rejects.toMatchObject({
+        code: "limit-exceeded",
+        message: expect.stringContaining("total column limit"),
+      });
+    }
+
+    const imported = await SpreadsheetFile.importXlsx(await xlsxWithSheets(sheets(lastColumn, 3)));
+    expect(imported.worksheets.items.map((sheet) => sheet.getRange("XFD1").values)).toEqual([
+      [[1]],
+      [[1]],
+      [[1]],
+    ]);
+  }, 30_000);
+
+  test("imports a sheet that uses only its last row and column", async () => {
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsxWithSheets([
+        '<cols><col min="1" max="16384" width="20" customWidth="1"/></cols><sheetData>' +
+          '<row r="2" ht="30" customHeight="1"/>' +
+          '<row r="1048575"><c r="B1048575"><v>4</v></c><c><v>5</v></c></row>' +
+          '<row r="1048576" ht="45" customHeight="1"><c r="A1048576"><v>7</v></c>' +
+          '<c r="XFD1048576"><f>A1048576*2</f><v>14</v></c></row></sheetData>' +
+          '<mergeCells count="1"><mergeCell ref="C1048575:D1048576"/></mergeCells>',
+      ]),
+    );
+    const sheet = imported.worksheets.getItem("Sheet1");
+    expect(sheet.getRange("A1048576").values).toEqual([[7]]);
+    expect(sheet.getRange("B1048575:C1048575").values).toEqual([[4, 5]]);
+    expect(sheet.getRange("XFD1048576").formulas).toEqual([["=A1048576*2"]]);
+    expect([...sheet.cellEntries()]).toHaveLength(4);
+  }, 30_000);
+
+  test("reads only the rows and cells a sheet has", () => {
+    const source = new ExcelJS.Workbook();
+    const sourceSheet = source.addWorksheet("Sparse");
+    sourceSheet.getCell("XFD1048576").value = 3;
+    sourceSheet.mergeCells("B2:C2");
+    const walked = () => {
+      throw new Error("visited every row or cell up to the last one");
+    };
+    sourceSheet.eachRow = walked;
+    sourceSheet.getRow(1_048_576).eachCell = walked;
+    Object.defineProperty(sourceSheet, "model", { get: walked });
+
+    const sheet = importWorkbook(source).worksheets.getItem("Sparse");
+    expect(sheet.getRange("XFD1048576").values).toEqual([[3]]);
+    expect(() => sheet.mergeCells("C2:D2")).toThrow(/overlaps an existing merge/i);
+  });
+
   test("imports an ordinary whole-column data validation", async () => {
     const { default: JSZip } = await import("jszip");
     const zip = await JSZip.loadAsync(await plainXlsx());
@@ -1214,6 +1287,21 @@ async function plainXlsx(): Promise<Uint8Array> {
   const workbook = Workbook.create();
   workbook.worksheets.add("Sheet1").getRange("A1").values = [["safe"]];
   return new Uint8Array(await (await SpreadsheetFile.exportXlsx(workbook)).arrayBuffer());
+}
+
+/** A workbook whose sheets, named Sheet1 onwards, hold the given parts of the worksheet XML. */
+async function xlsxWithSheets(bodies: readonly string[]): Promise<Uint8Array> {
+  const workbook = new ExcelJS.Workbook();
+  for (const index of bodies.keys()) workbook.addWorksheet(`Sheet${index + 1}`);
+  const { default: JSZip } = await import("jszip");
+  const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+  for (const [index, body] of bodies.entries()) {
+    zip.file(
+      `xl/worksheets/sheet${index + 1}.xml`,
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${body}</worksheet>`,
+    );
+  }
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }
 
 function zipTimestamps(source: Uint8Array): Array<{ time: number; date: number }> {

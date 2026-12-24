@@ -3296,6 +3296,9 @@
 :where(.og-root).overflow-y-auto,:where(.og-root) .overflow-y-auto {
     overflow-y: auto;
   }
+:where(.og-root).overflow-y-clip,:where(.og-root) .overflow-y-clip {
+    overflow-y: clip;
+  }
 :where(.og-root).overflow-y-hidden,:where(.og-root) .overflow-y-hidden {
     overflow-y: hidden;
   }

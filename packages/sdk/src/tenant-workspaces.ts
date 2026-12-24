@@ -1,31 +1,13 @@
+import {
+  EXTERNAL_CONVERSATION_PERMISSIONS,
+  EXTERNAL_PERSONAL_SETUP_PERMISSIONS,
+} from "@opengeni/contracts/external-member-defaults";
 import type { OpenGeniEmbeddingClient } from "./embedding-client";
 import type { Permission } from "./types";
 import { OpenGeniApiError } from "./errors";
 import { uuidV5 } from "./chat/ids";
 
 const ISOLATION_NAMESPACE = "fc398712-b4db-5b0b-8842-57cb4f2a65f9";
-/**
- * Conversation-only member permissions. The API grants exactly this set when
- * an organization key first acts as a user on a workspace (keep equal to
- * `EXTERNAL_FIRST_USE_MEMBER_PERMISSIONS` in `packages/core/src/access`).
- */
-const CONVERSATION_PERMISSIONS = [
-  "workspace:read",
-  "sessions:create",
-  "sessions:read",
-  "sessions:control",
-  "files:upload",
-  "files:read",
-  "mcp_servers:attach",
-] as const;
-
-/**
- * Conversation permissions plus `connections:personal`: connect one's own
- * accounts (for example Gmail) from the chat, turn on a reviewed OAuth
- * integration for personal accounts, and use it in one's own chats.
- */
-const PERSONAL_SETUP_PERMISSIONS = [...CONVERSATION_PERMISSIONS, "connections:personal"] as const;
-
 /**
  * Whether each product user acts as their own Opengeni user (`per_user`:
  * `resolve` returns a distinct `user` per person) or many product users share
@@ -116,11 +98,15 @@ export function createWorkspaceIdResolver(
   // users get personal setup by default (see `identities`).
   const isolatedPermissions = [
     ...(options.memberPermissions ??
-      (options.identities === "shared" ? CONVERSATION_PERMISSIONS : PERSONAL_SETUP_PERMISSIONS)),
+      (options.identities === "shared"
+        ? EXTERNAL_CONVERSATION_PERMISSIONS
+        : EXTERNAL_PERSONAL_SETUP_PERMISSIONS)),
   ];
   const tenantPermissions = [
     ...(options.memberPermissions ??
-      (options.identities === "per_user" ? PERSONAL_SETUP_PERMISSIONS : CONVERSATION_PERMISSIONS)),
+      (options.identities === "per_user"
+        ? EXTERNAL_PERSONAL_SETUP_PERMISSIONS
+        : EXTERNAL_CONVERSATION_PERMISSIONS)),
   ];
   const tenantMembers =
     options.memberPermissions !== undefined || options.identities === "per_user";
@@ -172,7 +158,7 @@ export function createWorkspaceIdResolver(
           error.status !== 403
         )
           throw error;
-        await add(CONVERSATION_PERMISSIONS);
+        await add(EXTERNAL_CONVERSATION_PERMISSIONS);
       }
     } catch (error) {
       // The member may exist already (added by the API on an earlier first

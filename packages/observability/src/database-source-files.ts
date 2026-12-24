@@ -30,6 +30,8 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/browser-sessions/suspend.ts",
   "packages/db/src/browser-sessions/transitions.ts",
   "packages/db/src/browser-sessions/types.ts",
+  "packages/db/src/browser-sessions/unused.ts",
+  "packages/db/src/browser-sessions/use.ts",
   "packages/db/src/capabilities/catalog.ts",
   "packages/db/src/capabilities/installations.ts",
   "packages/db/src/capabilities/mcp-config.ts",

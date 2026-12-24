@@ -68,24 +68,37 @@ function takeFor(input: {
 }
 
 /**
+ * How long a chat waits for the history around a kept place before it opens
+ * without it: not long while there is nothing to read, longer while the
+ * reader has the view they left in front of them.
+ */
+export const RESTORED_HISTORY_WAIT_MS = { empty: 3_000, kept: 15_000 } as const;
+
+/**
  * Loads the history around a kept place that is older than the newest
  * messages. Until it is here, the window that did hold the place (the view the
  * chat left behind) stays up, so the reader never sees another part of the
- * chat on the way.
+ * chat on the way. History that fails, or takes too long, gives the place up:
+ * the chat then goes to its newest message (`givenUp`), and `restore` is null so
+ * that the place does not pull the reader back when it is loaded later.
  */
 export function useRestoredHistory<T extends HistoryWindow>(input: {
   place: TimelineReadingPlace | null;
   current: T;
   ready: boolean;
-  jumpToSequence: (sequence: number) => Promise<boolean>;
-}): { window: T; restoring: boolean } {
+  jumpToSequence: (sequence: number, options?: { signal?: AbortSignal }) => Promise<boolean>;
+}): { window: T; restoring: boolean; restore: TimelineReadingPlace | null; givenUp: boolean } {
   const { place, current, ready, jumpToSequence } = input;
-  const [settled, setSettled] = useState<TimelineReadingPlace | null>(null);
+  const [settled, setSettled] = useState<{ place: TimelineReadingPlace; found: boolean } | null>(
+    null,
+  );
   const requested = useRef<TimelineReadingPlace | null>(null);
   const held = useRef<{ place: TimelineReadingPlace; window: T } | null>(null);
   const first = current.events[0]?.sequence;
   const holds = place !== null && first !== undefined && first <= place.sequence;
-  const restoring = place !== null && settled !== place;
+  const restoring = place !== null && settled?.place !== place;
+  const restore = restoring || settled?.found ? place : null;
+  const givenUp = place !== null && restore === null;
   useEffect(() => {
     if (restoring && holds) held.current = { place, window: current };
     if (!restoring) held.current = null;
@@ -94,14 +107,23 @@ export function useRestoredHistory<T extends HistoryWindow>(input: {
     if (!place || !ready || requested.current === place) return;
     requested.current = place;
     if (holds) {
-      setSettled(place);
+      setSettled({ place, found: true });
       return;
     }
-    void jumpToSequence(place.sequence)
+    const limit = new AbortController();
+    const wait = RESTORED_HISTORY_WAIT_MS[held.current?.place === place ? "kept" : "empty"];
+    const timer = setTimeout(() => limit.abort(), wait);
+    void jumpToSequence(place.sequence, { signal: limit.signal })
       .catch(() => false)
-      .then(() => setSettled(place));
+      .then((found) => {
+        clearTimeout(timer);
+        setSettled({ place, found });
+      });
   }, [place, ready, holds, jumpToSequence]);
   const window =
     restoring && !holds && held.current?.place === place ? held.current.window : current;
-  return useMemo(() => ({ window, restoring }), [window, restoring]);
+  return useMemo(
+    () => ({ window, restoring, restore, givenUp }),
+    [window, restoring, restore, givenUp],
+  );
 }
