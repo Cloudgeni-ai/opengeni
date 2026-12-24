@@ -68,6 +68,9 @@ const place = z.union([
   z.object({ after: z.string().uuid() }).strict(),
 ]);
 
+/** How many calls at the same moment with one key are waited out. */
+const AT_ONCE = 16;
+
 export function registerDecisionCardTool(input: {
   server: McpServer;
   deps: ApiRouteDeps;
@@ -265,7 +268,7 @@ export function registerDecisionCardTool(input: {
       try {
         switch (args.action) {
           case "post":
-            return json(await post(owner.subjectId, args));
+            return json(await asItIsNow(() => post(owner.subjectId, args)));
           case "withdraw":
             return json(await withdraw(args.key));
           case "list":
@@ -294,6 +297,18 @@ export function registerDecisionCardTool(input: {
       }
     },
   );
+
+  /** Calls at the same moment with one key take turns, each on the card as the last one left it. */
+  async function asItIsNow<T>(run: () => Promise<T>): Promise<T> {
+    for (let left = AT_ONCE; ; left -= 1) {
+      try {
+        return await run();
+      } catch (error) {
+        const again = error instanceof DecisionCardConflictError && error.reason === "changed";
+        if (!again || left <= 1) throw error;
+      }
+    }
+  }
 
   type Args = {
     key?: string | undefined;
@@ -339,6 +354,11 @@ export function registerDecisionCardTool(input: {
     const { key, card: draft } = args;
     if (!key || !draft) throw new ToolArgumentError("post needs key and card");
     const previous = await ownCard(key);
+    if (previous && !args.deciders && !previous.deciders.includes(subjectId)) {
+      throw new ToolArgumentError(
+        `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key, or name who it is for in deciders.`,
+      );
+    }
     const deciders = args.deciders
       ? (await Promise.all(args.deciders.map((each) => requireMember(deps, grant, each)))).map(
           (member) => member.subjectId,
@@ -456,9 +476,11 @@ export function registerDecisionCardTool(input: {
       },
       (tx) => withdrawDecisionCardInTransaction(tx, { accountId, workspaceId, cardId: card.id }),
     );
-    // Only the person's answer can have come first.
-    if (!withdrawn) throw new DecisionCardConflictError("answered", card.id);
-    return { ok: true, key, withdrawn };
+    if (withdrawn) return { ok: true, key, withdrawn };
+    // An answer came first, unless another call at the same moment took it back.
+    const now = await ownCard(key);
+    if (now?.state !== "withdrawn") throw new DecisionCardConflictError("answered", card.id);
+    return { ok: true, key, state: now.state, withdrawn };
   };
 
   const list = async (subjectId: string) => {

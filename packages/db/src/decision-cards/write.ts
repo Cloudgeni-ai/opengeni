@@ -176,15 +176,23 @@ export async function postDecisionCardInTransaction(
         );
     }
   } else {
-    await tx.insert(decisionCards).values({
-      ...values,
-      id: input.cardId,
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      cardKey: input.key,
-      createdAt: now,
-    });
+    const inserted = await tx
+      .insert(decisionCards)
+      .values({
+        ...values,
+        id: input.cardId,
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        cardKey: input.key,
+        createdAt: now,
+      })
+      .onConflictDoNothing({
+        target: [decisionCards.workspaceId, decisionCards.sessionId, decisionCards.cardKey],
+      })
+      .returning({ id: decisionCards.id });
+    // A call at the same moment posted this key first.
+    if (inserted.length === 0) throw new DecisionCardConflictError("changed", input.cardId);
     await lockDecisionStacks(tx, input.accountId, deciders);
   }
   const first: string[] = [];

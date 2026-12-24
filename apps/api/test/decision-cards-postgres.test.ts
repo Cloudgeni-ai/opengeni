@@ -305,7 +305,23 @@ async function team() {
       );
     /** From here on another attempt has taken the turn over. */
     const replace = () => void (replaced = true);
-    return { session, workspaceId, tool, messages, replace, turnId: claimed.turn.id, attemptId };
+    /** The turn that runs was started by this person's message. */
+    const worksFor = async (subjectId: string) =>
+      await shared!.admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        await sql`update session_turns set initiating_human_subject_id = ${subjectId},
+          initiator_subject_id = ${subjectId} where id = ${claimed.turn.id}`;
+      });
+    return {
+      session,
+      workspaceId,
+      tool,
+      messages,
+      replace,
+      worksFor,
+      turnId: claimed.turn.id,
+      attemptId,
+    };
   };
   const stack = async (subjectId = ada) => {
     const listed = await http(subjectId, "GET", "/v1/decision-cards");
@@ -809,18 +825,21 @@ describe("what the tool returns and refuses", () => {
     expect(await stack()).toHaveLength(300);
   });
 
-  test("withdrawing a card that is being answered says so", async () => {
-    const { agent } = await team();
-    const release = await agent();
-    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
-    const answering = await shared!.admin.reserve();
-    let withdrawing: Promise<unknown>;
+  /** What a call returns, or fails with, when the card settles between its read and its write. */
+  const whileSettling = async (
+    cardId: string,
+    state: "answered" | "withdrawn",
+    call: () => Promise<unknown>,
+  ): Promise<unknown> => {
+    const settling = await shared!.admin.reserve();
+    let result: Promise<unknown>;
     try {
-      await answering`begin`;
-      await answering`update decision_cards
-        set state = 'answered', answer_id = ${crypto.randomUUID()}, settled_at = now()
+      await settling`begin`;
+      await settling`update decision_cards
+        set state = ${state}, settled_at = now(),
+          answer_id = ${state === "answered" ? crypto.randomUUID() : null}
         where id = ${cardId}`;
-      withdrawing = release.tool({ action: "withdraw", key: "r" }).catch((error) => error);
+      result = call().catch((error) => String(error));
       for (let waiting = 0; waiting === 0;) {
         await Bun.sleep(50);
         const [row] = await shared!.admin<{ waiting: number }[]>`
@@ -828,11 +847,80 @@ describe("what the tool returns and refuses", () => {
           where datname = current_database() and wait_event_type = 'Lock'`;
         waiting = row!.waiting;
       }
-      await answering`commit`;
+      await settling`commit`;
     } finally {
-      answering.release();
+      settling.release();
     }
-    expect(String(await withdrawing)).toContain("already answered this card. Read the answer");
+    return await result;
+  };
+
+  test("withdrawing a card that is being answered says so", async () => {
+    const { agent } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    expect(
+      await whileSettling(cardId, "answered", () => release.tool({ action: "withdraw", key: "r" })),
+    ).toContain("already answered this card. Read the answer");
+  });
+
+  test("withdrawing what another call has just withdrawn is no failure", async () => {
+    const { agent } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    expect(
+      await whileSettling(cardId, "withdrawn", () =>
+        release.tool({ action: "withdraw", key: "r" }),
+      ),
+    ).toEqual({ ok: true, key: "r", state: "withdrawn", withdrawn: false });
+  });
+
+  test("in a shared chat, a card for one person never lands on another person's card", async () => {
+    const { ada, bea, agent, answer, stack, accountId, main } = await team();
+    await setMemberNotificationsAllowed(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: ada,
+      allowed: true,
+    });
+    const report = await agent();
+    const post = (title: string, more: Record<string, unknown> = {}) =>
+      report.tool({ action: "post", key: "report", card: card(title), ...more });
+    const { cardId } = await post("Send Ada's report?");
+    await report.worksFor(bea);
+    await expect(post("Send Bea's report?")).rejects.toThrow(
+      /report is a card for someone else in this chat.*name who it is for in deciders/,
+    );
+    expect(await stack()).toEqual([
+      expect.objectContaining({ title: "Send Ada's report?", state: "waiting", revision: 1 }),
+    ]);
+    expect(await stack(bea)).toEqual([]);
+    // Ada's settled card is no place for Bea's question either.
+    expect((await answer(report, cardId, { answer: "yes" })).status).toBe(200);
+    await expect(post("Send Bea's report?")).rejects.toThrow(/someone else in this chat/);
+    // One that asks them both stays with both.
+    await report.tool({ action: "post", key: "both", card: card("Ship?"), deciders: [ada, bea] });
+    await report.tool({ action: "post", key: "both", card: card("Ship now?") });
+    for (const subjectId of [ada, bea])
+      expect((await stack(subjectId)).map((each) => each.title)).toContain("Ship now?");
+  });
+
+  test("posts at the same moment with one key all count, on one card", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    for (const round of [1, 2]) {
+      await Promise.all(
+        [1, 2, 3, 4, 5].map((n) =>
+          release.tool({
+            action: "post",
+            key: "q",
+            card: card("Ship?", { body: `${n} of round ${round}` }),
+          }),
+        ),
+      );
+      expect(await stack()).toEqual([
+        expect.objectContaining({ title: "Ship?", state: "waiting", revision: round * 5 }),
+      ]);
+    }
   });
 
   test("an attempt that lost its turn changes nothing", async () => {
