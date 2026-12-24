@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   parseSecretReference,
+  SecretSaveInput,
   secretValueAtDispatch,
   type SecretPrincipal,
   type SecretResolver,
@@ -20,6 +21,7 @@ import {
   createDb,
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
+  getVault,
   linkProviderVault,
   revokeConnection,
   type DbClient,
@@ -87,6 +89,55 @@ async function person() {
   return { db, scope, subjectId, context, principal };
 }
 
+/** A workspace connection to the fake server, as connecting it in Opengeni stores it. */
+async function connectFake(p: Awaited<ReturnType<typeof person>>, fake: FakeBitwarden) {
+  const { credentials } = await connectBitwarden(
+    {
+      serverUrl: FAKE_SERVER,
+      clientId: FAKE_CLIENT_ID,
+      clientSecret: FAKE_CLIENT_SECRET,
+      masterPassword: FAKE_MASTER_PASSWORD,
+    },
+    { fetch: fake.fetch },
+  );
+  const connection = await createConnection(p.db, {
+    ...p.scope,
+    subjectId: null,
+    providerDomain: "vault:bitwarden",
+    kind: "api_key",
+    status: "active",
+    credentialEncrypted: encryptEnvironmentValue(
+      key,
+      JSON.stringify({ provider: "bitwarden", ...credentials }),
+    ),
+    grantedScopes: [],
+    expiresAt: null,
+    metadata: externalVaultConnectionMetadata({
+      version: 1,
+      provider: "bitwarden",
+      ownership: "workspace",
+      accountId: null,
+      accountName: null,
+      label: null,
+      verifiedAt: new Date().toISOString(),
+      operations: BITWARDEN_OPERATIONS,
+    }),
+    createdBySubjectId: p.subjectId,
+  });
+  const access = createAttemptVaultAccess({
+    db: p.db,
+    settings,
+    workspaceId: p.scope.workspaceId,
+    subjectId: p.subjectId,
+    hostVaultProvider: null,
+    onePasswordVaultProvider: null,
+    externalVaultProviders: createNativeExternalVaultFactories(settings, {
+      bitwarden: { fetch: fake.fetch },
+    }),
+  });
+  return { connection, access };
+}
+
 async function value(resolver: SecretResolver, path: string) {
   const resolved = await resolver.resolve([reference(path)], SHELL);
   return await secretValueAtDispatch([...resolved.values()][0]!);
@@ -103,50 +154,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       fake.addCipher(fake.login("Deploy", { password: "team-value" }, fake.orgKey, fake.orgId), [
         teams[0]!,
       ]);
-      const { credentials } = await connectBitwarden(
-        {
-          serverUrl: FAKE_SERVER,
-          clientId: FAKE_CLIENT_ID,
-          clientSecret: FAKE_CLIENT_SECRET,
-          masterPassword: FAKE_MASTER_PASSWORD,
-        },
-        { fetch: fake.fetch },
-      );
-      const connection = await createConnection(p.db, {
-        ...p.scope,
-        subjectId: null,
-        providerDomain: "vault:bitwarden",
-        kind: "api_key",
-        status: "active",
-        credentialEncrypted: encryptEnvironmentValue(
-          key,
-          JSON.stringify({ provider: "bitwarden", ...credentials }),
-        ),
-        grantedScopes: [],
-        expiresAt: null,
-        metadata: externalVaultConnectionMetadata({
-          version: 1,
-          provider: "bitwarden",
-          ownership: "workspace",
-          accountId: null,
-          accountName: null,
-          label: null,
-          verifiedAt: new Date().toISOString(),
-          operations: BITWARDEN_OPERATIONS,
-        }),
-        createdBySubjectId: p.subjectId,
-      });
-      const access = createAttemptVaultAccess({
-        db: p.db,
-        settings,
-        workspaceId: p.scope.workspaceId,
-        subjectId: p.subjectId,
-        hostVaultProvider: null,
-        onePasswordVaultProvider: null,
-        externalVaultProviders: createNativeExternalVaultFactories(settings, {
-          bitwarden: { fetch: fake.fetch },
-        }),
-      });
+      const { connection, access } = await connectFake(p, fake);
       for (const [index, providerVaultRef] of ["personal", ...teams].entries()) {
         const vault = await linkProviderVault(p.db, p.context, {
           ownerKind: "workspace",
@@ -199,6 +207,58 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
 
       await revokeConnection(p.db, p.scope.workspaceId, connection.id, p.subjectId);
       await expect(value(resolver, "Linked 0/Token/password")).rejects.toThrow();
+    });
+
+    test("a write through one linked vault takes effect through the other one with the same item", async () => {
+      const p = await person();
+      const fake = await FakeBitwarden.create();
+      const teams = [fake.addCollection("Team 0"), fake.addCollection("Team 1")];
+      fake.addCipher(fake.login("Deploy", { password: "old" }, fake.orgKey, fake.orgId), teams);
+      const { connection, access } = await connectFake(p, fake);
+      const vaults = [];
+      for (const [index, providerVaultRef] of teams.entries()) {
+        const vault = await linkProviderVault(p.db, p.context, {
+          ownerKind: "workspace",
+          name: `Linked ${index}`,
+          source: "bitwarden",
+          providerConnectionId: connection.id,
+          providerVaultRef,
+          mode: "read_write",
+        });
+        vaults.push(vault);
+        await syncLinkedProviderVault({
+          db: p.db,
+          encryptionKey: key,
+          context: p.context,
+          vaultId: vault.id,
+          providers: access.providers,
+        });
+      }
+      const resolver = createSecretResolver(
+        { db: p.db, encryptionKey: key, providers: access.providers },
+        p.principal,
+        { capabilityEnabled: true, attemptBudget: access.attemptBudget },
+      );
+      expect(await value(resolver, "Linked 1/Deploy/password")).toBe("old");
+      const epoch = async () =>
+        BigInt((await getVault(p.db, p.context, { vaultId: vaults[1]!.id })).providerCacheEpoch!);
+      const before = await epoch();
+      const service = createVaultService({
+        db: p.db,
+        encryptionKey: key,
+        providers: access.providers,
+      });
+      await service.saveForAgent(
+        p.principal,
+        SecretSaveInput.parse({
+          item: "Deploy",
+          vault: "Linked 0",
+          fields: [{ name: "password", value: "new" }],
+        }),
+      );
+      // What every other process checks before it uses an answer it kept.
+      expect(await epoch()).toBeGreaterThan(before);
+      expect(await value(resolver, "Linked 1/Deploy/password")).toBe("new");
     });
 
     test("the turn's own request limit says so, and is not mistaken for the vault's", async () => {

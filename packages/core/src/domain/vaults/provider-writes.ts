@@ -10,9 +10,8 @@ import {
   type VaultProviderOperations,
 } from "@opengeni/contracts";
 import {
+  advanceConnectionCacheEpochs,
   getProviderVaultItemRef,
-  getVault,
-  setVaultSyncStatus,
   VaultError,
   type Database,
   type VaultDbContext,
@@ -438,14 +437,17 @@ function mutationContext(deps: ProviderWriteDeps, vault: VaultRow): VaultProvide
 
 /**
  * Refresh after a write that was or may have been applied; never turns a
- * confirmed write into a failure. Every settled refresh advances the vault's
- * cache epoch, so no process uses a value it read before the write. A vault
- * under a rate limit isn't refreshed, so its epoch is advanced on its own.
+ * confirmed write into a failure. First the cache epoch of every vault on the
+ * same connection is advanced, also those this caller can't see: the item may
+ * be in several of them, and no process may use a value it read before the
+ * write. That doesn't wait for the refresh, which a rate limit may skip.
  */
 async function refreshAfterWrite(
   deps: ProviderWriteDeps,
   vault: VaultRow,
 ): Promise<ProviderVaultSyncResult["status"] | "error"> {
+  // If this fails, the refresh still advances the vault's own epoch.
+  await advanceConnectionCacheEpochs(deps.db, deps.context, vault.id).catch(() => undefined);
   try {
     const result = await syncLinkedProviderVault({
       db: deps.db,
@@ -456,24 +458,10 @@ async function refreshAfterWrite(
       force: true,
       ...(deps.budget ? { budget: deps.budget } : {}),
     });
-    if (result.status === "skipped_rate_limited") await advanceCacheEpoch(deps, vault);
     return result.status;
   } catch {
     return "error";
   }
-}
-
-/** Records the vault's status as it stands; if another refresh settled meanwhile, that one advanced it. */
-async function advanceCacheEpoch(deps: ProviderWriteDeps, vault: VaultRow): Promise<void> {
-  const current = await getVault(deps.db, deps.context, { vaultId: vault.id });
-  await setVaultSyncStatus(deps.db, deps.context, {
-    vaultId: vault.id,
-    status: current.syncStatus,
-    errorCode: current.syncErrorCode,
-    errorMessage: current.syncErrorMessage,
-    rateLimitedUntil: current.rateLimitedUntil,
-    ...(current.providerCacheEpoch ? { expectedCacheEpoch: current.providerCacheEpoch } : {}),
-  });
 }
 
 async function refreshAndFind(

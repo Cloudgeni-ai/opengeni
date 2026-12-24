@@ -60,6 +60,8 @@ let sweeper: ReturnType<typeof setTimeout> | null = null;
 /** Forgets every answer (tests). */
 export function clearAccountResponses(): void {
   accounts.clear();
+  if (sweeper) clearTimeout(sweeper);
+  sweeper = null;
 }
 
 /** The answers for one identity, given as every part that tells it from another. */

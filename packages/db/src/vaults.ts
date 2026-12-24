@@ -1073,6 +1073,23 @@ export async function setVaultSyncStatus(
 }
 
 /**
+ * After a write to a connected vault: advance the cache epoch of every vault on
+ * its connection, whoever can see them, because one item may be in several. A
+ * refresh that began before the write is superseded. Nothing else changes (2237).
+ */
+export async function advanceConnectionCacheEpochs(
+  db: Database,
+  context: VaultDbContext,
+  vaultId: string,
+): Promise<void> {
+  await inVaultContext(db, context, async (scoped, principal) => {
+    await scoped.execute(
+      sql`select set_vault_sync_status(${vaultId}::uuid, ${JSON.stringify({ connectionChanged: true })}::jsonb, ${principal}::jsonb)`,
+    );
+  });
+}
+
+/**
  * Link a connected vault (W5, 0789). Every source but `host` needs an active
  * `api_key` connection in the caller's workspace whose provider identity
  * matches (`1password.com` with the 1Password service-account role, or
