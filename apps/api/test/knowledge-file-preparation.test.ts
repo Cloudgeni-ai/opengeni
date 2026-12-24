@@ -460,8 +460,12 @@ async function workerReads(
         objectKeys: string[];
         deleteAfter: Date;
       }) => {
-        // The deletion is certain before anything is written.
-        expect(input.objectKeys.some((key) => objects.has(key))).toBe(false);
+        // The deletion is certain before anything of this read is written.
+        const [readId] = /[^/]+(?=\.json$)/u.exec(
+          input.objectKeys.find((key) => !key.endsWith("/read.json"))!,
+        )!;
+        for (const [key, { bytes }] of objects)
+          expect(key + new TextDecoder().decode(bytes)).not.toContain(readId);
         deletions.push(input);
       },
       startKnowledgeFileRead: async (input: KnowledgeFileReadInput) => {
@@ -554,14 +558,14 @@ describe("an API without the parser has the worker read the file", () => {
   test("a request that finds the file saved meanwhile starts no second read", async () => {
     const f = await fixture();
     const w = await workerReads(f);
-    const head = w.storage.headObject!;
+    const create = w.storage.putObjectIfAbsent!;
     const held = Promise.withResolvers<void>();
     const reached = Promise.withResolvers<void>();
-    w.storage.headObject = async (key) => {
-      w.storage.headObject = head;
+    w.storage.putObjectIfAbsent = async (object) => {
+      w.storage.putObjectIfAbsent = create;
       reached.resolve();
       await held.promise;
-      return await head(key);
+      return await create(object);
     };
     const late = w.ask();
     await reached.promise;
@@ -684,6 +688,36 @@ describe("an API without the parser has the worker read the file", () => {
     expect(WORKFLOW_ACTIVITY_OPTIONS.readKnowledgeFile.retry.maximumAttempts).toBe(
       KNOWLEDGE_FILE_READ_ATTEMPTS + 1,
     );
+  });
+
+  test("two requests that find the same unclaimed answer share the next read", async () => {
+    const f = await fixture();
+    const w = await workerReads(f);
+    w.state.workerRuns = false;
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    await w.read(w.starts[0]!, KNOWLEDGE_FILE_READ_ATTEMPTS + 1);
+    const load = w.storage.getObjectBytes;
+    const held = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    // The late request has the old answer in hand while the other one replaces it.
+    w.storage.getObjectBytes = async (key) => {
+      const object = await load(key);
+      if (key.endsWith(`${w.starts[0]!.readId}.json`)) {
+        w.storage.getObjectBytes = load;
+        reached.resolve();
+        await held.promise;
+      }
+      return object;
+    };
+    const late = w.ask();
+    await reached.promise;
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    held.resolve();
+    while (w.state.asked < 3) await Bun.sleep(1);
+    await w.read(w.starts[1]!);
+    expect(await late).toMatchObject({ status: "retained" });
+    expect(w.starts).toHaveLength(2);
+    expect(w.left()).toEqual([]);
   });
 
   test("an original replaced while it is read is not saved", async () => {

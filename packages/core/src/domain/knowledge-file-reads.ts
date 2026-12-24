@@ -87,13 +87,15 @@ async function loadJson<T>(
 
 /** Deletes a read, the note first so nobody follows it to a missing text. */
 async function discardRead(
-  storage: Pick<ObjectStorage, "deleteObject">,
+  storage: Pick<ObjectStorage, "deleteObject" | "getObjectBytes">,
   folder: string,
   readId: string,
 ): Promise<void> {
   // Best effort: the deletion scheduled when the read began removes the rest.
-  for (const key of [notePath(folder), resultPath(folder, readId)])
-    await storage.deleteObject(key).catch(() => undefined);
+  const note = await loadJson(storage, notePath(folder), ReadNote).catch(() => null);
+  // Another request may have discarded this read and started the next one.
+  if (note?.readId === readId) await storage.deleteObject(notePath(folder)).catch(() => undefined);
+  await storage.deleteObject(resultPath(folder, readId)).catch(() => undefined);
 }
 
 /** The original's bytes, once they are proven to be the uploaded ones. */
