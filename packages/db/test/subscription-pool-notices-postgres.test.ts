@@ -647,7 +647,7 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     expect(await notices(org, org.owner.subjectId)).toMatchObject([
       { id: notice!.id, title: "Claude has run out", unread: true },
     ]);
-    expect(await pushes(org.owner.authSessionId)).toEqual([]);
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(0);
     expect(await updateInboxItemAttention(client.db, { ...attention, dismissed: true })).toBe(true);
     await sweep();
     expect(await notices(org, org.owner.subjectId)).toEqual([]);
