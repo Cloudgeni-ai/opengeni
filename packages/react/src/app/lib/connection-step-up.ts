@@ -66,7 +66,8 @@ function cancelEarlierTries(
  * the reconnect that requests it, then send the window the person's click
  * reserved straight to the provider's consent page, and follow the attempt
  * until the backend says how it ended. The window ends on Opengeni's own
- * closing page (`finishInPopup`), never on a second copy of the app.
+ * closing page (`finishInPopup`), never on a second copy of the app; a phone's
+ * sign-in browser instead closes on `returnUrl`, which hands back to the app.
  *
  * `window` must be reserved synchronously in the click
  * (`reserveBrowserConnectNavigation`); it is always released here. Aborting
@@ -79,13 +80,17 @@ export async function runConnectionStepUp(input: {
   workspaceId: string;
   begin: Parameters<ConnectTransport["begin"]>[1];
   window: { navigation: ConnectNavigation; close(): void };
+  finishInPopup?: boolean | undefined;
   signal?: AbortSignal | undefined;
 }): Promise<ConnectionStepUpOutcome> {
   const { transport, workspaceId, signal } = input;
   let attempt: ConnectAttempt | null = null;
   try {
     // Not aborted mid-request: the attempt would exist without its id here.
-    attempt = await transport.begin(workspaceId, { ...input.begin, finishInPopup: true });
+    attempt = await transport.begin(workspaceId, {
+      ...input.begin,
+      ...(input.finishInPopup === false ? {} : { finishInPopup: true as const }),
+    });
     signal?.throwIfAborted();
     cancelEarlierTries(transport, workspaceId, attempt, input.begin);
     const advance = emptyDetailsAdvance(attempt);
@@ -152,6 +157,8 @@ export async function stepUpFromCard(input: {
     label?: string | undefined;
   }> | null>;
   returnUrl: string;
+  /** Whether the window ends on the closing page (default) or on `returnUrl`. */
+  finishInPopup?: boolean | undefined;
   /** Tell the agent to carry on once allowed (a card); an approval resumes it itself. */
   continueAfterSetup?: (() => Promise<unknown>) | undefined;
   signal?: AbortSignal | undefined;
@@ -174,7 +181,7 @@ export async function stepUpFromCard(input: {
       requestedScopes: [...input.scopes],
       ...(account.label ? { displayName: account.label } : {}),
       returnUrl: input.returnUrl,
-      finishInPopup: true,
+      ...(input.finishInPopup === false ? {} : { finishInPopup: true as const }),
       idempotencyKey: crypto.randomUUID(),
     };
     const outcome = await runConnectionStepUp({
@@ -183,6 +190,7 @@ export async function stepUpFromCard(input: {
       // The dialog's own body, so a hand-off to it replays the same start.
       begin: nativeConnectApiInput(request),
       window: input.window,
+      finishInPopup: input.finishInPopup,
       signal: input.signal,
     });
     if (outcome.status === "needs_setup") return { status: "resume_in_dialog", request };

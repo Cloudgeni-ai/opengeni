@@ -130,6 +130,13 @@ fn now_ms() -> u64 {
     u64::try_from(now.unwrap().as_millis()).unwrap()
 }
 
+fn host_full() -> Reply {
+    Reply::Error {
+        code: ErrorCode::HostFull,
+        message: "no room".into(),
+    }
+}
+
 /// The one place kept, which is `sandbox`'s.
 async fn place_of(fleet: &Fleet, sandbox: &str) -> Arriving {
     let places = places(fleet).await;
@@ -358,6 +365,132 @@ async fn a_wake_of_a_sandbox_between_hosts_prolongs_its_place() {
         last = until_ms;
     }
     assert!(!b.adopts(id(&sandboxes[0]))[0], "it was moved off");
+}
+
+/// The place kept for a sandbox is room for it: when its host fails to take
+/// it, that is what every caller waits on, not a full fleet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_that_fails_to_take_a_sandbox_it_kept_a_place_for_is_no_full_fleet() {
+    let (fleet, _a, b, sandboxes) = room_for_one_of_four(|settings| {
+        settings.wake_within = Duration::from_secs(4);
+    })
+    .await;
+    b.behave(|envelope| match envelope.request {
+        Request::Adopt { .. } => Act::Reply(Reply::Error {
+            code: ErrorCode::Unavailable,
+            message: "the disk store does not answer".into(),
+        }),
+        _ => Act::Ordinary,
+    });
+    let service = &fleet.running.service;
+    let wakes = (0..3).map(|_| wake(service, &sandboxes[0]));
+    for woken in futures::future::join_all(wakes).await {
+        assert!(matches!(woken, Err(Failure::Unavailable(_))), "{woken:?}");
+    }
+    assert!(count(&b, "adopt") > 0);
+}
+
+/// A host too full to take the sandbox it kept a place for is a full fleet,
+/// to the caller with the turn and to those waiting behind it, also once
+/// what the host reports changes and its refusal is forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_too_full_for_a_sandbox_it_kept_a_place_for_is_a_full_fleet() {
+    let (fleet, _a, b, sandboxes) = room_for_one_of_four(|settings| {
+        settings.wake_within = Duration::from_secs(4);
+    })
+    .await;
+    b.behave(|envelope| match envelope.request {
+        Request::Adopt { .. } => Act::Reply(host_full()),
+        _ => Act::Ordinary,
+    });
+    let service = &fleet.running.service;
+    let wakes = futures::future::join_all((0..8).map(|_| wake(service, &sandboxes[0])));
+    tokio::pin!(wakes);
+    let mut reports = 0;
+    let woken = loop {
+        tokio::select! {
+            woken = &mut wakes => break woken,
+            () = tokio::time::sleep(Duration::from_millis(300)) => {
+                reports += 1;
+                // Its room went to a sandbox it holds, once it was asked.
+                if reports > 3 {
+                    b.set_capacity(Capacity {
+                        memory_free_mib: 0,
+                        memory_reclaimable_mib: reports % 2,
+                        ..roomy()
+                    });
+                }
+            }
+        }
+    };
+    assert!(count(&b, "adopt") > 0);
+    for woken in woken {
+        assert!(matches!(woken, Err(Failure::NoCapacity)), "{woken:?}");
+    }
+}
+
+/// A sandbox whose owner was taken back after a drain and is full, while
+/// the other host still keeps a place for it, all the room there is.
+async fn full_owner_and_a_place_kept() -> (Fleet, FakeHost, FakeHost, Vec<String>) {
+    let (fleet, a, b, sandboxes) = room_for_one_of_four(|settings| {
+        settings.wake_within = Duration::from_secs(4);
+    })
+    .await;
+    let service = &fleet.running.service;
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } => busy_after(Duration::from_millis(800)),
+        _ => Act::Ordinary,
+    });
+    hangs_up_once(wake(service, &sandboxes[0]), "the hand-off", async || {
+        asked_to_leave(&a) == 1
+    })
+    .await;
+    let undrain = "/v1/hosts/host-a.example/undrain";
+    operator(&fleet, reqwest::Method::POST, undrain).await;
+    let (view, host_a) = (service.view(), compute_fleet::HostId(a.id()));
+    until(Duration::from_secs(10), "it to be taken back", async || {
+        !view.draining(host_a) && view.kept(id(&sandboxes[0])).is_some()
+    })
+    .await;
+    // The hand-off nobody waits for any more is over.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    a.behave(|envelope| match envelope.request {
+        Request::Wake { .. } | Request::Connect { .. } => Act::Reply(host_full()),
+        _ => Act::Ordinary,
+    });
+    (fleet, a, b, sandboxes)
+}
+
+/// An owner taken back after a drain, and full by then, hands the sandbox
+/// on to the host that still keeps a place for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_owner_hands_on_to_the_place_kept_for_its_sandbox() {
+    let (fleet, a, b, sandboxes) = full_owner_and_a_place_kept().await;
+    let service = &fleet.running.service;
+    let before = asked_to_leave(&a);
+    assert_eq!(woken_at(&[service], &sandboxes[..1]).await, [b.id()]);
+    assert_eq!(asked_to_leave(&a) - before, 1);
+}
+
+/// A place a silent host keeps is no room: a full owner does not hand the
+/// sandbox on to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_owner_does_not_hand_on_to_a_silent_host() {
+    let (fleet, a, b, sandboxes) = full_owner_and_a_place_kept().await;
+    let service = &fleet.running.service;
+    let (view, host_b) = (service.view(), compute_fleet::HostId(b.id()));
+    b.renewing(false);
+    // Judged straight after a read: only then does a host found silent stay
+    // so, since the next read forgives it most of the time between the two.
+    until(Duration::from_secs(10), "it to be silent", async || {
+        view.apply(&[]);
+        !view.heard(host_b)
+    })
+    .await;
+    let before = asked_to_leave(&a);
+    let woken = wake(service, &sandboxes[0]).await;
+    assert!(matches!(woken, Err(Failure::NoCapacity)), "{woken:?}");
+    assert_eq!(asked_to_leave(&a), before);
 }
 
 /// A place nobody comes back for is kept for as long as a wake may take

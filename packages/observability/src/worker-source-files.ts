@@ -35,6 +35,7 @@ export const WORKER_SOURCE_FILES = [
   "apps/worker/src/activities/agent-turn/credential-leases.ts",
   "apps/worker/src/activities/agent-turn/credential-restriction.ts",
   "apps/worker/src/activities/agent-turn/decision-model.ts",
+  "apps/worker/src/activities/agent-turn/earlier-run-credentials.ts",
   "apps/worker/src/activities/agent-turn/early-reads.ts",
   "apps/worker/src/activities/agent-turn/errors.ts",
   "apps/worker/src/activities/agent-turn/errors/attachments.ts",
