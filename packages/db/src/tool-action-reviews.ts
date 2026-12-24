@@ -521,6 +521,7 @@ export async function getToolActionReview(
             return (
               parsed &&
               (parsed.messageId === sample.id ||
+                parsed.threadId === sample.id ||
                 (Array.isArray(parsed.messageIds) && parsed.messageIds.includes(sample.id)))
             );
           }),

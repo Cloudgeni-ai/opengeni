@@ -683,17 +683,25 @@ async function prepareRunCredentialsObserved(
             pendingBinding = { ...withoutExpiry, token: "", unavailable: binding.unavailable };
             return { bindings: [pendingBinding], gitTokens: {}, expiresAt: {} };
           }
-          if (binding) {
-            assertGitCredentialRenewalTransportUnchanged(initialBinding, binding);
+          if (!binding) {
+            pendingBinding = undefined;
+            return undefined;
           }
-          pendingBinding = binding;
-          return binding
-            ? {
-                bindings: [binding],
-                gitTokens: { [binding.provider]: binding.token },
-                expiresAt: binding.expiresAt ? { [binding.provider]: binding.expiresAt } : {},
-              }
-            : undefined;
+          assertGitCredentialRenewalTransportUnchanged(initialBinding, binding);
+          // The box keeps the routes it was set up with. The broker refuses a
+          // repository the person lost since; one closed then stays closed
+          // until the next turn.
+          const { closed: _closed, ...renewed } = binding;
+          pendingBinding = {
+            ...renewed,
+            ...(initialBinding.transport ? { transport: initialBinding.transport } : {}),
+            ...(initialBinding.closed ? { closed: initialBinding.closed } : {}),
+          };
+          return {
+            bindings: [pendingBinding],
+            gitTokens: { [binding.provider]: binding.token },
+            expiresAt: binding.expiresAt ? { [binding.provider]: binding.expiresAt } : {},
+          };
         },
         write: async () => {
           if (!pendingBinding) {
@@ -792,20 +800,30 @@ async function prepareRunCredentialsObserved(
       // Without access to this repository the turn keeps what it has.
       const denied = credentials?.bindings.some(
         (binding) =>
-          binding.unavailable &&
-          binding.transport?.repositories.some((route) => route.repositoryUri === resource.uri),
+          binding.closed?.repositoryUris.includes(resource.uri) ||
+          (binding.unavailable &&
+            binding.transport?.repositories.some((route) => route.repositoryUri === resource.uri)),
       );
       if (!credentials || denied) return undefined;
       const bindings = credentials.bindings.map((binding) => {
-        if (!binding.unavailable) return binding;
+        if (!binding.unavailable && !binding.closed) return binding;
         const key = heldGitBindingKey(binding);
-        const earlier = held?.bindings.find((candidate) => heldGitBindingKey(candidate) === key);
-        if (!earlier?.transport || (earlier.unavailable && !heldGitBindings.has(key))) {
-          return binding;
-        }
-        // Its access is gone just now: keep its real routes for the renewal.
+        // One that never had a pass has no real routes to keep.
+        const earlier = held?.bindings.find(
+          (candidate) =>
+            heldGitBindingKey(candidate) === key &&
+            (!candidate.unavailable || heldGitBindings.has(key)),
+        );
+        if (!binding.unavailable) return withEarlierGitRoutes(binding, earlier);
+        if (!earlier?.transport) return binding;
+        // Its access is gone just now: keep its routes for the renewal, with
+        // the ones that were closed.
         heldGitBindings.add(key);
-        return { ...binding, transport: earlier.transport };
+        return {
+          ...binding,
+          transport: earlier.transport,
+          ...(earlier.closed ? { closed: earlier.closed } : {}),
+        };
       });
       return { ...credentials, bindings };
     });
@@ -1207,5 +1225,38 @@ async function prepareRunCredentialsObserved(
     prepareCodemodeTokenSeed,
     attachCodemodeTokenRenewal,
     attachRunCredentialRenewal,
+  };
+}
+
+/**
+ * A repository that had a real route earlier in this attempt keeps it when a
+ * new mint closes it: the box may already use that route, and the broker
+ * refuses it for as long as the person's access is gone.
+ */
+function withEarlierGitRoutes(
+  binding: MintedRunGitCredentials["bindings"][number],
+  earlier: MintedRunGitCredentials["bindings"][number] | undefined,
+): MintedRunGitCredentials["bindings"][number] {
+  if (!binding.closed || !binding.transport || !earlier?.transport) return binding;
+  const earlierClosed = new Set(earlier.closed?.repositoryUris);
+  const earlierRoutes = new Map(
+    earlier.transport.repositories
+      .filter((route) => !earlierClosed.has(route.repositoryUri))
+      .map((route) => [route.repositoryUri, route]),
+  );
+  const closedUris = new Set(binding.closed.repositoryUris);
+  const stillClosed = binding.closed.repositoryUris.filter((uri) => !earlierRoutes.has(uri));
+  const { closed, ...rest } = binding;
+  return {
+    ...rest,
+    transport: {
+      ...binding.transport,
+      repositories: binding.transport.repositories.map((route) =>
+        closedUris.has(route.repositoryUri)
+          ? (earlierRoutes.get(route.repositoryUri) ?? route)
+          : route,
+      ),
+    },
+    ...(stillClosed.length > 0 ? { closed: { ...closed, repositoryUris: stillClosed } } : {}),
   };
 }

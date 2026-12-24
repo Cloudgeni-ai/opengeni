@@ -68,8 +68,8 @@ setDefaultTimeout(180_000);
 const SECRET = "person-left-test-secret";
 const PERSON_LEFT =
   "The person this task works for no longer has access to this workspace, so Knowledge can't be read or changed in this chat.";
-const refusal = (action: string) =>
-  `The person this turn works for doesn't have permission to ${action} in this workspace, so nothing was done. A workspace admin can change that. Don't retry it in this turn.`;
+const REFUSED =
+  "The person this turn works for no longer has access to this workspace, so nothing was done. Someone who has access must send a message in this chat to continue the work. Don't retry it in this turn.";
 const PERMISSIONS: Permission[] = [
   "documents:search",
   "documents:manage",
@@ -605,7 +605,7 @@ test.each(["suspend", "offboard", "remove"] as const)(
       ]);
     }
     const http = await agent.request("/knowledge/entries");
-    expect([http.status, http.text.includes(refusal("search documents"))]).toEqual([403, true]);
+    expect([http.status, http.text.includes(REFUSED)]).toEqual([403, true]);
   },
 );
 
@@ -663,7 +663,7 @@ test.each(["suspend", "offboard", "remove"] as const)(
       [`/files/${files.attached}?sessionId=${sessionId}`],
     ] as const) {
       const { status, text } = await agent.request(path, body);
-      expect([path, status, text.includes(refusal("open files"))]).toEqual([path, 403, true]);
+      expect([path, status, text.includes(REFUSED)]).toEqual([path, 403, true]);
     }
     expect(await agent.files()).toEqual([files.shared]);
   },
@@ -763,7 +763,7 @@ test("the chat uploads nothing for them, and what it still makes stays private t
     contentType: "text/plain",
     sizeBytes: 5,
   });
-  expect([upload.status, upload.text.includes(refusal("upload files"))]).toEqual([403, true]);
+  expect([upload.status, upload.text.includes(REFUSED)]).toEqual([403, true]);
   expect(await agent.makesFilesFor()).toBe(f.person.subjectId);
 });
 
@@ -964,7 +964,7 @@ async function withAudiences(f: Fixture) {
       `/sessions/${f.sessionId}`,
     ]) {
       const { status, text } = await agent.request(path);
-      const says = text.includes("The person this turn works for doesn't have permission to ");
+      const says = text.includes(REFUSED);
       expect([path, status, says]).toEqual([path, 403, true]);
     }
   };

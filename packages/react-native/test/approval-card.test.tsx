@@ -988,19 +988,14 @@ describe("approving from the phone's inbox", () => {
     createdAt: "2026-11-17T10:00:00.000Z",
     updatedAt: "2026-11-17T10:00:00.000Z",
   };
-  async function approveWith(
-    accessNeeded: typeof NEEDS_GMAIL | undefined,
-    /** What the server says the email became when it was decided first. */
-    decided?: Partial<ToolActionReview>,
-  ) {
+  async function approveWith(accessNeeded: typeof NEEDS_GMAIL | undefined) {
     const { NativeInboxList } = await import("../src/timeline/inbox");
     const seen = { decisions: [] as unknown[], notices: [] as string[], opened: [] as string[] };
     const client = {
       getToolActionReview: async (_workspaceId: string, _sessionId: string, id: string) =>
-        review(id, decided && seen.decisions.length > 0 ? decided : { accessNeeded }),
+        review(id, { accessNeeded }),
       sendApprovalDecision: async (_workspaceId: string, _sessionId: string, input: unknown) => {
         seen.decisions.push(input);
-        if (decided) throw new OpenGeniApiError(409, "This action was already decided");
       },
       updateInboxItem: async () => undefined,
     };
@@ -1033,7 +1028,7 @@ describe("approving from the phone's inbox", () => {
     ]);
   });
 
-  test("a version of an email that lost to another is never called approved, and opens the chat", async () => {
+  test("an email the person already changed is sent from its chat, not from the inbox", async () => {
     mounted = await renderComponent(
       createElement(ApprovalStrip, {
         approvals: [item("approval-1")],
@@ -1059,15 +1054,11 @@ describe("approving from the phone's inbox", () => {
     await act(async () => typedFields.get("og-review-edit-body")!.onChangeText("Hi Anna"));
     await flush();
     await mounted.unmount();
-    const seen = await approveWith(undefined, {
-      toolName: "send_message",
-      status: "completed",
-      edited: true,
-      availableActions: [],
-    });
-    expect(seen.decisions).toHaveLength(1);
-    expect(seen.notices).toEqual(["Your version of this email wasn't sent"]);
+    const seen = await approveWith(undefined);
+    expect(seen.decisions).toEqual([]);
     expect(seen.opened).toEqual(["entry-1"]);
+    const { settleToolReviewDraft } = await import("@opengeni/react/approval-review-model");
+    settleToolReviewDraft("approval-1");
   });
 
   test("an account with the access is approved in place", async () => {

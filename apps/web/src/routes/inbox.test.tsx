@@ -12,8 +12,8 @@ const { AppContext } = await import("@opengeni/react/app/app-context");
 const { inboxRailBadge, inboxStoreFor } = await import("@opengeni/react/app/lib/inbox");
 const { PreferencesPage } = await import("../components/settings/preferences-page");
 const { InboxRoute } = await import("./inbox");
-const { UnsentToolReviewNotices } = await import("@opengeni/react");
-const { useToolReviewEdit } = await import("@opengeni/react/approval-review-model");
+const { settleToolReviewDraft, useToolReviewEdit } =
+  await import("@opengeni/react/approval-review-model");
 
 const accountId = "11111111-1111-4111-8111-111111111111";
 const workspaceId = "22222222-2222-4222-8222-222222222222";
@@ -56,7 +56,10 @@ function fixture(
     hold?: Promise<void>;
     /** While set, a list read answers with the list as it was when it started, once this settles. */
     holdRead?: { current: Promise<void> | null };
-    /** The server's review of the one waiting approval; without it the server has none. */
+    /**
+     * The server's review of the one waiting approval, or how reading it ends;
+     * without it the server has none.
+     */
     review?: unknown;
   } = {},
 ) {
@@ -64,9 +67,12 @@ function fixture(
   const decisions: unknown[] = [];
   let listed = items;
   let reads = 0;
+  const reviewReads: string[] = [];
   const context = {
     client: {
-      getToolActionReview: async () => {
+      getToolActionReview: async (_workspace: string, _session: string, approvalId: string) => {
+        reviewReads.push(approvalId);
+        if (typeof options.review === "function") return options.review();
         if (options.review) return options.review;
         throw Object.assign(new Error("Review not found"), { status: 404 });
       },
@@ -124,7 +130,7 @@ function fixture(
   const drop = (id: string) => {
     listed = listed.filter((each) => each.id !== id);
   };
-  return { context, updates, decisions, reads: () => reads, drop };
+  return { context, updates, decisions, reviewReads, reads: () => reads, drop };
 }
 
 async function render(context: AppContextValue, page: () => ReactNode, at = "/") {
@@ -976,121 +982,312 @@ const sendEmail = item(1, {
   sourceKey: "approval-1",
   title: "Send email",
   sessionTitle: "Reply to Kari",
-  body: "",
+  body: "Gmail",
 });
-const approveButton = () =>
+const field = (key: string, label: string, preview: string, more = {}) => ({
+  path: `/$email/${key}`,
+  key,
+  label,
+  preview,
+  truncated: false,
+  ...more,
+});
+const emailReview = (fields: unknown[], more = {}) => ({
+  version: 1,
+  id: "approval-1",
+  actionDigest: "digest-1",
+  status: "pending",
+  title: "Send email",
+  toolName: "send_message",
+  effects: [],
+  fields,
+  moreFields: 0,
+  availableActions: ["approve", "reject"],
+  detailsAvailable: true,
+  ...more,
+});
+const toKari = [
+  field("from", "From", "sam@example.com"),
+  field("to", "To", "Kari <kari@example.com>"),
+  field("subject", "Subject", "Lunch on Friday"),
+  field("textBody", "Message", "See you at noon."),
+];
+const actionButton = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-    (each) => each.textContent?.trim() === "Approve",
-  )!;
+    (each) => each.textContent?.trim() === label,
+  );
+const approveButton = () => actionButton("Approve")!;
+/** The row's facts, "Label: value" each. */
+const factsOf = (container: Element) =>
+  [...container.querySelectorAll("dt")].map(
+    (each) => `${each.textContent}: ${each.nextElementSibling?.textContent}`,
+  );
+
+/** Shows the inbox with the one waiting email and `review`, its row on screen, then runs `check`. */
+async function withApproval(
+  review: unknown,
+  check: (
+    view: Awaited<ReturnType<typeof render>>,
+    made: ReturnType<typeof fixture>,
+  ) => Promise<void> | void,
+  /** Called with how to scroll the row into view; without it the row is on screen. */
+  offScreen?: (scrollTo: () => void) => void,
+) {
+  const made = fixture([sendEmail], { review });
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class {
+    show: () => void;
+    constructor(callback: IntersectionObserverCallback) {
+      this.show = () =>
+        callback(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        );
+    }
+    observe() {
+      if (offScreen) offScreen(this.show);
+      else this.show();
+    }
+    disconnect() {}
+  } as unknown as typeof IntersectionObserver;
+  const view = await render(made.context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    await settle();
+    await settle();
+    await check(view, made);
+  } finally {
+    await view.unmount();
+    globalThis.IntersectionObserver = original;
+  }
+}
 
 test("approving from the inbox never uses up an action whose account lacks the access", async () => {
-  const { context, decisions } = fixture([sendEmail], {
-    review: {
-      status: "pending",
+  await withApproval(
+    emailReview(toKari, {
       accessNeeded: {
         connectionId: "conn-1",
         providerDomain: "gmailmcp.googleapis.com",
         scopes: ["https://www.googleapis.com/auth/gmail.compose"],
       },
-    },
-  });
-  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
-  try {
-    await settle();
-    await actRun(() => approveButton().click());
-    await settle();
-    await actRun(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    // Its card in the chat asks the provider first, so the chat opens instead.
-    expect(decisions).toEqual([]);
-    expect(view.router.state.location.pathname).toBe(
-      `/workspaces/${workspaceId}/sessions/${sendEmail.sessionId}`,
-    );
-  } finally {
-    await view.unmount();
-  }
-});
-
-for (const [name, review] of [
-  ["has its access", { status: "pending" }],
-  ["has no saved review", undefined],
-] as const)
-  test(`approving from the inbox goes through when the action ${name}`, async () => {
-    const { context, decisions } = fixture([sendEmail], { review });
-    const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
-    try {
-      await settle();
+    }),
+    async (view, { decisions }) => {
       await actRun(() => approveButton().click());
       await settle();
-      expect(decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
-      expect(view.router.state.location.pathname).toBe("/");
-    } finally {
-      await view.unmount();
-    }
-  });
-
-test("a version of an email that lost to another is never called approved; the chat shows which one was", async () => {
-  const waiting = {
-    id: "approval-1",
-    actionDigest: "digest",
-    toolName: "send_message",
-    title: "Send email",
-    status: "pending",
-    availableActions: ["approve", "reject"],
-    fields: [],
-    samples: [],
-    editable: { kind: "email", to: ["kari@example.com"], cc: [], bcc: [], subject: [], body: [] },
-  } as unknown as ToolActionReview;
-  let write!: (text: string) => void;
-  function Card() {
-    const edit = useToolReviewEdit(waiting, { enabled: true });
-    write = (text) => edit!.set("body", text);
-    return null;
-  }
-  const { context } = fixture([sendEmail]);
-  const sent: unknown[] = [];
-  Object.assign(context.client, {
-    getToolActionReview: async () =>
-      sent.length === 0
-        ? waiting
-        : {
-            ...waiting,
-            status: "completed",
-            edited: true,
-            fields: [{ path: "/$email/textBody", label: "Message", preview: "From my phone" }],
-          },
-    sendApprovalDecision: async (_workspace: string, _session: string, decision: unknown) => {
-      sent.push(decision);
-      throw Object.assign(new Error("already decided"), { status: 409 });
+      await actRun(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      // Its card in the chat asks the provider first, so the chat opens instead.
+      expect(decisions).toEqual([]);
+      expect(view.router.state.location.pathname).toBe(
+        `/workspaces/${workspaceId}/sessions/${sendEmail.sessionId}`,
+      );
     },
-  });
-  const view = await render(context, () => (
-    <>
-      <Card />
-      <InboxRoute workspaceId={workspaceId} />
-      <UnsentToolReviewNotices scope={sendEmail.sessionId!} />
-    </>
-  ));
-  try {
-    await settle();
-    await actRun(() => write("My own words"));
+  );
+});
+
+test("an email approval says who gets it and its subject before Approve", async () => {
+  const fields = [
+    toKari[0],
+    toKari[1],
+    field("cc", "Cc", "board@example.com"),
+    field("bcc", "Bcc", "archive@example.com"),
+    field("replyTo", "Reply-To", "ir@example.com"),
+    toKari[2],
+    toKari[3],
+  ];
+  await withApproval(emailReview(fields), async (view, { decisions }) => {
+    expect(factsOf(view.container)).toEqual([
+      "To: Kari <kari@example.com>",
+      "Cc: board@example.com",
+      "Bcc: archive@example.com",
+      "Reply-To: ir@example.com",
+      "Subject: Lunch on Friday",
+    ]);
+    expect(actionButton("Open session")).toBeUndefined();
     await actRun(() => approveButton().click());
     await settle();
-    await actRun(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(sent).toEqual([
-      {
-        approvalId: "approval-1",
-        decision: "approve",
-        edits: { actionDigest: "digest", fields: { body: [{ text: "My own words" }] } },
-      },
-    ]);
-    const notice = document.querySelector("[data-og-unsent-review]")?.textContent;
-    expect(notice).toContain("Your version of this email wasn't sent");
-    expect(notice).toContain("From my phone");
-    expect(document.body.textContent).not.toContain("Approved");
-    expect(view.router.state.location.pathname).toBe(
-      `/workspaces/${workspaceId}/sessions/${sendEmail.sessionId}`,
-    );
+    expect(decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
+    expect(view.router.state.location.pathname).toBe("/");
+  });
+});
+
+test("a long recipient list says exactly how many more there are and shows them all on request", async () => {
+  const everyone = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
+  const review = emailReview([field("to", "To", everyone.join(", ")), toKari[2]]);
+  await withApproval(review, async (view) => {
+    expect(factsOf(view.container)[0]).toBe(`To: ${everyone.slice(0, 3).join(", ")} and 9 more`);
+    const more = actionButton("and 9 more")!;
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    await actRun(() => more.click());
+    expect(factsOf(view.container)[0]).toBe(`To: ${everyone.join(", ")} Show less`);
+    expect(actionButton("Show less")!.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+for (const [name, review, note, deny] of [
+  ["there is no saved review", undefined, "Couldn't load these details.", true],
+  [
+    "the review can't be read",
+    () => Promise.reject(Object.assign(new Error("Unavailable"), { status: 503 })),
+    "Couldn't load these details.",
+    true,
+  ],
+  [
+    "a saved draft's recipients are unknown",
+    emailReview([], { toolName: "me_messages_message_send" }),
+    "Couldn't load the recipients.",
+    true,
+  ],
+  [
+    "the event couldn't be loaded",
+    emailReview(
+      [
+        { path: "/$target/0", label: "Calendar", preview: "Team", truncated: false },
+        ...["Event", "Organizer"].map((label, index) => ({
+          path: `/$unread/${index}`,
+          label,
+          preview: "Couldn't be loaded",
+          truncated: false,
+        })),
+      ],
+      { toolName: "delete_event" },
+    ),
+    "Couldn't load: Event, Organizer.",
+    true,
+  ],
+  [
+    "the recipient list was cut",
+    emailReview([
+      field("to", "To", "a@example.com, b@example.com, c@exam", { truncated: true }),
+      toKari[2],
+    ]),
+    "Some recipients aren't shown here.",
+    true,
+  ],
+  [
+    "only the account's owner can approve",
+    emailReview(toKari, {
+      availableActions: ["reject"],
+      approvedBy: "account_owner",
+      accountOwnerLabel: "Kari",
+    }),
+    "Only Kari can approve this, because it runs on their own account. You can decline it.",
+    true,
+  ],
+  [
+    "the person can't see the chat's details",
+    () => Promise.reject(Object.assign(new Error("Forbidden"), { status: 403 })),
+    "You don't have access to review this action. Ask someone with access to this chat to decide.",
+    false,
+  ],
+] as const)
+  test(`the inbox offers no Approve when ${name}`, async () => {
+    await withApproval(review, async (view, { decisions }) => {
+      expect(view.container.textContent).toContain(note);
+      expect(view.container.textContent).not.toContain("Couldn't be loaded");
+      expect(approveButton()).toBeUndefined();
+      expect(Boolean(actionButton("Deny"))).toBe(deny);
+      expect(Boolean(actionButton("Open session"))).toBe(deny);
+      if (!deny) return;
+      await actRun(() => actionButton("Open session")!.click());
+      await settle();
+      expect(decisions).toEqual([]);
+      expect(view.router.state.location.pathname).toBe(
+        `/workspaces/${workspaceId}/sessions/${sendEmail.sessionId}`,
+      );
+    });
+  });
+
+test("Approve waits for the details, Deny doesn't", async () => {
+  const review = Promise.withResolvers<unknown>();
+  await withApproval(
+    () => review.promise,
+    async (view, { decisions }) => {
+      expect(approveButton().disabled).toBe(true);
+      expect(factsOf(view.container)).toEqual([]);
+      expect(actionButton("Deny")!.disabled).toBe(false);
+      review.resolve(emailReview(toKari));
+      await settle();
+      expect(approveButton().disabled).toBe(false);
+      expect(factsOf(view.container)[0]).toBe("To: Kari <kari@example.com>");
+      await actRun(() => actionButton("Deny")!.click());
+      await settle();
+      expect(decisions).toEqual([{ approvalId: "approval-1", decision: "reject" }]);
+    },
+  );
+});
+
+test("a press that began while Approve was still waiting doesn't approve", async () => {
+  const review = Promise.withResolvers<unknown>();
+  await withApproval(
+    () => review.promise,
+    async (_view, { decisions }) => {
+      const press = (type: string) =>
+        approveButton().dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1 }));
+      const click = () =>
+        approveButton().dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      await actRun(() => void press("pointerdown"));
+      review.resolve(emailReview(toKari));
+      await settle();
+      await actRun(() => {
+        press("pointerup");
+        click();
+      });
+      await settle();
+      expect(decisions).toEqual([]);
+      await actRun(() => {
+        press("pointerdown");
+        press("pointerup");
+        click();
+      });
+      await settle();
+      expect(decisions).toHaveLength(1);
+    },
+  );
+});
+
+test("an approval's details are read when its row is near the screen, and once", async () => {
+  let scrollTo: (() => void) | undefined;
+  await withApproval(
+    emailReview(toKari),
+    async (view, { context, reviewReads, reads }) => {
+      expect(reviewReads).toEqual([]);
+      await actRun(() => scrollTo!());
+      await settle();
+      expect(reviewReads).toEqual(["approval-1"]);
+      const before = reads();
+      await actRun(() => inboxStoreFor(context).refresh());
+      await settle();
+      expect(reads()).toBeGreaterThan(before);
+      expect(reviewReads).toEqual(["approval-1"]);
+      expect(factsOf(view.container)[0]).toBe("To: Kari <kari@example.com>");
+    },
+    (show) => {
+      scrollTo = show;
+    },
+  );
+});
+
+test("an email the person already changed is sent from its chat, never from a row that shows the old one", async () => {
+  const waiting = emailReview(toKari, {
+    editable: { kind: "email", to: ["kari@example.com"], cc: [], bcc: [], subject: [], body: [] },
+  });
+  let write!: (text: string) => void;
+  const card = await render(fixture([]).context, () => {
+    const edit = useToolReviewEdit(waiting as unknown as ToolActionReview, { enabled: true });
+    write = (text) => edit!.set("to", text);
+    return null;
+  });
+  await actRun(() => write("ola@example.com"));
+  await card.unmount();
+  try {
+    await withApproval(waiting, async (view, { decisions }) => {
+      await actRun(() => approveButton().click());
+      await settle();
+      expect(decisions).toEqual([]);
+      expect(view.router.state.location.pathname).toBe(
+        `/workspaces/${workspaceId}/sessions/${sendEmail.sessionId}`,
+      );
+    });
   } finally {
-    await view.unmount();
+    settleToolReviewDraft(sendEmail.sourceKey);
   }
 });

@@ -519,11 +519,8 @@ impl<S: Store> Service<S> {
         reply: &Answered,
     ) -> Result<(Next, Option<SandboxRow>), Failure> {
         let outcome = reply.outcome();
-        let archived = if asked.op == Op::Wake && outcome == Outcome::NotFound {
-            self.archived(id).await?
-        } else {
-            false
-        };
+        let archived =
+            asked.op == Op::Wake && outcome == Outcome::NotFound && self.archived(id).await?;
         loop {
             let Some(mut row) = self.store.sandbox(id).await? else {
                 return Ok((Next::Nothing, None));

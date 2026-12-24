@@ -10,11 +10,8 @@ import {
 import {
   accessNeededWording,
   approvalAccessMissing,
-  settleEditConflict,
   settleToolReviewDraft,
   toolReviewDraftEdits,
-  toolReviewProblemText,
-  unsentToolReviewText,
 } from "@opengeni/react/approval-review-model";
 import type { InboxEntry } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -486,6 +483,14 @@ export function NativeInboxList({
 
   const decide = (item: InboxEntry, decision: "approve" | "reject") =>
     void run(item, decision, async () => {
+      // The row shows the agent's email. A version the person changed is read and sent in its chat.
+      if (decision === "approve") {
+        const version = toolReviewDraftEdits(item.sourceKey);
+        if (!version.ok || version.edits) {
+          open(item);
+          return;
+        }
+      }
       // Its account lacks the access: approving would use the decision up on a
       // call that is sure to fail. The chat can ask the provider first.
       const { getToolActionReview } = client;
@@ -505,44 +510,14 @@ export function NativeInboxList({
         open(item);
         return;
       }
-      // What the person already changed on the email's card goes with it.
-      const version =
-        decision === "approve"
-          ? toolReviewDraftEdits(item.sourceKey)
-          : { ok: true as const, edits: null };
-      if (!version.ok) {
-        onNotice?.(toolReviewProblemText(t, version.problem));
-        open(item);
-        return;
-      }
-      try {
-        await client.sendApprovalDecision(item.workspaceId, chatOf(item), {
-          approvalId: item.sourceKey,
-          decision,
-          // An MCP server's confirmation is answered for the question shown.
-          ...(decision === "approve" && item.serverQuestion
-            ? { elicitationRound: item.serverQuestion.round }
-            : {}),
-          ...(version.edits ? { edits: version.edits } : {}),
-        });
-      } catch (cause) {
-        const unsent =
-          version.edits && getToolActionReview
-            ? await settleEditConflict({
-                id: item.sourceKey,
-                scope: chatOf(item),
-                cause,
-                loadReview: () =>
-                  getToolActionReview.call(client, item.workspaceId, chatOf(item), item.sourceKey),
-              })
-            : null;
-        if (!unsent) throw cause;
-        // The chat shows the version that was approved instead.
-        leave(item);
-        onNotice?.(unsentToolReviewText(t, unsent).title);
-        open(item);
-        return;
-      }
+      await client.sendApprovalDecision(item.workspaceId, chatOf(item), {
+        approvalId: item.sourceKey,
+        decision,
+        // An MCP server's confirmation is answered for the question shown.
+        ...(decision === "approve" && item.serverQuestion
+          ? { elicitationRound: item.serverQuestion.round }
+          : {}),
+      });
       settleToolReviewDraft(item.sourceKey);
       leave(item);
       onNotice?.(

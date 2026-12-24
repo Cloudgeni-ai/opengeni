@@ -88,8 +88,11 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
   // The activity heartbeats while it reads, so a lost worker's document is read
   // again within minutes. The last attempt never reads: it ends the document as
   // failed, since only a failed document can be retried by a person.
+  // The time holds the waits for other files and the longest reading the parser
+  // allows (packages/documents/src/file-text.ts), so only the parser refuses a
+  // file as too slow.
   indexDocument: {
-    startToCloseTimeout: 30 * MINUTE,
+    startToCloseTimeout: 40 * MINUTE,
     heartbeatTimeout: 2 * MINUTE,
     retry: {
       initialInterval: 30 * SECOND,
