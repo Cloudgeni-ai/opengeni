@@ -1249,6 +1249,10 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(text()).toContain(`${MERGE}\nAnswered for you: Merge`);
     expect(announced).toContain("Answered for you: Merge");
     fixture.setOnline(false);
+    // The second half of a double press on the line before takes nothing back.
+    await tap("Take back");
+    await flush(DECISION_CARD_IN_PLACE_MS);
+    expect(text()).not.toContain("Couldn't take it back");
     await tap("Take back");
     await flush(600);
     expect(text()).toContain("Couldn't take it back");

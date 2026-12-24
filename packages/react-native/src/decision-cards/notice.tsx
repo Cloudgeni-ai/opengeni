@@ -191,6 +191,7 @@ export function NoticeLine(props: {
   onTakeBack: (card: DecisionCard) => Promise<void>;
 }) {
   const t = useOpenGeniText();
+  const onceItStood = useOnceItStood();
   const theme = useNativeTimelineTheme();
   const [taking, setTaking] = useState<"no" | "now" | "failed">("no");
   const forYou = props.notice.kind === "answered_for_you";
@@ -249,7 +250,7 @@ export function NoticeLine(props: {
           accessibilityRole="button"
           accessibilityState={{ disabled: taking === "now" }}
           disabled={taking === "now"}
-          onPress={takeBack}
+          onPress={onceItStood(takeBack)}
           style={({ pressed }) => ({
             height: 44,
             justifyContent: "center",

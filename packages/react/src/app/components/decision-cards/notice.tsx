@@ -111,6 +111,7 @@ export function NoticeLine(props: {
   onTakeBack: (card: DecisionCard) => Promise<void>;
 }) {
   const t = useOpenGeniText();
+  const onceItStood = useOnceItStood();
   const [taking, setTaking] = useState<"no" | "now" | "failed">("no");
   const forYou = props.notice.kind === "answered_for_you";
   // The person didn't answer it, and another card is on screen by now. On the
@@ -147,7 +148,7 @@ export function NoticeLine(props: {
         <button
           type="button"
           disabled={taking === "now"}
-          onClick={takeBack}
+          onClick={onceItStood(takeBack)}
           className="h-11 shrink-0 cursor-pointer rounded-[10px] px-2.5 font-semibold transition-colors duration-[120ms] hover:bg-og-hover disabled:cursor-default disabled:opacity-50"
         >
           {t("decisionCards.takeBack")}
